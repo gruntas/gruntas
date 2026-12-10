@@ -14,11 +14,20 @@ pub type Env<'a> = &'a dyn Fn(&str) -> String;
 /// the absent one is shorter on every card.
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct Metadata {
-    #[serde(rename = "vcs.repository.name", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        rename = "vcs.repository.name",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub repo_name: String,
-    #[serde(rename = "vcs.repository.url.full", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        rename = "vcs.repository.url.full",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub repo_url: String,
-    #[serde(rename = "vcs.ref.head.revision", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        rename = "vcs.ref.head.revision",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub commit: String,
     #[serde(rename = "vcs.ref.head.name", skip_serializing_if = "String::is_empty")]
     pub branch: String,
@@ -29,7 +38,10 @@ pub struct Metadata {
     pub dirty: Option<bool>,
     #[serde(rename = "krowk.harness", skip_serializing_if = "String::is_empty")]
     pub harness: String,
-    #[serde(rename = "gen_ai.request.model", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        rename = "gen_ai.request.model",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub model: String,
     #[serde(rename = "gen_ai.system", skip_serializing_if = "String::is_empty")]
     pub system: String,
@@ -77,7 +89,14 @@ pub const MAX_LINK_REL: usize = 64;
 pub const MAX_LINKS_BYTES: usize = 8192;
 
 /// The rels a reader recognises; any other word is recorded as given.
-pub const LINK_RELS: &[&str] = &["tracks", "fixes", "spec", "discussion", "source", "supersedes"];
+pub const LINK_RELS: &[&str] = &[
+    "tracks",
+    "fixes",
+    "spec",
+    "discussion",
+    "source",
+    "supersedes",
+];
 
 /// Refuses links a card could not show honestly: too many, too long, not an
 /// absolute http(s) URL, carrying credentials, or text that repaints a row.
@@ -94,7 +113,11 @@ pub fn validate_links(links: &[Link]) -> Result<(), String> {
         validate_link_line(&at, "title", &l.title, MAX_LINK_TITLE)?;
         validate_link_line(&at, "rel", &l.rel, MAX_LINK_REL)?;
     }
-    let bytes = if links.is_empty() { 0 } else { serde_json::to_string(links).map_or(0, |s| s.len()) };
+    let bytes = if links.is_empty() {
+        0
+    } else {
+        serde_json::to_string(links).map_or(0, |s| s.len())
+    };
     if bytes > MAX_LINKS_BYTES {
         return Err(format!(
             "the links come to {bytes} bytes of metadata, past the {MAX_LINKS_BYTES} they may fill: a run's metadata budget is shared with everything gruntas detects"
@@ -106,7 +129,9 @@ pub fn validate_links(links: &[Link]) -> Result<(), String> {
 fn validate_link_line(at: &str, field: &str, value: &str, max: usize) -> Result<(), String> {
     let n = value.chars().count();
     if n > max {
-        return Err(format!("{at} has a {n}-character {field}, past the {max} one line holds"));
+        return Err(format!(
+            "{at} has a {n}-character {field}, past the {max} one line holds"
+        ));
     }
     if value.chars().any(display_hostile) {
         return Err(format!(
@@ -119,12 +144,17 @@ fn validate_link_line(at: &str, field: &str, value: &str, max: usize) -> Result<
 /// What a single row must not carry: controls, line and paragraph
 /// separators, and the invisible characters that reorder text.
 fn display_hostile(c: char) -> bool {
-    c != '\u{200d}' && (c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{200b}'..='\u{200f}') || crate::termclean::reordering(c))
+    c != '\u{200d}'
+        && (c.is_control()
+            || matches!(c, '\u{2028}' | '\u{2029}' | '\u{200b}'..='\u{200f}')
+            || crate::termclean::reordering(c))
 }
 
 fn validate_link_url(at: &str, raw: &str) -> Result<(), String> {
     if raw.trim().is_empty() {
-        return Err(format!("{at} has no url: every link needs an absolute http(s) URL"));
+        return Err(format!(
+            "{at} has no url: every link needs an absolute http(s) URL"
+        ));
     }
     if raw.chars().any(|c| c == ' ' || display_hostile(c)) {
         return Err(format!(
@@ -133,9 +163,15 @@ fn validate_link_url(at: &str, raw: &str) -> Result<(), String> {
     }
     let n = raw.chars().count();
     if n > MAX_LINK_URL {
-        return Err(format!("{at} is {n} characters, past the {MAX_LINK_URL} a URL may be"));
+        return Err(format!(
+            "{at} is {n} characters, past the {MAX_LINK_URL} a URL may be"
+        ));
     }
-    let not_url = || format!("{at} ({raw}) is not an absolute http(s) URL — a ticket key or an internal ID belongs in references, not in links");
+    let not_url = || {
+        format!(
+            "{at} ({raw}) is not an absolute http(s) URL — a ticket key or an internal ID belongs in references, not in links"
+        )
+    };
     let (scheme, rest) = raw.split_once("://").ok_or_else(not_url)?;
     if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
         return Err(not_url());
@@ -212,7 +248,12 @@ fn detect_in(env: Env, dir: Option<&Path>) -> Metadata {
         dirty: dirty(dir),
         harness: detect_agent(env),
         model: first(&[env("GRUNTAS_MODEL"), env("ANTHROPIC_MODEL")]),
-        session: first(&[env("GRUNTAS_SESSION"), env("CLAUDE_CODE_SESSION_ID"), env("CURSOR_TRACE_ID"), env("GITHUB_RUN_ID")]),
+        session: first(&[
+            env("GRUNTAS_SESSION"),
+            env("CLAUDE_CODE_SESSION_ID"),
+            env("CURSOR_TRACE_ID"),
+            env("GITHUB_RUN_ID"),
+        ]),
         change_url: ci_pull_request(env),
         remote_slug: slug(&remote),
         ..Metadata::default()
@@ -259,7 +300,11 @@ impl Metadata {
 }
 
 fn first(values: &[String]) -> String {
-    values.iter().find(|v| !v.is_empty()).cloned().unwrap_or_default()
+    values
+        .iter()
+        .find(|v| !v.is_empty())
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// One git query. A repository's config names commands git runs on its
@@ -367,22 +412,30 @@ fn without_userinfo(remote: &str) -> String {
 
 /// `owner/name` out of any remote spelling.
 pub fn slug(remote: &str) -> String {
-    static RE: std::sync::LazyLock<regex_lite::Regex> =
-        std::sync::LazyLock::new(|| regex_lite::Regex::new(r"[:/]([^/:]+/[^/]+?)(?:\.git)?/?$").unwrap());
-    RE.captures(remote).map(|c| c[1].to_string()).unwrap_or_default()
+    static RE: std::sync::LazyLock<regex_lite::Regex> = std::sync::LazyLock::new(|| {
+        regex_lite::Regex::new(r"[:/]([^/:]+/[^/]+?)(?:\.git)?/?$").unwrap()
+    });
+    RE.captures(remote)
+        .map(|c| c[1].to_string())
+        .unwrap_or_default()
 }
 
 fn host(remote: &str) -> String {
-    static RE: std::sync::LazyLock<regex_lite::Regex> =
-        std::sync::LazyLock::new(|| regex_lite::Regex::new(r"^(?:[a-z+]+://)?(?:[^@/]+@)?([^/:]+)[:/]").unwrap());
-    RE.captures(remote).map(|c| c[1].to_string()).unwrap_or_default()
+    static RE: std::sync::LazyLock<regex_lite::Regex> = std::sync::LazyLock::new(|| {
+        regex_lite::Regex::new(r"^(?:[a-z+]+://)?(?:[^@/]+@)?([^/:]+)[:/]").unwrap()
+    });
+    RE.captures(remote)
+        .map(|c| c[1].to_string())
+        .unwrap_or_default()
 }
 
 /// The change's number, from its URL.
 pub fn change_id(url: &str) -> String {
     static RE: std::sync::LazyLock<regex_lite::Regex> =
         std::sync::LazyLock::new(|| regex_lite::Regex::new(r"/(\d+)/?$").unwrap());
-    RE.captures(url).map(|c| c[1].to_string()).unwrap_or_default()
+    RE.captures(url)
+        .map(|c| c[1].to_string())
+        .unwrap_or_default()
 }
 
 /// refs/pull/412/merge as the pull request's URL.
@@ -407,13 +460,22 @@ pub fn ci_pull_request(env: Env) -> String {
 /// answer is unknown rather than a command run. Submodules, whose own
 /// config is another repository's, are not looked into.
 fn dirty(dir: Option<&Path>) -> Option<bool> {
-    let filters = git_cmd(dir).ok()?.args(["config", "--get-regexp", r"^filter\."]).output().ok()?;
+    let filters = git_cmd(dir)
+        .ok()?
+        .args(["config", "--get-regexp", r"^filter\."])
+        .output()
+        .ok()?;
     // 1: no filter is configured; 0: some are; anything else, no answer.
     match filters.status.code() {
         Some(1) => {}
         _ => return None,
     }
-    let out = git_cmd(dir).ok()?.args(["status", "--porcelain", "--ignore-submodules=all"]).output().ok().filter(|o| o.status.success())?;
+    let out = git_cmd(dir)
+        .ok()?
+        .args(["status", "--porcelain", "--ignore-submodules=all"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
     Some(!String::from_utf8_lossy(&out.stdout).trim().is_empty())
 }
 
@@ -422,35 +484,71 @@ mod tests {
     use super::*;
 
     fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> String {
-        let pairs: Vec<(String, String)> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        move |k| pairs.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone()).unwrap_or_default()
+        let pairs: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |k| {
+            pairs
+                .iter()
+                .find(|(key, _)| key == k)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
+        }
     }
 
     #[test]
     fn repo_url_names_the_web_page_and_never_the_credentials() {
         let none = env(&[]);
         for (remote, want) in [
-            ("https://github.com/acme/storefront.git", "https://github.com/acme/storefront"),
-            ("https://git.acme.dev/acme/storefront/", "https://git.acme.dev/acme/storefront"),
-            ("git@github.com:acme/storefront.git", "https://github.com/acme/storefront"),
+            (
+                "https://github.com/acme/storefront.git",
+                "https://github.com/acme/storefront",
+            ),
+            (
+                "https://git.acme.dev/acme/storefront/",
+                "https://git.acme.dev/acme/storefront",
+            ),
+            (
+                "git@github.com:acme/storefront.git",
+                "https://github.com/acme/storefront",
+            ),
             ("git@gitlab.com:acme/storefront.git", ""),
             ("", ""),
-            ("https://x-access-token:ghs_secret@github.com/acme/storefront.git", "https://github.com/acme/storefront"),
-            ("https://user@git.acme.dev/acme/storefront", "https://git.acme.dev/acme/storefront"),
+            (
+                "https://x-access-token:ghs_secret@github.com/acme/storefront.git",
+                "https://github.com/acme/storefront",
+            ),
+            (
+                "https://user@git.acme.dev/acme/storefront",
+                "https://git.acme.dev/acme/storefront",
+            ),
             ("https://a:b@c@github.com", "https://github.com"),
         ] {
             assert_eq!(repo_url(&none, remote), want, "{remote}");
         }
         let ghes = env(&[("GITHUB_SERVER_URL", "https://github.acme.dev/")]);
-        assert_eq!(repo_url(&ghes, "git@github.acme.dev:acme/storefront.git"), "https://github.acme.dev/acme/storefront");
+        assert_eq!(
+            repo_url(&ghes, "git@github.acme.dev:acme/storefront.git"),
+            "https://github.acme.dev/acme/storefront"
+        );
     }
 
     #[test]
     fn change_ids_and_ci_pull_requests_come_from_their_urls() {
-        assert_eq!(change_id("https://github.com/acme/storefront/pull/412"), "412");
-        assert_eq!(change_id("https://gitlab.com/acme/storefront/-/merge_requests/7/"), "7");
+        assert_eq!(
+            change_id("https://github.com/acme/storefront/pull/412"),
+            "412"
+        );
+        assert_eq!(
+            change_id("https://gitlab.com/acme/storefront/-/merge_requests/7/"),
+            "7"
+        );
         assert_eq!(change_id("https://github.com/acme/storefront"), "");
-        let ci = env(&[("GITHUB_REF", "refs/pull/42/merge"), ("GITHUB_REPOSITORY", "o/r")]);
+        let ci = env(&[
+            ("GITHUB_REF", "refs/pull/42/merge"),
+            ("GITHUB_REPOSITORY", "o/r"),
+        ]);
         assert_eq!(ci_pull_request(&ci), "https://github.com/o/r/pull/42");
     }
 
@@ -458,10 +556,17 @@ mod tests {
     /// detection runs none of it, and reads the directory it is pointed at.
     #[test]
     fn detection_runs_nothing_from_the_repositorys_config_and_reads_the_directory_named() {
-        let d = std::env::temp_dir().join(format!("gruntas-runctx-fsmonitor-{}", std::process::id()));
+        let d =
+            std::env::temp_dir().join(format!("gruntas-runctx-fsmonitor-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let git = |args: &[&str]| Command::new("git").args(args).current_dir(&d).status().is_ok_and(|s| s.success());
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .args(args)
+                .current_dir(&d)
+                .status()
+                .is_ok_and(|s| s.success())
+        };
         if !git(&["init", "-q"]) {
             eprintln!("git is not installed: skipping");
             return;
@@ -469,46 +574,111 @@ mod tests {
         std::fs::write(d.join("a.txt"), "x\n").unwrap();
         let marker = d.join("fsmonitor-ran");
         let config = std::fs::read_to_string(d.join(".git/config")).unwrap();
-        std::fs::write(d.join(".git/config"), format!("{config}[core]\n\tfsmonitor = \"touch '{}'; false\"\n", marker.display())).unwrap();
+        std::fs::write(
+            d.join(".git/config"),
+            format!(
+                "{config}[core]\n\tfsmonitor = \"touch '{}'; false\"\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
         // A filter in the person's own config (git-lfs's) makes it unknown
         // anywhere; the machine running this may have one.
-        let own_filters = Command::new("git").args(["config", "--global", "--get-regexp", r"^filter\."]).output().is_ok_and(|o| o.status.success())
-            || Command::new("git").args(["config", "--system", "--get-regexp", r"^filter\."]).output().is_ok_and(|o| o.status.success());
+        let own_filters = Command::new("git")
+            .args(["config", "--global", "--get-regexp", r"^filter\."])
+            .output()
+            .is_ok_and(|o| o.status.success())
+            || Command::new("git")
+                .args(["config", "--system", "--get-regexp", r"^filter\."])
+                .output()
+                .is_ok_and(|o| o.status.success());
         let m = detect_in(&env(&[]), Some(&d));
-        assert_eq!(m.dirty, if own_filters { None } else { Some(true) }, "read from the directory named, not the process's");
+        assert_eq!(
+            m.dirty,
+            if own_filters { None } else { Some(true) },
+            "read from the directory named, not the process's"
+        );
         assert!(!marker.exists(), "the repository's fsmonitor ran");
 
         // A clean (or process, or smudge) filter .gitattributes maps a file
         // to: git runs it to read a racily clean or touched file, so with
         // one configured dirtiness is unknown and nothing runs.
-        let g = |args: &[&str]| Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.fsmonitor=false"]).args(args).current_dir(&d).status().is_ok_and(|s| s.success());
+        let g = |args: &[&str]| {
+            Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "core.fsmonitor=false",
+                ])
+                .args(args)
+                .current_dir(&d)
+                .status()
+                .is_ok_and(|s| s.success())
+        };
         std::fs::write(d.join(".gitattributes"), "*.txt filter=evil\n").unwrap();
         assert!(g(&["add", "-A"]) && g(&["commit", "-qm", "x"]));
         for (key, cmd) in [("clean", "cat"), ("process", "false"), ("smudge", "cat")] {
             let mut config = std::fs::read_to_string(d.join(".git/config")).unwrap();
-            config = config.split("[filter \"evil\"]").next().unwrap().to_string();
-            std::fs::write(d.join(".git/config"), format!("{config}[filter \"evil\"]\n\t{key} = \"touch '{}'; {cmd}\"\n", marker.display())).unwrap();
+            config = config
+                .split("[filter \"evil\"]")
+                .next()
+                .unwrap()
+                .to_string();
+            std::fs::write(
+                d.join(".git/config"),
+                format!(
+                    "{config}[filter \"evil\"]\n\t{key} = \"touch '{}'; {cmd}\"\n",
+                    marker.display()
+                ),
+            )
+            .unwrap();
             // Rewritten in the same second the index was: racily clean.
             std::fs::write(d.join("a.txt"), "x\n").unwrap();
-            assert_eq!(detect_in(&env(&[]), Some(&d)).dirty, None, "{key}: unknown, not run");
+            assert_eq!(
+                detect_in(&env(&[]), Some(&d)).dirty,
+                None,
+                "{key}: unknown, not run"
+            );
             assert!(!marker.exists(), "the repository's {key} filter ran");
             // A touched file: stat-dirty, same content.
             std::thread::sleep(std::time::Duration::from_millis(1100));
             std::fs::write(d.join("a.txt"), "x\n").unwrap();
             assert_eq!(detect_in(&env(&[]), Some(&d)).dirty, None);
-            assert!(!marker.exists(), "the repository's {key} filter ran on a touched file");
+            assert!(
+                !marker.exists(),
+                "the repository's {key} filter ran on a touched file"
+            );
         }
         let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
     fn links_are_refused_for_what_a_card_could_not_show() {
-        let link = |url: &str| Link { url: url.into(), ..Link::default() };
+        let link = |url: &str| Link {
+            url: url.into(),
+            ..Link::default()
+        };
         assert!(validate_links(&[link("https://example.com/x")]).is_ok());
-        for bad in ["ftp://x.example", "https://a b.example", "JIRA-1", "https://", "https://u:p@example.com/x"] {
+        for bad in [
+            "ftp://x.example",
+            "https://a b.example",
+            "JIRA-1",
+            "https://",
+            "https://u:p@example.com/x",
+        ] {
             assert!(validate_links(&[link(bad)]).is_err(), "{bad}");
         }
-        assert!(validate_links(&[Link { url: "https://e.x".into(), title: "a\nb".into(), rel: String::new() }]).is_err());
+        assert!(
+            validate_links(&[Link {
+                url: "https://e.x".into(),
+                title: "a\nb".into(),
+                rel: String::new()
+            }])
+            .is_err()
+        );
         assert!(validate_links(&vec![link("https://e.x"); 21]).is_err());
     }
 }

@@ -28,7 +28,11 @@ fn blank(v: &str) -> bool {
 }
 
 /// The effective configuration for `dir` (the working directory when empty).
-pub fn load(dir: &str, env: &dyn Fn(&str) -> String, flag_workspace: &str) -> Result<Config, String> {
+pub fn load(
+    dir: &str,
+    env: &dyn Fn(&str) -> String,
+    flag_workspace: &str,
+) -> Result<Config, String> {
     let mut c = Config::default();
     let apply = |c: &mut Config, v: String, source: &str| {
         if !blank(&v) {
@@ -56,12 +60,15 @@ fn read_file(path: &Path) -> Result<Option<String>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("reading {}: {e}", path.display())),
     };
-    let raw: Map<String, Value> =
-        serde_json::from_slice(&data).map_err(|e| format!("{} is not valid JSON: {e}", path.display()))?;
+    let raw: Map<String, Value> = serde_json::from_slice(&data)
+        .map_err(|e| format!("{} is not valid JSON: {e}", path.display()))?;
     match raw.get("workspace") {
         None => Ok(None),
         Some(Value::String(s)) => Ok(Some(s.clone())),
-        Some(_) => Err(format!("{}: \"workspace\" must be a string", path.display())),
+        Some(_) => Err(format!(
+            "{}: \"workspace\" must be a string",
+            path.display()
+        )),
     }
 }
 
@@ -72,19 +79,36 @@ pub fn global_path() -> Result<PathBuf, gruntas_api::Error> {
 
 /// The same, in words, for a message.
 pub fn global_text() -> String {
-    global_path().map(|p| p.display().to_string()).unwrap_or_else(|_| "(no home directory)".into())
+    global_path()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "(no home directory)".into())
 }
 
 /// <git-root>/.gruntas/config.json, when `dir` is inside a checkout. The root is
 /// the nearest ancestor holding a .git, directory or file.
 pub fn repo_path(dir: &str) -> Option<PathBuf> {
-    let start = if dir.is_empty() { std::env::current_dir().ok()? } else { std::path::absolute(dir).ok()? };
-    start.ancestors().find(|d| d.join(".git").symlink_metadata().is_ok()).map(|root| root.join(".gruntas").join("config.json"))
+    let start = if dir.is_empty() {
+        std::env::current_dir().ok()?
+    } else {
+        std::path::absolute(dir).ok()?
+    };
+    start
+        .ancestors()
+        .find(|d| d.join(".git").symlink_metadata().is_ok())
+        .map(|root| root.join(".gruntas").join("config.json"))
 }
 
 /// The keys that only ever live in the global config, never a repo's.
 #[cfg(feature = "harness")]
-pub const GLOBAL_ONLY: &[&str] = &["defaultMode", "rollover", "steer", "decide", "assistant", "remote", "permissions"];
+pub const GLOBAL_ONLY: &[&str] = &[
+    "defaultMode",
+    "rollover",
+    "steer",
+    "decide",
+    "assistant",
+    "remote",
+    "permissions",
+];
 #[cfg(not(feature = "harness"))]
 pub const GLOBAL_ONLY: &[&str] = &[];
 
@@ -99,7 +123,10 @@ pub fn known(name: &str) -> Result<(), String> {
     if keys.contains(&name) {
         return Ok(());
     }
-    Err(format!("unknown config key {name:?}, valid keys: {}", keys.join(", ")))
+    Err(format!(
+        "unknown config key {name:?}, valid keys: {}",
+        keys.join(", ")
+    ))
 }
 
 pub fn set(path: &Path, key: &str, value: &str) -> Result<(), String> {
@@ -129,7 +156,10 @@ pub fn edit(path: &Path, edit: impl FnOnce(&mut Map<String, Value>)) -> Result<(
 /// As `edit`, but written back only when the edit says it changed
 /// something: a file it left alone is not touched, nor made.
 #[cfg(feature = "harness")]
-pub fn edit_if(path: &Path, edit: impl FnOnce(&mut Map<String, Value>) -> bool) -> Result<(), String> {
+pub fn edit_if(
+    path: &Path,
+    edit: impl FnOnce(&mut Map<String, Value>) -> bool,
+) -> Result<(), String> {
     rewrite_if(path, edit)
 }
 
@@ -142,9 +172,13 @@ fn rewrite(path: &Path, edit: impl FnOnce(&mut Map<String, Value>)) -> Result<()
     })
 }
 
-fn rewrite_if(path: &Path, edit: impl FnOnce(&mut Map<String, Value>) -> bool) -> Result<(), String> {
+fn rewrite_if(
+    path: &Path,
+    edit: impl FnOnce(&mut Map<String, Value>) -> bool,
+) -> Result<(), String> {
     let mut raw = match std::fs::read(path) {
-        Ok(data) => serde_json::from_slice(&data).map_err(|e| format!("{} is not valid JSON: {e}", path.display()))?,
+        Ok(data) => serde_json::from_slice(&data)
+            .map_err(|e| format!("{} is not valid JSON: {e}", path.display()))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Map::new(),
         Err(e) => return Err(format!("reading {}: {e}", path.display())),
     };

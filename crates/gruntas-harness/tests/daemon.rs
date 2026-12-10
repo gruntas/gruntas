@@ -16,7 +16,10 @@ use gruntas_harness::daemon::{self, client::Client, server};
 use gruntas_harness::host::HostConfig;
 use gruntas_harness::instances::{InstancesConfig, Registry};
 use gruntas_harness::log;
-use gruntas_harness::protocol::{Command, Delta, Item, LiveEvent, LogBody, LogEvent, ModelRef, PermissionMode, StreamLine, TurnStatus};
+use gruntas_harness::protocol::{
+    Command, Delta, Item, LiveEvent, LogBody, LogEvent, ModelRef, PermissionMode, StreamLine,
+    TurnStatus,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,8 +39,20 @@ impl Home {
         for d in ["home", "run", "repo/.git"] {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
-        let instances = InstancesConfig { instances: [("claude".to_string(), fake::claude(&root, "claude", scenario))].into_iter().collect(), ..Default::default() };
-        Home { root, instances, made: Arc::default() }
+        let instances = InstancesConfig {
+            instances: [(
+                "claude".to_string(),
+                fake::claude(&root, "claude", scenario),
+            )]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
+        Home {
+            root,
+            instances,
+            made: Arc::default(),
+        }
     }
 
     fn env(&self) -> impl Fn(&str) -> String + Clone + Send + 'static {
@@ -69,18 +84,33 @@ impl Home {
     }
 
     /// `serve`, every client let go each time `kick` is notified.
-    fn serve_with(&self, idle: Option<Duration>, kick: Option<Arc<tokio::sync::Notify>>) -> std::thread::JoinHandle<Result<(), String>> {
+    fn serve_with(
+        &self,
+        idle: Option<Duration>,
+        kick: Option<Arc<tokio::sync::Notify>>,
+    ) -> std::thread::JoinHandle<Result<(), String>> {
         self.serve_as("test", idle, kick)
     }
 
     /// `serve_with`, the daemon of gruntas `version`.
-    fn serve_as(&self, version: &str, idle: Option<Duration>, kick: Option<Arc<tokio::sync::Notify>>) -> std::thread::JoinHandle<Result<(), String>> {
+    fn serve_as(
+        &self,
+        version: &str,
+        idle: Option<Duration>,
+        kick: Option<Arc<tokio::sync::Notify>>,
+    ) -> std::thread::JoinHandle<Result<(), String>> {
         self.serve_hooked(version, idle, kick, Hooks::default())
     }
 
     /// `serve_as`, with the in-process hooks an automatic sync's supervisor
     /// would hand it: where turns are told, and the sessions it bridges.
-    fn serve_hooked(&self, version: &str, idle: Option<Duration>, kick: Option<Arc<tokio::sync::Notify>>, hooks: Hooks) -> std::thread::JoinHandle<Result<(), String>> {
+    fn serve_hooked(
+        &self,
+        version: &str,
+        idle: Option<Duration>,
+        kick: Option<Arc<tokio::sync::Notify>>,
+        hooks: Hooks,
+    ) -> std::thread::JoinHandle<Result<(), String>> {
         let (env, socket, version) = (self.env(), self.socket(), version.to_string());
         let credentials = self.root.join("home/.gruntas/credentials.json");
         let (made, instances) = (self.made.clone(), self.instances.clone());
@@ -97,16 +127,35 @@ impl Home {
                     credentials: credentials.clone(),
                     trust: gruntas_harness::trust::allow_all(),
                     publisher: None,
-                    permissions: gruntas_harness::permissions::Config { approvals: answers, ..Default::default() },
+                    permissions: gruntas_harness::permissions::Config {
+                        approvals: answers,
+                        ..Default::default()
+                    },
                     agents: gruntas_harness::agents::AgentsConfig::none(),
                     session: Default::default(),
                 })
             });
-            server::run(server::Options { socket, idle, gruntas_version: version, kick, turns: hooks.turns, bridged: hooks.bridged, introductions: hooks.introductions, service_start: hooks.service_start, ..Default::default() }, factory)
+            server::run(
+                server::Options {
+                    socket,
+                    idle,
+                    gruntas_version: version,
+                    kick,
+                    turns: hooks.turns,
+                    bridged: hooks.bridged,
+                    introductions: hooks.introductions,
+                    service_start: hooks.service_start,
+                    ..Default::default()
+                },
+                factory,
+            )
         });
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while std::os::unix::net::UnixStream::connect(self.socket()).is_err() {
-            assert!(std::time::Instant::now() < deadline, "the daemon never listened");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the daemon never listened"
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
         t
@@ -132,8 +181,24 @@ impl Home {
     }
 
     fn prompt(&self, text: &str) -> Command {
-        let model = ModelRef { instance: "claude".into(), model: "sonnet".into() };
-        Command::Prompt { session_id: None, text: text.into(), images: Vec::new(), model: Some(model), permission_mode: PermissionMode::Default, toolset: None, effort: None, rollover: None, budget: None, attendance: None, fenced: false, origin: None }
+        let model = ModelRef {
+            instance: "claude".into(),
+            model: "sonnet".into(),
+        };
+        Command::Prompt {
+            session_id: None,
+            text: text.into(),
+            images: Vec::new(),
+            model: Some(model),
+            permission_mode: PermissionMode::Default,
+            toolset: None,
+            effort: None,
+            rollover: None,
+            budget: None,
+            attendance: None,
+            fenced: false,
+            origin: None,
+        }
     }
 }
 
@@ -161,13 +226,19 @@ fn slow() -> String {
 }
 
 fn rt() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
 }
 
 /// Reads `rx` until the session's `result`.
 async fn to_result(rx: &mut mpsc::Receiver<StreamLine>, into: &mut Vec<StreamLine>) {
     loop {
-        let line = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.expect("the turn never ended").expect("the stream closed first");
+        let line = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("the turn never ended")
+            .expect("the stream closed first");
         let done = matches!(line, StreamLine::Live(LiveEvent::Result(_)));
         into.push(line);
         if done {
@@ -180,7 +251,10 @@ fn typed(lines: &[StreamLine]) -> String {
     lines
         .iter()
         .filter_map(|l| match l {
-            StreamLine::Live(LiveEvent::ItemDelta { delta: Delta::Text { text }, .. }) => Some(text.as_str()),
+            StreamLine::Live(LiveEvent::ItemDelta {
+                delta: Delta::Text { text },
+                ..
+            }) => Some(text.as_str()),
             _ => None,
         })
         .collect()
@@ -188,7 +262,14 @@ fn typed(lines: &[StreamLine]) -> String {
 
 fn answered(lines: &[StreamLine]) -> Option<String> {
     lines.iter().find_map(|l| match l {
-        StreamLine::Log(LogEvent { body: LogBody::ItemCompleted { item: Item::AssistantText { text }, .. }, .. }) => Some(text.clone()),
+        StreamLine::Log(LogEvent {
+            body:
+                LogBody::ItemCompleted {
+                    item: Item::AssistantText { text },
+                    ..
+                },
+            ..
+        }) => Some(text.clone()),
         _ => None,
     })
 }
@@ -234,15 +315,49 @@ fn r_host_1_a_turn_outlives_its_client_and_a_new_one_reattaches_mid_stream() {
     // It was caught up from the start of the session — the log — and on
     // the turn so far, the typing of the reply under way included, then
     // given the rest live: every word, once, in order.
-    assert!(matches!(&later[0], StreamLine::Log(LogEvent { body: LogBody::SessionStarted { .. }, .. })), "{:?}", later[0]);
-    assert_eq!(typed(&later), ANSWER, "the typing so far and the rest, nothing twice");
+    assert!(
+        matches!(
+            &later[0],
+            StreamLine::Log(LogEvent {
+                body: LogBody::SessionStarted { .. },
+                ..
+            })
+        ),
+        "{:?}",
+        later[0]
+    );
+    assert_eq!(
+        typed(&later),
+        ANSWER,
+        "the typing so far and the rest, nothing twice"
+    );
     assert_eq!(answered(&later).as_deref(), Some(ANSWER));
-    assert!(typed(&first).len() < ANSWER.len(), "the first client left mid-reply");
-    let StreamLine::Live(LiveEvent::Result(r)) = later.last().unwrap() else { unreachable!() };
-    assert_eq!((r.status, r.session_id.as_str()), (TurnStatus::Completed, session.as_str()));
+    assert!(
+        typed(&first).len() < ANSWER.len(),
+        "the first client left mid-reply"
+    );
+    let StreamLine::Live(LiveEvent::Result(r)) = later.last().unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(
+        (r.status, r.session_id.as_str()),
+        (TurnStatus::Completed, session.as_str())
+    );
     // And the log has the turn whole: the daemon finished it for nobody.
-    let events = log::read_events(&log::sessions_dir(&home.env()).unwrap().join(&session).join(log::EVENTS_FILE)).unwrap();
-    assert!(events.iter().any(|e| matches!(e.body, LogBody::TurnCompleted { status: TurnStatus::Completed, .. })));
+    let events = log::read_events(
+        &log::sessions_dir(&home.env())
+            .unwrap()
+            .join(&session)
+            .join(log::EVENTS_FILE),
+    )
+    .unwrap();
+    assert!(events.iter().any(|e| matches!(
+        e.body,
+        LogBody::TurnCompleted {
+            status: TurnStatus::Completed,
+            ..
+        }
+    )));
     // With no client left — its runtime gone, as its process would be —
     // the daemon exits after its window.
     drop(rt);
@@ -285,8 +400,16 @@ fn r_proto_1_two_clients_on_one_session_see_identical_frames() {
         to_result(&mut brx, &mut b_lines).await;
         (a_lines, b_lines)
     });
-    let json = |l: &[StreamLine]| l.iter().map(|x| serde_json::to_string(x).unwrap()).collect::<Vec<_>>();
-    assert_eq!(json(&a_lines), json(&b_lines), "the same frames, in the same order");
+    let json = |l: &[StreamLine]| {
+        l.iter()
+            .map(|x| serde_json::to_string(x).unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        json(&a_lines),
+        json(&b_lines),
+        "the same frames, in the same order"
+    );
     drop(rt);
     daemon.join().unwrap().unwrap();
 }
@@ -310,8 +433,14 @@ fn r_host_1_the_daemon_exits_after_its_idle_window_and_not_while_a_client_is_on(
     drop(rt);
     let started = std::time::Instant::now();
     daemon.join().unwrap().unwrap();
-    assert!(started.elapsed() < Duration::from_secs(3), "it went once idle");
-    assert!(!home.socket().exists(), "and took its socket with it: nothing stays resident");
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "it went once idle"
+    );
+    assert!(
+        !home.socket().exists(),
+        "and took its socket with it: nothing stays resident"
+    );
 }
 
 /// R-SRV-7: told to stay, a daemon not the service's drops its idle exit and
@@ -325,7 +454,11 @@ fn r_srv_7_a_daemon_told_to_stay_reads_started_with_or_without_an_idle_window() 
             let c = home.client().await;
             c.stay(Duration::from_secs(5)).await.unwrap();
             let status = c.status().await.unwrap();
-            assert_eq!((status.mode.as_deref(), status.idle_exit_ms), (Some("started"), None), "{idle:?}");
+            assert_eq!(
+                (status.mode.as_deref(), status.idle_exit_ms),
+                (Some("started"), None),
+                "{idle:?}"
+            );
             c.stop(false).await.unwrap();
         });
         daemon.join().unwrap().unwrap();
@@ -365,17 +498,29 @@ fn r_host_1_two_gruntas_starting_at_once_spawn_one_daemon_over_a_stale_socket() 
                 let env = home.env();
                 let spawn = || {
                     spawned.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    daemons.lock().unwrap().push(home.serve(Some(Duration::from_millis(300))));
+                    daemons
+                        .lock()
+                        .unwrap()
+                        .push(home.serve(Some(Duration::from_millis(300))));
                     Ok(None)
                 };
-                rt().block_on(async { daemon::ensure(&env, &home.repo(), "test", false, &spawn).await.map(|c| c.pid) }).unwrap()
+                rt().block_on(async {
+                    daemon::ensure(&env, &home.repo(), "test", false, &spawn)
+                        .await
+                        .map(|c| c.pid)
+                })
+                .unwrap()
             })
         })
         .collect();
     for s in starters {
         assert_eq!(s.join().unwrap(), std::process::id());
     }
-    assert_eq!(spawned.load(std::sync::atomic::Ordering::SeqCst), 1, "one daemon for the two");
+    assert_eq!(
+        spawned.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "one daemon for the two"
+    );
     for d in daemons.lock().unwrap().drain(..) {
         d.join().unwrap().unwrap();
     }
@@ -384,12 +529,26 @@ fn r_host_1_two_gruntas_starting_at_once_spawn_one_daemon_over_a_stale_socket() 
 /// A model that asks to run one bash command, then answers once it has the
 /// result. It runs nothing: were it allowed, the file would be the test's.
 fn runs_bash() -> String {
-    format!("{}\n@touch made-by-the-model\n{}", fake::asks_bash("toolu_01Call", "touch made-by-the-model"), fake::answer("Done."))
+    format!(
+        "{}\n@touch made-by-the-model\n{}",
+        fake::asks_bash("toolu_01Call", "touch made-by-the-model"),
+        fake::answer("Done.")
+    )
 }
 
 fn tool_result(lines: &[StreamLine]) -> Option<(String, bool)> {
     lines.iter().find_map(|l| match l {
-        StreamLine::Log(LogEvent { body: LogBody::ItemCompleted { item: Item::ToolResult { output, is_error, .. }, .. }, .. }) => Some((output.clone(), *is_error)),
+        StreamLine::Log(LogEvent {
+            body:
+                LogBody::ItemCompleted {
+                    item:
+                        Item::ToolResult {
+                            output, is_error, ..
+                        },
+                    ..
+                },
+            ..
+        }) => Some((output.clone(), *is_error)),
         _ => None,
     })
 }
@@ -405,7 +564,14 @@ fn r_host_1_a_p_clients_turn_refuses_what_would_be_asked_as_in_process() {
     let lines = rt.block_on(async {
         let c = home.client().await;
         let (tx, mut rx) = mpsc::channel(1024);
-        let r = tokio::time::timeout(Duration::from_secs(10), c.execute(home.prompt("make a file"), tx)).await.expect("the turn never waits on a person").unwrap().unwrap();
+        let r = tokio::time::timeout(
+            Duration::from_secs(10),
+            c.execute(home.prompt("make a file"), tx),
+        )
+        .await
+        .expect("the turn never waits on a person")
+        .unwrap()
+        .unwrap();
         assert_eq!(r.status, TurnStatus::Completed);
         let mut lines = Vec::new();
         while let Ok(l) = rx.try_recv() {
@@ -413,9 +579,17 @@ fn r_host_1_a_p_clients_turn_refuses_what_would_be_asked_as_in_process() {
         }
         lines
     });
-    assert!(!lines.iter().any(|l| matches!(l, StreamLine::Live(LiveEvent::ApprovalRequested(_)))), "nobody was asked");
+    assert!(
+        !lines
+            .iter()
+            .any(|l| matches!(l, StreamLine::Live(LiveEvent::ApprovalRequested(_)))),
+        "nobody was asked"
+    );
     let (output, is_error) = tool_result(&lines).unwrap();
-    assert!(is_error && output.contains("--permission-mode"), "the in-process refusal, with what would allow it: {output}");
+    assert!(
+        is_error && output.contains("--permission-mode"),
+        "the in-process refusal, with what would allow it: {output}"
+    );
     assert!(!home.repo().join("made-by-the-model").exists());
     drop(rt);
     daemon.join().unwrap().unwrap();
@@ -447,8 +621,19 @@ fn r_host_1_a_request_left_with_no_client_to_answer_it_is_denied() {
     // No client left: the request is denied, the turn ends, and the
     // daemon exits after its window.
     daemon.join().unwrap().unwrap();
-    let events = log::read_events(&log::sessions_dir(&home.env()).unwrap().join(&session).join(log::EVENTS_FILE)).unwrap();
-    assert!(events.iter().any(|e| matches!(e.body, LogBody::TurnCompleted { .. })), "the turn ended");
+    let events = log::read_events(
+        &log::sessions_dir(&home.env())
+            .unwrap()
+            .join(&session)
+            .join(log::EVENTS_FILE),
+    )
+    .unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e.body, LogBody::TurnCompleted { .. })),
+        "the turn ended"
+    );
     let lines: Vec<StreamLine> = events.into_iter().map(StreamLine::Log).collect();
     let (output, is_error) = tool_result(&lines).unwrap();
     assert!(is_error, "{output}");
@@ -489,7 +674,16 @@ fn r_host_2_a_daemon_stops_when_asked_unless_a_turn_runs() {
 /// there when it ran, into `record`.
 fn recorded_start(home: &Home, record: &Path) -> Vec<String> {
     let script = "if [ -e \"$1\" ]; then echo listening; else echo gone; fi >> \"$2\"";
-    ["sh", "-c", script, "sh", &home.socket().display().to_string(), &record.display().to_string()].map(String::from).to_vec()
+    [
+        "sh",
+        "-c",
+        script,
+        "sh",
+        &home.socket().display().to_string(),
+        &record.display().to_string(),
+    ]
+    .map(String::from)
+    .to_vec()
 }
 
 /// The service's daemon — of gruntas `service` — started once the handover
@@ -497,15 +691,30 @@ fn recorded_start(home: &Home, record: &Path) -> Vec<String> {
 fn service_once_started(home: &Home, record: &Path) -> std::thread::JoinHandle<Result<(), String>> {
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     while !record.exists() {
-        assert!(std::time::Instant::now() < deadline, "the service was never started");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the service was never started"
+        );
         std::thread::sleep(Duration::from_millis(2));
     }
     home.serve_as("service", Some(Duration::from_millis(300)), None)
 }
 
 /// `serve`, a handover running `start` in place of the service manager's.
-fn serve_handing(home: &Home, idle: Option<Duration>, start: Vec<String>) -> std::thread::JoinHandle<Result<(), String>> {
-    home.serve_hooked("test", idle, None, Hooks { service_start: Some(start), ..Hooks::default() })
+fn serve_handing(
+    home: &Home,
+    idle: Option<Duration>,
+    start: Vec<String>,
+) -> std::thread::JoinHandle<Result<(), String>> {
+    home.serve_hooked(
+        "test",
+        idle,
+        None,
+        Hooks {
+            service_start: Some(start),
+            ..Hooks::default()
+        },
+    )
 }
 
 /// R-SRV-6: `gruntas server install` while a turn runs tells the daemon to
@@ -534,12 +743,20 @@ fn r_srv_6_a_daemon_running_a_turn_hands_over_once_it_ends() {
             }
         }
         let b = home.client().await;
-        assert_eq!(b.stop(true).await.unwrap_err().code, "host_busy", "install's stop is refused while the turn runs");
+        assert_eq!(
+            b.stop(true).await.unwrap_err().code,
+            "host_busy",
+            "install's stop is refused while the turn runs"
+        );
         b.hand_over(false).await.unwrap();
         assert!(b.status().await.unwrap().takeover_pending);
         assert!(!record.exists(), "not started while the turn runs");
         let r = exec.await.unwrap().unwrap();
-        assert_eq!(r.status, TurnStatus::Completed, "the turn was not interrupted");
+        assert_eq!(
+            r.status,
+            TurnStatus::Completed,
+            "the turn was not interrupted"
+        );
         while let Ok(l) = rx.try_recv() {
             lines.push(l);
         }
@@ -549,7 +766,11 @@ fn r_srv_6_a_daemon_running_a_turn_hands_over_once_it_ends() {
     drop(rt);
     let service = service_once_started(&home, &record);
     daemon.join().unwrap().unwrap();
-    assert_eq!(std::fs::read_to_string(&record).unwrap(), "gone\n", "started once, after the daemon stopped listening");
+    assert_eq!(
+        std::fs::read_to_string(&record).unwrap(),
+        "gone\n",
+        "started once, after the daemon stopped listening"
+    );
     service.join().unwrap().unwrap();
 }
 
@@ -581,13 +802,24 @@ fn r_srv_6_a_client_starting_during_a_handover_connects_to_the_services_daemon()
     let record = home.root.join("started");
     // The service's start: it says so, and the test starts the service's
     // daemon — of gruntas `service` — on that word.
-    let start = ["sh", "-c", "echo > \"$1\"", "sh", &record.display().to_string()].map(String::from).to_vec();
+    let start = [
+        "sh",
+        "-c",
+        "echo > \"$1\"",
+        "sh",
+        &record.display().to_string(),
+    ]
+    .map(String::from)
+    .to_vec();
     let daemon = serve_handing(&home, None, start);
     rt().block_on(async { home.client().await.hand_over(false).await.unwrap() });
     // Handing over: nothing listens, though the socket is still there.
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while std::os::unix::net::UnixStream::connect(home.socket()).is_ok() {
-        assert!(std::time::Instant::now() < deadline, "the daemon never stopped listening");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the daemon never stopped listening"
+        );
         std::thread::sleep(Duration::from_millis(2));
     }
     let spawned = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -600,14 +832,24 @@ fn r_srv_6_a_client_starting_during_a_handover_connects_to_the_services_daemon()
                 Err("a daemon on demand, beside the service's".to_string())
             };
             rt().block_on(async {
-                let c = daemon::ensure(&env, &home.repo(), "test", false, &spawn).await.unwrap();
+                let c = daemon::ensure(&env, &home.repo(), "test", false, &spawn)
+                    .await
+                    .unwrap();
                 c.status().await.unwrap().gruntas_version
             })
         })
     };
     let service = service_once_started(&home, &record);
-    assert_eq!(starter.join().unwrap(), "service", "connected to the service's daemon");
-    assert_eq!(spawned.load(std::sync::atomic::Ordering::SeqCst), 0, "no daemon started on demand");
+    assert_eq!(
+        starter.join().unwrap(),
+        "service",
+        "connected to the service's daemon"
+    );
+    assert_eq!(
+        spawned.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "no daemon started on demand"
+    );
     daemon.join().unwrap().unwrap();
     service.join().unwrap().unwrap();
 }
@@ -618,7 +860,11 @@ fn r_srv_6_a_client_starting_during_a_handover_connects_to_the_services_daemon()
 fn r_srv_6_uninstall_takes_a_pending_handover_back() {
     let home = Home::new("handover-cancel", Some(&slow()));
     let record = home.root.join("started");
-    let daemon = serve_handing(&home, Some(Duration::from_millis(300)), recorded_start(&home, &record));
+    let daemon = serve_handing(
+        &home,
+        Some(Duration::from_millis(300)),
+        recorded_start(&home, &record),
+    );
     let rt = rt();
     rt.block_on(async {
         let a = home.client().await;
@@ -675,8 +921,14 @@ fn r_host_1_a_follower_gets_the_running_turns_frames_and_its_result() {
         let b = home.client_answering(true).await;
         let (btx, mut brx) = mpsc::channel(1024);
         let (ra, rb) = tokio::join!(&mut exec, b.follow(&session, None, btx));
-        let (ra, rb) = (ra.unwrap().unwrap(), rb.unwrap().expect("the turn's result"));
-        assert_eq!((rb.turn_id.as_str(), rb.status), (ra.turn_id.as_str(), TurnStatus::Completed));
+        let (ra, rb) = (
+            ra.unwrap().unwrap(),
+            rb.unwrap().expect("the turn's result"),
+        );
+        assert_eq!(
+            (rb.turn_id.as_str(), rb.status),
+            (ra.turn_id.as_str(), TurnStatus::Completed)
+        );
         let mut b_lines = Vec::new();
         while let Ok(l) = brx.try_recv() {
             b_lines.push(l);
@@ -709,7 +961,10 @@ fn r_proto_1_a_client_in_two_sessions_keeps_their_streams_apart() {
         let b = home.client().await;
         let (ftx, mut frx) = mpsc::channel(1024);
         let (stx, mut srx) = mpsc::channel(1024);
-        let (r1, r2) = tokio::join!(b.follow(&one, None, ftx), b.execute(home.prompt("count again"), stx));
+        let (r1, r2) = tokio::join!(
+            b.follow(&one, None, ftx),
+            b.execute(home.prompt("count again"), stx)
+        );
         let (r1, r2) = (r1.unwrap().unwrap(), r2.unwrap().unwrap());
         assert_ne!(r1.session_id, r2.session_id);
         let drain = |rx: &mut mpsc::Receiver<StreamLine>| {
@@ -720,8 +975,14 @@ fn r_proto_1_a_client_in_two_sessions_keeps_their_streams_apart() {
             v
         };
         let (followed, ran) = (drain(&mut frx), drain(&mut srx));
-        assert!(followed.iter().all(|l| l.session_id() == r1.session_id), "only the followed session's lines");
-        assert!(ran.iter().all(|l| l.session_id() == r2.session_id), "only its own turn's lines");
+        assert!(
+            followed.iter().all(|l| l.session_id() == r1.session_id),
+            "only the followed session's lines"
+        );
+        assert!(
+            ran.iter().all(|l| l.session_id() == r2.session_id),
+            "only its own turn's lines"
+        );
         first.await.unwrap();
     });
     drop(rt);
@@ -740,7 +1001,10 @@ fn r_proto_1_reload_reads_every_hosts_instances_again() {
         c.execute(home.prompt("hi"), tx).await.unwrap().unwrap();
         let before = home.made.load(std::sync::atomic::Ordering::SeqCst);
         c.reload(Some("claude"), None).await.unwrap();
-        assert!(home.made.load(std::sync::atomic::Ordering::SeqCst) > before, "each host's configuration made again");
+        assert!(
+            home.made.load(std::sync::atomic::Ordering::SeqCst) > before,
+            "each host's configuration made again"
+        );
     });
     drop(rt);
     daemon.join().unwrap().unwrap();
@@ -753,7 +1017,12 @@ fn r_proto_1_reload_reads_every_hosts_instances_again() {
 fn r_proto_1_an_interrupt_is_answered_while_the_turns_stream_is_full() {
     // Two thousand words, then held until interrupted, as Claude Code is.
     let interrupted = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","errors":[],"session_id":"{{SESSION}}"}"#;
-    let home = Home::new("full", Some(&format!("@type 2000 0 word\n@await-interrupt\n{interrupted}")));
+    let home = Home::new(
+        "full",
+        Some(&format!(
+            "@type 2000 0 word\n@await-interrupt\n{interrupted}"
+        )),
+    );
     let daemon = home.serve(Some(Duration::from_millis(300)));
     let rt = rt();
     rt.block_on(async {
@@ -770,7 +1039,19 @@ fn r_proto_1_an_interrupt_is_answered_while_the_turns_stream_is_full() {
             _ = &mut exec => panic!("ended early"),
         }
         let (itx, _irx) = mpsc::channel(1);
-        tokio::time::timeout(Duration::from_secs(3), c.execute(Command::Interrupt { session_id: session, origin: None }, itx)).await.expect("answered, not stuck behind the stream").unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            c.execute(
+                Command::Interrupt {
+                    session_id: session,
+                    origin: None,
+                },
+                itx,
+            ),
+        )
+        .await
+        .expect("answered, not stuck behind the stream")
+        .unwrap();
         // Drained, the turn ends interrupted, its lines all there.
         let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
         let r = exec.await.unwrap().unwrap();
@@ -793,11 +1074,16 @@ fn r_host_1_a_remote_client_reconnects_when_its_daemon_goes() {
     rt.block_on(async {
         let (h, st) = (home.clone(), started.clone());
         let spawn: Box<daemon::Spawn<'static>> = Box::new(move || {
-            st.lock().unwrap().push(h.serve(Some(Duration::from_millis(300))));
+            st.lock()
+                .unwrap()
+                .push(h.serve(Some(Duration::from_millis(300))));
             Ok(None)
         });
         let env = home.env();
-        let r = daemon::remote::Remote::connect(Box::new(env), home.repo(), "test".into(), true, spawn).await.unwrap();
+        let r =
+            daemon::remote::Remote::connect(Box::new(env), home.repo(), "test".into(), true, spawn)
+                .await
+                .unwrap();
         let (tx, _rx) = mpsc::channel(1024);
         r.execute(home.prompt("hi"), tx).await.unwrap().unwrap();
         // Stopped under it, as `gruntas host stop --force` does.
@@ -806,13 +1092,21 @@ fn r_host_1_a_remote_client_reconnects_when_its_daemon_goes() {
         drop(other);
         tokio::time::sleep(Duration::from_millis(200)).await;
         let (tx, _rx) = mpsc::channel(1024);
-        let again = r.execute(home.prompt("hi again"), tx).await.unwrap().unwrap();
+        let again = r
+            .execute(home.prompt("hi again"), tx)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(again.status, TurnStatus::Completed);
         assert!(r.take_note().is_some_and(|n| n.contains("reconnected")));
     });
     drop(rt);
     first.join().unwrap().unwrap();
-    assert_eq!(started.lock().unwrap().len(), 1, "the next daemon was started for it");
+    assert_eq!(
+        started.lock().unwrap().len(),
+        1,
+        "the next daemon was started for it"
+    );
     for d in started.lock().unwrap().drain(..) {
         d.join().unwrap().unwrap();
     }
@@ -830,26 +1124,63 @@ fn r_host_1_an_older_daemon_is_replaced_and_a_newer_one_left() {
     rt.block_on(async {
         let (h, st) = (home.clone(), started.clone());
         let spawn: Box<daemon::Spawn<'static>> = Box::new(move || {
-            st.lock().unwrap().push(h.serve_as("0.13.0", Some(Duration::from_millis(300)), None));
+            st.lock()
+                .unwrap()
+                .push(h.serve_as("0.13.0", Some(Duration::from_millis(300)), None));
             Ok(None)
         });
-        let r = daemon::remote::Remote::connect(Box::new(home.env()), home.repo(), "0.13.0".into(), true, spawn).await.unwrap();
+        let r = daemon::remote::Remote::connect(
+            Box::new(home.env()),
+            home.repo(),
+            "0.13.0".into(),
+            true,
+            spawn,
+        )
+        .await
+        .unwrap();
         assert_eq!(r.gruntas_version(), "0.12.1");
         assert!(r.renew().await, "replaced");
         assert_eq!(r.gruntas_version(), "0.13.0");
-        assert!(r.take_note().is_some_and(|n| n.contains("0.12.1") && n.contains("replaced")));
+        assert!(
+            r.take_note()
+                .is_some_and(|n| n.contains("0.12.1") && n.contains("replaced"))
+        );
         assert!(!r.renew().await, "the same gruntas's is left");
         let (tx, _rx) = mpsc::channel(1024);
-        assert_eq!(r.execute(home.prompt("hi"), tx).await.unwrap().unwrap().status, TurnStatus::Completed);
-        assert_eq!(r.status().await.unwrap().background, Some(0), "it counts what runs in the background");
-        let spawn: Box<daemon::Spawn<'static>> = Box::new(|| Err("the daemon runs; none is to be started".into()));
-        let older = daemon::remote::Remote::connect(Box::new(home.env()), home.repo(), "0.12.1".into(), true, spawn).await.unwrap();
+        assert_eq!(
+            r.execute(home.prompt("hi"), tx)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            TurnStatus::Completed
+        );
+        assert_eq!(
+            r.status().await.unwrap().background,
+            Some(0),
+            "it counts what runs in the background"
+        );
+        let spawn: Box<daemon::Spawn<'static>> =
+            Box::new(|| Err("the daemon runs; none is to be started".into()));
+        let older = daemon::remote::Remote::connect(
+            Box::new(home.env()),
+            home.repo(),
+            "0.12.1".into(),
+            true,
+            spawn,
+        )
+        .await
+        .unwrap();
         assert!(!older.renew().await, "a newer daemon is never replaced");
         assert_eq!(older.gruntas_version(), "0.13.0");
     });
     drop(rt);
     old.join().unwrap().unwrap();
-    assert_eq!(started.lock().unwrap().len(), 1, "one daemon of this gruntas started");
+    assert_eq!(
+        started.lock().unwrap().len(),
+        1,
+        "one daemon of this gruntas started"
+    );
     for d in started.lock().unwrap().drain(..) {
         d.join().unwrap().unwrap();
     }
@@ -867,7 +1198,15 @@ fn r_host_1_an_older_daemon_is_not_replaced_while_a_turn_runs() {
         let cmd = home.prompt("hi");
         let turn = async move { busy.execute(cmd, tx).await };
         let spawn: Box<daemon::Spawn<'static>> = Box::new(|| Err("none is to be started".into()));
-        let r = daemon::remote::Remote::connect(Box::new(home.env()), home.repo(), "0.13.0".into(), true, spawn).await.unwrap();
+        let r = daemon::remote::Remote::connect(
+            Box::new(home.env()),
+            home.repo(),
+            "0.13.0".into(),
+            true,
+            spawn,
+        )
+        .await
+        .unwrap();
         let check = async {
             // Under way once its first frame is out.
             rx.recv().await;
@@ -895,11 +1234,33 @@ fn r_proto_1_a_new_sessions_stream_is_bound_by_its_command_and_leave_stops_the_r
         let a = home.client().await;
         // A ran a turn in S, so it follows S.
         let (tx, _rx) = mpsc::channel(1024);
-        let s = a.execute(home.prompt("count"), tx).await.unwrap().unwrap().session_id;
+        let s = a
+            .execute(home.prompt("count"), tx)
+            .await
+            .unwrap()
+            .unwrap()
+            .session_id;
         // B runs another turn in S while A starts a new session.
         let b = home.client().await;
         let resume = |text: &str| match home.prompt(text) {
-            Command::Prompt { model, permission_mode, .. } => Command::Prompt { session_id: Some(s.clone()), text: text.into(), images: Vec::new(), model, permission_mode, toolset: None, effort: None, rollover: None, budget: None, attendance: None, fenced: false, origin: None },
+            Command::Prompt {
+                model,
+                permission_mode,
+                ..
+            } => Command::Prompt {
+                session_id: Some(s.clone()),
+                text: text.into(),
+                images: Vec::new(),
+                model,
+                permission_mode,
+                toolset: None,
+                effort: None,
+                rollover: None,
+                budget: None,
+                attendance: None,
+                fenced: false,
+                origin: None,
+            },
             _ => unreachable!(),
         };
         let (btx, _brx) = mpsc::channel(1024);
@@ -915,7 +1276,10 @@ fn r_proto_1_a_new_sessions_stream_is_bound_by_its_command_and_leave_stops_the_r
         while let Ok(l) = arx.try_recv() {
             lines.push(l);
         }
-        assert!(!lines.is_empty() && lines.iter().all(|l| l.session_id() == r_mine.session_id), "only its own session's lines");
+        assert!(
+            !lines.is_empty() && lines.iter().all(|l| l.session_id() == r_mine.session_id),
+            "only its own session's lines"
+        );
         // S's frames came to A's watch instead; once A leaves S, none do.
         let mut saw_s = false;
         while let Ok(l) = watch.try_recv() {
@@ -961,13 +1325,19 @@ fn r_host_1_following_after_the_replays_last_event_misses_and_repeats_nothing() 
             }
         }
         let session = seen[0].session_id().to_string();
-        let path = log::sessions_dir(&home.env()).unwrap().join(&session).join(log::EVENTS_FILE);
+        let path = log::sessions_dir(&home.env())
+            .unwrap()
+            .join(&session)
+            .join(log::EVENTS_FILE);
         // The replay, then time passes before the attach.
         let drawn = log::read_events(&path).unwrap();
         tokio::time::sleep(Duration::from_millis(150)).await;
         let b = home.client().await;
         let (btx, mut brx) = mpsc::channel(1024);
-        b.follow(&session, drawn.last().map(|e| e.id.as_str()), btx).await.unwrap().unwrap();
+        b.follow(&session, drawn.last().map(|e| e.id.as_str()), btx)
+            .await
+            .unwrap()
+            .unwrap();
         exec.await.unwrap();
         let mut got: Vec<String> = drawn.iter().map(|e| e.id.clone()).collect();
         while let Ok(l) = brx.try_recv() {
@@ -975,7 +1345,11 @@ fn r_host_1_following_after_the_replays_last_event_misses_and_repeats_nothing() 
                 got.push(ev.id);
             }
         }
-        let whole: Vec<String> = log::read_events(&path).unwrap().into_iter().map(|e| e.id).collect();
+        let whole: Vec<String> = log::read_events(&path)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
         assert_eq!(got, whole, "the log, each event once, in order");
     });
     drop(rt);
@@ -995,14 +1369,26 @@ fn r_lag_4_a_remote_let_go_mid_turn_resumes_from_its_cursor_with_no_gap_or_dupli
     let daemon = home.serve_with(Some(Duration::from_millis(300)), Some(kick.clone()));
     let rt = rt();
     rt.block_on(async {
-        let spawn: Box<daemon::Spawn<'static>> = Box::new(|| Err("the daemon runs; none is to be started".into()));
-        let r = daemon::remote::Remote::connect(Box::new(home.env()), home.repo(), "test".into(), true, spawn).await.unwrap();
+        let spawn: Box<daemon::Spawn<'static>> =
+            Box::new(|| Err("the daemon runs; none is to be started".into()));
+        let r = daemon::remote::Remote::connect(
+            Box::new(home.env()),
+            home.repo(),
+            "test".into(),
+            true,
+            spawn,
+        )
+        .await
+        .unwrap();
         let (tx, mut rx) = mpsc::channel(1 << 16);
         let collect = tokio::spawn(async move {
             let (mut typed, mut logged, mut kicked) = (String::new(), Vec::new(), false);
             while let Some(line) = rx.recv().await {
                 match line {
-                    StreamLine::Live(LiveEvent::ItemDelta { delta: Delta::Text { text }, .. }) => {
+                    StreamLine::Live(LiveEvent::ItemDelta {
+                        delta: Delta::Text { text },
+                        ..
+                    }) => {
                         typed.push_str(&text);
                         if !kicked && typed.len() > 200 {
                             kicked = true;
@@ -1015,15 +1401,38 @@ fn r_lag_4_a_remote_let_go_mid_turn_resumes_from_its_cursor_with_no_gap_or_dupli
             }
             (typed, logged, kicked)
         });
-        let result = r.execute(home.prompt("count"), tx).await.expect("the turn resumed on the next connection").expect("and answered");
+        let result = r
+            .execute(home.prompt("count"), tx)
+            .await
+            .expect("the turn resumed on the next connection")
+            .expect("and answered");
         assert_eq!(result.status, TurnStatus::Completed);
         let (typed, logged, kicked) = collect.await.unwrap();
         assert!(kicked, "the connection was let go mid-turn");
-        assert!(r.take_note().is_some_and(|n| n.contains("reconnected")), "on a connection of its own");
-        assert!(typed == answer, "every word once, in order: {} of {} bytes", typed.len(), answer.len());
+        assert!(
+            r.take_note().is_some_and(|n| n.contains("reconnected")),
+            "on a connection of its own"
+        );
+        assert!(
+            typed == answer,
+            "every word once, in order: {} of {} bytes",
+            typed.len(),
+            answer.len()
+        );
         let ids: std::collections::HashSet<&str> = logged.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(ids.len(), logged.len(), "no logged event twice");
-        let finished = logged.iter().filter(|e| matches!(&e.body, LogBody::ItemCompleted { item: Item::AssistantText { .. }, .. })).count();
+        let finished = logged
+            .iter()
+            .filter(|e| {
+                matches!(
+                    &e.body,
+                    LogBody::ItemCompleted {
+                        item: Item::AssistantText { .. },
+                        ..
+                    }
+                )
+            })
+            .count();
         assert_eq!(finished, 1, "the finished item once");
         // Resumed, not run again: the prompt went to the model once.
         assert_eq!(home.prompts(), 1, "the prompt was sent once");
@@ -1041,13 +1450,25 @@ fn r_lag_4_a_remote_let_go_mid_turn_resumes_from_its_cursor_with_no_gap_or_dupli
 fn r_lag_4_a_new_session_prompt_cut_before_its_first_line_is_found_again_by_its_client_ref() {
     use gruntas_harness::host::{HoldAt, hold_turns};
     // Its answer comes a second after it is asked: after the test has seen it asked.
-    let home = Home::new("refind", Some(&format!("@sleep 1\n{}", fake::answer("found again"))));
+    let home = Home::new(
+        "refind",
+        Some(&format!("@sleep 1\n{}", fake::answer("found again"))),
+    );
     let kick = Arc::new(tokio::sync::Notify::new());
     let daemon = home.serve_with(Some(Duration::from_millis(300)), Some(kick.clone()));
     let rt = rt();
     rt.block_on(async {
-        let spawn: Box<daemon::Spawn<'static>> = Box::new(|| Err("the daemon runs; none is to be started".into()));
-        let r = daemon::remote::Remote::connect(Box::new(home.env()), home.repo(), "test".into(), true, spawn).await.unwrap();
+        let spawn: Box<daemon::Spawn<'static>> =
+            Box::new(|| Err("the daemon runs; none is to be started".into()));
+        let r = daemon::remote::Remote::connect(
+            Box::new(home.env()),
+            home.repo(),
+            "test".into(),
+            true,
+            spawn,
+        )
+        .await
+        .unwrap();
         // Accepted, and held before its session is made: no line of it sent.
         let held = hold_turns(HoldAt::Open);
         let (tx, mut rx) = mpsc::channel(1 << 12);
@@ -1063,7 +1484,10 @@ fn r_lag_4_a_new_session_prompt_cut_before_its_first_line_is_found_again_by_its_
             };
         }
         while held.waiting() == 0 {
-            assert!(std::time::Instant::now() < deadline, "the prompt never reached the hold");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the prompt never reached the hold"
+            );
             drive!(Duration::from_millis(5));
         }
         kick.notify_one();
@@ -1072,15 +1496,29 @@ fn r_lag_4_a_new_session_prompt_cut_before_its_first_line_is_found_again_by_its_
         assert!(rx.try_recv().is_err(), "no line came before the cut");
         drop(held);
         while home.prompts() == 0 {
-            assert!(std::time::Instant::now() < deadline, "the model was never asked");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the model was never asked"
+            );
             drive!(Duration::from_millis(5));
         }
-        let result = exec.await.expect("found again, not host_gone").expect("and answered");
+        let result = exec
+            .await
+            .expect("found again, not host_gone")
+            .expect("and answered");
         assert_eq!(result.status, TurnStatus::Completed);
-        assert!(r.take_note().is_some_and(|n| n.contains("reconnected")), "on a connection of its own");
+        assert!(
+            r.take_note().is_some_and(|n| n.contains("reconnected")),
+            "on a connection of its own"
+        );
         let mut started = 0;
         while let Ok(l) = rx.try_recv() {
-            if let StreamLine::Log(LogEvent { body: LogBody::SessionStarted { .. }, session_id, .. }) = l {
+            if let StreamLine::Log(LogEvent {
+                body: LogBody::SessionStarted { .. },
+                session_id,
+                ..
+            }) = l
+            {
                 assert_eq!(session_id, result.session_id);
                 started += 1;
             }
@@ -1105,13 +1543,19 @@ fn r_host_1_a_background_client_does_not_hold_the_daemon_up() {
     let bridge = rt.block_on(async {
         let b = home.background(true).await;
         // Served like any other client while it is on.
-        assert_eq!(b.status().await.unwrap().clients, 0, "and not counted as one");
+        assert_eq!(
+            b.status().await.unwrap().clients,
+            0,
+            "and not counted as one"
+        );
         b
     });
     // It stays connected, its runtime alive, while the daemon goes.
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || tx.send(daemon.join()));
-    let joined = rx.recv_timeout(Duration::from_secs(3)).expect("the daemon exited within 3 s of a background client connecting");
+    let joined = rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("the daemon exited within 3 s of a background client connecting");
     joined.unwrap().unwrap();
     assert!(started.elapsed() < Duration::from_secs(3));
     assert!(!home.socket().exists(), "and took its socket with it");
@@ -1129,8 +1573,14 @@ fn r_host_1_stop_and_status_do_not_count_a_background_client() {
     rt.block_on(async {
         let _bridge = home.background(true).await;
         let a = home.client().await;
-        assert_eq!(a.status().await.unwrap().clients, 1, "the ordinary client alone");
-        a.stop(false).await.expect("no host_in_use for a background client");
+        assert_eq!(
+            a.status().await.unwrap().clients,
+            1,
+            "the ordinary client alone"
+        );
+        a.stop(false)
+            .await
+            .expect("no host_in_use for a background client");
     });
     drop(rt);
     daemon.join().unwrap().unwrap();
@@ -1147,17 +1597,35 @@ fn r_host_1_status_counts_a_sessions_answering_followers() {
     rt.block_on(async {
         let a = home.client_answering(true).await;
         let (tx, _rx) = mpsc::channel(1024);
-        let session = a.execute(home.prompt("hi"), tx).await.unwrap().unwrap().session_id;
+        let session = a
+            .execute(home.prompt("hi"), tx)
+            .await
+            .unwrap()
+            .unwrap()
+            .session_id;
         // `a` ran it, so follows it; a `-p` client attaches too.
         let p = home.client().await;
         let (tx, _prx) = mpsc::channel(1024);
         p.attach(&session, None, tx).await.unwrap();
-        let of = |s: gruntas_harness::protocol::HostStatus| s.sessions.into_iter().find(|x| x.session_id == session).map(|x| (x.clients, x.answering));
-        assert_eq!(of(a.status().await.unwrap()), Some((2, 1)), "one answering follower and one not");
+        let of = |s: gruntas_harness::protocol::HostStatus| {
+            s.sessions
+                .into_iter()
+                .find(|x| x.session_id == session)
+                .map(|x| (x.clients, x.answering))
+        };
+        assert_eq!(
+            of(a.status().await.unwrap()),
+            Some((2, 1)),
+            "one answering follower and one not"
+        );
         let bridge = home.background(true).await;
         let (tx, _brx) = mpsc::channel(1024);
         bridge.attach(&session, None, tx).await.unwrap();
-        assert_eq!(of(a.status().await.unwrap()), Some((3, 2)), "a second answering follower");
+        assert_eq!(
+            of(a.status().await.unwrap()),
+            Some((3, 2)),
+            "a second answering follower"
+        );
     });
     drop(rt);
     daemon.join().unwrap().unwrap();
@@ -1176,22 +1644,59 @@ fn r_host_1_status_running_agrees_with_a_prompt_refused_as_busy() {
     rt.block_on(async {
         let a = home.client().await;
         let (tx, _rx) = mpsc::channel(1024);
-        let s = a.execute(home.prompt("hi"), tx).await.unwrap().unwrap().session_id;
+        let s = a
+            .execute(home.prompt("hi"), tx)
+            .await
+            .unwrap()
+            .unwrap()
+            .session_id;
         let resume = |text: &str| match home.prompt(text) {
-            Command::Prompt { model, permission_mode, .. } => Command::Prompt { session_id: Some(s.clone()), text: text.into(), images: Vec::new(), model, permission_mode, toolset: None, effort: None, rollover: None, budget: None, attendance: None, fenced: false, origin: None },
+            Command::Prompt {
+                model,
+                permission_mode,
+                ..
+            } => Command::Prompt {
+                session_id: Some(s.clone()),
+                text: text.into(),
+                images: Vec::new(),
+                model,
+                permission_mode,
+                toolset: None,
+                effort: None,
+                rollover: None,
+                budget: None,
+                attendance: None,
+                fenced: false,
+                origin: None,
+            },
             _ => unreachable!(),
         };
-        let running = |st: gruntas_harness::protocol::HostStatus| st.sessions.into_iter().find(|x| x.session_id == s).map(|x| x.running);
-        assert_eq!(running(a.status().await.unwrap()), Some(false), "nothing runs between turns");
+        let running = |st: gruntas_harness::protocol::HostStatus| {
+            st.sessions
+                .into_iter()
+                .find(|x| x.session_id == s)
+                .map(|x| x.running)
+        };
+        assert_eq!(
+            running(a.status().await.unwrap()),
+            Some(false),
+            "nothing runs between turns"
+        );
         let b = home.client().await;
-        for (at, logged, window) in [(HoldAt::Start, false, "before its turn.started"), (HoldAt::Result, true, "after its turn.completed")] {
+        for (at, logged, window) in [
+            (HoldAt::Start, false, "before its turn.started"),
+            (HoldAt::Result, true, "after its turn.completed"),
+        ] {
             // The next turn is accepted, and held there.
             let held = hold_turns(at);
             let (tx, mut rx) = mpsc::channel(1024);
             let mut first = Box::pin(a.execute(resume("again"), tx));
             let deadline = std::time::Instant::now() + Duration::from_secs(10);
             while held.waiting() == 0 {
-                assert!(std::time::Instant::now() < deadline, "the turn never reached the hold {window}");
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the turn never reached the hold {window}"
+                );
                 tokio::select! {
                     r = &mut first => panic!("the turn ended before the hold {window}: {r:?}"),
                     () = tokio::time::sleep(Duration::from_millis(5)) => {}
@@ -1201,13 +1706,25 @@ fn r_host_1_status_running_agrees_with_a_prompt_refused_as_busy() {
             // client: waited for when it is to come, else none came.
             let mut seen = (false, false);
             let take = |seen: &mut (bool, bool), l: StreamLine| match l {
-                StreamLine::Log(LogEvent { body: LogBody::TurnStarted { .. }, .. }) => seen.0 = true,
-                StreamLine::Log(LogEvent { body: LogBody::TurnCompleted { .. }, .. }) => seen.1 = true,
+                StreamLine::Log(LogEvent {
+                    body: LogBody::TurnStarted { .. },
+                    ..
+                }) => seen.0 = true,
+                StreamLine::Log(LogEvent {
+                    body: LogBody::TurnCompleted { .. },
+                    ..
+                }) => seen.1 = true,
                 _ => {}
             };
             if logged {
                 while seen != (true, true) {
-                    take(&mut seen, tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.expect("the turn's turn.completed never came").expect("the stream closed first"));
+                    take(
+                        &mut seen,
+                        tokio::time::timeout(Duration::from_secs(10), rx.recv())
+                            .await
+                            .expect("the turn's turn.completed never came")
+                            .expect("the stream closed first"),
+                    );
                 }
             } else {
                 while let Ok(l) = rx.try_recv() {
@@ -1216,25 +1733,46 @@ fn r_host_1_status_running_agrees_with_a_prompt_refused_as_busy() {
                 assert_eq!(seen, (false, false), "held {window}");
             }
             let (btx, _brx) = mpsc::channel(1024);
-            let refused = b.execute(resume("too"), btx).await.expect_err("a second prompt is refused meanwhile");
+            let refused = b
+                .execute(resume("too"), btx)
+                .await
+                .expect_err("a second prompt is refused meanwhile");
             assert_eq!(refused.code, "session_busy", "{window}");
-            assert_eq!(running(b.status().await.unwrap()), Some(true), "status says it runs while a prompt is refused as busy, {window}");
+            assert_eq!(
+                running(b.status().await.unwrap()),
+                Some(true),
+                "status says it runs while a prompt is refused as busy, {window}"
+            );
             drop(held);
             first.await.unwrap().unwrap();
         }
         let (btx, _brx) = mpsc::channel(1024);
-        b.execute(resume("now"), btx).await.expect("a prompt is taken once the turns are over");
-        assert_eq!(running(b.status().await.unwrap()), Some(false), "and not once its command is over");
+        b.execute(resume("now"), btx)
+            .await
+            .expect("a prompt is taken once the turns are over");
+        assert_eq!(
+            running(b.status().await.unwrap()),
+            Some(false),
+            "and not once its command is over"
+        );
     });
     drop(rt);
     daemon.join().unwrap().unwrap();
 }
 
 /// A turn hook's events until `n` have come.
-async fn turn_events(rx: &mut tokio::sync::mpsc::UnboundedReceiver<server::TurnEvent>, n: usize) -> Vec<server::TurnEvent> {
+async fn turn_events(
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<server::TurnEvent>,
+    n: usize,
+) -> Vec<server::TurnEvent> {
     let mut got = Vec::new();
     while got.len() < n {
-        got.push(tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.expect("a turn event came").expect("the hook is open"));
+        got.push(
+            tokio::time::timeout(Duration::from_secs(10), rx.recv())
+                .await
+                .expect("a turn event came")
+                .expect("the hook is open"),
+        );
     }
     got
 }
@@ -1247,16 +1785,37 @@ async fn turn_events(rx: &mut tokio::sync::mpsc::UnboundedReceiver<server::TurnE
 fn r_lag_9_the_turn_hook_is_told_each_sessions_own_turns_and_never_a_subagents() {
     // A survey is the recorded turn of Claude Code running two agents, its
     // control lines and replayed prompt left out; anything else, a plain answer.
-    let raw = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude/recorded/agents_parallel.txt")).unwrap();
-    let printed: Vec<serde_json::Value> = raw.lines().filter_map(|l| l.strip_prefix("<< ")).map(|j| serde_json::from_str(j).unwrap()).collect();
+    let raw = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/claude/recorded/agents_parallel.txt"),
+    )
+    .unwrap();
+    let printed: Vec<serde_json::Value> = raw
+        .lines()
+        .filter_map(|l| l.strip_prefix("<< "))
+        .map(|j| serde_json::from_str(j).unwrap())
+        .collect();
     let init = printed.iter().position(|m| m["subtype"] == "init").unwrap();
     let mut scenario = String::from("@when survey\n");
-    for m in printed[init + 1..].iter().filter(|m| !matches!(m["type"].as_str(), Some("control_request" | "control_response")) && m["isReplay"] != true) {
+    for m in printed[init + 1..].iter().filter(|m| {
+        !matches!(
+            m["type"].as_str(),
+            Some("control_request" | "control_response")
+        ) && m["isReplay"] != true
+    }) {
         scenario.push_str(&format!("{m}\n"));
     }
     let home = Home::new("turns", Some(&scenario));
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let daemon = home.serve_hooked("test", Some(Duration::from_millis(300)), None, Hooks { turns: Some(tx), ..Hooks::default() });
+    let daemon = home.serve_hooked(
+        "test",
+        Some(Duration::from_millis(300)),
+        None,
+        Hooks {
+            turns: Some(tx),
+            ..Hooks::default()
+        },
+    );
     let rt = rt();
     rt.block_on(async {
         let c = home.client().await;
@@ -1294,12 +1853,25 @@ fn r_host_1_status_reports_the_bridged_sessions_only_with_a_supervisor() {
     daemon.join().unwrap().unwrap();
 
     let set = Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
-    let daemon = home.serve_hooked("test", Some(Duration::from_millis(200)), None, Hooks { bridged: Some(set.clone()), ..Hooks::default() });
+    let daemon = home.serve_hooked(
+        "test",
+        Some(Duration::from_millis(200)),
+        None,
+        Hooks {
+            bridged: Some(set.clone()),
+            ..Hooks::default()
+        },
+    );
     rt().block_on(async {
         let c = home.client().await;
         assert_eq!(c.status().await.unwrap().bridged, Some(Vec::new()));
-        set.lock().unwrap().extend(["b".to_string(), "a".to_string()]);
-        assert_eq!(c.status().await.unwrap().bridged, Some(vec!["a".to_string(), "b".to_string()]));
+        set.lock()
+            .unwrap()
+            .extend(["b".to_string(), "a".to_string()]);
+        assert_eq!(
+            c.status().await.unwrap().bridged,
+            Some(vec!["a".to_string(), "b".to_string()])
+        );
     });
     daemon.join().unwrap().unwrap();
 }
@@ -1324,8 +1896,16 @@ fn r_ease_5_a_client_reads_the_pairing_offer_and_an_answer_with_none_waiting_is_
     let signing = gruntas_client::e2e::SigningKey::generate();
     let listed = gruntas_client::e2e::DeviceKey::generate();
     let listed_signing = gruntas_client::e2e::SigningKey::generate();
-    let subject = gruntas_client::device_chain::Subject { kind: gruntas_client::device_chain::Kind::Device, name: "other".into(), os: "Linux".into(), device: listed.public(), signing: listed_signing.public() };
-    let (chain, start) = gruntas_client::device_chain::Chain::start(subject, &listed_signing, None, 1_790_000_000).unwrap();
+    let subject = gruntas_client::device_chain::Subject {
+        kind: gruntas_client::device_chain::Kind::Device,
+        name: "other".into(),
+        os: "Linux".into(),
+        device: listed.public(),
+        signing: listed_signing.public(),
+    };
+    let (chain, start) =
+        gruntas_client::device_chain::Chain::start(subject, &listed_signing, None, 1_790_000_000)
+            .unwrap();
     let id = device.id();
     let secret = signing.secret_bytes().to_vec();
     let introductions = Introductions::new(Box::new(move || {
@@ -1339,11 +1919,22 @@ fn r_ease_5_a_client_reads_the_pairing_offer_and_an_answer_with_none_waiting_is_
             keep: None,
         })
     }));
-    let daemon = home.serve_hooked("test", Some(Duration::from_millis(400)), None, Hooks { introductions: Some(introductions.clone()), ..Hooks::default() });
+    let daemon = home.serve_hooked(
+        "test",
+        Some(Duration::from_millis(400)),
+        None,
+        Hooks {
+            introductions: Some(introductions.clone()),
+            ..Hooks::default()
+        },
+    );
     rt().block_on(async {
         let c = home.client().await;
         assert_eq!(c.pairing_offer().await.unwrap(), None);
-        introductions.deliver(&[DeliveredPairingRequest { id: "prq_1".into(), ..Default::default() }]);
+        introductions.deliver(&[DeliveredPairingRequest {
+            id: "prq_1".into(),
+            ..Default::default()
+        }]);
         let offer = loop {
             if let Some(o) = c.pairing_offer().await.unwrap() {
                 break o;
@@ -1351,7 +1942,10 @@ fn r_ease_5_a_client_reads_the_pairing_offer_and_an_answer_with_none_waiting_is_
             tokio::time::sleep(Duration::from_millis(10)).await;
         };
         assert_eq!(offer.stage, gruntas_harness::protocol::OfferStage::Failed);
-        assert!(offer.note.contains("not on your device list") && offer.code.is_empty(), "{offer:?}");
+        assert!(
+            offer.note.contains("not on your device list") && offer.code.is_empty(),
+            "{offer:?}"
+        );
         let refused = c.pairing_answer(&offer.pairing, true).await.unwrap_err();
         assert_eq!(refused.code, "no_pairing_offer");
     });
@@ -1367,38 +1961,87 @@ fn kt01_activity_registers_persists_across_a_restart_and_prunes_the_dead() {
     use gruntas_harness::protocol::{Activity, PluginHarness, Registration};
     let home = Home::new("activity", None);
     let dir = home.socket().parent().unwrap().to_path_buf();
-    let reg = |id: &str, pid: u32| Activity::Register(Registration { session_id: id.into(), harness: PluginHarness::Claude, harness_pid: Some(pid), config_home: None, cwd: Some("/r".into()), repository: None, transcript_path: None, attendance: None });
+    let reg = |id: &str, pid: u32| {
+        Activity::Register(Registration {
+            session_id: id.into(),
+            harness: PluginHarness::Claude,
+            harness_pid: Some(pid),
+            config_home: None,
+            cwd: Some("/r".into()),
+            repository: None,
+            transcript_path: None,
+            attendance: None,
+        })
+    };
     let ids = |want: &[&str]| {
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         loop {
-            let got: Vec<String> = Registry::load(&dir).sessions().map(|r| r.session_id.clone()).collect();
+            let got: Vec<String> = Registry::load(&dir)
+                .sessions()
+                .map(|r| r.session_id.clone())
+                .collect();
             if got == want {
                 return;
             }
-            assert!(std::time::Instant::now() < deadline, "registrations {got:?}, not {want:?}");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "registrations {got:?}, not {want:?}"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
     };
-    let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+    let mut child = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
     let daemon = home.serve(Some(Duration::from_millis(300)));
     let send = |a: Activity| gruntas_harness::hook::send(&home.socket(), "/r", "test", a);
     send(reg("live", std::process::id())).unwrap();
     send(reg("doomed", child.id())).unwrap();
     ids(&["doomed", "live"]);
     use std::os::unix::fs::PermissionsExt;
-    assert_eq!(std::fs::metadata(dir.join(registry::FILE)).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(
+        std::fs::metadata(dir.join(registry::FILE))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
     // Heavy commands and usage windows are not registrations.
-    send(Activity::HeavyStart { session_id: "live".into(), tool_call_id: "t".into() }).unwrap();
+    send(Activity::HeavyStart {
+        session_id: "live".into(),
+        tool_call_id: "t".into(),
+    })
+    .unwrap();
     daemon.join().unwrap().unwrap();
     child.kill().unwrap();
     child.wait().unwrap();
     // The next daemon starts from the file, and prunes the dead harness's
     // entry with the first activity it takes.
     let daemon = home.serve(Some(Duration::from_millis(300)));
-    send(Activity::HeavyEnd { session_id: "live".into(), tool_call_id: "t".into(), prompt: None }).unwrap();
-    send(Activity::Register(Registration { session_id: "other".into(), harness: PluginHarness::Codex, harness_pid: None, config_home: None, cwd: None, repository: None, transcript_path: None, attendance: None })).unwrap();
+    send(Activity::HeavyEnd {
+        session_id: "live".into(),
+        tool_call_id: "t".into(),
+        prompt: None,
+    })
+    .unwrap();
+    send(Activity::Register(Registration {
+        session_id: "other".into(),
+        harness: PluginHarness::Codex,
+        harness_pid: None,
+        config_home: None,
+        cwd: None,
+        repository: None,
+        transcript_path: None,
+        attendance: None,
+    }))
+    .unwrap();
     ids(&["live", "other"]);
-    send(Activity::Deregister { session_id: "live".into() }).unwrap();
+    send(Activity::Deregister {
+        session_id: "live".into(),
+    })
+    .unwrap();
     ids(&["other"]);
     daemon.join().unwrap().unwrap();
 }

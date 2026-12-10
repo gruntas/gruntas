@@ -3,8 +3,8 @@
 //! foreign ids — (provider, foreign_session_id) for a session, the foreign id
 //! for a message — never an id derived from them.
 
-use crate::{clock, other, StoreError};
-use rusqlite::{params, Connection, OptionalExtension};
+use crate::{StoreError, clock, other};
+use rusqlite::{Connection, OptionalExtension, params};
 
 /// Messages are inserted this many to a transaction, so a long transcript
 /// does not hold the write lock for the whole import.
@@ -161,17 +161,23 @@ impl<'a> Writer<'a> {
     /// violation or a lock, and is retried; anything else is final.
     pub fn ingest(&self, th: &Thread) -> Result<IngestResult, StoreError> {
         if th.worktree.path.is_empty() {
-            return Err(StoreError::Other("store: ingest needs a worktree path".into()));
+            return Err(StoreError::Other(
+                "store: ingest needs a worktree path".into(),
+            ));
         }
         if th.binding.foreign_session_id.is_empty() {
-            return Err(StoreError::Other("store: ingest needs a binding foreign_session_id".into()));
+            return Err(StoreError::Other(
+                "store: ingest needs a binding foreign_session_id".into(),
+            ));
         }
         let now = clock::now_ms();
         let mut total = IngestResult::default();
         let mut last = None;
         for attempt in 0..3 {
             if attempt > 0 {
-                std::thread::sleep(std::time::Duration::from_millis(25 * attempt + (now as u64 % 25)));
+                std::thread::sleep(std::time::Duration::from_millis(
+                    25 * attempt + (now as u64 % 25),
+                ));
             }
             match self.ingest_once(th, now) {
                 Ok(r) => {
@@ -187,9 +193,16 @@ impl<'a> Writer<'a> {
 
     /// Writes one thread and the import cursor it was read up to, so the next
     /// sync starts where this one stopped.
-    pub fn ingest_with_cursor(&self, th: &Thread, key: &str, cursor: &str) -> Result<IngestResult, StoreError> {
+    pub fn ingest_with_cursor(
+        &self,
+        th: &Thread,
+        key: &str,
+        cursor: &str,
+    ) -> Result<IngestResult, StoreError> {
         if key.is_empty() {
-            return Err(StoreError::Other("store: ingest with cursor needs an import_state key".into()));
+            return Err(StoreError::Other(
+                "store: ingest with cursor needs an import_state key".into(),
+            ));
         }
         let res = self.ingest(th)?;
         self.conn
@@ -213,11 +226,24 @@ impl<'a> Writer<'a> {
 
         let tx = self.conn.unchecked_transaction().map_err(e("begin"))?;
         let (worktree_id, inserted) = upsert_worktree(&tx, now, &th.worktree)?;
-        *if inserted { &mut res.worktrees.inserted } else { &mut res.worktrees.skipped } += 1;
+        *if inserted {
+            &mut res.worktrees.inserted
+        } else {
+            &mut res.worktrees.skipped
+        } += 1;
 
-        let (session_id, created) = find_or_create_session(&tx, now, &worktree_id, &session, &th.binding, from_fallback)?;
-        *if created { &mut res.sessions.inserted } else { &mut res.sessions.skipped } += 1;
-        *if created { &mut res.bindings.inserted } else { &mut res.bindings.skipped } += 1;
+        let (session_id, created) =
+            find_or_create_session(&tx, now, &worktree_id, &session, &th.binding, from_fallback)?;
+        *if created {
+            &mut res.sessions.inserted
+        } else {
+            &mut res.sessions.skipped
+        } += 1;
+        *if created {
+            &mut res.bindings.inserted
+        } else {
+            &mut res.bindings.skipped
+        } += 1;
 
         link_parent(&tx, &session_id, th.parent.as_ref())?;
         res.turns = insert_turn_tail(&tx, now, &session_id, &th.turns)?;
@@ -232,15 +258,29 @@ impl<'a> Writer<'a> {
 
     /// Messages not already stored under their foreign id, appended after the
     /// highest sequence, in batches.
-    fn insert_messages(&self, session_id: &str, now: i64, msgs: &[Message]) -> Result<(Count, Count), StoreError> {
+    fn insert_messages(
+        &self,
+        session_id: &str,
+        now: i64,
+        msgs: &[Message],
+    ) -> Result<(Count, Count), StoreError> {
         let mut known: std::collections::HashSet<String> = self
             .conn
-            .prepare("SELECT foreign_id FROM message WHERE session_id = ? AND foreign_id IS NOT NULL")
-            .and_then(|mut s| s.query_map([session_id], |r| r.get::<_, String>(0))?.collect())
+            .prepare(
+                "SELECT foreign_id FROM message WHERE session_id = ? AND foreign_id IS NOT NULL",
+            )
+            .and_then(|mut s| {
+                s.query_map([session_id], |r| r.get::<_, String>(0))?
+                    .collect()
+            })
             .map_err(e("list foreign ids"))?;
         let max_seq: i64 = self
             .conn
-            .query_row("SELECT COALESCE(MAX(seq), -1) FROM message WHERE session_id = ?", [session_id], |r| r.get(0))
+            .query_row(
+                "SELECT COALESCE(MAX(seq), -1) FROM message WHERE session_id = ?",
+                [session_id],
+                |r| r.get(0),
+            )
             .map_err(e("max message seq"))?;
         let (mut messages, mut parts) = (Count::default(), Count::default());
         let mut pending = Vec::new();
@@ -270,7 +310,8 @@ impl<'a> Writer<'a> {
                     )
                     .map_err(e("relink messages"))?;
                 for (fid, turn) in relink {
-                    st.execute(params![session_id, turn, fid]).map_err(e("relink message"))?;
+                    st.execute(params![session_id, turn, fid])
+                        .map_err(e("relink message"))?;
                 }
             }
             tx.commit().map_err(e("commit"))?;
@@ -300,11 +341,18 @@ fn add(total: &mut IngestResult, r: &IngestResult) {
 }
 
 fn upsert_worktree(tx: &Connection, now: i64, wt: &Worktree) -> Result<(String, bool), StoreError> {
-    let found: Option<String> =
-        tx.query_row("SELECT id FROM worktree WHERE path = ?", [&wt.path], |r| r.get(0)).optional().map_err(e("find worktree"))?;
+    let found: Option<String> = tx
+        .query_row("SELECT id FROM worktree WHERE path = ?", [&wt.path], |r| {
+            r.get(0)
+        })
+        .optional()
+        .map_err(e("find worktree"))?;
     if let Some(id) = found {
-        tx.execute("UPDATE worktree SET vcs = ?, name = ?, time_updated = ? WHERE id = ?", params![wt.vcs, wt.name, now, id])
-            .map_err(e("update worktree"))?;
+        tx.execute(
+            "UPDATE worktree SET vcs = ?, name = ?, time_updated = ? WHERE id = ?",
+            params![wt.vcs, wt.name, now, id],
+        )
+        .map_err(e("update worktree"))?;
         return Ok((id, false));
     }
     let id = clock::new_id();
@@ -316,12 +364,27 @@ fn upsert_worktree(tx: &Connection, now: i64, wt: &Worktree) -> Result<(String, 
     Ok((id, true))
 }
 
-fn stored_title_or(tx: &Connection, session_id: &str, incoming: &str, from_fallback: bool) -> Result<String, StoreError> {
-    let stored: String = tx.query_row("SELECT title FROM session WHERE id = ?", [session_id], |r| r.get(0)).map_err(e("read session title"))?;
+fn stored_title_or(
+    tx: &Connection,
+    session_id: &str,
+    incoming: &str,
+    from_fallback: bool,
+) -> Result<String, StoreError> {
+    let stored: String = tx
+        .query_row(
+            "SELECT title FROM session WHERE id = ?",
+            [session_id],
+            |r| r.get(0),
+        )
+        .map_err(e("read session title"))?;
     if !from_fallback && !incoming.trim().is_empty() {
         return Ok(incoming.trim().to_string());
     }
-    Ok(if stored.is_empty() { incoming.to_string() } else { stored })
+    Ok(if stored.is_empty() {
+        incoming.to_string()
+    } else {
+        stored
+    })
 }
 
 /// The session this binding already names, updated; else a new session and
@@ -337,7 +400,10 @@ fn find_or_create_session(
 ) -> Result<(String, bool), StoreError> {
     // Trimmed after the fallback is cut, as Go does: a prompt whose 80th
     // character is a space stores 79.
-    let s = &Session { title: s.title.trim().to_string(), ..s.clone() };
+    let s = &Session {
+        title: s.title.trim().to_string(),
+        ..s.clone()
+    };
     let found: Option<(String, String, String)> = tx
         .query_row(
             "SELECT id, session_id, provider FROM session_binding WHERE provider IN (?, ?) AND foreign_session_id = ? ORDER BY provider = ? DESC LIMIT 1",
@@ -356,7 +422,10 @@ fn find_or_create_session(
         let title = if from_fallback {
             stored_title_or(tx, &id, &s.title, true)?
         } else if s.title.is_empty() {
-            tx.query_row("SELECT title FROM session WHERE id = ?", [&id], |r| r.get(0)).map_err(e("read session title"))?
+            tx.query_row("SELECT title FROM session WHERE id = ?", [&id], |r| {
+                r.get(0)
+            })
+            .map_err(e("read session title"))?
         } else {
             s.title.clone()
         };
@@ -387,8 +456,18 @@ fn new_session_id(tx: &Connection, preferred: &str) -> Result<String, StoreError
     if !clock::is_id(preferred) {
         return Ok(clock::new_id());
     }
-    let taken: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM session WHERE id = ?)", [preferred], |r| r.get(0)).map_err(e("find session id"))?;
-    Ok(if taken { clock::new_id() } else { preferred.to_string() })
+    let taken: bool = tx
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM session WHERE id = ?)",
+            [preferred],
+            |r| r.get(0),
+        )
+        .map_err(e("find session id"))?;
+    Ok(if taken {
+        clock::new_id()
+    } else {
+        preferred.to_string()
+    })
 }
 
 impl Writer<'_> {
@@ -415,8 +494,14 @@ impl Writer<'_> {
 
 /// A subagent's session points at the one that spawned it, once, and only
 /// when that one is already stored.
-fn link_parent(tx: &Connection, session_id: &str, parent: Option<&Binding>) -> Result<(), StoreError> {
-    let Some(parent) = parent.filter(|p| !p.foreign_session_id.is_empty()) else { return Ok(()) };
+fn link_parent(
+    tx: &Connection,
+    session_id: &str,
+    parent: Option<&Binding>,
+) -> Result<(), StoreError> {
+    let Some(parent) = parent.filter(|p| !p.foreign_session_id.is_empty()) else {
+        return Ok(());
+    };
     let parent_id: Option<String> = tx
         .query_row(
             "SELECT session_id FROM session_binding WHERE provider IN (?, ?) AND foreign_session_id = ?",
@@ -427,7 +512,11 @@ fn link_parent(tx: &Connection, session_id: &str, parent: Option<&Binding>) -> R
         .map_err(e("find parent binding"))?;
     match parent_id {
         Some(pid) if pid != session_id => {
-            tx.execute("UPDATE session SET parent_id = ? WHERE id = ? AND parent_id IS NULL", params![pid, session_id]).map_err(e("set parent"))?;
+            tx.execute(
+                "UPDATE session SET parent_id = ? WHERE id = ? AND parent_id IS NULL",
+                params![pid, session_id],
+            )
+            .map_err(e("set parent"))?;
         }
         _ => {}
     }
@@ -435,15 +524,22 @@ fn link_parent(tx: &Connection, session_id: &str, parent: Option<&Binding>) -> R
 }
 
 fn tail(tx: &Connection, table: &str, session_id: &str) -> Result<(usize, i64), StoreError> {
-    tx.query_row(&format!("SELECT COUNT(*), COALESCE(MAX(seq), -1) FROM {table} WHERE session_id = ?"), [session_id], |r| {
-        Ok((r.get::<_, i64>(0)? as usize, r.get::<_, i64>(1)?))
-    })
+    tx.query_row(
+        &format!("SELECT COUNT(*), COALESCE(MAX(seq), -1) FROM {table} WHERE session_id = ?"),
+        [session_id],
+        |r| Ok((r.get::<_, i64>(0)? as usize, r.get::<_, i64>(1)?)),
+    )
     .map_err(e(&format!("count {table}")))
 }
 
 /// Turns already stored are skipped by position, and the last stored one is
 /// refreshed — a transcript that grew may have finished it.
-fn insert_turn_tail(tx: &Connection, now: i64, session_id: &str, turns: &[Turn]) -> Result<Count, StoreError> {
+fn insert_turn_tail(
+    tx: &Connection,
+    now: i64,
+    session_id: &str,
+    turns: &[Turn],
+) -> Result<Count, StoreError> {
     let (have, max_seq) = tail(tx, "turn", session_id)?;
     let skipped = turns.len().min(have);
     if have > 0 && have as i64 == max_seq + 1 && turns.len() >= have {
@@ -461,10 +557,18 @@ fn insert_turn_tail(tx: &Connection, now: i64, session_id: &str, turns: &[Turn])
         )
         .map_err(e("insert turn"))?;
     }
-    Ok(Count { inserted: turns.len() - skipped, skipped })
+    Ok(Count {
+        inserted: turns.len() - skipped,
+        skipped,
+    })
 }
 
-fn insert_event_tail(tx: &Connection, now: i64, session_id: &str, events: &[Event]) -> Result<Count, StoreError> {
+fn insert_event_tail(
+    tx: &Connection,
+    now: i64,
+    session_id: &str,
+    events: &[Event],
+) -> Result<Count, StoreError> {
     let (have, max_seq) = tail(tx, "session_event", session_id)?;
     let skipped = events.len().min(have);
     for (i, ev) in events[skipped..].iter().enumerate() {
@@ -475,14 +579,23 @@ fn insert_event_tail(tx: &Connection, now: i64, session_id: &str, events: &[Even
         )
         .map_err(e("insert event"))?;
     }
-    Ok(Count { inserted: events.len() - skipped, skipped })
+    Ok(Count {
+        inserted: events.len() - skipped,
+        skipped,
+    })
 }
 
 fn none_if_empty(s: &str) -> Option<&str> {
     (!s.is_empty()).then_some(s)
 }
 
-fn insert_message(tx: &Connection, now: i64, session_id: &str, m: &Message, seq: i64) -> Result<usize, StoreError> {
+fn insert_message(
+    tx: &Connection,
+    now: i64,
+    session_id: &str,
+    m: &Message,
+    seq: i64,
+) -> Result<usize, StoreError> {
     let id = clock::new_id();
     let usage = if m.usage.is_empty() { "{}" } else { &m.usage };
     tx.execute(
@@ -506,7 +619,10 @@ fn insert_message(tx: &Connection, now: i64, session_id: &str, m: &Message, seq:
 fn title_fallback(msgs: &[Message]) -> String {
     for m in msgs.iter().filter(|m| m.role == Role::User) {
         for p in m.parts.iter().filter(|p| p.kind == "text") {
-            let text = part_text(&p.data).split_whitespace().collect::<Vec<_>>().join(" ");
+            let text = part_text(&p.data)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
             if !text.is_empty() {
                 return text.chars().take(80).collect();
             }
@@ -516,7 +632,10 @@ fn title_fallback(msgs: &[Message]) -> String {
 }
 
 pub(crate) fn part_text(data: &str) -> String {
-    serde_json::from_str::<serde_json::Value>(data).ok().and_then(|v| v.get("text")?.as_str().map(String::from)).unwrap_or_default()
+    serde_json::from_str::<serde_json::Value>(data)
+        .ok()
+        .and_then(|v| v.get("text")?.as_str().map(String::from))
+        .unwrap_or_default()
 }
 
 /// The title a thread with no title of its own is listed under: its first
@@ -531,7 +650,11 @@ pub fn title_for(msgs: &[Message]) -> String {
 /// (R-VINT-3), and a restore drops the archive's stand-ins the same way
 /// before the log's own messages go back in. The import cursor goes too,
 /// so the next import reads the session afresh.
-pub fn drop_bodies(conn: &Connection, provider: &str, foreign_session_id: &str) -> Result<(), StoreError> {
+pub fn drop_bodies(
+    conn: &Connection,
+    provider: &str,
+    foreign_session_id: &str,
+) -> Result<(), StoreError> {
     let tx = conn.unchecked_transaction().map_err(e("begin"))?;
     let id: Option<String> = tx
         .query_row(
@@ -542,10 +665,16 @@ pub fn drop_bodies(conn: &Connection, provider: &str, foreign_session_id: &str) 
         .optional()
         .map_err(e("find binding"))?;
     if let Some(id) = id {
-        tx.execute("DELETE FROM message WHERE session_id = ?", [&id]).map_err(e("drop messages"))?;
-        tx.execute("DELETE FROM session_event WHERE session_id = ?", [&id]).map_err(e("drop events"))?;
+        tx.execute("DELETE FROM message WHERE session_id = ?", [&id])
+            .map_err(e("drop messages"))?;
+        tx.execute("DELETE FROM session_event WHERE session_id = ?", [&id])
+            .map_err(e("drop events"))?;
     }
-    tx.execute("DELETE FROM import_state WHERE source = ?", [format!("{provider}:{foreign_session_id}")]).map_err(e("drop import state"))?;
+    tx.execute(
+        "DELETE FROM import_state WHERE source = ?",
+        [format!("{provider}:{foreign_session_id}")],
+    )
+    .map_err(e("drop import state"))?;
     tx.commit().map_err(e("commit"))
 }
 
@@ -557,7 +686,11 @@ pub const STAND_IN: &str = "archived:";
 /// Whether a session's rows are still its stub's stand-ins: what a restore
 /// cut short between putting the log back and projecting it leaves, which
 /// the log's own rows must replace, not join. One indexed lookup.
-pub fn holds_stand_ins(conn: &Connection, provider: &str, foreign_session_id: &str) -> Result<bool, StoreError> {
+pub fn holds_stand_ins(
+    conn: &Connection,
+    provider: &str,
+    foreign_session_id: &str,
+) -> Result<bool, StoreError> {
     conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM session_binding b JOIN message m ON m.session_id = b.session_id WHERE b.provider IN (?, ?) AND b.foreign_session_id = ? AND substr(m.foreign_id, 1, ?) = ?)",
         params![provider, crate::former_name(provider), foreign_session_id, STAND_IN.len() as i64, STAND_IN],
@@ -568,10 +701,14 @@ pub fn holds_stand_ins(conn: &Connection, provider: &str, foreign_session_id: &s
 
 /// The cursor an import was last read up to, "" when there is none.
 pub fn read_import_state(conn: &Connection, key: &str) -> Result<String, StoreError> {
-    conn.query_row("SELECT cursor FROM import_state WHERE source = ?", [key], |r| r.get(0))
-        .optional()
-        .map(Option::unwrap_or_default)
-        .map_err(|err| other(&format!("read import state {key:?}"), err))
+    conn.query_row(
+        "SELECT cursor FROM import_state WHERE source = ?",
+        [key],
+        |r| r.get(0),
+    )
+    .optional()
+    .map(Option::unwrap_or_default)
+    .map_err(|err| other(&format!("read import state {key:?}"), err))
 }
 
 #[cfg(test)]
@@ -581,10 +718,28 @@ mod tests {
 
     fn thread(title: &str, texts: &[&str]) -> Thread {
         Thread {
-            worktree: Worktree { path: "/repo".into(), vcs: "git".into(), name: "repo".into() },
-            session: Session { title: title.into(), provider: "anthropic".into(), harness: "claude".into(), ..Session::default() },
-            binding: Binding { provider: "anthropic".into(), harness: "claude".into(), foreign_session_id: "s1".into(), ..Binding::default() },
-            turns: vec![Turn { status: "done".into(), cost_input: 3, ..Turn::default() }],
+            worktree: Worktree {
+                path: "/repo".into(),
+                vcs: "git".into(),
+                name: "repo".into(),
+            },
+            session: Session {
+                title: title.into(),
+                provider: "anthropic".into(),
+                harness: "claude".into(),
+                ..Session::default()
+            },
+            binding: Binding {
+                provider: "anthropic".into(),
+                harness: "claude".into(),
+                foreign_session_id: "s1".into(),
+                ..Binding::default()
+            },
+            turns: vec![Turn {
+                status: "done".into(),
+                cost_input: 3,
+                ..Turn::default()
+            }],
             messages: texts
                 .iter()
                 .enumerate()
@@ -596,7 +751,11 @@ mod tests {
                     usage: String::new(),
                     raw_json: None,
                     turn_seq: None,
-                    parts: vec![Part { kind: "text".into(), data: serde_json::json!({ "text": t }).to_string(), ..Part::default() }],
+                    parts: vec![Part {
+                        kind: "text".into(),
+                        data: serde_json::json!({ "text": t }).to_string(),
+                        ..Part::default()
+                    }],
                 })
                 .collect(),
             ..Thread::default()
@@ -610,19 +769,40 @@ mod tests {
         let conn = crate::open(&env).unwrap();
         let w = Writer::new(&conn);
         let first = w.ingest(&thread("", &["hello   there", "second"])).unwrap();
-        assert_eq!((first.sessions.inserted, first.messages.inserted, first.parts.inserted), (1, 2, 2));
+        assert_eq!(
+            (
+                first.sessions.inserted,
+                first.messages.inserted,
+                first.parts.inserted
+            ),
+            (1, 2, 2)
+        );
         let again = w.ingest(&thread("", &["hello   there", "second"])).unwrap();
-        assert_eq!((again.sessions.skipped, again.messages.inserted, again.messages.skipped), (1, 0, 2));
-        let grown = w.ingest(&thread("", &["hello   there", "second", "third"])).unwrap();
+        assert_eq!(
+            (
+                again.sessions.skipped,
+                again.messages.inserted,
+                again.messages.skipped
+            ),
+            (1, 0, 2)
+        );
+        let grown = w
+            .ingest(&thread("", &["hello   there", "second", "third"]))
+            .unwrap();
         assert_eq!(grown.messages.inserted, 1);
-        let title: String = conn.query_row("SELECT title FROM session", [], |r| r.get(0)).unwrap();
+        let title: String = conn
+            .query_row("SELECT title FROM session", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(title, "hello there");
         // A title the source names replaces the fallback; the fallback never replaces it back.
         w.ingest(&thread("Named", &["hello"])).unwrap();
         w.ingest(&thread("", &["hello"])).unwrap();
-        let title: String = conn.query_row("SELECT title FROM session", [], |r| r.get(0)).unwrap();
+        let title: String = conn
+            .query_row("SELECT title FROM session", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(title, "Named");
-        w.ingest_with_cursor(&thread("Named", &["hello"]), "claude:/x", "42").unwrap();
+        w.ingest_with_cursor(&thread("Named", &["hello"]), "claude:/x", "42")
+            .unwrap();
         assert_eq!(read_import_state(&conn, "claude:/x").unwrap(), "42");
         assert_eq!(read_import_state(&conn, "nope").unwrap(), "");
     }
@@ -640,7 +820,10 @@ mod tests {
         th.messages[0].parts.clear();
         Writer::new(&conn).ingest(&th).unwrap();
         assert!(holds_stand_ins(&conn, "anthropic", "s1").unwrap());
-        assert!(!holds_stand_ins(&conn, "anthropic", "s2").unwrap(), "another session's are not this one's");
+        assert!(
+            !holds_stand_ins(&conn, "anthropic", "s2").unwrap(),
+            "another session's are not this one's"
+        );
         drop_bodies(&conn, "anthropic", "s1").unwrap();
         assert!(!holds_stand_ins(&conn, "anthropic", "s1").unwrap());
     }
@@ -659,7 +842,13 @@ mod tests {
         th.session.id = log_id.into();
         w.ingest(&th).unwrap();
         w.ingest(&th).unwrap();
-        let ids: Vec<String> = conn.prepare("SELECT id FROM session").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        let ids: Vec<String> = conn
+            .prepare("SELECT id FROM session")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
         assert_eq!(ids, [log_id], "one session, under the source's id");
 
         for (foreign, id) in [("s2", "ses_not-ours"), ("s3", log_id)] {
@@ -667,8 +856,17 @@ mod tests {
             other.binding.foreign_session_id = foreign.into();
             other.session.id = id.into();
             w.ingest(&other).unwrap();
-            let stored: String = conn.query_row("SELECT session_id FROM session_binding WHERE foreign_session_id = ?", [foreign], |r| r.get(0)).unwrap();
-            assert!(clock::is_id(&stored) && stored != id, "{foreign}: minted, not {id:?}");
+            let stored: String = conn
+                .query_row(
+                    "SELECT session_id FROM session_binding WHERE foreign_session_id = ?",
+                    [foreign],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(
+                clock::is_id(&stored) && stored != id,
+                "{foreign}: minted, not {id:?}"
+            );
         }
     }
 
@@ -681,25 +879,67 @@ mod tests {
         let conn = crate::open(&env).unwrap();
         let w = Writer::new(&conn);
         let mut old = thread("before", &["hi"]);
-        (old.session.harness, old.binding.provider, old.binding.harness) = ("krowk".into(), "krowk".into(), "krowk".into());
+        (
+            old.session.harness,
+            old.binding.provider,
+            old.binding.harness,
+        ) = ("krowk".into(), "krowk".into(), "krowk".into());
         w.ingest(&old).unwrap();
         let mut now = old.clone();
-        (now.session.harness, now.binding.provider, now.binding.harness) = ("gruntas".into(), "gruntas".into(), "gruntas".into());
+        (
+            now.session.harness,
+            now.binding.provider,
+            now.binding.harness,
+        ) = ("gruntas".into(), "gruntas".into(), "gruntas".into());
         w.ingest(&now).unwrap();
-        let rows: Vec<(String, String)> = conn.prepare("SELECT provider, harness FROM session_binding").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
-        assert_eq!(rows, [("gruntas".to_string(), "gruntas".to_string())], "renamed in place, not stored twice");
+        let rows: Vec<(String, String)> = conn
+            .prepare("SELECT provider, harness FROM session_binding")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            rows,
+            [("gruntas".to_string(), "gruntas".to_string())],
+            "renamed in place, not stored twice"
+        );
 
         let mut older = thread("older", &["hey"]);
         older.binding.foreign_session_id = "s9".into();
-        (older.session.harness, older.binding.provider, older.binding.harness) = ("krowk".into(), "krowk".into(), "krowk".into());
+        (
+            older.session.harness,
+            older.binding.provider,
+            older.binding.harness,
+        ) = ("krowk".into(), "krowk".into(), "krowk".into());
         w.ingest(&older).unwrap();
         let listed = crate::list_sessions(&conn, "gruntas", "", -1).unwrap();
         assert_eq!(listed.len(), 2, "--harness gruntas lists both");
-        assert!(listed.iter().all(|r| r.harness == "gruntas"), "and reads krowk as gruntas: {listed:?}");
-        assert_eq!(crate::list_sessions(&conn, "krowk", "", -1).unwrap().len(), 2, "the old name is the same harness");
-        let id = listed.iter().find(|r| r.foreign_session_id == "s9").unwrap().id.clone();
+        assert!(
+            listed.iter().all(|r| r.harness == "gruntas"),
+            "and reads krowk as gruntas: {listed:?}"
+        );
+        assert_eq!(
+            crate::list_sessions(&conn, "krowk", "", -1).unwrap().len(),
+            2,
+            "the old name is the same harness"
+        );
+        let id = listed
+            .iter()
+            .find(|r| r.foreign_session_id == "s9")
+            .unwrap()
+            .id
+            .clone();
         let detail = crate::load_session_detail(&conn, &id).unwrap().session;
-        assert_eq!((detail.harness.as_str(), detail.binding_provider.as_str()), ("gruntas", "gruntas"));
-        assert_eq!(crate::foreign_session_id(&conn, &id, "gruntas").unwrap().as_deref(), Some("s9"));
+        assert_eq!(
+            (detail.harness.as_str(), detail.binding_provider.as_str()),
+            ("gruntas", "gruntas")
+        );
+        assert_eq!(
+            crate::foreign_session_id(&conn, &id, "gruntas")
+                .unwrap()
+                .as_deref(),
+            Some("s9")
+        );
     }
 }

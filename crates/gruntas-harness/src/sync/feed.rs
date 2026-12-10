@@ -35,13 +35,13 @@
 //! first poll, from 0, carries every one waiting. The other records are
 //! the store's readers'.
 
-use super::announce::{words, Announcer, FRESH_EVERY};
+use super::announce::{Announcer, FRESH_EVERY, words};
 use super::auto::Config;
 use super::commands::Commands;
 use gruntas_api::state::Kind;
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// The least time between two polls that came back at once: a registry
@@ -62,14 +62,21 @@ const LOOK: Duration = Duration::from_millis(100);
 
 /// Starts the thread; it ends once `stop` is set. It polls only while
 /// `live` says the announcement is up.
-pub(crate) fn spawn(c: Arc<Config>, stop: Arc<AtomicBool>, live: Arc<AtomicBool>, commands: Arc<Commands>) {
+pub(crate) fn spawn(
+    c: Arc<Config>,
+    stop: Arc<AtomicBool>,
+    live: Arc<AtomicBool>,
+    commands: Arc<Commands>,
+) {
     let spawned = std::thread::Builder::new().name("gruntas-feed".into()).spawn(move || {
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| follow(&c, &stop, &live, &commands))).is_err() {
             eprintln!("gruntas: this machine stopped holding the registry's feed: its thread panicked; commands from your other devices come with its presence refresh");
         }
     });
     if let Err(e) = spawned {
-        eprintln!("gruntas: this machine cannot hold the registry's feed: {e}; commands from your other devices come with its presence refresh");
+        eprintln!(
+            "gruntas: this machine cannot hold the registry's feed: {e}; commands from your other devices come with its presence refresh"
+        );
     }
 }
 
@@ -80,7 +87,10 @@ fn follow(c: &Arc<Config>, stop: &AtomicBool, live: &AtomicBool, commands: &Arc<
     let mut said: HashSet<String> = HashSet::new();
     let mut next_at = Instant::now();
     let mut held: Option<(Announcer, Instant)> = None;
-    let ruler = c.socket.parent().and_then(|dir| super::answers::Ruler::spawn(dir.to_path_buf(), c.sessions.clone()));
+    let ruler = c
+        .socket
+        .parent()
+        .and_then(|dir| super::answers::Ruler::spawn(dir.to_path_buf(), c.sessions.clone()));
     loop {
         if !rest_until(next_at, stop) {
             return;
@@ -91,7 +101,10 @@ fn follow(c: &Arc<Config>, stop: &AtomicBool, live: &AtomicBool, commands: &Arc<
         }
         // One client across polls, its connection and the person's id kept,
         // built again every `FRESH_EVERY` and after a failed poll.
-        if held.as_ref().is_none_or(|(_, at)| at.elapsed() >= FRESH_EVERY) {
+        if held
+            .as_ref()
+            .is_none_or(|(_, at)| at.elapsed() >= FRESH_EVERY)
+        {
             match (o.keys)(false) {
                 Ok(a) => held = Some((a, Instant::now())),
                 Err(_) => {
@@ -102,7 +115,9 @@ fn follow(c: &Arc<Config>, stop: &AtomicBool, live: &AtomicBool, commands: &Arc<
                 }
             }
         }
-        let Some((a, _)) = held.as_ref() else { continue };
+        let Some((a, _)) = held.as_ref() else {
+            continue;
+        };
         let asked = Instant::now();
         match a.api.state_feed(since, gruntas_api::state::LONGEST_WAIT) {
             Ok(feed) => {
@@ -121,19 +136,39 @@ fn follow(c: &Arc<Config>, stop: &AtomicBool, live: &AtomicBool, commands: &Arc<
                 said.clear();
                 let empty = feed.commands.is_empty();
                 if let Some(r) = &ruler
-                    && feed.records.iter().map(|r| r.kind).chain(feed.removed.iter().map(|r| r.kind)).any(|k| matches!(k, Kind::Answer | Kind::Retraction | Kind::List))
+                    && feed
+                        .records
+                        .iter()
+                        .map(|r| r.kind)
+                        .chain(feed.removed.iter().map(|r| r.kind))
+                        .any(|k| matches!(k, Kind::Answer | Kind::Retraction | Kind::List))
                 {
                     r.wake();
                 }
                 if !feed.commands.is_empty() {
-                    let host = a.chain.devices().iter().find(|d| d.id() == a.device).map(|d| d.name.clone()).unwrap_or_default();
+                    let host = a
+                        .chain
+                        .devices()
+                        .iter()
+                        .find(|d| d.id() == a.device)
+                        .map(|d| d.name.clone())
+                        .unwrap_or_default();
                     Commands::take(commands, c, a, &host, feed.commands);
                 }
                 // Something came: asked again at once. Nothing came, at
                 // once: no sooner than the least time after the last.
-                let empty = empty && feed.records.is_empty() && feed.removed.is_empty() && !feed.more;
-                let quickest = if feed.next == 0 { QUICKEST } else { QUICKEST_CURSOR };
-                next_at = if empty { asked + quickest } else { Instant::now() };
+                let empty =
+                    empty && feed.records.is_empty() && feed.removed.is_empty() && !feed.more;
+                let quickest = if feed.next == 0 {
+                    QUICKEST
+                } else {
+                    QUICKEST_CURSOR
+                };
+                next_at = if empty {
+                    asked + quickest
+                } else {
+                    Instant::now()
+                };
                 since = feed.next;
             }
             Err(e) => {
@@ -152,7 +187,10 @@ fn follow(c: &Arc<Config>, stop: &AtomicBool, live: &AtomicBool, commands: &Arc<
                 };
                 failed = failed.saturating_add(1);
                 if said.insert(code.clone()) {
-                    eprintln!("gruntas: this machine could not hold the registry's feed: {} ({code}); commands from your other devices come with its presence refresh until it does", words(&e));
+                    eprintln!(
+                        "gruntas: this machine could not hold the registry's feed: {} ({code}); commands from your other devices come with its presence refresh until it does",
+                        words(&e)
+                    );
                 }
                 next_at = Instant::now() + wait;
             }

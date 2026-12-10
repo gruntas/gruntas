@@ -16,25 +16,40 @@ pub fn parse_default_mode(s: &str) -> Result<PermissionMode, String> {
     DEFAULT_MODES
         .into_iter()
         .find(|m| m.name() == s.trim())
-        .ok_or_else(|| format!("defaultMode {:?} is not a value — one of {}", s.trim(), DEFAULT_MODES.map(|m| m.name()).join(", ")))
+        .ok_or_else(|| {
+            format!(
+                "defaultMode {:?} is not a value — one of {}",
+                s.trim(),
+                DEFAULT_MODES.map(|m| m.name()).join(", ")
+            )
+        })
 }
 
 /// `permissions.defaultMode` in a read config.json as written — none when
 /// there is none (or null), which runs as `default`; a value that is no
 /// string as its JSON.
 pub fn default_mode(raw: &Map<String, Value>) -> Option<String> {
-    raw.get("permissions").and_then(|p| p.get("defaultMode")).filter(|v| !v.is_null()).map(|v| v.as_str().map_or_else(|| v.to_string(), String::from))
+    raw.get("permissions")
+        .and_then(|p| p.get("defaultMode"))
+        .filter(|v| !v.is_null())
+        .map(|v| v.as_str().map_or_else(|| v.to_string(), String::from))
 }
 
 /// Writes `permissions.defaultMode`, keeping every other key as it was.
 pub fn set_default_mode(config: &Path, m: PermissionMode) -> Result<Map<String, Value>, String> {
     let mut raw = gruntas_harness::connect::read_config(config)?;
-    let permissions = raw.entry("permissions").or_insert_with(|| Value::Object(Map::new()));
+    let permissions = raw
+        .entry("permissions")
+        .or_insert_with(|| Value::Object(Map::new()));
     let Some(permissions) = permissions.as_object_mut() else {
-        return Err(format!("\"permissions\" in {} is not an object — fix it by hand", config.display()));
+        return Err(format!(
+            "\"permissions\" in {} is not an object — fix it by hand",
+            config.display()
+        ));
     };
     permissions.insert("defaultMode".into(), Value::String(m.name().into()));
-    gruntas_harness::connect::write_config(config, &raw).map_err(|e| format!("{}: {e}", config.display()))?;
+    gruntas_harness::connect::write_config(config, &raw)
+        .map_err(|e| format!("{}: {e}", config.display()))?;
     Ok(raw)
 }
 
@@ -50,21 +65,27 @@ pub fn rollover_name(r: Rollover) -> &'static str {
 /// `rollover` in a read config.json as written — none when there is none
 /// (or null); a value that is no string as its JSON.
 pub fn global_rollover(raw: &Map<String, Value>) -> Option<String> {
-    raw.get("rollover").filter(|v| !v.is_null()).map(|v| v.as_str().map_or_else(|| v.to_string(), String::from))
+    raw.get("rollover")
+        .filter(|v| !v.is_null())
+        .map(|v| v.as_str().map_or_else(|| v.to_string(), String::from))
 }
 
 /// Writes the global `rollover`, keeping every other key as it was.
 pub fn set_rollover(config: &Path, r: Rollover) -> Result<Map<String, Value>, String> {
     let mut raw = gruntas_harness::connect::read_config(config)?;
     raw.insert("rollover".into(), Value::String(rollover_name(r).into()));
-    gruntas_harness::connect::write_config(config, &raw).map_err(|e| format!("{}: {e}", config.display()))?;
+    gruntas_harness::connect::write_config(config, &raw)
+        .map_err(|e| format!("{}: {e}", config.display()))?;
     Ok(raw)
 }
 
 /// The rollover a session started here runs with and where it comes from:
 /// a trusted repository's, else config.json's, else the default. (A
 /// session's own value lives only in its log.)
-pub fn effective_rollover(repo: Option<Rollover>, global: Option<Rollover>) -> (Rollover, &'static str) {
+pub fn effective_rollover(
+    repo: Option<Rollover>,
+    global: Option<Rollover>,
+) -> (Rollover, &'static str) {
     match (repo, global) {
         (Some(r), _) => (r, "repo"),
         (None, Some(r)) => (r, "global"),
@@ -79,8 +100,14 @@ mod tests {
 
     #[test]
     fn rollover_resolves_repo_then_global_then_default() {
-        assert_eq!(effective_rollover(Some(Rollover::Off), Some(Rollover::Auto)), (Rollover::Off, "repo"));
-        assert_eq!(effective_rollover(None, Some(Rollover::Auto)), (Rollover::Auto, "global"));
+        assert_eq!(
+            effective_rollover(Some(Rollover::Off), Some(Rollover::Auto)),
+            (Rollover::Off, "repo")
+        );
+        assert_eq!(
+            effective_rollover(None, Some(Rollover::Auto)),
+            (Rollover::Auto, "global")
+        );
         assert_eq!(effective_rollover(None, None), (Rollover::Offer, "default"));
     }
 
@@ -95,7 +122,10 @@ mod tests {
         assert_eq!(default_mode(&written).as_deref(), Some("unhinged"));
         assert_eq!(global_rollover(&written).as_deref(), Some("off"));
         let raw: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
-        assert_eq!(raw, json!({"tui": {"statusBar": false}, "permissions": {"allow": ["Bash(ls)"], "defaultMode": "unhinged"}, "rolloverOrder": ["a"], "rollover": "off"}));
+        assert_eq!(
+            raw,
+            json!({"tui": {"statusBar": false}, "permissions": {"allow": ["Bash(ls)"], "defaultMode": "unhinged"}, "rolloverOrder": ["a"], "rollover": "off"})
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

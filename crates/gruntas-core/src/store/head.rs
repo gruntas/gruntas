@@ -67,8 +67,15 @@ impl Head {
     /// that the reader holds, with its version. A version above the head's
     /// is newer than the head and fine.
     pub fn compare(&self, served: &[(RecordId, u64)]) -> HeadCheck {
-        let named: BTreeMap<String, u64> = self.records.iter().map(|e| (e.id.clone(), e.version)).collect();
-        let held: BTreeMap<String, (RecordId, u64)> = served.iter().map(|(id, v)| (id.to_string(), (*id, *v))).collect();
+        let named: BTreeMap<String, u64> = self
+            .records
+            .iter()
+            .map(|e| (e.id.clone(), e.version))
+            .collect();
+        let held: BTreeMap<String, (RecordId, u64)> = served
+            .iter()
+            .map(|(id, v)| (id.to_string(), (*id, *v)))
+            .collect();
         let mut check = HeadCheck::default();
         for (id, &want) in &named {
             match held.get(id) {
@@ -77,7 +84,11 @@ impl Head {
                 Some(_) => {}
             }
         }
-        check.unlisted = held.iter().filter(|(id, _)| !named.contains_key(*id)).map(|(_, (rid, _))| *rid).collect();
+        check.unlisted = held
+            .iter()
+            .filter(|(id, _)| !named.contains_key(*id))
+            .map(|(_, (rid, _))| *rid)
+            .collect();
         check
     }
 }
@@ -85,33 +96,64 @@ impl Head {
 /// `head` sealed as the device's head record at `version`, replacing the
 /// sealed bytes `previous` (none at the first). Its records are sorted
 /// and its device is the writer.
-pub fn seal_head(head: &Head, version: u64, previous: Option<&[u8]>, ids: &IdKey, by: &Writer<'_>) -> Result<(RecordId, Sealed), Refusal> {
+pub fn seal_head(
+    head: &Head,
+    version: u64,
+    previous: Option<&[u8]>,
+    ids: &IdKey,
+    by: &Writer<'_>,
+) -> Result<(RecordId, Sealed), Refusal> {
     if head.device != by.device.to_string() {
-        return Err(Refusal::Unreadable("a head is written only by its own device".into()));
+        return Err(Refusal::Unreadable(
+            "a head is written only by its own device".into(),
+        ));
     }
     let mut head = head.clone();
     head.records.sort_by(|a, b| a.id.cmp(&b.id));
     let body = serde_json::to_vec(&head).expect("a head encodes");
     let id = ids.head(&by.device);
-    super::seal(&Write { kind: Kind::Head, id, version, previous, body: &body }, by).map(|s| (id, s))
+    super::seal(
+        &Write {
+            kind: Kind::Head,
+            id,
+            version,
+            previous,
+            body: &body,
+        },
+        by,
+    )
+    .map(|s| (id, s))
 }
 
 /// The head record `stored`, opened against the reader's pin for it and
 /// held to its own device: signed by the device it is about, at the id
 /// the id key gives that device, naming only session and change-log
 /// records.
-pub fn open_head(stored: &Stored, pin: Option<&super::Pin>, ids: &IdKey, r: &Reader<'_>) -> Result<(Head, Opened), Refusal> {
+pub fn open_head(
+    stored: &Stored,
+    pin: Option<&super::Pin>,
+    ids: &IdKey,
+    r: &Reader<'_>,
+) -> Result<(Head, Opened), Refusal> {
     let opened = super::open(stored, pin, r)?;
     if opened.kind != Kind::Head || opened.id != ids.head(&opened.signer) {
         return Err(Refusal::Unreadable("it is not this device's head".into()));
     }
     let head: Head = opened.body()?;
     if head.device != opened.signer.to_string() {
-        return Err(Refusal::Unreadable("the head is about another device than its signer".into()));
+        return Err(Refusal::Unreadable(
+            "the head is about another device than its signer".into(),
+        ));
     }
-    if head.records.iter().any(|e| !matches!(e.kind, Kind::Session | Kind::Changes) || RecordId::parse(&e.id).is_none()) {
-        return Err(Refusal::Unreadable("the head names a record that is not a session or a change-log segment".into()));
+    if head.records.iter().any(|e| {
+        !matches!(e.kind, Kind::Session | Kind::Changes) || RecordId::parse(&e.id).is_none()
+    }) {
+        return Err(Refusal::Unreadable(
+            "the head names a record that is not a session or a change-log segment".into(),
+        ));
     }
-    head.published_at.parse::<jiff::Timestamp>().map_err(|_| Refusal::Unreadable("the head's publish time is not an RFC 3339 time".into()))?;
+    head.published_at.parse::<jiff::Timestamp>().map_err(|_| {
+        Refusal::Unreadable("the head's publish time is not an RFC 3339 time".into())
+    })?;
     Ok((head, opened))
 }

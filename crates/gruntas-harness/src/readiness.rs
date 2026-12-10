@@ -40,16 +40,16 @@
 //! does so in another terminal and tries again at once, and a remembered
 //! "not signed in" would refuse them for a minute for nothing.
 
+use crate::catalog::Listed;
 use crate::claude::auth as claude_auth;
 use crate::codex::auth as codex_auth;
 use crate::connect;
 use crate::engine::EngineError;
-use crate::catalog::Listed;
-use crate::instances::{account_label, kind_label, Asked, Auth, Backend, Registry, Resolved};
+use crate::instances::{Asked, Auth, Backend, Registry, Resolved, account_label, kind_label};
 use crate::keys::{self, Stored};
 use crate::oauth;
 use crate::protocol::{ModelRef, WireApi};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -77,7 +77,10 @@ pub struct Probe {
 impl Probe {
     /// In `dir`, with `VENDOR_TIMEOUT`.
     pub fn at(dir: impl Into<PathBuf>) -> Probe {
-        Probe { dir: dir.into(), within: VENDOR_TIMEOUT }
+        Probe {
+            dir: dir.into(),
+            within: VENDOR_TIMEOUT,
+        }
     }
 }
 
@@ -184,13 +187,40 @@ impl Report {
         let fix = self.fix.clone().unwrap_or_default();
         Some(match &self.readiness {
             Readiness::Ready { .. } | Readiness::Unknown { .. } => return None,
-            Readiness::KeyNotSet { .. } => EngineError::new("not_authenticated", inst.missing_key().unwrap_or(fix)),
-            Readiness::NotInstalled => EngineError::new("backend_not_found", format!("{} was not found — {fix}", inst.backend.as_ref().map(|b| b.binary.as_str()).unwrap_or_default())),
+            Readiness::KeyNotSet { .. } => {
+                EngineError::new("not_authenticated", inst.missing_key().unwrap_or(fix))
+            }
+            Readiness::NotInstalled => EngineError::new(
+                "backend_not_found",
+                format!(
+                    "{} was not found — {fix}",
+                    inst.backend
+                        .as_ref()
+                        .map(|b| b.binary.as_str())
+                        .unwrap_or_default()
+                ),
+            ),
             Readiness::NotSignedIn => match inst.auth {
-                Auth::OAuth { .. } => EngineError::new("not_authenticated", format!("the {name} instance is not signed in — {fix} (a SuperGrok or X Premium subscription)")),
-                _ => EngineError::new("not_authenticated", format!("{} is not signed in for the {name} instance — {fix}", inst.vendor)).with_status(401),
+                Auth::OAuth { .. } => EngineError::new(
+                    "not_authenticated",
+                    format!(
+                        "the {name} instance is not signed in — {fix} (a SuperGrok or X Premium subscription)"
+                    ),
+                ),
+                _ => EngineError::new(
+                    "not_authenticated",
+                    format!(
+                        "{} is not signed in for the {name} instance — {fix}",
+                        inst.vendor
+                    ),
+                )
+                .with_status(401),
             },
-            Readiness::Expired => EngineError::new("not_authenticated", format!("the {name} instance's login has expired and cannot be refreshed — {fix}")).with_status(401),
+            Readiness::Expired => EngineError::new(
+                "not_authenticated",
+                format!("the {name} instance's login has expired and cannot be refreshed — {fix}"),
+            )
+            .with_status(401),
         })
     }
 }
@@ -200,7 +230,8 @@ impl Resolved {
     /// variable is unset. The readiness check is its one caller outside the
     /// wire clients, which keep it as a defensive check of their own.
     pub fn missing_key(&self) -> Option<String> {
-        let keyed = self.auth == Auth::ApiKey || (self.auth == Auth::Vendor && !self.api_key_env.is_empty());
+        let keyed = self.auth == Auth::ApiKey
+            || (self.auth == Auth::Vendor && !self.api_key_env.is_empty());
         if !keyed || !self.api_key.is_empty() {
             return None;
         }
@@ -208,12 +239,26 @@ impl Resolved {
         Some(match &self.stored {
             // A stored reference owns the instance: its variable, not the
             // definition's, is the one to set.
-            Stored::Env(v) => format!("no API key for the {} instance — its stored key is ${v}, which is not set; set {v}, or store another with `{store}` (gruntas does not fall back to ${} for it)", self.name, self.api_key_env),
-            Stored::Command { .. } | Stored::Unreadable(_) => format!("the {} instance's stored key has not been read", self.name),
-            Stored::Literal => format!("the {} instance's stored key is empty — store another with `{store}`", self.name),
+            Stored::Env(v) => format!(
+                "no API key for the {} instance — its stored key is ${v}, which is not set; set {v}, or store another with `{store}` (gruntas does not fall back to ${} for it)",
+                self.name, self.api_key_env
+            ),
+            Stored::Command { .. } | Stored::Unreadable(_) => {
+                format!("the {} instance's stored key has not been read", self.name)
+            }
+            Stored::Literal => format!(
+                "the {} instance's stored key is empty — store another with `{store}`",
+                self.name
+            ),
             // A backend's key is the environment's alone.
-            _ if self.backend.is_some() => format!("no API key for the {} instance — set {}", self.name, self.api_key_env),
-            _ => format!("no API key for the {} instance — set {}, or store one with `{store}`", self.name, self.api_key_env),
+            _ if self.backend.is_some() => format!(
+                "no API key for the {} instance — set {}",
+                self.name, self.api_key_env
+            ),
+            _ => format!(
+                "no API key for the {} instance — set {}, or store one with `{store}`",
+                self.name, self.api_key_env
+            ),
         })
     }
 }
@@ -229,23 +274,39 @@ pub fn local(inst: &Resolved, credentials: &Path) -> Option<Readiness> {
     // A stored key's command is run by `check`, not here: this answers
     // without spawning anything.
     match &inst.stored {
-        Stored::Unreadable(reason) => return Some(Readiness::Unknown { reason: reason.clone() }),
-        Stored::Command { command, .. } if inst.api_key.is_empty() => {
-            return keys::ran(command).map(|_| Readiness::Ready { source: expected_source(inst, credentials) });
+        Stored::Unreadable(reason) => {
+            return Some(Readiness::Unknown {
+                reason: reason.clone(),
+            });
         }
-        Stored::Env(v) if inst.api_key.is_empty() => return Some(Readiness::KeyNotSet { var: v.clone() }),
+        Stored::Command { command, .. } if inst.api_key.is_empty() => {
+            return keys::ran(command).map(|_| Readiness::Ready {
+                source: expected_source(inst, credentials),
+            });
+        }
+        Stored::Env(v) if inst.api_key.is_empty() => {
+            return Some(Readiness::KeyNotSet { var: v.clone() });
+        }
         _ => {}
     }
     if inst.missing_key().is_some() {
-        return Some(Readiness::KeyNotSet { var: inst.api_key_env.clone() });
+        return Some(Readiness::KeyNotSet {
+            var: inst.api_key_env.clone(),
+        });
     }
     match &inst.auth {
-        Auth::ApiKey => Some(Readiness::Ready { source: expected_source(inst, credentials) }),
-        Auth::Keyless => Some(Readiness::Ready { source: "no key".into() }),
+        Auth::ApiKey => Some(Readiness::Ready {
+            source: expected_source(inst, credentials),
+        }),
+        Auth::Keyless => Some(Readiness::Ready {
+            source: "no key".into(),
+        }),
         Auth::OAuth { .. } => Some(oauth_login(inst, credentials)),
         // A keyed backend runs on its key, which is gruntas's to check, not a
         // login the vendor holds.
-        Auth::Vendor if !inst.api_key_env.is_empty() => Some(Readiness::Ready { source: expected_source(inst, credentials) }),
+        Auth::Vendor if !inst.api_key_env.is_empty() => Some(Readiness::Ready {
+            source: expected_source(inst, credentials),
+        }),
         Auth::Vendor => None,
     }
 }
@@ -257,7 +318,9 @@ fn oauth_login(inst: &Resolved, credentials: &Path) -> Readiness {
         Err(e) => Readiness::Unknown { reason: e.message },
         Ok(None) => Readiness::NotSignedIn,
         Ok(Some(s)) if s.expired_for_good(gruntas_store::now_ms()) => Readiness::Expired,
-        Ok(Some(_)) => Readiness::Ready { source: format!("OAuth login in {}", credentials.display()) },
+        Ok(Some(_)) => Readiness::Ready {
+            source: format!("OAuth login in {}", credentials.display()),
+        },
     }
 }
 
@@ -265,15 +328,20 @@ fn oauth_login(inst: &Resolved, credentials: &Path) -> Readiness {
 /// where `probe` says (bounded by its deadline, a "signed in" cached for
 /// `CACHE_FOR`). Blocks for as long as the vendor takes.
 pub fn check(inst: &Resolved, credentials: &Path, probe: &Probe) -> Report {
-    let readiness = local(inst, credentials).unwrap_or_else(|| match (&inst.stored, &inst.backend) {
-        // The one command readiness runs: the person's own, for its key.
-        (Stored::Command { .. }, _) => match keys::materialise(inst) {
-            Ok(_) => Readiness::Ready { source: expected_source(inst, credentials) },
-            Err(e) => Readiness::Unknown { reason: e.message },
-        },
-        (_, Some(b)) => vendor_cached(inst, b, probe),
-        (_, None) => Readiness::Unknown { reason: "no way to check this instance".into() },
-    });
+    let readiness =
+        local(inst, credentials).unwrap_or_else(|| match (&inst.stored, &inst.backend) {
+            // The one command readiness runs: the person's own, for its key.
+            (Stored::Command { .. }, _) => match keys::materialise(inst) {
+                Ok(_) => Readiness::Ready {
+                    source: expected_source(inst, credentials),
+                },
+                Err(e) => Readiness::Unknown { reason: e.message },
+            },
+            (_, Some(b)) => vendor_cached(inst, b, probe),
+            (_, None) => Readiness::Unknown {
+                reason: "no way to check this instance".into(),
+            },
+        });
     report(inst, readiness, credentials)
 }
 
@@ -281,11 +349,24 @@ pub fn check(inst: &Resolved, credentials: &Path, probe: &Probe) -> Report {
 /// one, never their sum. In the order given.
 pub fn check_all(instances: &[&Resolved], credentials: &Path, probe: &Probe) -> Vec<Report> {
     std::thread::scope(|s| {
-        let running: Vec<_> = instances.iter().map(|inst| s.spawn(move || check(inst, credentials, probe))).collect();
+        let running: Vec<_> = instances
+            .iter()
+            .map(|inst| s.spawn(move || check(inst, credentials, probe)))
+            .collect();
         running
             .into_iter()
             .zip(instances)
-            .map(|(h, inst)| h.join().unwrap_or_else(|_| report(inst, Readiness::Unknown { reason: "the check panicked".into() }, credentials)))
+            .map(|(h, inst)| {
+                h.join().unwrap_or_else(|_| {
+                    report(
+                        inst,
+                        Readiness::Unknown {
+                            reason: "the check panicked".into(),
+                        },
+                        credentials,
+                    )
+                })
+            })
             .collect()
     })
 }
@@ -300,7 +381,13 @@ pub async fn check_async(inst: &Resolved, credentials: &Path, probe: &Probe) -> 
     let (inst2, creds, probe) = (inst.clone(), credentials.to_path_buf(), probe.clone());
     match tokio::task::spawn_blocking(move || check(&inst2, &creds, &probe)).await {
         Ok(r) => r,
-        Err(_) => report(inst, Readiness::Unknown { reason: "the check did not finish".into() }, credentials),
+        Err(_) => report(
+            inst,
+            Readiness::Unknown {
+                reason: "the check did not finish".into(),
+            },
+            credentials,
+        ),
     }
 }
 
@@ -347,7 +434,9 @@ pub fn route(
         Some(a) => Some(a),
         None => match &reg.default_model {
             Some(d) => {
-                configured = reg.read_model(d).map_err(|e| EngineError::new("bad_config", format!("config defaultModel: {e}")))?;
+                configured = reg.read_model(d).map_err(|e| {
+                    EngineError::new("bad_config", format!("config defaultModel: {e}"))
+                })?;
                 Some(&configured)
             }
             None => None,
@@ -363,9 +452,19 @@ pub fn route(
         Some(Ok(Asked::Exact(d))) => Some(d.instance),
         _ => None,
     };
-    let preferred: Vec<&str> = current.map(|c| c.instance.as_str()).into_iter().chain(default.as_deref()).filter(|p| cands.iter().any(|c| c.name == *p)).collect();
+    let preferred: Vec<&str> = current
+        .map(|c| c.instance.as_str())
+        .into_iter()
+        .chain(default.as_deref())
+        .filter(|p| cands.iter().any(|c| c.name == *p))
+        .collect();
     let spell = |inst: &Resolved| {
-        reg.model_on(inst, bare, listed).map(|model| ModelRef { instance: inst.name.clone(), model }).map_err(|why| EngineError::new("bad_model", why))
+        reg.model_on(inst, bare, listed)
+            .map(|model| ModelRef {
+                instance: inst.name.clone(),
+                model,
+            })
+            .map_err(|why| EngineError::new("bad_model", why))
     };
     // The first preferred instance ready by its key needs no vendor asked:
     // nothing ranked below it could win.
@@ -375,7 +474,12 @@ pub fn route(
         return spell(inst);
     }
     let locals: Vec<Option<Readiness>> = cands.iter().map(|i| local(i, credentials)).collect();
-    let ask: Vec<&Resolved> = cands.iter().zip(&locals).filter(|(_, l)| l.is_none()).map(|(i, _)| *i).collect();
+    let ask: Vec<&Resolved> = cands
+        .iter()
+        .zip(&locals)
+        .filter(|(_, l)| l.is_none())
+        .map(|(i, _)| *i)
+        .collect();
     let mut answers = check_all(&ask, credentials, probe).into_iter();
     let rows: Vec<(&Resolved, Report)> = cands
         .iter()
@@ -383,19 +487,38 @@ pub fn route(
         .map(|(i, l)| {
             let r = match l {
                 Some(r) => report(i, r, credentials),
-                None => answers.next().unwrap_or_else(|| report(i, Readiness::Unknown { reason: "not asked".into() }, credentials)),
+                None => answers.next().unwrap_or_else(|| {
+                    report(
+                        i,
+                        Readiness::Unknown {
+                            reason: "not asked".into(),
+                        },
+                        credentials,
+                    )
+                }),
             };
             (*i, r)
         })
         .collect();
-    let ready: Vec<&Resolved> = rows.iter().filter(|(_, r)| r.readiness.is_ready()).map(|(i, _)| *i).collect();
-    if let Some(inst) = preferred.iter().find_map(|p| ready.iter().find(|i| i.name == *p)) {
+    let ready: Vec<&Resolved> = rows
+        .iter()
+        .filter(|(_, r)| r.readiness.is_ready())
+        .map(|(i, _)| *i)
+        .collect();
+    if let Some(inst) = preferred
+        .iter()
+        .find_map(|p| ready.iter().find(|i| i.name == *p))
+    {
         return spell(inst);
     }
     // One that could not be checked is a candidate beside the ready ones:
     // a subscription whose check timed out may well be signed in, and a
     // ready key winning over it would be the guess this rule refuses.
-    let unknown: Vec<&Resolved> = rows.iter().filter(|(_, r)| matches!(r.readiness, Readiness::Unknown { .. })).map(|(i, _)| *i).collect();
+    let unknown: Vec<&Resolved> = rows
+        .iter()
+        .filter(|(_, r)| matches!(r.readiness, Readiness::Unknown { .. }))
+        .map(|(i, _)| *i)
+        .collect();
     let pool: Vec<&Resolved> = ready.iter().chain(&unknown).copied().collect();
     let what = crate::instances::serving(bare).0;
     let asked = match bare {
@@ -407,7 +530,9 @@ pub fn route(
         // D4: with no model asked and nothing connected — no account in
         // config.json, and the implicit `claude` and `codex` not ready — the
         // one line; an account the person connected says what it needs.
-        [] if bare.is_none() && !cands.iter().any(|i| reg.configured.contains(&i.name)) => Err(EngineError::new("none_ready", crate::connect::NO_DIRECT_MODELS)),
+        [] if bare.is_none() && !cands.iter().any(|i| reg.configured.contains(&i.name)) => Err(
+            EngineError::new("none_ready", crate::connect::NO_DIRECT_MODELS),
+        ),
         [] => {
             let run: Vec<String> = crate::instances::serving(bare)
                 .1
@@ -420,10 +545,27 @@ pub fn route(
                 Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
                 None => String::new(),
             };
-            let needs: Vec<String> = rows.iter().map(|(i, r)| format!("  {}, {} ({}): {}", i.name, account_label(i), r.readiness.label(), r.fix.clone().unwrap_or_default())).collect();
-            let needs = if needs.is_empty() { String::new() } else { format!(". What each one needs:\n{}", needs.join("\n")) };
+            let needs: Vec<String> = rows
+                .iter()
+                .map(|(i, r)| {
+                    format!(
+                        "  {}, {} ({}): {}",
+                        i.name,
+                        account_label(i),
+                        r.readiness.label(),
+                        r.fix.clone().unwrap_or_default()
+                    )
+                })
+                .collect();
+            let needs = if needs.is_empty() {
+                String::new()
+            } else {
+                format!(". What each one needs:\n{}", needs.join("\n"))
+            };
             let said = match bare {
-                Some(_) => format!("no connected account serves {what} (asked for {asked}) — run {run}, or name the account that runs it: `--model <account>/<id>`"),
+                Some(_) => format!(
+                    "no connected account serves {what} (asked for {asked}) — run {run}, or name the account that runs it: `--model <account>/<id>`"
+                ),
                 None => format!("no connected account is ready to run {asked}"),
             };
             Err(EngineError::new("none_ready", format!("{said}{needs}")))
@@ -432,12 +574,27 @@ pub fn route(
             let picks: Vec<String> = several
                 .iter()
                 .map(|i| {
-                    let m = reg.model_on(i, bare, listed).unwrap_or_else(|_| "<model>".into());
-                    let unchecked = if unknown.iter().any(|u| u.name == i.name) { " (could not be checked — see `gruntas providers list --check`)" } else { "" };
-                    format!("  {}, {}: --model {}/{m}{unchecked}", i.name, account_label(i), i.name)
+                    let m = reg
+                        .model_on(i, bare, listed)
+                        .unwrap_or_else(|_| "<model>".into());
+                    let unchecked = if unknown.iter().any(|u| u.name == i.name) {
+                        " (could not be checked — see `gruntas providers list --check`)"
+                    } else {
+                        ""
+                    };
+                    format!(
+                        "  {}, {}: --model {}/{m}{unchecked}",
+                        i.name,
+                        account_label(i),
+                        i.name
+                    )
                 })
                 .collect();
-            let example = several.iter().find_map(|i| suggested(i)).map(|c| format!(" (e.g. `{c} --default`)")).unwrap_or_default();
+            let example = several
+                .iter()
+                .find_map(|i| suggested(i))
+                .map(|c| format!(" (e.g. `{c} --default`)"))
+                .unwrap_or_default();
             Err(EngineError::new(
                 "ambiguous_model",
                 format!(
@@ -458,24 +615,45 @@ pub fn report(inst: &Resolved, readiness: Readiness, credentials: &Path) -> Repo
         _ => expected_source(inst, credentials),
     };
     let fix = fix(inst, &readiness);
-    Report { instance: inst.name.clone(), kind: inst.kind, label: crate::instances::account_label(inst), readiness, source, fix }
+    Report {
+        instance: inst.name.clone(),
+        kind: inst.kind,
+        label: crate::instances::account_label(inst),
+        readiness,
+        source,
+        fix,
+    }
 }
 
 /// Where the credential would come from, said of an instance that is not
 /// ready, so the person knows which variable or login to look at.
 fn expected_source(inst: &Resolved, credentials: &Path) -> String {
     match &inst.auth {
-        Auth::ApiKey => inst.stored.source().unwrap_or_else(|| format!("env {}", inst.api_key_env)),
+        Auth::ApiKey => inst
+            .stored
+            .source()
+            .unwrap_or_else(|| format!("env {}", inst.api_key_env)),
         Auth::Keyless => "no key".into(),
         Auth::OAuth { .. } => format!("OAuth login in {}", credentials.display()),
-        Auth::Vendor if !inst.api_key_env.is_empty() => format!("{}, handed to {}", inst.stored.source().unwrap_or_else(|| format!("env {}", inst.api_key_env)), inst.vendor),
+        Auth::Vendor if !inst.api_key_env.is_empty() => format!(
+            "{}, handed to {}",
+            inst.stored
+                .source()
+                .unwrap_or_else(|| format!("env {}", inst.api_key_env)),
+            inst.vendor
+        ),
         Auth::Vendor => vendor_login_source(inst, None),
     }
 }
 
 /// "Claude Code's own login in ~/.claude", with what it said when it is one.
 fn vendor_login_source(inst: &Resolved, said: Option<&str>) -> String {
-    let at = inst.backend.as_ref().and_then(|b| b.home.as_ref()).map(|h| format!(" in {}", h.display())).unwrap_or_default();
+    let at = inst
+        .backend
+        .as_ref()
+        .and_then(|b| b.home.as_ref())
+        .map(|h| format!(" in {}", h.display()))
+        .unwrap_or_default();
     match said {
         Some(s) => format!("{}'s own login{at} ({s})", inst.vendor),
         None => format!("{}'s own login{at}", inst.vendor),
@@ -487,15 +665,34 @@ fn fix(inst: &Resolved, r: &Readiness) -> Option<String> {
     Some(match r {
         Readiness::Ready { .. } => return None,
         Readiness::KeyNotSet { var } if inst.backend.is_some() => format!("set {var}"),
-        Readiness::KeyNotSet { var } => format!("set {var}, or store a key with `{}`", connect::connect_command(&inst.name, inst.kind)),
-        Readiness::NotSignedIn | Readiness::Expired if matches!(inst.auth, Auth::OAuth { .. }) => format!("sign in with `{}`", connect::connect_command(&inst.name, inst.kind)),
+        Readiness::KeyNotSet { var } => format!(
+            "set {var}, or store a key with `{}`",
+            connect::connect_command(&inst.name, inst.kind)
+        ),
+        Readiness::NotSignedIn | Readiness::Expired if matches!(inst.auth, Auth::OAuth { .. }) => {
+            format!(
+                "sign in with `{}`",
+                connect::connect_command(&inst.name, inst.kind)
+            )
+        }
         Readiness::NotSignedIn | Readiness::Expired => {
             let own = if codex { "Codex's" } else { "Claude's" };
-            format!("sign in with `{}`, which runs {own} own login", connect::connect_command(&inst.name, inst.kind))
+            format!(
+                "sign in with `{}`, which runs {own} own login",
+                connect::connect_command(&inst.name, inst.kind)
+            )
         }
-        Readiness::NotInstalled if codex => format!("install Codex (https://developers.openai.com/codex), or name the binary with `{} --binary <path>`", connect::connect_command(&inst.name, inst.kind)),
-        Readiness::NotInstalled => format!("install Claude Code (https://claude.com/claude-code), or name the binary with `{} --binary <path>`", connect::connect_command(&inst.name, inst.kind)),
-        Readiness::Unknown { .. } => "see the reason, then run `gruntas providers list --check` again".into(),
+        Readiness::NotInstalled if codex => format!(
+            "install Codex (https://developers.openai.com/codex), or name the binary with `{} --binary <path>`",
+            connect::connect_command(&inst.name, inst.kind)
+        ),
+        Readiness::NotInstalled => format!(
+            "install Claude Code (https://claude.com/claude-code), or name the binary with `{} --binary <path>`",
+            connect::connect_command(&inst.name, inst.kind)
+        ),
+        Readiness::Unknown { .. } => {
+            "see the reason, then run `gruntas providers list --check` again".into()
+        }
     })
 }
 
@@ -505,7 +702,8 @@ fn fix(inst: &Resolved, r: &Readiness) -> Option<String> {
 /// models gruntas cannot tell: routing only ever names those; none for
 /// SuperGrok, which no longer connects (D6).
 fn suggested(i: &Resolved) -> Option<String> {
-    (!matches!(i.kind, "openrouter-api" | "openai-compatible" | "xai-oauth")).then(|| connect::connect_command(&i.name, i.kind))
+    (!matches!(i.kind, "openrouter-api" | "openai-compatible" | "xai-oauth"))
+        .then(|| connect::connect_command(&i.name, i.kind))
 }
 
 /// Vendor answers that said "signed in", by instance, and when.
@@ -516,18 +714,31 @@ static SIGNED_IN: Mutex<Option<HashMap<String, (Instant, String)>>> = Mutex::new
 /// and everything that changes which login the vendor reads. No key value
 /// is in it — a keyed backend never reaches the vendor check.
 fn cache_key(inst: &Resolved, b: &Backend, probe: &Probe) -> String {
-    format!("{}\0{:?}\0{:?}\0{:?}\0{:?}\0{:?}", inst.name, probe.dir, b.path, b.config_dir, b.env, b.args)
+    format!(
+        "{}\0{:?}\0{:?}\0{:?}\0{:?}\0{:?}",
+        inst.name, probe.dir, b.path, b.config_dir, b.env, b.args
+    )
 }
 
 fn vendor_cached(inst: &Resolved, b: &Backend, probe: &Probe) -> Readiness {
     let key = cache_key(inst, b, probe);
-    let known = SIGNED_IN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&key)).filter(|(at, _)| at.elapsed() < CACHE_FOR).map(|(_, s)| s.clone());
+    let known = SIGNED_IN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(&key))
+        .filter(|(at, _)| at.elapsed() < CACHE_FOR)
+        .map(|(_, s)| s.clone());
     if let Some(source) = known {
         return Readiness::Ready { source };
     }
     let r = vendor(inst, b, probe);
     if let Readiness::Ready { source } = &r {
-        SIGNED_IN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(key, (Instant::now(), source.clone()));
+        SIGNED_IN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(HashMap::new)
+            .insert(key, (Instant::now(), source.clone()));
     }
     r
 }
@@ -546,11 +757,15 @@ pub fn forget(instance: &str) {
 /// an email, a plan's owner, the part of a key Codex prints, stay out.
 fn vendor(inst: &Resolved, b: &Backend, probe: &Probe) -> Readiness {
     let said = match inst.wire_api {
-        WireApi::CodexAppServer => codex_auth::signed_in(b, probe).map(|st| (st.logged_in, st.describe())),
+        WireApi::CodexAppServer => {
+            codex_auth::signed_in(b, probe).map(|st| (st.logged_in, st.describe()))
+        }
         _ => claude_auth::status(b, probe).map(|st| (st.logged_in, st.describe())),
     };
     match said {
-        Ok((true, how)) => Readiness::Ready { source: vendor_login_source(inst, Some(&how)) },
+        Ok((true, how)) => Readiness::Ready {
+            source: vendor_login_source(inst, Some(&how)),
+        },
         Ok((false, _)) => Readiness::NotSignedIn,
         Err(reason) => Readiness::Unknown { reason },
     }
@@ -577,14 +792,24 @@ pub(crate) fn probing(cmd: &mut Command, probe: &Probe) -> std::io::Result<std::
 /// terminal at all, so a command that would ask on `/dev/tty` fails at once
 /// rather than drawing a prompt it can never read. Its session's id is its
 /// process group's, so it is stopped the same way.
-fn probing_as(cmd: &mut Command, probe: &Probe, detached: bool) -> std::io::Result<std::process::Child> {
+fn probing_as(
+    cmd: &mut Command,
+    probe: &Probe,
+    detached: bool,
+) -> std::io::Result<std::process::Child> {
     cmd.current_dir(&probe.dir);
     #[cfg(unix)]
     if detached {
         // SAFETY: setsid is async-signal-safe and touches no memory of the
         // parent's; it runs in the child between fork and exec.
         unsafe {
-            std::os::unix::process::CommandExt::pre_exec(cmd, || if libc::setsid() < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+            std::os::unix::process::CommandExt::pre_exec(cmd, || {
+                if libc::setsid() < 0 {
+                    Err(std::io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            });
         }
     } else {
         std::os::unix::process::CommandExt::process_group(cmd, 0);
@@ -641,16 +866,23 @@ pub(crate) fn output_detached(cmd: &mut Command, probe: &Probe) -> std::io::Resu
 
 fn output_as(cmd: &mut Command, probe: &Probe, detached: bool) -> std::io::Result<Option<Output>> {
     use std::io::Read;
-    use std::sync::{mpsc, Arc};
+    use std::sync::{Arc, mpsc};
     let within = probe.within;
-    let mut child = probing_as(cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()), probe, detached)?;
+    let mut child = probing_as(
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+        probe,
+        detached,
+    )?;
     // Each pipe is read into a buffer shared with this thread, and says
     // when it reached its end.
     // Each stream is kept to OUTPUT_CAP: past it stdout is an overflow the
     // check fails on, and stderr is read on and dropped — a vendor's answer
     // and a key are both far smaller, and nothing may grow without bound.
     let overflow = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let drain = |pipe: Option<Box<dyn Read + Send>>, over: Option<Arc<std::sync::atomic::AtomicBool>>| {
+    let drain = |pipe: Option<Box<dyn Read + Send>>,
+                 over: Option<Arc<std::sync::atomic::AtomicBool>>| {
         let buf = Arc::new(Mutex::new(Vec::new()));
         let (done, finished) = mpsc::channel::<()>();
         let into = buf.clone();
@@ -675,8 +907,20 @@ fn output_as(cmd: &mut Command, probe: &Probe, detached: bool) -> std::io::Resul
         });
         (buf, finished)
     };
-    let out = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>), Some(overflow.clone()));
-    let err = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>), None);
+    let out = drain(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+        Some(overflow.clone()),
+    );
+    let err = drain(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+        None,
+    );
     let started = Instant::now();
     loop {
         let gone = match exited(&mut child) {
@@ -699,7 +943,10 @@ fn output_as(cmd: &mut Command, probe: &Probe, detached: bool) -> std::io::Resul
         }
         if overflow.load(std::sync::atomic::Ordering::Relaxed) {
             stop(&mut child);
-            return Err(std::io::Error::other(format!("it printed more than {} KiB", OUTPUT_CAP / 1024)));
+            return Err(std::io::Error::other(format!(
+                "it printed more than {} KiB",
+                OUTPUT_CAP / 1024
+            )));
         }
         if started.elapsed() > within {
             stop(&mut child);
@@ -713,14 +960,25 @@ fn output_as(cmd: &mut Command, probe: &Probe, detached: bool) -> std::io::Resul
         // still has its last bytes copied; a leftover holding the pipe is
         // still abandoned. The reader it leaves blocks until that leftover
         // exits — a thread per stuck check, bounded by the signed-in memo.
-        let _ = finished.recv_timeout(within.saturating_sub(started.elapsed()).max(Duration::from_millis(50)));
+        let _ = finished.recv_timeout(
+            within
+                .saturating_sub(started.elapsed())
+                .max(Duration::from_millis(50)),
+        );
         std::mem::take(&mut *buf.lock().unwrap_or_else(|e| e.into_inner()))
     };
     let (stdout, stderr) = (take(out), take(err));
     if overflow.load(std::sync::atomic::Ordering::Relaxed) {
-        return Err(std::io::Error::other(format!("it printed more than {} KiB", OUTPUT_CAP / 1024)));
+        return Err(std::io::Error::other(format!(
+            "it printed more than {} KiB",
+            OUTPUT_CAP / 1024
+        )));
     }
-    Ok(Some(Output { status, stdout, stderr }))
+    Ok(Some(Output {
+        status,
+        stdout,
+        stderr,
+    }))
 }
 
 /// Whether the child has exited, without reaping it: its pid stays its own
@@ -732,7 +990,13 @@ fn exited(child: &mut std::process::Child) -> std::io::Result<bool> {
     // WNOWAIT leaves the child to be reaped by `wait`.
     unsafe {
         let mut info: libc::siginfo_t = std::mem::zeroed();
-        if libc::waitid(libc::P_PID, child.id() as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) != 0 {
+        if libc::waitid(
+            libc::P_PID,
+            child.id() as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        ) != 0
+        {
             return Err(std::io::Error::last_os_error());
         }
         Ok(info.si_pid() != 0)

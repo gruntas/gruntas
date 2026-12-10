@@ -47,7 +47,22 @@ fn ic01_every_presence_case_reads_as_its_form_now_and_without_it_before() {
         });
         assert_eq!(now.form, want, "{}", c["case"]);
         let before: PreviousAnnouncement = serde_json::from_value(c["doc"].clone()).unwrap();
-        assert_eq!((before.device, before.name, before.version, before.online_since_ms), ("d".into(), "n".into(), c["doc"]["version"].as_str().unwrap().into(), 1), "{}", c["case"]);
+        assert_eq!(
+            (
+                before.device,
+                before.name,
+                before.version,
+                before.online_since_ms
+            ),
+            (
+                "d".into(),
+                "n".into(),
+                c["doc"]["version"].as_str().unwrap().into(),
+                1
+            ),
+            "{}",
+            c["case"]
+        );
     }
 }
 
@@ -58,10 +73,28 @@ fn ic01_every_board_case_reads_as_its_history_now_and_without_it_before() {
     assert!(cases.len() >= 4);
     for c in cases {
         let now: Board = serde_json::from_value(c["doc"].clone()).unwrap();
-        let want: Vec<u64> = c["load"].as_array().unwrap().iter().map(|p| p.as_u64().unwrap()).collect();
-        let got: Vec<u64> = now.load_history.iter().map(|s| u64::from(s.percent)).collect();
+        let want: Vec<u64> = c["load"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p.as_u64().unwrap())
+            .collect();
+        let got: Vec<u64> = now
+            .load_history
+            .iter()
+            .map(|s| u64::from(s.percent))
+            .collect();
         assert_eq!(got, want, "{}", c["case"]);
         let before: PreviousBoard = serde_json::from_value(c["doc"].clone()).unwrap();
-        assert_eq!((before.device.as_str(), before.published_at.as_str(), before.sessions.len()), ("d", "2026-11-30T06:00:00Z", 0), "{}", c["case"]);
+        assert_eq!(
+            (
+                before.device.as_str(),
+                before.published_at.as_str(),
+                before.sessions.len()
+            ),
+            ("d", "2026-11-30T06:00:00Z", 0),
+            "{}",
+            c["case"]
+        );
     }
 }

@@ -99,8 +99,12 @@ pub fn wire_of(npm: Option<&str>, shape: Option<&str>) -> Option<WireApi> {
     }
     match npm? {
         "@ai-sdk/openai" => Some(WireApi::OpenaiResponses),
-        p if p == "@ai-sdk/anthropic" || p.ends_with("/anthropic") => Some(WireApi::AnthropicMessages),
-        "@ai-sdk/xai" | "@ai-sdk/openai-compatible" | "@openrouter/ai-sdk-provider" => Some(WireApi::ChatCompletions),
+        p if p == "@ai-sdk/anthropic" || p.ends_with("/anthropic") => {
+            Some(WireApi::AnthropicMessages)
+        }
+        "@ai-sdk/xai" | "@ai-sdk/openai-compatible" | "@openrouter/ai-sdk-provider" => {
+            Some(WireApi::ChatCompletions)
+        }
         _ => None,
     }
 }
@@ -125,7 +129,11 @@ pub fn lookup(raw: &[u8], provider: &str, model: &str) -> Option<ModelInfo> {
             .reasoning_options
             .iter()
             .filter(|o| o.kind == "effort")
-            .flat_map(|o| o.values.iter().filter_map(|v| v.as_str().and_then(Effort::parse)))
+            .flat_map(|o| {
+                o.values
+                    .iter()
+                    .filter_map(|v| v.as_str().and_then(Effort::parse))
+            })
             .collect::<std::collections::BTreeSet<Effort>>()
             .into_iter()
             .collect();
@@ -136,7 +144,10 @@ pub fn lookup(raw: &[u8], provider: &str, model: &str) -> Option<ModelInfo> {
             reasoning: m.reasoning,
             efforts,
             tool_call: m.tool_call,
-            wire_api: wire_of(served.npm.as_deref().or(p.npm.as_deref()), served.shape.as_deref()),
+            wire_api: wire_of(
+                served.npm.as_deref().or(p.npm.as_deref()),
+                served.shape.as_deref(),
+            ),
             images: m.modalities.map(|md| md.input.iter().any(|i| i == "image")),
         })
     };
@@ -147,7 +158,13 @@ pub fn lookup(raw: &[u8], provider: &str, model: &str) -> Option<ModelInfo> {
     // on hash order.
     let mut names: Vec<&String> = top.keys().collect();
     names.sort();
-    names.into_iter().find_map(|n| of(top[n])).map(|info| ModelInfo { wire_api: None, ..info })
+    names
+        .into_iter()
+        .find_map(|n| of(top[n]))
+        .map(|info| ModelInfo {
+            wire_api: None,
+            ..info
+        })
 }
 
 /// One model a provider serves, as the catalog lists it: what choosing a
@@ -195,13 +212,23 @@ struct Modalities {
 
 /// Every model the catalog lists under `provider`, sorted by id.
 pub fn models(raw: &[u8], provider: &str) -> Vec<Listed> {
-    let Ok(top) = serde_json::from_slice::<HashMap<String, &RawValue>>(raw) else { return Vec::new() };
-    let Some(models) = top.get(provider).and_then(|p| serde_json::from_str::<Provider>(p.get()).ok()).and_then(|p| p.models) else { return Vec::new() };
+    let Ok(top) = serde_json::from_slice::<HashMap<String, &RawValue>>(raw) else {
+        return Vec::new();
+    };
+    let Some(models) = top
+        .get(provider)
+        .and_then(|p| serde_json::from_str::<Provider>(p.get()).ok())
+        .and_then(|p| p.models)
+    else {
+        return Vec::new();
+    };
     let mut out: Vec<Listed> = models
         .into_iter()
         .filter_map(|(id, m)| {
             let m: ListedModel = serde_json::from_str(m.get()).ok()?;
-            let text_only = m.modalities.as_ref().is_none_or(|md| md.output.iter().all(|o| o == "text") && md.input.iter().any(|i| i == "text"));
+            let text_only = m.modalities.as_ref().is_none_or(|md| {
+                md.output.iter().all(|o| o == "text") && md.input.iter().any(|i| i == "text")
+            });
             Some(Listed {
                 agentic: m.tool_call && text_only,
                 family: m.family.unwrap_or_default(),
@@ -232,15 +259,33 @@ pub fn cheaper(listed: &[Listed], model: &str) -> Option<String> {
     let price = me.output_price.filter(|p| *p > 0.0)?;
     listed
         .iter()
-        .filter(|m| m.agentic && m.id != me.id && line_of(&m.family) == line_of(&me.family) && m.output_price.is_some_and(|p| p <= price / 2.0))
-        .max_by(|a, b| a.released.cmp(&b.released).then(a.output_price.partial_cmp(&b.output_price).unwrap_or(std::cmp::Ordering::Equal)).then(b.id.cmp(&a.id)))
+        .filter(|m| {
+            m.agentic
+                && m.id != me.id
+                && line_of(&m.family) == line_of(&me.family)
+                && m.output_price.is_some_and(|p| p <= price / 2.0)
+        })
+        .max_by(|a, b| {
+            a.released
+                .cmp(&b.released)
+                .then(
+                    a.output_price
+                        .partial_cmp(&b.output_price)
+                        .unwrap_or(std::cmp::Ordering::Equal),
+                )
+                .then(b.id.cmp(&a.id))
+        })
         .map(|m| m.id.clone())
 }
 
 /// The newest agentic model of `family`: what an alias like Claude Code's
 /// `haiku` (`claude-haiku`) names today.
 pub fn newest(listed: &[Listed], family: &str) -> Option<String> {
-    listed.iter().filter(|m| m.agentic && m.family == family).max_by(|a, b| a.released.cmp(&b.released).then(b.id.cmp(&a.id))).map(|m| m.id.clone())
+    listed
+        .iter()
+        .filter(|m| m.agentic && m.family == family)
+        .max_by(|a, b| a.released.cmp(&b.released).then(b.id.cmp(&a.id)))
+        .map(|m| m.id.clone())
 }
 
 #[cfg(test)]
@@ -270,29 +315,83 @@ mod tests {
     fn r_prov_2_the_catalog_names_each_models_limits_efforts_and_wire_api() {
         let g = lookup(DOC, "openai", "gpt-5.4").unwrap();
         assert_eq!(g.family.as_deref(), Some("gpt"));
-        assert_eq!((g.context_window, g.max_output, g.reasoning, g.tool_call), (Some(1_050_000), Some(128_000), true, true));
-        assert_eq!(g.efforts, vec![Effort::None, Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh]);
+        assert_eq!(
+            (g.context_window, g.max_output, g.reasoning, g.tool_call),
+            (Some(1_050_000), Some(128_000), true, true)
+        );
+        assert_eq!(
+            g.efforts,
+            vec![
+                Effort::None,
+                Effort::Low,
+                Effort::Medium,
+                Effort::High,
+                Effort::Xhigh
+            ]
+        );
         assert_eq!(g.wire_api, Some(WireApi::OpenaiResponses));
         assert!(!lookup(DOC, "openai", "gpt-4.1").unwrap().reasoning);
-        assert_eq!(lookup(DOC, "xai", "grok-4.7").unwrap().wire_api, Some(WireApi::ChatCompletions));
+        assert_eq!(
+            lookup(DOC, "xai", "grok-4.7").unwrap().wire_api,
+            Some(WireApi::ChatCompletions)
+        );
         let c = lookup(DOC, "anthropic", "claude-opus-5-5").unwrap();
-        assert_eq!((c.wire_api, c.efforts.clone()), (Some(WireApi::AnthropicMessages), vec![Effort::Low, Effort::Max]), "an unknown value is skipped, the rest kept in ladder order");
+        assert_eq!(
+            (c.wire_api, c.efforts.clone()),
+            (
+                Some(WireApi::AnthropicMessages),
+                vec![Effort::Low, Effort::Max]
+            ),
+            "an unknown value is skipped, the rest kept in ladder order"
+        );
         // A model's own package and shape outrank its provider's.
-        assert_eq!(lookup(DOC, "neon", "gpt-5-4-mini").unwrap().wire_api, Some(WireApi::OpenaiResponses));
-        assert_eq!(lookup(DOC, "router", "house").unwrap().family, None, "an empty family is none");
-        assert_eq!(lookup(DOC, "google", "gemini-3").unwrap().wire_api, None, "a wire API gruntas does not speak");
+        assert_eq!(
+            lookup(DOC, "neon", "gpt-5-4-mini").unwrap().wire_api,
+            Some(WireApi::OpenaiResponses)
+        );
+        assert_eq!(
+            lookup(DOC, "router", "house").unwrap().family,
+            None,
+            "an empty family is none"
+        );
+        assert_eq!(
+            lookup(DOC, "google", "gemini-3").unwrap().wire_api,
+            None,
+            "a wire API gruntas does not speak"
+        );
         // The same id under any provider, when its own does not list it —
         // its family and efforts, never its wire API.
         let borrowed = lookup(DOC, "openrouter", "grok-4.7").unwrap();
-        assert_eq!((borrowed.family.as_deref(), borrowed.efforts.len(), borrowed.wire_api), (Some("grok"), 4, None));
+        assert_eq!(
+            (
+                borrowed.family.as_deref(),
+                borrowed.efforts.len(),
+                borrowed.wire_api
+            ),
+            (Some("grok"), 4, None)
+        );
         let reseller = lookup(DOC, "some-gateway", "gpt-5-4-mini").unwrap();
-        assert_eq!((reseller.family.as_deref(), reseller.wire_api), (Some("gpt-mini"), None), "neon's Responses shape is neon's, not this gateway's");
+        assert_eq!(
+            (reseller.family.as_deref(), reseller.wire_api),
+            (Some("gpt-mini"), None),
+            "neon's Responses shape is neon's, not this gateway's"
+        );
         assert_eq!(lookup(DOC, "openai", "nope"), None);
         assert_eq!(lookup(b"not json", "openai", "gpt-5.4"), None);
         let images = |m| lookup(DOC, "openai", m).unwrap().images;
-        assert_eq!((images("gpt-4.1"), images("gpt-text"), images("gpt-5.4")), (Some(true), Some(false), None), "an image input, none, and a catalog that does not say");
-        assert_eq!(wire_of(Some("@ai-sdk/google-vertex/anthropic"), None), Some(WireApi::AnthropicMessages));
-        assert_eq!(wire_of(Some("@ai-sdk/openai"), Some("completions")), Some(WireApi::ChatCompletions));
+        assert_eq!(
+            (images("gpt-4.1"), images("gpt-text"), images("gpt-5.4")),
+            (Some(true), Some(false), None),
+            "an image input, none, and a catalog that does not say"
+        );
+        assert_eq!(
+            wire_of(Some("@ai-sdk/google-vertex/anthropic"), None),
+            Some(WireApi::AnthropicMessages)
+        );
+        assert_eq!(
+            wire_of(Some("@ai-sdk/openai"), Some("completions")),
+            Some(WireApi::ChatCompletions)
+        );
     }
 
     #[test]
@@ -312,13 +411,32 @@ mod tests {
         }}}"#;
         let anthropic = models(doc, "anthropic");
         assert_eq!(anthropic.len(), 5);
-        assert_eq!(cheaper(&anthropic, "claude-opus-5-5").as_deref(), Some("claude-sonnet-5"), "one tier down, not the cheapest there is");
-        assert_eq!(cheaper(&anthropic, "claude-sonnet-5").as_deref(), Some("claude-haiku-4-5"), "the newest at half the price; of one date the first id");
-        assert_eq!(cheaper(&anthropic, "claude-3-haiku"), None, "nothing cheaper: the subagent runs on the parent's model");
+        assert_eq!(
+            cheaper(&anthropic, "claude-opus-5-5").as_deref(),
+            Some("claude-sonnet-5"),
+            "one tier down, not the cheapest there is"
+        );
+        assert_eq!(
+            cheaper(&anthropic, "claude-sonnet-5").as_deref(),
+            Some("claude-haiku-4-5"),
+            "the newest at half the price; of one date the first id"
+        );
+        assert_eq!(
+            cheaper(&anthropic, "claude-3-haiku"),
+            None,
+            "nothing cheaper: the subagent runs on the parent's model"
+        );
         assert_eq!(cheaper(&anthropic, "claude-unknown"), None);
         let openai = models(doc, "openai");
-        assert_eq!(cheaper(&openai, "gpt-6-sol").as_deref(), Some("gpt-6-mini"), "of one date the dearer; never a realtime model or another vendor's line");
-        assert_eq!(newest(&anthropic, "claude-haiku").as_deref(), Some("claude-haiku-4-5"));
+        assert_eq!(
+            cheaper(&openai, "gpt-6-sol").as_deref(),
+            Some("gpt-6-mini"),
+            "of one date the dearer; never a realtime model or another vendor's line"
+        );
+        assert_eq!(
+            newest(&anthropic, "claude-haiku").as_deref(),
+            Some("claude-haiku-4-5")
+        );
         assert_eq!(newest(&anthropic, "claude-fable"), None);
         assert!(models(b"nope", "openai").is_empty() && models(doc, "xai").is_empty());
     }

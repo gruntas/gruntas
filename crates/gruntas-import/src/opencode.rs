@@ -23,13 +23,13 @@
 //! identity fields are string-scanned at the top level of the JSON.
 
 use crate::{
-    check_os, decode_sqlite_cursor, encode_cursor, home_dir, home_path, known_part_type, new_tool_call_part,
-    new_tool_result_part, split_turns, Env, ImportError, ReadResult, Ref, Source, SqliteCursor, TurnCandidate,
-    PART_FILE, PART_PATCH, PART_STEP, PART_TEXT, PART_THINKING,
+    Env, ImportError, PART_FILE, PART_PATCH, PART_STEP, PART_TEXT, PART_THINKING, ReadResult, Ref,
+    Source, SqliteCursor, TurnCandidate, check_os, decode_sqlite_cursor, encode_cursor, home_dir,
+    home_path, known_part_type, new_tool_call_part, new_tool_result_part, split_turns,
 };
 use gruntas_store::{Binding, Message, Part, Role, Session, Thread, Turn, Worktree};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Component, Path, PathBuf};
 
 /// The harness, and the model vendor for a message naming no providerID.
@@ -68,14 +68,21 @@ impl Source for Opencode {
             Ok(p) => p,
             // home_path does not say NotFound by kind; a home that does not
             // exist is the one way it fails for a missing file.
-            Err(ImportError::Other(_)) if !home_dir(env).is_empty() && !Path::new(&home_dir(env)).exists() => {
+            Err(ImportError::Other(_))
+                if !home_dir(env).is_empty() && !Path::new(&home_dir(env)).exists() =>
+            {
                 return Ok(Vec::new());
             }
             Err(e) => return Err(wrap("opencode: resolve database", e)),
         };
         match std::fs::metadata(&db) {
             Ok(_) => {}
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied) => {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                ) =>
+            {
                 return Ok(Vec::new());
             }
             Err(e) => return Err(ImportError::Other(format!("opencode: stat database: {e}"))),
@@ -87,40 +94,70 @@ impl Source for Opencode {
             Err(e) if is_open_missing(&e.to_string()) => return Ok(Vec::new()),
             Err(e) => return Err(ImportError::Other(format!("opencode: list sessions: {e}"))),
         };
-        Ok(ids.into_iter().map(|id| Ref { provider: self.name().into(), id, path: DB_REL.into() }).collect())
+        Ok(ids
+            .into_iter()
+            .map(|id| Ref {
+                provider: self.name().into(),
+                id,
+                path: DB_REL.into(),
+            })
+            .collect())
     }
 
     /// The whole session, whatever the cursor says; the cursor is only
     /// checked. On an error the caller keeps the cursor it had, which the
     /// session has not invalidated.
-    fn read(&self, env: Env, r: &Ref, cursor: &str) -> Result<(Thread, String, ReadResult), ImportError> {
+    fn read(
+        &self,
+        env: Env,
+        r: &Ref,
+        cursor: &str,
+    ) -> Result<(Thread, String, ReadResult), ImportError> {
         decode_sqlite_cursor(cursor).map_err(|e| wrap("opencode", e))?;
-        let rel = if r.path.is_empty() { DB_REL } else { r.path.as_str() };
+        let rel = if r.path.is_empty() {
+            DB_REL
+        } else {
+            r.path.as_str()
+        };
         // The path is a hint naming the one database this source reads,
         // never an arbitrary file to open.
         if rel != DB_REL {
-            return Err(ImportError::Other(format!("opencode: unexpected ref path {rel:?}")));
+            return Err(ImportError::Other(format!(
+                "opencode: unexpected ref path {rel:?}"
+            )));
         }
         let db_path = home_path(env, rel).map_err(|e| wrap("opencode: resolve database", e))?;
-        let db = open_read_only(&db_path).map_err(|e| ImportError::Other(format!("opencode: open {rel}: {e}")))?;
+        let db = open_read_only(&db_path)
+            .map_err(|e| ImportError::Other(format!("opencode: open {rel}: {e}")))?;
         let mut b = Builder::new(r);
-        b.load(&db).map_err(|e| ImportError::Other(format!("opencode: read {}: {e}", r.id)))?;
-        let cursor = encode_cursor(&SqliteCursor { time_updated: b.max_updated });
+        b.load(&db)
+            .map_err(|e| ImportError::Other(format!("opencode: read {}: {e}", r.id)))?;
+        let cursor = encode_cursor(&SqliteCursor {
+            time_updated: b.max_updated,
+        });
         let (th, acc) = b.finish();
         Ok((th, cursor, acc))
     }
 
     /// session.parent_id, in one read-only query.
     fn parents(&self, env: Env, _refs: &[Ref]) -> std::collections::HashMap<String, String> {
-        let Ok(path) = home_path(env, DB_REL) else { return Default::default() };
-        let Ok(db) = open_read_only(&path) else { return Default::default() };
-        db.prepare("SELECT id, parent_id FROM session WHERE parent_id IS NOT NULL AND parent_id != ''")
-            .and_then(|mut st| st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
-            .unwrap_or_default()
+        let Ok(path) = home_path(env, DB_REL) else {
+            return Default::default();
+        };
+        let Ok(db) = open_read_only(&path) else {
+            return Default::default();
+        };
+        db.prepare(
+            "SELECT id, parent_id FROM session WHERE parent_id IS NOT NULL AND parent_id != ''",
+        )
+        .and_then(|mut st| st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+        .unwrap_or_default()
     }
 
     fn unchanged(&self, env: Env, r: &Ref, cursor: &str) -> bool {
-        let Ok(c) = decode_sqlite_cursor(cursor) else { return false };
+        let Ok(c) = decode_sqlite_cursor(cursor) else {
+            return false;
+        };
         c.time_updated > 0 && matches!(changed_since(env, r, c.time_updated), Ok(false))
     }
 }
@@ -146,7 +183,10 @@ pub fn changed_since(env: Env, r: &Ref, since: i64) -> Result<bool, ImportError>
 /// always absolute (home_path), so the bundled build's SQLITE_USE_URI never
 /// sees a `file:` prefix either.
 fn open_read_only(path: &Path) -> rusqlite::Result<Connection> {
-    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+    Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
 }
 
 fn list_sessions(path: &Path) -> rusqlite::Result<Vec<String>> {
@@ -189,7 +229,11 @@ fn bytes(row: &rusqlite::Row, i: usize) -> rusqlite::Result<Vec<u8>> {
 /// A nullable TEXT or BLOB column as text, NULL as empty.
 fn text_or_empty(row: &rusqlite::Row, i: usize) -> rusqlite::Result<String> {
     let v = row.get_ref(i)?;
-    Ok(v.as_bytes_or_null().ok().flatten().map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default())
+    Ok(v.as_bytes_or_null()
+        .ok()
+        .flatten()
+        .map(|b| String::from_utf8_lossy(b).into_owned())
+        .unwrap_or_default())
 }
 
 /// The token classes a turn is costed from, as opencode names them.
@@ -249,14 +293,21 @@ struct PartData {
 /// A JSON object (or null) as Go's struct decode sees it: anything else, or
 /// a named field of the wrong type, fails the whole decode.
 fn object(v: &Value) -> Result<(), String> {
-    if v.is_object() || v.is_null() { Ok(()) } else { Err(format!("cannot decode {} into an object", kind_of(v))) }
+    if v.is_object() || v.is_null() {
+        Ok(())
+    } else {
+        Err(format!("cannot decode {} into an object", kind_of(v)))
+    }
 }
 
 fn str_field(v: &Value, k: &str) -> Result<String, String> {
     match v.get(k) {
         None | Some(Value::Null) => Ok(String::new()),
         Some(Value::String(s)) => Ok(s.clone()),
-        Some(o) => Err(format!("field {k}: cannot decode {} into a string", kind_of(o))),
+        Some(o) => Err(format!(
+            "field {k}: cannot decode {} into a string",
+            kind_of(o)
+        )),
     }
 }
 
@@ -288,7 +339,12 @@ impl PartData {
                 })
             }
         };
-        Ok(PartData { kind: str_field(v, "type")?, tool: str_field(v, "tool")?, call_id: str_field(v, "callID")?, state })
+        Ok(PartData {
+            kind: str_field(v, "type")?,
+            tool: str_field(v, "tool")?,
+            call_id: str_field(v, "callID")?,
+            state,
+        })
     }
 }
 
@@ -350,15 +406,19 @@ impl<'a> Builder<'a> {
             return Err("opencode: ref has no session id".into());
         }
         let row = db
-            .query_row("SELECT project_id, parent_id, directory, title, model FROM session WHERE id = ?1", [id], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                ))
-            })
+            .query_row(
+                "SELECT project_id, parent_id, directory, title, model FROM session WHERE id = ?1",
+                [id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                    ))
+                },
+            )
             .optional()
             .map_err(|e| e.to_string())?;
         let Some((project_id, parent_id, directory, title, model)) = row else {
@@ -372,14 +432,24 @@ impl<'a> Builder<'a> {
         // A project row deleted out from under its session falls back to the
         // session's own directory.
         let (worktree, vcs) = db
-            .query_row("SELECT worktree, vcs FROM project WHERE id = ?1", [&project_id], |row| {
-                Ok((row.get::<_, Option<String>>(0)?, row.get::<_, Option<String>>(1)?))
-            })
+            .query_row(
+                "SELECT worktree, vcs FROM project WHERE id = ?1",
+                [&project_id],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                    ))
+                },
+            )
             .optional()
             .map_err(|e| e.to_string())?
             .unwrap_or_default();
-        (self.worktree_path, self.worktree_vcs) =
-            resolve_worktree(&worktree.unwrap_or_default(), &vcs.unwrap_or_default(), &self.directory);
+        (self.worktree_path, self.worktree_vcs) = resolve_worktree(
+            &worktree.unwrap_or_default(),
+            &vcs.unwrap_or_default(),
+            &self.directory,
+        );
 
         // No data column here, so a 239MB row is one integer until its turn.
         let metas: Vec<MessageMeta> = db
@@ -388,8 +458,14 @@ impl<'a> Builder<'a> {
                    FROM message WHERE session_id = ?1 ORDER BY time_created ASC, rowid ASC",
             )
             .and_then(|mut stmt| {
-                stmt.query_map([id], |row| Ok(MessageMeta { id: row.get(0)?, updated: row.get(2)?, size: row.get(3)? }))?
-                    .collect()
+                stmt.query_map([id], |row| {
+                    Ok(MessageMeta {
+                        id: row.get(0)?,
+                        updated: row.get(2)?,
+                        size: row.get(3)?,
+                    })
+                })?
+                .collect()
             })
             .map_err(|e| e.to_string())?;
         for (i, m) in metas.iter().enumerate() {
@@ -411,8 +487,11 @@ impl<'a> Builder<'a> {
     /// Returns the largest part time_updated under it.
     fn message(&mut self, db: &Connection, n: usize, m: &MessageMeta) -> Result<i64, String> {
         if m.size <= MESSAGE_RAW_LIMIT {
-            let data =
-                db.query_row("SELECT data FROM message WHERE id = ?1", [&m.id], |row| bytes(row, 0)).map_err(|e| e.to_string())?;
+            let data = db
+                .query_row("SELECT data FROM message WHERE id = ?1", [&m.id], |row| {
+                    bytes(row, 0)
+                })
+                .map_err(|e| e.to_string())?;
             let text = String::from_utf8_lossy(&data);
             let bad = |e: String| format!("opencode: message {}: {e}", m.id);
             let v: Value = crate::decode_line(text.as_bytes()).map_err(|e| bad(e.to_string()))?;
@@ -420,7 +499,12 @@ impl<'a> Builder<'a> {
             let tokens = v.get("tokens");
             let cost = match v.get("cost") {
                 None | Some(Value::Null) => None,
-                Some(c) => Some(c.as_f64().ok_or_else(|| bad(format!("field cost: cannot decode {} into a number", kind_of(c))))?),
+                Some(c) => Some(c.as_f64().ok_or_else(|| {
+                    bad(format!(
+                        "field cost: cannot decode {} into a number",
+                        kind_of(c)
+                    ))
+                })?),
             };
             let d = MessageFields {
                 role: str_field(&v, "role").map_err(bad)?,
@@ -434,13 +518,18 @@ impl<'a> Builder<'a> {
             return self.add_message(db, n, &m.id, d);
         }
         let head = db
-            .query_row("SELECT substr(data,1,?1) FROM message WHERE id = ?2", rusqlite::params![MESSAGE_PREFIX_LEN, m.id], |row| {
-                text_or_empty(row, 0)
-            })
+            .query_row(
+                "SELECT substr(data,1,?1) FROM message WHERE id = ?2",
+                rusqlite::params![MESSAGE_PREFIX_LEN, m.id],
+                |row| text_or_empty(row, 0),
+            )
             .map_err(|e| e.to_string())?;
         let role = extract_top_json_string(&head, "role").unwrap_or_default();
         if role.is_empty() {
-            return Err(format!("opencode: message {} has no role in its prefix", m.id));
+            return Err(format!(
+                "opencode: message {} has no role in its prefix",
+                m.id
+            ));
         }
         // Scoped to the tokens object, so a nested "input" in the tail cannot
         // inflate a turn; usage is the verbatim object, never a remarshal
@@ -479,7 +568,13 @@ impl<'a> Builder<'a> {
     }
 
     /// The assembly both row paths share.
-    fn add_message(&mut self, db: &Connection, n: usize, id: &str, d: MessageFields) -> Result<i64, String> {
+    fn add_message(
+        &mut self,
+        db: &Connection,
+        n: usize,
+        id: &str,
+        d: MessageFields,
+    ) -> Result<i64, String> {
         let role = match d.role.as_str() {
             "user" => Role::User,
             "assistant" => Role::Assistant,
@@ -523,15 +618,26 @@ impl<'a> Builder<'a> {
 
     /// One message's parts in timeline order, and the largest part
     /// time_updated among those used. Two-phase like messages.
-    fn parts(&mut self, db: &Connection, n: usize, msg_id: &str) -> Result<(Vec<Part>, i64), String> {
+    fn parts(
+        &mut self,
+        db: &Connection,
+        n: usize,
+        msg_id: &str,
+    ) -> Result<(Vec<Part>, i64), String> {
         let metas: Vec<PartMeta> = db
             .prepare(
                 "SELECT id, length(CAST(data AS BLOB)), time_updated
                    FROM part WHERE message_id = ?1 ORDER BY time_created ASC, rowid ASC",
             )
             .and_then(|mut stmt| {
-                stmt.query_map([msg_id], |row| Ok(PartMeta { id: row.get(0)?, size: row.get(1)?, updated: row.get(2)? }))?
-                    .collect()
+                stmt.query_map([msg_id], |row| {
+                    Ok(PartMeta {
+                        id: row.get(0)?,
+                        size: row.get(1)?,
+                        updated: row.get(2)?,
+                    })
+                })?
+                .collect()
             })
             .map_err(|e| e.to_string())?;
         let (mut parts, mut part_max) = (Vec::new(), 0i64);
@@ -554,14 +660,19 @@ impl<'a> Builder<'a> {
 
     fn part_by_id(&mut self, db: &Connection, m: &PartMeta) -> Result<Vec<Part>, String> {
         if m.size <= PART_RAW_LIMIT {
-            let data =
-                db.query_row("SELECT data FROM part WHERE id = ?1", [&m.id], |row| bytes(row, 0)).map_err(|e| e.to_string())?;
+            let data = db
+                .query_row("SELECT data FROM part WHERE id = ?1", [&m.id], |row| {
+                    bytes(row, 0)
+                })
+                .map_err(|e| e.to_string())?;
             return Ok(self.part(&m.id, &data));
         }
         let head = db
-            .query_row("SELECT substr(data,1,?1) FROM part WHERE id = ?2", rusqlite::params![PART_PREFIX_LEN, m.id], |row| {
-                text_or_empty(row, 0)
-            })
+            .query_row(
+                "SELECT substr(data,1,?1) FROM part WHERE id = ?2",
+                rusqlite::params![PART_PREFIX_LEN, m.id],
+                |row| text_or_empty(row, 0),
+            )
             .map_err(|e| e.to_string())?;
         let kind = extract_top_json_string(&head, "type").unwrap_or_default();
         if kind.is_empty() {
@@ -572,9 +683,15 @@ impl<'a> Builder<'a> {
         // them off rather than half a value.
         let state = extract_top_object(&head, "state").and_then(|obj| {
             let status = extract_top_json_string(obj, "status").unwrap_or_default();
-            let raw = |key| extract_top_raw_value(obj, key).and_then(|r| serde_json::from_str::<Value>(r).ok());
+            let raw = |key| {
+                extract_top_raw_value(obj, key).and_then(|r| serde_json::from_str::<Value>(r).ok())
+            };
             let (input, output) = (raw("input"), raw("output"));
-            (!status.is_empty() || input.is_some() || output.is_some()).then_some(ToolState { status, input, output })
+            (!status.is_empty() || input.is_some() || output.is_some()).then_some(ToolState {
+                status,
+                input,
+                output,
+            })
         });
         let d = PartData {
             kind,
@@ -588,8 +705,13 @@ impl<'a> Builder<'a> {
             self.acc.classify("capped-tool");
             return Ok(self.tool_parts(&m.id, &d));
         }
-        let marker = json!({ "capped": "part data exceeded 5MB, see source database", "type": d.kind });
-        Ok(vec![with_foreign_id(self.acc.normalize_part(canonical_kind(&d.kind), Some(&marker)), &m.id)])
+        let marker =
+            json!({ "capped": "part data exceeded 5MB, see source database", "type": d.kind });
+        Ok(vec![with_foreign_id(
+            self.acc
+                .normalize_part(canonical_kind(&d.kind), Some(&marker)),
+            &m.id,
+        )])
     }
 
     /// One part row onto one or two canonical parts, the raw payload kept.
@@ -606,13 +728,19 @@ impl<'a> Builder<'a> {
             None => Some(Value::String(text.to_string())),
         };
         let Some(d) = value.as_ref().and_then(|v| PartData::from_value(v).ok()) else {
-            return vec![with_foreign_id(self.acc.normalize_part("part", payload("part").as_ref()), id)];
+            return vec![with_foreign_id(
+                self.acc.normalize_part("part", payload("part").as_ref()),
+                id,
+            )];
         };
         if d.kind == "tool" {
             return self.tool_parts(id, &d);
         }
         let kind = canonical_kind(&d.kind);
-        vec![with_foreign_id(self.acc.normalize_part(kind, payload(kind).as_ref()), id)]
+        vec![with_foreign_id(
+            self.acc.normalize_part(kind, payload(kind).as_ref()),
+            id,
+        )]
     }
 
     /// A tool row as its call, and its result once completed or errored —
@@ -622,10 +750,16 @@ impl<'a> Builder<'a> {
     fn tool_parts(&mut self, id: &str, d: &PartData) -> Vec<Part> {
         let call_id = first_non_empty(&d.call_id, id);
         let st = d.state.clone().unwrap_or_default();
-        let mut parts = vec![with_foreign_id(new_tool_call_part(call_id, &d.tool, st.input.as_ref()), id)];
+        let mut parts = vec![with_foreign_id(
+            new_tool_call_part(call_id, &d.tool, st.input.as_ref()),
+            id,
+        )];
         match st.status.as_str() {
             "completed" | "error" => {
-                parts.push(with_foreign_id(new_tool_result_part(call_id, st.output.as_ref(), st.status == "error"), id));
+                parts.push(with_foreign_id(
+                    new_tool_result_part(call_id, st.output.as_ref(), st.status == "error"),
+                    id,
+                ));
             }
             "" | "running" | "pending" => {}
             other => self.acc.classify(&format!("tool:{other}")),
@@ -641,7 +775,11 @@ impl<'a> Builder<'a> {
             resume_cmd: resume_cmd(id),
         };
         let th = Thread {
-            worktree: Worktree { name: base_name(&self.worktree_path), path: self.worktree_path.clone(), vcs: self.worktree_vcs.clone() },
+            worktree: Worktree {
+                name: base_name(&self.worktree_path),
+                path: self.worktree_path.clone(),
+                vcs: self.worktree_vcs.clone(),
+            },
             session: Session {
                 directory: self.directory.clone(),
                 title: self.title.clone(),
@@ -651,7 +789,8 @@ impl<'a> Builder<'a> {
                 ..Session::default()
             },
             binding: binding(&self.r.id),
-            parent: (!self.parent_id.is_empty() && self.parent_id != self.r.id).then(|| binding(&self.parent_id)),
+            parent: (!self.parent_id.is_empty() && self.parent_id != self.r.id)
+                .then(|| binding(&self.parent_id)),
             turns: self.turns(),
             events: Vec::new(),
             messages: {
@@ -671,7 +810,10 @@ impl<'a> Builder<'a> {
         split_turns(&self.candidates)
             .into_iter()
             .map(|span| {
-                let mut t = Turn { status: "done".into(), ..Turn::default() };
+                let mut t = Turn {
+                    status: "done".into(),
+                    ..Turn::default()
+                };
                 let (mut dollars, mut priced) = (0f64, false);
                 for i in span.start..span.end.min(self.tokens.len()) {
                     let tk = self.tokens[i];
@@ -712,7 +854,9 @@ fn canonical_kind(t: &str) -> &str {
 /// The session-level model backstop, from session.model's JSON; nothing when
 /// it is absent or unreadable.
 fn session_model_of(raw: &str) -> (String, String) {
-    let Ok(v) = serde_json::from_str::<Value>(raw) else { return Default::default() };
+    let Ok(v) = serde_json::from_str::<Value>(raw) else {
+        return Default::default();
+    };
     match (object(&v), str_field(&v, "id"), str_field(&v, "providerID")) {
         (Ok(()), Ok(id), Ok(provider)) => (id, provider),
         _ => Default::default(),
@@ -724,10 +868,17 @@ fn session_model_of(raw: &str) -> (String, String) {
 /// resolves against whoever's cwd) falls back to the session directory.
 fn resolve_worktree(worktree: &str, vcs: &str, directory: &str) -> (String, String) {
     if worktree.is_empty() || !Path::new(worktree).is_absolute() {
-        let dir = if directory.is_empty() { String::new() } else { clean(directory) };
+        let dir = if directory.is_empty() {
+            String::new()
+        } else {
+            clean(directory)
+        };
         return (dir, VCS_NONE.into());
     }
-    (clean(worktree), if vcs == VCS_GIT { VCS_GIT } else { VCS_NONE }.into())
+    (
+        clean(worktree),
+        if vcs == VCS_GIT { VCS_GIT } else { VCS_NONE }.into(),
+    )
 }
 
 /// Lexical cleaning, as Go's filepath.Clean. A private copy of home.rs's,
@@ -747,7 +898,11 @@ fn clean(p: &str) -> String {
             other => out.push(other),
         }
     }
-    if out.as_os_str().is_empty() { ".".into() } else { out.display().to_string() }
+    if out.as_os_str().is_empty() {
+        ".".into()
+    } else {
+        out.display().to_string()
+    }
 }
 
 /// The worktree's display name; an empty path has none.
@@ -755,7 +910,9 @@ fn base_name(path: &str) -> String {
     if path.is_empty() {
         return String::new();
     }
-    Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned())
+    Path::new(path)
+        .file_name()
+        .map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned())
 }
 
 /// What a person types to get back in. The id rides unquoted, so anything
@@ -764,7 +921,10 @@ fn resume_cmd(id: &str) -> String {
     if id.is_empty() {
         return String::new();
     }
-    if id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+    if id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
         format!("opencode run --session {id}")
     } else {
         "opencode run".into()
@@ -894,7 +1054,10 @@ fn extract_top_json_string(hay: &str, key: &str) -> Option<String> {
 }
 
 fn number_end(h: &[u8], mut p: usize, letters: bool) -> usize {
-    while p < h.len() && (matches!(h[p], b'-' | b'+' | b'.' | b'0'..=b'9' | b'e' | b'E') || (letters && h[p].is_ascii_alphabetic())) {
+    while p < h.len()
+        && (matches!(h[p], b'-' | b'+' | b'.' | b'0'..=b'9' | b'e' | b'E')
+            || (letters && h[p].is_ascii_alphabetic()))
+    {
         p += 1;
     }
     p
@@ -960,7 +1123,9 @@ fn extract_top_raw_value<'h>(hay: &'h str, key: &str) -> Option<&'h str> {
             &hay[p..end]
         }
     };
-    serde_json::from_str::<serde::de::IgnoredAny>(raw).is_ok().then_some(raw)
+    serde_json::from_str::<serde::de::IgnoredAny>(raw)
+        .is_ok()
+        .then_some(raw)
 }
 
 /// `"key": <number>` at any depth, as its literal.
@@ -990,12 +1155,17 @@ fn extract_json_int(hay: &str, key: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{known_part_type, PART_TOOL_CALL, PART_TOOL_RESULT, PART_UNKNOWN};
+    use crate::{PART_TOOL_CALL, PART_TOOL_RESULT, PART_UNKNOWN, known_part_type};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    const FIXTURE_SQL: &str =
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/opencode/opencode/opencode.sql"));
-    const GOLDEN: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/opencode/golden.json"));
+    const FIXTURE_SQL: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/testdata/opencode/opencode/opencode.sql"
+    ));
+    const GOLDEN: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/testdata/opencode/golden.json"
+    ));
     const PARENT: &str = "ses_parent";
     const CHILD: &str = "ses_child";
     const PARENT_CURSOR: i64 = 1757000000405;
@@ -1013,8 +1183,11 @@ mod tests {
     impl Fixture {
         fn new() -> Fixture {
             static N: AtomicUsize = AtomicUsize::new(0);
-            let root = std::env::temp_dir()
-                .join(format!("gruntas-opencode-{}-{}-a?b#c&d", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+            let root = std::env::temp_dir().join(format!(
+                "gruntas-opencode-{}-{}-a?b#c&d",
+                std::process::id(),
+                N.fetch_add(1, Ordering::Relaxed)
+            ));
             let _ = std::fs::remove_dir_all(&root);
             std::fs::create_dir_all(&root).unwrap();
             let root = root.canonicalize().unwrap();
@@ -1029,21 +1202,45 @@ mod tests {
                 root,
             };
             let sql = FIXTURE_SQL.replace("{{WORKTREE}}", &f.worktree);
-            assert!(!sql.contains("{{"), "fixture sql has an unfilled placeholder");
-            Connection::open(&f.db_file).unwrap().execute_batch(&sql).unwrap();
+            assert!(
+                !sql.contains("{{"),
+                "fixture sql has an unfilled placeholder"
+            );
+            Connection::open(&f.db_file)
+                .unwrap()
+                .execute_batch(&sql)
+                .unwrap();
             f
         }
 
         fn env(&self) -> impl Fn(&str) -> String + '_ {
-            move |k: &str| if k == "HOME" { self.home.clone() } else { String::new() }
+            move |k: &str| {
+                if k == "HOME" {
+                    self.home.clone()
+                } else {
+                    String::new()
+                }
+            }
         }
 
         fn discover(&self) -> Vec<Ref> {
             Opencode.discover(&self.env()).unwrap()
         }
 
-        fn try_read(&self, id: &str, cursor: &str) -> Result<(Thread, String, ReadResult), ImportError> {
-            Opencode.read(&self.env(), &Ref { provider: "opencode".into(), id: id.into(), path: DB_REL.into() }, cursor)
+        fn try_read(
+            &self,
+            id: &str,
+            cursor: &str,
+        ) -> Result<(Thread, String, ReadResult), ImportError> {
+            Opencode.read(
+                &self.env(),
+                &Ref {
+                    provider: "opencode".into(),
+                    id: id.into(),
+                    path: DB_REL.into(),
+                },
+                cursor,
+            )
         }
 
         fn read(&self, id: &str) -> (Thread, String, ReadResult) {
@@ -1051,7 +1248,10 @@ mod tests {
         }
 
         fn exec(&self, sql: &str, params: impl rusqlite::Params) {
-            Connection::open(&self.db_file).unwrap().execute(sql, params).unwrap();
+            Connection::open(&self.db_file)
+                .unwrap()
+                .execute(sql, params)
+                .unwrap();
         }
 
         /// A session of one message holding the given part rows.
@@ -1074,7 +1274,8 @@ mod tests {
         }
 
         fn unresolve(&self, s: &str) -> String {
-            s.replace(&self.worktree, "{{WORKTREE}}").replace(&self.home, "{{HOME}}")
+            s.replace(&self.worktree, "{{WORKTREE}}")
+                .replace(&self.home, "{{HOME}}")
         }
     }
 
@@ -1095,16 +1296,22 @@ mod tests {
     fn ids_of(th: &Thread) -> Vec<String> {
         th.messages
             .iter()
-            .flat_map(|m| std::iter::once(m.foreign_id.clone()).chain(m.parts.iter().map(|p| format!("{}/{}:{}", m.foreign_id, p.foreign_id, p.kind))))
+            .flat_map(|m| {
+                std::iter::once(m.foreign_id.clone()).chain(
+                    m.parts
+                        .iter()
+                        .map(|p| format!("{}/{}:{}", m.foreign_id, p.foreign_id, p.kind)),
+                )
+            })
             .collect()
     }
 
     /// The Go golden's shape: its canonicalThread, as encoding/json wrote it.
     fn canonical(f: &Fixture, r: &Ref, th: &Thread, cursor: &str, res: &ReadResult) -> Value {
-        let binding = |b: &Binding| {
-            json!({ "provider": b.provider, "harness": b.harness, "foreign_session_id": b.foreign_session_id, "resume_cmd": b.resume_cmd })
+        let binding = |b: &Binding| json!({ "provider": b.provider, "harness": b.harness, "foreign_session_id": b.foreign_session_id, "resume_cmd": b.resume_cmd });
+        let counts = |m: &std::collections::BTreeMap<String, usize>| {
+            if m.is_empty() { Value::Null } else { json!(m) }
         };
-        let counts = |m: &std::collections::BTreeMap<String, usize>| if m.is_empty() { Value::Null } else { json!(m) };
         let mut skipped: Vec<usize> = res.skipped.iter().map(|s| s.line).collect();
         skipped.sort();
         json!({
@@ -1156,8 +1363,14 @@ mod tests {
     fn discover_lists_one_sorted_ref_per_session() {
         let f = Fixture::new();
         let refs = f.discover();
-        assert_eq!(refs.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), [CHILD, PARENT]);
-        assert!(refs.iter().all(|r| r.provider == "opencode" && r.path == DB_REL));
+        assert_eq!(
+            refs.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            [CHILD, PARENT]
+        );
+        assert!(
+            refs.iter()
+                .all(|r| r.provider == "opencode" && r.path == DB_REL)
+        );
         assert_eq!(refs[1].key(), "opencode:ses_parent");
     }
 
@@ -1169,7 +1382,10 @@ mod tests {
         std::fs::write(&f.db_file, "replaced-by-garbage").unwrap();
         assert_eq!(f.discover(), vec![]);
         let missing = f.root.join("nobody").display().to_string();
-        assert_eq!(Opencode.discover(&|_: &str| missing.clone()).unwrap(), vec![]);
+        assert_eq!(
+            Opencode.discover(&|_: &str| missing.clone()).unwrap(),
+            vec![]
+        );
     }
 
     /// Importing leaves the database byte-identical and adds no sidecar,
@@ -1178,7 +1394,8 @@ mod tests {
     fn reads_are_read_only_under_wal() {
         let f = Fixture::new();
         let wal = Connection::open(&f.db_file).unwrap();
-        wal.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(())).unwrap();
+        wal.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))
+            .unwrap();
         wal.execute_batch(
             "INSERT INTO session (id, project_id, parent_id, directory, title, model, time_created, time_updated) VALUES ('ses_scratch', 'prj_1', NULL, 'x', 'scratch', NULL, 1, 1);
              DELETE FROM session WHERE id = 'ses_scratch';",
@@ -1186,14 +1403,27 @@ mod tests {
         .unwrap();
         let sidecar = |s: &str| std::fs::read(format!("{}{s}", f.db_file.display())).ok();
         let (db, wal_bytes) = (std::fs::read(&f.db_file).unwrap(), sidecar("-wal"));
-        let present: Vec<bool> = ["-wal", "-shm", "-journal"].iter().map(|s| sidecar(s).is_some()).collect();
+        let present: Vec<bool> = ["-wal", "-shm", "-journal"]
+            .iter()
+            .map(|s| sidecar(s).is_some())
+            .collect();
         for r in f.discover() {
             Opencode.read(&f.env(), &r, "").unwrap();
             assert!(!Opencode.unchanged(&f.env(), &r, "{\"time_updated\":1}"));
         }
-        assert_eq!(std::fs::read(&f.db_file).unwrap(), db, "database changed by import");
+        assert_eq!(
+            std::fs::read(&f.db_file).unwrap(),
+            db,
+            "database changed by import"
+        );
         assert_eq!(sidecar("-wal"), wal_bytes, "-wal changed by import");
-        assert_eq!(["-wal", "-shm", "-journal"].iter().map(|s| sidecar(s).is_some()).collect::<Vec<_>>(), present);
+        assert_eq!(
+            ["-wal", "-shm", "-journal"]
+                .iter()
+                .map(|s| sidecar(s).is_some())
+                .collect::<Vec<_>>(),
+            present
+        );
     }
 
     #[test]
@@ -1203,18 +1433,28 @@ mod tests {
         let mut calls = std::collections::HashSet::new();
         let mut results = 0;
         for p in parts(&th) {
-            assert!(known_part_type(&p.kind) && !p.foreign_id.is_empty(), "{p:?}");
+            assert!(
+                known_part_type(&p.kind) && !p.foreign_id.is_empty(),
+                "{p:?}"
+            );
             if p.kind == PART_TOOL_CALL {
                 assert!(!p.tool_call_id.is_empty());
                 calls.insert(p.tool_call_id.clone());
             } else if p.kind == PART_TOOL_RESULT {
                 results += 1;
-                assert!(calls.contains(&p.tool_call_id), "tool_result {} has no earlier call", p.tool_call_id);
+                assert!(
+                    calls.contains(&p.tool_call_id),
+                    "tool_result {} has no earlier call",
+                    p.tool_call_id
+                );
             }
         }
         // Completed + error twin; running is a call alone.
         assert_eq!(results, 2);
-        let running: Vec<&str> = parts(&th).filter(|p| p.tool_call_id == "call_3").map(|p| p.kind.as_str()).collect();
+        let running: Vec<&str> = parts(&th)
+            .filter(|p| p.tool_call_id == "call_3")
+            .map(|p| p.kind.as_str())
+            .collect();
         assert_eq!(running, [PART_TOOL_CALL]);
         // 12 source rows plus one per twin.
         assert_eq!(parts(&th).count(), 12 + results);
@@ -1228,12 +1468,32 @@ mod tests {
         let got: Vec<_> = th
             .turns
             .iter()
-            .map(|t| (t.status.as_str(), t.cost_input, t.cost_output, t.cost_reasoning, t.cost_cache_read, t.cost_cache_write, t.cost_total, t.cost_usd_micros))
+            .map(|t| {
+                (
+                    t.status.as_str(),
+                    t.cost_input,
+                    t.cost_output,
+                    t.cost_reasoning,
+                    t.cost_cache_read,
+                    t.cost_cache_write,
+                    t.cost_total,
+                    t.cost_usd_micros,
+                )
+            })
             .collect();
         assert_eq!(
             got,
             [
-                ("done", 9121, 1660, 23, 42496, 120, 9121 + 1660 + 42496 + 120, Some(12345)),
+                (
+                    "done",
+                    9121,
+                    1660,
+                    23,
+                    42496,
+                    120,
+                    9121 + 1660 + 42496 + 120,
+                    Some(12345)
+                ),
                 ("done", 100, 50, 0, 0, 0, 150, Some(100)),
             ]
         );
@@ -1244,14 +1504,41 @@ mod tests {
         let f = Fixture::new();
         let (parent, _, _) = f.read(PARENT);
         assert_eq!(parent.parent, None);
-        assert_eq!(parent.worktree, Worktree { path: f.worktree.clone(), vcs: VCS_GIT.into(), name: "repo".into() });
-        assert_eq!((parent.session.title.as_str(), parent.session.model.as_str()), ("Parent session", "gpt-5.5"));
-        assert_eq!((parent.session.provider.as_str(), parent.session.harness.as_str()), ("openai", HARNESS));
-        assert_eq!(parent.binding.resume_cmd, "opencode run --session ses_parent");
-        assert!(parent.messages.iter().all(|m| m.role != Role::Assistant || m.provider == "openai"));
+        assert_eq!(
+            parent.worktree,
+            Worktree {
+                path: f.worktree.clone(),
+                vcs: VCS_GIT.into(),
+                name: "repo".into()
+            }
+        );
+        assert_eq!(
+            (parent.session.title.as_str(), parent.session.model.as_str()),
+            ("Parent session", "gpt-5.5")
+        );
+        assert_eq!(
+            (
+                parent.session.provider.as_str(),
+                parent.session.harness.as_str()
+            ),
+            ("openai", HARNESS)
+        );
+        assert_eq!(
+            parent.binding.resume_cmd,
+            "opencode run --session ses_parent"
+        );
+        assert!(
+            parent
+                .messages
+                .iter()
+                .all(|m| m.role != Role::Assistant || m.provider == "openai")
+        );
         let (child, _, _) = f.read(CHILD);
         let p = child.parent.unwrap();
-        assert_eq!((p.provider.as_str(), p.foreign_session_id.as_str()), ("opencode", PARENT));
+        assert_eq!(
+            (p.provider.as_str(), p.foreign_session_id.as_str()),
+            ("opencode", PARENT)
+        );
         assert_eq!(child.worktree.path, f.worktree);
     }
 
@@ -1264,16 +1551,28 @@ mod tests {
         assert!(Opencode.unchanged(&f.env(), r, &cur));
         assert!(!Opencode.unchanged(&f.env(), r, ""));
         let (again, cur2, _) = f.try_read(PARENT, &cur).unwrap();
-        assert_eq!((cursor_of(&cur2), ids_of(&again)), (PARENT_CURSOR, ids_of(&first)));
-        f.exec("UPDATE message SET time_updated = ?1 WHERE id = 'msg_a2'", [PARENT_CURSOR + 5000]);
+        assert_eq!(
+            (cursor_of(&cur2), ids_of(&again)),
+            (PARENT_CURSOR, ids_of(&first))
+        );
+        f.exec(
+            "UPDATE message SET time_updated = ?1 WHERE id = 'msg_a2'",
+            [PARENT_CURSOR + 5000],
+        );
         assert!(!Opencode.unchanged(&f.env(), r, &cur));
         assert_eq!(changed_since(&f.env(), r, PARENT_CURSOR), Ok(true));
         let (third, cur3, _) = f.try_read(PARENT, &cur2).unwrap();
-        assert_eq!((cursor_of(&cur3), ids_of(&third)), (PARENT_CURSOR + 5000, ids_of(&first)));
+        assert_eq!(
+            (cursor_of(&cur3), ids_of(&third)),
+            (PARENT_CURSOR + 5000, ids_of(&first))
+        );
     }
 
     fn find<'t>(th: &'t Thread, id: &str) -> &'t Message {
-        th.messages.iter().find(|m| m.foreign_id == id).expect("message missing from import")
+        th.messages
+            .iter()
+            .find(|m| m.foreign_id == id)
+            .expect("message missing from import")
     }
 
     /// The OOM regression: a huge row keeps its identity with no raw.
@@ -1299,50 +1598,105 @@ mod tests {
 
         let (th, _, res) = f.read(PARENT);
         let m = find(&th, "msg_big");
-        assert_eq!((m.role, m.model.as_str(), m.provider.as_str(), m.raw_json.as_ref()), (Role::Assistant, "gpt-5.5", "openai", None));
+        assert_eq!(
+            (
+                m.role,
+                m.model.as_str(),
+                m.provider.as_str(),
+                m.raw_json.as_ref()
+            ),
+            (Role::Assistant, "gpt-5.5", "openai", None)
+        );
         assert_eq!(m.usage, "", "the tokens object is past the prefix");
         assert_eq!(res.skipped_count, 0);
 
         let (th, _, res) = f.read(CHILD);
         let m = find(&th, "msg_huge_user");
-        assert_eq!((m.role, m.provider.as_str(), m.usage.as_str(), m.raw_json.as_ref(), m.parts.len()), (Role::User, HARNESS, "", None, 1));
+        assert_eq!(
+            (
+                m.role,
+                m.provider.as_str(),
+                m.usage.as_str(),
+                m.raw_json.as_ref(),
+                m.parts.len()
+            ),
+            (Role::User, HARNESS, "", None, 1)
+        );
         assert_eq!(res.skipped_count, 0);
     }
 
     #[test]
     fn a_prefix_with_tokens_up_front_keeps_them() {
         let f = Fixture::new();
-        let data = format!(r#"{{"role":"assistant","tokens":{{"input":7,"cache":{{"read":2}}}},"cost":0.5,"pad":"{}"}}"#, "p".repeat(300_000));
+        let data = format!(
+            r#"{{"role":"assistant","tokens":{{"input":7,"cache":{{"read":2}}}},"cost":0.5,"pad":"{}"}}"#,
+            "p".repeat(300_000)
+        );
         f.session("ses_tok", "user", &[]);
         f.exec("INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES ('msg_tok', 'ses_tok', 1757000002002, 1757000002003, ?1)", [data]);
         let (th, _, _) = f.read("ses_tok");
-        assert_eq!(find(&th, "msg_tok").usage, r#"{"input":7,"cache":{"read":2}}"#);
+        assert_eq!(
+            find(&th, "msg_tok").usage,
+            r#"{"input":7,"cache":{"read":2}}"#
+        );
         let t = &th.turns[0];
-        assert_eq!((t.cost_input, t.cost_cache_read, t.cost_total, t.cost_usd_micros), (7, 2, 9, Some(500_000)));
+        assert_eq!(
+            (
+                t.cost_input,
+                t.cost_cache_read,
+                t.cost_total,
+                t.cost_usd_micros
+            ),
+            (7, 2, 9, Some(500_000))
+        );
     }
 
     #[test]
     fn prefix_scans_are_anchored_to_the_top_level() {
         let hay = r#"{"nested":{"role":"user","input":99},"role":"assistant","modelID":"m"}"#;
-        assert_eq!(extract_top_json_string(hay, "role").as_deref(), Some("assistant"));
+        assert_eq!(
+            extract_top_json_string(hay, "role").as_deref(),
+            Some("assistant")
+        );
         let hay2 = r#"{"role":"assistant","tokens":{"input":5},"cost":0.5}"#;
         let tok = extract_top_object(hay2, "tokens").unwrap();
         assert_eq!(extract_json_int(tok, "input"), Some(5));
         assert_eq!(extract_top_json_number(hay2, "input"), None);
         assert_eq!(extract_top_json_float(hay2, "cost"), Some(0.5));
 
-        let esc = r#"{"type":"text","text":"line1\nline2 \"quoted\" café back\\slash \/slash","pad":1}"#;
-        assert_eq!(extract_top_json_string(esc, "text").as_deref(), Some("line1\nline2 \"quoted\" café back\\slash /slash"));
-        assert_eq!(extract_top_json_string(r#"{"type":"text","state":{"text":"decoy"},"text":"a\tb"}"#, "text").as_deref(), Some("a\tb"));
-        assert_eq!(extract_top_json_string(r#"{"type":"text","text":"abc"#, "text"), None);
-        assert_eq!(extract_top_raw_value(r#"{"a":[1,{"b":"]"}],"c":tru"#, "a"), Some(r#"[1,{"b":"]"}]"#));
+        let esc =
+            r#"{"type":"text","text":"line1\nline2 \"quoted\" café back\\slash \/slash","pad":1}"#;
+        assert_eq!(
+            extract_top_json_string(esc, "text").as_deref(),
+            Some("line1\nline2 \"quoted\" café back\\slash /slash")
+        );
+        assert_eq!(
+            extract_top_json_string(
+                r#"{"type":"text","state":{"text":"decoy"},"text":"a\tb"}"#,
+                "text"
+            )
+            .as_deref(),
+            Some("a\tb")
+        );
+        assert_eq!(
+            extract_top_json_string(r#"{"type":"text","text":"abc"#, "text"),
+            None
+        );
+        assert_eq!(
+            extract_top_raw_value(r#"{"a":[1,{"b":"]"}],"c":tru"#, "a"),
+            Some(r#"[1,{"b":"]"}]"#)
+        );
         assert_eq!(extract_top_raw_value(r#"{"c":tru"#, "c"), None);
     }
 
     #[test]
     fn read_refuses_a_foreign_path_a_bad_cursor_and_a_missing_session() {
         let f = Fixture::new();
-        let r = Ref { provider: "opencode".into(), id: PARENT.into(), path: "/etc/passwd".into() };
+        let r = Ref {
+            provider: "opencode".into(),
+            id: PARENT.into(),
+            path: "/etc/passwd".into(),
+        };
         assert!(Opencode.read(&f.env(), &r, "").is_err());
         assert!(f.try_read(PARENT, "not a cursor").is_err());
         assert!(f.try_read("ses_gone", "").is_err());
@@ -1351,11 +1705,17 @@ mod tests {
     #[test]
     fn an_oversized_part_keeps_its_routing() {
         let f = Fixture::new();
-        let big = format!(r#"{{"type":"text","text":"{}"}}"#, "y".repeat(PART_RAW_LIMIT as usize + 100));
+        let big = format!(
+            r#"{{"type":"text","text":"{}"}}"#,
+            "y".repeat(PART_RAW_LIMIT as usize + 100)
+        );
         f.session("ses_cap", "user", &[("prt_cap_big", &big)]);
         let (th, _, res) = f.read("ses_cap");
         let p = &th.messages[0].parts;
-        assert_eq!((p.len(), p[0].kind.as_str(), p[0].foreign_id.as_str()), (1, PART_TEXT, "prt_cap_big"));
+        assert_eq!(
+            (p.len(), p[0].kind.as_str(), p[0].foreign_id.as_str()),
+            (1, PART_TEXT, "prt_cap_big")
+        );
         assert_eq!(res.skipped_count, 0);
     }
 
@@ -1364,18 +1724,40 @@ mod tests {
         let f = Fixture::new();
         let pad = "z".repeat(PART_RAW_LIMIT as usize + 100);
         let input = json!({ "cmd": "echo \"hi\"\ncafé" }).to_string();
-        let err = format!(r#"{{"type":"tool","tool":"bash","callID":"c1","state":{{"status":"error","input":{{"cmd":"x"}},"output":"boom"}},"pad":"{pad}"}}"#);
-        let ok = format!(r#"{{"type":"tool","tool":"bash","callID":"c2","state":{{"status":"completed","input":{input},"output":"line1\nline2 \"q\""}},"pad":"{pad}"}}"#);
-        f.session("ses_capt", "assistant", &[("prt_err", &err), ("prt_ok", &ok)]);
+        let err = format!(
+            r#"{{"type":"tool","tool":"bash","callID":"c1","state":{{"status":"error","input":{{"cmd":"x"}},"output":"boom"}},"pad":"{pad}"}}"#
+        );
+        let ok = format!(
+            r#"{{"type":"tool","tool":"bash","callID":"c2","state":{{"status":"completed","input":{input},"output":"line1\nline2 \"q\""}},"pad":"{pad}"}}"#
+        );
+        f.session(
+            "ses_capt",
+            "assistant",
+            &[("prt_err", &err), ("prt_ok", &ok)],
+        );
         let (th, _, res) = f.read("ses_capt");
-        let data: Vec<(&str, Value)> = parts(&th).map(|p| (p.kind.as_str(), serde_json::from_str(&p.data).unwrap())).collect();
+        let data: Vec<(&str, Value)> = parts(&th)
+            .map(|p| (p.kind.as_str(), serde_json::from_str(&p.data).unwrap()))
+            .collect();
         assert_eq!(
             data,
             [
-                (PART_TOOL_CALL, json!({ "name": "bash", "input": { "cmd": "x" } })),
-                (PART_TOOL_RESULT, json!({ "output": "boom", "is_error": true })),
-                (PART_TOOL_CALL, json!({ "name": "bash", "input": { "cmd": "echo \"hi\"\ncafé" } })),
-                (PART_TOOL_RESULT, json!({ "output": "line1\nline2 \"q\"", "is_error": false })),
+                (
+                    PART_TOOL_CALL,
+                    json!({ "name": "bash", "input": { "cmd": "x" } })
+                ),
+                (
+                    PART_TOOL_RESULT,
+                    json!({ "output": "boom", "is_error": true })
+                ),
+                (
+                    PART_TOOL_CALL,
+                    json!({ "name": "bash", "input": { "cmd": "echo \"hi\"\ncafé" } })
+                ),
+                (
+                    PART_TOOL_RESULT,
+                    json!({ "output": "line1\nline2 \"q\"", "is_error": false })
+                ),
             ]
         );
         assert_eq!(res.classified.get("capped-tool"), Some(&2));
@@ -1393,7 +1775,10 @@ mod tests {
             ],
         );
         let (th, _, res) = f.read("ses_unk");
-        assert_eq!((res.unknown, res.unknown_types.get("future-widget")), (1, Some(&1)));
+        assert_eq!(
+            (res.unknown, res.unknown_types.get("future-widget")),
+            (1, Some(&1))
+        );
         let kinds: Vec<&str> = parts(&th).map(|p| p.kind.as_str()).collect();
         assert_eq!(kinds, [PART_UNKNOWN, PART_TOOL_CALL]);
         assert_eq!(res.classified.get("tool:timeout"), Some(&1));
@@ -1402,21 +1787,45 @@ mod tests {
     #[test]
     fn a_bad_part_is_skipped_and_its_message_kept() {
         let f = Fixture::new();
-        let bad = format!(r#"{{"blob":"{}"}}"#, "q".repeat(PART_RAW_LIMIT as usize + 100));
-        f.session("ses_bp", "user", &[("prt_good", r#"{"type":"text","text":"kept"}"#), ("prt_bad", &bad)]);
+        let bad = format!(
+            r#"{{"blob":"{}"}}"#,
+            "q".repeat(PART_RAW_LIMIT as usize + 100)
+        );
+        f.session(
+            "ses_bp",
+            "user",
+            &[
+                ("prt_good", r#"{"type":"text","text":"kept"}"#),
+                ("prt_bad", &bad),
+            ],
+        );
         let (th, _, res) = f.read("ses_bp");
         assert_eq!(th.messages.len(), 1);
-        assert_eq!(th.messages[0].parts.iter().map(|p| p.foreign_id.as_str()).collect::<Vec<_>>(), ["prt_good"]);
+        assert_eq!(
+            th.messages[0]
+                .parts
+                .iter()
+                .map(|p| p.foreign_id.as_str())
+                .collect::<Vec<_>>(),
+            ["prt_good"]
+        );
         assert_eq!(res.skipped_count, 1);
     }
 
     #[test]
     fn the_session_row_backstops_the_model_and_no_cost_is_no_cost() {
         let f = Fixture::new();
-        f.session("ses_fb", "user", &[("prt_fb", r#"{"type":"text","text":"hi"}"#)]);
+        f.session(
+            "ses_fb",
+            "user",
+            &[("prt_fb", r#"{"type":"text","text":"hi"}"#)],
+        );
         f.exec("UPDATE session SET model = '{\"id\":\"fallback-model\",\"providerID\":\"fallback-provider\"}' WHERE id = 'ses_fb'", []);
         let (th, _, _) = f.read("ses_fb");
-        assert_eq!((th.session.model.as_str(), th.session.provider.as_str()), ("fallback-model", "fallback-provider"));
+        assert_eq!(
+            (th.session.model.as_str(), th.session.provider.as_str()),
+            ("fallback-model", "fallback-provider")
+        );
         assert!(th.turns.iter().all(|t| t.cost_usd_micros.is_none()));
     }
 
@@ -1424,26 +1833,56 @@ mod tests {
     fn a_missing_project_falls_back_to_the_directory() {
         let f = Fixture::new();
         f.session("ses_np", "user", &[]);
-        f.exec("UPDATE session SET project_id = 'prj_gone' WHERE id = 'ses_np'", []);
+        f.exec(
+            "UPDATE session SET project_id = 'prj_gone' WHERE id = 'ses_np'",
+            [],
+        );
         let (th, _, _) = f.read("ses_np");
-        assert_eq!((th.worktree.path.as_str(), th.worktree.vcs.as_str()), (f.worktree.as_str(), VCS_NONE));
+        assert_eq!(
+            (th.worktree.path.as_str(), th.worktree.vcs.as_str()),
+            (f.worktree.as_str(), VCS_NONE)
+        );
     }
 
     #[test]
     fn the_watermark_follows_parts_and_holds_below_skips() {
         let f = Fixture::new();
-        f.session("ses_wm", "user", &[("prt_wm1", r#"{"type":"text","text":"hi"}"#)]);
-        f.exec("UPDATE part SET time_updated = 1757000011401 WHERE id = 'prt_wm1'", []);
+        f.session(
+            "ses_wm",
+            "user",
+            &[("prt_wm1", r#"{"type":"text","text":"hi"}"#)],
+        );
+        f.exec(
+            "UPDATE part SET time_updated = 1757000011401 WHERE id = 'prt_wm1'",
+            [],
+        );
         f.exec("INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES ('msg_wm2', 'ses_wm', 1757000002500, 1757000020000, '{\"role\":\"bogus\"}')", []);
         let (th, cur, res) = f.read("ses_wm");
         assert_eq!(cursor_of(&cur), 1757000011401);
-        assert_eq!((th.messages.len(), res.skipped_count, res.classified.get("role:bogus")), (1, 1, Some(&1)));
+        assert_eq!(
+            (
+                th.messages.len(),
+                res.skipped_count,
+                res.classified.get("role:bogus")
+            ),
+            (1, 1, Some(&1))
+        );
     }
 
     #[test]
     fn resume_cmd_omits_an_unsafe_id() {
-        assert_eq!(resume_cmd("ses-abc_123"), "opencode run --session ses-abc_123");
-        for bad in ["ses x", "ses\"x", "ses;rm -rf", "ses$(id)", "ses|less", "../ses"] {
+        assert_eq!(
+            resume_cmd("ses-abc_123"),
+            "opencode run --session ses-abc_123"
+        );
+        for bad in [
+            "ses x",
+            "ses\"x",
+            "ses;rm -rf",
+            "ses$(id)",
+            "ses|less",
+            "../ses",
+        ] {
             assert_eq!(resume_cmd(bad), "opencode run", "{bad}");
         }
         assert_eq!(resume_cmd(""), "");
@@ -1452,11 +1891,26 @@ mod tests {
     #[test]
     fn a_relative_worktree_falls_back_to_the_directory() {
         let s = |a: &str, b: &str| (a.to_string(), b.to_string());
-        assert_eq!(resolve_worktree("relative/path", "git", "/abs/dir"), s("/abs/dir", VCS_NONE));
-        assert_eq!(resolve_worktree("relative/path", "git", ""), s("", VCS_NONE));
-        assert_eq!(resolve_worktree("/abs/wt/", "git", "/abs/dir"), s("/abs/wt", VCS_GIT));
-        assert_eq!(resolve_worktree("/abs/wt", "hg", ""), s("/abs/wt", VCS_NONE));
-        assert_eq!((clean("a/../../b"), base_name("/"), base_name("")), ("../b".into(), "/".into(), String::new()));
+        assert_eq!(
+            resolve_worktree("relative/path", "git", "/abs/dir"),
+            s("/abs/dir", VCS_NONE)
+        );
+        assert_eq!(
+            resolve_worktree("relative/path", "git", ""),
+            s("", VCS_NONE)
+        );
+        assert_eq!(
+            resolve_worktree("/abs/wt/", "git", "/abs/dir"),
+            s("/abs/wt", VCS_GIT)
+        );
+        assert_eq!(
+            resolve_worktree("/abs/wt", "hg", ""),
+            s("/abs/wt", VCS_NONE)
+        );
+        assert_eq!(
+            (clean("a/../../b"), base_name("/"), base_name("")),
+            ("../b".into(), "/".into(), String::new())
+        );
     }
 
     #[test]
@@ -1468,9 +1922,17 @@ mod tests {
         );
         let rows = [
             ("msg_1", r#"{"role":"user"}"#, Some("first")),
-            ("msg_2", r#"{"role":"assistant","modelID":"m-a","providerID":"p"}"#, None),
+            (
+                "msg_2",
+                r#"{"role":"assistant","modelID":"m-a","providerID":"p"}"#,
+                None,
+            ),
             ("msg_3", r#"{"role":"user"}"#, Some("second")),
-            ("msg_4", r#"{"role":"assistant","modelID":"m-b","providerID":"p"}"#, None),
+            (
+                "msg_4",
+                r#"{"role":"assistant","modelID":"m-b","providerID":"p"}"#,
+                None,
+            ),
         ];
         for (i, (id, data, text)) in rows.iter().enumerate() {
             let t = 1_757_000_000_000_i64 + i as i64;
@@ -1487,7 +1949,19 @@ mod tests {
         }
         let (th, _, _) = f.read("ses_hop");
         assert_eq!(th.turns.len(), 2);
-        let links: Vec<(Option<i64>, &str)> = th.messages.iter().map(|m| (m.turn_seq, m.model.as_str())).collect();
-        assert_eq!(links, vec![(Some(0), ""), (Some(0), "m-a"), (Some(1), ""), (Some(1), "m-b")]);
+        let links: Vec<(Option<i64>, &str)> = th
+            .messages
+            .iter()
+            .map(|m| (m.turn_seq, m.model.as_str()))
+            .collect();
+        assert_eq!(
+            links,
+            vec![
+                (Some(0), ""),
+                (Some(0), "m-a"),
+                (Some(1), ""),
+                (Some(1), "m-b")
+            ]
+        );
     }
 }

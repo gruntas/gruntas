@@ -53,15 +53,23 @@ fn needles() -> Vec<String> {
 }
 
 fn workspace() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in entries.flatten() {
         let p = e.path();
         let name = e.file_name();
-        if matches!(name.to_str(), Some("target" | ".git" | "node_modules" | "dist" | "bin")) {
+        if matches!(
+            name.to_str(),
+            Some("target" | ".git" | "node_modules" | "dist" | "bin")
+        ) {
             continue;
         }
         // The sandbox's escape suite (R-PERM-3) plants fake copies of the
@@ -73,7 +81,11 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         }
         if p.is_dir() {
             walk(&p, out);
-        } else if matches!(p.extension().and_then(|x| x.to_str()), Some("rs" | "sh" | "toml" | "js" | "mjs" | "py" | "json" | "jsonl" | "md" | "txt")) || name == "fake-codex" {
+        } else if matches!(
+            p.extension().and_then(|x| x.to_str()),
+            Some("rs" | "sh" | "toml" | "js" | "mjs" | "py" | "json" | "jsonl" | "md" | "txt")
+        ) || name == "fake-codex"
+        {
             out.push(p);
         }
     }
@@ -88,7 +100,9 @@ fn scan(roots: &[PathBuf]) -> Vec<String> {
     let needles = needles();
     let mut found = Vec::new();
     for f in files {
-        let Ok(text) = std::fs::read_to_string(&f) else { continue };
+        let Ok(text) = std::fs::read_to_string(&f) else {
+            continue;
+        };
         let lower = text.to_lowercase();
         for n in &needles {
             if lower.contains(&n.to_lowercase()) {
@@ -102,19 +116,48 @@ fn scan(roots: &[PathBuf]) -> Vec<String> {
 #[test]
 fn r_back_3_no_source_file_names_codexs_login_file_or_its_oauth_client() {
     let ws = workspace();
-    let roots: Vec<PathBuf> = ["crates", "tests", "scripts", "npm", "skills"].iter().map(|d| ws.join(d)).collect();
+    let roots: Vec<PathBuf> = ["crates", "tests", "scripts", "npm", "skills"]
+        .iter()
+        .map(|d| ws.join(d))
+        .collect();
     let found = scan(&roots);
-    assert!(found.is_empty(), "R-BACK-3: gruntas never reads Codex's login, reuses its OAuth client or poses as a Codex client:\n{}", found.join("\n"));
+    assert!(
+        found.is_empty(),
+        "R-BACK-3: gruntas never reads Codex's login, reuses its OAuth client or poses as a Codex client:\n{}",
+        found.join("\n")
+    );
 
     // The check itself: a file that reads the login, or names the client,
     // is caught.
-    let canary = std::env::temp_dir().join(format!("gruntas-codex-compliance-canary-{}", std::process::id()));
+    let canary = std::env::temp_dir().join(format!(
+        "gruntas-codex-compliance-canary-{}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&canary).unwrap();
-    std::fs::write(canary.join("broken.rs"), format!("let _ = std::fs::read(codex_home.join(\"{}\"));", login_file())).unwrap();
-    std::fs::write(canary.join("client.rs"), ["const CLIENT_ID: &str = \"app_EMoamEEZ73f0", "CkXaXp7hrann\";"].concat()).unwrap();
+    std::fs::write(
+        canary.join("broken.rs"),
+        format!(
+            "let _ = std::fs::read(codex_home.join(\"{}\"));",
+            login_file()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        canary.join("client.rs"),
+        [
+            "const CLIENT_ID: &str = \"app_EMoamEEZ73f0",
+            "CkXaXp7hrann\";",
+        ]
+        .concat(),
+    )
+    .unwrap();
     let caught = scan(std::slice::from_ref(&canary));
     let _ = std::fs::remove_dir_all(&canary);
-    assert_eq!(caught.len(), 2, "the source check did not catch a read of the login file and the client id: {caught:?}");
+    assert_eq!(
+        caught.len(),
+        2,
+        "the source check did not catch a read of the login file and the client id: {caught:?}"
+    );
 }
 
 /// Watches FIFOs for a reader: a writer's non-blocking open succeeds only
@@ -133,13 +176,21 @@ impl Tripwire {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             let c = CString::new(p.as_os_str().as_bytes()).unwrap();
             // SAFETY: a valid C path; mkfifo only creates a file.
-            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "mkfifo {}", p.display());
+            assert_eq!(
+                unsafe { libc::mkfifo(c.as_ptr(), 0o600) },
+                0,
+                "mkfifo {}",
+                p.display()
+            );
         }
         let stop = Arc::new(AtomicBool::new(false));
         let hits = Arc::new(Mutex::new(Vec::new()));
         let (s, h) = (stop.clone(), hits.clone());
         let thread = std::thread::spawn(move || {
-            let cs: Vec<(PathBuf, CString)> = paths.iter().map(|p| (p.clone(), CString::new(p.as_os_str().as_bytes()).unwrap())).collect();
+            let cs: Vec<(PathBuf, CString)> = paths
+                .iter()
+                .map(|p| (p.clone(), CString::new(p.as_os_str().as_bytes()).unwrap()))
+                .collect();
             while !s.load(Ordering::Relaxed) {
                 for (p, c) in &cs {
                     // SAFETY: a valid C path; the descriptor is closed at once.
@@ -152,7 +203,11 @@ impl Tripwire {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
         });
-        Tripwire { stop, hits, thread: Some(thread) }
+        Tripwire {
+            stop,
+            hits,
+            thread: Some(thread),
+        }
     }
 
     fn hits(&self) -> Vec<PathBuf> {
@@ -175,18 +230,28 @@ impl Drop for Tripwire {
 
 #[test]
 fn r_back_3_a_whole_codex_workflow_never_opens_codexs_login_file() {
-    let root = std::env::temp_dir().join(format!("gruntas-codex-compliance-{}", std::process::id()));
+    let root =
+        std::env::temp_dir().join(format!("gruntas-codex-compliance-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     for d in ["home/.codex", "repo/.git", "bin", "home-work"] {
         std::fs::create_dir_all(root.join(d)).unwrap();
     }
     let root = root.canonicalize().unwrap();
-    std::fs::write(root.join("home/.codex/config.toml"), "model = \"gpt-5.5\"\n").unwrap();
+    std::fs::write(
+        root.join("home/.codex/config.toml"),
+        "model = \"gpt-5.5\"\n",
+    )
+    .unwrap();
     let bin = root.join("bin/codex");
     // Linked, not copied: a copy is a file open for writing that a test
     // forking beside it can inherit, and running it then fails with
     // "Text file busy" (ETXTBSY) — read as a vendor that could not be checked.
-    std::os::unix::fs::symlink(Path::new(env!("CARGO_MANIFEST_DIR")).join("../gruntas-harness/tests/fixtures/codex/fake-codex"), &bin).unwrap();
+    std::os::unix::fs::symlink(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../gruntas-harness/tests/fixtures/codex/fake-codex"),
+        &bin,
+    )
+    .unwrap();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     let data = root.join("home/.gruntas/accounts");
@@ -197,29 +262,83 @@ fn r_back_3_a_whole_codex_workflow_never_opens_codexs_login_file() {
 
     // The tripwire itself: a read of the file is caught.
     let _ = std::fs::read(&own);
-    assert!(wire.hits().contains(&own), "the tripwire did not see a read");
+    assert!(
+        wire.hits().contains(&own),
+        "the tripwire did not see a read"
+    );
     wire.reset();
 
     let gruntas = |args: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_gruntas"))
             .args(args)
             .env_clear()
-            .env("PATH", format!("{}:{}", root.join("bin").display(), std::env::var("PATH").unwrap_or_default()))
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    root.join("bin").display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            )
             .env("HOME", root.join("home"))
             .env("GRUNTAS_NO_UPDATE_CHECK", "1")
             .current_dir(root.join("repo"))
             .stdin(Stdio::null())
             .output()
             .unwrap();
-        (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+        (
+            out.status.success(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        )
     };
     let home_work = root.join("home-work").display().to_string();
     let steps: Vec<(Vec<&str>, bool)> = vec![
-        (vec!["providers", "add", "codex", "--name", "team", "--json"], true),
-        (vec!["providers", "add", "codex", "--name", "work", "--config-dir", &home_work, "--json"], true),
+        (
+            vec!["providers", "add", "codex", "--name", "team", "--json"],
+            true,
+        ),
+        (
+            vec![
+                "providers",
+                "add",
+                "codex",
+                "--name",
+                "work",
+                "--config-dir",
+                &home_work,
+                "--json",
+            ],
+            true,
+        ),
         (vec!["providers", "list", "--json"], true),
-        (vec!["-p", "hello", "--model", "codex:team/gpt-5.5", "--trust", "--output-format", "json"], true),
-        (vec!["-p", "hello", "--model", "codex:work/gpt-5.5", "--trust", "--output-format", "json"], true),
+        (
+            vec![
+                "-p",
+                "hello",
+                "--model",
+                "codex:team/gpt-5.5",
+                "--trust",
+                "--output-format",
+                "json",
+            ],
+            true,
+        ),
+        (
+            vec![
+                "-p",
+                "hello",
+                "--model",
+                "codex:work/gpt-5.5",
+                "--trust",
+                "--output-format",
+                "json",
+            ],
+            true,
+        ),
         (vec!["sessions", "sync", "--json"], false),
         (vec!["sessions", "--json"], true),
         (vec!["providers", "remove", "codex:work", "--json"], true),
@@ -227,7 +346,12 @@ fn r_back_3_a_whole_codex_workflow_never_opens_codexs_login_file() {
     for (args, must_succeed) in steps {
         let (ok, said) = gruntas(&args);
         assert!(ok || !must_succeed, "gruntas {args:?}: {said}");
-        assert!(wire.hits().is_empty(), "R-BACK-3: `gruntas {}` opened Codex's login file: {:?}", args.join(" "), wire.hits());
+        assert!(
+            wire.hits().is_empty(),
+            "R-BACK-3: `gruntas {}` opened Codex's login file: {:?}",
+            args.join(" "),
+            wire.hits()
+        );
     }
     drop(wire);
     let _ = std::fs::remove_dir_all(&root);

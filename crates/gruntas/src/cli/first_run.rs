@@ -14,9 +14,9 @@
 //! file is there once the setup has begun. `gruntas login` on a terminal runs
 //! the account step from the top, and the next `gruntas` goes on from there.
 
-use super::recovery::{self, register_first_device, Registered};
-use super::{agent, auth, Ctx};
-use gruntas_api::{creds, Client, Error, LoginAction};
+use super::recovery::{self, Registered, register_first_device};
+use super::{Ctx, agent, auth};
+use gruntas_api::{Client, Error, LoginAction, creds};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -44,11 +44,16 @@ fn path(ctx: &Ctx) -> Result<PathBuf, Error> {
 }
 
 fn load(ctx: &Ctx) -> State {
-    path(ctx).ok().and_then(|p| creds::read(&p).ok()).unwrap_or_default()
+    path(ctx)
+        .ok()
+        .and_then(|p| creds::read(&p).ok())
+        .unwrap_or_default()
 }
 
 fn save(ctx: &mut Ctx, s: &State) {
-    if let Err(e) = path(ctx).and_then(|p| creds::write(&p, s).map_err(|e| gruntas_api::fail("first_run_unwritable", e))) {
+    if let Err(e) = path(ctx)
+        .and_then(|p| creds::write(&p, s).map_err(|e| gruntas_api::fail("first_run_unwritable", e)))
+    {
         ctx.warn(&format!("could not keep where setup is: {}", e.fix()));
     }
 }
@@ -77,7 +82,9 @@ pub(super) fn chose_local(ctx: &Ctx) -> bool {
 pub(super) fn bare(ctx: &mut Ctx) {
     account_step(ctx, runnable(ctx));
     // A key in the environment is the caller's, not this machine's account.
-    let past_account = load(ctx).local || (ctx.env("GRUNTAS_TOKEN").is_empty() && agent::new_client(ctx).is_ok_and(|c| c.authenticated()));
+    let past_account = load(ctx).local
+        || (ctx.env("GRUNTAS_TOKEN").is_empty()
+            && agent::new_client(ctx).is_ok_and(|c| c.authenticated()));
     if !path(ctx).is_ok_and(|p| p.exists()) || !past_account || !steps_due(ctx) {
         return;
     }
@@ -91,15 +98,25 @@ pub(super) fn bare(ctx: &mut Ctx) {
 /// machine on one with no gruntas account is asked to sign in once.
 fn runnable(ctx: &Ctx) -> bool {
     use gruntas_harness::readiness::{self, Readiness};
-    let (Ok(config), Ok(credentials)) = (super::prompt::load_instances(), super::providers::credentials_path()) else { return true };
+    let (Ok(config), Ok(credentials)) = (
+        super::prompt::load_instances(),
+        super::providers::credentials_path(),
+    ) else {
+        return true;
+    };
     let registry = gruntas_harness::instances::Registry::resolve(&config, ctx.io.env);
-    registry.instances.values().filter_map(|i| readiness::local(i, &credentials)).any(|r| matches!(r, Readiness::Ready { .. } | Readiness::Unknown { .. }))
+    registry
+        .instances
+        .values()
+        .filter_map(|i| readiness::local(i, &credentials))
+        .any(|r| matches!(r, Readiness::Ready { .. } | Readiness::Unknown { .. }))
 }
 
 /// Step 2: a model, connected with `gruntas connect`'s own pickers when none
 /// is ready here, vendors asked too. Whether the setup goes on.
 fn model_step(ctx: &mut Ctx) -> bool {
-    let ready = super::status::reports(ctx).is_ok_and(|(_, _, r)| r.iter().any(|r| r.readiness.is_ready()));
+    let ready =
+        super::status::reports(ctx).is_ok_and(|(_, _, r)| r.iter().any(|r| r.readiness.is_ready()));
     if ready {
         return true;
     }
@@ -107,7 +124,10 @@ fn model_step(ctx: &mut Ctx) -> bool {
     match super::providers::connect(ctx, &[]) {
         Ok(()) => true,
         Err(e) => {
-            ctx.warn(&format!("no model is connected: {} — run gruntas again to connect one", e.fix()));
+            ctx.warn(&format!(
+                "no model is connected: {} — run gruntas again to connect one",
+                e.fix()
+            ));
             false
         }
     }
@@ -117,7 +137,10 @@ fn model_step(ctx: &mut Ctx) -> bool {
 /// problem with this setup and its fix (D9), and the recovery-kit reminder
 /// while the person has fewer than two machines (D5). From the disk alone.
 pub(super) fn overview_lines(ctx: &Ctx) -> Vec<String> {
-    super::health::top_problem(ctx).into_iter().chain(recovery::reminder_due_here(ctx).then(|| recovery::REMINDER.to_string())).collect()
+    super::health::top_problem(ctx)
+        .into_iter()
+        .chain(recovery::reminder_due_here(ctx).then(|| recovery::REMINDER.to_string()))
+        .collect()
 }
 
 /// Step 1: sign in to gruntas, or use it locally. A registration left
@@ -133,7 +156,9 @@ fn account_step(ctx: &mut Ctx, runnable: bool) {
     if !ctx.env("GRUNTAS_TOKEN").is_empty() {
         return;
     }
-    let Ok(client) = agent::new_client(ctx) else { return };
+    let Ok(client) = agent::new_client(ctx) else {
+        return;
+    };
     if client.authenticated() {
         if state.pending {
             let _ = writeln!(ctx.io.stderr, "Finishing setting this machine up to sync…");
@@ -144,7 +169,16 @@ fn account_step(ctx: &mut Ctx, runnable: bool) {
     if runnable || state.local {
         return;
     }
-    match super::chain::ask_key(ctx, "Sign in to gruntas", &[("Enter", "open the browser"), ("l", "use gruntas locally, without an account")]).as_str() {
+    match super::chain::ask_key(
+        ctx,
+        "Sign in to gruntas",
+        &[
+            ("Enter", "open the browser"),
+            ("l", "use gruntas locally, without an account"),
+        ],
+    )
+    .as_str()
+    {
         "l" => {
             state.local = true;
             state.pending = false;
@@ -163,7 +197,11 @@ pub(super) fn after_login(ctx: &mut Ctx, token: &str) {
     state.local = false;
     state.pending = true;
     save(ctx, &state);
-    finish(ctx, Client::new(&gruntas_api::base_url_for(ctx.f.dev, ctx.io.env), token), &mut state);
+    finish(
+        ctx,
+        Client::new(&gruntas_api::base_url_for(ctx.f.dev, ctx.io.env), token),
+        &mut state,
+    );
 }
 
 fn sign_in(ctx: &mut Ctx, state: &mut State) {
@@ -174,13 +212,20 @@ fn sign_in(ctx: &mut Ctx, state: &mut State) {
     save(ctx, state);
     match auth::browser_login(ctx, LoginAction::Login) {
         Ok((token, _)) => {
-            finish(ctx, Client::new(&gruntas_api::base_url_for(ctx.f.dev, ctx.io.env), &token), state);
+            finish(
+                ctx,
+                Client::new(&gruntas_api::base_url_for(ctx.f.dev, ctx.io.env), &token),
+                state,
+            );
         }
         // Nothing was stored: no key, nothing owed.
         Err(e) => {
             state.pending = false;
             save(ctx, state);
-            ctx.warn(&format!("could not sign in: {} — run gruntas again to retry", e.fix()));
+            ctx.warn(&format!(
+                "could not sign in: {} — run gruntas again to retry",
+                e.fix()
+            ));
         }
     }
 }
@@ -218,7 +263,10 @@ fn finish(ctx: &mut Ctx, client: Client, state: &mut State) {
 /// no machine online, a wrong code — resumes at the next `gruntas`; the model
 /// step follows either way.
 pub(super) fn add_a_machine(ctx: &mut Ctx, client: Client, state: &mut State) {
-    let _ = writeln!(ctx.io.stderr, "Your account already has machines. Adding this one to them takes a code from one of them.");
+    let _ = writeln!(
+        ctx.io.stderr,
+        "Your account already has machines. Adding this one to them takes a code from one of them."
+    );
     match super::pairing::join_new_machine(ctx, client) {
         Ok(()) => {
             state.pending = false;
@@ -229,7 +277,10 @@ pub(super) fn add_a_machine(ctx: &mut Ctx, client: Client, state: &mut State) {
             state.pending = false;
             save(ctx, state);
         }
-        Err(e) => ctx.warn(&format!("this machine is not added to your others yet: {} — run gruntas again to retry", e.fix())),
+        Err(e) => ctx.warn(&format!(
+            "this machine is not added to your others yet: {} — run gruntas again to retry",
+            e.fix()
+        )),
     }
 }
 
@@ -257,7 +308,10 @@ fn after_model_step(ctx: &mut Ctx) {
     // using gruntas locally is offered it the day it signs in, by the reminder.
     if !state.kit_offered && recovery::reminder_due_here(ctx) {
         if let Err(e) = recovery::offer_kit(ctx) {
-            ctx.warn(&format!("no recovery kit was made: {} — `gruntas machines recovery` makes one", e.fix()));
+            ctx.warn(&format!(
+                "no recovery kit was made: {} — `gruntas machines recovery` makes one",
+                e.fix()
+            ));
         }
         state.kit_offered = true;
         save(ctx, &state);
@@ -272,7 +326,9 @@ fn after_model_step(ctx: &mut Ctx) {
 #[cfg(unix)]
 fn server(ctx: &mut Ctx) {
     use gruntas_harness::daemon::service;
-    if super::server::declined() || service::path(service::Platform::here(), ctx.io.env).is_ok_and(|p| p.is_file()) {
+    if super::server::declined()
+        || service::path(service::Platform::here(), ctx.io.env).is_ok_and(|p| p.is_file())
+    {
         return;
     }
     let title = "Keep this machine available while you're away?\nIt syncs your sessions and takes work from your other machines, never on battery. [Y/n]";
@@ -284,14 +340,24 @@ fn server(ctx: &mut Ctx) {
         {
             ctx.warn(&format!("could not keep your answer: {}", e.fix()));
         }
-        let _ = writeln!(ctx.io.stderr, "Not installed. `gruntas server install` does it later.");
+        let _ = writeln!(
+            ctx.io.stderr,
+            "Not installed. `gruntas server install` does it later."
+        );
         return;
     }
     match super::host::set_service(ctx, true) {
         Ok((file, _)) => {
-            let _ = writeln!(ctx.io.stderr, "This machine stays available: the server starts on its own ({}).", file.display());
+            let _ = writeln!(
+                ctx.io.stderr,
+                "This machine stays available: the server starts on its own ({}).",
+                file.display()
+            );
         }
-        Err(e) => ctx.warn(&format!("the server did not start: {} — `gruntas server install` tries again", e.fix())),
+        Err(e) => ctx.warn(&format!(
+            "the server did not start: {} — `gruntas server install` tries again",
+            e.fix()
+        )),
     }
 }
 

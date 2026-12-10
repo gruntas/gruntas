@@ -22,11 +22,11 @@
 //! - Then each older Telegram device is offered for removal, which rotates
 //!   the user key away from it.
 
-use super::chain::{self, entry_time, Me};
+use super::Ctx;
+use super::chain::{self, Me, entry_time};
 use super::pairing::{self, Added, Telegram};
 use super::sync::{keyed_client, printable};
-use super::Ctx;
-use gruntas_api::{fail, Error};
+use gruntas_api::{Error, fail};
 use gruntas_client::approval::{ApprovalKeys, Pin, PublishedKey};
 use gruntas_client::device_chain::{Chain, Device, Kind};
 use gruntas_client::e2e;
@@ -47,31 +47,79 @@ fn is_telegram(d: &Device) -> bool {
 
 /// A day as the person reads it: `12 Nov 2026`.
 fn day(t: Option<u64>) -> String {
-    t.and_then(|t| jiff::Timestamp::from_second(t as i64).ok()).map(|t| t.strftime("%-d %b %Y").to_string()).unwrap_or_else(|| "an unknown day".into())
+    t.and_then(|t| jiff::Timestamp::from_second(t as i64).ok())
+        .map(|t| t.strftime("%-d %b %Y").to_string())
+        .unwrap_or_else(|| "an unknown day".into())
 }
 
 pub(super) fn telegram(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if !args.is_empty() {
-        return Err(fail("bad_argument", "`gruntas telegram` takes no arguments — it shows a QR and a code for your phone"));
+        return Err(fail(
+            "bad_argument",
+            "`gruntas telegram` takes no arguments — it shows a QR and a code for your phone",
+        ));
     }
     // Refused off a terminal before anything is read or opened.
-    pairing::terminal(ctx, "`gruntas telegram` hands your key to your phone once a person has said yes to it, so it needs a person at a terminal — run it in one")?;
+    pairing::terminal(
+        ctx,
+        "`gruntas telegram` hands your key to your phone once a person has said yes to it, so it needs a person at a terminal — run it in one",
+    )?;
     let me = Me::load(ctx)?;
     let before = chain::verified(ctx, &keyed_client(ctx, "`gruntas telegram`")?, &me)?;
-    let old: Vec<(String, String)> = before.chain.devices().iter().filter(|d| is_telegram(d)).map(|d| (d.id().to_string(), day(entry_time(&before.entries, d.added)))).collect();
+    let old: Vec<(String, String)> = before
+        .chain
+        .devices()
+        .iter()
+        .filter(|d| is_telegram(d))
+        .map(|d| {
+            (
+                d.id().to_string(),
+                day(entry_time(&before.entries, d.added)),
+            )
+        })
+        .collect();
     for d in before.chain.devices().iter().filter(|d| is_telegram(d)) {
-        let _ = writeln!(ctx.io.stderr, "'{}' has been paired since {}. A page that asks you to pair again without your doing anything may be fake.", printable(&d.name), day(entry_time(&before.entries, d.added)));
+        let _ = writeln!(
+            ctx.io.stderr,
+            "'{}' has been paired since {}. A page that asks you to pair again without your doing anything may be fake.",
+            printable(&d.name),
+            day(entry_time(&before.entries, d.added))
+        );
     }
 
     let session = e2e::hex(&e2e::random::<16>());
     let link = format!("{BOT_LINK}{session}");
-    let taken = before.chain.devices().iter().filter(|d| is_telegram(d)).map(|d| d.name.clone()).collect();
-    let tg = Telegram { qr: qr(&link), link, session, taken };
+    let taken = before
+        .chain
+        .devices()
+        .iter()
+        .filter(|d| is_telegram(d))
+        .map(|d| d.name.clone())
+        .collect();
+    let tg = Telegram {
+        qr: qr(&link),
+        link,
+        session,
+        taken,
+    };
     let added = pairing::add_with(ctx, Some(&tg))?;
-    let _ = writeln!(ctx.io.stderr, "Added. '{}' ({}) is one of your devices.", printable(&added.name), printable(&added.os));
+    let _ = writeln!(
+        ctx.io.stderr,
+        "Added. '{}' ({}) is one of your devices.",
+        printable(&added.name),
+        printable(&added.os)
+    );
 
     // The second yes: everything on this machine, approvals included.
-    let full = matches!(chain::ask_key(ctx, "Let this phone do everything on this machine, approvals included? [y/N]", &[]).as_str(), "y" | "yes");
+    let full = matches!(
+        chain::ask_key(
+            ctx,
+            "Let this phone do everything on this machine, approvals included? [y/N]",
+            &[]
+        )
+        .as_str(),
+        "y" | "yes"
+    );
     let mut pinned = None;
     if full {
         let pin = approval_pin(&added);
@@ -79,10 +127,17 @@ pub(super) fn telegram(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         super::workspace::set_remote(gruntas_client::remote::Remote::Full, &pins)?;
         match &pin {
             Some(p) => {
-                let _ = writeln!(ctx.io.stderr, "remote is full here, and this phone's approval key {} is pinned.", gruntas_client::approval::grouped(&p.fingerprint));
+                let _ = writeln!(
+                    ctx.io.stderr,
+                    "remote is full here, and this phone's approval key {} is pinned.",
+                    gruntas_client::approval::grouped(&p.fingerprint)
+                );
             }
             None => {
-                let _ = writeln!(ctx.io.stderr, "remote is full here, but your phone sent no approval key that checks, so none is pinned: step-up acts stay refused until `gruntas remote full` pins it.");
+                let _ = writeln!(
+                    ctx.io.stderr,
+                    "remote is full here, but your phone sent no approval key that checks, so none is pinned: step-up acts stay refused until `gruntas remote full` pins it."
+                );
             }
         }
         pinned = pin;
@@ -92,7 +147,9 @@ pub(super) fn telegram(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let mut removed = Vec::new();
     for (id, since) in &old {
         let v = chain::verified(ctx, &keyed_client(ctx, "`gruntas telegram`")?, &me)?;
-        let Some(d) = v.chain.devices().iter().find(|d| d.id().to_string() == *id) else { continue };
+        let Some(d) = v.chain.devices().iter().find(|d| d.id().to_string() == *id) else {
+            continue;
+        };
         let q = format!("Remove '{}' (paired {since})? [Y/n]", printable(&d.name));
         if matches!(chain::ask_key(ctx, &q, &[]).as_str(), "" | "y" | "yes") {
             let name = d.name.clone();
@@ -119,25 +176,43 @@ fn approval_pin(added: &Added) -> Option<Pin> {
         match added.client.show_pairing(&added.pairing) {
             Ok(p) if !p.approval_key.is_empty() => break e2e::unhex(&p.approval_key)?,
             Ok(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(500)),
-            Err(e) if e.status == 0 && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(500)),
+            Err(e) if e.status == 0 && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(500))
+            }
             _ => return None,
         }
     };
     let published: PublishedKey = serde_json::from_slice(&raw).ok()?;
-    pin_of(published, &added.user, &added.next, &added.device.to_string())
+    pin_of(
+        published,
+        &added.user,
+        &added.next,
+        &added.device.to_string(),
+    )
 }
 
 /// `published` as a pin, when it is `device`'s and its signature verifies on `chain`.
 fn pin_of(published: PublishedKey, person: &str, chain: &Chain, device: &str) -> Option<Pin> {
-    let listed = ApprovalKeys { keys: vec![published] }.listed(person, chain);
-    listed.into_iter().find(|l| l.device.to_string() == device).map(|l| Pin { device: l.device.to_string(), fingerprint: l.fingerprint })
+    let listed = ApprovalKeys {
+        keys: vec![published],
+    }
+    .listed(person, chain);
+    listed
+        .into_iter()
+        .find(|l| l.device.to_string() == device)
+        .map(|l| Pin {
+            device: l.device.to_string(),
+            fingerprint: l.fingerprint,
+        })
 }
 
 /// `text` as a QR for a terminal: two modules a character, with half
 /// blocks, dark on light and a quiet zone of four.
 pub(super) fn qr(text: &str) -> String {
     use qrcodegen::{QrCode, QrCodeEcc};
-    let Ok(code) = QrCode::encode_text(text, QrCodeEcc::Low) else { return String::new() };
+    let Ok(code) = QrCode::encode_text(text, QrCodeEcc::Low) else {
+        return String::new();
+    };
     let (size, quiet) = (code.size(), 4);
     let dark = |x: i32, y: i32| x >= 0 && y >= 0 && x < size && y < size && code.get_module(x, y);
     let mut out = String::new();
@@ -172,7 +247,10 @@ mod tests {
         let q = qr(&link);
         let rows: Vec<&str> = q.lines().collect();
         assert!(rows.len() > 10);
-        assert!(rows.iter().all(|r| r.chars().count() == rows[0].chars().count()));
+        assert!(
+            rows.iter()
+                .all(|r| r.chars().count() == rows[0].chars().count())
+        );
         assert!(!link.contains("code"));
     }
 

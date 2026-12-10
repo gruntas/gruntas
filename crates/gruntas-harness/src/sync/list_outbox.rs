@@ -98,7 +98,12 @@ struct Told {
 /// `f` on the outbox kept in `dir`, under its lock; saved when `f` says so.
 fn with<T>(dir: &Path, f: impl FnOnce(&mut Outbox) -> (T, bool)) -> std::io::Result<T> {
     use std::os::unix::fs::OpenOptionsExt;
-    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(dir.join(LOCK))?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(dir.join(LOCK))?;
     lock.lock()?;
     let mut o: Outbox = match std::fs::read(dir.join(OUTBOX)) {
         Ok(bytes) => serde_json::from_slice(&bytes).or_else(|e| {
@@ -126,14 +131,32 @@ fn with<T>(dir: &Path, f: impl FnOnce(&mut Outbox) -> (T, bool)) -> std::io::Res
 /// `record`, the list `key` of `project` as a change left it, kept to send
 /// later; `before`, the copy the change started from, counts only for the
 /// first unsent change.
-pub(crate) fn queue(dir: &Path, project: &str, key: &str, before: Option<&ListRecord>, record: &ListRecord) -> std::io::Result<()> {
+pub(crate) fn queue(
+    dir: &Path,
+    project: &str,
+    key: &str,
+    before: Option<&ListRecord>,
+    record: &ListRecord,
+) -> std::io::Result<()> {
     with(dir, |o| {
-        match o.queued.iter_mut().find(|q| q.project == project && q.key == key) {
+        match o
+            .queued
+            .iter_mut()
+            .find(|q| q.project == project && q.key == key)
+        {
             Some(q) => {
                 (q.record, q.tries) = (record.clone(), 0);
                 q.kept = q.kept.wrapping_add(1);
             }
-            None => o.queued.push(Queued { project: project.into(), key: key.into(), before: before.cloned(), record: record.clone(), upload: false, tries: 0, kept: 0 }),
+            None => o.queued.push(Queued {
+                project: project.into(),
+                key: key.into(),
+                before: before.cloned(),
+                record: record.clone(),
+                upload: false,
+                tries: 0,
+                kept: 0,
+            }),
         }
         ((), true)
     })
@@ -143,7 +166,13 @@ pub(crate) fn queue(dir: &Path, project: &str, key: &str, before: Option<&ListRe
 /// `lists.json` not uploaded yet.
 pub fn pending(dir: &Path) -> bool {
     let queued = with(dir, |o| (!o.queued.is_empty(), false)).unwrap_or(false);
-    queued || (!dir.join(UPLOADED).exists() && Store::read(dir, jiff::Timestamp::now()).is_ok_and(|s| s.lists().iter().any(|l| !l.key.starts_with(permission::LIST_PREFIX))))
+    queued
+        || (!dir.join(UPLOADED).exists()
+            && Store::read(dir, jiff::Timestamp::now()).is_ok_and(|s| {
+                s.lists()
+                    .iter()
+                    .any(|l| !l.key.starts_with(permission::LIST_PREFIX))
+            }))
 }
 
 /// What the session `session` is to be told at its list call: the
@@ -190,32 +219,82 @@ fn pick<'a, T: PartialEq>(theirs: &'a T, ours: &'a T, base: Option<&T>, later: b
 /// signed time (a decision the further along first). The list's own
 /// fields — holder, title, state — are the later copy's, or, when
 /// `joins` (a create here meeting one made there, D4), the store's.
-pub fn merged(theirs: &ListRecord, ours: &ListRecord, base: Option<&ListRecord>, joins: bool) -> ListRecord {
+pub fn merged(
+    theirs: &ListRecord,
+    ours: &ListRecord,
+    base: Option<&ListRecord>,
+    joins: bool,
+) -> ListRecord {
     let later = at(&ours.list.updated_at) > at(&theirs.list.updated_at);
     let lead = if later && !joins { ours } else { theirs };
     let base_task = |id: &str| base.and_then(|b| b.list.tasks.iter().find(|t| t.id == id));
-    let mut tasks: Vec<ListTask> = theirs.list.tasks.iter().map(|t| match ours.list.tasks.iter().find(|o| o.id == t.id) {
-        Some(o) => pick(t, o, base_task(&t.id), later).clone(),
-        None => t.clone(),
-    }).collect();
-    tasks.extend(ours.list.tasks.iter().filter(|o| !theirs.list.tasks.iter().any(|t| t.id == o.id)).cloned());
+    let mut tasks: Vec<ListTask> = theirs
+        .list
+        .tasks
+        .iter()
+        .map(|t| match ours.list.tasks.iter().find(|o| o.id == t.id) {
+            Some(o) => pick(t, o, base_task(&t.id), later).clone(),
+            None => t.clone(),
+        })
+        .collect();
+    tasks.extend(
+        ours.list
+            .tasks
+            .iter()
+            .filter(|o| !theirs.list.tasks.iter().any(|t| t.id == o.id))
+            .cloned(),
+    );
     let base_decision = |id: &str| base.and_then(|b| b.decisions.iter().find(|d| d.id == id));
-    let mut decisions: Vec<Decision> = theirs.decisions.iter().map(|t| match ours.decisions.iter().find(|o| o.id == t.id) {
-        Some(o) if t != o && base_decision(&t.id) != Some(t) && base_decision(&t.id) != Some(o) && rank(o.state) != rank(t.state) => if rank(o.state) > rank(t.state) { o.clone() } else { t.clone() },
-        Some(o) => pick(t, o, base_decision(&t.id), later).clone(),
-        None => t.clone(),
-    }).collect();
-    decisions.extend(ours.decisions.iter().filter(|o| !theirs.decisions.iter().any(|t| t.id == o.id)).cloned());
-    let updated_at = if later { ours.list.updated_at.clone() } else { theirs.list.updated_at.clone() };
-    let list = gruntas_client::lists::List { tasks, updated_at, ..lead.list.clone() };
-    ListRecord { list, decisions, rulings: theirs.rulings.clone() }
+    let mut decisions: Vec<Decision> = theirs
+        .decisions
+        .iter()
+        .map(|t| match ours.decisions.iter().find(|o| o.id == t.id) {
+            Some(o)
+                if t != o
+                    && base_decision(&t.id) != Some(t)
+                    && base_decision(&t.id) != Some(o)
+                    && rank(o.state) != rank(t.state) =>
+            {
+                if rank(o.state) > rank(t.state) {
+                    o.clone()
+                } else {
+                    t.clone()
+                }
+            }
+            Some(o) => pick(t, o, base_decision(&t.id), later).clone(),
+            None => t.clone(),
+        })
+        .collect();
+    decisions.extend(
+        ours.decisions
+            .iter()
+            .filter(|o| !theirs.decisions.iter().any(|t| t.id == o.id))
+            .cloned(),
+    );
+    let updated_at = if later {
+        ours.list.updated_at.clone()
+    } else {
+        theirs.list.updated_at.clone()
+    };
+    let list = gruntas_client::lists::List {
+        tasks,
+        updated_at,
+        ..lead.list.clone()
+    };
+    ListRecord {
+        list,
+        decisions,
+        rulings: theirs.rulings.clone(),
+    }
 }
 
 /// What one entry's replay came to.
 enum Replay {
     Sent,
     /// The list is held by another session than this machine's copy said.
-    Dropped { holder: String },
+    Dropped {
+        holder: String,
+    },
 }
 
 /// `q` put into `s`, the store's copies adopted there, as a change.
@@ -231,13 +310,18 @@ fn replay(s: &mut Store, round: &Round<'_>, q: &Queued, now: jiff::Timestamp) ->
         return Replay::Sent;
     }
     let base = q.before.as_ref();
-    let (holder, was) = (&theirs.list.holder.session, base.map(|b| &b.list.holder.session));
+    let (holder, was) = (
+        &theirs.list.holder.session,
+        base.map(|b| &b.list.holder.session),
+    );
     let merged = if *holder == ours.list.holder.session || was == Some(holder) {
         merged(theirs, ours, base, false)
     } else if base.is_none() {
         merged(theirs, ours, None, true)
     } else {
-        return Replay::Dropped { holder: holder.clone() };
+        return Replay::Dropped {
+            holder: holder.clone(),
+        };
     };
     s.adopt([&merged], now);
     Replay::Sent
@@ -254,7 +338,9 @@ pub fn flush(dir: &Path, now: jiff::Timestamp, sh: &Shared) -> bool {
     if upload(dir, now).is_err() {
         return false;
     }
-    let Ok(queued) = with(dir, |o| (o.queued.clone(), false)) else { return false };
+    let Ok(queued) = with(dir, |o| (o.queued.clone(), false)) else {
+        return false;
+    };
     let mut projects: Vec<&str> = queued.iter().map(|q| q.project.as_str()).collect();
     projects.sort_unstable();
     projects.dedup();
@@ -262,13 +348,23 @@ pub fn flush(dir: &Path, now: jiff::Timestamp, sh: &Shared) -> bool {
         let mine: Vec<&Queued> = queued.iter().filter(|q| q.project == project).collect();
         // One round for the project's changes; when the store refuses it,
         // one each, so one list over the cap holds back no other.
-        let together = shared_lists::rounds(dir, now, sh, project, &mut |s, round| Ok(mine.iter().map(|q| replay(s, round, q, now)).collect::<Vec<_>>()));
+        let together = shared_lists::rounds(dir, now, sh, project, &mut |s, round| {
+            Ok(mine
+                .iter()
+                .map(|q| replay(s, round, q, now))
+                .collect::<Vec<_>>())
+        });
         match together {
             Ok(None) | Err(_) => return false,
-            Ok(Some(Ok(done))) => mine.iter().zip(done).for_each(|(q, r)| settle(dir, q, Ok(r))),
+            Ok(Some(Ok(done))) => mine
+                .iter()
+                .zip(done)
+                .for_each(|(q, r)| settle(dir, q, Ok(r))),
             Ok(Some(Err(_))) => {
                 for q in mine {
-                    match shared_lists::rounds(dir, now, sh, project, &mut |s, round| Ok(replay(s, round, q, now))) {
+                    match shared_lists::rounds(dir, now, sh, project, &mut |s, round| {
+                        Ok(replay(s, round, q, now))
+                    }) {
                         Ok(None) | Err(_) => return false,
                         Ok(Some(done)) => settle(dir, q, done),
                     }
@@ -286,9 +382,14 @@ fn settle(dir: &Path, q: &Queued, done: Result<Replay, Refusal>) {
         Ok(Replay::Sent) => None,
         Ok(Replay::Dropped { holder }) => Some(format!("the list is now held by session {holder}")),
         Err(r @ Refusal::Cap { .. }) => Some(format!("the store refused them ({r})")),
-        Err(r) if q.tries + 1 >= MOST_TRIES => Some(format!("the store refused them {MOST_TRIES} times ({r})")),
+        Err(r) if q.tries + 1 >= MOST_TRIES => {
+            Some(format!("the store refused them {MOST_TRIES} times ({r})"))
+        }
         Err(r) => {
-            eprintln!("gruntas: the changes to list {:?} made while the registry was not reached are kept to send again: {r}", q.key);
+            eprintln!(
+                "gruntas: the changes to list {:?} made while the registry was not reached are kept to send again: {r}",
+                q.key
+            );
             let _ = with(dir, |o| match o.queued.iter_mut().find(|e| *e == q) {
                 Some(e) => {
                     e.tries += 1;
@@ -301,11 +402,20 @@ fn settle(dir: &Path, q: &Queued, done: Result<Replay, Refusal>) {
     };
     let _ = with(dir, |o| {
         // Only the entry as it was sent: a change kept since stays.
-        let Some(i) = o.queued.iter().position(|e| e == q) else { return ((), false) };
+        let Some(i) = o.queued.iter().position(|e| e == q) else {
+            return ((), false);
+        };
         o.queued.remove(i);
         if let Some(why) = why {
-            eprintln!("gruntas: the changes to list {:?} made while the registry was not reached were dropped: {why}", q.key);
-            o.told.push(Told { session: q.record.list.holder.session.clone(), key: q.key.clone(), why });
+            eprintln!(
+                "gruntas: the changes to list {:?} made while the registry was not reached were dropped: {why}",
+                q.key
+            );
+            o.told.push(Told {
+                session: q.record.list.holder.session.clone(),
+                key: q.key.clone(),
+                why,
+            });
             let over = o.told.len().saturating_sub(TOLD_KEPT);
             o.told.drain(..over);
         }
@@ -330,14 +440,30 @@ pub fn upload(dir: &Path, now: jiff::Timestamp) -> std::io::Result<()> {
         projects.dedup();
         let mut queued = Vec::new();
         for project in projects {
-            queued.extend(s.records(&project).into_values().map(|r| (project.clone(), r)));
+            queued.extend(
+                s.records(&project)
+                    .into_values()
+                    .map(|r| (project.clone(), r)),
+            );
         }
         with(dir, |o| {
             for (project, record) in queued {
                 let key = &record.list.key;
-                match o.queued.iter_mut().find(|q| q.project == project && q.key == *key) {
+                match o
+                    .queued
+                    .iter_mut()
+                    .find(|q| q.project == project && q.key == *key)
+                {
                     Some(q) => q.upload = true,
-                    None => o.queued.push(Queued { project, key: key.clone(), before: None, record, upload: true, tries: 0, kept: 0 }),
+                    None => o.queued.push(Queued {
+                        project,
+                        key: key.clone(),
+                        before: None,
+                        record,
+                        upload: true,
+                        tries: 0,
+                        kept: 0,
+                    }),
                 }
             }
             ((), true)
@@ -382,13 +508,55 @@ mod tests {
     use gruntas_client::lists::{Holder, List, ListState, ListTaskState};
 
     fn record(holder: &str, title: &str, at: &str, tasks: &[(&str, ListTaskState)]) -> ListRecord {
-        let tasks = tasks.iter().map(|(id, state)| ListTask { id: (*id).into(), title: (*id).into(), reference: None, depends_on: vec![], state: *state, estimate_minutes: None, started_at: None, finished_at: None, pr: None, note: None, evidence: vec![], decision: None }).collect();
-        let holder = Holder { session: holder.into(), started_by: None, since: at.into(), health: None, last_activity: None };
-        ListRecord { list: List { project: "p".into(), key: "k".into(), title: title.into(), reference: None, state: ListState::Working, holder, pr: None, tasks, created_at: at.into(), updated_at: at.into(), finished_at: None }, decisions: vec![], rulings: vec![] }
+        let tasks = tasks
+            .iter()
+            .map(|(id, state)| ListTask {
+                id: (*id).into(),
+                title: (*id).into(),
+                reference: None,
+                depends_on: vec![],
+                state: *state,
+                estimate_minutes: None,
+                started_at: None,
+                finished_at: None,
+                pr: None,
+                note: None,
+                evidence: vec![],
+                decision: None,
+            })
+            .collect();
+        let holder = Holder {
+            session: holder.into(),
+            started_by: None,
+            since: at.into(),
+            health: None,
+            last_activity: None,
+        };
+        ListRecord {
+            list: List {
+                project: "p".into(),
+                key: "k".into(),
+                title: title.into(),
+                reference: None,
+                state: ListState::Working,
+                holder,
+                pr: None,
+                tasks,
+                created_at: at.into(),
+                updated_at: at.into(),
+                finished_at: None,
+            },
+            decisions: vec![],
+            rulings: vec![],
+        }
     }
 
     fn states(r: &ListRecord) -> Vec<(String, ListTaskState)> {
-        r.list.tasks.iter().map(|t| (t.id.clone(), t.state)).collect()
+        r.list
+            .tasks
+            .iter()
+            .map(|t| (t.id.clone(), t.state))
+            .collect()
     }
 
     const T1: &str = "2026-12-04T10:00:00Z";
@@ -398,35 +566,84 @@ mod tests {
 
     #[test]
     fn a_task_one_side_changed_since_the_base_is_that_sides_and_one_both_changed_the_later_copys() {
-        let base = record("s", "t", T1, &[("a", Pending), ("b", Pending), ("c", Pending)]);
+        let base = record(
+            "s",
+            "t",
+            T1,
+            &[("a", Pending), ("b", Pending), ("c", Pending)],
+        );
         // Offline here (earlier): a done, c working. There (later): b done, c done.
-        let ours = record("s", "ours", T2, &[("a", Done), ("b", Pending), ("c", Working), ("d", Pending)]);
-        let theirs = record("s", "theirs", T3, &[("a", Pending), ("b", Done), ("c", Done)]);
+        let ours = record(
+            "s",
+            "ours",
+            T2,
+            &[("a", Done), ("b", Pending), ("c", Working), ("d", Pending)],
+        );
+        let theirs = record(
+            "s",
+            "theirs",
+            T3,
+            &[("a", Pending), ("b", Done), ("c", Done)],
+        );
         let m = merged(&theirs, &ours, Some(&base), false);
-        assert_eq!(states(&m), [("a".into(), Done), ("b".into(), Done), ("c".into(), Done), ("d".into(), Pending)]);
-        assert_eq!((m.list.title.as_str(), m.list.updated_at.as_str()), ("theirs", T3));
+        assert_eq!(
+            states(&m),
+            [
+                ("a".into(), Done),
+                ("b".into(), Done),
+                ("c".into(), Done),
+                ("d".into(), Pending)
+            ]
+        );
+        assert_eq!(
+            (m.list.title.as_str(), m.list.updated_at.as_str()),
+            ("theirs", T3)
+        );
         // Ours changed later: c is ours, and so are the list's fields.
         let ours = record("s2", "ours", "2026-12-04T10:20:00Z", &[("c", Working)]);
         let m = merged(&theirs, &ours, Some(&base), false);
         assert_eq!(states(&m)[2], ("c".into(), Working));
-        assert_eq!((m.list.title.as_str(), m.list.holder.session.as_str()), ("ours", "s2"));
+        assert_eq!(
+            (m.list.title.as_str(), m.list.holder.session.as_str()),
+            ("ours", "s2")
+        );
     }
 
     #[test]
     fn without_a_base_the_later_copy_wins_each_task_and_a_join_keeps_the_stores_holder_and_title() {
-        let theirs = record("there", "theirs", T1, &[("a", Pending), ("shared", Pending)]);
+        let theirs = record(
+            "there",
+            "theirs",
+            T1,
+            &[("a", Pending), ("shared", Pending)],
+        );
         let ours = record("here", "ours", T2, &[("b", Pending), ("shared", Done)]);
         let m = merged(&theirs, &ours, None, false);
-        assert_eq!(states(&m), [("a".into(), Pending), ("shared".into(), Done), ("b".into(), Pending)]);
-        assert_eq!((m.list.holder.session.as_str(), m.list.title.as_str()), ("here", "ours"));
+        assert_eq!(
+            states(&m),
+            [
+                ("a".into(), Pending),
+                ("shared".into(), Done),
+                ("b".into(), Pending)
+            ]
+        );
+        assert_eq!(
+            (m.list.holder.session.as_str(), m.list.title.as_str()),
+            ("here", "ours")
+        );
         let j = merged(&theirs, &ours, None, true);
-        assert_eq!((j.list.holder.session.as_str(), j.list.title.as_str()), ("there", "theirs"));
+        assert_eq!(
+            (j.list.holder.session.as_str(), j.list.title.as_str()),
+            ("there", "theirs")
+        );
         assert_eq!(states(&j), states(&m), "the tasks merge the same");
     }
 
     #[test]
     fn every_decision_is_kept_and_one_both_moved_is_the_one_further_along() {
-        let d = |id: &str, state| -> Decision { serde_json::from_value(serde_json::json!({ "id": id, "key": id, "project": "p", "list": "k", "question": "q", "options": [{"id": "a", "label": "a"}], "openedBy": "s", "openedAt": T1, "state": state })).unwrap() };
+        let d = |id: &str, state| -> Decision {
+            serde_json::from_value(serde_json::json!({ "id": id, "key": id, "project": "p", "list": "k", "question": "q", "options": [{"id": "a", "label": "a"}], "openedBy": "s", "openedAt": T1, "state": state })).unwrap()
+        };
         let mut base = record("s", "t", T1, &[]);
         base.decisions = vec![d("x", "open")];
         let mut theirs = base.clone();
@@ -436,18 +653,37 @@ mod tests {
         ours.list.updated_at = T2.into();
         ours.decisions = vec![d("x", "answered"), d("z", "open")];
         let m = merged(&theirs, &ours, Some(&base), false);
-        let got: Vec<(String, DecisionState)> = m.decisions.iter().map(|d| (d.id.clone(), d.state)).collect();
-        assert_eq!(got, [("x".into(), DecisionState::Withdrawn), ("y".into(), DecisionState::Open), ("z".into(), DecisionState::Open)]);
+        let got: Vec<(String, DecisionState)> = m
+            .decisions
+            .iter()
+            .map(|d| (d.id.clone(), d.state))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("x".into(), DecisionState::Withdrawn),
+                ("y".into(), DecisionState::Open),
+                ("z".into(), DecisionState::Open)
+            ]
+        );
     }
 
     #[test]
     fn an_outbox_that_does_not_read_is_set_aside_and_blocks_nothing() {
-        let dir = std::env::temp_dir().join(format!("gruntas-outbox-{}-{}", std::process::id(), gruntas_store::new_id()));
+        let dir = std::env::temp_dir().join(format!(
+            "gruntas-outbox-{}-{}",
+            std::process::id(),
+            gruntas_store::new_id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(OUTBOX), b"{ not json").unwrap();
         assert!(!pending(&dir));
         assert!(!dir.join(OUTBOX).exists());
-        let aside = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().ends_with(".unreadable")).count();
+        let aside = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".unreadable"))
+            .count();
         assert_eq!(aside, 1);
         queue(&dir, "p", "k", None, &record("s", "t", T1, &[])).unwrap();
         assert!(pending(&dir));

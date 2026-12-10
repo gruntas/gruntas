@@ -44,7 +44,10 @@ pub struct Segment {
 
 /// What `change` takes in a segment's signed body.
 fn size(change: &Change) -> usize {
-    serde_json::to_string(change).ok().and_then(|j| serde_json::to_string(&j).ok()).map_or(usize::MAX, |s| s.len() + 1)
+    serde_json::to_string(change)
+        .ok()
+        .and_then(|j| serde_json::to_string(&j).ok())
+        .map_or(usize::MAX, |s| s.len() + 1)
 }
 
 /// `log` (oldest first) as its segments, by number: each hour's changes
@@ -55,7 +58,14 @@ pub fn segments(log: &[Change]) -> Vec<(u64, Vec<Change>)> {
     let mut out: Vec<(u64, Vec<Change>)> = Vec::new();
     let mut taken = 0usize;
     for c in log {
-        let Some(hour) = c.at.parse::<jiff::Timestamp>().ok().and_then(|t| u64::try_from(t.as_second()).ok()).map(|s| s / 3600) else { continue };
+        let Some(hour) =
+            c.at.parse::<jiff::Timestamp>()
+                .ok()
+                .and_then(|t| u64::try_from(t.as_second()).ok())
+                .map(|s| s / 3600)
+        else {
+            continue;
+        };
         let need = size(c);
         if need > SEGMENT_BODY {
             continue;
@@ -84,24 +94,54 @@ pub fn segments(log: &[Change]) -> Vec<(u64, Vec<Change>)> {
 /// `segment` sealed as its device's change-log segment at `version`,
 /// replacing the sealed bytes `previous` (none at the first). Refused
 /// over `SEGMENT_MOST`, naming it.
-pub fn seal_segment(segment: &Segment, version: u64, previous: Option<&[u8]>, ids: &IdKey, by: &Writer<'_>) -> Result<(RecordId, Sealed), Refusal> {
+pub fn seal_segment(
+    segment: &Segment,
+    version: u64,
+    previous: Option<&[u8]>,
+    ids: &IdKey,
+    by: &Writer<'_>,
+) -> Result<(RecordId, Sealed), Refusal> {
     if segment.device != by.device.to_string() {
-        return Err(Refusal::Unreadable("a change-log segment is written only by its own device".into()));
+        return Err(Refusal::Unreadable(
+            "a change-log segment is written only by its own device".into(),
+        ));
     }
     let body = serde_json::to_vec(segment).expect("a segment encodes");
     let id = ids.changes(&by.device, segment.segment);
-    let sealed = super::seal(&Write { kind: Kind::Changes, id, version, previous, body: &body }, by)?;
+    let sealed = super::seal(
+        &Write {
+            kind: Kind::Changes,
+            id,
+            version,
+            previous,
+            body: &body,
+        },
+        by,
+    )?;
     if sealed.bytes.len() > SEGMENT_MOST {
-        return Err(Refusal::TooLarge { kind: Kind::Changes, size: sealed.bytes.len(), most: SEGMENT_MOST });
+        return Err(Refusal::TooLarge {
+            kind: Kind::Changes,
+            size: sealed.bytes.len(),
+            most: SEGMENT_MOST,
+        });
     }
     Ok((id, sealed))
 }
 
 /// The change-log segment `stored`, opened against the reader's pin for it
 /// and held to its id, its signer and `SEGMENT_MOST`.
-pub fn open_segment(stored: &Stored, pin: Option<&super::Pin>, ids: &IdKey, r: &Reader<'_>) -> Result<(Segment, Opened), Refusal> {
+pub fn open_segment(
+    stored: &Stored,
+    pin: Option<&super::Pin>,
+    ids: &IdKey,
+    r: &Reader<'_>,
+) -> Result<(Segment, Opened), Refusal> {
     if stored.sealed.len() > SEGMENT_MOST {
-        return Err(Refusal::TooLarge { kind: Kind::Changes, size: stored.sealed.len(), most: SEGMENT_MOST });
+        return Err(Refusal::TooLarge {
+            kind: Kind::Changes,
+            size: stored.sealed.len(),
+            most: SEGMENT_MOST,
+        });
     }
     let opened = super::open(stored, pin, r)?;
     if opened.kind != Kind::Changes {
@@ -109,10 +149,14 @@ pub fn open_segment(stored: &Stored, pin: Option<&super::Pin>, ids: &IdKey, r: &
     }
     let segment: Segment = opened.body()?;
     if segment.device != opened.signer.to_string() {
-        return Err(Refusal::Unreadable("the change-log segment is about another device than its signer".into()));
+        return Err(Refusal::Unreadable(
+            "the change-log segment is about another device than its signer".into(),
+        ));
     }
     if opened.id != ids.changes(&opened.signer, segment.segment) {
-        return Err(Refusal::Unreadable("the change-log segment holds another segment than its id names".into()));
+        return Err(Refusal::Unreadable(
+            "the change-log segment holds another segment than its id names".into(),
+        ));
     }
     Ok((segment, opened))
 }
@@ -123,7 +167,13 @@ mod tests {
     use crate::status::TaskState;
 
     fn change(at: &str, summary: &str) -> Change {
-        Change { session: "s1".into(), at: at.into(), state: Some(TaskState::Working), summary: (!summary.is_empty()).then(|| summary.to_string()), list: None }
+        Change {
+            session: "s1".into(),
+            at: at.into(),
+            state: Some(TaskState::Working),
+            summary: (!summary.is_empty()).then(|| summary.to_string()),
+            list: None,
+        }
     }
 
     /// D21: a segment per hour, in order; an hour too full for one split
@@ -131,15 +181,38 @@ mod tests {
     /// same segments, and one change more changes only the last.
     #[test]
     fn cs07_segments_are_hours_split_into_parts_within_the_cap() {
-        let log = vec![change("2026-12-04T10:00:00Z", ""), change("2026-12-04T10:59:59Z", ""), change("2026-12-04T11:00:00Z", ""), change("not a time", "")];
+        let log = vec![
+            change("2026-12-04T10:00:00Z", ""),
+            change("2026-12-04T10:59:59Z", ""),
+            change("2026-12-04T11:00:00Z", ""),
+            change("not a time", ""),
+        ];
         let s = segments(&log);
-        let hour = |t: &str| t.parse::<jiff::Timestamp>().unwrap().as_second() as u64 / 3600 * PARTS;
-        assert_eq!(s.iter().map(|(n, c)| (*n, c.len())).collect::<Vec<_>>(), [(hour("2026-12-04T10:00:00Z"), 2), (hour("2026-12-04T11:00:00Z"), 1)]);
+        let hour =
+            |t: &str| t.parse::<jiff::Timestamp>().unwrap().as_second() as u64 / 3600 * PARTS;
+        assert_eq!(
+            s.iter().map(|(n, c)| (*n, c.len())).collect::<Vec<_>>(),
+            [
+                (hour("2026-12-04T10:00:00Z"), 2),
+                (hour("2026-12-04T11:00:00Z"), 1)
+            ]
+        );
         let long = "x".repeat(2000);
-        let busy: Vec<Change> = (0..100).map(|i| change(&format!("2026-12-04T10:{:02}:00Z", i % 60), &long)).collect();
+        let busy: Vec<Change> = (0..100)
+            .map(|i| change(&format!("2026-12-04T10:{:02}:00Z", i % 60), &long))
+            .collect();
         let parts = segments(&busy);
-        assert!(parts.len() > 1 && parts.iter().all(|(n, _)| n / PARTS * PARTS == hour("2026-12-04T10:00:00Z")));
-        assert!(parts.iter().all(|(_, c)| c.iter().map(size).sum::<usize>() <= SEGMENT_BODY));
+        assert!(
+            parts.len() > 1
+                && parts
+                    .iter()
+                    .all(|(n, _)| n / PARTS * PARTS == hour("2026-12-04T10:00:00Z"))
+        );
+        assert!(
+            parts
+                .iter()
+                .all(|(_, c)| c.iter().map(size).sum::<usize>() <= SEGMENT_BODY)
+        );
         assert_eq!(parts.iter().map(|(_, c)| c.len()).sum::<usize>(), 100);
         let mut more = busy.clone();
         more.push(change("2026-12-04T10:59:00Z", ""));

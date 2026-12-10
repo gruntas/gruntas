@@ -2,7 +2,7 @@
 //! named, a link that carries one does just as well — the card page, the CDN
 //! URL, anything gruntas printed.
 
-use crate::error::{fail, Error};
+use crate::error::{Error, fail};
 
 pub const KIND_ARTIFACT: &str = "art";
 pub const KIND_RUN: &str = "run";
@@ -25,7 +25,10 @@ fn example(kind: &str) -> String {
     if kind == KIND_ARTIFACT {
         return "the artifact slug, like art_…, or the link gruntas handed back, like https://gruntas.com/a/art_…".into();
     }
-    format!("the {} slug, like {kind}_…, or a link carrying it", noun(kind))
+    format!(
+        "the {} slug, like {kind}_…, or a link carrying it",
+        noun(kind)
+    )
 }
 
 fn article(noun: &str) -> String {
@@ -43,7 +46,9 @@ fn is_base36(c: char) -> bool {
 fn slugs_in(kind: &str, tokens: &[&str]) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     for token in tokens {
-        let Some(rest) = token.strip_prefix(&format!("{kind}_")) else { continue };
+        let Some(rest) = token.strip_prefix(&format!("{kind}_")) else {
+            continue;
+        };
         if rest.len() < SLUG_LENGTH || !rest.chars().all(is_base36) {
             continue;
         }
@@ -66,7 +71,10 @@ pub fn parse_slug(kind: &str, input: &str) -> Result<String, Error> {
         }
         return Err(fail(
             &failure(kind),
-            format!("a blank {n} is not one — pass the {n} slug, or a link that carries it", n = noun(kind)),
+            format!(
+                "a blank {n} is not one — pass the {n} slug, or a link that carries it",
+                n = noun(kind)
+            ),
         ));
     }
     if !trimmed.contains(['/', ':', '.']) {
@@ -74,7 +82,10 @@ pub fn parse_slug(kind: &str, input: &str) -> Result<String, Error> {
     }
 
     let lower = trimmed.to_lowercase();
-    let tokens: Vec<&str> = lower.split(|c: char| !is_base36(c) && c != '_').filter(|t| !t.is_empty()).collect();
+    let tokens: Vec<&str> = lower
+        .split(|c: char| !is_base36(c) && c != '_')
+        .filter(|t| !t.is_empty())
+        .collect();
     let found = slugs_in(kind, &tokens);
     match found.len() {
         1 => Ok(found.into_iter().next().unwrap()),
@@ -95,7 +106,14 @@ pub fn parse_slug(kind: &str, input: &str) -> Result<String, Error> {
                     ));
                 }
             }
-            Err(fail(&failure(kind), format!("that carries no {} slug — pass {}", noun(kind), example(kind))))
+            Err(fail(
+                &failure(kind),
+                format!(
+                    "that carries no {} slug — pass {}",
+                    noun(kind),
+                    example(kind)
+                ),
+            ))
         }
         _ => Err(fail(
             &failure(kind),
@@ -118,7 +136,10 @@ mod tests {
     fn a_bare_word_is_the_slug_and_absent_stays_absent() {
         assert_eq!(parse_slug(KIND_ARTIFACT, " art_x ").unwrap(), "art_x");
         assert_eq!(parse_slug(KIND_ARTIFACT, "").unwrap(), "");
-        assert_eq!(parse_slug(KIND_ARTIFACT, "  ").unwrap_err().code(), "bad_artifact");
+        assert_eq!(
+            parse_slug(KIND_ARTIFACT, "  ").unwrap_err().code(),
+            "bad_artifact"
+        );
     }
 
     #[test]
@@ -132,9 +153,24 @@ mod tests {
     #[test]
     fn a_link_naming_the_other_kind_or_two_slugs_is_refused() {
         let run = "https://gruntas.com/r/run_abcdefghijklmnopqrstuvwx";
-        assert!(parse_slug(KIND_ARTIFACT, run).unwrap_err().fix().contains("names a run"));
+        assert!(
+            parse_slug(KIND_ARTIFACT, run)
+                .unwrap_err()
+                .fix()
+                .contains("names a run")
+        );
         let two = format!("https://x/{ART}/art_zzzzzzzzzzzzzzzzzzzzzzzz");
-        assert!(parse_slug(KIND_ARTIFACT, &two).unwrap_err().fix().contains("more than one"));
-        assert!(parse_slug(KIND_RUN, "https://gruntas.com/").unwrap_err().fix().starts_with("that carries no run slug"));
+        assert!(
+            parse_slug(KIND_ARTIFACT, &two)
+                .unwrap_err()
+                .fix()
+                .contains("more than one")
+        );
+        assert!(
+            parse_slug(KIND_RUN, "https://gruntas.com/")
+                .unwrap_err()
+                .fix()
+                .starts_with("that carries no run slug")
+        );
     }
 }

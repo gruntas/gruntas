@@ -15,11 +15,11 @@
 //! Pure: no IO, no clock. The format is JSON, version 1, and the field
 //! names are the format.
 
+use crate::Zeroizing;
 use crate::device_chain::{Action, Chain, Entry, Kind, SignedEntry, Subject};
 use crate::e2e::{self, DeviceId, DeviceKey, SigningPublic};
 use crate::pairing::NewDevice;
 use crate::user_key::{UserKey, UserKeys};
-use crate::Zeroizing;
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -49,10 +49,19 @@ pub struct Checked {
 /// A's half: `entries` is the whole chain with the new device's `add` on
 /// its end, `generation` the one that chain leaves current, `wrapped_key`
 /// the user key wrapped to the new device, and `signing` A's own key.
-pub fn seal(entries: &[SignedEntry], keys: &UserKeys, generation: u32, wrapped_key: &[u8], signing: &SigningPublic) -> Zeroizing<Vec<u8>> {
+pub fn seal(
+    entries: &[SignedEntry],
+    keys: &UserKeys,
+    generation: u32,
+    wrapped_key: &[u8],
+    signing: &SigningPublic,
+) -> Zeroizing<Vec<u8>> {
     let payload = Payload {
         v: 1,
-        entries: entries.iter().map(|e| (e2e::hex(&e.bytes), e2e::hex(&e.signatures_bytes()))).collect(),
+        entries: entries
+            .iter()
+            .map(|e| (e2e::hex(&e.bytes), e2e::hex(&e.signatures_bytes())))
+            .collect(),
         previous: keys.wraps().map(|(_, w)| e2e::hex(w)).collect(),
         generation,
         wrapped_key: e2e::hex(wrapped_key),
@@ -65,32 +74,76 @@ pub fn seal(entries: &[SignedEntry], keys: &UserKeys, generation: u32, wrapped_k
 /// device the pairing bound, `me` this machine as it introduced itself,
 /// and `device` its key. The message says which check failed; it is for a
 /// test or a debugger, not the person, to whom every failure reads alike.
-pub fn check(payload: &[u8], a_device: DeviceId, me: &NewDevice, device: &DeviceKey) -> Result<Checked, String> {
-    let p: Payload = serde_json::from_slice(payload).map_err(|_| "the reply is not a payload gruntas reads")?;
+pub fn check(
+    payload: &[u8],
+    a_device: DeviceId,
+    me: &NewDevice,
+    device: &DeviceKey,
+) -> Result<Checked, String> {
+    let p: Payload =
+        serde_json::from_slice(payload).map_err(|_| "the reply is not a payload gruntas reads")?;
     if p.v != 1 {
         return Err("the reply is from a newer gruntas".into());
     }
     let entries = p
         .entries
         .iter()
-        .map(|(e, s)| SignedEntry::from_parts(e2e::unhex(e).ok_or("not hex")?, &e2e::unhex(s).ok_or("not hex")?).map_err(|e| e.0))
+        .map(|(e, s)| {
+            SignedEntry::from_parts(
+                e2e::unhex(e).ok_or("not hex")?,
+                &e2e::unhex(s).ok_or("not hex")?,
+            )
+            .map_err(|e| e.0)
+        })
         .collect::<Result<Vec<_>, String>>()?;
     let chain = Chain::verify(&entries, None).map_err(|e| e.0)?;
-    let last = Entry::decode(&entries.last().ok_or("the chain is empty")?.bytes).map_err(|e| e.0)?;
-    let mine = Subject { kind: me.kind, name: me.name.clone(), os: me.os.clone(), device: me.device, signing: me.signing };
-    if last.action != Action::Add || last.subjects != [mine] || last.signers != [a_device] || last.seq == 0 {
+    let last =
+        Entry::decode(&entries.last().ok_or("the chain is empty")?.bytes).map_err(|e| e.0)?;
+    let mine = Subject {
+        kind: me.kind,
+        name: me.name.clone(),
+        os: me.os.clone(),
+        device: me.device,
+        signing: me.signing,
+    };
+    if last.action != Action::Add
+        || last.subjects != [mine]
+        || last.signers != [a_device]
+        || last.seq == 0
+    {
         return Err("the chain's last entry does not add exactly this device, signed by the device that paired it".into());
     }
-    let signing = e2e::unhex(&p.signing_key).and_then(|b| <[u8; 32]>::try_from(b).ok()).map(SigningPublic).ok_or("no signing key")?;
-    if !chain.devices().iter().any(|d| d.id() == a_device && d.kind == Kind::Device && d.signing == signing) {
-        return Err("the device that paired this one is not on the chain with the signing key it sent".into());
+    let signing = e2e::unhex(&p.signing_key)
+        .and_then(|b| <[u8; 32]>::try_from(b).ok())
+        .map(SigningPublic)
+        .ok_or("no signing key")?;
+    if !chain
+        .devices()
+        .iter()
+        .any(|d| d.id() == a_device && d.kind == Kind::Device && d.signing == signing)
+    {
+        return Err(
+            "the device that paired this one is not on the chain with the signing key it sent"
+                .into(),
+        );
     }
     if p.generation != chain.generation() {
         return Err("the user key sent is not the generation the chain leaves current".into());
     }
     let wrapped = e2e::unhex(&p.wrapped_key).ok_or("not hex")?;
-    let newest = UserKey::unwrap(&wrapped, chain.generation(), chain.key_id(), device).map_err(|e| e.0)?;
-    let previous = p.previous.iter().map(|w| e2e::unhex(w).ok_or("not hex")).collect::<Result<Vec<_>, _>>()?;
-    let keys = UserKeys::new(newest, previous).and_then(|k| k.verified_by(&chain)).map_err(|e| e.0)?;
-    Ok(Checked { keys, entries, chain })
+    let newest =
+        UserKey::unwrap(&wrapped, chain.generation(), chain.key_id(), device).map_err(|e| e.0)?;
+    let previous = p
+        .previous
+        .iter()
+        .map(|w| e2e::unhex(w).ok_or("not hex"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let keys = UserKeys::new(newest, previous)
+        .and_then(|k| k.verified_by(&chain))
+        .map_err(|e| e.0)?;
+    Ok(Checked {
+        keys,
+        entries,
+        chain,
+    })
 }

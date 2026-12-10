@@ -168,7 +168,13 @@ impl Subject {
     /// A device on the list as the subject an entry about it names — what
     /// a `remove` must name exactly.
     pub fn of(d: &Device) -> Subject {
-        Subject { kind: d.kind, name: d.name.clone(), os: d.os.clone(), device: d.device, signing: d.signing }
+        Subject {
+            kind: d.kind,
+            name: d.name.clone(),
+            os: d.os.clone(),
+            device: d.device,
+            signing: d.signing,
+        }
     }
 }
 
@@ -209,11 +215,17 @@ impl Entry {
 
     fn check_counts(&self) -> Result<(), Error> {
         if self.subjects.is_empty() || self.subjects.len() > 2 {
-            return Err(refuse(self.seq, "an entry is about one device, or two at entry 0"));
+            return Err(refuse(
+                self.seq,
+                "an entry is about one device, or two at entry 0",
+            ));
         }
         let ordered = self.signers.windows(2).all(|w| w[0].0 < w[1].0);
         if self.signers.is_empty() || self.signers.len() > 3 || !ordered {
-            return Err(refuse(self.seq, "its signers are not one to three distinct ids in order"));
+            return Err(refuse(
+                self.seq,
+                "its signers are not one to three distinct ids in order",
+            ));
         }
         Ok(())
     }
@@ -223,7 +235,9 @@ impl Entry {
         let mut r = Reader { b: bytes, seq: 0 };
         let version = r.u8()?;
         if version != ENTRY_V1 {
-            return Err(Error(format!("the device list entry is format {version}, which this gruntas does not read — upgrade gruntas")));
+            return Err(Error(format!(
+                "the device list entry is format {version}, which this gruntas does not read — upgrade gruntas"
+            )));
         }
         r.seq = u64::from_be_bytes(r.array()?);
         let entry = r.entry_after_seq()?;
@@ -248,7 +262,6 @@ impl Entry {
         Ok(SignedEntry { bytes, signatures })
     }
 }
-
 
 fn signed_message(bytes: &[u8]) -> Vec<u8> {
     [SIGNATURE_LABEL, bytes].concat()
@@ -289,7 +302,9 @@ pub const REFUSED_IN_NAMES: &[(u32, u32)] = &[
 /// Whether `c` is one of `REFUSED_IN_NAMES`.
 pub fn refused_in_name(c: char) -> bool {
     let c = c as u32;
-    REFUSED_IN_NAMES.iter().any(|&(lo, hi)| (lo..=hi).contains(&c))
+    REFUSED_IN_NAMES
+        .iter()
+        .any(|&(lo, hi)| (lo..=hi).contains(&c))
 }
 
 /// Two names are one name when they are equal with ASCII `A`–`Z` folded to
@@ -311,7 +326,11 @@ pub fn confusable_names(a: &str, b: &str) -> bool {
         let nfkc: String = s.nfkc().collect();
         // Runs of space of any kind read as one, and none at the ends; what
         // draws nothing (a Hangul filler, U+034F) does not count.
-        let spaced = nfkc.split(char::is_whitespace).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+        let spaced = nfkc
+            .split(char::is_whitespace)
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
         let shown: String = spaced.chars().filter(|&c| !invisible(c)).collect();
         let once: String = unicode_security::skeleton(&shown).collect();
         unicode_security::skeleton(&once.to_lowercase()).collect()
@@ -331,7 +350,10 @@ fn check_text(seq: u64, what: &str, s: &str, min: usize, max: usize) -> Result<(
         return Err(refuse(seq, format!("a device {what} is {min}–{max} bytes")));
     }
     if s.chars().any(refused_in_name) {
-        return Err(refuse(seq, format!("a device {what} has a control, bidirectional or invisible character")));
+        return Err(refuse(
+            seq,
+            format!("a device {what} has a control, bidirectional or invisible character"),
+        ));
     }
     Ok(())
 }
@@ -375,7 +397,8 @@ impl Reader<'_> {
     fn text(&mut self) -> Result<String, Error> {
         let n = u16::from_be_bytes(self.array()?) as usize;
         let seq = self.seq;
-        String::from_utf8(self.take(n)?.to_vec()).map_err(|_| refuse(seq, "a device name or os is not UTF-8"))
+        String::from_utf8(self.take(n)?.to_vec())
+            .map_err(|_| refuse(seq, "a device name or os is not UTF-8"))
     }
 
     /// Everything after `version` and `seq` (already read into `self.seq`).
@@ -385,15 +408,31 @@ impl Reader<'_> {
         let action = Action::from_byte(self.u8()?, seq)?;
         let n = self.u8()?;
         if !(1..=2).contains(&n) {
-            return Err(refuse(seq, "an entry is about one device, or two at entry 0"));
+            return Err(refuse(
+                seq,
+                "an entry is about one device, or two at entry 0",
+            ));
         }
-        let subjects = (0..n).map(|_| self.subject()).collect::<Result<Vec<_>, _>>()?;
+        let subjects = (0..n)
+            .map(|_| self.subject())
+            .collect::<Result<Vec<_>, _>>()?;
         let generation = u32::from_be_bytes(self.array()?);
         let key_id = UserKeyId(self.array()?);
         let time = u64::from_be_bytes(self.array()?);
         let n = self.u8()?;
-        let signers = (0..n).map(|_| self.array().map(DeviceId)).collect::<Result<Vec<_>, _>>()?;
-        Ok(Entry { seq, prev, action, subjects, generation, key_id, time, signers })
+        let signers = (0..n)
+            .map(|_| self.array().map(DeviceId))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Entry {
+            seq,
+            prev,
+            action,
+            subjects,
+            generation,
+            key_id,
+            time,
+            signers,
+        })
     }
 
     fn subject(&mut self) -> Result<Subject, Error> {
@@ -405,7 +444,13 @@ impl Reader<'_> {
         };
         let name = self.text()?;
         let os = self.text()?;
-        Ok(Subject { kind, name, os, device: DevicePublic(self.array()?), signing: SigningPublic(self.array()?) })
+        Ok(Subject {
+            kind,
+            name,
+            os,
+            device: DevicePublic(self.array()?),
+            signing: SigningPublic(self.array()?),
+        })
     }
 }
 
@@ -442,7 +487,15 @@ impl SignedEntry {
         if rest.len() != n as usize * 80 {
             return Err(bad());
         }
-        let signatures = rest.chunks(80).map(|c| (DeviceId(c[..16].try_into().expect("16 bytes")), c[16..].try_into().expect("64 bytes"))).collect();
+        let signatures = rest
+            .chunks(80)
+            .map(|c| {
+                (
+                    DeviceId(c[..16].try_into().expect("16 bytes")),
+                    c[16..].try_into().expect("64 bytes"),
+                )
+            })
+            .collect();
         Ok(SignedEntry { bytes, signatures })
     }
 }
@@ -472,7 +525,11 @@ impl Device {
     }
 
     fn matches(&self, s: &Subject) -> bool {
-        self.kind == s.kind && self.name == s.name && self.os == s.os && self.device == s.device && self.signing == s.signing
+        self.kind == s.kind
+            && self.name == s.name
+            && self.os == s.os
+            && self.device == s.device
+            && self.signing == s.signing
     }
 }
 
@@ -533,8 +590,10 @@ pub struct Chain {
     /// added twice, a removed device included.
     seen: Vec<[u8; 32]>,
     /// Every device this list has ever held, removed ones included, with
-    /// its signing key: who may have signed a session record (`signer`).
-    held: Vec<(DeviceId, SigningPublic)>,
+    /// the seq of the entry that removed or replaced it: who may have signed
+    /// a session record (`signer`), and who held the list at a seq
+    /// (`signer_at`).
+    held: Vec<(Device, Option<u64>)>,
     /// Entry 0's hash: which list this is, the same at every head.
     root: [u8; 32],
 }
@@ -544,11 +603,17 @@ impl Chain {
     /// least the pin's seq and hold the pinned hash there: a shorter chain
     /// is an older list, another hash a forked one, and both are refused.
     pub fn verify(entries: &[SignedEntry], pin: Option<Head>) -> Result<Chain, Error> {
-        let (first, rest) = entries.split_first().ok_or_else(|| Error("the device list is empty".into()))?;
+        let (first, rest) = entries
+            .split_first()
+            .ok_or_else(|| Error("the device list is empty".into()))?;
         if let Some(p) = pin
             && (entries.len() as u64) <= p.seq
         {
-            return Err(Error(format!("the device list ends at entry {}, older than entry {} this device last verified — the registry served an old list", entries.len() - 1, p.seq)));
+            return Err(Error(format!(
+                "the device list ends at entry {}, older than entry {} this device last verified — the registry served an old list",
+                entries.len() - 1,
+                p.seq
+            )));
         }
         let mut chain = Chain::genesis(first)?;
         chain.check_pin(pin)?;
@@ -561,7 +626,10 @@ impl Chain {
 
     fn check_pin(&self, pin: Option<Head>) -> Result<(), Error> {
         match pin {
-            Some(p) if self.head.seq == p.seq && self.head.hash != p.hash => Err(Error(format!("the device list differs at entry {} from the one this device last verified — the registry served a forked list", p.seq))),
+            Some(p) if self.head.seq == p.seq && self.head.hash != p.hash => Err(Error(format!(
+                "the device list differs at entry {} from the one this device last verified — the registry served a forked list",
+                p.seq
+            ))),
             _ => Ok(()),
         }
     }
@@ -571,7 +639,17 @@ impl Chain {
     fn genesis(entry: &SignedEntry) -> Result<Chain, Error> {
         let e = Entry::decode(&entry.bytes)?;
         check_genesis(&e)?;
-        let mut chain = Chain { head: Head { seq: 0, hash: entry.hash() }, key_ids: vec![e.key_id], devices: Vec::new(), seen: Vec::new(), held: Vec::new(), root: entry.hash() };
+        let mut chain = Chain {
+            head: Head {
+                seq: 0,
+                hash: entry.hash(),
+            },
+            key_ids: vec![e.key_id],
+            devices: Vec::new(),
+            seen: Vec::new(),
+            held: Vec::new(),
+            root: entry.hash(),
+        };
         chain.check_signatures(&e, entry)?;
         for s in &e.subjects {
             chain.add(s, 0)?;
@@ -587,7 +665,10 @@ impl Chain {
         self.check_follows(&e)?;
         self.check_signatures(&e, entry)?;
         let mut next = self.clone();
-        next.head = Head { seq: e.seq, hash: entry.hash() };
+        next.head = Head {
+            seq: e.seq,
+            hash: entry.hash(),
+        };
         next.apply(e.action, &e.subjects[0], e.seq)?;
         next.check_generation(self, &e)?;
         Ok(next)
@@ -595,10 +676,19 @@ impl Chain {
 
     fn check_follows(&self, e: &Entry) -> Result<(), Error> {
         if Some(e.seq) != self.head.seq.checked_add(1) {
-            return Err(refuse(e.seq, format!("it does not follow entry {}", self.head.seq)));
+            return Err(refuse(
+                e.seq,
+                format!("it does not follow entry {}", self.head.seq),
+            ));
         }
         if e.prev != self.head.hash {
-            return Err(refuse(e.seq, format!("it does not extend entry {} as this device verified it — a forked list", self.head.seq)));
+            return Err(refuse(
+                e.seq,
+                format!(
+                    "it does not extend entry {} as this device verified it — a forked list",
+                    self.head.seq
+                ),
+            ));
         }
         if e.subjects.len() != 1 {
             return Err(refuse(e.seq, "only entry 0 is about two devices"));
@@ -616,26 +706,43 @@ impl Chain {
 
     fn apply_add(&mut self, subject: &Subject, seq: u64) -> Result<(), Error> {
         if subject.kind == Kind::Recovery {
-            return Err(refuse(seq, "a recovery device is added only by rotate-recovery"));
+            return Err(refuse(
+                seq,
+                "a recovery device is added only by rotate-recovery",
+            ));
         }
         self.add(subject, seq)
     }
 
     fn apply_remove(&mut self, subject: &Subject, seq: u64) -> Result<(), Error> {
-        let at = self.devices.iter().position(|d| d.id() == subject.id()).ok_or_else(|| refuse(seq, "it removes a device that is not on the list"))?;
+        let at = self
+            .devices
+            .iter()
+            .position(|d| d.id() == subject.id())
+            .ok_or_else(|| refuse(seq, "it removes a device that is not on the list"))?;
         if self.devices[at].kind == Kind::Recovery || subject.kind == Kind::Recovery {
-            return Err(refuse(seq, "the recovery device cannot be removed, only replaced by rotate-recovery"));
+            return Err(refuse(
+                seq,
+                "the recovery device cannot be removed, only replaced by rotate-recovery",
+            ));
         }
         if !self.devices[at].matches(subject) {
-            return Err(refuse(seq, "it names a device other than the one on the list"));
+            return Err(refuse(
+                seq,
+                "it names a device other than the one on the list",
+            ));
         }
         self.devices.remove(at);
+        self.retire(subject.id(), seq);
         Ok(())
     }
 
     fn apply_rotate_recovery(&mut self, subject: &Subject, seq: u64) -> Result<(), Error> {
         if subject.kind != Kind::Recovery {
             return Err(refuse(seq, "rotate-recovery must add a recovery device"));
+        }
+        if let Some(old) = self.recovery().map(Device::id) {
+            self.retire(old, seq);
         }
         self.devices.retain(|d| d.kind != Kind::Recovery);
         self.add(subject, seq)
@@ -646,15 +753,29 @@ impl Chain {
         let g = before.generation();
         if !e.action.rotates() {
             if e.generation != g || e.key_id != before.key_id() {
-                return Err(refuse(e.seq, format!("it must leave user key generation {g} and its key id as they were")));
+                return Err(refuse(
+                    e.seq,
+                    format!("it must leave user key generation {g} and its key id as they were"),
+                ));
             }
             return Ok(());
         }
         if Some(e.generation) != g.checked_add(1) {
-            return Err(refuse(e.seq, format!("it leaves user key generation {}, and a {:?} must leave {}", e.generation, e.action, g as u64 + 1)));
+            return Err(refuse(
+                e.seq,
+                format!(
+                    "it leaves user key generation {}, and a {:?} must leave {}",
+                    e.generation,
+                    e.action,
+                    g as u64 + 1
+                ),
+            ));
         }
         if self.key_ids.contains(&e.key_id) {
-            return Err(refuse(e.seq, "it rotates to a user key id this list has held before"));
+            return Err(refuse(
+                e.seq,
+                "it rotates to a user key id this list has held before",
+            ));
         }
         self.key_ids.push(e.key_id);
         Ok(())
@@ -670,8 +791,13 @@ impl Chain {
         let keys = self.signer_keys(e)?;
         let message = signed_message(&entry.bytes);
         for (id, sig) in &entry.signatures {
-            let key = keys.iter().find(|(k, _)| k == id).expect("every signer has a key").1;
-            key.verify(&message, sig).map_err(|_| refuse(e.seq, "a signature does not verify"))?;
+            let key = keys
+                .iter()
+                .find(|(k, _)| k == id)
+                .expect("every signer has a key")
+                .1;
+            key.verify(&message, sig)
+                .map_err(|_| refuse(e.seq, "a signature does not verify"))?;
         }
         Ok(())
     }
@@ -683,13 +809,28 @@ impl Chain {
         let mut keys = Vec::new();
         for s in possession {
             if !e.signers.contains(&s.id()) {
-                return Err(refuse(e.seq, format!("the device it adds, {:?}, has not signed it", s.name)));
+                return Err(refuse(
+                    e.seq,
+                    format!("the device it adds, {:?}, has not signed it", s.name),
+                ));
             }
             keys.push((s.id(), s.signing));
         }
-        let others: Vec<DeviceId> = e.signers.iter().filter(|id| !keys.iter().any(|(k, _)| k == *id)).copied().collect();
+        let others: Vec<DeviceId> = e
+            .signers
+            .iter()
+            .filter(|id| !keys.iter().any(|(k, _)| k == *id))
+            .copied()
+            .collect();
         if others.len() != authorizers {
-            return Err(refuse(e.seq, if authorizers == 0 { "it has a signer beyond the devices it adds" } else { "it needs exactly one signer already on the list" }));
+            return Err(refuse(
+                e.seq,
+                if authorizers == 0 {
+                    "it has a signer beyond the devices it adds"
+                } else {
+                    "it needs exactly one signer already on the list"
+                },
+            ));
         }
         for id in others {
             keys.push((id, self.authorizer(e, id)?.signing));
@@ -698,30 +839,67 @@ impl Chain {
     }
 
     fn authorizer(&self, e: &Entry, id: DeviceId) -> Result<&Device, Error> {
-        let d = self.devices.iter().find(|d| d.id() == id).ok_or_else(|| refuse(e.seq, "its signer is not a device on the list"))?;
+        let d = self
+            .devices
+            .iter()
+            .find(|d| d.id() == id)
+            .ok_or_else(|| refuse(e.seq, "its signer is not a device on the list"))?;
         if d.kind == Kind::Browser {
-            return Err(refuse(e.seq, format!("a browser never signs the device list, and {:?} is one", d.name)));
+            return Err(refuse(
+                e.seq,
+                format!(
+                    "a browser never signs the device list, and {:?} is one",
+                    d.name
+                ),
+            ));
         }
         if !may_authorize(e.action, d, self.recovery()) {
-            return Err(refuse(e.seq, format!("{:?} may not sign a {:?}", d.name, e.action)));
+            return Err(refuse(
+                e.seq,
+                format!("{:?} may not sign a {:?}", d.name, e.action),
+            ));
         }
         Ok(d)
     }
 
     fn add(&mut self, s: &Subject, seq: u64) -> Result<(), Error> {
-        if self.seen.contains(&s.device.0) || self.seen.contains(&s.signing.0) || s.device.0 == s.signing.0 {
+        if self.seen.contains(&s.device.0)
+            || self.seen.contains(&s.signing.0)
+            || s.device.0 == s.signing.0
+        {
             return Err(refuse(seq, "it adds a key this list has held before"));
         }
         if !s.signing.is_strong() {
-            return Err(refuse(seq, "it adds a signing key no one can verify with (not a canonical point of the curve, or of small order)"));
+            return Err(refuse(
+                seq,
+                "it adds a signing key no one can verify with (not a canonical point of the curve, or of small order)",
+            ));
         }
         if self.devices.iter().any(|d| same_name(&d.name, &s.name)) {
-            return Err(refuse(seq, format!("a device on the list is already called {:?}", s.name)));
+            return Err(refuse(
+                seq,
+                format!("a device on the list is already called {:?}", s.name),
+            ));
         }
         self.seen.extend([s.device.0, s.signing.0]);
-        self.held.push((s.id(), s.signing));
-        self.devices.push(Device { kind: s.kind, name: s.name.clone(), os: s.os.clone(), device: s.device, signing: s.signing, added: seq });
+        let device = Device {
+            kind: s.kind,
+            name: s.name.clone(),
+            os: s.os.clone(),
+            device: s.device,
+            signing: s.signing,
+            added: seq,
+        };
+        self.held.push((device.clone(), None));
+        self.devices.push(device);
         Ok(())
+    }
+
+    /// Marks `device` as gone from the list at `seq`.
+    fn retire(&mut self, device: DeviceId, seq: u64) {
+        if let Some(h) = self.held.iter_mut().find(|(d, _)| d.id() == device) {
+            h.1 = Some(seq);
+        }
     }
 
     /// Entry 0's hash: which list this is, at any head.
@@ -732,7 +910,25 @@ impl Chain {
     /// The signing key of `device` if this list has ever held it, removed
     /// or not: whose signature a session record may carry.
     pub fn signer(&self, device: DeviceId) -> Option<SigningPublic> {
-        self.held.iter().find(|(d, _)| *d == device).map(|(_, k)| *k)
+        self.held
+            .iter()
+            .find(|(d, _)| d.id() == device)
+            .map(|(d, _)| d.signing)
+    }
+
+    /// The signing key of `device` if it was a machine (`Kind::Device`, not
+    /// a browser or the recovery device) on this list at entry `seq`: added
+    /// at or before it, and not removed at or before it. What a workspace's
+    /// people list checks an admin's signature against (`people_list`), so
+    /// an entry an admin signed stays valid after that device is removed,
+    /// and one signed after the removal, at a seq that has it, does not.
+    pub fn signer_at(&self, device: DeviceId, seq: u64) -> Option<SigningPublic> {
+        if seq > self.head.seq {
+            return None;
+        }
+        let (d, removed) = self.held.iter().find(|(d, _)| d.id() == device)?;
+        (d.kind == Kind::Device && d.added <= seq && removed.is_none_or(|r| r > seq))
+            .then_some(d.signing)
     }
 
     /// The head to pin.
@@ -753,7 +949,9 @@ impl Chain {
 
     /// Generation `generation`'s key id, as the chain committed to it.
     pub fn key_id_at(&self, generation: u32) -> Option<UserKeyId> {
-        self.key_ids.get((generation as usize).checked_sub(1)?).copied()
+        self.key_ids
+            .get((generation as usize).checked_sub(1)?)
+            .copied()
     }
 
     /// Every device on the list, the recovery device included: exactly the
@@ -769,13 +967,27 @@ impl Chain {
     /// The next entry after this head, unsigned, carrying the current
     /// generation and key id; a rotation's caller sets both.
     pub fn next_entry(&self, action: Action, subject: Subject, time: u64) -> Entry {
-        Entry { seq: self.head.seq + 1, prev: self.head.hash, action, subjects: vec![subject], generation: self.generation(), key_id: self.key_id(), time, signers: Vec::new() }
+        Entry {
+            seq: self.head.seq + 1,
+            prev: self.head.hash,
+            action,
+            subjects: vec![subject],
+            generation: self.generation(),
+            key_id: self.key_id(),
+            time,
+            signers: Vec::new(),
+        }
     }
 
     /// A new chain: seq 0 adding the first device and, if the person made a
     /// kit, the recovery device, each signing it; generation 1 made and
     /// wrapped to both.
-    pub fn start(first: Subject, first_key: &SigningKey, recovery: Option<(Subject, &SigningKey)>, time: u64) -> Result<(Chain, Batch), Error> {
+    pub fn start(
+        first: Subject,
+        first_key: &SigningKey,
+        recovery: Option<(Subject, &SigningKey)>,
+        time: u64,
+    ) -> Result<(Chain, Batch), Error> {
         let newest = UserKey::first();
         let mut subjects = vec![first.clone()];
         let mut keys = vec![(first.id(), first_key)];
@@ -783,10 +995,28 @@ impl Chain {
             subjects.push(r.clone());
             keys.push((r.id(), *k));
         }
-        let entry = Entry { seq: 0, prev: [0; 32], action: Action::Add, subjects, generation: 1, key_id: newest.id(), time, signers: Vec::new() }.sign(&keys)?;
+        let entry = Entry {
+            seq: 0,
+            prev: [0; 32],
+            action: Action::Add,
+            subjects,
+            generation: 1,
+            key_id: newest.id(),
+            time,
+            signers: Vec::new(),
+        }
+        .sign(&keys)?;
         let chain = Chain::genesis(&entry)?;
         let wraps = chain.wrap_to(&newest, |_| true)?;
-        Ok((chain, Batch { entries: vec![entry], newest, links: Vec::new(), wraps }))
+        Ok((
+            chain,
+            Batch {
+                entries: vec![entry],
+                newest,
+                links: Vec::new(),
+                wraps,
+            },
+        ))
     }
 
     /// Changes made as one post at `time`, signed by `signer`, a device on
@@ -797,21 +1027,54 @@ impl Chain {
     /// devices added — and each earlier generation is wrapped under the one
     /// after it. Each entry is verified onto the chain as it is made, so a
     /// batch this returns is one every client accepts.
-    pub fn batch(&self, held: &UserKey, changes: Vec<Change<'_>>, signer: DeviceId, key: &SigningKey, time: u64) -> Result<(Chain, Batch), Error> {
+    pub fn batch(
+        &self,
+        held: &UserKey,
+        changes: Vec<Change<'_>>,
+        signer: DeviceId,
+        key: &SigningKey,
+        time: u64,
+    ) -> Result<(Chain, Batch), Error> {
         if held.generation() != self.generation() || held.id() != self.key_id() {
-            return Err(Error("the user key held is not the one the device list leaves current".into()));
+            return Err(Error(
+                "the user key held is not the one the device list leaves current".into(),
+            ));
         }
-        let mut b = Building { chain: self.clone(), current: held.clone(), entries: Vec::new(), links: Vec::new(), added: Vec::new() };
+        let mut b = Building {
+            chain: self.clone(),
+            current: held.clone(),
+            entries: Vec::new(),
+            links: Vec::new(),
+            added: Vec::new(),
+        };
         for change in changes {
             b.push(change, signer, key, time)?;
         }
         let rotated = !b.links.is_empty();
-        let wraps = b.chain.wrap_to(&b.current, |d| rotated || b.added.contains(&d.id()))?;
-        Ok((b.chain, Batch { entries: b.entries, newest: b.current, links: b.links, wraps }))
+        let wraps = b
+            .chain
+            .wrap_to(&b.current, |d| rotated || b.added.contains(&d.id()))?;
+        Ok((
+            b.chain,
+            Batch {
+                entries: b.entries,
+                newest: b.current,
+                links: b.links,
+                wraps,
+            },
+        ))
     }
 
-    fn wrap_to(&self, key: &UserKey, to: impl Fn(&Device) -> bool) -> Result<Vec<(DeviceId, Vec<u8>)>, Error> {
-        self.devices.iter().filter(|d| to(d)).map(|d| Ok((d.id(), key.wrap_to(&d.device)?))).collect()
+    fn wrap_to(
+        &self,
+        key: &UserKey,
+        to: impl Fn(&Device) -> bool,
+    ) -> Result<Vec<(DeviceId, Vec<u8>)>, Error> {
+        self.devices
+            .iter()
+            .filter(|d| to(d))
+            .map(|d| Ok((d.id(), key.wrap_to(&d.device)?)))
+            .collect()
     }
 }
 
@@ -843,17 +1106,34 @@ struct Building {
 }
 
 impl Building {
-    fn push(&mut self, change: Change<'_>, signer: DeviceId, key: &SigningKey, time: u64) -> Result<(), Error> {
+    fn push(
+        &mut self,
+        change: Change<'_>,
+        signer: DeviceId,
+        key: &SigningKey,
+        time: u64,
+    ) -> Result<(), Error> {
         let (action, subject, own) = change.parts();
         // An add brings a name; a rotate-recovery's kit takes the name the
         // kit it replaces had.
         if action == Action::Add
-            && let Some(d) = self.chain.devices.iter().find(|d| confusable_names(&d.name, &subject.name))
+            && let Some(d) = self
+                .chain
+                .devices
+                .iter()
+                .find(|d| confusable_names(&d.name, &subject.name))
         {
-            return Err(Error(format!("{:?} reads like {:?}, already on your device list — name this device something that doesn't look like another", subject.name, d.name)));
+            return Err(Error(format!(
+                "{:?} reads like {:?}, already on your device list — name this device something that doesn't look like another",
+                subject.name, d.name
+            )));
         }
         let mut entry = self.chain.next_entry(action, subject.clone(), time);
-        let next = if action.rotates() { Some(self.current.next()?) } else { None };
+        let next = if action.rotates() {
+            Some(self.current.next()?)
+        } else {
+            None
+        };
         if let Some(n) = &next {
             entry.generation = n.generation();
             entry.key_id = n.id();
@@ -896,16 +1176,36 @@ mod tests {
 
     impl Dev {
         fn new(name: &'static str) -> Dev {
-            Dev { key: DeviceKey::generate(), signing: SigningKey::generate(), name, kind: Kind::Device }
+            Dev {
+                key: DeviceKey::generate(),
+                signing: SigningKey::generate(),
+                name,
+                kind: Kind::Device,
+            }
         }
 
         fn recovery(kit: &RecoveryKit) -> Dev {
             let d = kit.device();
-            Dev { key: d.key, signing: d.signing, name: "recovery kit", kind: Kind::Recovery }
+            Dev {
+                key: d.key,
+                signing: d.signing,
+                name: "recovery kit",
+                kind: Kind::Recovery,
+            }
         }
 
         fn subject(&self) -> Subject {
-            Subject { kind: self.kind, name: self.name.into(), os: if self.kind == Kind::Device { "linux".into() } else { String::new() }, device: self.key.public(), signing: self.signing.public() }
+            Subject {
+                kind: self.kind,
+                name: self.name.into(),
+                os: if self.kind == Kind::Device {
+                    "linux".into()
+                } else {
+                    String::new()
+                },
+                device: self.key.public(),
+                signing: self.signing.public(),
+            }
         }
 
         fn id(&self) -> DeviceId {
@@ -923,8 +1223,22 @@ mod tests {
         let laptop = Dev::new("laptop");
         let kit = Dev::recovery(&RecoveryKit::generate());
         let phone = Dev::new("phone");
-        let (chain, start) = Chain::start(laptop.subject(), &laptop.signing, Some((kit.subject(), &kit.signing)), T).unwrap();
-        let (_, add) = chain.batch(&start.newest, vec![Change::Add(phone.subject())], laptop.id(), &laptop.signing, T + 1).unwrap();
+        let (chain, start) = Chain::start(
+            laptop.subject(),
+            &laptop.signing,
+            Some((kit.subject(), &kit.signing)),
+            T,
+        )
+        .unwrap();
+        let (_, add) = chain
+            .batch(
+                &start.newest,
+                vec![Change::Add(phone.subject())],
+                laptop.id(),
+                &laptop.signing,
+                T + 1,
+            )
+            .unwrap();
         let entries = [start.entries, add.entries].concat();
         (laptop, kit, phone, entries, start.newest)
     }
@@ -934,16 +1248,25 @@ mod tests {
     }
 
     /// An entry after `entries`, signed by `by`, adjusted by `edit` first.
-    fn signed(entries: &[SignedEntry], action: Action, subject: Subject, by: &[&Dev], edit: impl FnOnce(&mut Entry)) -> SignedEntry {
+    fn signed(
+        entries: &[SignedEntry],
+        action: Action,
+        subject: Subject,
+        by: &[&Dev],
+        edit: impl FnOnce(&mut Entry),
+    ) -> SignedEntry {
         let mut e = chain(entries).next_entry(action, subject, T + 10);
         edit(&mut e);
-        e.sign(&by.iter().map(|d| d.signs()).collect::<Vec<_>>()).unwrap()
+        e.sign(&by.iter().map(|d| d.signs()).collect::<Vec<_>>())
+            .unwrap()
     }
 
     /// A rotation to a fresh key id one generation up.
     fn rotate(e: &mut Entry) {
         e.generation += 1;
-        e.key_id = UserKey::from_bytes(e.generation, e2e::random()).unwrap().id();
+        e.key_id = UserKey::from_bytes(e.generation, e2e::random())
+            .unwrap()
+            .id();
     }
 
     #[test]
@@ -951,13 +1274,28 @@ mod tests {
         let (laptop, kit, phone, entries, g1) = three();
         let c = chain(&entries);
         assert_eq!((c.generation(), c.key_id()), (1, g1.id()));
-        assert_eq!(c.devices().iter().map(Device::id).collect::<Vec<_>>(), [laptop.id(), kit.id(), phone.id()]);
+        assert_eq!(
+            c.devices().iter().map(Device::id).collect::<Vec<_>>(),
+            [laptop.id(), kit.id(), phone.id()]
+        );
         assert_eq!(c.recovery().unwrap().id(), kit.id());
-        assert_eq!(c.head(), Head { seq: 1, hash: entries[1].hash() });
+        assert_eq!(
+            c.head(),
+            Head {
+                seq: 1,
+                hash: entries[1].hash()
+            }
+        );
         // The wire form of the signatures round-trips.
-        let back = SignedEntry::from_parts(entries[0].bytes.clone(), &entries[0].signatures_bytes()).unwrap();
+        let back =
+            SignedEntry::from_parts(entries[0].bytes.clone(), &entries[0].signatures_bytes())
+                .unwrap();
         assert_eq!(back, entries[0]);
-        assert_eq!(entries[0].signatures.len(), 2, "the first device and the kit");
+        assert_eq!(
+            entries[0].signatures.len(),
+            2,
+            "the first device and the kit"
+        );
     }
 
     #[test]
@@ -965,25 +1303,56 @@ mod tests {
         let (laptop, other) = (Dev::new("laptop"), Dev::new("other"));
         let kit = Dev::recovery(&RecoveryKit::generate());
         let id = UserKey::first().id();
-        let genesis = |subjects: Vec<Subject>| Entry { seq: 0, prev: [0; 32], action: Action::Add, subjects, generation: 1, key_id: id, time: T, signers: Vec::new() };
+        let genesis = |subjects: Vec<Subject>| Entry {
+            seq: 0,
+            prev: [0; 32],
+            action: Action::Add,
+            subjects,
+            generation: 1,
+            key_id: id,
+            time: T,
+            signers: Vec::new(),
+        };
         let e = genesis(vec![laptop.subject()]);
         assert!(gen0(&e.sign(&[laptop.signs()]).unwrap()).is_ok());
-        assert!(gen0(&e.sign(&[other.signs()]).unwrap()).unwrap_err().0.contains("has not signed"));
-        assert!(gen0(&e.sign(&[laptop.signs(), other.signs()]).unwrap()).unwrap_err().0.contains("beyond"));
+        assert!(
+            gen0(&e.sign(&[other.signs()]).unwrap())
+                .unwrap_err()
+                .0
+                .contains("has not signed")
+        );
+        assert!(
+            gen0(&e.sign(&[laptop.signs(), other.signs()]).unwrap())
+                .unwrap_err()
+                .0
+                .contains("beyond")
+        );
         // A forged signature under the right id.
         let mut forged = e.sign(&[laptop.signs()]).unwrap();
         forged.signatures[0].1 = other.signing.sign(&signed_message(&forged.bytes));
         assert!(gen0(&forged).unwrap_err().0.contains("does not verify"));
         // With a kit, the kit signs too.
         let e = genesis(vec![laptop.subject(), kit.subject()]);
-        assert!(gen0(&e.sign(&[laptop.signs()]).unwrap()).unwrap_err().0.contains("has not signed"));
+        assert!(
+            gen0(&e.sign(&[laptop.signs()]).unwrap())
+                .unwrap_err()
+                .0
+                .contains("has not signed")
+        );
         assert!(gen0(&e.sign(&[laptop.signs(), kit.signs()]).unwrap()).is_ok());
         let mut g2 = genesis(vec![laptop.subject()]);
         g2.generation = 2;
         assert!(gen0(&g2.sign(&[laptop.signs()]).unwrap()).is_err());
         // A kit alone cannot start a list, nor a second device of kind device.
         assert!(gen0(&genesis(vec![kit.subject()]).sign(&[kit.signs()]).unwrap()).is_err());
-        assert!(gen0(&genesis(vec![laptop.subject(), other.subject()]).sign(&[laptop.signs(), other.signs()]).unwrap()).is_err());
+        assert!(
+            gen0(
+                &genesis(vec![laptop.subject(), other.subject()])
+                    .sign(&[laptop.signs(), other.signs()])
+                    .unwrap()
+            )
+            .is_err()
+        );
         assert!(Chain::verify(&[], None).is_err());
     }
 
@@ -995,7 +1364,16 @@ mod tests {
     fn d1_a_chain_the_registry_builds_around_the_real_kit_is_refused() {
         let kit = Dev::recovery(&RecoveryKit::generate());
         let fake = Dev::new("laptop");
-        let e = Entry { seq: 0, prev: [0; 32], action: Action::Add, subjects: vec![fake.subject(), kit.subject()], generation: 1, key_id: UserKey::first().id(), time: T, signers: Vec::new() };
+        let e = Entry {
+            seq: 0,
+            prev: [0; 32],
+            action: Action::Add,
+            subjects: vec![fake.subject(), kit.subject()],
+            generation: 1,
+            key_id: UserKey::first().id(),
+            time: T,
+            signers: Vec::new(),
+        };
         assert!(gen0(&e.sign(&[fake.signs()]).unwrap()).is_err());
         // Nor can it claim the kit signed, with a signature of its own.
         let claimed = e.sign(&[fake.signs(), (kit.id(), &fake.signing)]).unwrap();
@@ -1003,8 +1381,20 @@ mod tests {
         // Nor slip in a new kit by rotate-recovery without that kit's signature.
         let (laptop, _kit, _phone, entries, _) = three();
         let other_kit = Dev::recovery(&RecoveryKit::generate());
-        let e = signed(&entries, Action::RotateRecovery, other_kit.subject(), &[&laptop], rotate);
-        assert!(chain(&entries).extend(&e).unwrap_err().0.contains("has not signed"));
+        let e = signed(
+            &entries,
+            Action::RotateRecovery,
+            other_kit.subject(),
+            &[&laptop],
+            rotate,
+        );
+        assert!(
+            chain(&entries)
+                .extend(&e)
+                .unwrap_err()
+                .0
+                .contains("has not signed")
+        );
     }
 
     #[test]
@@ -1013,30 +1403,64 @@ mod tests {
         let thief = Dev::new("thief");
         let c = chain(&entries);
         // Signed by a key not on the list, claiming the laptop's id.
-        let e = c.next_entry(Action::Add, thief.subject(), T).sign(&[(laptop.id(), &thief.signing)]).unwrap();
+        let e = c
+            .next_entry(Action::Add, thief.subject(), T)
+            .sign(&[(laptop.id(), &thief.signing)])
+            .unwrap();
         assert!(c.extend(&e).unwrap_err().0.contains("does not verify"));
         // Signed by a device not on the list, as itself.
-        let e = c.next_entry(Action::Add, thief.subject(), T).sign(&[thief.signs()]).unwrap();
-        assert!(c.extend(&e).unwrap_err().0.contains("not a device on the list"));
+        let e = c
+            .next_entry(Action::Add, thief.subject(), T)
+            .sign(&[thief.signs()])
+            .unwrap();
+        assert!(
+            c.extend(&e)
+                .unwrap_err()
+                .0
+                .contains("not a device on the list")
+        );
         // Signatures that are not the signers the bytes name.
-        let mut e = c.next_entry(Action::Add, thief.subject(), T).sign(&[laptop.signs()]).unwrap();
+        let mut e = c
+            .next_entry(Action::Add, thief.subject(), T)
+            .sign(&[laptop.signs()])
+            .unwrap();
         e.signatures.push((thief.id(), [0; 64]));
         assert!(c.extend(&e).unwrap_err().0.contains("not the signers"));
         // Two authorizers where one is needed.
-        let e = c.next_entry(Action::Add, thief.subject(), T).sign(&[laptop.signs(), phone.signs()]).unwrap();
+        let e = c
+            .next_entry(Action::Add, thief.subject(), T)
+            .sign(&[laptop.signs(), phone.signs()])
+            .unwrap();
         assert!(c.extend(&e).unwrap_err().0.contains("exactly one"));
     }
 
     #[test]
     fn d1_a_removed_device_can_no_longer_sign() {
         let (laptop, _kit, phone, mut entries, _) = three();
-        entries.push(signed(&entries, Action::Remove, laptop.subject(), &[&phone], rotate));
+        entries.push(signed(
+            &entries,
+            Action::Remove,
+            laptop.subject(),
+            &[&phone],
+            rotate,
+        ));
         let c = chain(&entries);
         let thief = Dev::new("thief");
-        let e = c.next_entry(Action::Add, thief.subject(), T).sign(&[laptop.signs()]).unwrap();
-        assert!(c.extend(&e).unwrap_err().0.contains("not a device on the list"));
+        let e = c
+            .next_entry(Action::Add, thief.subject(), T)
+            .sign(&[laptop.signs()])
+            .unwrap();
+        assert!(
+            c.extend(&e)
+                .unwrap_err()
+                .0
+                .contains("not a device on the list")
+        );
         // Nor can it come back under its old keys.
-        let e = c.next_entry(Action::Add, laptop.subject(), T).sign(&[phone.signs()]).unwrap();
+        let e = c
+            .next_entry(Action::Add, laptop.subject(), T)
+            .sign(&[phone.signs()])
+            .unwrap();
         assert!(c.extend(&e).unwrap_err().0.contains("held before"));
     }
 
@@ -1053,22 +1477,43 @@ mod tests {
         assert!(c.extend(&e).unwrap_err().0.contains("cannot be removed"));
         // An `add` of a second recovery device is refused.
         let kit2 = Dev::recovery(&RecoveryKit::generate());
-        let e = c.next_entry(Action::Add, kit2.subject(), T).sign(&[laptop.signs()]).unwrap();
+        let e = c
+            .next_entry(Action::Add, kit2.subject(), T)
+            .sign(&[laptop.signs()])
+            .unwrap();
         assert!(c.extend(&e).is_err());
         // rotate-recovery, authorized by the kit itself and signed by the
         // new kit, replaces it at once.
-        entries.push(signed(&entries, Action::RotateRecovery, kit2.subject(), &[&kit, &kit2], rotate));
+        entries.push(signed(
+            &entries,
+            Action::RotateRecovery,
+            kit2.subject(),
+            &[&kit, &kit2],
+            rotate,
+        ));
         let c = chain(&entries);
         assert_eq!(c.recovery().unwrap().id(), kit2.id());
-        assert_eq!(c.devices().iter().filter(|d| d.kind == Kind::Recovery).count(), 1);
+        assert_eq!(
+            c.devices()
+                .iter()
+                .filter(|d| d.kind == Kind::Recovery)
+                .count(),
+            1
+        );
         assert_eq!(c.generation(), 2);
         // The old kit, gone, cannot sign.
-        let e = c.next_entry(Action::Add, Dev::new("x").subject(), T).sign(&[kit.signs()]).unwrap();
+        let e = c
+            .next_entry(Action::Add, Dev::new("x").subject(), T)
+            .sign(&[kit.signs()])
+            .unwrap();
         assert!(c.extend(&e).is_err());
     }
 
     fn browser(name: &'static str) -> Dev {
-        Dev { kind: Kind::Browser, ..Dev::new(name) }
+        Dev {
+            kind: Kind::Browser,
+            ..Dev::new(name)
+        }
     }
 
     /// BC02: a browser is added by a machine's entry, verifies, holds the
@@ -1077,7 +1522,15 @@ mod tests {
     fn bc02_a_machine_adds_a_browser_and_the_user_key_is_wrapped_to_it() {
         let (laptop, _kit, _phone, entries, g1) = three();
         let web = browser("firefox");
-        let (next, batch) = chain(&entries).batch(&g1, vec![Change::Add(web.subject())], laptop.id(), &laptop.signing, T + 2).unwrap();
+        let (next, batch) = chain(&entries)
+            .batch(
+                &g1,
+                vec![Change::Add(web.subject())],
+                laptop.id(),
+                &laptop.signing,
+                T + 2,
+            )
+            .unwrap();
         // The kind byte is the 44th: version, seq, prev, action, count.
         assert_eq!(batch.entries[0].bytes[1 + 8 + 32 + 1 + 1], 3);
         let e = Entry::decode(&batch.entries[0].bytes).unwrap();
@@ -1086,11 +1539,33 @@ mod tests {
         let all = [entries, batch.entries].concat();
         let c = chain(&all);
         assert_eq!(c, next);
-        assert_eq!(c.devices().iter().find(|d| d.id() == web.id()).unwrap().kind, Kind::Browser);
-        let wrap = &batch.wraps.iter().find(|(d, _)| *d == web.id()).expect("wrapped to the browser").1;
+        assert_eq!(
+            c.devices()
+                .iter()
+                .find(|d| d.id() == web.id())
+                .unwrap()
+                .kind,
+            Kind::Browser
+        );
+        let wrap = &batch
+            .wraps
+            .iter()
+            .find(|(d, _)| *d == web.id())
+            .expect("wrapped to the browser")
+            .1;
         assert_eq!(UserKey::unwrap(wrap, 1, g1.id(), &web.key).unwrap(), g1);
         // A machine removes it again, and the key rotates away from it.
-        let (after, gone) = c.batch(&g1, vec![Change::Remove(Subject::of(c.devices().iter().find(|d| d.id() == web.id()).unwrap()))], laptop.id(), &laptop.signing, T + 3).unwrap();
+        let (after, gone) = c
+            .batch(
+                &g1,
+                vec![Change::Remove(Subject::of(
+                    c.devices().iter().find(|d| d.id() == web.id()).unwrap(),
+                ))],
+                laptop.id(),
+                &laptop.signing,
+                T + 3,
+            )
+            .unwrap();
         assert!(after.devices().iter().all(|d| d.id() != web.id()));
         assert!(gone.wraps.iter().all(|(d, _)| *d != web.id()));
     }
@@ -1101,30 +1576,101 @@ mod tests {
     fn bc02_an_entry_signed_by_a_browser_is_refused() {
         let (laptop, _kit, phone, entries, g1) = three();
         let web = browser("firefox");
-        let (_, add) = chain(&entries).batch(&g1, vec![Change::Add(web.subject())], laptop.id(), &laptop.signing, T + 2).unwrap();
+        let (_, add) = chain(&entries)
+            .batch(
+                &g1,
+                vec![Change::Add(web.subject())],
+                laptop.id(),
+                &laptop.signing,
+                T + 2,
+            )
+            .unwrap();
         let all = [entries, add.entries].concat();
         let c = chain(&all);
-        let refused = |e: SignedEntry| assert!(c.extend(&e).unwrap_err().0.contains("a browser never signs"), "{e:?}");
-        refused(signed(&all, Action::Add, Dev::new("tablet").subject(), &[&web], |_| {}));
-        refused(signed(&all, Action::Remove, phone.subject(), &[&web], rotate));
+        let refused = |e: SignedEntry| {
+            assert!(
+                c.extend(&e)
+                    .unwrap_err()
+                    .0
+                    .contains("a browser never signs"),
+                "{e:?}"
+            )
+        };
+        refused(signed(
+            &all,
+            Action::Add,
+            Dev::new("tablet").subject(),
+            &[&web],
+            |_| {},
+        ));
+        refused(signed(
+            &all,
+            Action::Remove,
+            phone.subject(),
+            &[&web],
+            rotate,
+        ));
         // With no recovery device any device may make one, so only the
         // browser rule stands in the way.
         let (laptop2, web2) = (Dev::new("laptop"), browser("firefox"));
         let (c2, start) = Chain::start(laptop2.subject(), &laptop2.signing, None, T).unwrap();
-        let (_, add2) = c2.batch(&start.newest, vec![Change::Add(web2.subject())], laptop2.id(), &laptop2.signing, T + 1).unwrap();
+        let (_, add2) = c2
+            .batch(
+                &start.newest,
+                vec![Change::Add(web2.subject())],
+                laptop2.id(),
+                &laptop2.signing,
+                T + 1,
+            )
+            .unwrap();
         let all2 = [start.entries, add2.entries].concat();
         let kit2 = Dev::recovery(&RecoveryKit::generate());
-        let rotation = signed(&all2, Action::RotateRecovery, kit2.subject(), &[&web2, &kit2], rotate);
-        assert!(chain(&all2).extend(&rotation).unwrap_err().0.contains("a browser never signs"));
-        let rotation = signed(&all2, Action::RotateRecovery, kit2.subject(), &[&laptop2, &kit2], rotate);
-        assert!(chain(&all2).extend(&rotation).is_ok(), "the same entry, signed by a machine, is fine");
+        let rotation = signed(
+            &all2,
+            Action::RotateRecovery,
+            kit2.subject(),
+            &[&web2, &kit2],
+            rotate,
+        );
+        assert!(
+            chain(&all2)
+                .extend(&rotation)
+                .unwrap_err()
+                .0
+                .contains("a browser never signs")
+        );
+        let rotation = signed(
+            &all2,
+            Action::RotateRecovery,
+            kit2.subject(),
+            &[&laptop2, &kit2],
+            rotate,
+        );
+        assert!(
+            chain(&all2).extend(&rotation).is_ok(),
+            "the same entry, signed by a machine, is fine"
+        );
         // Entry 0 adds a machine.
         let first = signed_genesis(&web);
-        assert!(Chain::genesis(&first).unwrap_err().0.contains("must add the first device"));
+        assert!(
+            Chain::genesis(&first)
+                .unwrap_err()
+                .0
+                .contains("must add the first device")
+        );
     }
 
     fn signed_genesis(d: &Dev) -> SignedEntry {
-        let e = Entry { seq: 0, prev: [0; 32], action: Action::Add, subjects: vec![d.subject()], generation: 1, key_id: UserKey::first().id(), time: T, signers: Vec::new() };
+        let e = Entry {
+            seq: 0,
+            prev: [0; 32],
+            action: Action::Add,
+            subjects: vec![d.subject()],
+            generation: 1,
+            key_id: UserKey::first().id(),
+            time: T,
+            signers: Vec::new(),
+        };
         e.sign(&[d.signs()]).unwrap()
     }
 
@@ -1138,15 +1684,32 @@ mod tests {
                 e.generation = g;
                 e.key_id = UserKey::from_bytes(g.max(1), [9; 32]).unwrap().id();
             });
-            assert!(c.extend(&e).unwrap_err().0.contains("generation"), "generation {g}");
+            assert!(
+                c.extend(&e).unwrap_err().0.contains("generation"),
+                "generation {g}"
+            );
         }
         // A rotation that keeps the id it already has.
-        let e = signed(&entries, Action::Remove, laptop.subject(), &[&phone], |e| e.generation = 2);
+        let e = signed(&entries, Action::Remove, laptop.subject(), &[&phone], |e| {
+            e.generation = 2
+        });
         assert!(c.extend(&e).unwrap_err().0.contains("held before"));
         // An add that moves the generation, or swaps the key id.
-        let e = signed(&entries, Action::Add, Dev::new("x").subject(), &[&phone], rotate);
+        let e = signed(
+            &entries,
+            Action::Add,
+            Dev::new("x").subject(),
+            &[&phone],
+            rotate,
+        );
         assert!(c.extend(&e).unwrap_err().0.contains("as they were"));
-        let e = signed(&entries, Action::Add, Dev::new("x").subject(), &[&phone], |e| e.key_id = UserKey::from_bytes(1, [9; 32]).unwrap().id());
+        let e = signed(
+            &entries,
+            Action::Add,
+            Dev::new("x").subject(),
+            &[&phone],
+            |e| e.key_id = UserKey::from_bytes(1, [9; 32]).unwrap().id(),
+        );
         assert!(c.extend(&e).unwrap_err().0.contains("as they were"));
         assert_eq!(c.key_id_at(1), Some(g1.id()));
         assert_eq!(c.key_id_at(2), None);
@@ -1159,37 +1722,130 @@ mod tests {
     fn d1_a_batch_of_removals_wraps_only_the_newest_generation_to_devices() {
         let (laptop, kit, phone, entries, g1) = three();
         let (tablet, desk) = (Dev::new("tablet"), Dev::new("desk"));
-        let (c, adds) = chain(&entries).batch(&g1, vec![Change::Add(tablet.subject()), Change::Add(desk.subject())], laptop.id(), &laptop.signing, T).unwrap();
+        let (c, adds) = chain(&entries)
+            .batch(
+                &g1,
+                vec![Change::Add(tablet.subject()), Change::Add(desk.subject())],
+                laptop.id(),
+                &laptop.signing,
+                T,
+            )
+            .unwrap();
         assert!(adds.links.is_empty());
-        assert_eq!(adds.wraps.iter().map(|w| w.0).collect::<Vec<_>>(), [tablet.id(), desk.id()], "an add wraps only to the devices added");
+        assert_eq!(
+            adds.wraps.iter().map(|w| w.0).collect::<Vec<_>>(),
+            [tablet.id(), desk.id()],
+            "an add wraps only to the devices added"
+        );
         let before = c.clone();
-        let (c, b) = c.batch(&g1, vec![Change::Remove(phone.subject()), Change::Remove(tablet.subject()), Change::Remove(desk.subject())], laptop.id(), &laptop.signing, T).unwrap();
-        assert_eq!((c.generation(), b.newest.generation(), c.key_id()), (4, 4, b.newest.id()));
+        let (c, b) = c
+            .batch(
+                &g1,
+                vec![
+                    Change::Remove(phone.subject()),
+                    Change::Remove(tablet.subject()),
+                    Change::Remove(desk.subject()),
+                ],
+                laptop.id(),
+                &laptop.signing,
+                T,
+            )
+            .unwrap();
+        assert_eq!(
+            (c.generation(), b.newest.generation(), c.key_id()),
+            (4, 4, b.newest.id())
+        );
         assert_eq!((b.entries.len(), b.links.len()), (3, 3));
         // Only generation 4, and only to the devices left.
-        assert_eq!(b.wraps.iter().map(|w| w.0).collect::<Vec<_>>(), [laptop.id(), kit.id()]);
-        let keys = UserKeys::adopt(&g1, &b.wraps[0].1, 4, c.key_id(), &laptop.key, b.links.clone()).unwrap();
+        assert_eq!(
+            b.wraps.iter().map(|w| w.0).collect::<Vec<_>>(),
+            [laptop.id(), kit.id()]
+        );
+        let keys = UserKeys::adopt(
+            &g1,
+            &b.wraps[0].1,
+            4,
+            c.key_id(),
+            &laptop.key,
+            b.links.clone(),
+        )
+        .unwrap();
         for g in 1..=4 {
             assert_eq!(keys.open(g).unwrap().id(), c.key_id_at(g).unwrap());
         }
         // Posted as it is, every client accepts it.
         let posted = [entries.clone(), adds.entries, b.entries].concat();
         let again = chain(&posted);
-        assert_eq!((again.head(), again.devices(), again.key_id()), (c.head(), c.devices(), c.key_id()));
+        assert_eq!(
+            (again.head(), again.devices(), again.key_id()),
+            (c.head(), c.devices(), c.key_id())
+        );
         // A signer removing itself before the batch ends, or a stale held
         // key, is refused.
-        assert!(before.batch(&g1, vec![Change::Remove(laptop.subject())], laptop.id(), &laptop.signing, T).is_ok());
-        assert!(before.batch(&g1, vec![Change::Remove(laptop.subject()), Change::Remove(phone.subject())], laptop.id(), &laptop.signing, T).is_err());
-        assert!(before.batch(&UserKey::first(), vec![Change::Remove(phone.subject())], laptop.id(), &laptop.signing, T).is_err());
+        assert!(
+            before
+                .batch(
+                    &g1,
+                    vec![Change::Remove(laptop.subject())],
+                    laptop.id(),
+                    &laptop.signing,
+                    T
+                )
+                .is_ok()
+        );
+        assert!(
+            before
+                .batch(
+                    &g1,
+                    vec![
+                        Change::Remove(laptop.subject()),
+                        Change::Remove(phone.subject())
+                    ],
+                    laptop.id(),
+                    &laptop.signing,
+                    T
+                )
+                .is_err()
+        );
+        assert!(
+            before
+                .batch(
+                    &UserKey::first(),
+                    vec![Change::Remove(phone.subject())],
+                    laptop.id(),
+                    &laptop.signing,
+                    T
+                )
+                .is_err()
+        );
         // rotate-recovery through a batch, by the kit: the new kit signs
         // its own entry, and the key rotates to every device but the old kit.
         let kit2 = Dev::recovery(&RecoveryKit::generate());
-        let (c2, b2) = before.batch(&g1, vec![Change::RotateRecovery(kit2.subject(), &kit2.signing)], kit.id(), &kit.signing, T).unwrap();
+        let (c2, b2) = before
+            .batch(
+                &g1,
+                vec![Change::RotateRecovery(kit2.subject(), &kit2.signing)],
+                kit.id(),
+                &kit.signing,
+                T,
+            )
+            .unwrap();
         assert_eq!(c2.recovery().unwrap().id(), kit2.id());
         assert_eq!(b2.entries[0].signatures.len(), 2);
-        assert!(b2.wraps.iter().any(|w| w.0 == kit2.id()) && !b2.wraps.iter().any(|w| w.0 == kit.id()));
+        assert!(
+            b2.wraps.iter().any(|w| w.0 == kit2.id()) && !b2.wraps.iter().any(|w| w.0 == kit.id())
+        );
         // By a device, while a kit exists: refused.
-        let err = before.batch(&g1, vec![Change::RotateRecovery(kit2.subject(), &kit2.signing)], laptop.id(), &laptop.signing, T).err().unwrap();
+        let err = before
+            .batch(
+                &g1,
+                vec![Change::RotateRecovery(kit2.subject(), &kit2.signing)],
+                laptop.id(),
+                &laptop.signing,
+                T,
+            )
+            .err()
+            .unwrap();
         assert!(err.0.contains("may not sign"), "{err}");
     }
 
@@ -1198,7 +1854,15 @@ mod tests {
         let laptop = Dev::new("laptop");
         let (c, s) = Chain::start(laptop.subject(), &laptop.signing, None, T).unwrap();
         let kit = Dev::recovery(&RecoveryKit::generate());
-        let (c, b) = c.batch(&s.newest, vec![Change::RotateRecovery(kit.subject(), &kit.signing)], laptop.id(), &laptop.signing, T + 1).unwrap();
+        let (c, b) = c
+            .batch(
+                &s.newest,
+                vec![Change::RotateRecovery(kit.subject(), &kit.signing)],
+                laptop.id(),
+                &laptop.signing,
+                T + 1,
+            )
+            .unwrap();
         assert_eq!(c.recovery().unwrap().id(), kit.id());
         assert_eq!((c.generation(), b.links.len()), (2, 1));
     }
@@ -1206,12 +1870,24 @@ mod tests {
     #[test]
     fn d1_a_pinned_client_refuses_an_older_or_shorter_chain() {
         let (laptop, _kit, phone, mut entries, _) = three();
-        entries.push(signed(&entries, Action::Remove, laptop.subject(), &[&phone], rotate));
+        entries.push(signed(
+            &entries,
+            Action::Remove,
+            laptop.subject(),
+            &[&phone],
+            rotate,
+        ));
         let pin = chain(&entries).head();
         let e = Chain::verify(&entries[..2], Some(pin)).unwrap_err();
         assert!(e.0.contains("old list"), "{e}");
         assert_eq!(Chain::verify(&entries, Some(pin)).unwrap().head(), pin);
-        entries.push(signed(&entries, Action::Add, Dev::new("new").subject(), &[&phone], |_| {}));
+        entries.push(signed(
+            &entries,
+            Action::Add,
+            Dev::new("new").subject(),
+            &[&phone],
+            |_| {},
+        ));
         assert!(Chain::verify(&entries, Some(pin)).is_ok());
     }
 
@@ -1220,23 +1896,74 @@ mod tests {
         let (laptop, kit, phone, entries, _) = three();
         let pin = chain(&entries).head();
         let mut fork = entries[..1].to_vec();
-        fork.push(signed(&fork, Action::Add, Dev::new("rogue").subject(), &[&laptop], |_| {}));
-        assert!(Chain::verify(&fork, Some(pin)).unwrap_err().0.contains("forked"));
+        fork.push(signed(
+            &fork,
+            Action::Add,
+            Dev::new("rogue").subject(),
+            &[&laptop],
+            |_| {},
+        ));
+        assert!(
+            Chain::verify(&fork, Some(pin))
+                .unwrap_err()
+                .0
+                .contains("forked")
+        );
         // A fork at seq 0: another genesis entirely, by the same devices.
-        let (c, s) = Chain::start(laptop.subject(), &laptop.signing, Some((kit.subject(), &kit.signing)), T + 5).unwrap();
-        let (_, add) = c.batch(&s.newest, vec![Change::Add(phone.subject())], laptop.id(), &laptop.signing, T).unwrap();
+        let (c, s) = Chain::start(
+            laptop.subject(),
+            &laptop.signing,
+            Some((kit.subject(), &kit.signing)),
+            T + 5,
+        )
+        .unwrap();
+        let (_, add) = c
+            .batch(
+                &s.newest,
+                vec![Change::Add(phone.subject())],
+                laptop.id(),
+                &laptop.signing,
+                T,
+            )
+            .unwrap();
         let other = [s.entries, add.entries].concat();
-        assert!(Chain::verify(&other, Some(pin)).unwrap_err().0.contains("forked"));
-        assert!(Chain::verify(&other, Some(Head { seq: 0, hash: entries[0].hash() })).unwrap_err().0.contains("forked"));
+        assert!(
+            Chain::verify(&other, Some(pin))
+                .unwrap_err()
+                .0
+                .contains("forked")
+        );
+        assert!(
+            Chain::verify(
+                &other,
+                Some(Head {
+                    seq: 0,
+                    hash: entries[0].hash()
+                })
+            )
+            .unwrap_err()
+            .0
+            .contains("forked")
+        );
         // Extending from a pinned state: an entry that does not follow the
         // head, by seq or by hash, is refused.
         let c = chain(&entries);
         let mut stale = c.next_entry(Action::Add, Dev::new("x").subject(), T);
         stale.prev = entries[0].hash();
-        assert!(c.extend(&stale.sign(&[laptop.signs()]).unwrap()).unwrap_err().0.contains("forked"));
+        assert!(
+            c.extend(&stale.sign(&[laptop.signs()]).unwrap())
+                .unwrap_err()
+                .0
+                .contains("forked")
+        );
         let mut gap = c.next_entry(Action::Add, Dev::new("x").subject(), T);
         gap.seq += 1;
-        assert!(c.extend(&gap.sign(&[laptop.signs()]).unwrap()).unwrap_err().0.contains("does not follow"));
+        assert!(
+            c.extend(&gap.sign(&[laptop.signs()]).unwrap())
+                .unwrap_err()
+                .0
+                .contains("does not follow")
+        );
     }
 
     #[test]
@@ -1263,17 +1990,42 @@ mod tests {
     #[test]
     fn d1_device_names_refuse_invisible_characters_and_duplicates() {
         let (_laptop, _kit, phone, entries, _) = three();
-        for bad in ["laptop\u{202E}kcabpu", "lap\u{200B}top", "a\u{2028}b", "x\u{FEFF}", "\u{2066}x", "laptop\x1b[2J", "a\u{061C}"] {
+        for bad in [
+            "laptop\u{202E}kcabpu",
+            "lap\u{200B}top",
+            "a\u{2028}b",
+            "x\u{FEFF}",
+            "\u{2066}x",
+            "laptop\x1b[2J",
+            "a\u{061C}",
+        ] {
             let mut s = Dev::new("x").subject();
             s.name = bad.into();
-            assert!(chain(&entries).next_entry(Action::Add, s, T).sign(&[phone.signs()]).is_err(), "{bad:?}");
+            assert!(
+                chain(&entries)
+                    .next_entry(Action::Add, s, T)
+                    .sign(&[phone.signs()])
+                    .is_err(),
+                "{bad:?}"
+            );
         }
         let mut s = Dev::new("x").subject();
         s.name = "x".repeat(65);
-        assert!(chain(&entries).next_entry(Action::Add, s, T).sign(&[phone.signs()]).is_err());
+        assert!(
+            chain(&entries)
+                .next_entry(Action::Add, s, T)
+                .sign(&[phone.signs()])
+                .is_err()
+        );
         let twin = Dev::new("Laptop");
         let e = signed(&entries, Action::Add, twin.subject(), &[&phone], |_| {});
-        assert!(chain(&entries).extend(&e).unwrap_err().0.contains("already called"));
+        assert!(
+            chain(&entries)
+                .extend(&e)
+                .unwrap_err()
+                .0
+                .contains("already called")
+        );
     }
 
     /// A name that only reads like one on the list — another script's
@@ -1284,21 +2036,43 @@ mod tests {
     #[test]
     fn d1_a_name_that_reads_like_one_on_the_list_is_not_written() {
         let (laptop, _kit, phone, entries, g1) = three();
-        for alike in ["l\u{430}ptop", "\u{FF4C}\u{FF41}\u{FF50}\u{FF54}\u{FF4F}\u{FF50}", "1aptop", "Iaptop", "PHONE", "laptop ", "laptop\u{A0}", "lap\u{3164}top", "lap\u{34F}top"] {
+        for alike in [
+            "l\u{430}ptop",
+            "\u{FF4C}\u{FF41}\u{FF50}\u{FF54}\u{FF4F}\u{FF50}",
+            "1aptop",
+            "Iaptop",
+            "PHONE",
+            "laptop ",
+            "laptop\u{A0}",
+            "lap\u{3164}top",
+            "lap\u{34F}top",
+        ] {
             let mut s = Dev::new("x").subject();
             s.name = alike.into();
-            let e = chain(&entries).batch(&g1, vec![Change::Add(s)], laptop.id(), &laptop.signing, T).err().expect("refused").0;
+            let e = chain(&entries)
+                .batch(&g1, vec![Change::Add(s)], laptop.id(), &laptop.signing, T)
+                .err()
+                .expect("refused")
+                .0;
             assert!(e.contains("reads like"), "{alike:?}: {e}");
         }
         for different in ["laptop 2", "lapdog", "phones"] {
             let mut s = Dev::new("x").subject();
             s.name = different.into();
-            assert!(chain(&entries).batch(&g1, vec![Change::Add(s)], laptop.id(), &laptop.signing, T).is_ok(), "{different:?}");
+            assert!(
+                chain(&entries)
+                    .batch(&g1, vec![Change::Add(s)], laptop.id(), &laptop.signing, T)
+                    .is_ok(),
+                "{different:?}"
+            );
         }
         let mut s = Dev::new("x").subject();
         s.name = "l\u{430}ptop".into();
         let e = signed(&entries, Action::Add, s, &[&phone], |_| {});
-        assert!(chain(&entries).extend(&e).is_ok(), "verifying does not read the confusables table");
+        assert!(
+            chain(&entries).extend(&e).is_ok(),
+            "verifying does not read the confusables table"
+        );
     }
 
     /// Names compare with ASCII folded only, and the refused list is
@@ -1307,7 +2081,14 @@ mod tests {
     #[test]
     fn d1_names_fold_ascii_only_and_refuse_a_literal_list() {
         assert!(same_name("Laptop", "lAPTOP"));
-        for (a, b) in [("ΑΣ", "ας"), ("Σ", "σ"), ("İ", "i\u{307}"), ("ẞ", "ß"), ("Ą", "ą"), ("K", "\u{212A}")] {
+        for (a, b) in [
+            ("ΑΣ", "ας"),
+            ("Σ", "σ"),
+            ("İ", "i\u{307}"),
+            ("ẞ", "ß"),
+            ("Ą", "ą"),
+            ("K", "\u{212A}"),
+        ] {
             assert!(!same_name(a, b), "{a} {b}");
         }
         for c in (0..=0x10FFFF).filter_map(char::from_u32) {
@@ -1316,7 +2097,10 @@ mod tests {
             }
         }
         assert!(!refused_in_name('a') && !refused_in_name('Ą') && !refused_in_name(' '));
-        assert!(refused_in_name('\u{2065}'), "unassigned, inside U+2060–206F");
+        assert!(
+            refused_in_name('\u{2065}'),
+            "unassigned, inside U+2060–206F"
+        );
     }
 
     /// Known answer, frozen: a genesis entry over fixed keys and a fixed
@@ -1326,7 +2110,12 @@ mod tests {
     #[test]
     fn d1_the_entry_encoding_and_signature_known_answer() {
         let (entry, first, kit) = kat();
-        let signed = entry.sign(&[(entry.subjects[0].id(), &first), (entry.subjects[1].id(), &kit)]).unwrap();
+        let signed = entry
+            .sign(&[
+                (entry.subjects[0].id(), &first),
+                (entry.subjects[1].id(), &kit),
+            ])
+            .unwrap();
         assert_eq!(e2e::hex(&signed.bytes), KAT_BYTES);
         assert_eq!(e2e::hex(&signed.hash()), KAT_HASH);
         assert_eq!(e2e::hex(&signed.signatures_bytes()), KAT_SIGNATURES);
@@ -1337,10 +2126,35 @@ mod tests {
         let device = DeviceKey::from_secret(&[2; 32]).unwrap();
         let signing = SigningKey::from_secret(&[1; 32]).unwrap();
         let kit = RecoveryKit::from_bytes([0; 16]).device();
-        let first = Subject { kind: Kind::Device, name: "elvinas-arch".into(), os: "linux".into(), device: device.public(), signing: signing.public() };
-        let recovery = Subject { kind: Kind::Recovery, name: "recovery kit".into(), os: String::new(), device: kit.key.public(), signing: kit.signing.public() };
+        let first = Subject {
+            kind: Kind::Device,
+            name: "elvinas-arch".into(),
+            os: "linux".into(),
+            device: device.public(),
+            signing: signing.public(),
+        };
+        let recovery = Subject {
+            kind: Kind::Recovery,
+            name: "recovery kit".into(),
+            os: String::new(),
+            device: kit.key.public(),
+            signing: kit.signing.public(),
+        };
         let key_id = UserKey::from_bytes(1, [0x42; 32]).unwrap().id();
-        (Entry { seq: 0, prev: [0; 32], action: Action::Add, subjects: vec![first, recovery], generation: 1, key_id, time: T, signers: Vec::new() }, signing, kit.signing)
+        (
+            Entry {
+                seq: 0,
+                prev: [0; 32],
+                action: Action::Add,
+                subjects: vec![first, recovery],
+                generation: 1,
+                key_id,
+                time: T,
+                signers: Vec::new(),
+            },
+            signing,
+            kit.signing,
+        )
     }
 
     const KAT_BYTES: &str = "0100000000000000000000000000000000000000000000000000000000000000000000000000000000010201000c656c76696e61732d6172636800056c696e7578ce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d598a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c02000c7265636f76657279206b6974000099431817513a8a27a56fef4349664cd4cfaada795fd8c5fa1e5720d05d554f3bdce4476f44aa387f22d70ae566ba8619e62aa418fc878b6c99166d5a80f5c4f30000000144a301e5d533c38411bc62b3f83654bb000000006ab13b80028321f34eb2572c7a3cf59b2b4cc83579add03dec5d1aa3cbb5a9dd321d2c028d";
@@ -1353,8 +2167,18 @@ mod tests {
     #[ignore]
     fn print_entry_known_answer() {
         let (entry, first, kit) = kat();
-        let s = entry.sign(&[(entry.subjects[0].id(), &first), (entry.subjects[1].id(), &kit)]).unwrap();
-        println!("bytes {}\nhash {}\nsigs {}", e2e::hex(&s.bytes), e2e::hex(&s.hash()), e2e::hex(&s.signatures_bytes()));
+        let s = entry
+            .sign(&[
+                (entry.subjects[0].id(), &first),
+                (entry.subjects[1].id(), &kit),
+            ])
+            .unwrap();
+        println!(
+            "bytes {}\nhash {}\nsigs {}",
+            e2e::hex(&s.bytes),
+            e2e::hex(&s.hash()),
+            e2e::hex(&s.signatures_bytes())
+        );
     }
 
     /// A device whose signing key verifies nothing is refused, as the
@@ -1365,8 +2189,22 @@ mod tests {
         let (chain, start) = Chain::start(laptop.subject(), &laptop.signing, None, T).unwrap();
         let mut identity = [0u8; 32];
         identity[0] = 1;
-        let weak = Subject { kind: Kind::Device, name: "weak".into(), os: "linux".into(), device: DeviceKey::generate().public(), signing: SigningPublic(identity) };
-        let Err(err) = chain.batch(&start.newest, vec![Change::Add(weak)], laptop.id(), &laptop.signing, T + 1) else { panic!("a small-order signing key was added") };
+        let weak = Subject {
+            kind: Kind::Device,
+            name: "weak".into(),
+            os: "linux".into(),
+            device: DeviceKey::generate().public(),
+            signing: SigningPublic(identity),
+        };
+        let Err(err) = chain.batch(
+            &start.newest,
+            vec![Change::Add(weak)],
+            laptop.id(),
+            &laptop.signing,
+            T + 1,
+        ) else {
+            panic!("a small-order signing key was added")
+        };
         assert!(err.0.contains("signing key"), "{err:?}");
     }
 }
@@ -1382,7 +2220,13 @@ mod review_attacks {
     use crate::user_key::{UserKey, UserKeys};
 
     fn subj(kind: Kind, name: &str, k: &DeviceKey, s: &SigningKey) -> Subject {
-        Subject { kind, name: name.into(), os: "linux".into(), device: k.public(), signing: s.public() }
+        Subject {
+            kind,
+            name: name.into(),
+            os: "linux".into(),
+            device: k.public(),
+            signing: s.public(),
+        }
     }
 
     /// C1: the registry, knowing only a device's public key, delivers its
@@ -1405,8 +2249,23 @@ mod review_attacks {
         let rd = RecoveryKit::generate().device();
         let (rk, rs) = (DeviceKey::generate(), SigningKey::generate());
         let fake_first = subj(Kind::Device, "elvinas-arch", &rk, &rs);
-        let rec = Subject { kind: Kind::Recovery, name: "recovery kit".into(), os: String::new(), device: rd.key.public(), signing: rd.signing.public() };
-        let e = Entry { seq: 0, prev: [0; 32], action: Action::Add, subjects: vec![fake_first, rec], generation: 1, key_id: UserKey::first().id(), time: 1, signers: Vec::new() };
+        let rec = Subject {
+            kind: Kind::Recovery,
+            name: "recovery kit".into(),
+            os: String::new(),
+            device: rd.key.public(),
+            signing: rd.signing.public(),
+        };
+        let e = Entry {
+            seq: 0,
+            prev: [0; 32],
+            action: Action::Add,
+            subjects: vec![fake_first, rec],
+            generation: 1,
+            key_id: UserKey::first().id(),
+            time: 1,
+            signers: Vec::new(),
+        };
         let g = e.sign(&[(rk.id(), &rs)]).unwrap();
         assert!(Chain::verify(&[g], None).is_err());
     }
@@ -1418,12 +2277,44 @@ mod review_attacks {
         let (lk, ls) = (DeviceKey::generate(), SigningKey::generate());
         let (pk, ps) = (DeviceKey::generate(), SigningKey::generate());
         let kit = RecoveryKit::generate().device();
-        let rec = Subject { kind: Kind::Recovery, name: "recovery kit".into(), os: String::new(), device: kit.key.public(), signing: kit.signing.public() };
-        let (c, start) = Chain::start(subj(Kind::Device, "phone", &pk, &ps), &ps, Some((rec, &kit.signing)), 1).unwrap();
-        let (c, _) = c.batch(&start.newest, vec![Change::Add(subj(Kind::Device, "laptop", &lk, &ls))], pk.id(), &ps, 2).unwrap();
+        let rec = Subject {
+            kind: Kind::Recovery,
+            name: "recovery kit".into(),
+            os: String::new(),
+            device: kit.key.public(),
+            signing: kit.signing.public(),
+        };
+        let (c, start) = Chain::start(
+            subj(Kind::Device, "phone", &pk, &ps),
+            &ps,
+            Some((rec, &kit.signing)),
+            1,
+        )
+        .unwrap();
+        let (c, _) = c
+            .batch(
+                &start.newest,
+                vec![Change::Add(subj(Kind::Device, "laptop", &lk, &ls))],
+                pk.id(),
+                &ps,
+                2,
+            )
+            .unwrap();
         let thief_kit = RecoveryKit::generate().device();
-        let trec = Subject { kind: Kind::Recovery, name: "thief kit".into(), os: String::new(), device: thief_kit.key.public(), signing: thief_kit.signing.public() };
-        let r = c.batch(&start.newest, vec![Change::RotateRecovery(trec, &thief_kit.signing)], lk.id(), &ls, 3);
+        let trec = Subject {
+            kind: Kind::Recovery,
+            name: "thief kit".into(),
+            os: String::new(),
+            device: thief_kit.key.public(),
+            signing: thief_kit.signing.public(),
+        };
+        let r = c.batch(
+            &start.newest,
+            vec![Change::RotateRecovery(trec, &thief_kit.signing)],
+            lk.id(),
+            &ls,
+            3,
+        );
         assert!(r.err().unwrap().0.contains("may not sign"));
         assert_eq!(c.recovery().unwrap().device, kit.key.public());
     }
@@ -1436,5 +2327,4 @@ mod review_attacks {
         sub.name = "laptop\u{202E}kcabpu".into();
         assert!(Chain::start(sub, &s, None, 1).is_err());
     }
-
 }

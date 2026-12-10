@@ -86,7 +86,13 @@ fn claim(dir: &Path, hash: &str, session: Option<&str>, day: &str, now: jiff::Ti
         gruntas_api::home::make(dir).map_err(|e| e.to_string())?;
         let lock = {
             use std::os::unix::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(dir.join(format!("{FILE}.lock"))).map_err(|e| e.to_string())?
+            std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .mode(0o600)
+                .open(dir.join(format!("{FILE}.lock")))
+                .map_err(|e| e.to_string())?
         };
         lock.lock().map_err(|e| e.to_string())?;
         let mut kept = load(dir)?;
@@ -104,11 +110,15 @@ fn claim(dir: &Path, hash: &str, session: Option<&str>, day: &str, now: jiff::Ti
             }
             *n += 1;
         }
-        let oldest = now.checked_sub(jiff::SignedDuration::from_hours(24 * KEEP_USED_DAYS)).unwrap_or(now);
-        kept.used.retain(|_, at| at.parse::<jiff::Timestamp>().is_ok_and(|at| at >= oldest));
+        let oldest = now
+            .checked_sub(jiff::SignedDuration::from_hours(24 * KEEP_USED_DAYS))
+            .unwrap_or(now);
+        kept.used
+            .retain(|_, at| at.parse::<jiff::Timestamp>().is_ok_and(|at| at >= oldest));
         kept.used.insert(hash.to_string(), now.to_string());
         let raw = serde_json::to_vec(&kept).map_err(|e| e.to_string())?;
-        crate::daemon::registry::write_private_synced(dir, FILE, &raw).map_err(|e| e.to_string())?;
+        crate::daemon::registry::write_private_synced(dir, FILE, &raw)
+            .map_err(|e| e.to_string())?;
         Ok(Claim::New)
     };
     go().unwrap_or_else(Claim::Failed)
@@ -119,7 +129,10 @@ fn claim(dir: &Path, hash: &str, session: Option<&str>, day: &str, now: jiff::Ti
 /// No plan message is counted. An act on the chat's word claims its own
 /// key this way (`super::acts`), so a second delivery of it never acts.
 pub(crate) fn once(dir: &Path, key: &str, now: jiff::Timestamp) -> Result<bool, String> {
-    let day = now.to_zoned(jiff::tz::TimeZone::system()).date().to_string();
+    let day = now
+        .to_zoned(jiff::tz::TimeZone::system())
+        .date()
+        .to_string();
     match claim(dir, key, None, &day, now) {
         Claim::New => Ok(true),
         Claim::Used | Claim::Capped => Ok(false),
@@ -131,7 +144,9 @@ pub(crate) fn once(dir: &Path, key: &str, now: jiff::Timestamp) -> Result<bool, 
 /// is an error, never nothing.
 fn load(dir: &Path) -> Result<Kept, String> {
     match std::fs::read(dir.join(FILE)) {
-        Ok(raw) => serde_json::from_slice::<Kept>(&raw).map_err(|e| format!("{FILE} does not read: {e}")),
+        Ok(raw) => {
+            serde_json::from_slice::<Kept>(&raw).map_err(|e| format!("{FILE} does not read: {e}"))
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Kept::default()),
         Err(e) => Err(e.to_string()),
     }
@@ -143,15 +158,34 @@ fn load(dir: &Path) -> Result<Kept, String> {
 /// holds and the step is not one run here before (so a replay is named as
 /// one), and before the claim: a step refused for them is not used up.
 /// `Ok` is the step's hash, claimed: run it.
-pub fn judge(t: &Target<'_>, from: &DeviceId, req: &PlanStepRequest, dir: &Path, fit: &mut dyn FnMut(&Step) -> Result<(), HostAnswer>) -> Result<String, HostAnswer> {
-    let sent = Sent { from, origin: &req.origin, basis: &req.basis };
-    let day = t.now.to_zoned(jiff::tz::TimeZone::system()).date().to_string();
+pub fn judge(
+    t: &Target<'_>,
+    from: &DeviceId,
+    req: &PlanStepRequest,
+    dir: &Path,
+    fit: &mut dyn FnMut(&Step) -> Result<(), HostAnswer>,
+) -> Result<String, HostAnswer> {
+    let sent = Sent {
+        from,
+        origin: &req.origin,
+        basis: &req.basis,
+    };
+    let day = t
+        .now
+        .to_zoned(jiff::tz::TimeZone::system())
+        .date()
+        .to_string();
     let session = match &req.step {
         Step::Message { session, .. } => Some(session.as_str()),
         _ => None,
     };
     let mut other: Option<HostAnswer> = None;
-    let not_recorded = |why: String| HostAnswer::refused(NOT_RECORDED, format!("this machine could not record the step as run, so it did not run it: {why}"));
+    let not_recorded = |why: String| {
+        HostAnswer::refused(
+            NOT_RECORDED,
+            format!("this machine could not record the step as run, so it did not run it: {why}"),
+        )
+    };
     let judged = basis::plan_step(t, &sent, &req.step, &mut |hash| {
         match load(dir) {
             Ok(kept) if kept.used.contains_key(hash) => return false,
@@ -169,7 +203,13 @@ pub fn judge(t: &Target<'_>, from: &DeviceId, req: &PlanStepRequest, dir: &Path,
             Claim::New => true,
             Claim::Used => false,
             Claim::Capped => {
-                other = Some(HostAnswer::refused(CAP, format!("session {} had its {MESSAGES_PER_DAY} plan messages today, the most one session takes in a day", session.unwrap_or_default())));
+                other = Some(HostAnswer::refused(
+                    CAP,
+                    format!(
+                        "session {} had its {MESSAGES_PER_DAY} plan messages today, the most one session takes in a day",
+                        session.unwrap_or_default()
+                    ),
+                ));
                 false
             }
             Claim::Failed(why) => {
@@ -188,7 +228,14 @@ pub fn judge(t: &Target<'_>, from: &DeviceId, req: &PlanStepRequest, dir: &Path,
 /// The origin the assistant's steps carry (D12): an agent's, the role
 /// assistant, nothing of its own beside.
 pub fn origin() -> Origin {
-    Origin { kind: OriginKind::Agent, session_id: None, device: None, attendance: None, via: None, role: Some(OriginRole::Assistant) }
+    Origin {
+        kind: OriginKind::Agent,
+        session_id: None,
+        device: None,
+        attendance: None,
+        via: None,
+        role: Some(OriginRole::Assistant),
+    }
 }
 
 /// A machine's answer to a command, or why it gave none (`(code,
@@ -210,7 +257,12 @@ pub struct StepSent {
 /// record re-read): when the plan no longer is, after a `move` or an `off`
 /// say, the rest is not sent. Every step is tried, a refusal of one
 /// stopping none of the others.
-pub fn carry_out(plan: &Plan, epoch: u64, in_force: &mut dyn FnMut() -> bool, send: &mut dyn FnMut(&DeviceId, HostCommand) -> Answered) -> Vec<StepSent> {
+pub fn carry_out(
+    plan: &Plan,
+    epoch: u64,
+    in_force: &mut dyn FnMut() -> bool,
+    send: &mut dyn FnMut(&DeviceId, HostCommand) -> Answered,
+) -> Vec<StepSent> {
     let mut out = Vec::new();
     for (i, step) in plan.steps.iter().enumerate() {
         let index = i as u32;
@@ -218,10 +270,26 @@ pub fn carry_out(plan: &Plan, epoch: u64, in_force: &mut dyn FnMut() -> bool, se
             break;
         }
         let answer = match DeviceId::parse(step.machine()) {
-            None => Err(("bad_step".to_string(), format!("step {} names no machine", i + 1))),
+            None => Err((
+                "bad_step".to_string(),
+                format!("step {} names no machine", i + 1),
+            )),
             Some(to) => {
-                let basis = Basis { epoch, cites: Cites::Step { plan: plan.id.clone(), index } };
-                send(&to, HostCommand::PlanStep(PlanStepRequest { step: step.clone(), origin: origin(), basis }))
+                let basis = Basis {
+                    epoch,
+                    cites: Cites::Step {
+                        plan: plan.id.clone(),
+                        index,
+                    },
+                };
+                send(
+                    &to,
+                    HostCommand::PlanStep(PlanStepRequest {
+                        step: step.clone(),
+                        origin: origin(),
+                        basis,
+                    }),
+                )
             }
         };
         out.push(StepSent { index, answer });

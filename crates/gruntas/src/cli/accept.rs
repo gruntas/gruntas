@@ -8,14 +8,19 @@
 
 use super::Ctx;
 use crate::output::Format;
-use gruntas_api::{fail, Error};
-use serde_json::{json, Value};
+use gruntas_api::{Error, fail};
+use serde_json::{Value, json};
 
 pub(super) fn accept(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let on = match args {
         [a] if a == "on" => true,
         [a] if a == "off" => false,
-        _ => return Err(fail("bad_argument", "`gruntas server accept` takes `on` or `off`")),
+        _ => {
+            return Err(fail(
+                "bad_argument",
+                "`gruntas server accept` takes `on` or `off`",
+            ));
+        }
     };
     let path = super::providers::config_path()?;
     crate::config::edit(&path, |raw| {
@@ -32,7 +37,12 @@ pub(super) fn accept(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
             raw.insert("sync".into(), Value::Object(sync));
         }
     })
-    .map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))?;
+    .map_err(|e| {
+        fail(
+            "config_unwritable",
+            format!("could not write {}: {e}", path.display()),
+        )
+    })?;
     let summary = if on {
         "This machine takes work from your other machines in trusted repositories."
     } else {

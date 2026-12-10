@@ -19,7 +19,9 @@
 //! (the registry's `retraction`), write-once like the intent, so neither
 //! can be served as the other.
 
-use super::{FIRST_VERSION, IdKey, Kind, Opened, Reader, RecordId, Refusal, Sealed, Stored, Write, Writer};
+use super::{
+    FIRST_VERSION, IdKey, Kind, Opened, Reader, RecordId, Refusal, Sealed, Stored, Write, Writer,
+};
 use crate::assistant::basis::Basis;
 use crate::e2e::{self, DeviceId, SigningKey, SigningPublic, StoreSignature};
 use crate::lists::{Choice, Decision};
@@ -105,7 +107,11 @@ pub struct Approval {
 /// approval key's signature over it when it is a remote surface's
 /// person's answer), or a retraction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum AnswerBody {
     Intent {
         intent: String,
@@ -132,7 +138,11 @@ pub fn answer_id() -> [u8; 16] {
 /// again differently does not take an answer to the old question.
 pub fn question_hash(d: &Decision) -> [u8; 32] {
     let mut m = Vec::new();
-    for part in [d.id.as_bytes(), d.question.as_bytes()].into_iter().chain(d.options.iter().flat_map(|o| [o.id.as_bytes(), o.label.as_bytes()])) {
+    for part in [d.id.as_bytes(), d.question.as_bytes()].into_iter().chain(
+        d.options
+            .iter()
+            .flat_map(|o| [o.id.as_bytes(), o.label.as_bytes()]),
+    ) {
         m.extend_from_slice(&(part.len() as u32).to_be_bytes());
         m.extend_from_slice(part);
     }
@@ -142,38 +152,95 @@ pub fn question_hash(d: &Decision) -> [u8; 32] {
 /// What an approval key signs over an intent: `LABEL_ANSWER_APPROVAL_V1 ‖
 /// SHA-256 of the intent's JSON`.
 pub fn approval_message(intent_json: &[u8]) -> Vec<u8> {
-    [e2e::LABEL_ANSWER_APPROVAL_V1, &super::sealed_hash(intent_json)].concat()
+    [
+        e2e::LABEL_ANSWER_APPROVAL_V1,
+        &super::sealed_hash(intent_json),
+    ]
+    .concat()
 }
 
 /// `intent` signed by the approval key `approver` (an Ed25519 key, as the
 /// Telegram train's approval key is): a remote surface's person's answer.
 pub fn approve(intent_json: &[u8], approver: &SigningKey) -> Approval {
-    let signature = approver.sign_labelled(StoreSignature::AnswerApproval, &approval_message(intent_json)).expect("the message carries its label");
-    Approval { key: e2e::hex(&approver.public().0), signature: e2e::hex(&signature) }
+    let signature = approver
+        .sign_labelled(
+            StoreSignature::AnswerApproval,
+            &approval_message(intent_json),
+        )
+        .expect("the message carries its label");
+    Approval {
+        key: e2e::hex(&approver.public().0),
+        signature: e2e::hex(&signature),
+    }
 }
 
 /// `intent` as its answer record, sealed and signed by the writer, and
 /// approved by `approver` when it is a remote surface's person's answer.
 /// Its id is the id key's for its answer id.
-pub fn seal_intent(intent: &AnswerIntent, approver: Option<&SigningKey>, ids: &IdKey, by: &Writer<'_>) -> Result<(RecordId, Sealed), Refusal> {
-    let answer = answer_bytes(&intent.answer).ok_or_else(|| Refusal::Unreadable("the answer id is not 16 bytes of hex".into()))?;
+pub fn seal_intent(
+    intent: &AnswerIntent,
+    approver: Option<&SigningKey>,
+    ids: &IdKey,
+    by: &Writer<'_>,
+) -> Result<(RecordId, Sealed), Refusal> {
+    let answer = answer_bytes(&intent.answer)
+        .ok_or_else(|| Refusal::Unreadable("the answer id is not 16 bytes of hex".into()))?;
     let json = serde_json::to_string(intent).expect("an intent encodes");
     let approval = approver.map(|a| approve(json.as_bytes(), a));
-    let body = serde_json::to_vec(&AnswerBody::Intent { intent: json, approval }).expect("an answer encodes");
+    let body = serde_json::to_vec(&AnswerBody::Intent {
+        intent: json,
+        approval,
+    })
+    .expect("an answer encodes");
     let id = ids.answer(&answer);
-    super::seal(&Write { kind: Kind::Answer, id, version: FIRST_VERSION, previous: None, body: &body }, by).map(|s| (id, s))
+    super::seal(
+        &Write {
+            kind: Kind::Answer,
+            id,
+            version: FIRST_VERSION,
+            previous: None,
+            body: &body,
+        },
+        by,
+    )
+    .map(|s| (id, s))
 }
 
 /// The retraction of the intent `answer` on `decision`, as its record.
-pub fn seal_retraction(answer: &str, decision: &str, at: &str, ids: &IdKey, by: &Writer<'_>) -> Result<(RecordId, Sealed), Refusal> {
-    let bytes = answer_bytes(answer).ok_or_else(|| Refusal::Unreadable("the answer id is not 16 bytes of hex".into()))?;
-    let body = serde_json::to_vec(&AnswerBody::Retraction { answer: answer.into(), decision: decision.into(), at: at.into() }).expect("a retraction encodes");
+pub fn seal_retraction(
+    answer: &str,
+    decision: &str,
+    at: &str,
+    ids: &IdKey,
+    by: &Writer<'_>,
+) -> Result<(RecordId, Sealed), Refusal> {
+    let bytes = answer_bytes(answer)
+        .ok_or_else(|| Refusal::Unreadable("the answer id is not 16 bytes of hex".into()))?;
+    let body = serde_json::to_vec(&AnswerBody::Retraction {
+        answer: answer.into(),
+        decision: decision.into(),
+        at: at.into(),
+    })
+    .expect("a retraction encodes");
     let id = ids.retraction(&bytes, &by.device);
-    super::seal(&Write { kind: Kind::Retraction, id, version: FIRST_VERSION, previous: None, body: &body }, by).map(|s| (id, s))
+    super::seal(
+        &Write {
+            kind: Kind::Retraction,
+            id,
+            version: FIRST_VERSION,
+            previous: None,
+            body: &body,
+        },
+        by,
+    )
+    .map(|s| (id, s))
 }
 
 fn answer_bytes(hex: &str) -> Option<[u8; 16]> {
-    (hex.len() == 32 && !hex.bytes().any(|b| b.is_ascii_uppercase())).then(|| e2e::unhex(hex)).flatten().and_then(|b| b.try_into().ok())
+    (hex.len() == 32 && !hex.bytes().any(|b| b.is_ascii_uppercase()))
+        .then(|| e2e::unhex(hex))
+        .flatten()
+        .and_then(|b| b.try_into().ok())
 }
 
 /// An answer record opened (`open_answer`): who signed it, and what it is.
@@ -205,38 +272,88 @@ pub enum Answer {
 /// its signer and its generation the one it is sealed under; its ancestry
 /// within `MAX_ANCESTRY`. Whether it may answer the decision is the
 /// fold's (`fold::fold`).
-pub fn open_answer(stored: &Stored, user: &str, ids: &IdKey, r: &Reader<'_>) -> Result<Answered, Refusal> {
+pub fn open_answer(
+    stored: &Stored,
+    user: &str,
+    ids: &IdKey,
+    r: &Reader<'_>,
+) -> Result<Answered, Refusal> {
     let opened: Opened = super::open(stored, None, r)?;
     let bad = |why: &str| Refusal::Unreadable(why.into());
     let what = match (opened.kind, opened.body::<AnswerBody>()?) {
-        (Kind::Answer, AnswerBody::Intent { intent: json, approval }) => {
-            let intent: AnswerIntent = serde_json::from_str(&json).map_err(|e| Refusal::Unreadable(format!("the intent does not decode: {}", e.to_string().escape_debug())))?;
-            let answer = answer_bytes(&intent.answer).ok_or_else(|| bad("the answer id is not 16 bytes of hex"))?;
+        (
+            Kind::Answer,
+            AnswerBody::Intent {
+                intent: json,
+                approval,
+            },
+        ) => {
+            let intent: AnswerIntent = serde_json::from_str(&json).map_err(|e| {
+                Refusal::Unreadable(format!(
+                    "the intent does not decode: {}",
+                    e.to_string().escape_debug()
+                ))
+            })?;
+            let answer = answer_bytes(&intent.answer)
+                .ok_or_else(|| bad("the answer id is not 16 bytes of hex"))?;
             if intent.format != INTENT_V1 {
-                return Err(Refusal::Unreadable(format!("the intent is format {}, not one this gruntas reads — upgrade gruntas", intent.format)));
+                return Err(Refusal::Unreadable(format!(
+                    "the intent is format {}, not one this gruntas reads — upgrade gruntas",
+                    intent.format
+                )));
             }
             if ids.answer(&answer) != opened.id {
                 return Err(bad("the intent is stored under another answer's id"));
             }
-            if intent.user != user || intent.device != opened.signer.to_string() || intent.generation != opened.generation {
-                return Err(bad("the intent names another person, device or key generation than its record's"));
+            if intent.user != user
+                || intent.device != opened.signer.to_string()
+                || intent.generation != opened.generation
+            {
+                return Err(bad(
+                    "the intent names another person, device or key generation than its record's",
+                ));
             }
             if intent.origin.ancestry.len() > MAX_ANCESTRY {
-                return Err(Refusal::Unreadable(format!("the intent names {} ancestors, more than {MAX_ANCESTRY}", intent.origin.ancestry.len())));
+                return Err(Refusal::Unreadable(format!(
+                    "the intent names {} ancestors, more than {MAX_ANCESTRY}",
+                    intent.origin.ancestry.len()
+                )));
             }
-            Answer::Intent { intent: Box::new(intent), json, approval }
+            Answer::Intent {
+                intent: Box::new(intent),
+                json,
+                approval,
+            }
         }
-        (Kind::Retraction, AnswerBody::Retraction { answer, decision, at }) => {
-            let bytes = answer_bytes(&answer).ok_or_else(|| bad("the retracted answer id is not 16 bytes of hex"))?;
+        (
+            Kind::Retraction,
+            AnswerBody::Retraction {
+                answer,
+                decision,
+                at,
+            },
+        ) => {
+            let bytes = answer_bytes(&answer)
+                .ok_or_else(|| bad("the retracted answer id is not 16 bytes of hex"))?;
             if ids.retraction(&bytes, &opened.signer) != opened.id {
                 return Err(bad("the retraction is stored under another answer's id"));
             }
-            Answer::Retraction { answer, decision, at }
+            Answer::Retraction {
+                answer,
+                decision,
+                at,
+            }
         }
-        (Kind::Answer | Kind::Retraction, _) => return Err(bad("its body is not of its record's kind")),
+        (Kind::Answer | Kind::Retraction, _) => {
+            return Err(bad("its body is not of its record's kind"));
+        }
         _ => return Err(bad("it is not an answer or retraction record")),
     };
-    Ok(Answered { signer: opened.signer, id: opened.id, what })
+    Ok(Answered {
+        signer: opened.signer,
+        id: opened.id,
+        what,
+    })
 }
 
 /// An approval key a reader takes (the Telegram train's `ApprovalKeys::
@@ -250,6 +367,19 @@ pub struct PersonKey {
 /// Whether `approval` is a good signature over `json` by one of `keys`
 /// belonging to `signer`, the device that sent the intent.
 pub fn approved(approval: &Approval, json: &str, signer: &DeviceId, keys: &[PersonKey]) -> bool {
-    let (Some(key), Some(signature)) = (e2e::unhex(&approval.key), e2e::unhex(&approval.signature)) else { return false };
-    keys.iter().filter(|k| k.device == *signer && k.key.0[..] == key[..]).any(|k| k.key.verify_labelled(StoreSignature::AnswerApproval, &signature, &approval_message(json.as_bytes())).is_ok())
+    let (Some(key), Some(signature)) = (e2e::unhex(&approval.key), e2e::unhex(&approval.signature))
+    else {
+        return false;
+    };
+    keys.iter()
+        .filter(|k| k.device == *signer && k.key.0[..] == key[..])
+        .any(|k| {
+            k.key
+                .verify_labelled(
+                    StoreSignature::AnswerApproval,
+                    &signature,
+                    &approval_message(json.as_bytes()),
+                )
+                .is_ok()
+        })
 }

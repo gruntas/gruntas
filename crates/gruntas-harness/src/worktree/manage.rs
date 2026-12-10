@@ -62,7 +62,10 @@
 //! Every change holds the repository's lock (`super::lock`), as creating
 //! and finishing do.
 
-use super::{changes, copy_index, git, has_submodules, lock, query, random_hex, read, repo_id, submodule_changes, Error, Scratch, Worktree, BRANCH_PREFIX, LOCK_REASON};
+use super::{
+    BRANCH_PREFIX, Error, LOCK_REASON, Scratch, Worktree, changes, copy_index, git, has_submodules,
+    lock, query, random_hex, read, repo_id, submodule_changes,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs::File;
@@ -106,14 +109,23 @@ fn live_path(dir: &Path, hex: &str) -> PathBuf {
 
 /// Records `wt`, made for `owner`, now: written whole, then renamed in.
 pub(super) fn write_record(wt: &Worktree, owner: &str) -> Result<(), Error> {
-    let record = Record { base: wt.base.clone(), session: owner.to_string(), created_ms: now_ms(SystemTime::now()) };
+    let record = Record {
+        base: wt.base.clone(),
+        session: owner.to_string(),
+        created_ms: now_ms(SystemTime::now()),
+    };
     let at = record_path(wt.repo_dir(), &wt.hex);
-    let part = wt.repo_dir().join(format!(".{}.json.{}", wt.hex, random_hex()));
-    let body = serde_json::to_vec(&record).map_err(|e| Error::Failed(format!("the worktree's record: {e}")))?;
-    std::fs::write(&part, body).and_then(|()| std::fs::rename(&part, &at)).map_err(|e| {
-        let _ = std::fs::remove_file(&part);
-        Error::Failed(format!("write {}: {e}", at.display()))
-    })
+    let part = wt
+        .repo_dir()
+        .join(format!(".{}.json.{}", wt.hex, random_hex()));
+    let body = serde_json::to_vec(&record)
+        .map_err(|e| Error::Failed(format!("the worktree's record: {e}")))?;
+    std::fs::write(&part, body)
+        .and_then(|()| std::fs::rename(&part, &at))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&part);
+            Error::Failed(format!("write {}: {e}", at.display()))
+        })
 }
 
 /// What was recorded of the worktree `hex` in the repository's directory
@@ -133,7 +145,10 @@ pub(super) fn note_common(dir: &Path, common: &Path) {
         return;
     }
     let part = dir.join(format!(".{COMMON_FILE}.{}", random_hex()));
-    if std::fs::write(&part, text).and_then(|()| std::fs::rename(&part, &at)).is_err() {
+    if std::fs::write(&part, text)
+        .and_then(|()| std::fs::rename(&part, &at))
+        .is_err()
+    {
         let _ = std::fs::remove_file(&part);
     }
 }
@@ -156,8 +171,14 @@ pub struct Held {
 /// holds a worktree this new.
 pub fn hold(wt: &Worktree) -> Result<Held, Error> {
     let at = live_path(wt.repo_dir(), &wt.hex);
-    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&at).map_err(|e| Error::Failed(format!("open {}: {e}", at.display())))?;
-    file.lock().map_err(|e| Error::Failed(format!("lock {}: {e}", at.display())))?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&at)
+        .map_err(|e| Error::Failed(format!("open {}: {e}", at.display())))?;
+    file.lock()
+        .map_err(|e| Error::Failed(format!("lock {}: {e}", at.display())))?;
     Ok(Held { _file: file })
 }
 
@@ -177,8 +198,13 @@ pub fn hold_again(wt: &Worktree) -> Result<Option<Held>, Error> {
 /// directory is `dir`, asked without waiting: a shared lock, so listings at
 /// once do not take each other for a session.
 fn live(dir: &Path, hex: &str) -> bool {
-    let Ok(file) = File::open(live_path(dir, hex)) else { return false };
-    matches!(file.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock))
+    let Ok(file) = File::open(live_path(dir, hex)) else {
+        return false;
+    };
+    matches!(
+        file.try_lock_shared(),
+        Err(std::fs::TryLockError::WouldBlock)
+    )
 }
 
 /// The worktree `hex` of the repository whose directory is `dir`, claimed
@@ -192,7 +218,10 @@ enum Claim {
 }
 
 fn claim(dir: &Path, hex: &str) -> Claim {
-    let Ok(file) = std::fs::OpenOptions::new().write(true).open(live_path(dir, hex)) else {
+    let Ok(file) = std::fs::OpenOptions::new()
+        .write(true)
+        .open(live_path(dir, hex))
+    else {
         return Claim::Free(None);
     };
     for _ in 0..5 {
@@ -244,7 +273,14 @@ impl Listed {
     /// The worktree as `super` works with it; none when its base is not
     /// known, which everything that judges it needs.
     pub fn worktree(&self) -> Option<Worktree> {
-        Some(Worktree { path: self.path.clone(), hex: self.hex.clone(), base: self.base.clone()?, common: self.common.clone(), main: self.main.clone(), repo_id: self.repo_id.clone() })
+        Some(Worktree {
+            path: self.path.clone(),
+            hex: self.hex.clone(),
+            base: self.base.clone()?,
+            common: self.common.clone(),
+            main: self.main.clone(),
+            repo_id: self.repo_id.clone(),
+        })
     }
 
     /// `gruntas/<hex>`, the branch it was made on, whatever is checked out now.
@@ -271,13 +307,18 @@ struct Repo {
 /// Whether `name` is `len` lowercase hex digits: a repository's directory
 /// (16) or a worktree's (8). Nothing else under the root is either.
 fn hex_name(name: &str, len: usize) -> bool {
-    name.len() == len && name.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    name.len() == len
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// The real directories in `dir` named `len` hex digits, sorted: a symlink
 /// is not one.
 fn hex_dirs(dir: &Path, len: usize) -> Vec<(String, PathBuf)> {
-    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
     let mut out: Vec<(String, PathBuf)> = entries
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
@@ -296,8 +337,15 @@ fn repos(root: &Path) -> Vec<Repo> {
         .into_iter()
         .map(|(id, dir)| {
             let ours = |c: PathBuf| c.canonicalize().ok().filter(|c| repo_id(c) == id);
-            let noted = std::fs::read_to_string(dir.join(COMMON_FILE)).ok().map(PathBuf::from).and_then(ours);
-            let common = noted.or_else(|| hex_dirs(&dir, 8).into_iter().find_map(|(_, w)| ours(admin_dir(&w)?.parent()?.parent()?.to_path_buf())));
+            let noted = std::fs::read_to_string(dir.join(COMMON_FILE))
+                .ok()
+                .map(PathBuf::from)
+                .and_then(ours);
+            let common = noted.or_else(|| {
+                hex_dirs(&dir, 8)
+                    .into_iter()
+                    .find_map(|(_, w)| ours(admin_dir(&w)?.parent()?.parent()?.to_path_buf()))
+            });
             Repo { id, dir, common }
         })
         .collect()
@@ -313,7 +361,11 @@ fn admin_dir(dir: &Path) -> Option<PathBuf> {
     }
     let text = std::fs::read_to_string(at).ok()?;
     let gitdir = PathBuf::from(text.trim().strip_prefix("gitdir:")?.trim());
-    Some(if gitdir.is_absolute() { gitdir } else { dir.join(gitdir) })
+    Some(if gitdir.is_absolute() {
+        gitdir
+    } else {
+        dir.join(gitdir)
+    })
 }
 
 /// One entry of `git worktree list --porcelain -z`.
@@ -329,9 +381,15 @@ struct Entry {
 /// Every worktree git lists for the repository whose common directory is
 /// `common`, the main checkout first.
 fn entries(common: &Path) -> Result<Vec<Entry>, Error> {
-    let out = query(common)?.args(["worktree", "list", "--porcelain", "-z"]).output().map_err(|e| Error::Failed(format!("git worktree list: {e}")))?;
+    let out = query(common)?
+        .args(["worktree", "list", "--porcelain", "-z"])
+        .output()
+        .map_err(|e| Error::Failed(format!("git worktree list: {e}")))?;
     if !out.status.success() {
-        return Err(Error::Failed(format!("git worktree list: {}", String::from_utf8_lossy(&out.stderr).trim())));
+        return Err(Error::Failed(format!(
+            "git worktree list: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
     }
     let mut all = Vec::new();
     let mut cur: Option<Entry> = None;
@@ -344,11 +402,25 @@ fn entries(common: &Path) -> Result<Vec<Entry>, Error> {
         match key {
             "worktree" => {
                 all.extend(cur.take());
-                cur = Some(Entry { path: PathBuf::from(value), ..Entry::default() });
+                cur = Some(Entry {
+                    path: PathBuf::from(value),
+                    ..Entry::default()
+                });
             }
-            "HEAD" => cur.iter_mut().for_each(|e| e.head = Some(value.to_string())),
-            "branch" => cur.iter_mut().for_each(|e| e.branch = Some(value.strip_prefix("refs/heads/").unwrap_or(value).to_string())),
-            "locked" => cur.iter_mut().for_each(|e| e.locked = Some(value.to_string())),
+            "HEAD" => cur
+                .iter_mut()
+                .for_each(|e| e.head = Some(value.to_string())),
+            "branch" => cur.iter_mut().for_each(|e| {
+                e.branch = Some(
+                    value
+                        .strip_prefix("refs/heads/")
+                        .unwrap_or(value)
+                        .to_string(),
+                )
+            }),
+            "locked" => cur
+                .iter_mut()
+                .for_each(|e| e.locked = Some(value.to_string())),
             _ => {}
         }
     }
@@ -383,8 +455,14 @@ fn listed(root: &Path, judge: bool) -> Vec<Listed> {
     for repo in repos(root) {
         let Some(common) = &repo.common else { continue };
         let Ok(all) = entries(common) else { continue };
-        let main = all.first().map(|e| e.path.clone()).unwrap_or_else(|| common.clone());
-        let mut found: Vec<Listed> = ours(&repo, &all).into_iter().map(|(hex, e)| describe(&repo, common, &main, &hex, e, judge)).collect();
+        let main = all
+            .first()
+            .map(|e| e.path.clone())
+            .unwrap_or_else(|| common.clone());
+        let mut found: Vec<Listed> = ours(&repo, &all)
+            .into_iter()
+            .map(|(hex, e)| describe(&repo, common, &main, &hex, e, judge))
+            .collect();
         found.sort_by_key(|l| (l.created_ms, l.hex.clone()));
         out.extend(found);
     }
@@ -396,8 +474,18 @@ fn describe(repo: &Repo, common: &Path, main: &Path, hex: &str, e: &Entry, judge
     let path = repo.dir.join(hex);
     let record = read_record(&repo.dir, hex);
     let missing = path.symlink_metadata().map_or(true, |m| !m.is_dir());
-    let created_ms = record.as_ref().map(|r| r.created_ms).or_else(|| path.symlink_metadata().and_then(|m| m.modified()).ok().map(now_ms));
-    let session = record.as_ref().map(|r| r.session.clone()).or_else(|| e.locked.as_deref()?.strip_prefix(LOCK_REASON).map(String::from));
+    let created_ms = record.as_ref().map(|r| r.created_ms).or_else(|| {
+        path.symlink_metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .map(now_ms)
+    });
+    let session = record.as_ref().map(|r| r.session.clone()).or_else(|| {
+        e.locked
+            .as_deref()?
+            .strip_prefix(LOCK_REASON)
+            .map(String::from)
+    });
     let live = live(&repo.dir, hex);
     let mut l = Listed {
         path,
@@ -428,8 +516,19 @@ fn judged(l: &mut Listed) {
         _ => None,
     };
     // Its status needs no base.
-    let wt = Worktree { path: l.path.clone(), hex: l.hex.clone(), base: String::new(), common: l.common.clone(), main: l.main.clone(), repo_id: l.repo_id.clone() };
-    l.dirty = if l.missing { None } else { changes(&wt).ok().map(|(_, status)| !status.is_empty()) };
+    let wt = Worktree {
+        path: l.path.clone(),
+        hex: l.hex.clone(),
+        base: String::new(),
+        common: l.common.clone(),
+        main: l.main.clone(),
+        repo_id: l.repo_id.clone(),
+    };
+    l.dirty = if l.missing {
+        None
+    } else {
+        changes(&wt).ok().map(|(_, status)| !status.is_empty())
+    };
 }
 
 /// Why `remove` (or another change to one worktree) did not happen.
@@ -465,12 +564,18 @@ pub fn find(root: &Path, key: &str) -> Result<Listed, Refusal> {
     } else {
         let asked = std::path::absolute(key).unwrap_or_else(|_| PathBuf::from(key));
         let asked_real = asked.canonicalize().ok();
-        all.into_iter().filter(|l| l.path == asked || asked_real.is_some() && l.path.canonicalize().ok() == asked_real).collect()
+        all.into_iter()
+            .filter(|l| {
+                l.path == asked || asked_real.is_some() && l.path.canonicalize().ok() == asked_real
+            })
+            .collect()
     };
     match hits.len() {
         0 => Err(Refusal::NotFound(key.to_string())),
         1 => Ok(hits.remove(0)),
-        _ => Err(Refusal::Ambiguous(hits.into_iter().map(|l| l.path).collect())),
+        _ => Err(Refusal::Ambiguous(
+            hits.into_iter().map(|l| l.path).collect(),
+        )),
     }
 }
 
@@ -493,8 +598,17 @@ impl Removed {
     pub fn restore(&self) -> Vec<String> {
         let l = &self.listed;
         let mut out = vec![match &self.head {
-            Some(h) => format!("git -C {} worktree add --detach {} {h}^", quote(&l.main), quote(&l.path)),
-            None => format!("git -C {} worktree add {} {}", quote(&l.main), quote(&l.path), l.own_branch()),
+            Some(h) => format!(
+                "git -C {} worktree add --detach {} {h}^",
+                quote(&l.main),
+                quote(&l.path)
+            ),
+            None => format!(
+                "git -C {} worktree add {} {}",
+                quote(&l.main),
+                quote(&l.path),
+                l.own_branch()
+            ),
         }];
         if let Some(r) = &self.snapshot {
             out.push(format!("git -C {} stash apply {r}", quote(&l.path)));
@@ -506,7 +620,9 @@ impl Removed {
 /// `p` as one shell word.
 pub fn quote(p: &Path) -> String {
     let s = p.to_string_lossy();
-    if s.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-+:@,".contains(&b)) {
+    if s.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"/._-+:@,".contains(&b))
+    {
         return s.into_owned();
     }
     format!("'{}'", s.replace('\'', r"'\''"))
@@ -530,7 +646,10 @@ pub fn remove(root: &Path, key: &str, force: bool) -> Result<Removed, Refusal> {
     let mut l = found;
     judged(&mut l);
     if !l.missing && l.dirty.is_none() {
-        return Err(Refusal::Failed(Error::Failed(format!("git could not read {}'s status, so nothing was removed", l.path.display()))));
+        return Err(Refusal::Failed(Error::Failed(format!(
+            "git could not read {}'s status, so nothing was removed",
+            l.path.display()
+        ))));
     }
     // One whose directory is gone loses nothing more: its commits are on
     // its branch, which stays.
@@ -541,16 +660,39 @@ pub fn remove(root: &Path, key: &str, force: bool) -> Result<Removed, Refusal> {
     if l.missing {
         unregister(&l.common, &l.path)?;
         forget(&dir, &l.hex);
-        return Ok(Removed { listed: l, snapshot: None, head });
+        return Ok(Removed {
+            listed: l,
+            snapshot: None,
+            head,
+        });
     }
     let snapshot = match l.dirty {
         Some(true) => Some(snapshot(&l, &dir)?),
         _ => None,
     };
-    let _ = read(git(&l.main)?.args(["worktree", "unlock"]).arg(&l.path), "worktree unlock");
-    read(git(&l.main)?.args(["-c", "status.showUntrackedFiles=normal", "worktree", "remove", "--force", "--force"]).arg(&l.path), "worktree remove")?;
+    let _ = read(
+        git(&l.main)?.args(["worktree", "unlock"]).arg(&l.path),
+        "worktree unlock",
+    );
+    read(
+        git(&l.main)?
+            .args([
+                "-c",
+                "status.showUntrackedFiles=normal",
+                "worktree",
+                "remove",
+                "--force",
+                "--force",
+            ])
+            .arg(&l.path),
+        "worktree remove",
+    )?;
     forget(&dir, &l.hex);
-    Ok(Removed { listed: l, snapshot, head })
+    Ok(Removed {
+        listed: l,
+        snapshot,
+        head,
+    })
 }
 
 /// Applies the changes of the worktree `key` names (`find`) to the
@@ -560,7 +702,11 @@ pub fn remove(root: &Path, key: &str, force: bool) -> Result<Removed, Refusal> {
 /// while a live session holds it, when its directory is gone, and when
 /// gruntas has no record of its base, which its changes are judged against.
 /// Blocking.
-pub fn apply(root: &Path, key: &str, to: Option<&Path>) -> Result<(Listed, super::apply::Applied), Refusal> {
+pub fn apply(
+    root: &Path,
+    key: &str,
+    to: Option<&Path>,
+) -> Result<(Listed, super::apply::Applied), Refusal> {
     let found = find(root, key)?;
     let _locked = lock(&found.common)?;
     let dir = found.path.parent().unwrap_or(&found.path).to_path_buf();
@@ -569,10 +715,18 @@ pub fn apply(root: &Path, key: &str, to: Option<&Path>) -> Result<(Listed, super
         Claim::Free(held) => held,
     };
     if found.missing {
-        return Err(Refusal::Failed(Error::Failed(format!("{} is gone, so there is nothing to apply — its branch {} holds its commits", found.path.display(), found.own_branch()))));
+        return Err(Refusal::Failed(Error::Failed(format!(
+            "{} is gone, so there is nothing to apply — its branch {} holds its commits",
+            found.path.display(),
+            found.own_branch()
+        ))));
     }
     let Some(wt) = found.worktree() else {
-        return Err(Refusal::Failed(Error::Failed(format!("gruntas has no record of the commit {} was made from, so it cannot tell its changes — merge its branch {} instead", found.path.display(), found.own_branch()))));
+        return Err(Refusal::Failed(Error::Failed(format!(
+            "gruntas has no record of the commit {} was made from, so it cannot tell its changes — merge its branch {} instead",
+            found.path.display(),
+            found.own_branch()
+        ))));
     };
     let to = to.map_or_else(|| found.main.clone(), Path::to_path_buf);
     // A person's own command: fenced files are theirs to apply.
@@ -588,18 +742,40 @@ pub fn apply(root: &Path, key: &str, to: Option<&Path>) -> Result<(Listed, super
 /// whatever `head`'s own date. None when the branch holds it, or there is
 /// no HEAD.
 fn keep_head(common: &Path, hex: &str, head: Option<&str>) -> Result<Option<String>, Error> {
-    let Some(head) = head.filter(|h| !h.is_empty()) else { return Ok(None) };
+    let Some(head) = head.filter(|h| !h.is_empty()) else {
+        return Ok(None);
+    };
     let branch = format!("refs/heads/{BRANCH_PREFIX}{hex}");
-    let held = query(common)?.args(["merge-base", "--is-ancestor", head, &branch]).output().is_ok_and(|o| o.status.success());
+    let held = query(common)?
+        .args(["merge-base", "--is-ancestor", head, &branch])
+        .output()
+        .is_ok_and(|o| o.status.success());
     if held {
         return Ok(None);
     }
     let message = format!("gruntas: HEAD of worktree {hex} when it was removed");
     let tree = format!("{head}^{{tree}}");
-    let commit = |identity: &[&str]| read(git(common)?.args(identity).args(["commit-tree", &tree, "-p", head, "-m", &message]), "commit-tree");
-    let kept = commit(&[]).or_else(|_| commit(&["-c", "user.name=gruntas", "-c", "user.email=gruntas@localhost"]))?;
+    let commit = |identity: &[&str]| {
+        read(
+            git(common)?
+                .args(identity)
+                .args(["commit-tree", &tree, "-p", head, "-m", &message]),
+            "commit-tree",
+        )
+    };
+    let kept = commit(&[]).or_else(|_| {
+        commit(&[
+            "-c",
+            "user.name=gruntas",
+            "-c",
+            "user.email=gruntas@localhost",
+        ])
+    })?;
     let name = format!("{SNAPSHOTS}{hex}-head");
-    read(git(common)?.args(["update-ref", "-m", &message, &name, &kept]), "update-ref")?;
+    read(
+        git(common)?.args(["update-ref", "-m", &message, &name, &kept]),
+        "update-ref",
+    )?;
     Ok(Some(name))
 }
 
@@ -609,8 +785,11 @@ fn keep_head(common: &Path, hex: &str, head: Option<&str>) -> Result<Option<Stri
 /// clear the person's own worktrees whose directory is away too (on a
 /// drive not mounted), and their index, HEAD and reflog with them.
 fn unregister(common: &Path, path: &Path) -> Result<(), Error> {
-    let admin = registration(common, path).ok_or_else(|| Error::Failed(format!("git's record of {} was not found", path.display())))?;
-    std::fs::remove_dir_all(&admin).map_err(|e| Error::Failed(format!("remove {}: {e}", admin.display())))
+    let admin = registration(common, path).ok_or_else(|| {
+        Error::Failed(format!("git's record of {} was not found", path.display()))
+    })?;
+    std::fs::remove_dir_all(&admin)
+        .map_err(|e| Error::Failed(format!("remove {}: {e}", admin.display())))
 }
 
 /// The admin directory in `<common>/worktrees/` whose `gitdir` file names
@@ -620,10 +799,20 @@ pub(super) fn registration(common: &Path, path: &Path) -> Option<PathBuf> {
     if !dir.symlink_metadata().ok()?.is_dir() {
         return None;
     }
-    std::fs::read_dir(&dir).ok()?.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).find(|admin| {
-        let named = std::fs::read_to_string(admin.join("gitdir")).ok().map(|t| PathBuf::from(t.trim()));
-        named.as_deref().and_then(Path::parent).is_some_and(|p| same_path(p, path))
-    })
+    std::fs::read_dir(&dir)
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .find(|admin| {
+            let named = std::fs::read_to_string(admin.join("gitdir"))
+                .ok()
+                .map(|t| PathBuf::from(t.trim()));
+            named
+                .as_deref()
+                .and_then(Path::parent)
+                .is_some_and(|p| same_path(p, path))
+        })
 }
 
 /// Whether `a` and `b` name one path, either of which may be gone: equal,
@@ -632,7 +821,11 @@ fn same_path(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
     }
-    let real = |p: &Path| p.parent().and_then(|d| d.canonicalize().ok()).map(|d| d.join(p.file_name().unwrap_or_default()));
+    let real = |p: &Path| {
+        p.parent()
+            .and_then(|d| d.canonicalize().ok())
+            .map(|d| d.join(p.file_name().unwrap_or_default()))
+    };
     real(a).is_some_and(|r| Some(r) == real(b))
 }
 
@@ -644,29 +837,61 @@ fn same_path(a: &Path, b: &Path) -> bool {
 /// a worktree with any is refused rather than removed without them.
 fn snapshot(l: &Listed, dir: &Path) -> Result<String, Error> {
     if has_submodules(&l.path) && !submodule_changes(&l.path, "", 0)?.is_empty() {
-        return Err(Error::Failed(format!("{} has changes inside its submodules, which a snapshot cannot hold — commit them there first; nothing was removed", l.path.display())));
+        return Err(Error::Failed(format!(
+            "{} has changes inside its submodules, which a snapshot cannot hold — commit them there first; nothing was removed",
+            l.path.display()
+        )));
     }
-    let index = Scratch(std::path::absolute(dir.join(format!(".index-{}", random_hex()))).map_err(|e| Error::Failed(format!("the snapshot's index: {e}")))?);
-    let staged = || git(&l.path).map(|mut c| {
-        c.env("GIT_INDEX_FILE", &index.0).args(["-c", "core.splitIndex=false"]);
-        c
-    });
-    let own = PathBuf::from(read(query(&l.path)?.args(["rev-parse", "--path-format=absolute", "--git-path", "index"]), "rev-parse")?);
+    let index = Scratch(
+        std::path::absolute(dir.join(format!(".index-{}", random_hex())))
+            .map_err(|e| Error::Failed(format!("the snapshot's index: {e}")))?,
+    );
+    let staged = || {
+        git(&l.path).map(|mut c| {
+            c.env("GIT_INDEX_FILE", &index.0)
+                .args(["-c", "core.splitIndex=false"]);
+            c
+        })
+    };
+    let own = PathBuf::from(read(
+        query(&l.path)?.args(["rev-parse", "--path-format=absolute", "--git-path", "index"]),
+        "rev-parse",
+    )?);
     match copy_index(&own, &index.0) {
         Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => drop(read(staged()?.args(["read-tree", "HEAD"]), "read-tree")?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            drop(read(staged()?.args(["read-tree", "HEAD"]), "read-tree")?)
+        }
         Err(e) => return Err(Error::Failed(format!("copy {}: {e}", own.display()))),
     }
     read(staged()?.args(["add", "--all", "--", ":/"]), "add")?;
     let message = format!("gruntas: snapshot of {} before it was removed", l.hex);
     // The person's identity when git has one, gruntas's when it has none.
-    let create = |identity: &[&str]| read(staged()?.args(identity).args(["stash", "create", &message]), "stash create");
-    let commit = create(&[]).or_else(|_| create(&["-c", "user.name=gruntas", "-c", "user.email=gruntas@localhost"]))?;
+    let create = |identity: &[&str]| {
+        read(
+            staged()?.args(identity).args(["stash", "create", &message]),
+            "stash create",
+        )
+    };
+    let commit = create(&[]).or_else(|_| {
+        create(&[
+            "-c",
+            "user.name=gruntas",
+            "-c",
+            "user.email=gruntas@localhost",
+        ])
+    })?;
     if commit.is_empty() {
-        return Err(Error::Failed(format!("git found nothing to save in {}, though its status shows changes; nothing was removed", l.path.display())));
+        return Err(Error::Failed(format!(
+            "git found nothing to save in {}, though its status shows changes; nothing was removed",
+            l.path.display()
+        )));
     }
     let name = format!("{SNAPSHOTS}{}", l.hex);
-    read(git(&l.path)?.args(["update-ref", "-m", &message, &name, &commit]), "update-ref")?;
+    read(
+        git(&l.path)?.args(["update-ref", "-m", &message, &name, &commit]),
+        "update-ref",
+    )?;
     Ok(name)
 }
 
@@ -700,7 +925,8 @@ fn prune_repo(repo: &Repo, now: SystemTime, done: &mut Pruned) -> Result<(), Err
     // a drive not mounted — cannot say which of its worktrees are gone:
     // all of them are left alone.
     let Some(common) = repo.common.as_ref().filter(|c| c.is_dir()) else {
-        let noted = std::fs::read_to_string(repo.dir.join(COMMON_FILE)).unwrap_or_else(|_| "unknown".into());
+        let noted = std::fs::read_to_string(repo.dir.join(COMMON_FILE))
+            .unwrap_or_else(|_| "unknown".into());
         done.failures.push(format!("{}: its repository's git directory ({noted}) is not there, so its worktrees were left alone", repo.dir.display()));
         return Ok(());
     };
@@ -709,7 +935,10 @@ fn prune_repo(repo: &Repo, now: SystemTime, done: &mut Pruned) -> Result<(), Err
     // session holds: on its `gruntas/<hex>` branch, or locked by gruntas.
     for (hex, e) in ours(repo, &entries(common)?) {
         let gone = repo.dir.join(&hex).symlink_metadata().is_err();
-        let ours = e.branch.as_deref() == Some(&format!("{BRANCH_PREFIX}{hex}")) || e.locked.as_deref().is_some_and(|r| r.starts_with(LOCK_REASON));
+        let ours = e.branch.as_deref() == Some(&format!("{BRANCH_PREFIX}{hex}"))
+            || e.locked
+                .as_deref()
+                .is_some_and(|r| r.starts_with(LOCK_REASON));
         if !gone || !ours || live(&repo.dir, &hex) {
             continue;
         }
@@ -718,13 +947,20 @@ fn prune_repo(repo: &Repo, now: SystemTime, done: &mut Pruned) -> Result<(), Err
             Err(e) => done.failures.push(e.to_string()),
         }
     }
-    let registered: HashSet<String> = ours(repo, &entries(common)?).into_iter().map(|(hex, _)| hex).collect();
+    let registered: HashSet<String> = ours(repo, &entries(common)?)
+        .into_iter()
+        .map(|(hex, _)| hex)
+        .collect();
     expire(common, now, done)?;
     for (hex, path) in hex_dirs(&repo.dir, 8) {
         // Gone means git does not list it, and its `.git` file points at no
         // admin directory or it has none: never one whose admin directory
         // is there, or which another repository's `.git` file names.
-        let orphan = !registered.contains(&hex) && admin_dir(&path).map_or_else(|| path.join(".git").symlink_metadata().is_err(), |a| a.symlink_metadata().is_err());
+        let orphan = !registered.contains(&hex)
+            && admin_dir(&path).map_or_else(
+                || path.join(".git").symlink_metadata().is_err(),
+                |a| a.symlink_metadata().is_err(),
+            );
         if !orphan || live(&repo.dir, &hex) {
             continue;
         }
@@ -735,7 +971,10 @@ fn prune_repo(repo: &Repo, now: SystemTime, done: &mut Pruned) -> Result<(), Err
                 continue;
             }
             Err(e) => {
-                done.failures.push(format!("{}: left in place, as gruntas could not tell whether it holds changes: {e}", path.display()));
+                done.failures.push(format!(
+                    "{}: left in place, as gruntas could not tell whether it holds changes: {e}",
+                    path.display()
+                ));
                 continue;
             }
         }
@@ -746,11 +985,19 @@ fn prune_repo(repo: &Repo, now: SystemTime, done: &mut Pruned) -> Result<(), Err
     }
     // Records of worktrees neither git nor the directory knows any more.
     let left: HashSet<String> = hex_dirs(&repo.dir, 8).into_iter().map(|(h, _)| h).collect();
-    let Ok(files) = std::fs::read_dir(&repo.dir) else { return Ok(()) };
+    let Ok(files) = std::fs::read_dir(&repo.dir) else {
+        return Ok(());
+    };
     for f in files.flatten() {
         let name = f.file_name().to_string_lossy().into_owned();
-        let Some((hex, kind)) = name.split_once('.') else { continue };
-        if !hex_name(hex, 8) || !matches!(kind, "json" | "live") || registered.contains(hex) || left.contains(hex) {
+        let Some((hex, kind)) = name.split_once('.') else {
+            continue;
+        };
+        if !hex_name(hex, 8)
+            || !matches!(kind, "json" | "live")
+            || registered.contains(hex)
+            || left.contains(hex)
+        {
             continue;
         }
         if kind == "live" && matches!(claim(&repo.dir, hex), Claim::Live) {
@@ -768,20 +1015,47 @@ fn prune_repo(repo: &Repo, now: SystemTime, done: &mut Pruned) -> Result<(), Err
 /// files (build output, `.worktreeinclude` copies) are not judged.
 fn unchanged(repo: &Repo, common: &Path, hex: &str, path: &Path) -> Result<bool, Error> {
     let branch = format!("refs/heads/{BRANCH_PREFIX}{hex}");
-    let rev = match read(query(common)?.args(["rev-parse", "--verify", "--quiet", &format!("{branch}^{{commit}}")]), "rev-parse") {
+    let rev = match read(
+        query(common)?.args([
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{branch}^{{commit}}"),
+        ]),
+        "rev-parse",
+    ) {
         Ok(c) => c,
-        Err(_) => read_record(&repo.dir, hex).map(|r| r.base).ok_or_else(|| Error::Failed(format!("neither {BRANCH_PREFIX}{hex} nor a recorded base is there to compare it with")))?,
+        Err(_) => read_record(&repo.dir, hex).map(|r| r.base).ok_or_else(|| {
+            Error::Failed(format!(
+                "neither {BRANCH_PREFIX}{hex} nor a recorded base is there to compare it with"
+            ))
+        })?,
     };
-    let index = Scratch(std::path::absolute(repo.dir.join(format!(".index-{}", random_hex()))).map_err(|e| Error::Failed(format!("the index: {e}")))?);
-    let at = |c: Result<Command, Error>| c.map(|mut c| {
-        c.arg(format!("--git-dir={}", common.display())).arg(format!("--work-tree={}", path.display())).env("GIT_INDEX_FILE", &index.0);
-        c
-    });
+    let index = Scratch(
+        std::path::absolute(repo.dir.join(format!(".index-{}", random_hex())))
+            .map_err(|e| Error::Failed(format!("the index: {e}")))?,
+    );
+    let at = |c: Result<Command, Error>| {
+        c.map(|mut c| {
+            c.arg(format!("--git-dir={}", common.display()))
+                .arg(format!("--work-tree={}", path.display()))
+                .env("GIT_INDEX_FILE", &index.0);
+            c
+        })
+    };
     read(at(git(path))?.args(["read-tree", &rev]), "read-tree")?;
     // Exits 1 when files need refreshing, which is what it is for.
-    let _ = at(git(path))?.args(["update-index", "-q", "--refresh"]).output();
-    let differs = at(query(path))?.args(["diff-files", "--quiet"]).output().map_err(|e| Error::Failed(format!("git diff-files: {e}")))?;
-    let untracked = read(at(query(path))?.args(["ls-files", "--others", "--exclude-standard"]), "ls-files")?;
+    let _ = at(git(path))?
+        .args(["update-index", "-q", "--refresh"])
+        .output();
+    let differs = at(query(path))?
+        .args(["diff-files", "--quiet"])
+        .output()
+        .map_err(|e| Error::Failed(format!("git diff-files: {e}")))?;
+    let untracked = read(
+        at(query(path))?.args(["ls-files", "--others", "--exclude-standard"]),
+        "ls-files",
+    )?;
     Ok(differs.status.success() && untracked.is_empty())
 }
 
@@ -790,15 +1064,29 @@ fn unchanged(repo: &Repo, common: &Path, hex: &str, path: &Path) -> Result<bool,
 /// points where it was read to.
 fn expire(common: &Path, now: SystemTime, done: &mut Pruned) -> Result<(), Error> {
     let cutoff = now_ms(now) / 1000 - (SNAPSHOT_DAYS * 24 * 60 * 60) as i64;
-    let listing = read(query(common)?.args(["for-each-ref", "--format=%(refname)%00%(objectname)%00%(committerdate:unix)", SNAPSHOTS]), "for-each-ref")?;
+    let listing = read(
+        query(common)?.args([
+            "for-each-ref",
+            "--format=%(refname)%00%(objectname)%00%(committerdate:unix)",
+            SNAPSHOTS,
+        ]),
+        "for-each-ref",
+    )?;
     for line in listing.lines() {
         let mut parts = line.split('\0');
-        let (Some(name), Some(oid), Some(date)) = (parts.next(), parts.next(), parts.next()) else { continue };
-        let Ok(date) = date.parse::<i64>() else { continue };
+        let (Some(name), Some(oid), Some(date)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        let Ok(date) = date.parse::<i64>() else {
+            continue;
+        };
         if date >= cutoff {
             continue;
         }
-        match read(git(common)?.args(["update-ref", "-d", name, oid]), "update-ref") {
+        match read(
+            git(common)?.args(["update-ref", "-d", name, oid]),
+            "update-ref",
+        ) {
             Ok(_) => done.snapshots.push(name.to_string()),
             Err(e) => done.failures.push(e.to_string()),
         }
@@ -810,7 +1098,9 @@ fn expire(common: &Path, now: SystemTime, done: &mut Pruned) -> Result<(), Error
 /// ago or more (`prune_if_due`): what starting a session calls, which it
 /// never waits for.
 pub fn prune_daily(root: PathBuf) {
-    let _ = std::thread::Builder::new().name("gruntas-worktrees-prune".into()).spawn(move || prune_if_due(&root, SystemTime::now()));
+    let _ = std::thread::Builder::new()
+        .name("gruntas-worktrees-prune".into())
+        .spawn(move || prune_if_due(&root, SystemTime::now()));
 }
 
 /// `prune`, when the time in `<root>/.pruned` is a day or more before
@@ -822,7 +1112,13 @@ pub fn prune_if_due(root: &Path, now: SystemTime) -> Option<Pruned> {
         return None;
     }
     let at = root.join(STAMP_FILE);
-    let mut file = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&at).ok()?;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&at)
+        .ok()?;
     // Waited for, not tried: another gruntas judging it holds it only to
     // write the time (and a process forked meanwhile, for a moment), and
     // then this one finds it not due.
@@ -830,7 +1126,9 @@ pub fn prune_if_due(root: &Path, now: SystemTime) -> Option<Pruned> {
     let mut text = String::new();
     std::io::Read::read_to_string(&mut file, &mut text).ok()?;
     let last = text.trim().parse::<i64>().ok();
-    let due = last.is_none_or(|ms| now_ms(now).saturating_sub(ms) >= DAILY.as_millis() as i64 || ms > now_ms(now));
+    let due = last.is_none_or(|ms| {
+        now_ms(now).saturating_sub(ms) >= DAILY.as_millis() as i64 || ms > now_ms(now)
+    });
     if !due {
         return None;
     }
@@ -843,18 +1141,22 @@ pub fn prune_if_due(root: &Path, now: SystemTime) -> Option<Pruned> {
 
 /// `t` in milliseconds since the epoch.
 fn now_ms(t: SystemTime) -> i64 {
-    t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+    t.duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::tests::{git_ok, has_git, repo};
-    use super::super::{create, create_held, finish, Finished};
+    use super::super::{Finished, create, create_held, finish};
     use super::*;
 
     /// The one `list` finds at `path`.
     fn row(root: &Path, path: &Path) -> Listed {
-        list(root).into_iter().find(|l| l.path == path).expect("listed")
+        list(root)
+            .into_iter()
+            .find(|l| l.path == path)
+            .expect("listed")
     }
 
     /// A clean, a dirty and an ahead worktree, each with the right flags,
@@ -880,10 +1182,19 @@ mod tests {
         let all = list(&root);
         assert_eq!(all.len(), 4, "{all:#?}");
         let c = row(&root, &clean.path);
-        assert_eq!((c.dirty, c.ahead, c.live, c.missing), (Some(false), Some(0), false, false));
-        assert_eq!((c.base.as_deref(), c.session.as_deref(), c.branch.clone()), (Some(head.as_str()), Some("s-clean"), Some(clean.branch())));
+        assert_eq!(
+            (c.dirty, c.ahead, c.live, c.missing),
+            (Some(false), Some(0), false, false)
+        );
+        assert_eq!(
+            (c.base.as_deref(), c.session.as_deref(), c.branch.clone()),
+            (Some(head.as_str()), Some("s-clean"), Some(clean.branch()))
+        );
         assert_eq!(c.main.canonicalize().unwrap(), main.canonicalize().unwrap());
-        assert!(c.created_ms.is_some_and(|ms| (now_ms(SystemTime::now()) - ms).abs() < 60_000));
+        assert!(
+            c.created_ms
+                .is_some_and(|ms| (now_ms(SystemTime::now()) - ms).abs() < 60_000)
+        );
         assert!(!c.changed());
         let d = row(&root, &dirty.path);
         assert_eq!((d.dirty, d.ahead), (Some(true), Some(0)));
@@ -893,7 +1204,10 @@ mod tests {
         drop(held);
         assert!(!row(&root, &live.path).live, "let go");
         // The repository is found from its `common` file alone.
-        assert_eq!(std::fs::read_to_string(root.join(&clean.repo_id).join(COMMON_FILE)).unwrap(), clean.common.to_str().unwrap());
+        assert_eq!(
+            std::fs::read_to_string(root.join(&clean.repo_id).join(COMMON_FILE)).unwrap(),
+            clean.common.to_str().unwrap()
+        );
         // A finished worktree leaves no record behind.
         assert_eq!(finish(&clean).unwrap(), Finished::Removed);
         assert!(read_record(clean.repo_dir(), &clean.hex).is_none());
@@ -914,32 +1228,65 @@ mod tests {
         let w = create(&main, &root, "s1").unwrap();
         std::fs::write(w.path.join("a.txt"), "changed\n").unwrap();
         std::fs::write(w.path.join("untracked.txt"), "untracked\n").unwrap();
-        let before = (git_ok(&main, &["worktree", "list", "--porcelain"]), git_ok(&w.path, &["status", "--porcelain"]), git_ok(&main, &["for-each-ref"]));
+        let before = (
+            git_ok(&main, &["worktree", "list", "--porcelain"]),
+            git_ok(&w.path, &["status", "--porcelain"]),
+            git_ok(&main, &["for-each-ref"]),
+        );
         match remove(&root, &w.hex, false) {
             Err(Refusal::Changed(l)) => assert_eq!(l.dirty, Some(true)),
             other => panic!("refused: {other:?}"),
         }
-        assert_eq!((git_ok(&main, &["worktree", "list", "--porcelain"]), git_ok(&w.path, &["status", "--porcelain"]), git_ok(&main, &["for-each-ref"])), before, "nothing changed");
-        assert_eq!(std::fs::read_to_string(w.path.join("a.txt")).unwrap(), "changed\n");
+        assert_eq!(
+            (
+                git_ok(&main, &["worktree", "list", "--porcelain"]),
+                git_ok(&w.path, &["status", "--porcelain"]),
+                git_ok(&main, &["for-each-ref"])
+            ),
+            before,
+            "nothing changed"
+        );
+        assert_eq!(
+            std::fs::read_to_string(w.path.join("a.txt")).unwrap(),
+            "changed\n"
+        );
 
         let removed = remove(&root, w.path.to_str().unwrap(), true).unwrap();
-        assert_eq!(removed.snapshot.as_deref(), Some(format!("refs/gruntas/snapshots/{}", w.hex).as_str()));
+        assert_eq!(
+            removed.snapshot.as_deref(),
+            Some(format!("refs/gruntas/snapshots/{}", w.hex).as_str())
+        );
         assert!(!w.path.exists());
         assert!(!git_ok(&main, &["worktree", "list"]).contains(&w.hex));
-        assert_eq!(git_ok(&main, &["branch", "--list", "--format=%(refname:short)", &w.branch()]), w.branch(), "the branch is kept");
+        assert_eq!(
+            git_ok(
+                &main,
+                &["branch", "--list", "--format=%(refname:short)", &w.branch()]
+            ),
+            w.branch(),
+            "the branch is kept"
+        );
         assert!(read_record(w.repo_dir(), &w.hex).is_none());
         // The restore commands, as printed, bring it back.
         for line in removed.restore() {
             let words: Vec<&str> = line.split(' ').skip(1).collect();
             git_ok(&main, &words);
         }
-        assert_eq!(std::fs::read_to_string(w.path.join("a.txt")).unwrap(), "changed\n");
-        assert_eq!(std::fs::read_to_string(w.path.join("untracked.txt")).unwrap(), "untracked\n");
+        assert_eq!(
+            std::fs::read_to_string(w.path.join("a.txt")).unwrap(),
+            "changed\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(w.path.join("untracked.txt")).unwrap(),
+            "untracked\n"
+        );
         // Added back by hand it has no record: its base unknown, so a
         // removal needs --force.
         let back = find(&root, &w.hex).unwrap();
         assert_eq!((back.base, back.session), (None, None));
-        assert!(matches!(remove(&root, &w.hex, false), Err(Refusal::Changed(l)) if l.ahead.is_none()));
+        assert!(
+            matches!(remove(&root, &w.hex, false), Err(Refusal::Changed(l)) if l.ahead.is_none())
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -958,15 +1305,25 @@ mod tests {
         assert!(!w.path.exists());
         let w = create(&main, &root, "s3").unwrap();
         git_ok(&w.path, &["commit", "-q", "--allow-empty", "-m", "ahead"]);
-        assert!(matches!(remove(&root, &w.hex, false), Err(Refusal::Changed(l)) if l.ahead == Some(1)));
+        assert!(
+            matches!(remove(&root, &w.hex, false), Err(Refusal::Changed(l)) if l.ahead == Some(1))
+        );
         assert_eq!(remove(&root, &w.hex, true).unwrap().snapshot, None);
-        assert_eq!(git_ok(&main, &["log", "-1", "--format=%s", &w.branch()]), "ahead");
+        assert_eq!(
+            git_ok(&main, &["log", "-1", "--format=%s", &w.branch()]),
+            "ahead"
+        );
         let (w, held) = create_held(&main, &root, "s4").unwrap();
-        assert!(matches!(remove(&root, &w.hex, true), Err(Refusal::Live(l)) if l.session.as_deref() == Some("s4")));
+        assert!(
+            matches!(remove(&root, &w.hex, true), Err(Refusal::Live(l)) if l.session.as_deref() == Some("s4"))
+        );
         assert!(w.path.exists());
         drop(held);
         assert!(remove(&root, &w.hex, false).is_ok());
-        assert_eq!(remove(&root, "0badf00d", false), Err(Refusal::NotFound("0badf00d".into())));
+        assert_eq!(
+            remove(&root, "0badf00d", false),
+            Err(Refusal::NotFound("0badf00d".into()))
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -982,11 +1339,32 @@ mod tests {
         }
         let (base, main, root) = repo("wt17-merged");
         let origin = base.join("origin.git");
-        git_ok(&base, &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
-        git_ok(&main, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        git_ok(
+            &base,
+            &[
+                "init",
+                "-q",
+                "--bare",
+                "-b",
+                "main",
+                origin.to_str().unwrap(),
+            ],
+        );
+        git_ok(
+            &main,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
         git_ok(&main, &["push", "-q", "origin", "main"]);
         let other = base.join("other");
-        git_ok(&base, &["clone", "-q", origin.to_str().unwrap(), other.to_str().unwrap()]);
+        git_ok(
+            &base,
+            &[
+                "clone",
+                "-q",
+                origin.to_str().unwrap(),
+                other.to_str().unwrap(),
+            ],
+        );
         let commit = |dir: &Path, file: &str| {
             std::fs::write(dir.join(file), format!("{file}\n")).unwrap();
             git_ok(dir, &["add", file]);
@@ -999,7 +1377,16 @@ mod tests {
             git_ok(&other, &["fetch", "-q", "origin"]);
             git_ok(&other, &["checkout", "-q", "-B", "main", "origin/main"]);
             commit(&other, &format!("moved-{}", w.hex));
-            git_ok(&other, &["checkout", "-q", "-B", "pr", &format!("origin/{}", w.branch())]);
+            git_ok(
+                &other,
+                &[
+                    "checkout",
+                    "-q",
+                    "-B",
+                    "pr",
+                    &format!("origin/{}", w.branch()),
+                ],
+            );
             git_ok(&other, &["rebase", "-q", "main"]);
             git_ok(&other, &["checkout", "-q", "main"]);
             if merge_commit {
@@ -1016,16 +1403,32 @@ mod tests {
             commit(&w.path, &format!("{}-2.txt", w.hex));
             assert_eq!(row(&root, &w.path).ahead, Some(2));
             land(&w, merge_commit);
-            assert_eq!(row(&root, &w.path).ahead, Some(0), "merge commit: {merge_commit}");
-            assert!(remove(&root, &w.hex, false).is_ok(), "merge commit: {merge_commit}");
+            assert_eq!(
+                row(&root, &w.path).ahead,
+                Some(0),
+                "merge commit: {merge_commit}"
+            );
+            assert!(
+                remove(&root, &w.hex, false).is_ok(),
+                "merge commit: {merge_commit}"
+            );
             assert!(!w.path.exists());
-            assert_eq!(git_ok(&main, &["rev-list", "--count", &format!("main..{}", w.branch())]), "2", "the branch is kept");
+            assert_eq!(
+                git_ok(
+                    &main,
+                    &["rev-list", "--count", &format!("main..{}", w.branch())]
+                ),
+                "2",
+                "the branch is kept"
+            );
         }
         let w = create(&main, &root, "s").unwrap();
         commit(&w.path, "landed.txt");
         land(&w, true);
         commit(&w.path, "unsaved.txt");
-        assert!(matches!(remove(&root, &w.hex, false), Err(Refusal::Changed(l)) if l.ahead == Some(1)));
+        assert!(
+            matches!(remove(&root, &w.hex, false), Err(Refusal::Changed(l)) if l.ahead == Some(1))
+        );
         assert!(w.path.exists());
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -1064,18 +1467,40 @@ mod tests {
         let done = prune(&root, SystemTime::now());
         assert!(done.failures.is_empty(), "{:?}", done.failures);
         assert_eq!(done.dirs, std::slice::from_ref(&orphan.path));
-        assert!(done.registrations.iter().any(|p| p.ends_with(&gone.hex)), "{:?}", done.registrations);
+        assert!(
+            done.registrations.iter().any(|p| p.ends_with(&gone.hex)),
+            "{:?}",
+            done.registrations
+        );
         let listed = git_ok(&main, &["worktree", "list", "--porcelain"]);
-        assert!(!listed.contains(&gone.hex) && !listed.contains(&orphan.hex), "{listed}");
+        assert!(
+            !listed.contains(&gone.hex) && !listed.contains(&orphan.hex),
+            "{listed}"
+        );
         assert!(listed.contains(&live.hex));
         assert!(!orphan.path.exists());
         assert!(read_record(&dir, &gone.hex).is_none() && read_record(&dir, &orphan.hex).is_none());
         assert!(read_record(&dir, &live.hex).is_some() && live.path.is_dir());
-        assert!(dir.join("probe.json").is_file() && dir.join("template").is_dir() && dir.join(COMMON_FILE).is_file());
+        assert!(
+            dir.join("probe.json").is_file()
+                && dir.join("template").is_dir()
+                && dir.join(COMMON_FILE).is_file()
+        );
         assert!(dir.join("template.index").is_file() && dir.join("template.sha").is_file());
         assert!(outside.join("keep").is_file());
         // Their branches are the person's to delete.
-        assert_eq!(git_ok(&main, &["branch", "--list", "--format=%(refname:short)", &gone.branch()]), gone.branch());
+        assert_eq!(
+            git_ok(
+                &main,
+                &[
+                    "branch",
+                    "--list",
+                    "--format=%(refname:short)",
+                    &gone.branch()
+                ]
+            ),
+            gone.branch()
+        );
         drop(held);
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -1095,9 +1520,19 @@ mod tests {
         let moved = base.join("moved");
         std::fs::rename(&main, &moved).unwrap();
         let done = prune(&root, SystemTime::now());
-        assert!(done.dirs.is_empty() && done.registrations.is_empty(), "{done:?}");
-        assert!(done.failures.iter().any(|f| f.contains("left alone")), "{:?}", done.failures);
-        assert_eq!(std::fs::read_to_string(w.path.join("work.txt")).unwrap(), "work\n");
+        assert!(
+            done.dirs.is_empty() && done.registrations.is_empty(),
+            "{done:?}"
+        );
+        assert!(
+            done.failures.iter().any(|f| f.contains("left alone")),
+            "{:?}",
+            done.failures
+        );
+        assert_eq!(
+            std::fs::read_to_string(w.path.join("work.txt")).unwrap(),
+            "work\n"
+        );
         assert!(read_record(w.repo_dir(), &w.hex).is_some());
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -1114,7 +1549,10 @@ mod tests {
         }
         let (base, main, root) = repo("wt9-own");
         let own = base.join("own");
-        git_ok(&main, &["worktree", "add", "-q", "-b", "mine", own.to_str().unwrap()]);
+        git_ok(
+            &main,
+            &["worktree", "add", "-q", "-b", "mine", own.to_str().unwrap()],
+        );
         std::fs::rename(&own, base.join("own-away")).unwrap();
         let gone = create(&main, &root, "s1").unwrap();
         std::fs::remove_dir_all(&gone.path).unwrap();
@@ -1133,13 +1571,30 @@ mod tests {
 
         let done = prune(&root, SystemTime::now());
         let listed = git_ok(&main, &["worktree", "list", "--porcelain"]);
-        assert!(listed.contains(own.to_str().unwrap()), "the person's own record is kept: {listed}");
+        assert!(
+            listed.contains(own.to_str().unwrap()),
+            "the person's own record is kept: {listed}"
+        );
         assert!(!listed.contains(&gone.hex), "{listed}");
         assert_eq!(done.dirs, std::slice::from_ref(&clean.path));
-        assert_eq!(std::fs::read_to_string(dirty.path.join("work.txt")).unwrap(), "work\n");
-        assert_eq!(std::fs::read_to_string(edited.path.join("a.txt")).unwrap(), "edited\n");
+        assert_eq!(
+            std::fs::read_to_string(dirty.path.join("work.txt")).unwrap(),
+            "work\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(edited.path.join("a.txt")).unwrap(),
+            "edited\n"
+        );
         assert!(held.0.path.is_dir(), "a live one is left");
-        assert_eq!(done.failures.iter().filter(|f| f.contains("differ from its branch")).count(), 2, "{:?}", done.failures);
+        assert_eq!(
+            done.failures
+                .iter()
+                .filter(|f| f.contains("differ from its branch"))
+                .count(),
+            2,
+            "{:?}",
+            done.failures
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1168,11 +1623,20 @@ mod tests {
             git_ok(&main, &line.split(' ').skip(1).collect::<Vec<_>>());
         }
         assert_eq!(git_ok(&w.path, &["rev-parse", "HEAD"]), head);
-        assert_eq!(std::fs::read_to_string(w.path.join("a.txt")).unwrap(), "changed\n");
+        assert_eq!(
+            std::fs::read_to_string(w.path.join("a.txt")).unwrap(),
+            "changed\n"
+        );
         // On its branch, nothing extra is kept.
-        git_ok(&main, &["worktree", "remove", "--force", w.path.to_str().unwrap()]);
+        git_ok(
+            &main,
+            &["worktree", "remove", "--force", w.path.to_str().unwrap()],
+        );
         let w = create(&main, &root, "s2").unwrap();
-        git_ok(&w.path, &["commit", "-q", "--allow-empty", "-m", "on the branch"]);
+        git_ok(
+            &w.path,
+            &["commit", "-q", "--allow-empty", "-m", "on the branch"],
+        );
         assert_eq!(remove(&root, &w.hex, true).unwrap().head, None);
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -1193,18 +1657,40 @@ mod tests {
         for (name, days) in [("old", 31), ("young", 1)] {
             let o = gruntas_api::git::command(&main)
                 .unwrap()
-                .args(["-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", &tree, "-m", name])
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "commit-tree",
+                    &tree,
+                    "-m",
+                    name,
+                ])
                 .env("GIT_COMMITTER_DATE", format!("@{} +0000", days_ago(days)))
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .output()
                 .unwrap();
             assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-            git_ok(&main, &["update-ref", &format!("{SNAPSHOTS}{name}"), String::from_utf8_lossy(&o.stdout).trim()]);
+            git_ok(
+                &main,
+                &[
+                    "update-ref",
+                    &format!("{SNAPSHOTS}{name}"),
+                    String::from_utf8_lossy(&o.stdout).trim(),
+                ],
+            );
         }
         let done = prune_if_due(&root, now).expect("due: never pruned");
         assert_eq!(done.snapshots, [format!("{SNAPSHOTS}old")]);
-        assert_eq!(git_ok(&main, &["for-each-ref", "--format=%(refname)", SNAPSHOTS]), format!("{SNAPSHOTS}young"));
-        assert!(prune_if_due(&root, now + Duration::from_secs(60)).is_none(), "not again within a day");
+        assert_eq!(
+            git_ok(&main, &["for-each-ref", "--format=%(refname)", SNAPSHOTS]),
+            format!("{SNAPSHOTS}young")
+        );
+        assert!(
+            prune_if_due(&root, now + Duration::from_secs(60)).is_none(),
+            "not again within a day"
+        );
         assert!(prune_if_due(&root, now + DAILY).is_some(), "a day later");
         assert!(w.path.is_dir(), "a worktree that is there is left alone");
         assert!(prune_if_due(&base.join("nowhere"), now).is_none());

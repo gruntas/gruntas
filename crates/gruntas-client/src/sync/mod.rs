@@ -48,12 +48,17 @@ pub enum ViewerFrame {
     /// a viewer asks after every welcome and on any gap in the stream, so a
     /// batch the relay dropped, a resync or a new stream loses nothing.
     #[serde(rename_all = "camelCase")]
-    CatchUp { after: Option<String> },
+    CatchUp {
+        after: Option<String>,
+    },
     /// Move the session to `device`, the viewer's own (R-HAND-1): the host
     /// checkpoints, ships the bundle as a transport artifact and hands its
     /// lease over, answering `Answer::Handoff` under `id`.
     #[serde(rename_all = "camelCase")]
-    Handoff { id: String, device: String },
+    Handoff {
+        id: String,
+        device: String,
+    },
 }
 
 /// What the host routes back to one viewer.
@@ -64,11 +69,18 @@ pub enum Answer {
     Ack { id: String, error: Option<String> },
     /// Logged events a viewer asked for, in order; `more` when another
     /// page follows.
-    CatchUp { events: Vec<crate::protocol::LogEvent>, more: bool },
+    CatchUp {
+        events: Vec<crate::protocol::LogEvent>,
+        more: bool,
+    },
     /// The handoff `id` asked for: done, with what the new host needs, or
     /// refused, the session staying here.
     #[serde(rename_all = "camelCase")]
-    Handoff { id: String, handed: Option<Handed>, error: Option<String> },
+    Handoff {
+        id: String,
+        handed: Option<Handed>,
+        error: Option<String>,
+    },
 }
 
 /// What a host hands the device taking its session over, inside the E2E
@@ -115,9 +127,14 @@ pub struct Batch {
 }
 
 /// The lines of a batch this gruntas can read, in order, each decoded alone.
-fn known_lines<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<crate::protocol::StreamLine>, D::Error> {
+fn known_lines<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<crate::protocol::StreamLine>, D::Error> {
     let raw = Vec::<Value>::deserialize(d)?;
-    Ok(raw.into_iter().filter_map(|l| serde_json::from_value(l).ok()).collect())
+    Ok(raw
+        .into_iter()
+        .filter_map(|l| serde_json::from_value(l).ok())
+        .collect())
 }
 
 /// One address a viewer may dial the host at.
@@ -131,7 +148,11 @@ pub struct Candidate {
 impl Candidate {
     /// How a path over it is named on screen.
     pub fn path(&self) -> &'static str {
-        if self.on_lan() { "direct over LAN" } else { "direct over Tailscale" }
+        if self.on_lan() {
+            "direct over LAN"
+        } else {
+            "direct over Tailscale"
+        }
     }
 
     /// An address on the LAN: the host's own, or one mDNS answered with.
@@ -161,7 +182,10 @@ pub fn uuid(id: &str) -> [u8; 16] {
         return out;
     }
     for (i, pair) in hex.chunks(2).enumerate() {
-        match std::str::from_utf8(pair).ok().and_then(|p| u8::from_str_radix(p, 16).ok()) {
+        match std::str::from_utf8(pair)
+            .ok()
+            .and_then(|p| u8::from_str_radix(p, 16).ok())
+        {
             Some(b) => out[i] = b,
             None => return [0u8; 16],
         }

@@ -9,7 +9,7 @@ mod mock;
 use gruntas_harness::mcp::{Mcp, Pool, Server, Status};
 use gruntas_harness::oauth::Stored;
 use mock::{Mock, Reply, Seen};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
 const SIGN_IN: &str = "mobbin needs sign-in: run `gruntas mcp login mobbin`";
@@ -28,15 +28,24 @@ fn fake() -> Fake {
     let n = Arc::new(Mutex::new(1));
     let (v, count) = (valid.clone(), n.clone());
     let auth = mock::serve_seen(move |seen: &Seen, _| {
-        let f: std::collections::HashMap<String, String> = url::form_urlencoded::parse(seen.raw.as_bytes()).into_owned().collect();
+        let f: std::collections::HashMap<String, String> =
+            url::form_urlencoded::parse(seen.raw.as_bytes())
+                .into_owned()
+                .collect();
         let mut v = v.lock().unwrap();
-        if seen.path != "/token" || f.get("refresh_token") != Some(&v.1) || !f.contains_key("resource") {
+        if seen.path != "/token"
+            || f.get("refresh_token") != Some(&v.1)
+            || !f.contains_key("resource")
+        {
             return Reply::json(400, &json!({"error": "invalid_grant"}));
         }
         let mut c = count.lock().unwrap();
         *c += 1;
         *v = (format!("at-{c}"), format!("rt-{c}"));
-        Reply::json(200, &json!({"access_token": v.0, "refresh_token": v.1, "expires_in": 3600}))
+        Reply::json(
+            200,
+            &json!({"access_token": v.0, "refresh_token": v.1, "expires_in": 3600}),
+        )
     });
     let v = valid.clone();
     let mcp = mock::serve_seen(move |seen: &Seen, _| {
@@ -46,14 +55,23 @@ fn fake() -> Fake {
         }
         let id = seen.body["id"].clone();
         let result = match seen.body["method"].as_str() {
-            Some("initialize") => json!({"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "f", "version": "1"}}),
-            Some("tools/list") => json!({"tools": [{"name": "echo", "description": "d", "inputSchema": {"type": "object"}}]}),
+            Some("initialize") => {
+                json!({"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "f", "version": "1"}})
+            }
+            Some("tools/list") => {
+                json!({"tools": [{"name": "echo", "description": "d", "inputSchema": {"type": "object"}}]})
+            }
             Some("tools/call") => json!({"content": [{"type": "text", "text": "ok"}]}),
             _ => return Reply::status(202, ""),
         };
         Reply::json(200, &json!({"jsonrpc": "2.0", "id": id, "result": result}))
     });
-    Fake { mcp, auth, valid, n }
+    Fake {
+        mcp,
+        auth,
+        valid,
+        n,
+    }
 }
 
 fn sign_in(f: &Fake, name: &str, expires_at_ms: Option<i64>) -> std::path::PathBuf {
@@ -61,18 +79,36 @@ fn sign_in(f: &Fake, name: &str, expires_at_ms: Option<i64>) -> std::path::PathB
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     let path = d.join("credentials.json");
-    let s = Stored { issuer: "i".into(), client_id: "c".into(), token_endpoint: format!("{}/token", f.auth.url), access_token: "at-1".into(), refresh_token: Some("rt-1".into()), expires_at_ms, scope: "openid".into(), obtained_at_ms: 1 };
+    let s = Stored {
+        issuer: "i".into(),
+        client_id: "c".into(),
+        token_endpoint: format!("{}/token", f.auth.url),
+        access_token: "at-1".into(),
+        refresh_token: Some("rt-1".into()),
+        expires_at_ms,
+        scope: "openid".into(),
+        obtained_at_ms: 1,
+    };
     gruntas_harness::mcp_oauth::save(&path, "mobbin", &format!("{}/mcp", f.mcp.url), s).unwrap();
     path
 }
 
 fn server(f: &Fake) -> Server {
-    Server { name: "mobbin".into(), config: serde_json::from_value(json!({"type": "http", "url": format!("{}/mcp", f.mcp.url)})).unwrap(), source: "test".into(), cwd: std::env::temp_dir() }
+    Server {
+        name: "mobbin".into(),
+        config: serde_json::from_value(
+            json!({"type": "http", "url": format!("{}/mcp", f.mcp.url)}),
+        )
+        .unwrap(),
+        source: "test".into(),
+        cwd: std::env::temp_dir(),
+    }
 }
 
 async fn call(mcp: &Mcp) -> (String, bool) {
     let (_tx, rx) = tokio::sync::watch::channel(false);
-    mcp.call(&json!({"tool": "mobbin:echo"}), &|_, _| false, &rx).await
+    mcp.call(&json!({"tool": "mobbin:echo"}), &|_, _| false, &rx)
+        .await
 }
 
 async fn open(f: &Fake, path: &std::path::Path) -> (Pool, Mcp) {
@@ -97,7 +133,10 @@ async fn r_mcp_10_a_call_carries_the_bearer_and_an_expired_token_or_a_401_refres
     // The server revokes the token: the 401 refreshes once and the call is retried.
     f.valid.lock().unwrap().0 = "at-revoked".into();
     assert_eq!(call(&mcp).await, ("ok".into(), false));
-    assert_eq!((*f.n.lock().unwrap(), stored_access(&path).as_str()), (2, "at-2"));
+    assert_eq!(
+        (*f.n.lock().unwrap(), stored_access(&path).as_str()),
+        (2, "at-2")
+    );
     pool.close().await;
     // Within a minute of expiry counts as expired.
     let path = sign_in(&f, "expiring", Some(gruntas_store::now_ms() + 30_000));
@@ -116,17 +155,25 @@ async fn r_mcp_10_two_gruntas_refreshing_a_rotating_token_at_once_both_end_with_
     let ((p1, a), (p2, b)) = (open(&f, &path).await, open(&f, &path).await);
     let (x, y) = tokio::join!(call(&a), call(&b));
     assert_eq!((x, y), (("ok".into(), false), ("ok".into(), false)));
-    assert_eq!(*f.n.lock().unwrap(), 2, "one refresh spent the token; the other gruntas read its result");
+    assert_eq!(
+        *f.n.lock().unwrap(),
+        2,
+        "one refresh spent the token; the other gruntas read its result"
+    );
     assert_eq!(stored_access(&path), "at-2");
     p1.close().await;
     p2.close().await;
 }
 
 #[tokio::test]
-async fn r_mcp_10_11_12_no_tokens_or_a_failed_refresh_needs_sign_in_and_a_logout_closes_the_connection() {
+async fn r_mcp_10_11_12_no_tokens_or_a_failed_refresh_needs_sign_in_and_a_logout_closes_the_connection()
+ {
     let f = fake();
     // No tokens at all.
-    let path = std::env::temp_dir().join(format!("gruntas-mcp-tokens-none-{}.json", std::process::id()));
+    let path = std::env::temp_dir().join(format!(
+        "gruntas-mcp-tokens-none-{}.json",
+        std::process::id()
+    ));
     let _ = std::fs::remove_file(&path);
     let (pool, mcp) = open(&f, &path).await;
     assert_eq!(call(&mcp).await, (SIGN_IN.into(), true));
@@ -147,7 +194,11 @@ async fn r_mcp_10_11_12_no_tokens_or_a_failed_refresh_needs_sign_in_and_a_logout
     assert!(pool.sign_out("mobbin").await.unwrap());
     assert_eq!(pool.status().remove(0).status, Status::NeedsSignIn);
     assert_eq!(call(&mcp).await, (SIGN_IN.into(), true));
-    assert!(gruntas_harness::mcp_oauth::load(&path, "mobbin", &format!("{}/mcp", f.mcp.url)).unwrap().is_none());
+    assert!(
+        gruntas_harness::mcp_oauth::load(&path, "mobbin", &format!("{}/mcp", f.mcp.url))
+            .unwrap()
+            .is_none()
+    );
     pool.close().await;
     // A logout from another gruntas: this one notices on its next call.
     let path = sign_in(&f, "elsewhere", Some(gruntas_store::now_ms() + 3_600_000));

@@ -70,14 +70,23 @@ pub struct UserKey {
 impl UserKey {
     /// Generation 1: a person's first user key.
     pub fn first() -> UserKey {
-        UserKey { generation: 1, key: e2e::random() }
+        UserKey {
+            generation: 1,
+            key: e2e::random(),
+        }
     }
 
     /// The generation after this one, for a rotation. Refused at the end of
     /// `u32`, which no person reaches.
     pub fn next(&self) -> Result<UserKey, Error> {
-        let generation = self.generation.checked_add(1).ok_or_else(|| Error("the user key has no generation after this one".into()))?;
-        Ok(UserKey { generation, key: e2e::random() })
+        let generation = self
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| Error("the user key has no generation after this one".into()))?;
+        Ok(UserKey {
+            generation,
+            key: e2e::random(),
+        })
     }
 
     /// A key from its bytes, as a test vector or a stored key gives it.
@@ -103,8 +112,17 @@ impl UserKey {
 
     /// This generation wrapped to one device (`WRAPPED_USER_KEY` bytes).
     pub fn wrap_to(&self, device: &DevicePublic) -> Result<Vec<u8>, Error> {
-        let head = head(e2e::SUITE_HPKE_X25519_SHA256_CHACHA20POLY1305, self.generation, self.id());
-        let (enc, sealed) = e2e::hpke_seal(&self.key, device, &wrap_info(self.id(), self.generation, device.id()), &head)?;
+        let head = head(
+            e2e::SUITE_HPKE_X25519_SHA256_CHACHA20POLY1305,
+            self.generation,
+            self.id(),
+        );
+        let (enc, sealed) = e2e::hpke_seal(
+            &self.key,
+            device,
+            &wrap_info(self.id(), self.generation, device.id()),
+            &head,
+        )?;
         Ok([&head[..], &enc, &sealed].concat())
     }
 
@@ -112,9 +130,19 @@ impl UserKey {
     /// unless it is generation `generation` and its computed id is `expected`
     /// — both from the verified device chain (`Chain::key_id_at`). The
     /// header's id is the sender's claim, so it is never what is checked.
-    pub fn unwrap(blob: &[u8], generation: u32, expected: UserKeyId, device: &DeviceKey) -> Result<UserKey, Error> {
-        let refused = || Error("the wrapped user key does not open with this device's key: it was changed, or was wrapped for another device or generation".into());
-        if blob.len() != WRAPPED_USER_KEY || blob[0] != e2e::BLOB_V1 || blob[1] != e2e::SUITE_HPKE_X25519_SHA256_CHACHA20POLY1305 {
+    pub fn unwrap(
+        blob: &[u8],
+        generation: u32,
+        expected: UserKeyId,
+        device: &DeviceKey,
+    ) -> Result<UserKey, Error> {
+        let refused = || {
+            Error("the wrapped user key does not open with this device's key: it was changed, or was wrapped for another device or generation".into())
+        };
+        if blob.len() != WRAPPED_USER_KEY
+            || blob[0] != e2e::BLOB_V1
+            || blob[1] != e2e::SUITE_HPKE_X25519_SHA256_CHACHA20POLY1305
+        {
             return Err(match blob.first() {
                 Some(&v) if v > e2e::BLOB_V1 => newer(v),
                 _ => refused(),
@@ -125,8 +153,18 @@ impl UserKey {
             return Err(refused());
         }
         let info = wrap_info(expected, g, device.id());
-        let plain = e2e::hpke_open(device, &blob[HEAD..HEAD + 32], &blob[HEAD + 32..], &info, &blob[..HEAD]).ok_or_else(refused)?;
-        let key = UserKey { generation: g, key: <[u8; KEY]>::try_from(&plain[..]).map_err(|_| refused())? };
+        let plain = e2e::hpke_open(
+            device,
+            &blob[HEAD..HEAD + 32],
+            &blob[HEAD + 32..],
+            &info,
+            &blob[..HEAD],
+        )
+        .ok_or_else(refused)?;
+        let key = UserKey {
+            generation: g,
+            key: <[u8; KEY]>::try_from(&plain[..]).map_err(|_| refused())?,
+        };
         if key.id() != expected {
             return Err(refused());
         }
@@ -138,7 +176,12 @@ impl UserKey {
     /// generation back.
     pub fn wrap_previous(&self, older: &UserKey) -> Result<Vec<u8>, Error> {
         if older.generation.checked_add(1) != Some(self.generation) {
-            return Err(Error(format!("generation {} wraps only generation {}, not {}", self.generation, self.generation - 1, older.generation)));
+            return Err(Error(format!(
+                "generation {} wraps only generation {}, not {}",
+                self.generation,
+                self.generation - 1,
+                older.generation
+            )));
         }
         Ok(self.seal_link(older))
     }
@@ -159,13 +202,24 @@ impl UserKey {
         let head = head(e2e::SUITE_XCHACHA20_POLY1305, older.generation, older.id());
         let nonce: [u8; NONCE] = e2e::random();
         let aad = chain_aad(&head, self);
-        let sealed = cipher(&self.key).encrypt(&XNonce::from(nonce), Payload { msg: &older.key, aad: &aad }).expect("sealing 32 bytes cannot fail");
+        let sealed = cipher(&self.key)
+            .encrypt(
+                &XNonce::from(nonce),
+                Payload {
+                    msg: &older.key,
+                    aad: &aad,
+                },
+            )
+            .expect("sealing 32 bytes cannot fail");
         [&head[..], &nonce, &sealed].concat()
     }
 
     /// The key a link holds, checked against the id its header names.
     fn open_link(&self, blob: &[u8]) -> Result<UserKey, Error> {
-        if blob.len() != WRAPPED_PREVIOUS || blob[0] != e2e::BLOB_V1 || blob[1] != e2e::SUITE_XCHACHA20_POLY1305 {
+        if blob.len() != WRAPPED_PREVIOUS
+            || blob[0] != e2e::BLOB_V1
+            || blob[1] != e2e::SUITE_XCHACHA20_POLY1305
+        {
             return Err(match blob.first() {
                 Some(&v) if v > e2e::BLOB_V1 => newer(v),
                 _ => link_refused(),
@@ -177,10 +231,21 @@ impl UserKey {
         }
         let nonce: [u8; NONCE] = blob[HEAD..HEAD + NONCE].try_into().expect("24 bytes");
         let aad = chain_aad(&blob[..HEAD], self);
-        let mut plain = cipher(&self.key).decrypt(&XNonce::from(nonce), Payload { msg: &blob[HEAD + NONCE..], aad: &aad }).map_err(|_| link_refused())?;
+        let mut plain = cipher(&self.key)
+            .decrypt(
+                &XNonce::from(nonce),
+                Payload {
+                    msg: &blob[HEAD + NONCE..],
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| link_refused())?;
         let out = <[u8; KEY]>::try_from(&plain[..]);
         plain.zeroize();
-        let key = UserKey { generation: g, key: out.map_err(|_| link_refused())? };
+        let key = UserKey {
+            generation: g,
+            key: out.map_err(|_| link_refused())?,
+        };
         if key.id() != key_id {
             return Err(link_refused());
         }
@@ -195,7 +260,13 @@ fn link_refused() -> Error {
 impl PartialEq for UserKey {
     /// In constant time over the key bytes, as `AccountKey`'s.
     fn eq(&self, other: &Self) -> bool {
-        self.generation == other.generation && self.key.iter().zip(other.key.iter()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
+        self.generation == other.generation
+            && self
+                .key
+                .iter()
+                .zip(other.key.iter())
+                .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+                == 0
     }
 }
 
@@ -224,30 +295,51 @@ impl UserKeys {
     /// is checked only when it is opened, so a bad one refuses only the
     /// generations beneath it. Two wraps naming one generation are refused:
     /// a server offering both is shadowing one of them.
-    pub fn new(newest: UserKey, wraps: impl IntoIterator<Item = Vec<u8>>) -> Result<UserKeys, Error> {
+    pub fn new(
+        newest: UserKey,
+        wraps: impl IntoIterator<Item = Vec<u8>>,
+    ) -> Result<UserKeys, Error> {
         let mut map = std::collections::BTreeMap::new();
         for w in wraps {
             if w.len() != WRAPPED_PREVIOUS {
-                return Err(Error("a wrapped earlier user key is not one this gruntas reads".into()));
+                return Err(Error(
+                    "a wrapped earlier user key is not one this gruntas reads".into(),
+                ));
             }
             if map.insert(parse_head(&w).0, w).is_some() {
                 return Err(Error("two wraps name the same user key generation".into()));
             }
         }
-        Ok(UserKeys { newest, wraps: map, pinned: None })
+        Ok(UserKeys {
+            newest,
+            wraps: map,
+            pinned: None,
+        })
     }
 
     /// A newer generation, taken up by a device that holds `held`: the
     /// device's wrap of generation `generation` must open to the id the
     /// verified chain commits to (`expected`), and the new keys must open
     /// back down to exactly `held`. Only then is anything sealed under it.
-    pub fn adopt(held: &UserKey, blob: &[u8], generation: u32, expected: UserKeyId, device: &DeviceKey, wraps: impl IntoIterator<Item = Vec<u8>>) -> Result<UserKeys, Error> {
+    pub fn adopt(
+        held: &UserKey,
+        blob: &[u8],
+        generation: u32,
+        expected: UserKeyId,
+        device: &DeviceKey,
+        wraps: impl IntoIterator<Item = Vec<u8>>,
+    ) -> Result<UserKeys, Error> {
         if generation <= held.generation {
-            return Err(Error(format!("user key generation {generation} is not newer than generation {} held", held.generation)));
+            return Err(Error(format!(
+                "user key generation {generation} is not newer than generation {} held",
+                held.generation
+            )));
         }
         let keys = UserKeys::new(UserKey::unwrap(blob, generation, expected, device)?, wraps)?;
         if keys.open(held.generation)? != *held {
-            return Err(Error("the new user key does not lead back to the one this device holds — refused".into()));
+            return Err(Error(
+                "the new user key does not lead back to the one this device holds — refused".into(),
+            ));
         }
         Ok(keys)
     }
@@ -269,12 +361,19 @@ impl UserKeys {
     /// false older generation injected by a device holding the one above
     /// it is caught here, where the wrap's header alone would pass it.
     pub fn verified_by(self, chain: &crate::device_chain::Chain) -> Result<UserKeys, Error> {
-        self.pinned_to((1..=chain.generation()).filter_map(|g| chain.key_id_at(g)).collect())
+        self.pinned_to(
+            (1..=chain.generation())
+                .filter_map(|g| chain.key_id_at(g))
+                .collect(),
+        )
     }
 
     fn pinned_to(mut self, ids: Vec<UserKeyId>) -> Result<UserKeys, Error> {
         if ids.get(self.newest.generation as usize - 1) != Some(&self.newest.id()) {
-            return Err(Error(format!("user key generation {} is not the one the device list commits to — refused", self.newest.generation)));
+            return Err(Error(format!(
+                "user key generation {} is not the one the device list commits to — refused",
+                self.newest.generation
+            )));
         }
         self.pinned = Some(ids);
         Ok(self)
@@ -283,17 +382,25 @@ impl UserKeys {
     /// Generation `generation`, opened by walking down from the newest.
     pub fn open(&self, generation: u32) -> Result<UserKey, Error> {
         if generation == 0 || generation > self.newest.generation {
-            return Err(Error(format!("there is no user key generation {generation}")));
+            return Err(Error(format!(
+                "there is no user key generation {generation}"
+            )));
         }
         let mut key = self.newest.clone();
         while key.generation > generation {
             let below = key.generation - 1;
-            let wrap = self.wraps.get(&below).ok_or_else(|| Error(format!("the wrap of user key generation {below} is missing")))?;
+            let wrap = self.wraps.get(&below).ok_or_else(|| {
+                Error(format!(
+                    "the wrap of user key generation {below} is missing"
+                ))
+            })?;
             key = key.unwrap_previous(wrap)?;
             if let Some(ids) = &self.pinned
                 && ids.get(below as usize - 1) != Some(&key.id())
             {
-                return Err(Error(format!("user key generation {below} is not the one the device list commits to — refused")));
+                return Err(Error(format!(
+                    "user key generation {below} is not the one the device list commits to — refused"
+                )));
             }
         }
         Ok(key)
@@ -309,7 +416,10 @@ impl std::fmt::Debug for UserKeys {
 }
 
 fn id(generation: u32, key: &[u8; KEY]) -> UserKeyId {
-    UserKeyId(e2e::id(ID_LABEL, &[&generation.to_be_bytes()[..], key].concat()))
+    UserKeyId(e2e::id(
+        ID_LABEL,
+        &[&generation.to_be_bytes()[..], key].concat(),
+    ))
 }
 
 fn head(suite: u8, generation: u32, key: UserKeyId) -> [u8; HEAD] {
@@ -322,7 +432,10 @@ fn head(suite: u8, generation: u32, key: UserKeyId) -> [u8; HEAD] {
 }
 
 fn parse_head(blob: &[u8]) -> (u32, UserKeyId) {
-    (u32::from_be_bytes(blob[2..6].try_into().expect("four bytes")), UserKeyId(blob[6..22].try_into().expect("sixteen bytes")))
+    (
+        u32::from_be_bytes(blob[2..6].try_into().expect("four bytes")),
+        UserKeyId(blob[6..22].try_into().expect("sixteen bytes")),
+    )
 }
 
 fn wrap_info(key: UserKeyId, generation: u32, device: e2e::DeviceId) -> Vec<u8> {
@@ -330,7 +443,15 @@ fn wrap_info(key: UserKeyId, generation: u32, device: e2e::DeviceId) -> Vec<u8> 
 }
 
 fn chain_aad(head: &[u8], newer: &UserKey) -> Vec<u8> {
-    [CHAIN_AAD, &head[..2], &head[6..22], &head[2..6], &newer.id().0, &newer.generation.to_be_bytes()].concat()
+    [
+        CHAIN_AAD,
+        &head[..2],
+        &head[6..22],
+        &head[2..6],
+        &newer.id().0,
+        &newer.generation.to_be_bytes(),
+    ]
+    .concat()
 }
 
 fn cipher(key: &[u8; KEY]) -> XChaCha20Poly1305 {
@@ -338,7 +459,9 @@ fn cipher(key: &[u8; KEY]) -> XChaCha20Poly1305 {
 }
 
 fn newer(v: u8) -> Error {
-    Error(format!("the wrapped user key is format {v}, newer than this gruntas reads — upgrade gruntas"))
+    Error(format!(
+        "the wrapped user key is format {v}, newer than this gruntas reads — upgrade gruntas"
+    ))
 }
 
 #[cfg(test)]
@@ -363,13 +486,22 @@ mod tests {
         let blob = key.wrap_to(&laptop.public()).unwrap();
         assert_eq!(blob.len(), WRAPPED_USER_KEY);
         assert_eq!(UserKey::unwrap(&blob, 1, key.id(), &laptop).unwrap(), key);
-        assert!(UserKey::unwrap(&blob, 1, key.id(), &other).is_err(), "another device");
-        assert!(UserKey::unwrap(&blob, 2, key.id(), &laptop).is_err(), "another generation expected");
+        assert!(
+            UserKey::unwrap(&blob, 1, key.id(), &other).is_err(),
+            "another device"
+        );
+        assert!(
+            UserKey::unwrap(&blob, 2, key.id(), &laptop).is_err(),
+            "another generation expected"
+        );
         // The header's generation and id are bound: changing either refuses.
         for at in [0, 1, 5, 6, 21, 40, WRAPPED_USER_KEY - 1] {
             let mut bad = blob.clone();
             bad[at] ^= 1;
-            assert!(UserKey::unwrap(&bad, 1, key.id(), &laptop).is_err(), "byte {at} changed");
+            assert!(
+                UserKey::unwrap(&bad, 1, key.id(), &laptop).is_err(),
+                "byte {at} changed"
+            );
         }
     }
 
@@ -382,8 +514,14 @@ mod tests {
         let w1 = g2.wrap_previous(&g1).unwrap();
         assert_eq!(w1.len(), WRAPPED_PREVIOUS);
         assert_eq!(g2.unwrap_previous(&w1).unwrap(), g1);
-        assert!(g3.wrap_previous(&g1).is_err(), "a skipped generation is refused");
-        assert!(g3.unwrap_previous(&w1).is_err(), "only the next generation opens it");
+        assert!(
+            g3.wrap_previous(&g1).is_err(),
+            "a skipped generation is refused"
+        );
+        assert!(
+            g3.unwrap_previous(&w1).is_err(),
+            "only the next generation opens it"
+        );
         // A same-generation impostor with other bytes does not open it.
         let impostor = UserKey::from_bytes(2, [7; 32]).unwrap();
         assert!(impostor.unwrap_previous(&w1).is_err());
@@ -400,7 +538,11 @@ mod tests {
         for _ in 0..4 {
             keys.push(keys.last().unwrap().next().unwrap());
         }
-        let wraps: Vec<Vec<u8>> = keys.windows(2).rev().map(|w| w[1].wrap_previous(&w[0]).unwrap()).collect();
+        let wraps: Vec<Vec<u8>> = keys
+            .windows(2)
+            .rev()
+            .map(|w| w[1].wrap_previous(&w[0]).unwrap())
+            .collect();
         let all = UserKeys::new(keys[4].clone(), wraps.clone()).unwrap();
         for k in &keys {
             assert_eq!(&all.open(k.generation()).unwrap(), k);
@@ -408,7 +550,11 @@ mod tests {
         assert!(all.open(0).is_err());
         assert!(all.open(6).is_err());
         // A missing link refuses every generation beneath it, and only those.
-        let gapped = UserKeys::new(keys[4].clone(), wraps.clone().into_iter().filter(|w| parse_head(w).0 != 3)).unwrap();
+        let gapped = UserKeys::new(
+            keys[4].clone(),
+            wraps.clone().into_iter().filter(|w| parse_head(w).0 != 3),
+        )
+        .unwrap();
         assert!(gapped.open(4).is_ok());
         assert!(gapped.open(3).is_err());
         assert!(gapped.open(1).is_err());
@@ -429,15 +575,31 @@ mod tests {
         let g2 = g1.next().unwrap();
         let forged = UserKey::from_bytes(2, [0xaa; 32]).unwrap();
         let blob = forged.wrap_to(&phone.public()).unwrap();
-        assert!(UserKey::unwrap(&blob, 2, g2.id(), &phone).is_err(), "the chain commits to the real id");
+        assert!(
+            UserKey::unwrap(&blob, 2, g2.id(), &phone).is_err(),
+            "the chain commits to the real id"
+        );
         // Even offered with the forged id, the forged key does not lead back.
-        let link = forged.wrap_previous(&UserKey::from_bytes(1, [0xbb; 32]).unwrap()).unwrap();
+        let link = forged
+            .wrap_previous(&UserKey::from_bytes(1, [0xbb; 32]).unwrap())
+            .unwrap();
         assert!(UserKeys::adopt(&g1, &blob, 2, forged.id(), &phone, [link]).is_err());
         // The genuine rotation is adopted.
         let real = g2.wrap_to(&phone.public()).unwrap();
-        let keys = UserKeys::adopt(&g1, &real, 2, g2.id(), &phone, [g2.wrap_previous(&g1).unwrap()]).unwrap();
+        let keys = UserKeys::adopt(
+            &g1,
+            &real,
+            2,
+            g2.id(),
+            &phone,
+            [g2.wrap_previous(&g1).unwrap()],
+        )
+        .unwrap();
         assert_eq!(keys.newest(), &g2);
-        assert!(UserKeys::adopt(&g2, &real, 2, g2.id(), &phone, []).is_err(), "not newer");
+        assert!(
+            UserKeys::adopt(&g2, &real, 2, g2.id(), &phone, []).is_err(),
+            "not newer"
+        );
     }
 
     /// D8 (m2 of #200's review): held to the chain's ids, an older
@@ -449,12 +611,25 @@ mod tests {
         let g2 = g1.next().unwrap();
         let false1 = UserKey::from_bytes(1, [0x5a; 32]).unwrap();
         let injected = UserKeys::new(g2.clone(), [g2.wrap_previous(&false1).unwrap()]).unwrap();
-        assert_eq!(injected.open(1).unwrap(), false1, "the header alone passes it");
+        assert_eq!(
+            injected.open(1).unwrap(),
+            false1,
+            "the header alone passes it"
+        );
         let pinned = injected.pinned_to(vec![g1.id(), g2.id()]).unwrap();
         assert!(pinned.open(1).unwrap_err().0.contains("commits to"));
-        let honest = UserKeys::new(g2.clone(), [g2.wrap_previous(&g1).unwrap()]).unwrap().pinned_to(vec![g1.id(), g2.id()]).unwrap();
+        let honest = UserKeys::new(g2.clone(), [g2.wrap_previous(&g1).unwrap()])
+            .unwrap()
+            .pinned_to(vec![g1.id(), g2.id()])
+            .unwrap();
         assert_eq!(honest.open(1).unwrap(), g1);
-        assert!(UserKeys::new(g2.clone(), []).unwrap().pinned_to(vec![g1.id()]).is_err(), "a newest the chain does not name");
+        assert!(
+            UserKeys::new(g2.clone(), [])
+                .unwrap()
+                .pinned_to(vec![g1.id()])
+                .is_err(),
+            "a newest the chain does not name"
+        );
     }
 
     /// Frozen blobs from this format: a later change to the layout, the
@@ -466,7 +641,10 @@ mod tests {
         let g2 = UserKey::from_bytes(2, [0x22; 32]).unwrap();
         let to_device = e2e::unhex(FROZEN_TO_DEVICE).unwrap();
         let previous = e2e::unhex(FROZEN_PREVIOUS).unwrap();
-        assert_eq!(UserKey::unwrap(&to_device, 2, g2.id(), &device).unwrap(), g2);
+        assert_eq!(
+            UserKey::unwrap(&to_device, 2, g2.id(), &device).unwrap(),
+            g2
+        );
         assert_eq!(g2.unwrap_previous(&previous).unwrap(), g1);
     }
 
@@ -481,7 +659,10 @@ mod tests {
         let device = DeviceKey::from_secret(&[0x11; 32]).unwrap();
         let g1 = UserKey::from_bytes(1, [0x21; 32]).unwrap();
         let g2 = UserKey::from_bytes(2, [0x22; 32]).unwrap();
-        println!("to_device {}", e2e::hex(&g2.wrap_to(&device.public()).unwrap()));
+        println!(
+            "to_device {}",
+            e2e::hex(&g2.wrap_to(&device.public()).unwrap())
+        );
         println!("previous {}", e2e::hex(&g2.wrap_previous(&g1).unwrap()));
     }
 }

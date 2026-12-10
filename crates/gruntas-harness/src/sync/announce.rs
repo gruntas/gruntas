@@ -33,15 +33,18 @@
 
 use super::auto::Config;
 use super::boards;
-use super::commands::{offered, Commands};
+use super::commands::{Commands, offered};
 use crate::catalog;
 use crate::daemon::client::Client as Daemon;
-use crate::instances::{default_model_of, Registry};
+use crate::instances::{Registry, default_model_of};
 use crate::readiness::Report;
 use crate::trust;
-use gruntas_client::device_chain::{refused_in_name, Chain};
+use gruntas_client::device_chain::{Chain, refused_in_name};
 use gruntas_client::e2e::DeviceId;
-use gruntas_client::presence::{self, AnnouncedInstance, Announcement, MAX_DIRECTORIES, MAX_INSTANCES, MAX_JSON, MAX_MODELS, MAX_REPOSITORIES, MAX_SESSIONS};
+use gruntas_client::presence::{
+    self, AnnouncedInstance, Announcement, MAX_DIRECTORIES, MAX_INSTANCES, MAX_JSON, MAX_MODELS,
+    MAX_REPOSITORIES, MAX_SESSIONS,
+};
 use gruntas_client::user_key::UserKeys;
 use std::collections::HashSet;
 use std::path::Path;
@@ -54,7 +57,10 @@ pub const EVERY: Duration = Duration::from_secs(10);
 /// How long the registry lists it online past a refresh: a daemon that
 /// stops answering is offline within this.
 pub const TTL: u64 = 30;
-const _: () = assert!(TTL >= 2 * EVERY.as_secs(), "a refresh may be missed without going offline");
+const _: () = assert!(
+    TTL >= 2 * EVERY.as_secs(),
+    "a refresh may be missed without going offline"
+);
 
 /// How often a host that was just delivered a command refreshes, and for
 /// how long after (the god agent's D8): a conversation with the god agent
@@ -78,7 +84,11 @@ impl Responsive {
     /// How long until the next refresh at `now`: `every`, or
     /// `RESPONSIVE_EVERY` while quick, whichever is sooner.
     pub fn every(&self, every: Duration, now: Instant) -> Duration {
-        if self.until.is_some_and(|until| now < until) { every.min(RESPONSIVE_EVERY) } else { every }
+        if self.until.is_some_and(|until| now < until) {
+            every.min(RESPONSIVE_EVERY)
+        } else {
+            every
+        }
     }
 }
 
@@ -146,21 +156,37 @@ pub struct Options {
 }
 
 /// The host's default permission mode for a directory.
-pub type ModeFor = Box<dyn Fn(&Path) -> Result<crate::protocol::PermissionMode, (String, String)> + Send + Sync>;
+pub type ModeFor =
+    Box<dyn Fn(&Path) -> Result<crate::protocol::PermissionMode, (String, String)> + Send + Sync>;
 
 /// Starts `gruntas sync take <session>` in `cwd` (with `--from-log` when
 /// the third argument says so: continued from the synced log, its host
 /// asleep), detached from the daemon (it hosts the session once moved, so
 /// outlives it), stdin closed, its stdout and stderr to a file of its own:
 /// the child, and that file.
-pub type TakeUp = Box<dyn Fn(&str, &Path, bool) -> Result<(std::process::Child, std::path::PathBuf), String> + Send + Sync>;
+pub type TakeUp = Box<
+    dyn Fn(&str, &Path, bool) -> Result<(std::process::Child, std::path::PathBuf), String>
+        + Send
+        + Sync,
+>;
 
 /// The models announced for an instance of `kind` under models.dev's
 /// `provider`: its own default first (`default`, else its kind's), then the
 /// catalog's agentic ones, newest released first, `MAX_MODELS` at most.
-pub fn models(raw: Option<&[u8]>, provider: &str, kind: &str, default: Option<&str>) -> Vec<String> {
-    let mut out: Vec<String> = default.or_else(|| default_model_of(kind)).map(String::from).into_iter().collect();
-    let mut listed = raw.map(|r| catalog::models(r, provider)).unwrap_or_default();
+pub fn models(
+    raw: Option<&[u8]>,
+    provider: &str,
+    kind: &str,
+    default: Option<&str>,
+) -> Vec<String> {
+    let mut out: Vec<String> = default
+        .or_else(|| default_model_of(kind))
+        .map(String::from)
+        .into_iter()
+        .collect();
+    let mut listed = raw
+        .map(|r| catalog::models(r, provider))
+        .unwrap_or_default();
     listed.retain(|m| m.agentic);
     listed.sort_by(|a, b| b.released.cmp(&a.released).then_with(|| a.id.cmp(&b.id)));
     for m in listed {
@@ -177,17 +203,34 @@ pub fn models(raw: Option<&[u8]>, provider: &str, kind: &str, default: Option<&s
 /// Each reported instance as announced: its readiness, and for a ready
 /// one its models (`models`). The registry's default model counts as the
 /// instance's own when it names that instance (`instance/model`).
-pub fn instances(registry: &Registry, reports: &[Report], raw: Option<&[u8]>) -> Vec<AnnouncedInstance> {
+pub fn instances(
+    registry: &Registry,
+    reports: &[Report],
+    raw: Option<&[u8]>,
+) -> Vec<AnnouncedInstance> {
     reports
         .iter()
         .map(|r| {
             let ready = r.readiness.is_ready();
-            let own = registry.default_model.as_deref().and_then(|d| d.split_once('/')).filter(|(i, _)| *i == r.instance).map(|(_, m)| m);
+            let own = registry
+                .default_model
+                .as_deref()
+                .and_then(|d| d.split_once('/'))
+                .filter(|(i, _)| *i == r.instance)
+                .map(|(_, m)| m);
             let models = match registry.instances.get(&r.instance) {
                 Some(inst) if ready => models(raw, &inst.provider, r.kind, own),
                 _ => Vec::new(),
             };
-            AnnouncedInstance { name: r.instance.clone(), kind: r.kind.into(), ready, state: r.readiness.state().into(), fix: r.fix.clone(), models, limit: None }
+            AnnouncedInstance {
+                name: r.instance.clone(),
+                kind: r.kind.into(),
+                ready,
+                state: r.readiness.state().into(),
+                fix: r.fix.clone(),
+                models,
+                limit: None,
+            }
         })
         .collect()
 }
@@ -200,9 +243,14 @@ pub fn instances(registry: &Registry, reports: &[Report], raw: Option<&[u8]>) ->
 /// counts as full, and memory the OS does not give as none: no room, not
 /// plenty. Load it does not give reads as 0.
 pub fn capacity(builds: &crate::slots::Pool, agents: &crate::slots::Pool) -> presence::Capacity {
-    let running = crate::builds::RUNNING.lock().unwrap_or_else(|e| e.into_inner()).count(Instant::now());
+    let running = crate::builds::RUNNING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .count(Instant::now());
     presence::Capacity {
-        cores: u32::try_from(crate::builds::cores()).unwrap_or(u32::MAX).max(1),
+        cores: u32::try_from(crate::builds::cores())
+            .unwrap_or(u32::MAX)
+            .max(1),
         load_1m: load_1m(),
         free_memory: free_memory(),
         build_slots: slots(builds.size(), builds.in_use().ok(), running),
@@ -214,7 +262,11 @@ pub fn capacity(builds: &crate::slots::Pool, agents: &crate::slots::Pool) -> pre
 /// `more` in use beside them, as announced: never more in use than in all.
 fn slots(size: usize, held: Option<usize>, more: usize) -> presence::Slots {
     let total = u32::try_from(size).unwrap_or(u32::MAX);
-    let in_use = held.map_or(total, |n| u32::try_from(n.saturating_add(more)).unwrap_or(u32::MAX).min(total));
+    let in_use = held.map_or(total, |n| {
+        u32::try_from(n.saturating_add(more))
+            .unwrap_or(u32::MAX)
+            .min(total)
+    });
     presence::Slots { in_use, total }
 }
 
@@ -233,16 +285,33 @@ fn load_1m() -> f64 {
     let mut load = [0f64; 1];
     // SAFETY: getloadavg writes at most the one sample asked for.
     let got = unsafe { libc::getloadavg(load.as_mut_ptr(), 1) };
-    if got == 1 && load[0].is_finite() && load[0] >= 0.0 { load[0] } else { 0.0 }
+    if got == 1 && load[0].is_finite() && load[0] >= 0.0 {
+        load[0]
+    } else {
+        0.0
+    }
 }
 
 /// Memory free for new work, in bytes: what the OS counts as available
 /// (caches it can give back included), 0 when it cannot be read.
 #[cfg(target_os = "linux")]
 fn free_memory() -> u64 {
-    let Ok(info) = std::fs::read_to_string("/proc/meminfo") else { return 0 };
-    let kib = |key: &str| info.lines().find_map(|l| l.strip_prefix(key)?.trim().strip_suffix("kB")?.trim().parse::<u64>().ok());
-    kib("MemAvailable:").or_else(|| kib("MemFree:")).map_or(0, |k| k.saturating_mul(1024))
+    let Ok(info) = std::fs::read_to_string("/proc/meminfo") else {
+        return 0;
+    };
+    let kib = |key: &str| {
+        info.lines().find_map(|l| {
+            l.strip_prefix(key)?
+                .trim()
+                .strip_suffix("kB")?
+                .trim()
+                .parse::<u64>()
+                .ok()
+        })
+    };
+    kib("MemAvailable:")
+        .or_else(|| kib("MemFree:"))
+        .map_or(0, |k| k.saturating_mul(1024))
 }
 
 #[cfg(target_os = "macos")]
@@ -252,13 +321,24 @@ fn free_memory() -> u64 {
         let mut value: u64 = 0;
         let mut size = std::mem::size_of::<u64>();
         // SAFETY: the name is NUL-terminated and `value` is `size` bytes long, as the call asks.
-        let rc = unsafe { libc::sysctlbyname(name.as_ptr(), (&mut value as *mut u64).cast(), &mut size, std::ptr::null_mut(), 0) };
+        let rc = unsafe {
+            libc::sysctlbyname(
+                name.as_ptr(),
+                (&mut value as *mut u64).cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
         // A 32-bit answer fills the low half of the zeroed word on a little-endian machine.
         (rc == 0).then_some(value)
     }
     // SAFETY: sysconf has no preconditions; -1 is its failure.
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    let pages = ["vm.page_free_count", "vm.page_purgeable_count"].iter().filter_map(|n| sysctl(n)).fold(0u64, u64::saturating_add);
+    let pages = ["vm.page_free_count", "vm.page_purgeable_count"]
+        .iter()
+        .filter_map(|n| sysctl(n))
+        .fold(0u64, u64::saturating_add);
     u64::try_from(page).unwrap_or(0).saturating_mul(pages)
 }
 
@@ -277,18 +357,35 @@ pub fn form() -> Option<presence::Form> {
 
 #[cfg(target_os = "linux")]
 fn read_form() -> Option<presence::Form> {
-    form_of_chassis(std::fs::read_to_string("/sys/class/dmi/id/chassis_type").ok()?.trim().parse().ok()?)
+    form_of_chassis(
+        std::fs::read_to_string("/sys/class/dmi/id/chassis_type")
+            .ok()?
+            .trim()
+            .parse()
+            .ok()?,
+    )
 }
 
 #[cfg(target_os = "macos")]
 fn read_form() -> Option<presence::Form> {
-    let run = |program: &str, args: &[&str]| std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    let run = |program: &str, args: &[&str]| {
+        std::process::Command::new(program)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    };
     let model = run("/usr/sbin/sysctl", &["-n", "hw.model"])?;
     // Apple silicon's generic identifiers ("Mac14,3") name no shape: its
     // hardware report does.
     form_of_mac_model(model.trim()).or_else(|| {
         let report = run("/usr/sbin/system_profiler", &["SPHardwareDataType"])?;
-        report.lines().find_map(|l| l.trim().strip_prefix("Model Name:")).and_then(|n| form_of_mac_name(n.trim()))
+        report
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("Model Name:"))
+            .and_then(|n| form_of_mac_name(n.trim()))
     })
 }
 
@@ -315,7 +412,10 @@ pub fn form_of_chassis(kind: u32) -> Option<presence::Form> {
 /// `iMac21,1`. None for a generic identifier (`Mac14,3`).
 pub fn form_of_mac_model(model: &str) -> Option<presence::Form> {
     use presence::Form::{Desktop, Laptop, Mini};
-    let family = model.split(|c: char| c.is_ascii_digit()).next().unwrap_or("");
+    let family = model
+        .split(|c: char| c.is_ascii_digit())
+        .next()
+        .unwrap_or("");
     match family {
         "Macmini" => Some(Mini),
         "MacBook" | "MacBookAir" | "MacBookPro" => Some(Laptop),
@@ -333,7 +433,10 @@ pub fn form_of_mac_name(name: &str) -> Option<presence::Form> {
         Some(Mini)
     } else if name.starts_with("macbook") {
         Some(Laptop)
-    } else if name.starts_with("imac") || name.starts_with("mac studio") || name.starts_with("mac pro") {
+    } else if name.starts_with("imac")
+        || name.starts_with("mac studio")
+        || name.starts_with("mac pro")
+    {
         Some(Desktop)
     } else {
         None
@@ -346,7 +449,12 @@ pub fn form_of_mac_name(name: &str) -> Option<presence::Form> {
 /// `repositories`, each of `record.directories` whose `origin` remote
 /// normalises (`presence::normalise_origin`), a directory with none left
 /// out. The publisher calls it.
-pub fn fill(record: &mut Announcement, policy: &super::auto::Policy, capacity: presence::Capacity, on_battery: bool) {
+pub fn fill(
+    record: &mut Announcement,
+    policy: &super::auto::Policy,
+    capacity: presence::Capacity,
+    on_battery: bool,
+) {
     record.capacity = Some(capacity);
     record.not_accepting_reason = acceptance(policy.accepting, on_battery);
     record.accepting = record.not_accepting_reason.is_none();
@@ -374,9 +482,19 @@ pub fn repositories(directories: &[String]) -> Vec<presence::AnnouncedRepository
         if out.len() >= MAX_REPOSITORIES {
             break;
         }
-        let url = gruntas_api::git::query(Path::new(d)).and_then(|mut c| c.args(["config", "--get", "remote.origin.url"]).output());
-        let Some(origin) = url.ok().filter(|o| o.status.success()).and_then(|o| presence::normalise_origin(String::from_utf8_lossy(&o.stdout).trim())) else { continue };
-        out.push(presence::AnnouncedRepository { directory: d.clone(), origin });
+        let url = gruntas_api::git::query(Path::new(d))
+            .and_then(|mut c| c.args(["config", "--get", "remote.origin.url"]).output());
+        let Some(origin) = url
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| presence::normalise_origin(String::from_utf8_lossy(&o.stdout).trim()))
+        else {
+            continue;
+        };
+        out.push(presence::AnnouncedRepository {
+            directory: d.clone(),
+            origin,
+        });
     }
     out
 }
@@ -390,11 +508,20 @@ pub fn repositories(directories: &[String]) -> Vec<presence::AnnouncedRepository
 /// capacity only after all of them (R-ALLOC-1). Pure.
 pub fn fit(a: &mut Announcement) {
     let clean = |s: &str| !s.chars().any(refused_in_name);
-    a.version = a.version.chars().map(|c| if refused_in_name(c) { ' ' } else { c }).collect();
-    a.instances.retain(|i| clean(&i.name) && clean(&i.kind) && clean(&i.state));
+    a.version = a
+        .version
+        .chars()
+        .map(|c| if refused_in_name(c) { ' ' } else { c })
+        .collect();
+    a.instances
+        .retain(|i| clean(&i.name) && clean(&i.kind) && clean(&i.state));
     a.instances.truncate(MAX_INSTANCES);
     for i in &mut a.instances {
-        i.fix = i.fix.as_ref().map(|f| f.chars().map(|c| if refused_in_name(c) { ' ' } else { c }).collect());
+        i.fix = i.fix.as_ref().map(|f| {
+            f.chars()
+                .map(|c| if refused_in_name(c) { ' ' } else { c })
+                .collect()
+        });
         i.models.retain(|m| clean(m));
         i.models.truncate(MAX_MODELS);
     }
@@ -404,11 +531,17 @@ pub fn fit(a: &mut Announcement) {
     // Kept newest: the daemon lists them as it took them up.
     let over = a.sessions.len().saturating_sub(MAX_SESSIONS);
     a.sessions.drain(..over);
-    a.repositories.retain(|r| clean(&r.directory) && clean(&r.origin));
+    a.repositories
+        .retain(|r| clean(&r.directory) && clean(&r.origin));
     a.repositories.truncate(MAX_REPOSITORIES);
     let size = |a: &Announcement| serde_json::to_vec(a).map_or(usize::MAX, |j| j.len());
     while size(a) > MAX_JSON {
-        let dropped = if let Some(i) = a.instances.iter_mut().filter(|i| !i.models.is_empty()).max_by_key(|i| i.models.len()) {
+        let dropped = if let Some(i) = a
+            .instances
+            .iter_mut()
+            .filter(|i| !i.models.is_empty())
+            .max_by_key(|i| i.models.len())
+        {
             i.models.pop().is_some()
         } else if a.directories.pop().is_some() {
             true
@@ -503,7 +636,8 @@ impl Publisher {
     fn end(&self, how: End) {
         let mut run = self.lock();
         run.closed = true;
-        run.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
+        run.stopping
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         if let Some(tx) = run.stop.take() {
             let _ = tx.send(how);
         }
@@ -573,21 +707,53 @@ impl Ticks {
 
 /// The thread: a tick, then a wait for the next or for the end. Answers
 /// whether the registry refused the device as removed.
-fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomic::AtomicBool>, commands: &Arc<Commands>) -> bool {
-    let Some(o) = c.announce.as_ref() else { return false };
-    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
-        eprintln!("gruntas: this machine cannot announce itself to your other devices: no async runtime for it");
+fn publish(
+    c: &Arc<Config>,
+    stop: &Receiver<End>,
+    stopping: Arc<std::sync::atomic::AtomicBool>,
+    commands: &Arc<Commands>,
+) -> bool {
+    let Some(o) = c.announce.as_ref() else {
+        return false;
+    };
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        eprintln!(
+            "gruntas: this machine cannot announce itself to your other devices: no async runtime for it"
+        );
         return false;
     };
     let live: Arc<std::sync::atomic::AtomicBool> = Arc::default();
     // The commands sent this machine, taken over the registry's feed as
     // they are sent (D20); its own thread, ending with this one.
     super::feed::spawn(c.clone(), stopping.clone(), live.clone(), commands.clone());
-    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), pools: None, paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), live };
+    let mut t = Ticks {
+        published: false,
+        refreshes: 0,
+        said: HashSet::new(),
+        fresh_at: None,
+        instances: Vec::new(),
+        pools: None,
+        paused: None,
+        daemon: None,
+        stop: stopping,
+        responsive: Responsive::default(),
+        load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()),
+        announced: o.announced.clone(),
+        live,
+    };
     let mut last: Option<Announcer> = None;
     // The status board (R-STA-5) is checked every `boards::POLL` between
     // refreshes, and owed with each.
-    let mut board = Boards { due: boards::Coalescer::default(), said: HashSet::new(), statistics_id: boards::statistics_id(c.gruntas_home.as_deref()).unwrap_or_else(gruntas_client::status::statistics_id), store: super::status_store::Publisher::new(c.gruntas_home.clone()) };
+    let mut board = Boards {
+        due: boards::Coalescer::default(),
+        said: HashSet::new(),
+        statistics_id: boards::statistics_id(c.gruntas_home.as_deref())
+            .unwrap_or_else(gruntas_client::status::statistics_id),
+        store: super::status_store::Publisher::new(c.gruntas_home.clone()),
+    };
     // The assistant's records (D3) are asked for with each refresh, and
     // downloaded only when they changed.
     let mut records = Records::default();
@@ -611,7 +777,9 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
                 }
             }
         }
-        if t.published && t.paused.is_none() && !t.stopping()
+        if t.published
+            && t.paused.is_none()
+            && !t.stopping()
             && let Some(a) = &last
         {
             board.tick(&c.socket, a, t.load.samples());
@@ -619,11 +787,26 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
         if !t.stopping()
             && let Some(a) = &last
         {
-            rings.tick(&c.socket, &c.sessions, a, records.keeper.as_ref().and_then(|k| k.assistant()).map(|o| &o.record));
+            rings.tick(
+                &c.socket,
+                &c.sessions,
+                a,
+                records
+                    .keeper
+                    .as_ref()
+                    .and_then(|k| k.assistant())
+                    .map(|o| &o.record),
+            );
         }
-        let wait = refresh_at.saturating_duration_since(Instant::now()).min(boards::POLL);
+        let wait = refresh_at
+            .saturating_duration_since(Instant::now())
+            .min(boards::POLL);
         // Told to stop during the tick: the word is on its way.
-        let told = if t.stopping() { stop.recv().map_err(|_| RecvTimeoutError::Disconnected) } else { stop.recv_timeout(wait) };
+        let told = if t.stopping() {
+            stop.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else {
+            stop.recv_timeout(wait)
+        };
         match told {
             Err(RecvTimeoutError::Timeout) => {}
             Ok(End::Crash) => return false,
@@ -637,7 +820,14 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
 
 /// One refresh: the policy and the setup read, the record gathered, sealed
 /// and sent, and the commands its answer carries taken (`commands`).
-fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Ticks, last: &mut Option<Announcer>, commands: &Arc<Commands>) -> Next {
+fn tick(
+    c: &Arc<Config>,
+    o: &Options,
+    rt: &tokio::runtime::Runtime,
+    t: &mut Ticks,
+    last: &mut Option<Announcer>,
+    commands: &Arc<Commands>,
+) -> Next {
     if t.paused.is_some_and(|until| Instant::now() < until) {
         return Next::After(o.every);
     }
@@ -678,7 +868,13 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         t.pools = Some(pools_of(&registry));
     }
     let Some(me) = a.chain.devices().iter().find(|d| d.id() == a.device) else {
-        return refused(c, o, t, "device_revoked", "this device is not on your device list");
+        return refused(
+            c,
+            o,
+            t,
+            "device_revoked",
+            "this device is not on your device list",
+        );
     };
     let Some(sessions) = daemon_sessions(c, rt, &mut t.daemon) else {
         // A daemon that has gone is not announced; one starting is soon.
@@ -686,8 +882,28 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         return Next::After(o.every.min(DAEMON_WAIT));
     };
     let directories = offered(c, o, &policy);
-    let mut record = Announcement { device: a.device.to_string(), name: me.name.clone(), os: me.os.clone(), version: c.version.clone(), online_since_ms: o.online_since_ms, instances: t.instances.clone(), directories, sessions, capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer_of(&c.sessions)), form: form(), not_accepting_reason: None, assistant_record: gruntas_client::assistant::attributed::FORMAT, capabilities: vec![presence::STATE.into()] };
-    let (builds, agents) = t.pools.get_or_insert_with(|| pools_of(&Registry::default()));
+    let mut record = Announcement {
+        device: a.device.to_string(),
+        name: me.name.clone(),
+        os: me.os.clone(),
+        version: c.version.clone(),
+        online_since_ms: o.online_since_ms,
+        instances: t.instances.clone(),
+        directories,
+        sessions,
+        capacity: None,
+        repositories: Vec::new(),
+        accepting: false,
+        steer: Some(steer_of(&c.sessions)),
+        form: form(),
+        not_accepting_reason: None,
+        assistant_record: gruntas_client::assistant::attributed::FORMAT,
+        capabilities: vec![presence::STATE.into()],
+        teammates: None,
+    };
+    let (builds, agents) = t
+        .pools
+        .get_or_insert_with(|| pools_of(&Registry::default()));
     let capacity = capacity(builds, agents);
     let (in_use, total) = processor_load(&capacity);
     t.load.record(jiff::Timestamp::now(), in_use, total);
@@ -699,7 +915,13 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         *last = Some(a);
         return Next::After(Duration::ZERO);
     }
-    let sent = presence::seal(&record, &a.keys, a.chain.generation(), &a.device).map_err(|e| ("announcement_unsealed".to_string(), e)).and_then(|sealed| a.api.put_presence(&sealed, o.ttl).map_err(|e| (e.code(), words(&e))));
+    let sent = presence::seal(&record, &a.keys, a.chain.generation(), &a.device)
+        .map_err(|e| ("announcement_unsealed".to_string(), e))
+        .and_then(|sealed| {
+            a.api
+                .put_presence(&sealed, o.ttl)
+                .map_err(|e| (e.code(), words(&e)))
+        });
     if let Ok(put) = &sent
         && !put.commands.is_empty()
     {
@@ -715,7 +937,10 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     match sent {
         Ok(_) => {
             if let Some(at) = &t.announced {
-                at.store(jiff::Timestamp::now().as_millisecond(), std::sync::atomic::Ordering::Relaxed);
+                at.store(
+                    jiff::Timestamp::now().as_millisecond(),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
             }
             t.published = true;
             t.live.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -732,8 +957,20 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
 fn pools_of(registry: &Registry) -> (crate::slots::Pool, crate::slots::Pool) {
     let env = gruntas_api::home::process_env;
     let runtime = crate::slots::runtime_dir(&env);
-    let builds = registry.builds.pool.clone().unwrap_or_else(|| crate::slots::Pool::new(runtime.clone(), crate::builds::POOL, (crate::builds::cores() / 4).max(1)));
-    let agents = registry.agents.clone().unwrap_or_else(|| crate::slots::Pool::new(runtime, crate::children::AGENT_SLOTS, crate::children::max_host()));
+    let builds = registry.builds.pool.clone().unwrap_or_else(|| {
+        crate::slots::Pool::new(
+            runtime.clone(),
+            crate::builds::POOL,
+            (crate::builds::cores() / 4).max(1),
+        )
+    });
+    let agents = registry.agents.clone().unwrap_or_else(|| {
+        crate::slots::Pool::new(
+            runtime,
+            crate::children::AGENT_SLOTS,
+            crate::children::max_host(),
+        )
+    });
     (builds, agents)
 }
 
@@ -749,13 +986,22 @@ fn steer_of(sessions: &Path) -> presence::Steer {
     }
 }
 
-fn daemon_sessions(c: &Config, rt: &tokio::runtime::Runtime, daemon: &mut Option<Daemon>) -> Option<Vec<String>> {
+fn daemon_sessions(
+    c: &Config,
+    rt: &tokio::runtime::Runtime,
+    daemon: &mut Option<Daemon>,
+) -> Option<Vec<String>> {
     rt.block_on(async {
         if daemon.as_ref().is_none_or(Daemon::closed) {
-            *daemon = Daemon::connect_as(&c.socket, Path::new("/"), &c.version, false, true).await.ok();
+            *daemon = Daemon::connect_as(&c.socket, Path::new("/"), &c.version, false, true)
+                .await
+                .ok();
         }
         // Its own process: an answer within seconds, or none this tick.
-        let status = tokio::time::timeout(DAEMON_WAIT * 3, daemon.as_ref()?.status()).await.ok().and_then(Result::ok);
+        let status = tokio::time::timeout(DAEMON_WAIT * 3, daemon.as_ref()?.status())
+            .await
+            .ok()
+            .and_then(Result::ok);
         if status.is_none() {
             *daemon = None;
         }
@@ -778,11 +1024,20 @@ impl Boards {
     /// One check of the board, beside the socket's registrations; a
     /// refusal said once per code in host.log.
     fn tick(&mut self, socket: &Path, a: &Announcer, load: &[gruntas_client::status::LoadSample]) {
-        match boards::tick(&mut self.due, Some(&mut self.store), socket.parent().unwrap_or(Path::new("/")), a, &self.statistics_id, load) {
+        match boards::tick(
+            &mut self.due,
+            Some(&mut self.store),
+            socket.parent().unwrap_or(Path::new("/")),
+            a,
+            &self.statistics_id,
+            load,
+        ) {
             Ok(()) => {}
             Err((code, message)) => {
                 if self.said.insert(code.clone()) {
-                    eprintln!("gruntas: this machine could not publish its status board to your other devices: {message} ({code}); it tries again shortly");
+                    eprintln!(
+                        "gruntas: this machine could not publish its status board to your other devices: {message} ({code}); it tries again shortly"
+                    );
                 }
                 return;
             }
@@ -809,7 +1064,13 @@ impl Rings {
 
     /// This machine's events looked at and its waiting rings sent, at most
     /// once every `EVERY`; a failure said once in host.log.
-    fn tick(&mut self, socket: &Path, sessions: &Path, a: &Announcer, record: Option<&gruntas_client::assistant::AssistantRecord>) {
+    fn tick(
+        &mut self,
+        socket: &Path,
+        sessions: &Path,
+        a: &Announcer,
+        record: Option<&gruntas_client::assistant::AssistantRecord>,
+    ) {
         if self.at.is_some_and(|at| at.elapsed() < Self::EVERY) {
             return;
         }
@@ -817,7 +1078,14 @@ impl Rings {
         let dir = socket.parent().unwrap_or(Path::new("/"));
         let now = jiff::Timestamp::now();
         let tasks = boards::board(dir, &a.device).tasks;
-        match super::rings::observe(dir, &tasks, record, &a.device, super::remote::permission_prompts(sessions) == "allow", now) {
+        match super::rings::observe(
+            dir,
+            &tasks,
+            record,
+            &a.device,
+            super::remote::permission_prompts(sessions) == "allow",
+            now,
+        ) {
             Ok(()) => self.unkept = None,
             Err(e) => {
                 if self.unkept.replace(e.to_string()).is_none() {
@@ -825,16 +1093,26 @@ impl Rings {
                 }
             }
         }
-        let name = a.chain.devices().iter().find(|d| d.id() == a.device).map(|d| d.name.clone()).unwrap_or_default();
+        let name = a
+            .chain
+            .devices()
+            .iter()
+            .find(|d| d.id() == a.device)
+            .map(|d| d.name.clone())
+            .unwrap_or_default();
         // What the sessions the person messaged from the chat did since
         // (D12), said in the chat; a failure said once, as a ring's is.
         let lists = crate::daemon::lists::Store::read(dir, now).ok();
-        let said = super::follow::observe(dir, &name, &tasks, lists.as_ref(), now).map_err(|e| e.to_string()).and_then(|()| super::follow::flush(dir, a.api.as_ref(), now));
+        let said = super::follow::observe(dir, &name, &tasks, lists.as_ref(), now)
+            .map_err(|e| e.to_string())
+            .and_then(|()| super::follow::flush(dir, a.api.as_ref(), now));
         match said {
             Ok(()) => self.follow_said = None,
             Err(e) => {
                 if self.follow_said.replace(e.clone()).is_none() {
-                    eprintln!("gruntas: this machine could not tell your chat yet: {e}; it tries again shortly, for up to a day");
+                    eprintln!(
+                        "gruntas: this machine could not tell your chat yet: {e}; it tries again shortly, for up to a day"
+                    );
                 }
             }
         }
@@ -842,7 +1120,9 @@ impl Rings {
             Ok(()) => self.said = None,
             Err(e) => {
                 if self.said.replace(e.clone()).is_none() {
-                    eprintln!("gruntas: this machine could not ring your phone yet: {e}; it tries again shortly, for up to a day");
+                    eprintln!(
+                        "gruntas: this machine could not ring your phone yet: {e}; it tries again shortly, for up to a day"
+                    );
                 }
             }
         }
@@ -876,7 +1156,10 @@ impl Records {
             Some(k) if k.device() == a.device => k,
             k => {
                 self.person = None;
-                k.insert(super::records::Keeper::new(a.device, c.gruntas_home.clone()))
+                k.insert(super::records::Keeper::new(
+                    a.device,
+                    c.gruntas_home.clone(),
+                ))
             }
         };
         if self.person.is_none() {
@@ -889,13 +1172,26 @@ impl Records {
             }
             return;
         };
-        let problems = keeper.refresh(&super::records::Registry(&a.api), &super::records::Reader { person, keys: &a.keys, chain: &a.chain });
+        let problems = keeper.refresh(
+            &super::records::Registry(&a.api),
+            &super::records::Reader {
+                person,
+                keys: &a.keys,
+                chain: &a.chain,
+            },
+        );
         // The status line's segment, kept for the plugin to read (D15).
         if let Some(dir) = c.socket.parent() {
-            let segment = crate::assistant::status::segment(keeper.assistant().map(|o| &o.record), keeper.notebook().map(|o| &o.record));
+            let segment = crate::assistant::status::segment(
+                keeper.assistant().map(|o| &o.record),
+                keeper.notebook().map(|o| &o.record),
+            );
             crate::assistant::status::keep(dir, segment.as_ref(), jiff::Timestamp::now());
         }
-        if problems.iter().all(|p| matches!(p, super::records::Problem::Refused { .. })) {
+        if problems
+            .iter()
+            .all(|p| matches!(p, super::records::Problem::Refused { .. }))
+        {
             self.said.clear();
         }
         for p in problems {
@@ -929,7 +1225,11 @@ pub const UNAUTHORIZED_PAUSE: Duration = Duration::from_secs(5 * 60);
 
 /// A registry error in a person's words: its message, and its fix.
 pub fn words(e: &gruntas_api::Error) -> String {
-    let message = e.body.get("message").and_then(|m| m.as_str()).unwrap_or_default();
+    let message = e
+        .body
+        .get("message")
+        .and_then(|m| m.as_str())
+        .unwrap_or_default();
     match (message, e.fix()) {
         ("", f) if f.is_empty() => format!("the registry answered {}", e.status),
         (m, f) if f.is_empty() => m.to_string(),
@@ -963,7 +1263,9 @@ fn refused(c: &Config, o: &Options, t: &mut Ticks, code: &str, message: &str) ->
             _ if code == "unauthorized" => "it tries again in five minutes".to_string(),
             _ => "it tries again shortly".to_string(),
         };
-        eprintln!("gruntas: this machine could not announce itself to your other devices: {message} ({code}); {then}");
+        eprintln!(
+            "gruntas: this machine could not announce itself to your other devices: {message} ({code}); {then}"
+        );
     }
     next
 }
@@ -975,17 +1277,78 @@ mod tests {
     #[test]
     fn the_os_names_a_form_or_none() {
         use presence::Form::{Desktop, Laptop, Mini};
-        assert_eq!([3, 9, 10, 31, 35, 17, 1, 0].map(form_of_chassis), [Some(Desktop), Some(Laptop), Some(Laptop), Some(Laptop), Some(Mini), None, None, None]);
-        assert_eq!(["Macmini9,1", "MacBookPro18,1", "MacBookAir10,1", "iMac21,1", "MacPro7,1", "Mac14,3", ""].map(form_of_mac_model), [Some(Mini), Some(Laptop), Some(Laptop), Some(Desktop), Some(Desktop), None, None]);
-        assert_eq!(["Mac mini", "MacBook Pro", "Mac Studio", "iMac", "Something"].map(form_of_mac_name), [Some(Mini), Some(Laptop), Some(Desktop), Some(Desktop), None]);
+        assert_eq!(
+            [3, 9, 10, 31, 35, 17, 1, 0].map(form_of_chassis),
+            [
+                Some(Desktop),
+                Some(Laptop),
+                Some(Laptop),
+                Some(Laptop),
+                Some(Mini),
+                None,
+                None,
+                None
+            ]
+        );
+        assert_eq!(
+            [
+                "Macmini9,1",
+                "MacBookPro18,1",
+                "MacBookAir10,1",
+                "iMac21,1",
+                "MacPro7,1",
+                "Mac14,3",
+                ""
+            ]
+            .map(form_of_mac_model),
+            [
+                Some(Mini),
+                Some(Laptop),
+                Some(Laptop),
+                Some(Desktop),
+                Some(Desktop),
+                None,
+                None
+            ]
+        );
+        assert_eq!(
+            ["Mac mini", "MacBook Pro", "Mac Studio", "iMac", "Something"].map(form_of_mac_name),
+            [Some(Mini), Some(Laptop), Some(Desktop), Some(Desktop), None]
+        );
     }
 
     fn record() -> Announcement {
-        Announcement { device: "d".into(), name: "n".into(), os: "linux".into(), version: "1\n".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new() }
+        Announcement {
+            device: "d".into(),
+            name: "n".into(),
+            os: "linux".into(),
+            version: "1\n".into(),
+            online_since_ms: 0,
+            instances: Vec::new(),
+            directories: Vec::new(),
+            sessions: Vec::new(),
+            capacity: None,
+            repositories: Vec::new(),
+            accepting: false,
+            steer: None,
+            form: None,
+            not_accepting_reason: None,
+            assistant_record: 0,
+            capabilities: Vec::new(),
+            teammates: None,
+        }
     }
 
     fn instance(name: &str, models: usize) -> AnnouncedInstance {
-        AnnouncedInstance { name: name.into(), kind: "anthropic-api".into(), ready: true, state: "ready".into(), fix: Some("a\u{202e}b".into()), models: (0..models).map(|i| format!("model-{i:03}")).collect(), limit: None }
+        AnnouncedInstance {
+            name: name.into(),
+            kind: "anthropic-api".into(),
+            ready: true,
+            state: "ready".into(),
+            fix: Some("a\u{202e}b".into()),
+            models: (0..models).map(|i| format!("model-{i:03}")).collect(),
+            limit: None,
+        }
     }
 
     /// GA01 (D8): a host that was delivered a command refreshes every 2 s
@@ -997,11 +1360,26 @@ mod tests {
         assert_eq!(r.every(every, t0), every, "no command yet: the usual 10 s");
         r.heard(t0);
         assert_eq!(r.every(every, t0), Duration::from_secs(2));
-        assert_eq!(r.every(every, t0 + Duration::from_secs(119)), Duration::from_secs(2));
-        assert_eq!(r.every(every, t0 + Duration::from_secs(120)), every, "two minutes on: back to 10 s");
+        assert_eq!(
+            r.every(every, t0 + Duration::from_secs(119)),
+            Duration::from_secs(2)
+        );
+        assert_eq!(
+            r.every(every, t0 + Duration::from_secs(120)),
+            every,
+            "two minutes on: back to 10 s"
+        );
         r.heard(t0 + Duration::from_secs(100));
-        assert_eq!(r.every(every, t0 + Duration::from_secs(200)), Duration::from_secs(2), "another command keeps it quick");
-        assert_eq!(r.every(Duration::from_millis(50), t0 + Duration::from_secs(200)), Duration::from_millis(50), "never slower than asked");
+        assert_eq!(
+            r.every(every, t0 + Duration::from_secs(200)),
+            Duration::from_secs(2),
+            "another command keeps it quick"
+        );
+        assert_eq!(
+            r.every(Duration::from_millis(50), t0 + Duration::from_secs(200)),
+            Duration::from_millis(50),
+            "never slower than asked"
+        );
     }
 
     /// R-HOST-3: the record is brought within its bounds before it is
@@ -1011,23 +1389,46 @@ mod tests {
     fn r_host_3_an_announcement_is_trimmed_to_its_bounds_models_first() {
         let mut a = record();
         a.instances = vec![instance("anthropic", 40), instance("bad\nname", 1)];
-        a.directories = (0..100).map(|i| format!("/work/{}/{i}", "d".repeat(150))).chain(["/evil\u{202e}".into()]).collect();
+        a.directories = (0..100)
+            .map(|i| format!("/work/{}/{i}", "d".repeat(150)))
+            .chain(["/evil\u{202e}".into()])
+            .collect();
         a.sessions = (0..300).map(|i| format!("{i:036}")).collect();
         fit(&mut a);
         a.check().unwrap();
         assert_eq!(a.version, "1 ");
-        assert_eq!(a.instances.len(), 1, "the instance whose name is refused is left out");
+        assert_eq!(
+            a.instances.len(),
+            1,
+            "the instance whose name is refused is left out"
+        );
         assert_eq!(a.instances[0].fix.as_deref(), Some("a b"));
-        assert!(a.instances[0].models.is_empty(), "models go first: {:?}", a.instances[0].models);
-        assert!(a.directories.len() < MAX_DIRECTORIES && a.directories.iter().all(|d| d.starts_with("/work/")), "then directories");
+        assert!(
+            a.instances[0].models.is_empty(),
+            "models go first: {:?}",
+            a.instances[0].models
+        );
+        assert!(
+            a.directories.len() < MAX_DIRECTORIES
+                && a.directories.iter().all(|d| d.starts_with("/work/")),
+            "then directories"
+        );
         assert_eq!(a.sessions.len(), MAX_SESSIONS, "sessions are not reached");
-        assert_eq!(a.sessions[0], format!("{:036}", 300 - MAX_SESSIONS), "the oldest went to the count");
+        assert_eq!(
+            a.sessions[0],
+            format!("{:036}", 300 - MAX_SESSIONS),
+            "the oldest went to the count"
+        );
 
         let mut small = record();
         small.instances = vec![instance("anthropic", 3)];
         small.directories = vec!["/work/a".into()];
         fit(&mut small);
-        assert_eq!((small.instances[0].models.len(), small.directories.len()), (3, 1), "a record within its bounds keeps everything");
+        assert_eq!(
+            (small.instances[0].models.len(), small.directories.len()),
+            (3, 1),
+            "a record within its bounds keeps everything"
+        );
     }
 
     /// R-ALLOC-1: 64 repositories, the most models and a capacity fit in
@@ -1035,34 +1436,73 @@ mod tests {
     /// and sessions, and the capacity only once nothing else is left.
     #[test]
     fn r_alloc_1_the_capacity_is_the_last_thing_an_announcement_loses() {
-        let capacity = presence::Capacity { cores: 16, load_1m: 15.5, free_memory: 1 << 34, build_slots: presence::Slots { in_use: 3, total: 3 }, agent_slots: presence::Slots { in_use: 2, total: 32 } };
-        let repo = |i: usize| presence::AnnouncedRepository { directory: format!("/home/someone/Repositories/project-{i:02}"), origin: format!("github.com/someone/project-{i:02}") };
+        let capacity = presence::Capacity {
+            cores: 16,
+            load_1m: 15.5,
+            free_memory: 1 << 34,
+            build_slots: presence::Slots {
+                in_use: 3,
+                total: 3,
+            },
+            agent_slots: presence::Slots {
+                in_use: 2,
+                total: 32,
+            },
+        };
+        let repo = |i: usize| presence::AnnouncedRepository {
+            directory: format!("/home/someone/Repositories/project-{i:02}"),
+            origin: format!("github.com/someone/project-{i:02}"),
+        };
         let mut a = record();
-        a.instances = (0..4).map(|n| instance(&format!("instance-{n}"), MAX_MODELS)).collect();
+        a.instances = (0..4)
+            .map(|n| instance(&format!("instance-{n}"), MAX_MODELS))
+            .collect();
         a.directories = (0..MAX_REPOSITORIES).map(|i| repo(i).directory).collect();
         a.repositories = (0..MAX_REPOSITORIES).map(repo).collect();
         a.capacity = Some(capacity);
         a.accepting = true;
         fit(&mut a);
         a.check().unwrap();
-        assert_eq!((a.repositories.len(), a.capacity), (MAX_REPOSITORIES, Some(capacity)), "64 repositories and the capacity survive");
+        assert_eq!(
+            (a.repositories.len(), a.capacity),
+            (MAX_REPOSITORIES, Some(capacity)),
+            "64 repositories and the capacity survive"
+        );
         assert!(serde_json::to_vec(&a).unwrap().len() <= MAX_JSON);
 
         let mut huge = a.clone();
-        huge.directories = (0..MAX_DIRECTORIES).map(|i| format!("/{}/{i}", "d".repeat(180))).collect();
+        huge.directories = (0..MAX_DIRECTORIES)
+            .map(|i| format!("/{}/{i}", "d".repeat(180)))
+            .collect();
         huge.sessions = (0..MAX_SESSIONS).map(|i| format!("{i:036}")).collect();
-        huge.repositories = (0..MAX_REPOSITORIES).map(|i| presence::AnnouncedRepository { directory: format!("/{}/{i}", "r".repeat(180)), origin: format!("github.com/{}/{i}", "o".repeat(100)) }).collect();
+        huge.repositories = (0..MAX_REPOSITORIES)
+            .map(|i| presence::AnnouncedRepository {
+                directory: format!("/{}/{i}", "r".repeat(180)),
+                origin: format!("github.com/{}/{i}", "o".repeat(100)),
+            })
+            .collect();
         fit(&mut huge);
         huge.check().unwrap();
-        assert!(huge.instances.iter().all(|i| i.models.is_empty()) && huge.directories.is_empty() && huge.sessions.is_empty(), "models, directories and sessions went first");
-        assert!(huge.repositories.len() < MAX_REPOSITORIES && !huge.repositories.is_empty(), "then repositories, from the end");
+        assert!(
+            huge.instances.iter().all(|i| i.models.is_empty())
+                && huge.directories.is_empty()
+                && huge.sessions.is_empty(),
+            "models, directories and sessions went first"
+        );
+        assert!(
+            huge.repositories.len() < MAX_REPOSITORIES && !huge.repositories.is_empty(),
+            "then repositories, from the end"
+        );
         assert_eq!(huge.capacity, Some(capacity), "the capacity stays");
 
         let mut overflow = record();
         overflow.capacity = Some(capacity);
         overflow.version = "v".repeat(MAX_JSON);
         fit(&mut overflow);
-        assert_eq!(overflow.capacity, None, "and goes only when nothing else is left");
+        assert_eq!(
+            overflow.capacity, None,
+            "and goes only when nothing else is left"
+        );
     }
 
     /// Slice 02 (R-ALLOC-1, R-ALLOC-12): the record carries the capacity,
@@ -1075,17 +1515,52 @@ mod tests {
         let (app, plain) = (root.join("app"), root.join("plain"));
         for d in [&app, &plain] {
             std::fs::create_dir_all(d).unwrap();
-            assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(d).status().unwrap().success());
+            assert!(
+                std::process::Command::new("git")
+                    .args(["init", "-q"])
+                    .current_dir(d)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
         }
-        assert!(std::process::Command::new("git").args(["remote", "add", "origin", "https://ann:ghp_secret@GitHub.com/acme/app.git"]).current_dir(&app).status().unwrap().success());
+        assert!(
+            std::process::Command::new("git")
+                .args([
+                    "remote",
+                    "add",
+                    "origin",
+                    "https://ann:ghp_secret@GitHub.com/acme/app.git"
+                ])
+                .current_dir(&app)
+                .status()
+                .unwrap()
+                .success()
+        );
         let mut a = record();
         a.directories = vec![app.display().to_string(), plain.display().to_string()];
-        let capacity = presence::Capacity { cores: 4, load_1m: 0.5, free_memory: 1 << 33, ..Default::default() };
-        let off = super::super::auto::policy(&|_| String::new(), Some(&serde_json::json!({"sync": {"accept": false}}))).unwrap();
+        let capacity = presence::Capacity {
+            cores: 4,
+            load_1m: 0.5,
+            free_memory: 1 << 33,
+            ..Default::default()
+        };
+        let off = super::super::auto::policy(
+            &|_| String::new(),
+            Some(&serde_json::json!({"sync": {"accept": false}})),
+        )
+        .unwrap();
         fill(&mut a, &off, capacity, false);
         assert_eq!(a.capacity, Some(capacity));
         assert!(!a.accepting, "sync.accept false");
-        assert_eq!(a.repositories, [presence::AnnouncedRepository { directory: app.display().to_string(), origin: "github.com/acme/app".into() }], "the directory with an origin, normalised; none without");
+        assert_eq!(
+            a.repositories,
+            [presence::AnnouncedRepository {
+                directory: app.display().to_string(),
+                origin: "github.com/acme/app".into()
+            }],
+            "the directory with an origin, normalised; none without"
+        );
         let on = super::super::auto::policy(&|_| String::new(), None).unwrap();
         fill(&mut a, &on, capacity, false);
         assert!(a.accepting, "on by default");
@@ -1098,12 +1573,32 @@ mod tests {
     fn r_srv_8_the_record_says_why_it_is_not_accepting() {
         use presence::NotAccepting::{AcceptOff, OnBattery};
         let on = super::super::auto::policy(&|_| String::new(), None).unwrap();
-        let off = super::super::auto::policy(&|_| String::new(), Some(&serde_json::json!({"sync": {"accept": false}}))).unwrap();
-        for (policy, on_battery, accepting, reason, wire) in [(&on, false, true, None, None), (&on, true, false, Some(OnBattery), Some("on_battery")), (&off, false, false, Some(AcceptOff), Some("accept_off")), (&off, true, false, Some(AcceptOff), Some("accept_off"))] {
+        let off = super::super::auto::policy(
+            &|_| String::new(),
+            Some(&serde_json::json!({"sync": {"accept": false}})),
+        )
+        .unwrap();
+        for (policy, on_battery, accepting, reason, wire) in [
+            (&on, false, true, None, None),
+            (&on, true, false, Some(OnBattery), Some("on_battery")),
+            (&off, false, false, Some(AcceptOff), Some("accept_off")),
+            (&off, true, false, Some(AcceptOff), Some("accept_off")),
+        ] {
             let mut a = record();
             fill(&mut a, policy, presence::Capacity::default(), on_battery);
-            assert_eq!((a.accepting, a.not_accepting_reason, a.not_accepting()), (accepting, reason, reason), "accept {}, on battery {on_battery}", policy.accepting);
-            assert_eq!(serde_json::to_value(&a).unwrap().get("notAcceptingReason").and_then(|v| v.as_str()), wire);
+            assert_eq!(
+                (a.accepting, a.not_accepting_reason, a.not_accepting()),
+                (accepting, reason, reason),
+                "accept {}, on battery {on_battery}",
+                policy.accepting
+            );
+            assert_eq!(
+                serde_json::to_value(&a)
+                    .unwrap()
+                    .get("notAcceptingReason")
+                    .and_then(|v| v.as_str()),
+                wire
+            );
         }
     }
 
@@ -1112,19 +1607,66 @@ mod tests {
     /// pool that cannot be read still reads as full.
     #[test]
     fn kt03_reported_heavy_commands_add_to_the_busy_build_slots_up_to_the_total() {
-        assert_eq!(slots(4, Some(1), 0), presence::Slots { in_use: 1, total: 4 });
-        assert_eq!(slots(4, Some(1), 2), presence::Slots { in_use: 3, total: 4 });
-        assert_eq!(slots(4, Some(3), 5), presence::Slots { in_use: 4, total: 4 }, "clamped to the total");
-        assert_eq!(slots(4, Some(usize::MAX), usize::MAX), presence::Slots { in_use: 4, total: 4 });
-        assert_eq!(slots(4, None, 0), presence::Slots { in_use: 4, total: 4 });
+        assert_eq!(
+            slots(4, Some(1), 0),
+            presence::Slots {
+                in_use: 1,
+                total: 4
+            }
+        );
+        assert_eq!(
+            slots(4, Some(1), 2),
+            presence::Slots {
+                in_use: 3,
+                total: 4
+            }
+        );
+        assert_eq!(
+            slots(4, Some(3), 5),
+            presence::Slots {
+                in_use: 4,
+                total: 4
+            },
+            "clamped to the total"
+        );
+        assert_eq!(
+            slots(4, Some(usize::MAX), usize::MAX),
+            presence::Slots {
+                in_use: 4,
+                total: 4
+            }
+        );
+        assert_eq!(
+            slots(4, None, 0),
+            presence::Slots {
+                in_use: 4,
+                total: 4
+            }
+        );
     }
 
     #[test]
     fn the_load_history_samples_the_processor_not_the_slots() {
-        let c = |cores, load_1m| presence::Capacity { cores, load_1m, free_memory: 0, build_slots: presence::Slots { in_use: 0, total: 0 }, agent_slots: presence::Slots { in_use: 0, total: 4 } };
+        let c = |cores, load_1m| presence::Capacity {
+            cores,
+            load_1m,
+            free_memory: 0,
+            build_slots: presence::Slots {
+                in_use: 0,
+                total: 0,
+            },
+            agent_slots: presence::Slots {
+                in_use: 0,
+                total: 4,
+            },
+        };
         assert_eq!(processor_load(&c(8, 2.0)), (200, 800));
         assert_eq!(processor_load(&c(8, 0.004)), (0, 800));
-        assert_eq!(processor_load(&c(4, 9.5)), (400, 400), "past the cores is full");
+        assert_eq!(
+            processor_load(&c(4, 9.5)),
+            (400, 400),
+            "past the cores is full"
+        );
         assert_eq!(processor_load(&c(1, f64::INFINITY)), (100, 100));
     }
 
@@ -1137,8 +1679,23 @@ mod tests {
         let agents = crate::slots::Pool::new(runtime.clone(), crate::children::AGENT_SLOTS, 5);
         let held = agents.try_take().unwrap().expect("a slot");
         let c = capacity(&builds, &agents);
-        assert!(c.cores >= 1 && c.load_1m >= 0.0 && c.free_memory > 0, "{c:?}");
-        assert_eq!((c.build_slots, c.agent_slots), (presence::Slots { in_use: 0, total: 3 }, presence::Slots { in_use: 1, total: 5 }));
+        assert!(
+            c.cores >= 1 && c.load_1m >= 0.0 && c.free_memory > 0,
+            "{c:?}"
+        );
+        assert_eq!(
+            (c.build_slots, c.agent_slots),
+            (
+                presence::Slots {
+                    in_use: 0,
+                    total: 3
+                },
+                presence::Slots {
+                    in_use: 1,
+                    total: 5
+                }
+            )
+        );
         drop(held);
         let _ = std::fs::remove_dir_all(&runtime);
     }
@@ -1151,14 +1708,22 @@ mod tests {
         for i in 0..30 {
             doc["anthropic"]["models"][format!("claude-{i:02}")] = serde_json::json!({"family": "claude", "tool_call": true, "release_date": format!("2026-01-{:02}", i % 28 + 1)});
         }
-        doc["anthropic"]["models"]["embed"] = serde_json::json!({"tool_call": false, "release_date": "2027-01-01"});
+        doc["anthropic"]["models"]["embed"] =
+            serde_json::json!({"tool_call": false, "release_date": "2027-01-01"});
         let raw = serde_json::to_vec(&doc).unwrap();
         let got = models(Some(&raw), "anthropic", "anthropic-api", Some("claude-03"));
         assert_eq!(got.len(), MAX_MODELS);
         assert_eq!(got[0], "claude-03", "its own default first");
         assert_eq!(got[1], "claude-27", "then the newest");
-        assert!(!got.contains(&"embed".to_string()), "never one that is not agentic");
+        assert!(
+            !got.contains(&"embed".to_string()),
+            "never one that is not agentic"
+        );
         assert_eq!(got.iter().filter(|m| *m == "claude-03").count(), 1);
-        assert_eq!(models(None, "anthropic", "anthropic-api", None), [default_model_of("anthropic-api").unwrap()], "no catalog: its kind's default");
+        assert_eq!(
+            models(None, "anthropic", "anthropic-api", None),
+            [default_model_of("anthropic-api").unwrap()],
+            "no catalog: its kind's default"
+        );
     }
 }

@@ -39,10 +39,24 @@ impl People {
     #[allow(dead_code)]
     pub fn enlist(&mut self, ks: &Keystore, name: &str) {
         let (device, signing) = (ks.device().unwrap().unwrap(), ks.signing_key().unwrap());
-        let subject = Subject { kind: Kind::Device, name: name.into(), os: "linux".into(), device: device.public(), signing: signing.public() };
+        let subject = Subject {
+            kind: Kind::Device,
+            name: name.into(),
+            os: "linux".into(),
+            device: device.public(),
+            signing: signing.public(),
+        };
         match (&self.chain, &self.first) {
             (Some(chain), Some(first)) => {
-                let (chain, batch) = chain.batch(self.user.as_ref().unwrap(), vec![Change::Add(subject)], chain.devices()[0].id(), first, T0 + self.entries.len() as u64).unwrap();
+                let (chain, batch) = chain
+                    .batch(
+                        self.user.as_ref().unwrap(),
+                        vec![Change::Add(subject)],
+                        chain.devices()[0].id(),
+                        first,
+                        T0 + self.entries.len() as u64,
+                    )
+                    .unwrap();
                 self.entries.extend(batch.entries);
                 self.chain = Some(chain);
             }
@@ -57,17 +71,37 @@ impl People {
         self.homes.push((ks.clone(), name.into()));
         for (home, _) in &self.homes {
             home.save_device_list(&self.entries).unwrap();
-            home.save_user_keys(&UserKeys::new(self.user.clone().unwrap(), []).unwrap()).unwrap();
+            home.save_user_keys(&UserKeys::new(self.user.clone().unwrap(), []).unwrap())
+                .unwrap();
         }
     }
 
     /// A browser device on the list as `name` (Telegram spec, D2), added by
     /// the first device, and every home given the list as it now stands.
     #[allow(dead_code)]
-    pub fn enlist_browser(&mut self, name: &str, device: gruntas_client::e2e::DevicePublic, signing: gruntas_client::e2e::SigningPublic) {
-        let subject = Subject { kind: Kind::Browser, name: name.into(), os: "iOS".into(), device, signing };
+    pub fn enlist_browser(
+        &mut self,
+        name: &str,
+        device: gruntas_client::e2e::DevicePublic,
+        signing: gruntas_client::e2e::SigningPublic,
+    ) {
+        let subject = Subject {
+            kind: Kind::Browser,
+            name: name.into(),
+            os: "iOS".into(),
+            device,
+            signing,
+        };
         let chain = self.chain.as_ref().expect("a device first");
-        let (chain, batch) = chain.batch(self.user.as_ref().unwrap(), vec![Change::Add(subject)], chain.devices()[0].id(), self.first.as_ref().unwrap(), T0 + self.entries.len() as u64).unwrap();
+        let (chain, batch) = chain
+            .batch(
+                self.user.as_ref().unwrap(),
+                vec![Change::Add(subject)],
+                chain.devices()[0].id(),
+                self.first.as_ref().unwrap(),
+                T0 + self.entries.len() as u64,
+            )
+            .unwrap();
         self.entries.extend(batch.entries);
         self.chain = Some(chain);
         for (home, _) in &self.homes {
@@ -88,11 +122,30 @@ impl People {
         let user = self.user.as_ref().unwrap();
         // Every device on a list it starts; only those added since on an
         // append, which rotates nothing.
-        let wrapped = self.chain().devices().iter().skip(if entries == 0 { 0 } else { homes });
+        let wrapped = self
+            .chain()
+            .devices()
+            .iter()
+            .skip(if entries == 0 { 0 } else { homes });
         let post = gruntas_api::sync::ListPost {
-            entries: self.entries[entries..].iter().map(|e| (gruntas_client::e2e::hex(&e.bytes), gruntas_client::e2e::hex(&e.signatures_bytes()))).collect(),
+            entries: self.entries[entries..]
+                .iter()
+                .map(|e| {
+                    (
+                        gruntas_client::e2e::hex(&e.bytes),
+                        gruntas_client::e2e::hex(&e.signatures_bytes()),
+                    )
+                })
+                .collect(),
             links: Vec::new(),
-            wraps: wrapped.map(|d| (d.id().to_string(), gruntas_client::e2e::hex(&user.wrap_to(&d.device).unwrap()))).collect(),
+            wraps: wrapped
+                .map(|d| {
+                    (
+                        d.id().to_string(),
+                        gruntas_client::e2e::hex(&user.wrap_to(&d.device).unwrap()),
+                    )
+                })
+                .collect(),
             start_over: false,
         };
         let first = self.client(api, token, 0);
@@ -118,7 +171,11 @@ impl People {
     #[allow(dead_code)]
     pub fn client(&self, api: &str, token: &str, i: usize) -> gruntas_api::Client {
         let (home, name) = &self.homes[i];
-        let signer = gruntas_client::e2e::DeviceSigner::new(home.device().unwrap().unwrap().id(), home.signing_key().unwrap()).shared();
+        let signer = gruntas_client::e2e::DeviceSigner::new(
+            home.device().unwrap().unwrap().id(),
+            home.signing_key().unwrap(),
+        )
+        .shared();
         gruntas_api::Client::new(api, &key(token, name)).signed_by(signer)
     }
 
@@ -139,15 +196,34 @@ impl People {
 #[allow(dead_code)]
 pub fn start(api: &str, token: &str, ks: &Keystore, name: &str) -> gruntas_api::Client {
     let (device, signing) = (ks.device().unwrap().unwrap(), ks.signing_key().unwrap());
-    let subject = Subject { kind: Kind::Device, name: name.into(), os: "linux".into(), device: device.public(), signing: signing.public() };
+    let subject = Subject {
+        kind: Kind::Device,
+        name: name.into(),
+        os: "linux".into(),
+        device: device.public(),
+        signing: signing.public(),
+    };
     let (_, start) = Chain::start(subject, &signing, None, T0).unwrap();
     let post = gruntas_api::sync::ListPost {
-        entries: start.entries.iter().map(|e| (gruntas_client::e2e::hex(&e.bytes), gruntas_client::e2e::hex(&e.signatures_bytes()))).collect(),
+        entries: start
+            .entries
+            .iter()
+            .map(|e| {
+                (
+                    gruntas_client::e2e::hex(&e.bytes),
+                    gruntas_client::e2e::hex(&e.signatures_bytes()),
+                )
+            })
+            .collect(),
         links: Vec::new(),
-        wraps: vec![(device.id().to_string(), gruntas_client::e2e::hex(&start.newest.wrap_to(&device.public()).unwrap()))],
+        wraps: vec![(
+            device.id().to_string(),
+            gruntas_client::e2e::hex(&start.newest.wrap_to(&device.public()).unwrap()),
+        )],
         start_over: false,
     };
-    let client = gruntas_api::Client::new(api, token).signed_by(gruntas_client::e2e::DeviceSigner::new(device.id(), signing).shared());
+    let client = gruntas_api::Client::new(api, token)
+        .signed_by(gruntas_client::e2e::DeviceSigner::new(device.id(), signing).shared());
     client.init_device_list(&post).unwrap();
     client
 }

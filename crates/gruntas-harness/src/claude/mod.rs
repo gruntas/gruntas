@@ -105,17 +105,23 @@ pub mod messages;
 pub mod stream;
 
 use crate::bridge::{self, BridgeEnv};
-use crate::engine::{cancelled, BoxFuture, Engine, EngineError, EngineEvent, Events, Idle, Pending, Steer, Steers, TurnContext, TurnEnd};
+use crate::engine::{
+    BoxFuture, Engine, EngineError, EngineEvent, Events, Idle, Pending, Steer, Steers, TurnContext,
+    TurnEnd, cancelled,
+};
 use crate::instances::{Backend, Resolved};
 use crate::permissions::{self, Access, Call, Gate, Verdict};
-use crate::protocol::{BackendAgent, Billing, Effort, Item, ItemKind, ModelRef, PermissionMode, ToolDefinition, WireApi};
-use serde_json::{json, Value};
+use crate::protocol::{
+    BackendAgent, Billing, Effort, Item, ItemKind, ModelRef, PermissionMode, ToolDefinition,
+    WireApi,
+};
+use children::Children;
+use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use children::Children;
 use stream::{Init, Meter, Translator};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
@@ -151,7 +157,8 @@ const STEER_GRACE: Duration = Duration::from_secs(10);
 
 /// What a turn's context record says of the system prompt: it is Claude
 /// Code's, and gruntas neither sees nor changes it.
-pub const SYSTEM_NOTE: &str = "(Claude Code's own system prompt: gruntas sends none and does not see it)";
+pub const SYSTEM_NOTE: &str =
+    "(Claude Code's own system prompt: gruntas sends none and does not see it)";
 
 /// What the prompt item of a turn Claude Code began by itself starts
 /// with: clients show it as gruntas's note, not the person's words.
@@ -162,13 +169,17 @@ pub const CONTINUE_HINT: &str = " — continue on another instance with --model,
 
 /// The prompt item of a turn Claude Code began by itself: why it began.
 pub fn unprompted(reason: &str) -> String {
-    format!("{UNPROMPTED}Claude Code began this turn by itself: {reason}. gruntas sent no prompt.</unprompted>")
+    format!(
+        "{UNPROMPTED}Claude Code began this turn by itself: {reason}. gruntas sent no prompt.</unprompted>"
+    )
 }
 
 /// A turn Claude Code began by itself that ended inside a prompted one: the
 /// note the log holds where it ended, before the prompt's own answer.
 pub fn folded(reason: &str) -> String {
-    format!("{UNPROMPTED}What came before this was a turn Claude Code began by itself: {reason}. The prompt's own answer follows.</unprompted>")
+    format!(
+        "{UNPROMPTED}What came before this was a turn Claude Code began by itself: {reason}. The prompt's own answer follows.</unprompted>"
+    )
 }
 
 /// Why a turn began by itself, when no agent's end says so.
@@ -176,10 +187,12 @@ const BEGAN: &str = "it did not say why";
 
 /// Why an agent still running ended: its process went.
 const LET_GO: &str = "Claude Code was let go, and the agent stopped with it";
-const RESTARTED: &str = "Claude Code was started again for a turn's settings, and the agent stopped with it";
+const RESTARTED: &str =
+    "Claude Code was started again for a turn's settings, and the agent stopped with it";
 const SHUT_DOWN: &str = "Claude Code was shut down with the session, and the agent with it";
 const FAILED: &str = "Claude Code was stopped after its turn failed, and the agent with it";
-const INTERRUPTED: &str = "Claude Code was stopped when the turn was interrupted, and the agent with it";
+const INTERRUPTED: &str =
+    "Claude Code was stopped when the turn was interrupted, and the agent with it";
 const EXITED: &str = "Claude Code exited, and the agent with it";
 
 /// Why the agents of a process `settle` lets go of ended: how its turn did.
@@ -258,7 +271,10 @@ pub fn args(l: &Launch, extra: &[String]) -> Vec<String> {
         a.push("--disallowedTools".into());
         a.extend(l.disallowed.iter().cloned());
     }
-    a.extend(["--permission-mode".into(), if l.plan { "plan" } else { "default" }.into()]);
+    a.extend([
+        "--permission-mode".into(),
+        if l.plan { "plan" } else { "default" }.into(),
+    ]);
     a.extend(extra.iter().cloned());
     a
 }
@@ -267,7 +283,11 @@ pub fn args(l: &Launch, extra: &[String]) -> Vec<String> {
 /// unhinged, which no rule of gruntas's holds. The deny rules of Claude Code's
 /// own settings files Claude Code applies itself, before it asks gruntas.
 fn disallowed(gate: &Gate) -> Vec<String> {
-    if gate.mode() == PermissionMode::Unhinged { Vec::new() } else { gate.policy().deny_list() }
+    if gate.mode() == PermissionMode::Unhinged {
+        Vec::new()
+    } else {
+        gate.policy().deny_list()
+    }
 }
 
 /// gruntas's ladder onto Claude Code's `--effort` levels (low … max): below
@@ -288,7 +308,10 @@ pub fn effort_level(e: Effort) -> &'static str {
 /// (a long path is shortened in newer versions).
 pub fn transcript_path(config_dir: &Path, cwd: &str, session_id: &str) -> PathBuf {
     let projects = config_dir.join("projects");
-    let slug: String = cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let slug: String = cwd
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
     let file = format!("{session_id}.jsonl");
     let direct = projects.join(&slug).join(&file);
     if direct.exists() {
@@ -296,7 +319,11 @@ pub fn transcript_path(config_dir: &Path, cwd: &str, session_id: &str) -> PathBu
     }
     std::fs::read_dir(&projects)
         .ok()
-        .and_then(|dirs| dirs.flatten().map(|d| d.path().join(&file)).find(|p| p.is_file()))
+        .and_then(|dirs| {
+            dirs.flatten()
+                .map(|d| d.path().join(&file))
+                .find(|p| p.is_file())
+        })
         .unwrap_or(direct)
 }
 
@@ -307,10 +334,21 @@ pub fn transcript_path(config_dir: &Path, cwd: &str, session_id: &str) -> PathBu
 /// answered, and refuses to resume it ("No conversation found").
 pub fn has_conversation(path: &Path) -> bool {
     use std::io::BufRead;
-    let Ok(file) = std::fs::File::open(path) else { return false };
-    std::io::BufReader::new(file).lines().map_while(Result::ok).any(|line| {
-        (line.contains("\"user\"") || line.contains("\"assistant\"")) && serde_json::from_str::<Value>(&line).is_ok_and(|v| matches!(v.get("type").and_then(Value::as_str), Some("user" | "assistant")))
-    })
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    std::io::BufReader::new(file)
+        .lines()
+        .map_while(Result::ok)
+        .any(|line| {
+            (line.contains("\"user\"") || line.contains("\"assistant\""))
+                && serde_json::from_str::<Value>(&line).is_ok_and(|v| {
+                    matches!(
+                        v.get("type").and_then(Value::as_str),
+                        Some("user" | "assistant")
+                    )
+                })
+        })
 }
 
 /// A tool call Claude Code asks about, as gruntas's permission evaluator
@@ -323,42 +361,87 @@ pub fn has_conversation(path: &Path) -> bool {
 pub fn call_of(tool: &str, input: &Value, cwd: &Path) -> Call {
     let at = |p: &str| {
         let p = Path::new(p);
-        if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) }
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            cwd.join(p)
+        }
     };
-    let path = ["file_path", "notebook_path", "path"].iter().find_map(|k| input.get(*k).and_then(Value::as_str)).map(at);
+    let path = ["file_path", "notebook_path", "path"]
+        .iter()
+        .find_map(|k| input.get(*k).and_then(Value::as_str))
+        .map(at);
     // gruntas's own `mcp_call` is the MCP tool it names: judged, and asked
     // about, as `mcp__server__tool`, so `Mcp(server:tool)` rules hold.
-    let bridged = (tool == format!("mcp__{}__{}", bridge::SERVER, crate::mcp::CALL)).then(|| crate::mcp::target(input).ok()).flatten();
+    let bridged = (tool == format!("mcp__{}__{}", bridge::SERVER, crate::mcp::CALL))
+        .then(|| crate::mcp::target(input).ok())
+        .flatten();
     if let Some((server, t)) = bridged {
-        return Call { tool: format!("mcp__{server}__{t}"), access: Access::Mcp { server, tool: t }, subject: None };
+        return Call {
+            tool: format!("mcp__{server}__{t}"),
+            access: Access::Mcp { server, tool: t },
+            subject: None,
+        };
     }
     let access = if tool.starts_with(&format!("mcp__{}__", bridge::SERVER)) {
         Access::Free
     } else if let Some(rest) = tool.strip_prefix("mcp__") {
         let (server, t) = rest.split_once("__").unwrap_or((rest, ""));
-        Access::Mcp { server: server.into(), tool: t.into() }
+        Access::Mcp {
+            server: server.into(),
+            tool: t.into(),
+        }
     } else {
         match tool {
-            "Read" | "NotebookRead" => Access::Read(vec![path.unwrap_or_else(|| cwd.to_path_buf())]),
+            "Read" | "NotebookRead" => {
+                Access::Read(vec![path.unwrap_or_else(|| cwd.to_path_buf())])
+            }
             "Grep" | "Glob" | "LS" => {
                 // A glob can name where it searches as much as a path can:
                 // an absolute `pattern` (Glob) or `glob` (Grep) is judged by
                 // its fixed part.
                 let key = if tool == "Glob" { "pattern" } else { "glob" };
-                let globbed = input.get(key).and_then(Value::as_str).filter(|g| Path::new(g).is_absolute()).map(|g| PathBuf::from(glob_root(g)));
+                let globbed = input
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .filter(|g| Path::new(g).is_absolute())
+                    .map(|g| PathBuf::from(glob_root(g)));
                 let mut ps = vec![path.unwrap_or_else(|| cwd.to_path_buf())];
                 ps.extend(globbed);
                 Access::Read(ps)
             }
-            "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => Access::Edit(path.into_iter().collect()),
-            "Bash" => Access::Bash(input.get("command").and_then(Value::as_str).unwrap_or_default().to_string()),
+            "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => {
+                Access::Edit(path.into_iter().collect())
+            }
+            "Bash" => Access::Bash(
+                input
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            ),
             "Skill" => Access::Skill(None),
-            "WebFetch" => Access::Fetch(input.get("url").and_then(Value::as_str).unwrap_or_default().to_string()),
-            "TodoWrite" | "ToolSearch" | "Task" | "Agent" | "EnterPlanMode" | "ExitPlanMode" | "BashOutput" | "KillShell" | "KillBash" => Access::Free,
+            "WebFetch" => Access::Fetch(
+                input
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            ),
+            "TodoWrite" | "ToolSearch" | "Task" | "Agent" | "EnterPlanMode" | "ExitPlanMode"
+            | "BashOutput" | "KillShell" | "KillBash" => Access::Free,
             _ => Access::Other,
         }
     };
-    Call { tool: tool.to_string(), access, subject: input.get("subagent_type").or_else(|| input.get("skill")).and_then(Value::as_str).map(String::from) }
+    Call {
+        tool: tool.to_string(),
+        access,
+        subject: input
+            .get("subagent_type")
+            .or_else(|| input.get("skill"))
+            .and_then(Value::as_str)
+            .map(String::from),
+    }
 }
 
 /// The fixed part of an absolute glob: the directories before the first
@@ -366,7 +449,10 @@ pub fn call_of(tool: &str, input: &Value, cwd: &Path) -> Call {
 fn glob_root(g: &str) -> String {
     let mut root = PathBuf::new();
     for c in Path::new(g).components() {
-        if c.as_os_str().to_string_lossy().contains(['*', '?', '[', '{']) {
+        if c.as_os_str()
+            .to_string_lossy()
+            .contains(['*', '?', '[', '{'])
+        {
             break;
         }
         root.push(c);
@@ -402,11 +488,19 @@ fn looser_than(claude: &str, gruntas: PermissionMode) -> bool {
 /// reads and hands the process itself.
 /// And passthrough's attended mark (`hook::ATTENDED_PID`), which only
 /// passthrough sets again: no other session is taken for an app's.
-pub const NOT_INHERITED: &[&str] = &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "GRUNTAS_ATTENDED_PID"];
+pub const NOT_INHERITED: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "GRUNTAS_ATTENDED_PID",
+];
 
 /// What of `NOT_INHERITED` to remove for this instance.
 pub fn cleared(b: &Backend) -> impl Iterator<Item = &'static str> + '_ {
-    NOT_INHERITED.iter().copied().filter(|k| !b.env.contains_key(*k))
+    NOT_INHERITED
+        .iter()
+        .copied()
+        .filter(|k| !b.env.contains_key(*k))
 }
 
 /// The environment a Claude Code command gets on top of gruntas's own: the
@@ -533,9 +627,19 @@ impl Status {
 impl ClaudeEngine {
     pub fn new(instance: Resolved, gruntas_version: &str) -> Result<ClaudeEngine, EngineError> {
         if instance.backend.is_none() {
-            return Err(EngineError::new("bad_config", format!("{} is not a Claude Code instance", instance.name)));
+            return Err(EngineError::new(
+                "bad_config",
+                format!("{} is not a Claude Code instance", instance.name),
+            ));
         }
-        Ok(ClaudeEngine { instance, gruntas_version: gruntas_version.into(), proc: Arc::new(tokio::sync::Mutex::new(None)), idle: Mutex::new(None), status: Arc::default(), tell: None })
+        Ok(ClaudeEngine {
+            instance,
+            gruntas_version: gruntas_version.into(),
+            proc: Arc::new(tokio::sync::Mutex::new(None)),
+            idle: Mutex::new(None),
+            status: Arc::default(),
+            tell: None,
+        })
     }
 
     /// Reports what happens between turns to `tell`.
@@ -570,16 +674,31 @@ impl Drop for ClaudeEngine {
     /// go with the engine's last handle — and the agents it ran, and a turn
     /// it began, with it: said, so no client goes on showing them.
     fn drop(&mut self) {
-        if let Some(i) = self.idle.get_mut().unwrap_or_else(|e| e.into_inner()).take() {
+        if let Some(i) = self
+            .idle
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
             i.task.abort();
         }
         let waiting = self.status.pending().is_some();
         let stopped = self.status.clear_telling(LET_GO, self.tell.as_ref());
         if let Some(tell) = &self.tell {
             if stopped {
-                tell(EngineEvent::Notice { text: format!("Claude Code on {} was let go, and the background agents it ran stopped with it", self.instance.name) });
+                tell(EngineEvent::Notice {
+                    text: format!(
+                        "Claude Code on {} was let go, and the background agents it ran stopped with it",
+                        self.instance.name
+                    ),
+                });
             } else if waiting {
-                tell(EngineEvent::Notice { text: format!("Claude Code on {} was let go before the turn it began by itself ran", self.instance.name) });
+                tell(EngineEvent::Notice {
+                    text: format!(
+                        "Claude Code on {} was let go before the turn it began by itself ran",
+                        self.instance.name
+                    ),
+                });
             }
         }
     }
@@ -594,7 +713,11 @@ impl Engine for ClaudeEngine {
         WireApi::ClaudeCode
     }
 
-    fn run_turn<'a>(&'a self, mut ctx: TurnContext, events: Events) -> BoxFuture<'a, Result<TurnEnd, EngineError>> {
+    fn run_turn<'a>(
+        &'a self,
+        mut ctx: TurnContext,
+        events: Events,
+    ) -> BoxFuture<'a, Result<TurnEnd, EngineError>> {
         Box::pin(async move {
             self.wake().await;
             // Where between turns ends: what the idle loop said is before
@@ -609,7 +732,13 @@ impl Engine for ClaudeEngine {
                 effort: ctx.effort.map(effort_level),
                 plan: ctx.permission_mode == PermissionMode::Plan,
                 disallowed: disallowed(&ctx.gate),
-                mcp: ctx.compat.mcp.servers().iter().map(|s| s.name.clone()).collect(),
+                mcp: ctx
+                    .compat
+                    .mcp
+                    .servers()
+                    .iter()
+                    .map(|s| s.name.clone())
+                    .collect(),
             };
             let ask = Answers {
                 session_id: ctx.session_id.clone(),
@@ -628,20 +757,45 @@ impl Engine for ClaudeEngine {
             // Started now, so the server list and a needs-sign-in notice are not left
             // to the first call; plan mode runs no commands.
             if ctx.permission_mode != PermissionMode::Plan {
-                ctx.compat.mcp.warm(&|s, t| crate::mcp::denied_by(&ctx.gate, s, t));
+                ctx.compat
+                    .mcp
+                    .warm(&|s, t| crate::mcp::denied_by(&ctx.gate, s, t));
             }
             let (prompt, images) = match ctx.history.last().map(|h| &h.item) {
                 Some(Item::UserText { text, images, .. }) => (text.clone(), images.clone()),
-                _ => return Err(EngineError::new("empty_prompt", "a backend turn needs the prompt as its last item")),
+                _ => {
+                    return Err(EngineError::new(
+                        "empty_prompt",
+                        "a backend turn needs the prompt as its last item",
+                    ));
+                }
             };
             // A turn Claude Code began runs where it began, whatever the
             // launch: a new process would not have it.
             if ctx.unprompted {
                 let Some(p) = slot.as_mut().filter(|p| !p.begun.is_empty()) else {
-                    return Err(EngineError::new("nothing_pending", format!("Claude Code on {} has no turn of its own waiting", self.instance.name)));
+                    return Err(EngineError::new(
+                        "nothing_pending",
+                        format!(
+                            "Claude Code on {} has no turn of its own waiting",
+                            self.instance.name
+                        ),
+                    ));
                 };
-                let outcome = p.turn(None, &mut ctx, &ask, &events, self.backend(), &self.instance.name).await;
-                ask.approved.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                let outcome = p
+                    .turn(
+                        None,
+                        &mut ctx,
+                        &ask,
+                        &events,
+                        self.backend(),
+                        &self.instance.name,
+                    )
+                    .await;
+                ask.approved
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear();
                 return self.settle(slot, outcome, ask, &events).await;
             }
             // The running process serves this turn when its launch still
@@ -653,9 +807,18 @@ impl Engine for ClaudeEngine {
                 // plan turn must not inherit (nor a default turn an
                 // EnterPlanMode's plan). It is launched in one of two modes,
                 // and serves only a turn that wants the one it is in.
-                let mode_fits = p.mode.is_empty() || (want.plan == (p.mode == "plan") && !looser_than(&p.mode, ctx.permission_mode));
-                let fits = p.alive() && mode_fits && p.launch.plan == want.plan && p.launch.effort == want.effort && p.launch.disallowed == want.disallowed && p.launch.mcp == want.mcp;
-                let switched = fits && (p.launch.model == want.model || (p.set_model && p.set_model(&want.model, &ask).await));
+                let mode_fits = p.mode.is_empty()
+                    || (want.plan == (p.mode == "plan")
+                        && !looser_than(&p.mode, ctx.permission_mode));
+                let fits = p.alive()
+                    && mode_fits
+                    && p.launch.plan == want.plan
+                    && p.launch.effort == want.effort
+                    && p.launch.disallowed == want.disallowed
+                    && p.launch.mcp == want.mcp;
+                let switched = fits
+                    && (p.launch.model == want.model
+                        || (p.set_model && p.set_model(&want.model, &ask).await));
                 if !switched && let Some(old) = slot.take() {
                     // Its agents, and a turn it began, go with it; the
                     // thread keeps what they did.
@@ -672,34 +835,82 @@ impl Engine for ClaudeEngine {
             let mut fell_back = None;
             if slot.is_none() {
                 let resume = want.resume.clone();
-                *slot = Some(match Proc::spawn(self.backend(), &ctx.cwd, want.clone(), &ask, self.status.clone()).await {
-                    Ok(p) => {
-                        resumed = resume.is_some();
-                        p
-                    }
-                    // A thread Claude Code cannot resume — its transcript
-                    // gone, or a copy it would not take — is no reason to
-                    // lose the session: the log has it, and a new thread is
-                    // seeded from it (R-SWITCH-4, R-INST-4).
-                    Err(e) if resume.is_some() && ctx.handoff.is_some() && e.code != "backend_not_found" => {
-                        fell_back = Some(format!("Claude Code on {} could not resume its session {} ({}: {})", self.instance.name, resume.unwrap_or_default(), e.code, e.message));
-                        Proc::spawn(self.backend(), &ctx.cwd, Launch { resume: None, ..want }, &ask, self.status.clone()).await?
-                    }
-                    Err(e) => return Err(e),
-                });
+                *slot = Some(
+                    match Proc::spawn(
+                        self.backend(),
+                        &ctx.cwd,
+                        want.clone(),
+                        &ask,
+                        self.status.clone(),
+                    )
+                    .await
+                    {
+                        Ok(p) => {
+                            resumed = resume.is_some();
+                            p
+                        }
+                        // A thread Claude Code cannot resume — its transcript
+                        // gone, or a copy it would not take — is no reason to
+                        // lose the session: the log has it, and a new thread is
+                        // seeded from it (R-SWITCH-4, R-INST-4).
+                        Err(e)
+                            if resume.is_some()
+                                && ctx.handoff.is_some()
+                                && e.code != "backend_not_found" =>
+                        {
+                            fell_back = Some(format!(
+                                "Claude Code on {} could not resume its session {} ({}: {})",
+                                self.instance.name,
+                                resume.unwrap_or_default(),
+                                e.code,
+                                e.message
+                            ));
+                            Proc::spawn(
+                                self.backend(),
+                                &ctx.cwd,
+                                Launch {
+                                    resume: None,
+                                    ..want
+                                },
+                                &ask,
+                                self.status.clone(),
+                            )
+                            .await?
+                        }
+                        Err(e) => return Err(e),
+                    },
+                );
             }
             let p = slot.as_mut().expect("spawned above");
-            let _ = events.send(EngineEvent::Account { login: p.login.clone(), models: p.models.clone() }).await;
+            let _ = events
+                .send(EngineEvent::Account {
+                    login: p.login.clone(),
+                    models: p.models.clone(),
+                })
+                .await;
             // What the thread did not run goes ahead of the prompt, in the
             // same user message (R-SWITCH-2); what was sent is reported.
-            let (prompt, handoff) = crate::handoff::Handoff::opening(ctx.handoff.as_ref(), &prompt, resumed, fell_back);
+            let (prompt, handoff) =
+                crate::handoff::Handoff::opening(ctx.handoff.as_ref(), &prompt, resumed, fell_back);
             if let Some(ev) = handoff {
                 let _ = events.send(ev).await;
             }
             let content = user_content(&prompt, &images, &ctx.session_dir).await;
-            let outcome = p.turn(Some(&content), &mut ctx, &ask, &events, self.backend(), &self.instance.name).await;
+            let outcome = p
+                .turn(
+                    Some(&content),
+                    &mut ctx,
+                    &ask,
+                    &events,
+                    self.backend(),
+                    &self.instance.name,
+                )
+                .await;
             // What was allowed and not run does not carry into a turn Claude Code begins itself.
-            ask.approved.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            ask.approved
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
             self.settle(slot, outcome, ask, &events).await
         })
     }
@@ -735,8 +946,16 @@ impl ClaudeEngine {
     /// After a turn: a process that died, or a turn that failed partway, is
     /// not trusted with the next turn, which starts clean on --resume; one
     /// that lives on is read between turns, under this turn's permissions.
-    async fn settle(&self, mut slot: tokio::sync::MutexGuard<'_, Option<Proc>>, outcome: Result<TurnEnd, EngineError>, ask: Answers, events: &Events) -> Result<TurnEnd, EngineError> {
-        let Some(p) = slot.as_mut() else { return outcome };
+    async fn settle(
+        &self,
+        mut slot: tokio::sync::MutexGuard<'_, Option<Proc>>,
+        outcome: Result<TurnEnd, EngineError>,
+        ask: Answers,
+        events: &Events,
+    ) -> Result<TurnEnd, EngineError> {
+        let Some(p) = slot.as_mut() else {
+            return outcome;
+        };
         if outcome.is_err() || !p.alive() {
             forward(events, self.status.clear(stopped_why(&outcome))).await;
             if let Some(old) = slot.take() {
@@ -761,15 +980,30 @@ impl ClaudeEngine {
 /// agent's end says how it went, where a refusal would offer to stop it
 /// again.
 async fn stop_answer(status: &Status, task_id: &str, grace: Duration) -> Result<(), EngineError> {
-    let refused = |why: &str| EngineError::new("not_stoppable", format!("Claude Code did not stop that agent: {why}"));
+    let refused = |why: &str| {
+        EngineError::new(
+            "not_stoppable",
+            format!("Claude Code did not stop that agent: {why}"),
+        )
+    };
     let ((sent, written), (done, answer)) = (oneshot::channel(), oneshot::channel());
-    let handed = status.stopper().as_ref().is_some_and(|s| s.send(StopAsk { task_id: task_id.to_string(), sent, done }).is_ok());
+    let handed = status.stopper().as_ref().is_some_and(|s| {
+        s.send(StopAsk {
+            task_id: task_id.to_string(),
+            sent,
+            done,
+        })
+        .is_ok()
+    });
     if !handed {
         return Err(refused("its process is not running"));
     }
     // Gone without a word: not written, and `answer` says why.
     if tokio::time::timeout(grace, written).await.is_err() {
-        return Err(refused(&format!("nothing read Claude Code to send it the stop within {} seconds, so it was not sent", grace.as_secs())));
+        return Err(refused(&format!(
+            "nothing read Claude Code to send it the stop within {} seconds, so it was not sent",
+            grace.as_secs()
+        )));
     }
     match tokio::time::timeout(grace, answer).await {
         Ok(Ok(Ok(()))) => Ok(()),
@@ -783,14 +1017,20 @@ async fn stop_answer(status: &Status, task_id: &str, grace: Duration) -> Result<
 /// Claude Code asks answered under the last turn's permissions, its agents
 /// kept and metered — or until Claude Code begins a turn by itself, which
 /// then waits for the host.
-async fn idle(proc: Arc<tokio::sync::Mutex<Option<Proc>>>, mut stop: oneshot::Receiver<()>, tell: Option<Idle>) {
+async fn idle(
+    proc: Arc<tokio::sync::Mutex<Option<Proc>>>,
+    mut stop: oneshot::Receiver<()>,
+    tell: Option<Idle>,
+) {
     let say = |ev: EngineEvent| {
         if let Some(t) = &tell {
             t(ev);
         }
     };
     let mut slot = proc.lock().await;
-    let Some(p) = slot.as_mut().filter(|p| p.begun.is_empty()) else { return };
+    let Some(p) = slot.as_mut().filter(|p| p.begun.is_empty()) else {
+        return;
+    };
     loop {
         let msg = tokio::select! {
             biased;
@@ -814,7 +1054,9 @@ async fn idle(proc: Arc<tokio::sync::Mutex<Option<Proc>>>, mut stop: oneshot::Re
                 let id = msg["request_id"].as_str().unwrap_or_default();
                 let answer = match p.answers.clone() {
                     Some(ask) => ask.answer(id, &msg["request"], None).await,
-                    None => json!({"type": "control_response", "response": {"subtype": "error", "request_id": id, "error": "gruntas has no turn to answer this under"}}),
+                    None => {
+                        json!({"type": "control_response", "response": {"subtype": "error", "request_id": id, "error": "gruntas has no turn to answer this under"}})
+                    }
                 };
                 if p.send(&answer).await.is_err() {
                     return;
@@ -848,7 +1090,10 @@ async fn idle(proc: Arc<tokio::sync::Mutex<Option<Proc>>>, mut stop: oneshot::Re
         ("default", Some(PermissionMode::Plan)) => Some(PermissionMode::Default),
         _ => asked,
     };
-    *p.status.pending() = Some(Pending { reason: reason.clone(), mode });
+    *p.status.pending() = Some(Pending {
+        reason: reason.clone(),
+        mode,
+    });
     say(EngineEvent::Unprompted { reason });
 }
 
@@ -898,11 +1143,18 @@ impl Answers {
     async fn permit(&self, tool: &str, input: &Value, asking: Asking<'_>) -> Result<(), String> {
         let call = call_of(tool, input, &self.cwd);
         match asking {
-            Some((events, cancel)) => self.gate.check(&call, tool, input, events, cancel).await.map(drop),
+            Some((events, cancel)) => self
+                .gate
+                .check(&call, tool, input, events, cancel)
+                .await
+                .map(drop),
             None => match self.gate.verdict(&call) {
                 Verdict::Allow(_) => Ok(()),
                 Verdict::Deny(m) => Err(m),
-                Verdict::Ask { reason, .. } => Err(format!("{} needs approval — {reason} — and Claude Code asked outside a turn, where nobody can be asked", permissions::summary(&call))),
+                Verdict::Ask { reason, .. } => Err(format!(
+                    "{} needs approval — {reason} — and Claude Code asked outside a turn, where nobody can be asked",
+                    permissions::summary(&call)
+                )),
             },
         }
     }
@@ -913,14 +1165,32 @@ impl Answers {
     /// rule on it holds.
     async fn ask_user(&self, input: &Value, asking: Asking<'_>) -> Result<Value, String> {
         // The session's own: no mode refuses it, plan included.
-        let call = Call { tool: "AskUserQuestion".into(), access: Access::Session, subject: None };
+        let call = Call {
+            tool: "AskUserQuestion".into(),
+            access: Access::Session,
+            subject: None,
+        };
         if let Verdict::Deny(m) = self.gate.verdict(&call) {
             return Err(m);
         }
-        let Some((events, cancel)) = asking else { return Err(permissions::NOBODY_TO_ASK.into()) };
+        let Some((events, cancel)) = asking else {
+            return Err(permissions::NOBODY_TO_ASK.into());
+        };
         let questions = crate::ask::parse(input)?;
-        let answers = self.gate.ask("AskUserQuestion", input, questions.clone(), events, cancel).await?;
-        let said: serde_json::Map<String, Value> = questions.iter().filter_map(|q| answers.iter().find(|a| a.id == q.id).and_then(crate::ask::said).map(|a| (q.id.clone(), Value::String(a)))).collect();
+        let answers = self
+            .gate
+            .ask("AskUserQuestion", input, questions.clone(), events, cancel)
+            .await?;
+        let said: serde_json::Map<String, Value> = questions
+            .iter()
+            .filter_map(|q| {
+                answers
+                    .iter()
+                    .find(|a| a.id == q.id)
+                    .and_then(crate::ask::said)
+                    .map(|a| (q.id.clone(), Value::String(a)))
+            })
+            .collect();
         if said.is_empty() {
             return Err(permissions::DECLINED.into());
         }
@@ -931,11 +1201,17 @@ impl Answers {
 
     /// The answer to one of Claude Code's control requests.
     async fn answer(&self, request_id: &str, req: &Value, asking: Asking<'_>) -> Value {
-        let subtype = req.get("subtype").and_then(Value::as_str).unwrap_or_default();
+        let subtype = req
+            .get("subtype")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let success = |response: Value| json!({"type": "control_response", "response": {"subtype": "success", "request_id": request_id, "response": response}});
         match subtype {
             "can_use_tool" => {
-                let tool = req.get("tool_name").and_then(Value::as_str).unwrap_or_default();
+                let tool = req
+                    .get("tool_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
                 let input = req.get("input").cloned().unwrap_or_else(|| json!({}));
                 if tool == "AskUserQuestion" {
                     return success(match self.ask_user(&input, asking).await {
@@ -950,16 +1226,24 @@ impl Answers {
                         // asked and allowed, once.
                         if tool == format!("mcp__{}__{}", bridge::SERVER, crate::mcp::CALL)
                             && let Some(id) = req.get("tool_use_id").and_then(Value::as_str)
-                            && matches!(self.gate.verdict(&call_of(tool, &input, &self.cwd)), Verdict::Ask { .. })
+                            && matches!(
+                                self.gate.verdict(&call_of(tool, &input, &self.cwd)),
+                                Verdict::Ask { .. }
+                            )
                         {
-                            self.approved.lock().unwrap_or_else(|e| e.into_inner()).push(id.to_string());
+                            self.approved
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push(id.to_string());
                         }
                         success(json!({"behavior": "allow", "updatedInput": input}))
                     }
                     Err(message) => success(json!({"behavior": "deny", "message": message})),
                 }
             }
-            "mcp_message" if req.get("server_name").and_then(Value::as_str) == Some(bridge::SERVER) => {
+            "mcp_message"
+                if req.get("server_name").and_then(Value::as_str) == Some(bridge::SERVER) =>
+            {
                 let env = BridgeEnv {
                     session_id: &self.session_id,
                     turn_id: &self.turn_id,
@@ -972,15 +1256,28 @@ impl Answers {
                     evidence: self.evidence.as_ref().zip(asking.map(|(e, _)| e)),
                     mcp: Some(&self.mcp),
                     approved: Some(&self.approved),
-                    tool_use_id: req.pointer("/message/params/_meta").and_then(|m| m.get("claudecode/toolUseId")).and_then(Value::as_str),
+                    tool_use_id: req
+                        .pointer("/message/params/_meta")
+                        .and_then(|m| m.get("claudecode/toolUseId"))
+                        .and_then(Value::as_str),
                     images: Some((&self.session_dir, &self.images)),
                 };
-                success(json!({"mcp_response": bridge::handle(req.get("message").unwrap_or(&Value::Null), &env).await}))
+                success(
+                    json!({"mcp_response": bridge::handle(req.get("message").unwrap_or(&Value::Null), &env).await}),
+                )
             }
-            "hook_callback" if req.get("callback_id").and_then(Value::as_str) == Some(PASTE_GUARD) => success(crate::paste_guard::pre_tool_use(req.get("input").unwrap_or(&Value::Null))),
+            "hook_callback"
+                if req.get("callback_id").and_then(Value::as_str) == Some(PASTE_GUARD) =>
+            {
+                success(crate::paste_guard::pre_tool_use(
+                    req.get("input").unwrap_or(&Value::Null),
+                ))
+            }
             // The paste guard is the only hook registered.
             "hook_callback" => success(json!({})),
-            other => json!({"type": "control_response", "response": {"subtype": "error", "request_id": request_id, "error": format!("gruntas does not answer the control request {other:?}")}}),
+            other => {
+                json!({"type": "control_response", "response": {"subtype": "error", "request_id": request_id, "error": format!("gruntas does not answer the control request {other:?}")}})
+            }
         }
     }
 }
@@ -1102,7 +1399,12 @@ fn main_thread(msg: &Value) -> bool {
 
 fn tail(s: &str) -> String {
     let s = s.trim();
-    let cut = s.char_indices().rev().nth(STDERR_TAIL).map(|(i, _)| i).unwrap_or(0);
+    let cut = s
+        .char_indices()
+        .rev()
+        .nth(STDERR_TAIL)
+        .map(|(i, _)| i)
+        .unwrap_or(0);
     s[cut..].to_string()
 }
 
@@ -1132,9 +1434,21 @@ async fn user_content(text: &str, refs: &[crate::protocol::ImageRef], session_di
 }
 
 impl Proc {
-    async fn spawn(b: &Backend, cwd: &Path, launch: Launch, ask: &Answers, status: Arc<Status>) -> Result<Proc, EngineError> {
-        let mut cmd = tokio::process::Command::new(b.path.as_deref().unwrap_or(Path::new(&b.binary)));
-        cmd.args(args(&launch, &b.args)).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    async fn spawn(
+        b: &Backend,
+        cwd: &Path,
+        launch: Launch,
+        ask: &Answers,
+        status: Arc<Status>,
+    ) -> Result<Proc, EngineError> {
+        let mut cmd =
+            tokio::process::Command::new(b.path.as_deref().unwrap_or(Path::new(&b.binary)));
+        cmd.args(args(&launch, &b.args))
+            .current_dir(cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
         let (remove, set) = environment(b);
         for k in remove {
             cmd.env_remove(k);
@@ -1222,10 +1536,30 @@ impl Proc {
         };
         // An agent's own text is forwarded too, not only its tool calls:
         // its transcript is a child session's (R-SUB-7).
-        let init = p.request(json!({"subtype": "initialize", "hooks": hooks(), "forwardSubagentText": true}), ask, INITIALIZE_TIMEOUT).await?;
+        let init = p
+            .request(
+                json!({"subtype": "initialize", "hooks": hooks(), "forwardSubagentText": true}),
+                ask,
+                INITIALIZE_TIMEOUT,
+            )
+            .await?;
         p.set_model = init.get("models").is_some_and(Value::is_array);
-        p.models = init.get("models").and_then(Value::as_array).map(|m| m.iter().filter_map(|m| m.get("value").and_then(Value::as_str)).map(String::from).collect()).unwrap_or_default();
-        let text = |k: &str| init.pointer(&format!("/account/{k}")).and_then(Value::as_str).unwrap_or_default().to_string();
+        p.models = init
+            .get("models")
+            .and_then(Value::as_array)
+            .map(|m| {
+                m.iter()
+                    .filter_map(|m| m.get("value").and_then(Value::as_str))
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let text = |k: &str| {
+            init.pointer(&format!("/account/{k}"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
         // An answer without the account leaves the instance its own login.
         p.login = crate::usage::claude_login(&text("email"), &text("organization"));
         Ok(p)
@@ -1237,16 +1571,33 @@ impl Proc {
 
     fn died(&mut self, while_doing: &str) -> EngineError {
         self.exited = true;
-        let status = self.child.try_wait().ok().flatten().map(|s| format!(" ({s})")).unwrap_or_default();
+        let status = self
+            .child
+            .try_wait()
+            .ok()
+            .flatten()
+            .map(|s| format!(" ({s})"))
+            .unwrap_or_default();
         let said = tail(&self.stderr.lock().unwrap_or_else(|e| e.into_inner()));
-        let said = if said.is_empty() { String::new() } else { format!(": {said}") };
-        EngineError::new("backend_exited", format!("claude exited{status} {while_doing}{said} — the session is kept; continue it with --resume"))
+        let said = if said.is_empty() {
+            String::new()
+        } else {
+            format!(": {said}")
+        };
+        EngineError::new(
+            "backend_exited",
+            format!(
+                "claude exited{status} {while_doing}{said} — the session is kept; continue it with --resume"
+            ),
+        )
     }
 
     async fn send(&mut self, v: &Value) -> Result<(), EngineError> {
         let mut line = v.to_string();
         line.push('\n');
-        let Some(stdin) = self.stdin.as_mut() else { return Err(self.died("before gruntas could write to it")) };
+        let Some(stdin) = self.stdin.as_mut() else {
+            return Err(self.died("before gruntas could write to it"));
+        };
         if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
             return Err(self.died("while gruntas was writing to it"));
         }
@@ -1261,22 +1612,45 @@ impl Proc {
     /// Sends a control request and waits for its answer, answering Claude
     /// Code's own requests meanwhile — `initialize` is answered only after
     /// the MCP server has been.
-    async fn request(&mut self, req: Value, ask: &Answers, within: Duration) -> Result<Value, EngineError> {
+    async fn request(
+        &mut self,
+        req: Value,
+        ask: &Answers,
+        within: Duration,
+    ) -> Result<Value, EngineError> {
         let id = self.request_id();
         let subtype = req["subtype"].as_str().unwrap_or_default().to_string();
-        self.send(&json!({"type": "control_request", "request_id": id, "request": req})).await?;
+        self.send(&json!({"type": "control_request", "request_id": id, "request": req}))
+            .await?;
         let wait = async {
             loop {
-                let Some(msg) = self.out.recv().await else { return Err(self.died(&format!("before it answered {subtype}"))) };
+                let Some(msg) = self.out.recv().await else {
+                    return Err(self.died(&format!("before it answered {subtype}")));
+                };
                 match msg["type"].as_str() {
                     Some("control_request") => {
-                        let answer = ask.answer(msg["request_id"].as_str().unwrap_or_default(), &msg["request"], None).await;
+                        let answer = ask
+                            .answer(
+                                msg["request_id"].as_str().unwrap_or_default(),
+                                &msg["request"],
+                                None,
+                            )
+                            .await;
                         self.send(&answer).await?;
                     }
-                    Some("control_response") if msg.pointer("/response/request_id").and_then(Value::as_str) == Some(id.as_str()) => {
+                    Some("control_response")
+                        if msg.pointer("/response/request_id").and_then(Value::as_str)
+                            == Some(id.as_str()) =>
+                    {
                         let r = &msg["response"];
                         if r["subtype"] == "error" {
-                            return Err(EngineError::new("backend_failed", format!("claude refused {subtype}: {}", r["error"].as_str().unwrap_or("no reason given"))));
+                            return Err(EngineError::new(
+                                "backend_failed",
+                                format!(
+                                    "claude refused {subtype}: {}",
+                                    r["error"].as_str().unwrap_or("no reason given")
+                                ),
+                            ));
                         }
                         return Ok(r.get("response").cloned().unwrap_or(Value::Null));
                     }
@@ -1296,7 +1670,14 @@ impl Proc {
             Ok(r) => r,
             Err(_) => {
                 self.terminate().await;
-                Err(EngineError::new("backend_unresponsive", format!("{} did not answer {subtype} within {} seconds — is it Claude Code?", self.binary, within.as_secs())))
+                Err(EngineError::new(
+                    "backend_unresponsive",
+                    format!(
+                        "{} did not answer {subtype} within {} seconds — is it Claude Code?",
+                        self.binary,
+                        within.as_secs()
+                    ),
+                ))
             }
         }
     }
@@ -1304,7 +1685,14 @@ impl Proc {
     /// Switches the model in place; false when Claude Code refused, and the
     /// caller starts a new process instead.
     async fn set_model(&mut self, model: &str, ask: &Answers) -> bool {
-        match self.request(json!({"subtype": "set_model", "model": model}), ask, INITIALIZE_TIMEOUT).await {
+        match self
+            .request(
+                json!({"subtype": "set_model", "model": model}),
+                ask,
+                INITIALIZE_TIMEOUT,
+            )
+            .await
+        {
             Ok(_) => {
                 self.launch.model = model.into();
                 true
@@ -1316,14 +1704,24 @@ impl Proc {
     /// Runs one turn: the prompt in, the stream out, until `result`. With
     /// no prompt, the turn Claude Code began by itself, from what was read
     /// of it between turns.
-    async fn turn(&mut self, prompt: Option<&Value>, ctx: &mut TurnContext, ask: &Answers, events: &Events, b: &Backend, instance: &str) -> Result<TurnEnd, EngineError> {
+    async fn turn(
+        &mut self,
+        prompt: Option<&Value>,
+        ctx: &mut TurnContext,
+        ask: &Answers,
+        events: &Events,
+        b: &Backend,
+        instance: &str,
+    ) -> Result<TurnEnd, EngineError> {
         let mut t = Translator::default();
         t.kept = Some(ask.images.clone());
         t.meter = std::mem::take(&mut *self.status.meter());
         self.unread.clear();
         self.cancelled = None;
         self.interrupts.clear();
-        let r = self.read_turn(prompt, &mut t, ctx, ask, events, b, instance).await;
+        let r = self
+            .read_turn(prompt, &mut t, ctx, ask, events, b, instance)
+            .await;
         *self.status.meter() = std::mem::take(&mut t.meter);
         // Steering written and never replayed goes back on the turn's
         // result, since Claude Code will not read it: an interrupt cancelled
@@ -1332,13 +1730,24 @@ impl Proc {
         // what waited for a turn Claude Code never began. An interrupt that
         // names what it cancelled is taken at its word: the rest was read.
         let cancelled = self.cancelled.take();
-        let back = std::mem::take(&mut self.unread).into_iter().filter(|s| cancelled.as_ref().is_none_or(|c| c.contains(&s.uuid)));
+        let back = std::mem::take(&mut self.unread)
+            .into_iter()
+            .filter(|s| cancelled.as_ref().is_none_or(|c| c.contains(&s.uuid)));
         ctx.steers.put_back(back.map(|s| s.steer).collect());
         r
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn read_turn(&mut self, prompt: Option<&Value>, t: &mut Translator, ctx: &mut TurnContext, ask: &Answers, events: &Events, b: &Backend, instance: &str) -> Result<TurnEnd, EngineError> {
+    async fn read_turn(
+        &mut self,
+        prompt: Option<&Value>,
+        t: &mut Translator,
+        ctx: &mut TurnContext,
+        ask: &Answers,
+        events: &Events,
+        b: &Backend,
+        instance: &str,
+    ) -> Result<TurnEnd, EngineError> {
         if let Some(prompt) = prompt {
             self.send(&json!({"type": "user", "message": {"role": "user", "content": prompt}, "parent_tool_use_id": null, "session_id": ""})).await?;
         }
@@ -1434,7 +1843,13 @@ impl Proc {
     /// given up at (`given_up`), before the interrupt was answered, the
     /// turn completes at that result, and with nothing named cancelled all
     /// its steering goes back.
-    async fn ended_early(&mut self, t: &mut Translator, events: &Events, interrupted: bool, (given_up, before): (bool, Option<String>)) -> Result<TurnEnd, EngineError> {
+    async fn ended_early(
+        &mut self,
+        t: &mut Translator,
+        events: &Events,
+        interrupted: bool,
+        (given_up, before): (bool, Option<String>),
+    ) -> Result<TurnEnd, EngineError> {
         finish(t, events).await;
         let e = self.died("before the turn finished");
         if interrupted {
@@ -1451,7 +1866,13 @@ impl Proc {
     /// a replayed steer logged where it landed, which ends the wait for the
     /// turn that reads it (`grace`). An `init` alone does not: Claude Code
     /// sends some that no turn follows.
-    async fn conversation(&mut self, msg: &Value, t: &mut Translator, events: &Events, grace: &mut Option<(tokio::time::Instant, stream::Outcome)>) -> Result<(), EngineError> {
+    async fn conversation(
+        &mut self,
+        msg: &Value,
+        t: &mut Translator,
+        events: &Events,
+        grace: &mut Option<(tokio::time::Instant, stream::Outcome)>,
+    ) -> Result<(), EngineError> {
         if let Some(agents) = self.track(msg) {
             let _ = events.send(EngineEvent::BackendAgents { agents }).await;
         }
@@ -1471,22 +1892,42 @@ impl Proc {
     /// Asks Claude Code to stop: the request's id, and how long it has.
     /// With `interrupt_cancel_queued_v1` the steering it has not read yet is
     /// cancelled with it.
-    async fn interrupt(&mut self, receipt_required: bool, cancel_queued: bool) -> Result<(String, tokio::time::Instant), EngineError> {
+    async fn interrupt(
+        &mut self,
+        receipt_required: bool,
+        cancel_queued: bool,
+    ) -> Result<(String, tokio::time::Instant), EngineError> {
         let id = self.request_id();
         let mut req = json!({"subtype": "interrupt"});
         if cancel_queued {
             req["cancel_queued"] = json!(true);
         }
-        self.send(&json!({"type": "control_request", "request_id": id.clone(), "request": req})).await?;
+        self.send(&json!({"type": "control_request", "request_id": id.clone(), "request": req}))
+            .await?;
         self.interrupts.push(id.clone());
-        Ok((id, tokio::time::Instant::now() + if receipt_required { RECEIPT_GRACE } else { INTERRUPT_GRACE }))
+        Ok((
+            id,
+            tokio::time::Instant::now()
+                + if receipt_required {
+                    RECEIPT_GRACE
+                } else {
+                    INTERRUPT_GRACE
+                },
+        ))
     }
 
     /// Sends `stop_task` for one agent (R-SUB-10); Claude Code's answer
     /// goes to whoever asked (`stop_answered`). One given up on before it
     /// was read is not sent: a stop answered `not_stoppable` never happens
     /// later.
-    async fn stop_task(&mut self, StopAsk { task_id, sent, done }: StopAsk) {
+    async fn stop_task(
+        &mut self,
+        StopAsk {
+            task_id,
+            sent,
+            done,
+        }: StopAsk,
+    ) {
         if done.is_closed() {
             return;
         }
@@ -1506,23 +1947,48 @@ impl Proc {
     /// asked, and the interrupt's ends the wait for it (`receipted`), and
     /// says what it cancelled. The interrupt that gave up on steering ends
     /// the turn at the result it was given up at (`given_up`).
-    fn responded(&mut self, msg: &Value, receipt: &mut Option<String>, (grace, given_up): (&mut Option<(tokio::time::Instant, stream::Outcome)>, &mut Option<stream::Outcome>), deadline: &mut Option<tokio::time::Instant>) -> Option<stream::Outcome> {
+    fn responded(
+        &mut self,
+        msg: &Value,
+        receipt: &mut Option<String>,
+        (grace, given_up): (
+            &mut Option<(tokio::time::Instant, stream::Outcome)>,
+            &mut Option<stream::Outcome>,
+        ),
+        deadline: &mut Option<tokio::time::Instant>,
+    ) -> Option<stream::Outcome> {
         if self.stop_answered(msg) {
             return None;
         }
         let id = msg.pointer("/response/request_id").and_then(Value::as_str);
-        if let Some(c) = msg.pointer("/response/response/cancelled").and_then(Value::as_array)
+        if let Some(c) = msg
+            .pointer("/response/response/cancelled")
+            .and_then(Value::as_array)
             && self.interrupts.iter().any(|i| Some(i.as_str()) == id)
         {
-            self.cancelled.get_or_insert_default().extend(c.iter().filter_map(Value::as_str).map(String::from));
+            self.cancelled
+                .get_or_insert_default()
+                .extend(c.iter().filter_map(Value::as_str).map(String::from));
         }
-        receipted(msg, receipt, grace, deadline).or_else(|| if receipt.is_none() { given_up.take() } else { None })
+        receipted(msg, receipt, grace, deadline).or_else(|| {
+            if receipt.is_none() {
+                given_up.take()
+            } else {
+                None
+            }
+        })
     }
 
     /// Whether `msg` answers a `stop_task`, which then goes to whoever
     /// asked: done, or Claude Code's words for why not.
     fn stop_answered(&mut self, msg: &Value) -> bool {
-        let Some(done) = msg.pointer("/response/request_id").and_then(Value::as_str).and_then(|id| self.stopping.remove(id)) else { return false };
+        let Some(done) = msg
+            .pointer("/response/request_id")
+            .and_then(Value::as_str)
+            .and_then(|id| self.stopping.remove(id))
+        else {
+            return false;
+        };
         let r = &msg["response"];
         let _ = done.send(match r["subtype"] == "error" {
             true => Err(r["error"].as_str().unwrap_or("no reason given").to_string()),
@@ -1538,10 +2004,25 @@ impl Proc {
     /// `deadline`), and once answered the turn ends at that result
     /// (`given_up`), handing back what was cancelled; what its answer does
     /// not name was read after all.
-    async fn steer(&mut self, steers: &Steers, session_dir: &Path, grace: &mut Option<(tokio::time::Instant, stream::Outcome)>, receipt_required: bool, (receipt, deadline, given_up): (&mut Option<String>, &mut Option<tokio::time::Instant>, &mut Option<stream::Outcome>)) -> Result<(), EngineError> {
-        if grace.as_ref().is_some_and(|(at, _)| tokio::time::Instant::now() >= *at) {
+    async fn steer(
+        &mut self,
+        steers: &Steers,
+        session_dir: &Path,
+        grace: &mut Option<(tokio::time::Instant, stream::Outcome)>,
+        receipt_required: bool,
+        (receipt, deadline, given_up): (
+            &mut Option<String>,
+            &mut Option<tokio::time::Instant>,
+            &mut Option<stream::Outcome>,
+        ),
+    ) -> Result<(), EngineError> {
+        if grace
+            .as_ref()
+            .is_some_and(|(at, _)| tokio::time::Instant::now() >= *at)
+        {
             let (id, until) = self.interrupt(receipt_required, true).await?;
-            (*receipt, *deadline, *given_up) = (Some(id), Some(until), grace.take().map(|(_, o)| o));
+            (*receipt, *deadline, *given_up) =
+                (Some(id), Some(until), grace.take().map(|(_, o)| o));
             return Ok(());
         }
         let new = steers.take();
@@ -1551,7 +2032,12 @@ impl Proc {
     /// Writes each steer to stdin as a `user` line of its own, images as a
     /// prompt's, under a `uuid` it is known by. One that cannot be written
     /// goes back to the queue with those after it.
-    async fn write_steers(&mut self, steers: Vec<Steer>, queue: &Steers, session_dir: &Path) -> Result<(), EngineError> {
+    async fn write_steers(
+        &mut self,
+        steers: Vec<Steer>,
+        queue: &Steers,
+        session_dir: &Path,
+    ) -> Result<(), EngineError> {
         let mut left = steers.into_iter();
         while let Some(steer) = left.next() {
             let uuid = gruntas_store::new_id();
@@ -1571,7 +2057,10 @@ impl Proc {
         if msg["type"] != "user" || msg["isReplay"] != true || !main_thread(msg) {
             return None;
         }
-        let at = self.unread.iter().position(|s| msg["uuid"].as_str() == Some(s.uuid.as_str()))?;
+        let at = self
+            .unread
+            .iter()
+            .position(|s| msg["uuid"].as_str() == Some(s.uuid.as_str()))?;
         Some(self.unread.remove(at).steer)
     }
 
@@ -1580,11 +2069,22 @@ impl Proc {
     /// by itself (`fold`), or, not interrupted (`grace` given), into a turn
     /// that reads steering, waited on for `STEER_GRACE`.
     #[allow(clippy::too_many_arguments)]
-    async fn goes_on(&mut self, o: stream::Outcome, prompted: bool, owed: &mut u32, words: (&mut Option<String>, &mut Option<String>), grace: Option<&mut Option<(tokio::time::Instant, stream::Outcome)>>, ctx: &TurnContext, events: &Events) -> Result<Option<stream::Outcome>, EngineError> {
+    async fn goes_on(
+        &mut self,
+        o: stream::Outcome,
+        prompted: bool,
+        owed: &mut u32,
+        words: (&mut Option<String>, &mut Option<String>),
+        grace: Option<&mut Option<(tokio::time::Instant, stream::Outcome)>>,
+        ctx: &TurnContext,
+        events: &Events,
+    ) -> Result<Option<stream::Outcome>, EngineError> {
         if self.fold(&o, prompted, owed, words, events).await {
             return Ok(None);
         }
-        let Some(grace) = grace else { return Ok(Some(o)) };
+        let Some(grace) = grace else {
+            return Ok(Some(o));
+        };
         if !self.read_on(&o, &ctx.steers, &ctx.session_dir).await? {
             return Ok(Some(o));
         }
@@ -1598,7 +2098,12 @@ impl Proc {
     /// queue is closed in the same locked step as the last look, so a steer
     /// is read or refused, never lost. A turn that failed reads on to
     /// nothing: what it never read goes back on its result.
-    async fn read_on(&mut self, o: &stream::Outcome, steers: &Steers, session_dir: &Path) -> Result<bool, EngineError> {
+    async fn read_on(
+        &mut self,
+        o: &stream::Outcome,
+        steers: &Steers,
+        session_dir: &Path,
+    ) -> Result<bool, EngineError> {
         // A binary that cannot cancel what it has not read is written no
         // steering: it goes back on the turn's result, as it always did.
         if o.subtype != "success" || o.is_error || !self.cancel_queued {
@@ -1621,7 +2126,10 @@ impl Proc {
     /// What was read between turns, for the turn about to be read: the
     /// lines queued, why Claude Code began its own turn, how many results
     /// are owed before a prompt's, and the words of what finished before.
-    fn take_begun(&mut self, prompted: bool) -> (VecDeque<Value>, Option<String>, u32, Option<String>) {
+    fn take_begun(
+        &mut self,
+        prompted: bool,
+    ) -> (VecDeque<Value>, Option<String>, u32, Option<String>) {
         // A turn Claude Code began is read from where the idle loop left
         // it. Under a prompt it is the race the host could not see — it
         // began as the prompt was on its way — and its `result` is not the
@@ -1649,7 +2157,14 @@ impl Proc {
     /// Whether the `result` read ends a turn of Claude Code's own inside a
     /// prompted one, which is folded into it: noted, and the prompt's
     /// answer read on. `owed` counts results due before the prompt's.
-    async fn fold(&mut self, o: &stream::Outcome, prompted: bool, owed: &mut u32, (why, before): (&mut Option<String>, &mut Option<String>), events: &Events) -> bool {
+    async fn fold(
+        &mut self,
+        o: &stream::Outcome,
+        prompted: bool,
+        owed: &mut u32,
+        (why, before): (&mut Option<String>, &mut Option<String>),
+        events: &Events,
+    ) -> bool {
         self.origins |= o.unprompted;
         if self.origins {
             *owed = 0;
@@ -1658,7 +2173,11 @@ impl Proc {
             return false;
         }
         *owed = if o.unprompted { 0 } else { *owed - 1 };
-        let reason = why.take().or_else(|| self.finished.take()).or_else(|| before.take()).unwrap_or_else(|| BEGAN.into());
+        let reason = why
+            .take()
+            .or_else(|| self.finished.take())
+            .or_else(|| before.take())
+            .unwrap_or_else(|| BEGAN.into());
         *before = None;
         self.armed = false;
         self.ended.clear();
@@ -1686,7 +2205,13 @@ impl Proc {
     /// follows. While the person decides, a stop of one agent is still
     /// sent (`sending_stops`); one of the agent asking takes its question
     /// back, as an interrupt of the turn does.
-    async fn answer(&mut self, msg: &Value, ask: &Answers, events: &Events, cancel: &tokio::sync::watch::Receiver<bool>) -> Result<(), EngineError> {
+    async fn answer(
+        &mut self,
+        msg: &Value,
+        ask: &Answers,
+        events: &Events,
+        cancel: &tokio::sync::watch::Receiver<bool>,
+    ) -> Result<(), EngineError> {
         let id = msg["request_id"].as_str().unwrap_or_default();
         let answer = match self.asker(&msg["request"]) {
             Some(task_id) => {
@@ -1699,25 +2224,47 @@ impl Proc {
                     let tx = tx;
                     ask.answer(id, &msg["request"], Some((&tx, &theirs))).await
                 };
-                let call = msg.pointer("/request/tool_use_id").and_then(Value::as_str).unwrap_or_default();
+                let call = msg
+                    .pointer("/request/tool_use_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
                 let told = async {
-                    let child = |ev| EngineEvent::BackendChild { task_id: task_id.clone(), event: Box::new(ev) };
+                    let child = |ev| EngineEvent::BackendChild {
+                        task_id: task_id.clone(),
+                        event: Box::new(ev),
+                    };
                     while let Some(ev) = rx.recv().await {
                         if let EngineEvent::Approval(r) = &ev
                             && !call.is_empty()
                         {
-                            let _ = events.send(child(EngineEvent::AskedFor { request_id: r.request_id.clone(), call_id: call.into() })).await;
+                            let _ = events
+                                .send(child(EngineEvent::AskedFor {
+                                    request_id: r.request_id.clone(),
+                                    call_id: call.into(),
+                                }))
+                                .await;
                         }
                         let _ = events.send(child(ev)).await;
                     }
                 };
                 let both = async { tokio::join!(asked, told).0 };
-                self.sending_stops(both, Some((&task_id, &mine)), cancel).await
+                self.sending_stops(both, Some((&task_id, &mine)), cancel)
+                    .await
             }
-            None => self.sending_stops(ask.answer(id, &msg["request"], Some((events, cancel))), None, cancel).await,
+            None => {
+                self.sending_stops(
+                    ask.answer(id, &msg["request"], Some((events, cancel))),
+                    None,
+                    cancel,
+                )
+                .await
+            }
         };
         if msg.pointer("/request/subtype").and_then(Value::as_str) == Some("can_use_tool")
-            && answer.pointer("/response/response/behavior").and_then(Value::as_str) == Some("allow")
+            && answer
+                .pointer("/response/response/behavior")
+                .and_then(Value::as_str)
+                == Some("allow")
         {
             match msg.pointer("/request/tool_name").and_then(Value::as_str) {
                 Some("ExitPlanMode") => self.mode = "default".into(),
@@ -1732,7 +2279,12 @@ impl Proc {
     /// writing each stop of one agent handed over meanwhile (R-SUB-10).
     /// `mine` is the agent asking and its question's cancel: a stop of it,
     /// or the turn's interrupt, takes the question back.
-    async fn sending_stops<T>(&mut self, answering: impl std::future::Future<Output = T>, mine: Option<(&str, &tokio::sync::watch::Sender<bool>)>, cancel: &tokio::sync::watch::Receiver<bool>) -> T {
+    async fn sending_stops<T>(
+        &mut self,
+        answering: impl std::future::Future<Output = T>,
+        mine: Option<(&str, &tokio::sync::watch::Sender<bool>)>,
+        cancel: &tokio::sync::watch::Receiver<bool>,
+    ) -> T {
         tokio::pin!(answering);
         let mut turn = cancel.clone();
         let mut followed = mine.is_none();
@@ -1764,12 +2316,22 @@ impl Proc {
         if req["subtype"] != "can_use_tool" {
             return None;
         }
-        self.status.children().asker(req["agent_id"].as_str(), req["tool_use_id"].as_str())
+        self.status
+            .children()
+            .asker(req["agent_id"].as_str(), req["tool_use_id"].as_str())
     }
 
     /// Once the turn's `init` has come (`came_up`), what it said of an
     /// interrupt, in `said`.
-    async fn announce(&mut self, t: &Translator, said: &mut Option<(bool, bool)>, ask: &Answers, events: &Events, b: &Backend, instance: &str) -> Result<(), EngineError> {
+    async fn announce(
+        &mut self,
+        t: &Translator,
+        said: &mut Option<(bool, bool)>,
+        ask: &Answers,
+        events: &Events,
+        b: &Backend,
+        instance: &str,
+    ) -> Result<(), EngineError> {
         if said.is_some() {
             return Ok(());
         }
@@ -1782,7 +2344,14 @@ impl Proc {
     /// Claude Code's `init`: its mode taken, then the turn announced. What
     /// it says of an interrupt: whether one is acknowledged, and whether it
     /// can cancel the steering not read yet.
-    async fn came_up(&mut self, init: &Init, ask: &Answers, events: &Events, b: &Backend, instance: &str) -> Result<(bool, bool), EngineError> {
+    async fn came_up(
+        &mut self,
+        init: &Init,
+        ask: &Answers,
+        events: &Events,
+        b: &Backend,
+        instance: &str,
+    ) -> Result<(bool, bool), EngineError> {
         self.mode.clone_from(&init.permission_mode);
         // A mode looser than gruntas's — a setting, a
         // wrapper — is stopped before it runs anything.
@@ -1817,29 +2386,54 @@ impl Proc {
         let id = s("task_id");
         let status = self.status.clone();
         let mut agents = status.agents();
-        let ids = |a: &[Tracked]| a.iter().map(|t| t.agent.task_id.clone()).collect::<Vec<_>>();
+        let ids = |a: &[Tracked]| {
+            a.iter()
+                .map(|t| t.agent.task_id.clone())
+                .collect::<Vec<_>>()
+        };
         let before = ids(&agents);
         let mut done = None;
         match s("subtype") {
             "task_started" => {
-                if children::own(msg) && !id.is_empty() && !agents.iter().any(|t| t.agent.task_id == id) {
-                    let agent = BackendAgent { task_id: id.into(), description: s("description").into(), agent: Some(s("subagent_type").to_string()).filter(|a| !a.is_empty()) };
-                    agents.push(Tracked { agent, background: msg["is_backgrounded"] == true });
+                if children::own(msg)
+                    && !id.is_empty()
+                    && !agents.iter().any(|t| t.agent.task_id == id)
+                {
+                    let agent = BackendAgent {
+                        task_id: id.into(),
+                        description: s("description").into(),
+                        agent: Some(s("subagent_type").to_string()).filter(|a| !a.is_empty()),
+                    };
+                    agents.push(Tracked {
+                        agent,
+                        background: msg["is_backgrounded"] == true,
+                    });
                 }
             }
             "task_notification" => done = Some(s("status")),
             "task_updated" => {
-                let st = msg.pointer("/patch/status").and_then(Value::as_str).unwrap_or_default();
+                let st = msg
+                    .pointer("/patch/status")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
                 if !matches!(st, "" | "pending" | "running") {
                     done = Some(st);
                 }
             }
             "background_tasks_changed" => {
-                let listed: Vec<&str> = msg["tasks"].as_array().map(|a| a.iter().filter_map(|t| t["task_id"].as_str()).collect()).unwrap_or_default();
-                let (kept, gone): (Vec<Tracked>, Vec<Tracked>) = agents.drain(..).partition(|t| !t.background || listed.contains(&t.agent.task_id.as_str()));
+                let listed: Vec<&str> = msg["tasks"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|t| t["task_id"].as_str()).collect())
+                    .unwrap_or_default();
+                let (kept, gone): (Vec<Tracked>, Vec<Tracked>) = agents
+                    .drain(..)
+                    .partition(|t| !t.background || listed.contains(&t.agent.task_id.as_str()));
                 *agents = kept;
                 for t in gone {
-                    self.finished = Some(format!("background agent “{}” finished", t.agent.description));
+                    self.finished = Some(format!(
+                        "background agent “{}” finished",
+                        t.agent.description
+                    ));
                     self.armed = true;
                     self.ended.push(t.agent);
                 }
@@ -1853,7 +2447,11 @@ impl Proc {
             // Its end in words, for the turn Claude Code begins to answer it.
             let what = match gone {
                 Some(t) => t.background.then_some(t.agent.description),
-                None => self.ended.iter().find(|a| a.task_id == id).map(|a| a.description.clone()),
+                None => self
+                    .ended
+                    .iter()
+                    .find(|a| a.task_id == id)
+                    .map(|a| a.description.clone()),
             };
             if let Some(d) = what {
                 self.finished = Some(format!("background agent “{d}” {st}"));
@@ -1881,7 +2479,10 @@ impl Proc {
             }
             return;
         }
-        match (msg["type"].as_str().unwrap_or_default(), msg["subtype"].as_str().unwrap_or_default()) {
+        match (
+            msg["type"].as_str().unwrap_or_default(),
+            msg["subtype"].as_str().unwrap_or_default(),
+        ) {
             // A turn begins with `init`, and one after an agent finished is
             // Claude Code answering it. One with nothing finished is kept
             // aside: Claude Code sends some between turns that no turn
@@ -1930,14 +2531,20 @@ impl Proc {
     }
 }
 
-
 /// When `msg` answers the interrupt (`receipt`): once acknowledged, the
 /// result is waited for the full grace (`deadline`). Between a result and
 /// the turn that reads the steering (`grace`), no other result is coming,
 /// since the interrupt cancelled that turn's input: the turn ends at the
 /// result it had, returned.
-fn receipted(msg: &Value, receipt: &mut Option<String>, grace: &mut Option<(tokio::time::Instant, stream::Outcome)>, deadline: &mut Option<tokio::time::Instant>) -> Option<stream::Outcome> {
-    if receipt.is_none() || msg.pointer("/response/request_id").and_then(Value::as_str) != receipt.as_deref() {
+fn receipted(
+    msg: &Value,
+    receipt: &mut Option<String>,
+    grace: &mut Option<(tokio::time::Instant, stream::Outcome)>,
+    deadline: &mut Option<tokio::time::Instant>,
+) -> Option<stream::Outcome> {
+    if receipt.is_none()
+        || msg.pointer("/response/request_id").and_then(Value::as_str) != receipt.as_deref()
+    {
         return None;
     }
     *receipt = None;
@@ -1946,8 +2553,18 @@ fn receipted(msg: &Value, receipt: &mut Option<String>, grace: &mut Option<(toki
 }
 
 /// Why a turn Claude Code ended without success failed.
-fn failed(result: &stream::Outcome, limit: Option<&crate::protocol::LimitStatus>, instance: &str) -> EngineError {
-    let said = if !result.text.trim().is_empty() { result.text.trim().to_string() } else if !result.errors.is_empty() { result.errors.join("; ") } else { result.subtype.clone() };
+fn failed(
+    result: &stream::Outcome,
+    limit: Option<&crate::protocol::LimitStatus>,
+    instance: &str,
+) -> EngineError {
+    let said = if !result.text.trim().is_empty() {
+        result.text.trim().to_string()
+    } else if !result.errors.is_empty() {
+        result.errors.join("; ")
+    } else {
+        result.subtype.clone()
+    };
     let lower = said.to_lowercase();
     // The account's plan limit, or the API's rate limit: what a switch to
     // another instance answers (R-INST-7), with when it lifts.
@@ -1956,16 +2573,38 @@ fn failed(result: &stream::Outcome, limit: Option<&crate::protocol::LimitStatus>
     // event, the API's status, its own error list — never the model's
     // words, which a prompt can make say anything.
     let errors = result.errors.join(" ").to_lowercase();
-    if rejected.is_some() || result.api_status == Some(429) || errors.contains("usage limit") || errors.contains("limit reached") || errors.contains("rate limit") {
-        let resets = rejected.and_then(|l| l.resets_at_ms).or_else(|| limit.and_then(|l| l.resets_at_ms));
-        let until = resets.map(|ms| format!(" until {}", crate::host::clock(ms))).unwrap_or_default();
-        return EngineError::new("rate_limited", format!("Claude Code on {instance} is limited{until} ({said}){CONTINUE_HINT}")).with_status(result.api_status.unwrap_or(429)).with_resets(resets);
+    if rejected.is_some()
+        || result.api_status == Some(429)
+        || errors.contains("usage limit")
+        || errors.contains("limit reached")
+        || errors.contains("rate limit")
+    {
+        let resets = rejected
+            .and_then(|l| l.resets_at_ms)
+            .or_else(|| limit.and_then(|l| l.resets_at_ms));
+        let until = resets
+            .map(|ms| format!(" until {}", crate::host::clock(ms)))
+            .unwrap_or_default();
+        return EngineError::new(
+            "rate_limited",
+            format!("Claude Code on {instance} is limited{until} ({said}){CONTINUE_HINT}"),
+        )
+        .with_status(result.api_status.unwrap_or(429))
+        .with_resets(resets);
     }
-    if lower.contains("/login") || lower.contains("not logged in") || lower.contains("invalid api key") || result.api_status == Some(401) {
+    if lower.contains("/login")
+        || lower.contains("not logged in")
+        || lower.contains("invalid api key")
+        || result.api_status == Some(401)
+    {
         let add = crate::connect::connect_command(instance, "claude-code");
         return EngineError::new("not_authenticated", format!("Claude Code is not signed in for the {instance} instance ({said}) — sign in with `{add}`, which runs Claude's own login")).with_status(401);
     }
-    EngineError::new("backend_failed", format!("Claude Code could not finish the turn: {said}")).with_status(result.api_status.unwrap_or(0))
+    EngineError::new(
+        "backend_failed",
+        format!("Claude Code could not finish the turn: {said}"),
+    )
+    .with_status(result.api_status.unwrap_or(0))
 }
 
 /// What the translator still holds, sent on as the turn ends.
@@ -1984,23 +2623,59 @@ async fn forward(events: &Events, out: Vec<EngineEvent>) {
 /// A note of gruntas's in the turn, as a `userText` item.
 async fn note(events: &Events, text: String) {
     let item_id = gruntas_store::new_id();
-    let _ = events.send(EngineEvent::ItemStarted { item_id: item_id.clone(), kind: ItemKind::UserText }).await;
-    let _ = events.send(EngineEvent::ItemCompleted { item_id, item: Item::user(text) }).await;
+    let _ = events
+        .send(EngineEvent::ItemStarted {
+            item_id: item_id.clone(),
+            kind: ItemKind::UserText,
+        })
+        .await;
+    let _ = events
+        .send(EngineEvent::ItemCompleted {
+            item_id,
+            item: Item::user(text),
+        })
+        .await;
 }
 
 /// The turn's context and the Claude session behind it, from `init`.
-async fn announce(events: &Events, init: &Init, b: &Backend, instance: &str) -> Result<(), EngineError> {
+async fn announce(
+    events: &Events,
+    init: &Init,
+    b: &Backend,
+    instance: &str,
+) -> Result<(), EngineError> {
     let bridged = bridge::definitions();
     let tools = init
         .tools
         .iter()
-        .map(|name| bridged.iter().find(|d| &d.name == name).cloned().unwrap_or_else(|| ToolDefinition { name: name.clone(), description: String::new(), input_schema: json!({}), grammar: None }))
+        .map(|name| {
+            bridged
+                .iter()
+                .find(|d| &d.name == name)
+                .cloned()
+                .unwrap_or_else(|| ToolDefinition {
+                    name: name.clone(),
+                    description: String::new(),
+                    input_schema: json!({}),
+                    grammar: None,
+                })
+        })
         .collect();
-    let _ = events.send(EngineEvent::Context { system: SYSTEM_NOTE.into(), tools }).await;
+    let _ = events
+        .send(EngineEvent::Context {
+            system: SYSTEM_NOTE.into(),
+            tools,
+        })
+        .await;
     if let Some((_, status)) = init.mcp_servers.iter().find(|(n, _)| n == bridge::SERVER)
         && status != "connected"
     {
-        return Err(EngineError::new("backend_failed", format!("Claude Code on {instance} did not connect gruntas's tools (the gruntas MCP server is {status})")));
+        return Err(EngineError::new(
+            "backend_failed",
+            format!(
+                "Claude Code on {instance} did not connect gruntas's tools (the gruntas MCP server is {status})"
+            ),
+        ));
     }
     let billing = match init.api_key_source.as_str() {
         "" => None,
@@ -2009,9 +2684,24 @@ async fn announce(events: &Events, init: &Init, b: &Backend, instance: &str) -> 
     };
     // A session id is joined to a path only when it is one (a UUID's
     // characters): the vendor's output is not trusted to name a file.
-    let transcript = crate::handoff::valid_session_id(&init.session_id).then(|| b.home.as_ref().map(|h| transcript_path(h, &init.cwd, &init.session_id).display().to_string())).flatten();
+    let transcript = crate::handoff::valid_session_id(&init.session_id)
+        .then(|| {
+            b.home.as_ref().map(|h| {
+                transcript_path(h, &init.cwd, &init.session_id)
+                    .display()
+                    .to_string()
+            })
+        })
+        .flatten();
     if !init.session_id.is_empty() {
-        let _ = events.send(EngineEvent::BackendSession { backend: BACKEND.into(), session_id: init.session_id.clone(), transcript, billing }).await;
+        let _ = events
+            .send(EngineEvent::BackendSession {
+                backend: BACKEND.into(),
+                session_id: init.session_id.clone(),
+                transcript,
+                billing,
+            })
+            .await;
     }
     Ok(())
 }
@@ -2021,16 +2711,42 @@ mod tests {
     use super::*;
 
     #[tokio::test(flavor = "current_thread")]
-    async fn ask_user_question_is_the_persons_to_answer_and_their_answers_ride_back_in_updated_input() {
+    async fn ask_user_question_is_the_persons_to_answer_and_their_answers_ride_back_in_updated_input()
+     {
         use crate::protocol::{ApprovalDecision, QuestionAnswer};
         let approvals = permissions::Approvals::default();
-        let gate = Gate::new(permissions::Policy::modes_only(Path::new("/repo")), PermissionMode::Plan, Default::default(), Some(approvals.clone()), None, "s", "t");
-        let ask = Answers { session_id: "s".into(), turn_id: "t".into(), model: ModelRef { instance: "claude:me".into(), model: "claude-opus-5-5".into() }, cwd: PathBuf::from("/repo"), mode: PermissionMode::Plan, gruntas_version: "test".into(), gate, evidence: None, mcp: Arc::default(), approved: Arc::default(), session_dir: PathBuf::new(), images: Arc::default() };
+        let gate = Gate::new(
+            permissions::Policy::modes_only(Path::new("/repo")),
+            PermissionMode::Plan,
+            Default::default(),
+            Some(approvals.clone()),
+            None,
+            "s",
+            "t",
+        );
+        let ask = Answers {
+            session_id: "s".into(),
+            turn_id: "t".into(),
+            model: ModelRef {
+                instance: "claude:me".into(),
+                model: "claude-opus-5-5".into(),
+            },
+            cwd: PathBuf::from("/repo"),
+            mode: PermissionMode::Plan,
+            gruntas_version: "test".into(),
+            gate,
+            evidence: None,
+            mcp: Arc::default(),
+            approved: Arc::default(),
+            session_dir: PathBuf::new(),
+            images: Arc::default(),
+        };
         let input = json!({"questions": [
             {"question": "Which database?", "header": "DB", "multiSelect": false, "options": [{"label": "Postgres", "description": "x"}, {"label": "SQLite", "description": "y"}]},
             {"question": "Which tests?", "header": "Tests", "multiSelect": true, "options": [{"label": "unit", "description": ""}, {"label": "e2e", "description": ""}]},
         ]});
-        let req = json!({"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": input});
+        let req =
+            json!({"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": input});
         let (tx, mut rx) = mpsc::channel(8);
         let (_c, cancel) = tokio::sync::watch::channel(false);
         let answering = approvals.clone();
@@ -2039,9 +2755,31 @@ mod tests {
             while let Some(ev) = rx.recv().await {
                 if let EngineEvent::Approval(req) = ev {
                     // Asked in plan mode too: a question changes nothing.
-                    let answers = vec![QuestionAnswer { id: "Which database?".into(), picked: vec![], text: Some("DuckDB".into()) }, QuestionAnswer { id: "Which tests?".into(), picked: vec!["unit".into(), "e2e".into()], text: None }];
-                    let decision = if n == 0 { ApprovalDecision::Allow } else { ApprovalDecision::Deny };
-                    answering.answer("s", &req.request_id, decision, if n == 0 { answers } else { vec![] }).unwrap();
+                    let answers = vec![
+                        QuestionAnswer {
+                            id: "Which database?".into(),
+                            picked: vec![],
+                            text: Some("DuckDB".into()),
+                        },
+                        QuestionAnswer {
+                            id: "Which tests?".into(),
+                            picked: vec!["unit".into(), "e2e".into()],
+                            text: None,
+                        },
+                    ];
+                    let decision = if n == 0 {
+                        ApprovalDecision::Allow
+                    } else {
+                        ApprovalDecision::Deny
+                    };
+                    answering
+                        .answer(
+                            "s",
+                            &req.request_id,
+                            decision,
+                            if n == 0 { answers } else { vec![] },
+                        )
+                        .unwrap();
                     n += 1;
                 }
             }
@@ -2049,40 +2787,123 @@ mod tests {
         let got = ask.answer("r1", &req, Some((&tx, &cancel))).await;
         let r = &got["response"]["response"];
         assert_eq!(r["behavior"], "allow", "{got}");
-        assert_eq!(r["updatedInput"]["answers"], json!({"Which database?": "DuckDB", "Which tests?": "unit, e2e"}));
-        assert_eq!(r["updatedInput"]["questions"], input["questions"], "its questions as Claude Code sent them");
+        assert_eq!(
+            r["updatedInput"]["answers"],
+            json!({"Which database?": "DuckDB", "Which tests?": "unit, e2e"})
+        );
+        assert_eq!(
+            r["updatedInput"]["questions"], input["questions"],
+            "its questions as Claude Code sent them"
+        );
         let declined = ask.answer("r2", &req, Some((&tx, &cancel))).await;
-        assert_eq!((declined["response"]["response"]["behavior"].as_str(), declined["response"]["response"]["message"].as_str()), (Some("deny"), Some(permissions::DECLINED)));
+        assert_eq!(
+            (
+                declined["response"]["response"]["behavior"].as_str(),
+                declined["response"]["response"]["message"].as_str()
+            ),
+            (Some("deny"), Some(permissions::DECLINED))
+        );
         // Between turns nobody is asked.
         let idle = ask.answer("r3", &req, None).await;
-        assert_eq!(idle["response"]["response"]["message"], permissions::NOBODY_TO_ASK);
+        assert_eq!(
+            idle["response"]["response"]["message"],
+            permissions::NOBODY_TO_ASK
+        );
     }
 
     #[test]
     fn r_back_1_the_process_is_launched_with_the_stream_json_protocol_and_gruntas_mcp_server() {
-        let l = Launch { model: "haiku".into(), resume: Some("cc-1".into()), effort: Some("high"), plan: false, disallowed: Vec::new(), mcp: Vec::new() };
+        let l = Launch {
+            model: "haiku".into(),
+            resume: Some("cc-1".into()),
+            effort: Some("high"),
+            plan: false,
+            disallowed: Vec::new(),
+            mcp: Vec::new(),
+        };
         let a = args(&l, &["--add-dir".into(), "/x".into()]);
         let s = a.join(" ");
         assert!(s.starts_with("-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --replay-user-messages --permission-prompt-tool stdio --mcp-config "), "{s}");
-        let rest = format!("--strict-mcp-config --settings {SETTINGS} --model haiku --resume cc-1 --effort high --permission-mode default --add-dir /x");
-        assert!(s.contains(&format!(r#"{{"mcpServers":{{"gruntas":{{"name":"gruntas","type":"sdk"}}}}}} {rest}"#)) || s.contains(&format!(r#"{{"mcpServers":{{"gruntas":{{"type":"sdk","name":"gruntas"}}}}}} {rest}"#)), "{s}");
+        let rest = format!(
+            "--strict-mcp-config --settings {SETTINGS} --model haiku --resume cc-1 --effort high --permission-mode default --add-dir /x"
+        );
+        assert!(
+            s.contains(&format!(
+                r#"{{"mcpServers":{{"gruntas":{{"name":"gruntas","type":"sdk"}}}}}} {rest}"#
+            )) || s.contains(&format!(
+                r#"{{"mcpServers":{{"gruntas":{{"type":"sdk","name":"gruntas"}}}}}} {rest}"#
+            )),
+            "{s}"
+        );
         // Commits and pull requests made through Claude Code carry no Claude attribution.
         let settings: Value = serde_json::from_str(SETTINGS).unwrap();
-        assert_eq!(settings, json!({"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": false}));
-        assert!(s.contains("--permission-mode default --add-dir"), "the mode is always named, so settings cannot loosen it: {s}");
-        assert!(args(&Launch { plan: true, resume: None, effort: None, ..l.clone() }, &[]).join(" ").ends_with("--model haiku --permission-mode plan"));
+        assert_eq!(
+            settings,
+            json!({"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": false})
+        );
+        assert!(
+            s.contains("--permission-mode default --add-dir"),
+            "the mode is always named, so settings cannot loosen it: {s}"
+        );
+        assert!(
+            args(
+                &Launch {
+                    plan: true,
+                    resume: None,
+                    effort: None,
+                    ..l.clone()
+                },
+                &[]
+            )
+            .join(" ")
+            .ends_with("--model haiku --permission-mode plan")
+        );
         // R-PERM-1: gruntas's deny rules reach what Claude Code allows by itself.
-        let denied = args(&Launch { disallowed: vec!["Bash(rm:*)".into(), "Read(.env)".into()], ..l }, &[]).join(" ");
-        assert!(denied.contains("--disallowedTools Bash(rm:*) Read(.env) --permission-mode default"), "{denied}");
+        let denied = args(
+            &Launch {
+                disallowed: vec!["Bash(rm:*)".into(), "Read(.env)".into()],
+                ..l
+            },
+            &[],
+        )
+        .join(" ");
+        assert!(
+            denied.contains("--disallowedTools Bash(rm:*) Read(.env) --permission-mode default"),
+            "{denied}"
+        );
         let mut p = permissions::Policy::modes_only(Path::new("/repo"));
-        p.loaded.rules.push((permissions::Kind::Deny, permissions::rules::parse("Bash(rm:*)", "test", Path::new("/repo")).unwrap()));
+        p.loaded.rules.push((
+            permissions::Kind::Deny,
+            permissions::rules::parse("Bash(rm:*)", "test", Path::new("/repo")).unwrap(),
+        ));
         let gate = |m| Gate::new(p.clone(), m, Default::default(), None, None, "s", "t");
-        assert_eq!(disallowed(&gate(PermissionMode::BypassPermissions)), ["Bash(rm:*)"]);
-        assert!(disallowed(&gate(PermissionMode::Unhinged)).is_empty(), "unhinged starts Claude Code without gruntas's deny rules");
-        assert!(looser_than("bypassPermissions", PermissionMode::AcceptEdits) && looser_than("acceptEdits", PermissionMode::Default) && looser_than("auto", PermissionMode::AcceptEdits));
-        assert!(looser_than("default", PermissionMode::Plan) && looser_than("somethingNew", PermissionMode::AcceptEdits));
-        assert!(!looser_than("default", PermissionMode::Default) && !looser_than("plan", PermissionMode::Plan) && !looser_than("bypassPermissions", PermissionMode::BypassPermissions) && !looser_than("bypassPermissions", PermissionMode::Unhinged));
-        assert_eq!([Effort::None, Effort::Medium, Effort::Max].map(effort_level), ["low", "medium", "max"]);
+        assert_eq!(
+            disallowed(&gate(PermissionMode::BypassPermissions)),
+            ["Bash(rm:*)"]
+        );
+        assert!(
+            disallowed(&gate(PermissionMode::Unhinged)).is_empty(),
+            "unhinged starts Claude Code without gruntas's deny rules"
+        );
+        assert!(
+            looser_than("bypassPermissions", PermissionMode::AcceptEdits)
+                && looser_than("acceptEdits", PermissionMode::Default)
+                && looser_than("auto", PermissionMode::AcceptEdits)
+        );
+        assert!(
+            looser_than("default", PermissionMode::Plan)
+                && looser_than("somethingNew", PermissionMode::AcceptEdits)
+        );
+        assert!(
+            !looser_than("default", PermissionMode::Default)
+                && !looser_than("plan", PermissionMode::Plan)
+                && !looser_than("bypassPermissions", PermissionMode::BypassPermissions)
+                && !looser_than("bypassPermissions", PermissionMode::Unhinged)
+        );
+        assert_eq!(
+            [Effort::None, Effort::Medium, Effort::Max].map(effort_level),
+            ["low", "medium", "max"]
+        );
     }
 
     #[test]
@@ -2090,41 +2911,157 @@ mod tests {
         let cwd = std::env::temp_dir().join(format!("gruntas-approve-{}", std::process::id()));
         std::fs::create_dir_all(&cwd).unwrap();
         let cwd = cwd.canonicalize().unwrap();
-        let judge = |m, t: &str, i: &Value, protected: &[PathBuf]| crate::permissions::judge(m, Ok(call_of(t, i, &cwd)), &cwd, protected);
+        let judge = |m, t: &str, i: &Value, protected: &[PathBuf]| {
+            crate::permissions::judge(m, Ok(call_of(t, i, &cwd)), &cwd, protected)
+        };
         let approve = |m, t: &str, i: &Value| judge(m, t, i, &[]);
         let d = PermissionMode::Default;
         assert!(approve(d, "mcp__gruntas__session_info", &json!({})).is_ok());
         assert!(approve(d, "Read", &json!({"file_path": "README.md"})).is_ok());
-        assert!(approve(d, "Read", &json!({"file_path": "/etc/passwd"})).unwrap_err().contains("outside the working directory"));
-        assert!(approve(d, "Edit", &json!({"file_path": "a.txt"})).unwrap_err().contains("default mode"));
-        assert!(approve(PermissionMode::AcceptEdits, "Edit", &json!({"file_path": "a.txt"})).is_ok());
-        assert!(approve(PermissionMode::AcceptEdits, "Write", &json!({"file_path": ".git/config"})).unwrap_err().contains(".git"));
-        assert!(approve(PermissionMode::AcceptEdits, "Bash", &json!({"command": "ls"})).unwrap_err().contains("runs a command"));
-        assert!(approve(PermissionMode::BypassPermissions, "Bash", &json!({"command": "ls"})).is_ok());
-        assert!(approve(d, "WebFetch", &json!({"url": "https://x"})).is_err(), "a fetch is asked about");
-        assert!(approve(d, "SomethingNew", &json!({})).is_err(), "and so is a tool this build does not know");
-        assert!(approve(PermissionMode::Plan, "Write", &json!({"file_path": "a.txt"})).unwrap_err().contains("plan mode"));
+        assert!(
+            approve(d, "Read", &json!({"file_path": "/etc/passwd"}))
+                .unwrap_err()
+                .contains("outside the working directory")
+        );
+        assert!(
+            approve(d, "Edit", &json!({"file_path": "a.txt"}))
+                .unwrap_err()
+                .contains("default mode")
+        );
+        assert!(
+            approve(
+                PermissionMode::AcceptEdits,
+                "Edit",
+                &json!({"file_path": "a.txt"})
+            )
+            .is_ok()
+        );
+        assert!(
+            approve(
+                PermissionMode::AcceptEdits,
+                "Write",
+                &json!({"file_path": ".git/config"})
+            )
+            .unwrap_err()
+            .contains(".git")
+        );
+        assert!(
+            approve(
+                PermissionMode::AcceptEdits,
+                "Bash",
+                &json!({"command": "ls"})
+            )
+            .unwrap_err()
+            .contains("runs a command")
+        );
+        assert!(
+            approve(
+                PermissionMode::BypassPermissions,
+                "Bash",
+                &json!({"command": "ls"})
+            )
+            .is_ok()
+        );
+        assert!(
+            approve(d, "WebFetch", &json!({"url": "https://x"})).is_err(),
+            "a fetch is asked about"
+        );
+        assert!(
+            approve(d, "SomethingNew", &json!({})).is_err(),
+            "and so is a tool this build does not know"
+        );
+        assert!(
+            approve(
+                PermissionMode::Plan,
+                "Write",
+                &json!({"file_path": "a.txt"})
+            )
+            .unwrap_err()
+            .contains("plan mode")
+        );
         // A glob that names another directory is judged like a path.
-        assert!(approve(d, "Glob", &json!({"pattern": "/etc/**/*.conf"})).unwrap_err().contains("outside the working directory"));
-        assert!(approve(d, "Grep", &json!({"pattern": "x", "glob": "/root/*"})).unwrap_err().contains("outside the working directory"));
-        assert!(approve(d, "Glob", &json!({"pattern": "**/*.rs"})).is_ok() && approve(d, "Grep", &json!({"pattern": "/etc/"})).is_ok(), "a relative glob, and grep's regex, are not paths");
-        assert!(approve(d, "Glob", &json!({"pattern": format!("{}/src/**", cwd.display())})).is_ok());
-        assert!(approve(PermissionMode::BypassPermissions, "Glob", &json!({"pattern": "/etc/*"})).is_ok());
+        assert!(
+            approve(d, "Glob", &json!({"pattern": "/etc/**/*.conf"}))
+                .unwrap_err()
+                .contains("outside the working directory")
+        );
+        assert!(
+            approve(d, "Grep", &json!({"pattern": "x", "glob": "/root/*"}))
+                .unwrap_err()
+                .contains("outside the working directory")
+        );
+        assert!(
+            approve(d, "Glob", &json!({"pattern": "**/*.rs"})).is_ok()
+                && approve(d, "Grep", &json!({"pattern": "/etc/"})).is_ok(),
+            "a relative glob, and grep's regex, are not paths"
+        );
+        assert!(
+            approve(
+                d,
+                "Glob",
+                &json!({"pattern": format!("{}/src/**", cwd.display())})
+            )
+            .is_ok()
+        );
+        assert!(
+            approve(
+                PermissionMode::BypassPermissions,
+                "Glob",
+                &json!({"pattern": "/etc/*"})
+            )
+            .is_ok()
+        );
         // R-BACK-6's other half: an edit that would make Claude Code run
         // something — its settings, hooks, agents — needs a person's say.
         let ae = PermissionMode::AcceptEdits;
-        for f in [".claude/settings.json", ".claude/settings.local.json", ".claude/agents/x.md", "sub/.claude/hooks/h.sh", ".Claude/settings.json", ".CLAUDE./agents/a.md", ".claude /settings.json", ".gruntas/config.json"] {
+        for f in [
+            ".claude/settings.json",
+            ".claude/settings.local.json",
+            ".claude/agents/x.md",
+            "sub/.claude/hooks/h.sh",
+            ".Claude/settings.json",
+            ".CLAUDE./agents/a.md",
+            ".claude /settings.json",
+            ".gruntas/config.json",
+        ] {
             let e = approve(ae, "Write", &json!({"file_path": f})).unwrap_err();
             assert!(e.contains(".claude") || e.contains(".gruntas"), "{f}: {e}");
         }
         let config = cwd.join("cc-config");
         std::fs::create_dir_all(&config).unwrap();
-        let err = judge(ae, "Edit", &json!({"file_path": config.join("settings.json").display().to_string()}), std::slice::from_ref(&config)).unwrap_err();
+        let err = judge(
+            ae,
+            "Edit",
+            &json!({"file_path": config.join("settings.json").display().to_string()}),
+            std::slice::from_ref(&config),
+        )
+        .unwrap_err();
         assert!(err.contains("settings decide what runs"), "{err}");
-        assert!(approve(ae, "Edit", &json!({"file_path": ".GIT/config"})).unwrap_err().contains(".git"));
-        let err = judge(ae, "Write", &json!({"file_path": cwd.join("CC-Config/settings.json").display().to_string()}), std::slice::from_ref(&config)).unwrap_err();
-        assert!(err.contains("settings decide what runs"), "the config directory in another case: {err}");
-        assert!(judge(PermissionMode::BypassPermissions, "Write", &json!({"file_path": ".claude/settings.json"}), &[config]).is_ok());
+        assert!(
+            approve(ae, "Edit", &json!({"file_path": ".GIT/config"}))
+                .unwrap_err()
+                .contains(".git")
+        );
+        let err = judge(
+            ae,
+            "Write",
+            &json!({"file_path": cwd.join("CC-Config/settings.json").display().to_string()}),
+            std::slice::from_ref(&config),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("settings decide what runs"),
+            "the config directory in another case: {err}"
+        );
+        assert!(
+            judge(
+                PermissionMode::BypassPermissions,
+                "Write",
+                &json!({"file_path": ".claude/settings.json"}),
+                &[config]
+            )
+            .is_ok()
+        );
         let _ = std::fs::remove_dir_all(&cwd);
     }
 
@@ -2139,12 +3076,21 @@ mod tests {
         // A shutdown asked for is told too: the transcript is closed.
         assert!(status.clear_telling(SHUT_DOWN, Some(&tell)));
         let told = told.lock().unwrap();
-        assert!(matches!(told.last(), Some(EngineEvent::BackendChildEnded { task_id, status: crate::protocol::ChildState::Interrupted, error: Some(e) }) if task_id == "a1" && e == SHUT_DOWN), "{told:?}");
-        assert!(!status.clear_telling(SHUT_DOWN, Some(&tell)), "nothing left to end");
+        assert!(
+            matches!(told.last(), Some(EngineEvent::BackendChildEnded { task_id, status: crate::protocol::ChildState::Interrupted, error: Some(e) }) if task_id == "a1" && e == SHUT_DOWN),
+            "{told:?}"
+        );
+        assert!(
+            !status.clear_telling(SHUT_DOWN, Some(&tell)),
+            "nothing left to end"
+        );
         // After a turn, the reason is how the turn did.
         assert_eq!(stopped_why(&Ok(TurnEnd::Interrupted)), INTERRUPTED);
         assert_eq!(stopped_why(&Ok(TurnEnd::Completed)), EXITED);
-        assert_eq!(stopped_why(&Err(EngineError::new("backend_failed", "x"))), FAILED);
+        assert_eq!(
+            stopped_why(&Err(EngineError::new("backend_failed", "x"))),
+            FAILED
+        );
     }
 
     /// R-SUB-10: a stop's answer is waited for from when it was written,
@@ -2173,7 +3119,10 @@ mod tests {
             drop(ask.done);
         });
         assert!(stop_answer(&status, "a1", grace).await.is_ok());
-        assert!(stop_answer(&status, "a1", grace).await.is_ok(), "written, and not answered: taken");
+        assert!(
+            stop_answer(&status, "a1", grace).await.is_ok(),
+            "written, and not answered: taken"
+        );
         process.abort();
         // Handed over, never written: not sent.
         let (tx, _rx) = mpsc::unbounded_channel();
@@ -2182,17 +3131,31 @@ mod tests {
         assert!(e.message.contains("so it was not sent"), "{e}");
         // No process.
         *status.stopper() = None;
-        assert!(stop_answer(&status, "a1", grace).await.unwrap_err().message.contains("its process is not running"));
+        assert!(
+            stop_answer(&status, "a1", grace)
+                .await
+                .unwrap_err()
+                .message
+                .contains("its process is not running")
+        );
     }
 
     #[test]
     fn r_back_5_the_transcript_is_found_where_claude_code_keeps_it() {
         let home = std::env::temp_dir().join(format!("gruntas-transcript-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
-        assert_eq!(transcript_path(&home, "/tmp/a.b/c", "s1"), home.join("projects/-tmp-a-b-c/s1.jsonl"), "where it will be");
+        assert_eq!(
+            transcript_path(&home, "/tmp/a.b/c", "s1"),
+            home.join("projects/-tmp-a-b-c/s1.jsonl"),
+            "where it will be"
+        );
         std::fs::create_dir_all(home.join("projects/-shortened-123")).unwrap();
         std::fs::write(home.join("projects/-shortened-123/s2.jsonl"), "").unwrap();
-        assert_eq!(transcript_path(&home, "/a/very/long/path", "s2"), home.join("projects/-shortened-123/s2.jsonl"), "or where it is");
+        assert_eq!(
+            transcript_path(&home, "/a/very/long/path", "s2"),
+            home.join("projects/-shortened-123/s2.jsonl"),
+            "or where it is"
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 }

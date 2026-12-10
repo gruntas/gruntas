@@ -32,14 +32,17 @@
 //! no background job (R-HOST-1), so nothing stays resident when unused; run
 //! as a service it has no window and stays.
 
+use super::outbox::{self, Caps, Out, Outbox, Pushed};
+use super::registry::Registry;
+use super::replay::{self, Tail};
+use super::tasks::{Tasks, activity_session};
 use crate::engine::EngineError;
 use crate::host::{Host, HostConfig};
 use crate::log;
-use super::outbox::{self, Caps, Out, Outbox, Pushed};
-use super::registry::Registry;
-use super::tasks::{activity_session, Tasks};
-use super::replay::{self, Tail};
-use crate::protocol::{Activity, ClientFrame, Command, ErrorInfo, HostSession, HostStatus, LogBody, ServerFrame, StreamLine, PROTOCOL_VERSION};
+use crate::protocol::{
+    Activity, ClientFrame, Command, ErrorInfo, HostSession, HostStatus, LogBody, PROTOCOL_VERSION,
+    ServerFrame, StreamLine,
+};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
@@ -48,7 +51,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::{Notify, mpsc};
 
 pub struct Options {
     pub socket: PathBuf,
@@ -110,22 +113,50 @@ pub struct Options {
 }
 
 /// Reads the person's accounts, with their ladder, as they are now.
-pub type Accounts = std::sync::Arc<dyn Fn() -> Result<crate::instances::Registry, String> + Send + Sync>;
+pub type Accounts =
+    std::sync::Arc<dyn Fn() -> Result<crate::instances::Registry, String> + Send + Sync>;
 
 /// Each attended launched session in `sessions` whose account now runs
 /// low (`attended::due`): its next account queued, and the session told
 /// through its inbox. Blocking: file reads and writes.
 #[allow(clippy::too_many_arguments)]
-fn tell_next(daemon: &Path, accounts: &Accounts, before: &crate::usage::Data, after: &crate::usage::Data, login: &str, windows: &[crate::protocol::UsageWindow], sessions: &[crate::protocol::Registration], now: i64) {
+fn tell_next(
+    daemon: &Path,
+    accounts: &Accounts,
+    before: &crate::usage::Data,
+    after: &crate::usage::Data,
+    login: &str,
+    windows: &[crate::protocol::UsageWindow],
+    sessions: &[crate::protocol::Registration],
+    now: i64,
+) {
     let registry = match accounts() {
         Ok(r) => r,
         Err(e) => return eprintln!("the accounts could not be read to pick the next one: {e}"),
     };
-    for (pid, next, limited) in crate::attended::due(daemon, before, after, login, windows, sessions, &registry, now) {
-        let told = crate::attended::offer(daemon, pid, &next).and_then(|new| if new { crate::sync::god::inbox::notify(daemon, &next.session, &crate::attended::notice(&next, limited, registry.ladder.key_cap_usd)) } else { Ok(()) });
+    for (pid, next, limited) in crate::attended::due(
+        daemon, before, after, login, windows, sessions, &registry, now,
+    ) {
+        let told = crate::attended::offer(daemon, pid, &next).and_then(|new| {
+            if new {
+                crate::sync::god::inbox::notify(
+                    daemon,
+                    &next.session,
+                    &crate::attended::notice(&next, limited, registry.ladder.key_cap_usd),
+                )
+            } else {
+                Ok(())
+            }
+        });
         match told {
-            Ok(()) => eprintln!("session {} runs low: /exit continues it on {}", next.session, next.account),
-            Err(e) => eprintln!("session {} runs low, but its next account could not be queued: {e}", next.session),
+            Ok(()) => eprintln!(
+                "session {} runs low: /exit continues it on {}",
+                next.session, next.account
+            ),
+            Err(e) => eprintln!(
+                "session {} runs low, but its next account could not be queued: {e}",
+                next.session
+            ),
         }
     }
 }
@@ -139,7 +170,26 @@ pub struct TurnEvent {
 
 impl Default for Options {
     fn default() -> Options {
-        Options { socket: PathBuf::new(), idle: Some(super::DEFAULT_IDLE), gruntas_version: String::new(), websocket: None, heartbeat: super::ws::HEARTBEAT, caps: Caps::default(), replay_cap: replay::CAP, lateness: None, kick: None, turns: None, bridged: None, introductions: None, usage: None, accounts: None, cross: None, mode: None, announced: None, service_start: None }
+        Options {
+            socket: PathBuf::new(),
+            idle: Some(super::DEFAULT_IDLE),
+            gruntas_version: String::new(),
+            websocket: None,
+            heartbeat: super::ws::HEARTBEAT,
+            caps: Caps::default(),
+            replay_cap: replay::CAP,
+            lateness: None,
+            kick: None,
+            turns: None,
+            bridged: None,
+            introductions: None,
+            usage: None,
+            accounts: None,
+            cross: None,
+            mode: None,
+            announced: None,
+            service_start: None,
+        }
     }
 }
 
@@ -164,9 +214,14 @@ pub fn run(opts: Options, factory: Factory) -> Result<(), String> {
     if let Some(addr) = opts.websocket
         && !addr.ip().is_loopback()
     {
-        return Err(format!("the WebSocket listener binds only to loopback, and {addr} is not — use 127.0.0.1:<port> (the relay reaches other devices)"));
+        return Err(format!(
+            "the WebSocket listener binds only to loopback, and {addr} is not — use 127.0.0.1:<port> (the relay reaches other devices)"
+        ));
     }
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| format!("the async runtime could not start: {e}"))?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("the async runtime could not start: {e}"))?;
     // Every session shares this thread: the logs' blocking work goes to the
     // blocking pool (R-LAG-9).
     log::off_thread();
@@ -206,18 +261,35 @@ impl Handover {
     // blocking: after the runtime is gone, with nobody left to serve.
     fn start(self) {
         remove_ours(&self.socket, self.ours);
-        let Some((program, args)) = self.start.split_first() else { return };
+        let Some((program, args)) = self.start.split_first() else {
+            return;
+        };
         let said = self.start.join(" ");
         eprintln!("handing over to the service: {said}");
-        match std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).status() {
+        match std::process::Command::new(program)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .status()
+        {
             Ok(s) if s.success() => {}
-            Ok(s) => return eprintln!("`{said}` failed ({s}): the service starts at the next boot or login, or with `gruntas server install`"),
-            Err(e) => return eprintln!("`{said}` could not run ({e}): the service starts at the next boot or login, or with `gruntas server install`"),
+            Ok(s) => {
+                return eprintln!(
+                    "`{said}` failed ({s}): the service starts at the next boot or login, or with `gruntas server install`"
+                );
+            }
+            Err(e) => {
+                return eprintln!(
+                    "`{said}` could not run ({e}): the service starts at the next boot or login, or with `gruntas server install`"
+                );
+            }
         }
         let deadline = Instant::now() + HANDOVER_WAIT;
         while std::os::unix::net::UnixStream::connect(&self.socket).is_err() {
             if Instant::now() >= deadline {
-                return eprintln!("the service did not answer on {} within {HANDOVER_WAIT:?}: letting go", self.socket.display());
+                return eprintln!(
+                    "the service did not answer on {} within {HANDOVER_WAIT:?}: letting go",
+                    self.socket.display()
+                );
             }
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -228,13 +300,28 @@ impl Handover {
 /// so a `gruntas` started from here finds nothing listening and waits on
 /// the lock until the service's daemon answers, then connects to that one.
 /// The socket stays until the service is started (`Handover::start`).
-async fn handing_over(start: Vec<String>, socket: &Path, ours: Option<u64>, accepting: tokio::task::JoinHandle<()>) -> Handover {
+async fn handing_over(
+    start: Vec<String>,
+    socket: &Path,
+    ours: Option<u64>,
+    accepting: tokio::task::JoinHandle<()>,
+) -> Handover {
     let dir = socket.parent().unwrap_or(Path::new("/")).to_path_buf();
-    let lock = tokio::task::spawn_blocking(move || super::Lock::take(&dir)).await.map_err(|e| e.to_string()).and_then(|l| l);
-    let lock = lock.inspect_err(|e| eprintln!("handing over without the lock: {e}")).ok();
+    let lock = tokio::task::spawn_blocking(move || super::Lock::take(&dir))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|l| l);
+    let lock = lock
+        .inspect_err(|e| eprintln!("handing over without the lock: {e}"))
+        .ok();
     accepting.abort();
     let _ = accepting.await;
-    Handover { start, socket: socket.to_path_buf(), ours, _lock: lock }
+    Handover {
+        start,
+        socket: socket.to_path_buf(),
+        ours,
+        _lock: lock,
+    }
 }
 
 /// The command that starts the service here, through its manager.
@@ -242,7 +329,9 @@ fn service_start() -> Result<Vec<String>, String> {
     let platform = super::service::Platform::here();
     let file = super::service::path(platform, &|k| std::env::var(k).unwrap_or_default())?;
     // SAFETY: getuid has no preconditions and cannot fail.
-    Ok(super::service::handover_start(platform, &file, unsafe { libc::getuid() }))
+    Ok(super::service::handover_start(platform, &file, unsafe {
+        libc::getuid()
+    }))
 }
 
 pub(super) struct State {
@@ -408,7 +497,11 @@ impl Hub {
 
     /// Where event `id` starts in the log, when it is a recent one.
     fn offset(&self, id: &str) -> Option<u64> {
-        self.offsets.iter().rev().find(|(i, _)| &**i == id).map(|(_, at)| *at)
+        self.offsets
+            .iter()
+            .rev()
+            .find(|(i, _)| &**i == id)
+            .map(|(_, at)| *at)
     }
 }
 
@@ -436,14 +529,21 @@ pub(super) type Shared = Rc<RefCell<State>>;
 fn bind(path: &Path) -> Result<UnixListener, String> {
     use std::os::unix::fs::PermissionsExt;
     if std::os::unix::net::UnixStream::connect(path).is_ok() {
-        return Err(format!("a host daemon already listens on {}", path.display()));
+        return Err(format!(
+            "a host daemon already listens on {}",
+            path.display()
+        ));
     }
     match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{} cannot be replaced: {e}", path.display())),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!("{} cannot be replaced: {e}", path.display()));
+        }
         _ => {}
     }
-    let l = UnixListener::bind(path).map_err(|e| format!("{} cannot be listened on: {e}", path.display()))?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|e| format!("{} cannot be made private: {e}", path.display()))?;
+    let l = UnixListener::bind(path)
+        .map_err(|e| format!("{} cannot be listened on: {e}", path.display()))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .map_err(|e| format!("{} cannot be made private: {e}", path.display()))?;
     Ok(l)
 }
 
@@ -455,7 +555,9 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<Option<Handover>, 
     let wake = Rc::new(Notify::new());
     let socket = opts.socket.clone();
     let websocket = match opts.websocket {
-        Some(addr) => Some(super::ws::bind(addr, opts.socket.parent().unwrap_or(Path::new("/"))).await?),
+        Some(addr) => {
+            Some(super::ws::bind(addr, opts.socket.parent().unwrap_or(Path::new("/"))).await?)
+        }
         None => None,
     };
     // blocking: at start, before the runtime serves anyone.
@@ -473,16 +575,36 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<Option<Handover>, 
     // could not be read) has a Task from its registration; one whose
     // harness went while no daemon ran is canceled.
     let mut tasks_changed = false;
-    let untracked: Vec<Activity> = registry.sessions().filter(|r| tasks.get(&r.session_id).is_none()).map(|r| Activity::Register(r.clone())).collect();
+    let untracked: Vec<Activity> = registry
+        .sessions()
+        .filter(|r| tasks.get(&r.session_id).is_none())
+        .map(|r| Activity::Register(r.clone()))
+        .collect();
     for r in &untracked {
         tasks_changed |= tasks.apply(r, &now);
     }
     tasks_changed |= tasks.vanished(|id| registry.get(id).is_some(), &now);
     // Each one still registered has its git context read at the first sweep.
-    let git = registry.sessions().map(|r| (r.session_id.clone(), GitClock { due: true, ..GitClock::default() })).collect();
+    let git = registry
+        .sessions()
+        .map(|r| {
+            (
+                r.session_id.clone(),
+                GitClock {
+                    due: true,
+                    ..GitClock::default()
+                },
+            )
+        })
+        .collect();
     let state: Shared = Rc::new(RefCell::new(State {
         factory: std::sync::Arc::from(factory),
-        websocket: websocket.as_ref().map(|(l, t)| (l.local_addr().expect("a bound listener has an address"), t.clone())),
+        websocket: websocket.as_ref().map(|(l, t)| {
+            (
+                l.local_addr().expect("a bound listener has an address"),
+                t.clone(),
+            )
+        }),
         hosts: HashMap::new(),
         sessions_dir: None,
         hubs: HashMap::new(),
@@ -497,7 +619,9 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<Option<Handover>, 
         reading: false,
         caught_up: 0,
         seqs: HashMap::new(),
-        epoch: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_millis() as u64),
+        epoch: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |d| d.as_millis() as u64),
         unauthenticated: 0,
         refs: HashMap::new(),
         registry,
@@ -516,7 +640,17 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<Option<Handover>, 
         opts,
         wake: wake.clone(),
     }));
-    eprintln!("gruntas host {} listening on {} (pid {}, idle exit {})", state.borrow().opts.gruntas_version, socket.display(), std::process::id(), state.borrow().opts.idle.map_or("never".into(), |d| format!("{d:?}")));
+    eprintln!(
+        "gruntas host {} listening on {} (pid {}, idle exit {})",
+        state.borrow().opts.gruntas_version,
+        socket.display(),
+        std::process::id(),
+        state
+            .borrow()
+            .opts
+            .idle
+            .map_or("never".into(), |d| format!("{d:?}"))
+    );
     // The TLS configuration every engine shares, built off the thread
     // before any turn needs it, and never on it: an engine made here takes
     // what `warm` built, or fails with why there is none.
@@ -542,14 +676,21 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<Option<Handover>, 
                 let (at, queued) = (Instant::now(), run_queue_wait());
                 tokio::time::sleep(TICK).await;
                 let queued = run_queue_wait().saturating_sub(queued);
-                let late = at.elapsed().saturating_sub(TICK).saturating_sub(queued).as_micros() as u64;
+                let late = at
+                    .elapsed()
+                    .saturating_sub(TICK)
+                    .saturating_sub(queued)
+                    .as_micros() as u64;
                 probe.fetch_max(late, std::sync::atomic::Ordering::Relaxed);
             }
         });
     }
     tokio::task::spawn_local(sweep(state.clone()));
     if let Some((listener, _)) = websocket {
-        eprintln!("gruntas host WebSocket listening on ws://{}", listener.local_addr().map_err(|e| e.to_string())?);
+        eprintln!(
+            "gruntas host WebSocket listening on ws://{}",
+            listener.local_addr().map_err(|e| e.to_string())?
+        );
         tokio::task::spawn_local(super::ws::accept(listener, state.clone()));
     }
     let accepting = {
@@ -568,14 +709,20 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<Option<Handover>, 
             }
         })
     };
-    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).map_err(|e| e.to_string())?;
-    let mut int = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).map_err(|e| e.to_string())?;
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .map_err(|e| e.to_string())?;
+    let mut int = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+        .map_err(|e| e.to_string())?;
     let mut signalled = false;
     loop {
         // The window is read afresh: `server start` drops it (`Stay`).
         let (quiet, ending, idle) = {
             let s = state.borrow();
-            (s.clients.values().all(|c| c.background) && s.working == 0, s.ending(), s.opts.idle)
+            (
+                s.clients.values().all(|c| c.background) && s.working == 0,
+                s.ending(),
+                s.opts.idle,
+            )
         };
         if let Some(why) = ending {
             eprintln!("{why}");
@@ -612,7 +759,9 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<Option<Handover>, 
     state.borrow_mut().stopping = true;
     // A signal is no handover: it ends the daemon, and the service,
     // enabled, starts at the next boot or login.
-    let handing = (!signalled).then(|| state.borrow_mut().handover.take()).flatten();
+    let handing = (!signalled)
+        .then(|| state.borrow_mut().handover.take())
+        .flatten();
     let handover = match handing {
         Some(start) => Some(handing_over(start, &socket, ours, accepting).await),
         None => None,
@@ -624,7 +773,9 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<Option<Handover>, 
     // The lock is held across the write: one under way finishes first, and
     // one still queued finds it written and does nothing. `stopping` takes
     // no activity from here, so nothing changes it after.
-    state.borrow().save_on_exit(socket.parent().unwrap_or(Path::new("/")));
+    state
+        .borrow()
+        .save_on_exit(socket.parent().unwrap_or(Path::new("/")));
     // Only the socket this daemon bound: one a newer daemon put in its
     // place is that one's. A handover removes it just before it starts the
     // service.
@@ -647,8 +798,15 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<Option<Handover>, 
         // straight after a turn would leave that turn in the page cache
         // alone. Bounded like the engines' shutdown: a sync stuck on a dead
         // mount must not keep the daemon from exiting.
-        if tokio::time::timeout(crate::host::SHUTDOWN_GRACE, log::synced()).await.is_err() {
-            eprintln!("{} session log sync(s) had not finished after {:?}: exiting without them", log::pending_syncs(), crate::host::SHUTDOWN_GRACE);
+        if tokio::time::timeout(crate::host::SHUTDOWN_GRACE, log::synced())
+            .await
+            .is_err()
+        {
+            eprintln!(
+                "{} session log sync(s) had not finished after {:?}: exiting without them",
+                log::pending_syncs(),
+                crate::host::SHUTDOWN_GRACE
+            );
         }
     };
     tokio::select! {
@@ -663,26 +821,57 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<Option<Handover>, 
 /// launched session on it, not already moving, moved by rollover or held
 /// on the person (`roll::roll`), off the thread.
 fn roll(state: &Shared, s: &mut State, config_home: &str) {
-    let (Some(accounts), Some(usage)) = (s.opts.accounts.clone(), s.opts.usage.clone()) else { return };
+    let (Some(accounts), Some(usage)) = (s.opts.accounts.clone(), s.opts.usage.clone()) else {
+        return;
+    };
     let cross = s.opts.cross.clone();
     for w in s.tasks.launched() {
         // One on another account is not this one's to move; one on the
         // default account (no config home) is matched off the thread.
-        let elsewhere = w.launch.config_home.as_deref().is_some_and(|h| crate::usage::home_key(h) != crate::usage::home_key(config_home));
+        let elsewhere = w
+            .launch
+            .config_home
+            .as_deref()
+            .is_some_and(|h| crate::usage::home_key(h) != crate::usage::home_key(config_home));
         // One moved already, out of usage on the account it moved to, moves
         // on: only a move under way holds it.
         if elsewhere || s.moving.get(&w.id).is_some_and(|(_, _, done)| !done) {
             continue;
         }
-        let place = s.registry.get(&w.session_id).map(|r| super::roll::Place { cwd: r.cwd.clone(), transcript: r.transcript_path.clone() }).unwrap_or_default();
+        let place = s
+            .registry
+            .get(&w.session_id)
+            .map(|r| super::roll::Place {
+                cwd: r.cwd.clone(),
+                transcript: r.transcript_path.clone(),
+            })
+            .unwrap_or_default();
         // A move done before keeps its settling, should this one not move it.
-        let settled = s.moving.insert(w.id.clone(), (w.session_id.clone(), Instant::now(), false)).filter(|(_, _, done)| *done);
-        let (state, home, accounts, usage, cross) = (state.clone(), config_home.to_string(), accounts.clone(), usage.clone(), cross.clone());
+        let settled = s
+            .moving
+            .insert(w.id.clone(), (w.session_id.clone(), Instant::now(), false))
+            .filter(|(_, _, done)| *done);
+        let (state, home, accounts, usage, cross) = (
+            state.clone(),
+            config_home.to_string(),
+            accounts.clone(),
+            usage.clone(),
+            cross.clone(),
+        );
         tokio::task::spawn_local(async move {
             let job = w.clone();
             let out = tokio::task::spawn_blocking(move || {
-                let registry = accounts().map_err(|e| format!("the accounts cannot be read: {e}"))?;
-                Ok::<_, String>(super::roll::roll(&job, &place, &home, &registry, &usage, cross.as_ref(), gruntas_store::now_ms()))
+                let registry =
+                    accounts().map_err(|e| format!("the accounts cannot be read: {e}"))?;
+                Ok::<_, String>(super::roll::roll(
+                    &job,
+                    &place,
+                    &home,
+                    &registry,
+                    &usage,
+                    cross.as_ref(),
+                    gruntas_store::now_ms(),
+                ))
             })
             .await
             .unwrap_or_else(|e| Err(format!("rollover failed: {e}")));
@@ -700,13 +889,24 @@ fn roll(state: &Shared, s: &mut State, config_home: &str) {
                     unmoved(&mut s);
                     false
                 }
-                Ok(Some(super::roll::Outcome::Moved { account, launch, notice })) => {
-                    eprintln!("moved background session {} to {account}, its account out of usage. {notice}", w.id);
-                    s.moving.insert(w.id.clone(), (w.session_id.clone(), Instant::now(), true));
+                Ok(Some(super::roll::Outcome::Moved {
+                    account,
+                    launch,
+                    notice,
+                })) => {
+                    eprintln!(
+                        "moved background session {} to {account}, its account out of usage. {notice}",
+                        w.id
+                    );
+                    s.moving
+                        .insert(w.id.clone(), (w.session_id.clone(), Instant::now(), true));
                     s.tasks.moved(&w.id, launch)
                 }
                 Ok(Some(super::roll::Outcome::Continued { session, notice })) => {
-                    eprintln!("background session {} continued as {session}, its account out of usage. {notice}", w.id);
+                    eprintln!(
+                        "background session {} continued as {session}, its account out of usage. {notice}",
+                        w.id
+                    );
                     s.moving.remove(&w.id);
                     s.tasks.unlaunch(&w.id)
                 }
@@ -759,7 +959,10 @@ async fn sweep(state: Shared) {
 }
 
 fn stopping_error() -> EngineError {
-    EngineError::new("host_stopping", "the host daemon is exiting — send it again, and the next daemon runs it")
+    EngineError::new(
+        "host_stopping",
+        "the host daemon is exiting — send it again, and the next daemon runs it",
+    )
 }
 
 /// On SIGTERM or SIGINT: no new turn is taken, the running ones are
@@ -785,13 +988,25 @@ async fn wind_down(state: &Shared) {
                 // Interrupted once a turn: a session whose turn has ended
                 // is looked at again, should another start in it.
                 interrupted.retain(|id| s.hubs.get(id).is_some_and(|h| h.running));
-                s.hubs.iter().filter(|(id, h)| h.running && !interrupted.contains(*id)).map(|(id, h)| (id.clone(), h.host.clone())).collect()
+                s.hubs
+                    .iter()
+                    .filter(|(id, h)| h.running && !interrupted.contains(*id))
+                    .map(|(id, h)| (id.clone(), h.host.clone()))
+                    .collect()
             };
             for (session_id, host) in running {
                 interrupted.insert(session_id.clone());
                 tokio::task::spawn_local(async move {
                     let (tx, _rx) = mpsc::channel::<StreamLine>(16);
-                    let _ = host.execute(Command::Interrupt { session_id, origin: None }, tx).await;
+                    let _ = host
+                        .execute(
+                            Command::Interrupt {
+                                session_id,
+                                origin: None,
+                            },
+                            tx,
+                        )
+                        .await;
                 });
             }
             tokio::select! {
@@ -834,15 +1049,30 @@ fn remove_ours(path: &Path, ours: Option<u64>) {
 }
 
 fn error_info(e: &EngineError) -> ErrorInfo {
-    ErrorInfo { code: e.code.clone(), message: e.message.clone(), http_status: (e.status != 0).then_some(e.status), resets_at_ms: e.resets_at_ms }
+    ErrorInfo {
+        code: e.code.clone(),
+        message: e.message.clone(),
+        http_status: (e.status != 0).then_some(e.status),
+        resets_at_ms: e.resets_at_ms,
+    }
 }
 
 /// Answers a client's first frame: its id and outbox once it may be
 /// served, else the frame that says why not, sent before the connection
 /// closes. `token` is what a WebSocket client must prove it holds; the unix
 /// socket's permissions already say whose it is.
-pub(super) fn welcome(state: &Shared, hello: Option<ClientFrame>, token: Option<&str>) -> Result<(u64, Rc<Outbox>), Box<ServerFrame>> {
-    let refuse = |code: &str, message: String, fix: String| Box::new(ServerFrame::Refused { code: code.into(), message, fix });
+pub(super) fn welcome(
+    state: &Shared,
+    hello: Option<ClientFrame>,
+    token: Option<&str>,
+) -> Result<(u64, Rc<Outbox>), Box<ServerFrame>> {
+    let refuse = |code: &str, message: String, fix: String| {
+        Box::new(ServerFrame::Refused {
+            code: code.into(),
+            message,
+            fix,
+        })
+    };
     // The token before anything else: a client that cannot prove it is this
     // user learns nothing, not even the daemon's pid or version.
     if let Some(want) = token {
@@ -851,27 +1081,71 @@ pub(super) fn welcome(state: &Shared, hello: Option<ClientFrame>, token: Option<
             _ => "",
         };
         if !same(given.as_bytes(), want.as_bytes()) {
-            return Err(refuse("unauthorized", "the hello carries no token, or not this daemon's".into(), "send the token in host.token, beside the daemon's socket, as `hello.token`".into()));
+            return Err(refuse(
+                "unauthorized",
+                "the hello carries no token, or not this daemon's".into(),
+                "send the token in host.token, beside the daemon's socket, as `hello.token`".into(),
+            ));
         }
     }
     let (cwd, answers, background) = match hello {
-        Some(ClientFrame::Hello { protocol_version, cwd, answers_approvals, background, .. }) if (1..=PROTOCOL_VERSION).contains(&protocol_version) => (PathBuf::from(cwd), answers_approvals, background),
-        Some(ClientFrame::Hello { protocol_version, .. }) => {
+        Some(ClientFrame::Hello {
+            protocol_version,
+            cwd,
+            answers_approvals,
+            background,
+            ..
+        }) if (1..=PROTOCOL_VERSION).contains(&protocol_version) => {
+            (PathBuf::from(cwd), answers_approvals, background)
+        }
+        Some(ClientFrame::Hello {
+            protocol_version, ..
+        }) => {
             let pid = std::process::id();
             return Err(refuse(
                 "protocol_mismatch",
-                format!("this gruntas speaks protocol {protocol_version}, and the host daemon (pid {pid}, gruntas {}) speaks {PROTOCOL_VERSION}", state.borrow().opts.gruntas_version),
-                format!("stop the daemon with `kill {pid}` once its sessions are done — the next gruntas starts one of its own version"),
+                format!(
+                    "this gruntas speaks protocol {protocol_version}, and the host daemon (pid {pid}, gruntas {}) speaks {PROTOCOL_VERSION}",
+                    state.borrow().opts.gruntas_version
+                ),
+                format!(
+                    "stop the daemon with `kill {pid}` once its sessions are done — the next gruntas starts one of its own version"
+                ),
             ));
         }
-        _ => return Err(refuse("bad_hello", "the first frame was not a hello".into(), "send {\"type\":\"hello\",\"protocolVersion\":1,\"cwd\":\"…\"} first".into())),
+        _ => {
+            return Err(refuse(
+                "bad_hello",
+                "the first frame was not a hello".into(),
+                "send {\"type\":\"hello\",\"protocolVersion\":1,\"cwd\":\"…\"} first".into(),
+            ));
+        }
     };
     let mut s = state.borrow_mut();
     s.next_client += 1;
     let id = s.next_client;
     let outbox = Rc::new(Outbox::new(s.opts.caps));
-    outbox.push("", control(&ServerFrame::Welcome { protocol_version: PROTOCOL_VERSION, gruntas_version: s.opts.gruntas_version.clone(), pid: std::process::id(), epoch: s.epoch }));
-    s.clients.insert(id, Client { outbox: outbox.clone(), cwd, answers, background, local: token.is_none(), pending: Rc::default(), settled: Rc::default() });
+    outbox.push(
+        "",
+        control(&ServerFrame::Welcome {
+            protocol_version: PROTOCOL_VERSION,
+            gruntas_version: s.opts.gruntas_version.clone(),
+            pid: std::process::id(),
+            epoch: s.epoch,
+        }),
+    );
+    s.clients.insert(
+        id,
+        Client {
+            outbox: outbox.clone(),
+            cwd,
+            answers,
+            background,
+            local: token.is_none(),
+            pending: Rc::default(),
+            settled: Rc::default(),
+        },
+    );
     s.wake.notify_one();
     Ok((id, outbox))
 }
@@ -922,12 +1196,19 @@ async fn connection(stream: UnixStream, state: Shared) {
     while let Ok(Some(line)) = lines.next_line().await {
         match serde_json::from_str::<ClientFrame>(&line) {
             Ok(f) => dispatch(&state, id, f),
-            Err(e) => eprintln!("client {id}: a line that is no frame ({e}): {}", line.chars().take(200).collect::<String>()),
+            Err(e) => eprintln!(
+                "client {id}: a line that is no frame ({e}): {}",
+                line.chars().take(200).collect::<String>()
+            ),
         }
     }
     // A list change still being made is answered first: the hook closes
     // its side once it has asked.
-    let waiting = state.borrow().clients.get(&id).map(|c| (c.pending.clone(), c.settled.clone()));
+    let waiting = state
+        .borrow()
+        .clients
+        .get(&id)
+        .map(|c| (c.pending.clone(), c.settled.clone()));
     if let Some((pending, settled)) = waiting {
         while pending.get() > 0 {
             settled.notified().await;
@@ -940,12 +1221,24 @@ async fn connection(stream: UnixStream, state: Shared) {
 /// One frame from client `id`, after its hello.
 pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
     match frame {
-        ClientFrame::Execute { id: cmd_id, command, client_ref } => {
+        ClientFrame::Execute {
+            id: cmd_id,
+            command,
+            client_ref,
+        } => {
             // Stopping: a turn begun now would end after the syncs were
             // waited for, or not at all.
             if state.borrow().stopping {
                 let e = stopping_error();
-                return state.borrow_mut().send(id, "", control(&ServerFrame::Done { id: cmd_id, result: None, error: Some(error_info(&e)) }));
+                return state.borrow_mut().send(
+                    id,
+                    "",
+                    control(&ServerFrame::Done {
+                        id: cmd_id,
+                        result: None,
+                        error: Some(error_info(&e)),
+                    }),
+                );
             }
             // A turn asked for by a background client, which does not hold
             // the daemon up: the idle window starts again now, not once the
@@ -957,33 +1250,86 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
             if let Some(r) = &client_ref {
                 let mut s = state.borrow_mut();
                 s.refs.retain(|_, x| x.at.elapsed() < REF_KEPT);
-                s.refs.insert(r.clone(), Ref { at: Instant::now(), session: named(&command).map(String::from), failed: None, waiting: Vec::new() });
+                s.refs.insert(
+                    r.clone(),
+                    Ref {
+                        at: Instant::now(),
+                        session: named(&command).map(String::from),
+                        failed: None,
+                        waiting: Vec::new(),
+                    },
+                );
             }
-            tokio::task::spawn_local(execute(state.clone(), id, cmd_id, command, after, client_ref));
+            tokio::task::spawn_local(execute(
+                state.clone(),
+                id,
+                cmd_id,
+                command,
+                after,
+                client_ref,
+            ));
         }
-        ClientFrame::Attach { id: cmd_id, client_ref: Some(r), .. } => {
+        ClientFrame::Attach {
+            id: cmd_id,
+            client_ref: Some(r),
+            ..
+        } => {
             // From the start: the client was cut before its first line.
             let mut s = state.borrow_mut();
             let error = match s.refs.get_mut(&r) {
-                Some(Ref { session: Some(session), .. }) => {
+                Some(Ref {
+                    session: Some(session),
+                    ..
+                }) => {
                     let session = session.clone();
                     drop(s);
                     return attach(state, id, cmd_id, session, None, 0);
                 }
-                Some(Ref { failed: Some(e), .. }) => e.clone(),
+                Some(Ref {
+                    failed: Some(e), ..
+                }) => e.clone(),
                 Some(x) => return x.waiting.push((id, cmd_id)),
-                None => error_info(&EngineError::new("bad_session", format!("this host daemon ran no prompt {r:?} in the last {} minutes", REF_KEPT.as_secs() / 60))),
+                None => error_info(&EngineError::new(
+                    "bad_session",
+                    format!(
+                        "this host daemon ran no prompt {r:?} in the last {} minutes",
+                        REF_KEPT.as_secs() / 60
+                    ),
+                )),
             };
-            s.send(id, "", control(&ServerFrame::Attached { id: cmd_id, session_id: String::new(), running: false, error: Some(error) }));
+            s.send(
+                id,
+                "",
+                control(&ServerFrame::Attached {
+                    id: cmd_id,
+                    session_id: String::new(),
+                    running: false,
+                    error: Some(error),
+                }),
+            );
         }
-        ClientFrame::Attach { id: cmd_id, session_id, after_event_id, after_seq, epoch, client_ref: None } => {
+        ClientFrame::Attach {
+            id: cmd_id,
+            session_id,
+            after_event_id,
+            after_seq,
+            epoch,
+            client_ref: None,
+        } => {
             // A `seq` counts only within the daemon run that numbered it.
-            let after_seq = if epoch == Some(state.borrow().epoch) { after_seq.unwrap_or(0) } else { 0 };
+            let after_seq = if epoch == Some(state.borrow().epoch) {
+                after_seq.unwrap_or(0)
+            } else {
+                0
+            };
             attach(state, id, cmd_id, session_id, after_event_id, after_seq);
         }
         ClientFrame::Status { id: cmd_id } => {
             let mut s = state.borrow_mut();
-            let f = ServerFrame::Status { id: cmd_id, status: status(&s) };
+            let f = ServerFrame::Status {
+                id: cmd_id,
+                status: status(&s),
+            };
             s.send(id, "", control(&f));
         }
         // Adding a machine hands it every session: only a client of the
@@ -992,22 +1338,71 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
         ClientFrame::PairingOffer { id: cmd_id } => {
             let mut s = state.borrow_mut();
             let local = s.clients.get(&id).is_some_and(|c| c.local);
-            let offer = s.opts.introductions.as_ref().filter(|_| local).and_then(|i| i.offer());
-            s.send(id, "", control(&ServerFrame::PairingOffer { id: cmd_id, offer }));
+            let offer = s
+                .opts
+                .introductions
+                .as_ref()
+                .filter(|_| local)
+                .and_then(|i| i.offer());
+            s.send(
+                id,
+                "",
+                control(&ServerFrame::PairingOffer { id: cmd_id, offer }),
+            );
         }
-        ClientFrame::PairingAnswer { id: cmd_id, pairing, yes } => {
+        ClientFrame::PairingAnswer {
+            id: cmd_id,
+            pairing,
+            yes,
+        } => {
             let mut s = state.borrow_mut();
             let local = s.clients.get(&id).is_some_and(|c| c.local);
-            let taken = local && s.opts.introductions.as_ref().is_some_and(|i| i.answer(&pairing, yes));
-            let error = (!taken).then(|| error_info(&EngineError::new("no_pairing_offer", "no new machine's pairing waits for an answer here")));
-            s.send(id, "", control(&ServerFrame::Done { id: cmd_id, result: None, error }));
+            let taken = local
+                && s.opts
+                    .introductions
+                    .as_ref()
+                    .is_some_and(|i| i.answer(&pairing, yes));
+            let error = (!taken).then(|| {
+                error_info(&EngineError::new(
+                    "no_pairing_offer",
+                    "no new machine's pairing waits for an answer here",
+                ))
+            });
+            s.send(
+                id,
+                "",
+                control(&ServerFrame::Done {
+                    id: cmd_id,
+                    result: None,
+                    error,
+                }),
+            );
         }
-        ClientFrame::McpStatus { id: cmd_id, session_id } => {
+        ClientFrame::McpStatus {
+            id: cmd_id,
+            session_id,
+        } => {
             let mut s = state.borrow_mut();
-            let servers = s.mcp_hosts(&session_id).iter().map(|h| h.mcp_servers(&session_id)).find(|v| !v.is_empty()).unwrap_or_default();
-            s.send(id, "", control(&ServerFrame::Mcp { id: cmd_id, servers }));
+            let servers = s
+                .mcp_hosts(&session_id)
+                .iter()
+                .map(|h| h.mcp_servers(&session_id))
+                .find(|v| !v.is_empty())
+                .unwrap_or_default();
+            s.send(
+                id,
+                "",
+                control(&ServerFrame::Mcp {
+                    id: cmd_id,
+                    servers,
+                }),
+            );
         }
-        ClientFrame::McpReconnect { id: cmd_id, session_id, server } => {
+        ClientFrame::McpReconnect {
+            id: cmd_id,
+            session_id,
+            server,
+        } => {
             let hosts = state.borrow().mcp_hosts(&session_id);
             let state = state.clone();
             tokio::task::spawn_local(async move {
@@ -1018,38 +1413,86 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
                         break;
                     }
                 }
-                let error = (!found).then(|| error_info(&EngineError::new("no_such_server", format!("session {session_id} has no MCP server {server:?}"))));
-                state.borrow_mut().send(id, "", control(&ServerFrame::Done { id: cmd_id, result: None, error }));
+                let error = (!found).then(|| {
+                    error_info(&EngineError::new(
+                        "no_such_server",
+                        format!("session {session_id} has no MCP server {server:?}"),
+                    ))
+                });
+                state.borrow_mut().send(
+                    id,
+                    "",
+                    control(&ServerFrame::Done {
+                        id: cmd_id,
+                        result: None,
+                        error,
+                    }),
+                );
             });
         }
-        ClientFrame::McpSignInStart { id: cmd_id, session_id, server } => {
+        ClientFrame::McpSignInStart {
+            id: cmd_id,
+            session_id,
+            server,
+        } => {
             let host = state.borrow().mcp_host_of(&session_id, &server);
             let state = state.clone();
             tokio::task::spawn_local(async move {
                 let answer = match host {
                     // The browser is the client's, on another machine as far as this host knows: the address is pasted.
                     Some(h) => h.mcp_sign_in_start(&session_id, &server, false).await,
-                    None => Err(EngineError::new("no_such_server", format!("session {session_id} has no MCP server {server:?}"))),
+                    None => Err(EngineError::new(
+                        "no_such_server",
+                        format!("session {session_id} has no MCP server {server:?}"),
+                    )),
                 };
                 let f = match answer {
-                    Ok((url, loopback)) => ServerFrame::McpSignIn { id: cmd_id, url, loopback },
-                    Err(e) => ServerFrame::Done { id: cmd_id, result: None, error: Some(error_info(&e)) },
+                    Ok((url, loopback)) => ServerFrame::McpSignIn {
+                        id: cmd_id,
+                        url,
+                        loopback,
+                    },
+                    Err(e) => ServerFrame::Done {
+                        id: cmd_id,
+                        result: None,
+                        error: Some(error_info(&e)),
+                    },
                 };
                 state.borrow_mut().send(id, "", control(&f));
             });
         }
-        ClientFrame::McpSignInFinish { id: cmd_id, session_id, server, landing } => {
+        ClientFrame::McpSignInFinish {
+            id: cmd_id,
+            session_id,
+            server,
+            landing,
+        } => {
             let host = state.borrow().mcp_host_of(&session_id, &server);
             let state = state.clone();
             tokio::task::spawn_local(async move {
                 let done = match host {
                     Some(h) => h.mcp_sign_in_finish(&session_id, &server, &landing).await,
-                    None => Err(EngineError::new("no_such_server", format!("session {session_id} has no MCP server {server:?}"))),
+                    None => Err(EngineError::new(
+                        "no_such_server",
+                        format!("session {session_id} has no MCP server {server:?}"),
+                    )),
                 };
-                state.borrow_mut().send(id, "", control(&ServerFrame::Done { id: cmd_id, result: None, error: done.err().map(|e| error_info(&e)) }));
+                state.borrow_mut().send(
+                    id,
+                    "",
+                    control(&ServerFrame::Done {
+                        id: cmd_id,
+                        result: None,
+                        error: done.err().map(|e| error_info(&e)),
+                    }),
+                );
             });
         }
-        ClientFrame::McpSignOut { id: cmd_id, session_id, server } => {
+        ClientFrame::McpSignOut {
+            id: cmd_id,
+            session_id,
+            server,
+        } => {
             let hosts = state.borrow().mcp_hosts(&session_id);
             let state = state.clone();
             tokio::task::spawn_local(async move {
@@ -1062,27 +1505,53 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
                 }
                 let error = match done {
                     Ok(true) => None,
-                    Ok(false) => Some(error_info(&EngineError::new("no_such_server", format!("session {session_id} has no MCP server {server:?}")))),
+                    Ok(false) => Some(error_info(&EngineError::new(
+                        "no_such_server",
+                        format!("session {session_id} has no MCP server {server:?}"),
+                    ))),
                     Err(e) => Some(error_info(&e)),
                 };
-                state.borrow_mut().send(id, "", control(&ServerFrame::Done { id: cmd_id, result: None, error }));
+                state.borrow_mut().send(
+                    id,
+                    "",
+                    control(&ServerFrame::Done {
+                        id: cmd_id,
+                        result: None,
+                        error,
+                    }),
+                );
             });
         }
-        ClientFrame::Reload { id: cmd_id, changed, renamed_from, renamed_to } => {
+        ClientFrame::Reload {
+            id: cmd_id,
+            changed,
+            renamed_from,
+            renamed_to,
+        } => {
             // Moved now, not once it is read: a command dispatched after
             // this frame waits for it, and a directory read under way is
             // read again.
             let mut s = state.borrow_mut();
             s.generation += 1;
             let generation = s.generation;
-            s.reloads.push(Reload { client: id, id: cmd_id, generation, changed, renamed: renamed_from.zip(renamed_to) });
+            s.reloads.push(Reload {
+                client: id,
+                id: cmd_id,
+                generation,
+                changed,
+                renamed: renamed_from.zip(renamed_to),
+            });
             if !std::mem::replace(&mut s.reading, true) {
                 tokio::task::spawn_local(reload(state.clone()));
             }
         }
-        ClientFrame::Activity { id: cmd_id, activity } => {
+        ClientFrame::Activity {
+            id: cmd_id,
+            activity,
+        } => {
             let mut s = state.borrow_mut();
-            let (mut task, mut report_due, mut answered, mut renewed, mut hold) = (None, false, Vec::new(), false, None);
+            let (mut task, mut report_due, mut answered, mut renewed, mut hold) =
+                (None, false, Vec::new(), false, None);
             let error = match s.clients.get(&id).is_some_and(|c| c.local) {
                 // Its write would be dropped with the runtime: refused, and
                 // the hook notes it.
@@ -1097,14 +1566,18 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
                 // A report is the session's own: one that is not registered
                 // (or whose harness is gone) has no status to keep.
                 true if matches!(&activity, Activity::Report { session_id, .. } if s.registry.get(session_id).is_none()) => {
-                    Some(error_info(&EngineError::new("not_registered", "this session is not registered with the gruntas daemon, so it has no status to report to: its SessionStart hook registers it")))
+                    Some(error_info(&EngineError::new(
+                        "not_registered",
+                        "this session is not registered with the gruntas daemon, so it has no status to report to: its SessionStart hook registers it",
+                    )))
                 }
                 true => {
                     // Read before it is taken: the turn's end consumes it.
                     if let Activity::TurnEnd { session_id } = &activity {
                         // One stopped at the spend cap gets no reminder:
                         // a reminded turn would spend on past it.
-                        report_due = s.registry.report_due(session_id) && !s.tasks.is_capped(session_id);
+                        report_due =
+                            s.registry.report_due(session_id) && !s.tasks.is_capped(session_id);
                         // Every answer it hasn't applied, at each turn's
                         // end the hook may block (R-DEC-3).
                         if !s.tasks.is_capped(session_id) {
@@ -1113,7 +1586,10 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
                     }
                     let blocked = report_due || !answered.is_empty();
                     s.activity(&activity, blocked);
-                    if let Activity::Usage { config_home, windows } = &activity
+                    if let Activity::Usage {
+                        config_home,
+                        windows,
+                    } = &activity
                         && windows.iter().any(|w| w.used_percent >= 100.0)
                     {
                         roll(state, &mut s, config_home);
@@ -1124,15 +1600,42 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
                     hold = s.held(&activity);
                     None
                 }
-                false => Some(error_info(&EngineError::new("local_only", "a session's activity is taken on the daemon's unix socket only"))),
+                false => Some(error_info(&EngineError::new(
+                    "local_only",
+                    "a session's activity is taken on the daemon's unix socket only",
+                ))),
             };
-            s.send(id, "", control(&ServerFrame::Activity { id: cmd_id, error, task, report_due, list: None, answered, renewed, hold }));
+            s.send(
+                id,
+                "",
+                control(&ServerFrame::Activity {
+                    id: cmd_id,
+                    error,
+                    task,
+                    report_due,
+                    list: None,
+                    answered,
+                    renewed,
+                    hold,
+                }),
+            );
         }
         ClientFrame::Lists { id: cmd_id, call } => {
             let local = state.borrow().clients.get(&id).is_some_and(|c| c.local);
             if !local {
-                let error = Some(error_info(&EngineError::new("local_only", "a session's lists are taken on the daemon's unix socket only")));
-                state.borrow_mut().send(id, "", control(&ServerFrame::Lists { id: cmd_id, error, reply: None }));
+                let error = Some(error_info(&EngineError::new(
+                    "local_only",
+                    "a session's lists are taken on the daemon's unix socket only",
+                )));
+                state.borrow_mut().send(
+                    id,
+                    "",
+                    control(&ServerFrame::Lists {
+                        id: cmd_id,
+                        error,
+                        reply: None,
+                    }),
+                );
                 return;
             }
             tokio::task::spawn_local(lists_call(state.clone(), id, cmd_id, call));
@@ -1151,18 +1654,27 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
         ClientFrame::Stop { id: cmd_id, force } => {
             let mut s = state.borrow_mut();
             // A background client (a sync bridge) is not someone using it.
-            let others = s.clients.iter().filter(|(c, x)| **c != id && !x.background).count();
+            let others = s
+                .clients
+                .iter()
+                .filter(|(c, x)| **c != id && !x.background)
+                .count();
             let error = if s.working > 0 {
                 Some(ErrorInfo {
                     code: "host_busy".into(),
-                    message: format!("the host daemon is running {} turn(s) — let them finish (`gruntas server status` lists them), then try again", s.working),
+                    message: format!(
+                        "the host daemon is running {} turn(s) — let them finish (`gruntas server status` lists them), then try again",
+                        s.working
+                    ),
                     http_status: None,
                     resets_at_ms: None,
                 })
             } else if others > 0 && !force {
                 Some(ErrorInfo {
                     code: "host_in_use".into(),
-                    message: format!("{others} other client(s) are connected to the host daemon (an open gruntas, say) — close them, or `gruntas server stop --force`: each reconnects to the next daemon"),
+                    message: format!(
+                        "{others} other client(s) are connected to the host daemon (an open gruntas, say) — close them, or `gruntas server stop --force`: each reconnects to the next daemon"
+                    ),
                     http_status: None,
                     resets_at_ms: None,
                 })
@@ -1173,7 +1685,15 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
                 s.stopping = true;
                 s.wake.notify_one();
             }
-            s.send(id, "", control(&ServerFrame::Done { id: cmd_id, result: None, error }));
+            s.send(
+                id,
+                "",
+                control(&ServerFrame::Done {
+                    id: cmd_id,
+                    result: None,
+                    error,
+                }),
+            );
         }
         ClientFrame::Handover { id: cmd_id, cancel } => hand_over(state, id, cmd_id, cancel),
         ClientFrame::Stay { id: cmd_id } => stay(state, id, cmd_id),
@@ -1189,11 +1709,19 @@ fn hand_over(state: &Shared, id: u64, cmd_id: u64, cancel: bool) {
     let mut s = state.borrow_mut();
     let local = s.clients.get(&id).is_some_and(|c| c.local);
     let start = if !local {
-        Err(EngineError::new("local_only", "a handover is taken on the daemon's unix socket only"))
+        Err(EngineError::new(
+            "local_only",
+            "a handover is taken on the daemon's unix socket only",
+        ))
     } else if cancel {
         Ok(None)
     } else {
-        s.opts.service_start.clone().map_or_else(service_start, Ok).map(Some).map_err(|e| EngineError::new("no_home", e))
+        s.opts
+            .service_start
+            .clone()
+            .map_or_else(service_start, Ok)
+            .map(Some)
+            .map_err(|e| EngineError::new("no_home", e))
     };
     let error = match start {
         Ok(start) => {
@@ -1203,7 +1731,15 @@ fn hand_over(state: &Shared, id: u64, cmd_id: u64, cancel: bool) {
         }
         Err(e) => Some(error_info(&e)),
     };
-    s.send(id, "", control(&ServerFrame::Done { id: cmd_id, result: None, error }));
+    s.send(
+        id,
+        "",
+        control(&ServerFrame::Done {
+            id: cmd_id,
+            result: None,
+            error,
+        }),
+    );
 }
 
 /// `gruntas server start` (R-SRV-7): no idle exit from now on, and the
@@ -1218,7 +1754,15 @@ fn stay(state: &Shared, id: u64, cmd_id: u64) {
     if s.opts.mode.as_deref() != Some("service") {
         s.opts.mode = Some("started".into());
     }
-    s.send(id, "", control(&ServerFrame::Done { id: cmd_id, result: None, error: None }));
+    s.send(
+        id,
+        "",
+        control(&ServerFrame::Done {
+            id: cmd_id,
+            result: None,
+            error: None,
+        }),
+    );
 }
 
 /// Client `id` is gone; what it started runs on — but a request only it
@@ -1237,14 +1781,32 @@ pub(super) fn encode(f: &ServerFrame) -> Rc<[u8]> {
 
 /// A control frame, queued in the session it answers for.
 fn control(f: &ServerFrame) -> Out {
-    Out { bytes: encode(f), seq: 0, log: None, line: false, slot: None, mark: outbox::Cursor::default() }
+    Out {
+        bytes: encode(f),
+        seq: 0,
+        log: None,
+        line: false,
+        slot: None,
+        mark: outbox::Cursor::default(),
+    }
 }
 
 /// The `lists` frame answering command `id`.
-fn lists_frame(id: u64, answer: Result<gruntas_client::lists::LocalReply, gruntas_client::lists::Refusal>) -> ServerFrame {
+fn lists_frame(
+    id: u64,
+    answer: Result<gruntas_client::lists::LocalReply, gruntas_client::lists::Refusal>,
+) -> ServerFrame {
     match answer {
-        Ok(reply) => ServerFrame::Lists { id, error: None, reply: Some(Box::new(reply)) },
-        Err(r) => ServerFrame::Lists { id, error: Some(error_info(&EngineError::new(r.code(), r.to_string()))), reply: None },
+        Ok(reply) => ServerFrame::Lists {
+            id,
+            error: None,
+            reply: Some(Box::new(reply)),
+        },
+        Err(r) => ServerFrame::Lists {
+            id,
+            error: Some(error_info(&EngineError::new(r.code(), r.to_string()))),
+            reply: None,
+        },
     }
 }
 
@@ -1260,49 +1822,133 @@ const ANSWER_POLL: Duration = Duration::from_millis(250);
 /// applied is on a list the caller may write to, at once when one already
 /// is or there is no such list, else when `wait` seconds (at most
 /// `MAX_WAIT_SECONDS`) have passed.
-async fn lists_call(state: Shared, client: u64, cmd_id: u64, call: gruntas_client::lists::LocalCall) {
-    use gruntas_client::lists::{LocalCall, Refusal};
+async fn lists_call(
+    state: Shared,
+    client: u64,
+    cmd_id: u64,
+    call: gruntas_client::lists::LocalCall,
+) {
     use super::lists::{Caller, Store};
+    use gruntas_client::lists::{LocalCall, Refusal};
     let (dir, sessions, project) = {
         let s = state.borrow();
         let session = match &call {
-            LocalCall::Ask { session, .. } | LocalCall::Decisions { session, .. } | LocalCall::Resolve { session, .. } => session,
+            LocalCall::Ask { session, .. }
+            | LocalCall::Decisions { session, .. }
+            | LocalCall::Resolve { session, .. } => session,
         };
-        let project = s.registry.get(session).and_then(|r| r.repository.as_deref()).and_then(gruntas_client::presence::normalise_origin);
-        let sessions = s.sessions_dir.clone().or_else(|| crate::log::sessions_dir(&|k| std::env::var(k).unwrap_or_default()).ok());
-        (s.opts.socket.parent().unwrap_or(Path::new("/")).to_path_buf(), sessions, project)
+        let project = s
+            .registry
+            .get(session)
+            .and_then(|r| r.repository.as_deref())
+            .and_then(gruntas_client::presence::normalise_origin);
+        let sessions = s
+            .sessions_dir
+            .clone()
+            .or_else(|| crate::log::sessions_dir(&|k| std::env::var(k).unwrap_or_default()).ok());
+        (
+            s.opts
+                .socket
+                .parent()
+                .unwrap_or(Path::new("/"))
+                .to_path_buf(),
+            sessions,
+            project,
+        )
     };
     // The caller as the daemon knows it (D3): the session that started it
     // is its start record's, never the call's word.
     let caller = {
         let session = match &call {
-            LocalCall::Ask { session, .. } | LocalCall::Decisions { session, .. } | LocalCall::Resolve { session, .. } => session.clone(),
+            LocalCall::Ask { session, .. }
+            | LocalCall::Decisions { session, .. }
+            | LocalCall::Resolve { session, .. } => session.clone(),
         };
         let sessions = sessions.clone();
-        tokio::task::spawn_blocking(move || Caller { started_by: sessions.as_deref().and_then(|d| crate::steer::start_of(d, &session)).and_then(|s| s.parent), session, continues: None }).await.unwrap_or_default()
+        tokio::task::spawn_blocking(move || Caller {
+            started_by: sessions
+                .as_deref()
+                .and_then(|d| crate::steer::start_of(d, &session))
+                .and_then(|s| s.parent),
+            session,
+            continues: None,
+        })
+        .await
+        .unwrap_or_default()
     };
-    if let LocalCall::Decisions { list, wait: wait @ 1.., .. } = &call {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs((*wait).min(gruntas_client::lists::MAX_WAIT_SECONDS));
+    if let LocalCall::Decisions {
+        list,
+        wait: wait @ 1..,
+        ..
+    } = &call
+    {
+        let deadline = tokio::time::Instant::now()
+            + Duration::from_secs((*wait).min(gruntas_client::lists::MAX_WAIT_SECONDS));
         loop {
             let (dir, caller, list) = (dir.clone(), caller.clone(), list.clone());
             // One that can't be read ends the wait, and the read below says why.
-            let ready = tokio::task::spawn_blocking(move || Store::read(&dir, jiff::Timestamp::now()).ok().map(|s| super::lists::answered(&s, &caller, list.as_deref()))).await.ok().flatten().flatten();
-            if ready != Some(false) || tokio::time::Instant::now() >= deadline || !state.borrow().clients.contains_key(&client) {
+            let ready = tokio::task::spawn_blocking(move || {
+                Store::read(&dir, jiff::Timestamp::now())
+                    .ok()
+                    .map(|s| super::lists::answered(&s, &caller, list.as_deref()))
+            })
+            .await
+            .ok()
+            .flatten()
+            .flatten();
+            if ready != Some(false)
+                || tokio::time::Instant::now() >= deadline
+                || !state.borrow().clients.contains_key(&client)
+            {
                 break;
             }
-            tokio::time::sleep(ANSWER_POLL.min(deadline.saturating_duration_since(tokio::time::Instant::now()))).await;
+            tokio::time::sleep(
+                ANSWER_POLL.min(deadline.saturating_duration_since(tokio::time::Instant::now())),
+            )
+            .await;
         }
     }
     let answer = tokio::task::spawn_blocking(move || {
         let now = jiff::Timestamp::now();
-        let failed = |e: std::io::Error| Refusal::Invalid(format!("this machine's lists could not be read or written: {e}"));
+        let failed = |e: std::io::Error| {
+            Refusal::Invalid(format!(
+                "this machine's lists could not be read or written: {e}"
+            ))
+        };
         match &call {
-            LocalCall::Decisions { .. } => Store::read(&dir, now).map_err(failed).and_then(|mut s| super::lists::local(&mut s, &call, &caller, project.as_deref(), now, gruntas_store::new_id)),
+            LocalCall::Decisions { .. } => {
+                Store::read(&dir, now).map_err(failed).and_then(|mut s| {
+                    super::lists::local(
+                        &mut s,
+                        &call,
+                        &caller,
+                        project.as_deref(),
+                        now,
+                        gruntas_store::new_id,
+                    )
+                })
+            }
             // Asking and resolving change the list record: through the
             // store when there is one (central state D4).
             _ => {
                 let shared = crate::sync::shared_lists::installed();
-                crate::sync::shared_lists::update(&dir, now, shared.as_deref(), project.as_deref(), |s, _| super::lists::local(s, &call, &caller, project.as_deref(), now, gruntas_store::new_id)).unwrap_or_else(|e| Err(failed(e)))
+                crate::sync::shared_lists::update(
+                    &dir,
+                    now,
+                    shared.as_deref(),
+                    project.as_deref(),
+                    |s, _| {
+                        super::lists::local(
+                            s,
+                            &call,
+                            &caller,
+                            project.as_deref(),
+                            now,
+                            gruntas_store::new_id,
+                        )
+                    },
+                )
+                .unwrap_or_else(|e| Err(failed(e)))
             }
         }
     })
@@ -1319,19 +1965,48 @@ async fn lists_call(state: Shared, client: u64, cmd_id: u64, call: gruntas_clien
 /// thread (`list_change`), through the store when there is one.
 fn list_activity(state: &Shared, id: u64, cmd_id: u64, activity: Activity) {
     let mut s = state.borrow_mut();
-    let dir = s.opts.socket.parent().unwrap_or(Path::new("/")).to_path_buf();
-    let sessions = s.sessions_dir.clone().or_else(|| crate::log::sessions_dir(&|k| std::env::var(k).unwrap_or_default()).ok());
+    let dir = s
+        .opts
+        .socket
+        .parent()
+        .unwrap_or(Path::new("/"))
+        .to_path_buf();
+    let sessions = s
+        .sessions_dir
+        .clone()
+        .or_else(|| crate::log::sessions_dir(&|k| std::env::var(k).unwrap_or_default()).ok());
     match super::lists::asker(&activity, &s.registry, &s.tasks, sessions.as_deref()) {
         Ok(who) => {
             let Some(c) = s.clients.get(&id) else { return };
             let held = (c.pending.clone(), c.settled.clone());
             held.0.set(held.0.get() + 1);
             drop(s);
-            tokio::task::spawn_local(list_change(state.clone(), id, cmd_id, dir, activity, who, held));
+            tokio::task::spawn_local(list_change(
+                state.clone(),
+                id,
+                cmd_id,
+                dir,
+                activity,
+                who,
+                held,
+            ));
         }
         Err(r) => {
             let error = Some(error_info(&EngineError::new(r.code(), r.to_string())));
-            s.send(id, "", control(&ServerFrame::Activity { id: cmd_id, error, task: None, report_due: false, list: None, answered: Vec::new(), renewed: false, hold: None }));
+            s.send(
+                id,
+                "",
+                control(&ServerFrame::Activity {
+                    id: cmd_id,
+                    error,
+                    task: None,
+                    report_due: false,
+                    list: None,
+                    answered: Vec::new(),
+                    renewed: false,
+                    hold: None,
+                }),
+            );
         }
     }
 }
@@ -1339,20 +2014,55 @@ fn list_activity(state: &Shared, id: u64, cmd_id: u64, activity: Activity) {
 /// A session's list change (`Activity::List` or `ListTask`) by `who`, made
 /// off the daemon's thread (`lists::take`: it may read and write the
 /// store), answered on `client`.
-async fn list_change(state: Shared, client: u64, cmd_id: u64, dir: PathBuf, activity: Activity, who: super::lists::Asker, (pending, settled): (Rc<std::cell::Cell<u32>>, Rc<Notify>)) {
+async fn list_change(
+    state: Shared,
+    client: u64,
+    cmd_id: u64,
+    dir: PathBuf,
+    activity: Activity,
+    who: super::lists::Asker,
+    (pending, settled): (Rc<std::cell::Cell<u32>>, Rc<Notify>),
+) {
     let done = tokio::task::spawn_blocking(move || {
         let shared = crate::sync::shared_lists::installed();
-        super::lists::take(&dir, &activity, &who, shared.as_deref(), jiff::Timestamp::now())
+        super::lists::take(
+            &dir,
+            &activity,
+            &who,
+            shared.as_deref(),
+            jiff::Timestamp::now(),
+        )
     })
     .await
-    .unwrap_or_else(|e| Err(gruntas_client::lists::Refusal::Invalid(format!("the list's change failed: {e}"))));
+    .unwrap_or_else(|e| {
+        Err(gruntas_client::lists::Refusal::Invalid(format!(
+            "the list's change failed: {e}"
+        )))
+    });
     let (list, answered, error) = match done {
         Ok((l, a)) => (Some(Box::new(l)), a, None),
-        Err(r) => (None, Vec::new(), Some(error_info(&EngineError::new(r.code(), r.to_string())))),
+        Err(r) => (
+            None,
+            Vec::new(),
+            Some(error_info(&EngineError::new(r.code(), r.to_string()))),
+        ),
     };
     let mut s = state.borrow_mut();
     if s.clients.contains_key(&client) {
-        s.send(client, "", control(&ServerFrame::Activity { id: cmd_id, error, task: None, report_due: false, list, answered, renewed: false, hold: None }));
+        s.send(
+            client,
+            "",
+            control(&ServerFrame::Activity {
+                id: cmd_id,
+                error,
+                task: None,
+                report_due: false,
+                list,
+                answered,
+                renewed: false,
+                hold: None,
+            }),
+        );
     }
     // Whether or not the client is still here, so its connection is let go.
     pending.set(pending.get().saturating_sub(1));
@@ -1362,7 +2072,14 @@ async fn list_change(state: Shared, client: u64, cmd_id: u64, dir: PathBuf, acti
 /// A `line` frame around `json`, the line already encoded: built by hand so
 /// a frame published to many followers is encoded once, with only the
 /// runner's `cmd` told apart. Its field order is `ServerFrame::Line`'s.
-fn line_out(json: &str, line: &StreamLine, session: &str, cmd: Option<u64>, seq: u64, own_log: Option<&Rc<str>>) -> Out {
+fn line_out(
+    json: &str,
+    line: &StreamLine,
+    session: &str,
+    cmd: Option<u64>,
+    seq: u64,
+    own_log: Option<&Rc<str>>,
+) -> Out {
     let mut v = Vec::with_capacity(json.len() + session.len() + 64);
     v.extend_from_slice(b"{\"type\":\"line\",\"line\":");
     v.extend_from_slice(json.as_bytes());
@@ -1377,7 +2094,14 @@ fn line_out(json: &str, line: &StreamLine, session: &str, cmd: Option<u64>, seq:
         v.extend_from_slice(format!(",\"seq\":{seq}").as_bytes());
     }
     v.extend_from_slice(b"}\n");
-    Out { bytes: Rc::from(v), seq, log: own_log.cloned(), line: true, slot: outbox::slot_of(line), mark: outbox::Cursor::default() }
+    Out {
+        bytes: Rc::from(v),
+        seq,
+        log: own_log.cloned(),
+        line: true,
+        slot: outbox::slot_of(line),
+        mark: outbox::Cursor::default(),
+    }
 }
 
 fn status(s: &State) -> HostStatus {
@@ -1395,15 +2119,38 @@ fn status(s: &State) -> HostStatus {
         queued_bytes: s.clients.values().map(|c| c.outbox.bytes() as u64).sum(),
         caught_up: s.caught_up,
         background: Some(s.hosts.values().map(|h| h.background()).sum()),
-        background_sessions: Some(s.hosts.values().flat_map(|h| h.background_sessions()).collect()),
-        bridged: s.opts.bridged.as_ref().and_then(|b| b.lock().map(|s| s.iter().cloned().collect()).ok()),
+        background_sessions: Some(
+            s.hosts
+                .values()
+                .flat_map(|h| h.background_sessions())
+                .collect(),
+        ),
+        bridged: s
+            .opts
+            .bridged
+            .as_ref()
+            .and_then(|b| b.lock().map(|s| s.iter().cloned().collect()).ok()),
         mode: s.opts.mode.clone(),
         takeover_pending: s.handover.is_some(),
-        last_announced_ms: s.opts.announced.as_ref().map(|a| a.load(std::sync::atomic::Ordering::Relaxed)).filter(|at| *at > 0).map(|at| (jiff::Timestamp::now().as_millisecond() - at).max(0) as u64),
+        last_announced_ms: s
+            .opts
+            .announced
+            .as_ref()
+            .map(|a| a.load(std::sync::atomic::Ordering::Relaxed))
+            .filter(|at| *at > 0)
+            .map(|at| (jiff::Timestamp::now().as_millisecond() - at).max(0) as u64),
         // Running as a prompt to it is refused as busy: held by a turn on any
         // of the hosts, from its acceptance to its command's end, not just
         // between its `turn.started` and `turn.completed`.
-        sessions: hubs.into_iter().map(|(id, h)| HostSession { session_id: id.clone(), running: h.running || s.hosts.values().any(|x| x.holds(id)), clients: h.followers.len() as u32, answering: s.answering(h) }).collect(),
+        sessions: hubs
+            .into_iter()
+            .map(|(id, h)| HostSession {
+                session_id: id.clone(),
+                running: h.running || s.hosts.values().any(|x| x.holds(id)),
+                clients: h.followers.len() as u32,
+                answering: s.answering(h),
+            })
+            .collect(),
     }
 }
 
@@ -1427,7 +2174,14 @@ async fn host_for(state: &Shared, cwd: &Path, answers: bool) -> Result<Rc<Host>,
             (s.factory.clone(), s.generation)
         };
         let dir = cwd.to_path_buf();
-        let cfg = tokio::task::spawn_blocking(move || factory(&dir, answers)).await.map_err(|e| EngineError::new("host_failed", format!("the host's configuration could not be read: {e}")))??;
+        let cfg = tokio::task::spawn_blocking(move || factory(&dir, answers))
+            .await
+            .map_err(|e| {
+                EngineError::new(
+                    "host_failed",
+                    format!("the host's configuration could not be read: {e}"),
+                )
+            })??;
         if let Some(h) = state.borrow().hosts.get(&key) {
             return Ok(h.clone());
         }
@@ -1466,12 +2220,20 @@ async fn host_for(state: &Shared, cwd: &Path, answers: bool) -> Result<Rc<Host>,
             // (`publish`): numbered with the parent's and sent in it, so
             // its followers, and a sync bridge's chunks, have it (R-SUB-6).
             let own = line.session_id();
-            let root = s.hubs.get_key_value(own).or_else(|| s.hubs.iter().find(|(_, h)| h.children.contains(own))).map(|(id, h)| (id.clone(), h.followers.clone()));
+            let root = s
+                .hubs
+                .get_key_value(own)
+                .or_else(|| s.hubs.iter().find(|(_, h)| h.children.contains(own)))
+                .map(|(id, h)| (id.clone(), h.followers.clone()));
             if let Some((session, followers)) = root {
                 let seq = s.next_seq(&session);
                 let json = serde_json::to_string(&line).expect("a stream line serializes");
                 for f in followers {
-                    s.send(f, &session, line_out(&json, &line, &session, None, seq, None));
+                    s.send(
+                        f,
+                        &session,
+                        line_out(&json, &line, &session, None, seq, None),
+                    );
                 }
             }
         }
@@ -1514,10 +2276,15 @@ async fn reload(state: Shared) {
         // it is back, or to none when the read fails.
         let read = match first {
             None => Ok(None),
-            Some((cwd, answers)) => match tokio::task::spawn_blocking(move || factory(&cwd, answers)).await {
-                Err(e) => Err(EngineError::new("host_failed", format!("the host's configuration could not be read: {e}"))),
-                Ok(cfg) => cfg.map(|c| Some(c.registry)),
-            },
+            Some((cwd, answers)) => {
+                match tokio::task::spawn_blocking(move || factory(&cwd, answers)).await {
+                    Err(e) => Err(EngineError::new(
+                        "host_failed",
+                        format!("the host's configuration could not be read: {e}"),
+                    )),
+                    Ok(cfg) => cfg.map(|c| Some(c.registry)),
+                }
+            }
         };
         let mut s = state.borrow_mut();
         if let Ok(Some(registry)) = &read {
@@ -1535,7 +2302,15 @@ async fn reload(state: Shared) {
         }
         let error = read.err().map(|e| error_info(&e));
         for r in batch {
-            s.send(r.client, "", control(&ServerFrame::Done { id: r.id, result: None, error: error.clone() }));
+            s.send(
+                r.client,
+                "",
+                control(&ServerFrame::Done {
+                    id: r.id,
+                    result: None,
+                    error: error.clone(),
+                }),
+            );
         }
     }
 }
@@ -1552,8 +2327,14 @@ async fn reloaded(state: &Shared, after: u64) {
 /// The session a command names.
 fn named(cmd: &Command) -> Option<&str> {
     match cmd {
-        Command::Prompt { session_id, .. } | Command::SwitchModel { session_id, .. } | Command::PutImage { session_id, .. } => session_id.as_deref(),
-        Command::Interrupt { session_id, .. } | Command::Steer { session_id, .. } | Command::Approve { session_id, .. } | Command::Fork { session_id, .. } | Command::Continue { session_id, .. } => Some(session_id),
+        Command::Prompt { session_id, .. }
+        | Command::SwitchModel { session_id, .. }
+        | Command::PutImage { session_id, .. } => session_id.as_deref(),
+        Command::Interrupt { session_id, .. }
+        | Command::Steer { session_id, .. }
+        | Command::Approve { session_id, .. }
+        | Command::Fork { session_id, .. }
+        | Command::Continue { session_id, .. } => Some(session_id),
     }
 }
 
@@ -1561,7 +2342,10 @@ impl State {
     /// The registry and the status written on the way out, when a write of
     /// either may still be queued, under their locks (`serve`).
     fn save_on_exit(&self, dir: &Path) {
-        let mut last = self.registry_written.lock().unwrap_or_else(|e| e.into_inner());
+        let mut last = self
+            .registry_written
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if self.registry_seq > *last {
             match self.registry.save(dir) {
                 Ok(()) => *last = self.registry_seq,
@@ -1607,12 +2391,31 @@ impl State {
     /// attaches waiting on its `clientRef` why — `error`, else that no turn
     /// began — and every later one.
     fn settle_ref(&mut self, client_ref: Option<&str>, error: Option<ErrorInfo>) {
-        let Some(x) = client_ref.and_then(|c| self.refs.get_mut(c)).filter(|x| x.session.is_none()) else { return };
-        let e = error.unwrap_or_else(|| error_info(&EngineError::new("not_started", "the prompt ended before a turn started — send it again")));
+        let Some(x) = client_ref
+            .and_then(|c| self.refs.get_mut(c))
+            .filter(|x| x.session.is_none())
+        else {
+            return;
+        };
+        let e = error.unwrap_or_else(|| {
+            error_info(&EngineError::new(
+                "not_started",
+                "the prompt ended before a turn started — send it again",
+            ))
+        });
         x.failed = Some(e.clone());
         let waiting = std::mem::take(&mut x.waiting);
         for (c, a) in waiting {
-            self.send(c, "", control(&ServerFrame::Attached { id: a, session_id: String::new(), running: false, error: Some(e.clone()) }));
+            self.send(
+                c,
+                "",
+                control(&ServerFrame::Attached {
+                    id: a,
+                    session_id: String::new(),
+                    running: false,
+                    error: Some(e.clone()),
+                }),
+            );
         }
     }
 
@@ -1649,15 +2452,27 @@ impl State {
         // A control frame is marked with where its session stands, to be
         // put back at that place should the client be caught up past it.
         if !out.line {
-            out.mark = outbox::Cursor { seq: self.seqs.get(session).copied().unwrap_or(0), log: self.hubs.get(session).and_then(|h| h.head.as_deref()).map(Rc::from) };
+            out.mark = outbox::Cursor {
+                seq: self.seqs.get(session).copied().unwrap_or(0),
+                log: self
+                    .hubs
+                    .get(session)
+                    .and_then(|h| h.head.as_deref())
+                    .map(Rc::from),
+            };
         }
-        let Some(c) = self.clients.get(&client) else { return };
+        let Some(c) = self.clients.get(&client) else {
+            return;
+        };
         match c.outbox.push(session, out) {
             Pushed::Queued | Pushed::Dropped => {}
             Pushed::FellBehind(cursor) => {
                 // Caught up once the transport has handed on what it could
                 // (`Outbox::due`, then `resync`).
-                eprintln!("client {client} fell behind on session {session} at seq {}: its queue is dropped to its cursor", cursor.seq);
+                eprintln!(
+                    "client {client} fell behind on session {session} at seq {}: its queue is dropped to its cursor",
+                    cursor.seq
+                );
                 self.caught_up += 1;
             }
             Pushed::Overflow => {
@@ -1679,9 +2494,18 @@ impl State {
     /// among them was not handed before, which blocks even right after
     /// another block, once (the assistant's D10). A store not read hands
     /// nothing and leaves what was handed.
-    fn answered_at_turn_end(&mut self, session: &str) -> (Vec<gruntas_client::lists::Decision>, bool) {
+    fn answered_at_turn_end(
+        &mut self,
+        session: &str,
+    ) -> (Vec<gruntas_client::lists::Decision>, bool) {
         // blocking: a small file, read as the registry is.
-        let Ok(answered) = super::lists::Store::read(self.opts.socket.parent().unwrap_or(Path::new("/")), jiff::Timestamp::now()).map(|l| l.answered_for(session)) else { return (Vec::new(), false) };
+        let Ok(answered) = super::lists::Store::read(
+            self.opts.socket.parent().unwrap_or(Path::new("/")),
+            jiff::Timestamp::now(),
+        )
+        .map(|l| l.answered_for(session)) else {
+            return (Vec::new(), false);
+        };
         let mut handed = self.handed.remove(session).unwrap_or_default();
         let renewed = super::lists::Store::renewed(&mut handed, &answered);
         if !handed.is_empty() {
@@ -1697,28 +2521,64 @@ impl State {
     /// it: the end of the call it was for (`permission::call_key`), or of the
     /// turn or the session. Both done here, before the next frame.
     fn held(&mut self, a: &Activity) -> Option<String> {
-        let dir = self.opts.socket.parent().unwrap_or(Path::new("/")).to_path_buf();
+        let dir = self
+            .opts
+            .socket
+            .parent()
+            .unwrap_or(Path::new("/"))
+            .to_path_buf();
         let now = jiff::Timestamp::now();
-        if let Activity::PermissionRequest { session_id, tool_name: Some(tool), tool_input } = a {
-            let (attendance, repository) = self.registry.get(session_id).map(|r| (r.attendance, r.repository.clone()))?;
-            let sessions = self.sessions_dir.clone().or_else(|| crate::log::sessions_dir(&|k| std::env::var(k).unwrap_or_default()).ok())?;
+        if let Activity::PermissionRequest {
+            session_id,
+            tool_name: Some(tool),
+            tool_input,
+        } = a
+        {
+            let (attendance, repository) = self
+                .registry
+                .get(session_id)
+                .map(|r| (r.attendance, r.repository.clone()))?;
+            let sessions = self.sessions_dir.clone().or_else(|| {
+                crate::log::sessions_dir(&|k| std::env::var(k).unwrap_or_default()).ok()
+            })?;
             let input = tool_input.clone().unwrap_or(serde_json::Value::Null);
             // blocking: a small file, as a list's change is.
-            return match super::held::open(&dir, &sessions, session_id, tool, &input, attendance, repository.as_deref(), now) {
+            return match super::held::open(
+                &dir,
+                &sessions,
+                session_id,
+                tool,
+                &input,
+                attendance,
+                repository.as_deref(),
+                now,
+            ) {
                 Ok(Some(id)) => {
                     self.holding.insert(session_id.clone());
                     Some(id)
                 }
                 Ok(None) => None,
                 Err(e) => {
-                    eprintln!("gruntas: session {session_id}'s permission prompt was not held for the phone: {e}");
+                    eprintln!(
+                        "gruntas: session {session_id}'s permission prompt was not held for the phone: {e}"
+                    );
                     None
                 }
             };
         }
         let (session, prompt) = match a {
-            Activity::ToolEnd { session_id, prompt: Some(p) } | Activity::HeavyEnd { session_id, prompt: Some(p), .. } => (session_id, Some(p.as_str())),
-            Activity::TurnEnd { session_id } | Activity::Deregister { session_id } => (session_id, None),
+            Activity::ToolEnd {
+                session_id,
+                prompt: Some(p),
+            }
+            | Activity::HeavyEnd {
+                session_id,
+                prompt: Some(p),
+                ..
+            } => (session_id, Some(p.as_str())),
+            Activity::TurnEnd { session_id } | Activity::Deregister { session_id } => {
+                (session_id, None)
+            }
             _ => return None,
         };
         if self.holding.contains(session) {
@@ -1750,23 +2610,69 @@ impl State {
             self.handed.remove(session_id);
         }
         {
-            let mut running = crate::builds::RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+            let mut running = crate::builds::RUNNING
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             match a {
-                Activity::HeavyStart { session_id, tool_call_id } => running.start(session_id, tool_call_id, std::time::Instant::now()),
-                Activity::HeavyEnd { session_id, tool_call_id, .. } => running.end(session_id, tool_call_id),
-                Activity::TurnEnd { session_id } | Activity::Deregister { session_id } => running.end_session(session_id),
-                Activity::Register(_) | Activity::Usage { .. } | Activity::ToolEnd { .. } | Activity::Report { .. } | Activity::PermissionRequest { .. } | Activity::Active { .. } | Activity::Launched { .. } | Activity::Continued { .. } | Activity::List { .. } | Activity::ListTask { .. } => {}
+                Activity::HeavyStart {
+                    session_id,
+                    tool_call_id,
+                } => running.start(session_id, tool_call_id, std::time::Instant::now()),
+                Activity::HeavyEnd {
+                    session_id,
+                    tool_call_id,
+                    ..
+                } => running.end(session_id, tool_call_id),
+                Activity::TurnEnd { session_id } | Activity::Deregister { session_id } => {
+                    running.end_session(session_id)
+                }
+                Activity::Register(_)
+                | Activity::Usage { .. }
+                | Activity::ToolEnd { .. }
+                | Activity::Report { .. }
+                | Activity::PermissionRequest { .. }
+                | Activity::Active { .. }
+                | Activity::Launched { .. }
+                | Activity::Continued { .. }
+                | Activity::List { .. }
+                | Activity::ListTask { .. } => {}
             }
         }
-        if let (Activity::Usage { config_home, windows }, Some(usage)) = (a, &self.opts.usage) {
+        if let (
+            Activity::Usage {
+                config_home,
+                windows,
+            },
+            Some(usage),
+        ) = (a, &self.opts.usage)
+        {
             // Seen now, as it arrived: writes on the blocking pool may run
             // out of order, and the later report must still win.
-            let (usage, config_home, windows, now) = (usage.clone(), config_home.clone(), windows.clone(), gruntas_store::now_ms());
+            let (usage, config_home, windows, now) = (
+                usage.clone(),
+                config_home.clone(),
+                windows.clone(),
+                gruntas_store::now_ms(),
+            );
             // The attended sessions the Launcher started on this account,
             // to tell where `/exit` continues should it run low (D5).
             let home = crate::usage::home_key(&config_home);
-            let on_it: Vec<_> = self.registry.sessions().filter(|r| r.config_home.as_deref().is_some_and(|h| crate::usage::home_key(h) == home)).cloned().collect();
-            let tell = self.opts.accounts.clone().zip(self.opts.socket.parent().map(Path::to_path_buf)).filter(|_| !on_it.is_empty());
+            let on_it: Vec<_> = self
+                .registry
+                .sessions()
+                .filter(|r| {
+                    r.config_home
+                        .as_deref()
+                        .is_some_and(|h| crate::usage::home_key(h) == home)
+                })
+                .cloned()
+                .collect();
+            let tell = self
+                .opts
+                .accounts
+                .clone()
+                .zip(self.opts.socket.parent().map(Path::to_path_buf))
+                .filter(|_| !on_it.is_empty());
             let accounts = self.opts.accounts.clone();
             if !windows.is_empty() {
                 tokio::task::spawn_blocking(move || {
@@ -1779,7 +2685,16 @@ impl State {
                     match usage.record_windows(&config_home, &windows, now) {
                         Ok(login) => {
                             if let (Some((accounts, daemon)), Some(before)) = (tell, before) {
-                                tell_next(&daemon, &accounts, &before, &usage.read(), &login, &windows, &on_it, now);
+                                tell_next(
+                                    &daemon,
+                                    &accounts,
+                                    &before,
+                                    &usage.read(),
+                                    &login,
+                                    &windows,
+                                    &on_it,
+                                    now,
+                                );
                             }
                         }
                         Err(e) => eprintln!("usage windows for {config_home} not recorded: {e}"),
@@ -1796,7 +2711,9 @@ impl State {
         {
             let (session, transcript) = (r.session_id.clone(), r.transcript_path.clone());
             tokio::task::spawn_blocking(move || {
-                if let Err(e) = crate::attended::follow(&daemon, pid, &session, transcript.as_deref()) {
+                if let Err(e) =
+                    crate::attended::follow(&daemon, pid, &session, transcript.as_deref())
+                {
                     eprintln!("session {session}'s queued account was not moved onto it: {e}");
                 }
             });
@@ -1835,12 +2752,17 @@ impl State {
     /// thread (R-RUN-3).
     fn stop_finished(&mut self) {
         let moving = &self.moving;
-        let (due, changed) = self.tasks.to_stop(|id| moving.get(id).map(|(_, _, done)| !done));
+        let (due, changed) = self
+            .tasks
+            .to_stop(|id| moving.get(id).map(|(_, _, done)| !done));
         self.tasks_changed |= changed;
         for (id, launch) in due {
             tokio::task::spawn_blocking(move || match super::tasks::stop(&id, &launch) {
                 Ok(()) => eprintln!("stopped background session {id}: its task is done"),
-                Err(e) => eprintln!("background session {id} is done but was not stopped: {e} — stop it with `claude stop {id}` on its account ({})", launch.config_home.as_deref().unwrap_or("Claude Code's own")),
+                Err(e) => eprintln!(
+                    "background session {id} is done but was not stopped: {e} — stop it with `claude stop {id}` on its account ({})",
+                    launch.config_home.as_deref().unwrap_or("Claude Code's own")
+                ),
             });
         }
     }
@@ -1850,7 +2772,8 @@ impl State {
     /// status written off the thread when it changed.
     fn sweep(&mut self) -> Vec<(String, PathBuf)> {
         let now = super::tasks::now();
-        self.moving.retain(|_, (_, at, done)| at.elapsed() < if *done { MOVE_SETTLE } else { MOVE_STUCK });
+        self.moving
+            .retain(|_, (_, at, done)| at.elapsed() < if *done { MOVE_SETTLE } else { MOVE_STUCK });
         if self.registry.prune(super::registry::alive) {
             self.registry_changed();
         }
@@ -1867,7 +2790,11 @@ impl State {
                 continue;
             }
             c.due = false;
-            if let Some(cwd) = registry.get(id).and_then(|r| r.cwd.as_deref()).filter(|d| Path::new(d).is_absolute()) {
+            if let Some(cwd) = registry
+                .get(id)
+                .and_then(|r| r.cwd.as_deref())
+                .filter(|d| Path::new(d).is_absolute())
+            {
                 c.running = true;
                 c.last = Some(Instant::now());
                 reads.push((id.clone(), PathBuf::from(cwd)));
@@ -1875,8 +2802,17 @@ impl State {
         }
         if std::mem::take(&mut self.tasks_changed) {
             self.tasks_seq += 1;
-            let (seq, tasks, written) = (self.tasks_seq, self.tasks.clone(), self.tasks_written.clone());
-            let dir = self.opts.socket.parent().unwrap_or(Path::new("/")).to_path_buf();
+            let (seq, tasks, written) = (
+                self.tasks_seq,
+                self.tasks.clone(),
+                self.tasks_written.clone(),
+            );
+            let dir = self
+                .opts
+                .socket
+                .parent()
+                .unwrap_or(Path::new("/"))
+                .to_path_buf();
             tokio::task::spawn_blocking(move || {
                 let mut last = written.lock().unwrap_or_else(|e| e.into_inner());
                 if seq <= *last {
@@ -1884,7 +2820,10 @@ impl State {
                 }
                 match tasks.save(&dir) {
                     Ok(()) => *last = seq,
-                    Err(e) => eprintln!("{} cannot be written: {e}", dir.join(super::tasks::FILE).display()),
+                    Err(e) => eprintln!(
+                        "{} cannot be written: {e}",
+                        dir.join(super::tasks::FILE).display()
+                    ),
                 }
             });
         }
@@ -1894,8 +2833,17 @@ impl State {
     /// The registry changed: written off the thread, in order.
     fn registry_changed(&mut self) {
         self.registry_seq += 1;
-        let (seq, bytes, written) = (self.registry_seq, self.registry.to_json(), self.registry_written.clone());
-        let dir = self.opts.socket.parent().unwrap_or(Path::new("/")).to_path_buf();
+        let (seq, bytes, written) = (
+            self.registry_seq,
+            self.registry.to_json(),
+            self.registry_written.clone(),
+        );
+        let dir = self
+            .opts
+            .socket
+            .parent()
+            .unwrap_or(Path::new("/"))
+            .to_path_buf();
         tokio::task::spawn_blocking(move || {
             let mut last = written.lock().unwrap_or_else(|e| e.into_inner());
             if seq <= *last {
@@ -1903,7 +2851,10 @@ impl State {
             }
             match super::registry::save_json(&dir, &bytes) {
                 Ok(()) => *last = seq,
-                Err(e) => eprintln!("{} cannot be written: {e}", dir.join(super::registry::FILE).display()),
+                Err(e) => eprintln!(
+                    "{} cannot be written: {e}",
+                    dir.join(super::registry::FILE).display()
+                ),
             }
         });
     }
@@ -1911,7 +2862,9 @@ impl State {
     /// Lets `client` go: its outbox closes once what it has is handed on,
     /// and it follows nothing.
     fn drop_client(&mut self, client: u64) {
-        let Some(c) = self.clients.remove(&client) else { return };
+        let Some(c) = self.clients.remove(&client) else {
+            return;
+        };
         c.outbox.close();
         for h in self.hubs.values_mut() {
             h.followers.retain(|f| *f != client);
@@ -1923,12 +2876,17 @@ impl State {
 
     /// Whether any client following `hub` answers approval requests.
     fn answered(&self, hub: &Hub) -> bool {
-        hub.followers.iter().any(|f| self.clients.get(f).is_some_and(|c| c.answers))
+        hub.followers
+            .iter()
+            .any(|f| self.clients.get(f).is_some_and(|c| c.answers))
     }
 
     /// How many clients following `hub` answer approval requests.
     fn answering(&self, hub: &Hub) -> u32 {
-        hub.followers.iter().filter(|f| self.clients.get(f).is_some_and(|c| c.answers)).count() as u32
+        hub.followers
+            .iter()
+            .filter(|f| self.clients.get(f).is_some_and(|c| c.answers))
+            .count() as u32
     }
 
     /// Denies the waiting requests of every session no answering client
@@ -1955,17 +2913,28 @@ impl State {
     /// host, and the turns ran on another).
     fn mcp_hosts(&self, session: &str) -> Vec<Rc<Host>> {
         let first = self.hubs.get(session).map(|h| h.host.clone());
-        first.into_iter().chain(self.hosts.values().cloned()).collect()
+        first
+            .into_iter()
+            .chain(self.hosts.values().cloned())
+            .collect()
     }
 
     /// The host whose MCP pool for `session` holds `server`.
     fn mcp_host_of(&self, session: &str, server: &str) -> Option<Rc<Host>> {
-        self.mcp_hosts(session).into_iter().find(|h| h.mcp_status(session).iter().any(|s| s.name == server))
+        self.mcp_hosts(session)
+            .into_iter()
+            .find(|h| h.mcp_status(session).iter().any(|s| s.name == server))
     }
 
     fn tidy(&mut self) {
-        self.hubs.retain(|_, h| h.running || h.in_flight > 0 || !h.followers.is_empty());
-        let idle: Vec<(PathBuf, bool)> = self.hosts.iter().filter(|(_, h)| Rc::strong_count(h) == 1).map(|(k, _)| k.clone()).collect();
+        self.hubs
+            .retain(|_, h| h.running || h.in_flight > 0 || !h.followers.is_empty());
+        let idle: Vec<(PathBuf, bool)> = self
+            .hosts
+            .iter()
+            .filter(|(_, h)| Rc::strong_count(h) == 1)
+            .map(|(k, _)| k.clone())
+            .collect();
         for k in idle {
             if let Some(h) = self.hosts.remove(&k) {
                 tokio::task::spawn_local(async move { h.shutdown().await });
@@ -1979,7 +2948,9 @@ impl State {
     /// every turn is a streaming command: the hub, its replay and the turn
     /// hook are told so, rather than left running.
     fn unregister(&mut self, session: &str) {
-        let Some(h) = self.hubs.get_mut(session) else { return };
+        let Some(h) = self.hubs.get_mut(session) else {
+            return;
+        };
         h.in_flight = h.in_flight.saturating_sub(1);
         if h.in_flight > 0 {
             return;
@@ -1991,10 +2962,19 @@ impl State {
         }
         let followers = h.followers.clone();
         for f in followers {
-            self.send(f, session, control(&ServerFrame::Settled { session: session.to_string() }));
+            self.send(
+                f,
+                session,
+                control(&ServerFrame::Settled {
+                    session: session.to_string(),
+                }),
+            );
         }
         if stuck && let Some(tx) = &self.opts.turns {
-            let _ = tx.send(TurnEvent { session: session.to_string(), running: false });
+            let _ = tx.send(TurnEvent {
+                session: session.to_string(),
+                running: false,
+            });
         }
     }
 
@@ -2037,7 +3017,10 @@ impl State {
                 LogBody::TurnCompleted { .. } => hub.running = false,
                 _ => {}
             }
-            if matches!(ev.body, LogBody::TurnStarted { .. } | LogBody::TurnCompleted { .. }) {
+            if matches!(
+                ev.body,
+                LogBody::TurnStarted { .. } | LogBody::TurnCompleted { .. }
+            ) {
                 turned = Some(!over);
             }
             // The log holds everything up to here: what catching up
@@ -2047,17 +3030,30 @@ impl State {
         } else if hub.running {
             hub.turn.push(root, seq, line.clone(), json.len() + 64);
         }
-        let asks = matches!(&line, StreamLine::Live(crate::protocol::LiveEvent::ApprovalRequested(_)));
+        let asks = matches!(
+            &line,
+            StreamLine::Live(crate::protocol::LiveEvent::ApprovalRequested(_))
+        );
         let followers = hub.followers.clone();
         for f in followers {
-            let out = line_out(&json, &line, root, (f == client).then_some(cmd), seq, own_log.as_ref());
+            let out = line_out(
+                &json,
+                &line,
+                root,
+                (f == client).then_some(cmd),
+                seq,
+                own_log.as_ref(),
+            );
             self.send(f, root, out);
         }
         // Told without waiting: an unbounded send never blocks the daemon's
         // thread (R-LAG-9), and one whose receiver is gone is nothing to
         // anyone.
         if let (Some(running), Some(tx)) = (turned, &self.opts.turns) {
-            let _ = tx.send(TurnEvent { session: root.to_string(), running });
+            let _ = tx.send(TurnEvent {
+                session: root.to_string(),
+                running,
+            });
         }
         // Asked with nobody left who could answer: denied at once.
         if asks && !self.hubs.get(root).is_some_and(|h| self.answered(h)) {
@@ -2074,7 +3070,10 @@ async fn register(state: &Shared, root: Option<&str>, host: &Rc<Host>, client: u
     let base = match (root, dir) {
         (Some(r), Some(dir)) if log::valid_id(r) => {
             let p = dir.join(r).join(log::EVENTS_FILE);
-            tokio::task::spawn_blocking(move || std::fs::metadata(&p).map(|m| m.len()).ok()).await.ok().flatten()
+            tokio::task::spawn_blocking(move || std::fs::metadata(&p).map(|m| m.len()).ok())
+                .await
+                .ok()
+                .flatten()
         }
         _ => None,
     };
@@ -2090,8 +3089,20 @@ async fn register(state: &Shared, root: Option<&str>, host: &Rc<Host>, client: u
     }
 }
 
-async fn execute(state: Shared, client: u64, id: u64, cmd: Command, after: u64, client_ref: Option<String>) {
-    let Some((cwd, answers)) = state.borrow().clients.get(&client).map(|c| (c.cwd.clone(), c.answers)) else {
+async fn execute(
+    state: Shared,
+    client: u64,
+    id: u64,
+    cmd: Command,
+    after: u64,
+    client_ref: Option<String>,
+) {
+    let Some((cwd, answers)) = state
+        .borrow()
+        .clients
+        .get(&client)
+        .map(|c| (c.cwd.clone(), c.answers))
+    else {
         // Gone before it ran: never run, so nothing for its ref to find.
         return state.borrow_mut().settle_ref(client_ref.as_deref(), None);
     };
@@ -2129,7 +3140,12 @@ async fn execute(state: Shared, client: u64, id: u64, cmd: Command, after: u64, 
     } else {
         root.as_ref().and_then(|r| {
             let s = state.borrow();
-            s.hubs.get(r).filter(|h| h.running).or_else(|| s.hubs.values().find(|h| h.children.contains(r))).or_else(|| s.hubs.get(r)).map(|h| h.host.clone())
+            s.hubs
+                .get(r)
+                .filter(|h| h.running)
+                .or_else(|| s.hubs.values().find(|h| h.children.contains(r)))
+                .or_else(|| s.hubs.get(r))
+                .map(|h| h.host.clone())
         })
     };
     let host = match known {
@@ -2151,7 +3167,15 @@ async fn execute(state: Shared, client: u64, id: u64, cmd: Command, after: u64, 
                 s.wake.notify_one();
             }
             s.settle_ref(client_ref.as_deref(), Some(error_info(&e)));
-            return s.send(client, "", control(&ServerFrame::Done { id, result: None, error: Some(error_info(&e)) }));
+            return s.send(
+                client,
+                "",
+                control(&ServerFrame::Done {
+                    id,
+                    result: None,
+                    error: Some(error_info(&e)),
+                }),
+            );
         }
     };
     if registers {
@@ -2176,7 +3200,9 @@ async fn execute(state: Shared, client: u64, id: u64, cmd: Command, after: u64, 
     tokio::pin!(exec);
     let mut counted = root.is_some();
     let mut publish = |line: StreamLine| {
-        let r = root.get_or_insert_with(|| line.session_id().to_string()).clone();
+        let r = root
+            .get_or_insert_with(|| line.session_id().to_string())
+            .clone();
         let mut s = state.borrow_mut();
         if turn && !counted {
             // A new session's hub, made by its first line.
@@ -2222,7 +3248,11 @@ async fn execute(state: Shared, client: u64, id: u64, cmd: Command, after: u64, 
     s.settle_ref(client_ref.as_deref(), error.clone());
     // In the session's queue, behind its lines: a turn's `done` comes after
     // them, however far behind its client is.
-    s.send(client, root.as_deref().unwrap_or(""), control(&ServerFrame::Done { id, result, error }));
+    s.send(
+        client,
+        root.as_deref().unwrap_or(""),
+        control(&ServerFrame::Done { id, result, error }),
+    );
     s.tidy();
 }
 
@@ -2233,12 +3263,25 @@ async fn execute(state: Shared, client: u64, id: u64, cmd: Command, after: u64, 
 pub(super) fn resync(state: &Shared, client: u64, session: String, cursor: outbox::Cursor) {
     let state = state.clone();
     tokio::task::spawn_local(async move {
-        let Err(e) = page(&state, client, &session, cursor).await else { return };
+        let Err(e) = page(&state, client, &session, cursor).await else {
+            return;
+        };
         let mut s = state.borrow_mut();
-        let Some(c) = s.clients.get(&client) else { return };
+        let Some(c) = s.clients.get(&client) else {
+            return;
+        };
         let held = c.outbox.held(&session);
         match c.outbox.resynced(&session, Vec::new(), held, true) {
-            Some(id) => s.send(client, &session, control(&ServerFrame::Attached { id, session_id: session.clone(), running: false, error: Some(error_info(&e)) })),
+            Some(id) => s.send(
+                client,
+                &session,
+                control(&ServerFrame::Attached {
+                    id,
+                    session_id: session.clone(),
+                    running: false,
+                    error: Some(error_info(&e)),
+                }),
+            ),
             // Nothing to catch it up from: it cannot be given a stream
             // without a gap, so it is let go, and reconnects from its
             // cursor itself.
@@ -2249,14 +3292,40 @@ pub(super) fn resync(state: &Shared, client: u64, session: String, cursor: outbo
 
 /// Catches `client` up on `session` from its cursor, in pages, then follows
 /// it from there; answered by `attached` after the last page.
-fn attach(state: &Shared, client: u64, id: u64, session: String, after: Option<String>, after_seq: u64) {
+fn attach(
+    state: &Shared,
+    client: u64,
+    id: u64,
+    session: String,
+    after: Option<String>,
+    after_seq: u64,
+) {
     let mut s = state.borrow_mut();
     if !log::valid_id(&session) {
-        let e = EngineError::new("bad_session", format!("{session:?} is not a session id — the sessionId a result names"));
-        return s.send(client, &session, control(&ServerFrame::Attached { id, session_id: session.clone(), running: false, error: Some(error_info(&e)) }));
+        let e = EngineError::new(
+            "bad_session",
+            format!("{session:?} is not a session id — the sessionId a result names"),
+        );
+        return s.send(
+            client,
+            &session,
+            control(&ServerFrame::Attached {
+                id,
+                session_id: session.clone(),
+                running: false,
+                error: Some(error_info(&e)),
+            }),
+        );
     }
     if let Some(c) = s.clients.get(&client) {
-        c.outbox.begin(&session, outbox::Cursor { seq: after_seq, log: after.as_deref().map(Rc::from) }, id);
+        c.outbox.begin(
+            &session,
+            outbox::Cursor {
+                seq: after_seq,
+                log: after.as_deref().map(Rc::from),
+            },
+            id,
+        );
     }
 }
 
@@ -2264,14 +3333,31 @@ fn attach(state: &Shared, client: u64, id: u64, session: String, after: Option<S
 /// event (all of it when none), then the running turn's frames after its
 /// `seq` — handed to the client's outbox with the state borrowed: nothing
 /// is published between the last page and what follows it live.
-async fn page(state: &Shared, client: u64, session: &str, cursor: outbox::Cursor) -> Result<(), EngineError> {
-    let Some((cwd, answers)) = state.borrow().clients.get(&client).map(|c| (c.cwd.clone(), c.answers)) else { return Ok(()) };
+async fn page(
+    state: &Shared,
+    client: u64,
+    session: &str,
+    cursor: outbox::Cursor,
+) -> Result<(), EngineError> {
+    let Some((cwd, answers)) = state
+        .borrow()
+        .clients
+        .get(&client)
+        .map(|c| (c.cwd.clone(), c.answers))
+    else {
+        return Ok(());
+    };
     let known = state.borrow().hubs.get(session).map(|h| h.host.clone());
     let host = match known {
         Some(h) => h,
         None => host_for(state, &cwd, answers).await?,
     };
-    let Some(dir) = state.borrow().sessions_dir.clone() else { return Err(EngineError::new("no_session", "the daemon has no sessions directory")) };
+    let Some(dir) = state.borrow().sessions_dir.clone() else {
+        return Err(EngineError::new(
+            "no_session",
+            "the daemon has no sessions directory",
+        ));
+    };
     let path = dir.join(session).join(log::EVENTS_FILE);
     // Read off the daemon's thread, which every other stream shares; then
     // matched against the hub as it is once the read is back. While a turn
@@ -2285,13 +3371,20 @@ async fn page(state: &Shared, client: u64, session: &str, cursor: outbox::Cursor
     // the end. The offset is a guess the read checks — its first event is
     // the cursor's — and a read from it that misses or does not settle is
     // done again from the top, as every read was, and counts as no try.
-    let mut start = cursor.log.as_deref().and_then(|c| state.borrow().hubs.get(session).and_then(|h| h.offset(c))).unwrap_or(0);
+    let mut start = cursor
+        .log
+        .as_deref()
+        .and_then(|c| state.borrow().hubs.get(session).and_then(|h| h.offset(c)))
+        .unwrap_or(0);
     let mut tries = 0;
     loop {
         tries += 1;
         let (p, at) = (path.clone(), start);
-        let events = match tokio::task::spawn_blocking(move || log::read_events_from(&p, at)).await {
-            Ok(Ok(e)) if at > 0 && e.first().map(|(e, _)| e.id.as_str()) != cursor.log.as_deref() => {
+        let events = match tokio::task::spawn_blocking(move || log::read_events_from(&p, at)).await
+        {
+            Ok(Ok(e))
+                if at > 0 && e.first().map(|(e, _)| e.id.as_str()) != cursor.log.as_deref() =>
+            {
                 start = 0;
                 tries -= 1;
                 continue;
@@ -2304,7 +3397,12 @@ async fn page(state: &Shared, client: u64, session: &str, cursor: outbox::Cursor
                 tokio::time::sleep(READ_GAP).await;
                 continue;
             }
-            _ => return Err(EngineError::new("no_session", format!("there is no session {session} — `gruntas sessions` lists them"))),
+            _ => {
+                return Err(EngineError::new(
+                    "no_session",
+                    format!("there is no session {session} — `gruntas sessions` lists them"),
+                ));
+            }
         };
         if decide(state, client, session, &host, start, events, tries, &cursor) {
             return Ok(());
@@ -2341,7 +3439,13 @@ async fn page(state: &Shared, client: u64, session: &str, cursor: outbox::Cursor
 /// has not reached the head in `MAX_READS` — a page from it could have a
 /// gap, so the client is let go instead, to re-follow from its cursor
 /// (fail closed; `daemon::remote`).
-fn extent(under_way: bool, head: Option<&str>, base: u64, events: &[(crate::protocol::LogEvent, u64)], tries: u32) -> Result<Option<(usize, bool)>, ()> {
+fn extent(
+    under_way: bool,
+    head: Option<&str>,
+    base: u64,
+    events: &[(crate::protocol::LogEvent, u64)],
+    tries: u32,
+) -> Result<Option<(usize, bool)>, ()> {
     let n = events.len();
     let at = head.and_then(|h| events.iter().position(|(e, _)| e.id == h));
     Ok(match (head, at) {
@@ -2367,16 +3471,33 @@ const READ_GAP: Duration = Duration::from_millis(10);
 /// at their places — false when the read is behind what was sent live, and
 /// is to be read again.
 #[allow(clippy::too_many_arguments)]
-fn decide(state: &Shared, client: u64, session: &str, host: &Rc<Host>, start: u64, events: Vec<(crate::protocol::LogEvent, u64)>, tries: u32, cursor: &outbox::Cursor) -> bool {
+fn decide(
+    state: &Shared,
+    client: u64,
+    session: &str,
+    host: &Rc<Host>,
+    start: u64,
+    events: Vec<(crate::protocol::LogEvent, u64)>,
+    tries: u32,
+    cursor: &outbox::Cursor,
+) -> bool {
     let mut s = state.borrow_mut();
     let hub = s.hubs.get(session);
     // Under way: `running` from its `turn.started`, or a command registered
     // whose first frame is on its way.
     let under_way = hub.is_some_and(|h| h.running || h.in_flight > 0);
-    let Some((upto, live)) = (match extent(under_way, hub.and_then(|h| h.head.as_deref()), hub.map_or(0, |h| h.base), &events, tries) {
+    let Some((upto, live)) = (match extent(
+        under_way,
+        hub.and_then(|h| h.head.as_deref()),
+        hub.map_or(0, |h| h.base),
+        &events,
+        tries,
+    ) {
         Ok(page) => page,
         Err(()) => {
-            eprintln!("client {client}: the log of session {session} never reached what was sent live: letting it go, to reconnect from its cursor");
+            eprintln!(
+                "client {client}: the log of session {session} never reached what was sent live: letting it go, to reconnect from its cursor"
+            );
             s.drop_client(client);
             return true;
         }
@@ -2389,11 +3510,17 @@ fn decide(state: &Shared, client: u64, session: &str, host: &Rc<Host>, start: u6
         _ => Vec::new(),
     };
     // Gone, or it left the session while the log was read.
-    let Some(outbox) = s.clients.get(&client).map(|c| c.outbox.clone()) else { return true };
+    let Some(outbox) = s.clients.get(&client).map(|c| c.outbox.clone()) else {
+        return true;
+    };
     if !outbox.expects(session) {
         return true;
     }
-    let from = cursor.log.as_deref().and_then(|a| events.iter().position(|(e, _)| e.id == a)).map_or(0, |i| i + 1);
+    let from = cursor
+        .log
+        .as_deref()
+        .and_then(|a| events.iter().position(|(e, _)| e.id == a))
+        .map_or(0, |i| i + 1);
     let cap = s.opts.caps.session_bytes;
     // The page: the log from the cursor up to the cap, and once the log is
     // all in, the running turn's frames. `at` is each frame's place — its
@@ -2428,7 +3555,12 @@ fn decide(state: &Shared, client: u64, session: &str, host: &Rc<Host>, start: u6
     for h in outbox.held(session) {
         // A read from the cursor's event (`start`) has every mark from
         // there on: one not in it is at or before the cursor.
-        let li = h.mark.log.as_deref().and_then(|m| events.iter().position(|(e, _)| e.id == m)).or(h.mark.log.as_ref().filter(|_| start > 0).map(|_| 0));
+        let li = h
+            .mark
+            .log
+            .as_deref()
+            .and_then(|m| events.iter().position(|(e, _)| e.id == m))
+            .or(h.mark.log.as_ref().filter(|_| start > 0).map(|_| 0));
         let before = |a: &Result<usize, u64>| match a {
             Ok(i) => li.is_some_and(|li| *i <= li),
             Err(q) => li.is_none_or(|li| li + 1 >= upto) && *q <= h.mark.seq,
@@ -2463,7 +3595,16 @@ fn decide(state: &Shared, client: u64, session: &str, host: &Rc<Host>, start: u6
         s.follow(session, host, client);
     }
     if let Some(id) = outbox.resynced(session, page, rest, last) {
-        s.send(client, session, control(&ServerFrame::Attached { id, session_id: session.to_string(), running, error: None }));
+        s.send(
+            client,
+            session,
+            control(&ServerFrame::Attached {
+                id,
+                session_id: session.to_string(),
+                running,
+                error: None,
+            }),
+        );
     }
     true
 }
@@ -2474,7 +3615,17 @@ mod tests {
     use crate::protocol::{Item, LogEvent};
 
     fn said(id: &str) -> LogEvent {
-        LogEvent { id: id.into(), parent_id: None, session_id: "s".into(), time_ms: 0, body: LogBody::ItemCompleted { turn_id: "t".into(), item_id: id.into(), item: Item::AssistantText { text: id.into() } } }
+        LogEvent {
+            id: id.into(),
+            parent_id: None,
+            session_id: "s".into(),
+            time_ms: 0,
+            body: LogBody::ItemCompleted {
+                turn_id: "t".into(),
+                item_id: id.into(),
+                item: Item::AssistantText { text: id.into() },
+            },
+        }
     }
 
     /// Each event a byte of the log, so a length in bytes is a count.
@@ -2482,7 +3633,13 @@ mod tests {
         events.iter().cloned().zip(1..).collect()
     }
 
-    fn ex(under_way: bool, head: Option<&str>, base: u64, events: &[LogEvent], tries: u32) -> Option<(usize, bool)> {
+    fn ex(
+        under_way: bool,
+        head: Option<&str>,
+        base: u64,
+        events: &[LogEvent],
+        tries: u32,
+    ) -> Option<(usize, bool)> {
         extent(under_way, head, base, &read(events), tries).expect("under the cap")
     }
 
@@ -2501,10 +3658,24 @@ mod tests {
     #[test]
     fn r_lag_4_a_read_taken_before_the_turn_ended_is_read_again_after_it() {
         let stale = [said("root"), said("user"), said("started")];
-        let whole = [said("root"), said("user"), said("started"), said("item"), said("completed")];
+        let whole = [
+            said("root"),
+            said("user"),
+            said("started"),
+            said("item"),
+            said("completed"),
+        ];
         // The turn has ended since the read began.
-        assert_eq!(ex(false, Some("completed"), 1, &stale, 1), None, "a read behind the head is read again, the turn over or not");
-        assert_eq!(ex(false, Some("completed"), 1, &whole, 2), Some((5, false)), "all of it once it reaches the head");
+        assert_eq!(
+            ex(false, Some("completed"), 1, &stale, 1),
+            None,
+            "a read behind the head is read again, the turn over or not"
+        );
+        assert_eq!(
+            ex(false, Some("completed"), 1, &whole, 2),
+            Some((5, false)),
+            "all of it once it reaches the head"
+        );
         // Still under way: up to the head, the turn's frames after it.
         assert_eq!(ex(true, Some("started"), 1, &whole, 1), Some((3, true)));
         assert_eq!(ex(true, Some("item"), 1, &stale, 1), None);
@@ -2517,11 +3688,21 @@ mod tests {
         // before it, and the page stops at the head — it comes live, once.
         let switched = [said("root"), said("user"), said("done"), said("switched")];
         assert_eq!(ex(true, Some("done"), 3, &switched, 1), Some((3, true)));
-        assert_eq!(ex(true, None, 3, &switched, 1), Some((3, false)), "nothing sent live yet: the log before the switch");
+        assert_eq!(
+            ex(true, None, 3, &switched, 1),
+            Some((3, false)),
+            "nothing sent live yet: the log before the switch"
+        );
         // A head never reached: the client is let go after the last read,
         // under way or not, rather than paged with a gap.
         assert_eq!(ex(true, Some("gone"), 2, &whole, MAX_READS - 1), None);
-        assert_eq!(extent(true, Some("gone"), 2, &read(&whole), MAX_READS), Err(()));
-        assert_eq!(extent(false, Some("gone"), 2, &read(&whole), MAX_READS), Err(()));
+        assert_eq!(
+            extent(true, Some("gone"), 2, &read(&whole), MAX_READS),
+            Err(())
+        );
+        assert_eq!(
+            extent(false, Some("gone"), 2, &read(&whole), MAX_READS),
+            Err(())
+        );
     }
 }

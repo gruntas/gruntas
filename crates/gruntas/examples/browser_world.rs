@@ -51,19 +51,22 @@
 //! test relays the pairing itself, as the browser's own key, which is how
 //! `gruntas sync join` talks to it too.
 
-use gruntas_client::approval::{Pin, PINS_KEY};
+use gruntas_client::approval::{PINS_KEY, Pin};
 use gruntas_client::assistant::attributed::{self, Floors};
-use gruntas_client::assistant::{self as assistant, AssistantRecord, Brief, Designation, LedgerEntry, Notebook, OpenRecord, Pause, PauseReason, Plan, RecordKind, RecordStore, RuleProposal, Step, StoredRecommendation};
+use gruntas_client::assistant::{
+    self as assistant, AssistantRecord, Brief, Designation, LedgerEntry, Notebook, OpenRecord,
+    Pause, PauseReason, Plan, RecordKind, RecordStore, RuleProposal, Step, StoredRecommendation,
+};
 use gruntas_client::device_chain::{Chain, Kind, SignedEntry, Subject};
 use gruntas_client::e2e::{self, DeviceId, DeviceSigner};
 use gruntas_client::host_command::{self, AssistantReply, HostAnswer, HostCommand, LedgerPage};
-use gruntas_client::remote::Remote;
-use gruntas_harness::sync::records::Registry;
 use gruntas_client::keystore::Keystore;
 use gruntas_client::presence::{self, Announcement};
 use gruntas_client::recovery::RecoveryKit;
+use gruntas_client::remote::Remote;
 use gruntas_client::status::{self, Board};
 use gruntas_client::user_key::UserKeys;
+use gruntas_harness::sync::records::Registry;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -100,8 +103,19 @@ fn gruntas(bin: &PathBuf, home: &PathBuf, api: &str, args: &[&str], answers: &st
 }
 
 fn entries(api: &str, token: &str) -> Vec<SignedEntry> {
-    let list = gruntas_api::Client::new(api, token).device_list_all().unwrap();
-    list.entries.iter().map(|e| SignedEntry::from_parts(e2e::unhex(&e.entry).unwrap(), &e2e::unhex(&e.signatures).unwrap()).unwrap()).collect()
+    let list = gruntas_api::Client::new(api, token)
+        .device_list_all()
+        .unwrap();
+    list.entries
+        .iter()
+        .map(|e| {
+            SignedEntry::from_parts(
+                e2e::unhex(&e.entry).unwrap(),
+                &e2e::unhex(&e.signatures).unwrap(),
+            )
+            .unwrap()
+        })
+        .collect()
 }
 
 fn lines(child: &mut Child) -> Receiver<String> {
@@ -116,9 +130,22 @@ fn lines(child: &mut Child) -> Receiver<String> {
 }
 
 fn main() {
-    let bin = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join("gruntas");
-    assert!(bin.exists(), "build the binary first: cargo build -p gruntas --features harness");
-    let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+    let bin = std::env::current_exe()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("gruntas");
+    assert!(
+        bin.exists(),
+        "build the binary first: cargo build -p gruntas --features harness"
+    );
+    let registry = gruntas_devregistry::start(
+        TcpListener::bind("127.0.0.1:0").unwrap(),
+        gruntas_devregistry::Config::default(),
+    )
+    .unwrap();
     let api = format!("{}/v1", registry.url());
     let home = std::env::temp_dir().join(format!("gruntas-browser-world-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
@@ -130,21 +157,47 @@ fn main() {
     let device = store.device_key().unwrap();
     let signing = store.signing_key().unwrap();
     let kit = RecoveryKit::generate().device();
-    let me = Subject { kind: Kind::Device, name: "studio".into(), os: "Linux".into(), device: device.public(), signing: signing.public() };
-    let recovery = Subject { kind: Kind::Recovery, name: "recovery kit".into(), os: String::new(), device: kit.key.public(), signing: kit.signing.public() };
+    let me = Subject {
+        kind: Kind::Device,
+        name: "studio".into(),
+        os: "Linux".into(),
+        device: device.public(),
+        signing: signing.public(),
+    };
+    let recovery = Subject {
+        kind: Kind::Recovery,
+        name: "recovery kit".into(),
+        os: String::new(),
+        device: kit.key.public(),
+        signing: kit.signing.public(),
+    };
     let (_, batch) = Chain::start(me, &signing, Some((recovery, &kit.signing)), now()).unwrap();
     let post = gruntas_api::sync::ListPost {
-        entries: batch.entries.iter().map(|e| (e2e::hex(&e.bytes), e2e::hex(&e.signatures_bytes()))).collect(),
+        entries: batch
+            .entries
+            .iter()
+            .map(|e| (e2e::hex(&e.bytes), e2e::hex(&e.signatures_bytes())))
+            .collect(),
         links: vec![],
-        wraps: batch.wraps.iter().map(|(d, w)| (d.to_string(), e2e::hex(w))).collect(),
+        wraps: batch
+            .wraps
+            .iter()
+            .map(|(d, w)| (d.to_string(), e2e::hex(w)))
+            .collect(),
         start_over: false,
     };
     let host: DeviceId = device.id();
-    let client = gruntas_api::Client::new(&api, LAPTOP).signed_by(DeviceSigner::new(host, store.signing_key().unwrap()).shared());
+    let client = gruntas_api::Client::new(&api, LAPTOP)
+        .signed_by(DeviceSigner::new(host, store.signing_key().unwrap()).shared());
     client.init_device_list(&post).unwrap();
-    store.save_user_keys(&UserKeys::new(batch.newest.clone(), []).unwrap()).unwrap();
+    store
+        .save_user_keys(&UserKeys::new(batch.newest.clone(), []).unwrap())
+        .unwrap();
     store.save_device_list(&batch.entries).unwrap();
-    let user = gruntas_api::Client::new(&api, BROWSER).verify_key().unwrap().user_id;
+    let user = gruntas_api::Client::new(&api, BROWSER)
+        .verify_key()
+        .unwrap()
+        .user_id;
 
     // The assistant record that designates the studio, and its notebook,
     // with Gruntas's recommendation for the open decision.
@@ -155,7 +208,10 @@ fn main() {
 
     // The host: a presence and a board, refreshed, and every command a
     // browser may send answered as a host answers it.
-    let world = Arc::new(Mutex::new(Host { heard: Vec::new(), lists: fixture() }));
+    let world = Arc::new(Mutex::new(Host {
+        heard: Vec::new(),
+        lists: fixture(),
+    }));
     let host_api = api.clone();
     let host_world = Arc::clone(&world);
     let host_config = config.clone();
@@ -174,12 +230,18 @@ fn main() {
             accepting: true,
             not_accepting_reason: None,
             steer: None,
-            form: Some(presence::Form::Laptop), capabilities: Vec::new(),
+            form: Some(presence::Form::Laptop),
+            capabilities: Vec::new(),
             assistant_record: 1,
+            teammates: None,
         };
         let task = |id: &str, state: status::TaskState, said: &str| status::Task {
             id: id.into(),
-            status: status::TaskStatus { state, message: Some(status::Message::text(format!("m-{id}"), said)), timestamp: "2026-11-30T06:00:00Z".into() },
+            status: status::TaskStatus {
+                state,
+                message: Some(status::Message::text(format!("m-{id}"), said)),
+                timestamp: "2026-11-30T06:00:00Z".into(),
+            },
             history: vec![],
             metadata: status::TaskMetadata::default(),
         };
@@ -187,33 +249,79 @@ fn main() {
             device: host.to_string(),
             published_at: "2026-11-30T06:00:00Z".into(),
             sessions: vec![WORKING.into(), STALLED.into()],
-            tasks: vec![task(WORKING, status::TaskState::Working, "Wiring the <b>checkout</b> form"), task(STALLED, status::TaskState::InputRequired, "Which staging database should I migrate?")],
-            load_history: vec![status::LoadSample { at: "2026-11-30T05:50:00Z".into(), in_use: 1, total: 4, percent: 25 }, status::LoadSample { at: "2026-11-30T06:00:00Z".into(), in_use: 2, total: 4, percent: 50 }],
+            tasks: vec![
+                task(
+                    WORKING,
+                    status::TaskState::Working,
+                    "Wiring the <b>checkout</b> form",
+                ),
+                task(
+                    STALLED,
+                    status::TaskState::InputRequired,
+                    "Which staging database should I migrate?",
+                ),
+            ],
+            load_history: vec![
+                status::LoadSample {
+                    at: "2026-11-30T05:50:00Z".into(),
+                    in_use: 1,
+                    total: 4,
+                    percent: 25,
+                },
+                status::LoadSample {
+                    at: "2026-11-30T06:00:00Z".into(),
+                    in_use: 2,
+                    total: 4,
+                    percent: 50,
+                },
+            ],
         };
         loop {
             let chain = Chain::verify(&entries(&host_api, LAPTOP), None).unwrap();
             let keys = store.user_keys().unwrap().unwrap();
             let generation = chain.generation();
-            let put = client.put_presence(&presence::seal(&announcement, &keys, generation, &host).unwrap(), 30);
-            let _ = client.put_status_board(&status::seal_board(&board, &keys, generation, &host).unwrap());
-            let raw: serde_json::Map<String, serde_json::Value> = std::fs::read(&host_config).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-            let remote = raw.get("remote").and_then(|r| r.as_str()).and_then(|r| Remote::parse(r).ok()).unwrap_or(Remote::Steer);
+            let put = client.put_presence(
+                &presence::seal(&announcement, &keys, generation, &host).unwrap(),
+                30,
+            );
+            let _ = client
+                .put_status_board(&status::seal_board(&board, &keys, generation, &host).unwrap());
+            let raw: serde_json::Map<String, serde_json::Value> = std::fs::read(&host_config)
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default();
+            let remote = raw
+                .get("remote")
+                .and_then(|r| r.as_str())
+                .and_then(|r| Remote::parse(r).ok())
+                .unwrap_or(Remote::Steer);
             let pins = Pin::read(raw.get(PINS_KEY));
             for c in put.map(|p| p.commands).unwrap_or_default() {
-                let Some(from) = DeviceId::parse(&c.from) else { continue };
+                let Some(from) = DeviceId::parse(&c.from) else {
+                    continue;
+                };
                 let mut w = host_world.lock().unwrap();
-                let answer = match host_command::open_command(&c.sealed, &c.id, &from, &host, &keys, &chain, remote) {
+                let answer = match host_command::open_command(
+                    &c.sealed, &c.id, &from, &host, &keys, &chain, remote,
+                ) {
                     Err(_) => continue,
                     Ok(Err(refused)) => refused,
                     Ok(Ok(command)) => {
                         w.heard.push(serde_json::to_value(&command).unwrap());
                         match command {
-                            HostCommand::AssistantRequest(_) | HostCommand::Ledger(_) | HostCommand::Lower { .. } => designated.answer(command, &host_config, &keys, &chain),
+                            HostCommand::AssistantRequest(_)
+                            | HostCommand::Ledger(_)
+                            | HostCommand::Lower { .. } => {
+                                designated.answer(command, &host_config, &keys, &chain)
+                            }
                             command => w.answer(command, &from, &chain, &pins, remote),
                         }
                     }
                 };
-                let (sealed, record) = host_command::seal_answer_or_record(&answer, &c.id, &host, &from, &keys, generation).unwrap();
+                let (sealed, record) = host_command::seal_answer_or_record(
+                    &answer, &c.id, &host, &from, &keys, generation,
+                )
+                .unwrap();
                 if let Some(record) = record {
                     let _ = client.put_answer_record(&c.id, &record);
                 }
@@ -229,20 +337,36 @@ fn main() {
         println!("{v}");
         std::io::stdout().flush().unwrap();
     };
-    out(serde_json::json!({ "api": api, "user": user, "token": BROWSER, "reader": LAPTOP, "host": host.to_string() }));
+    out(
+        serde_json::json!({ "api": api, "user": user, "token": BROWSER, "reader": LAPTOP, "host": host.to_string() }),
+    );
 
     let mut adding: Option<(Child, Receiver<String>)> = None;
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
         let cmd: serde_json::Value = serde_json::from_str(&line).unwrap();
         match cmd["cmd"].as_str() {
             Some(c @ ("add" | "telegram")) => {
-                let args: &[&str] = if c == "add" { &["devices", "add"] } else { &["telegram"] };
-                let mut a = gruntas(&bin, &home, &api, args, cmd["answers"].as_str().unwrap_or("")).spawn().unwrap();
+                let args: &[&str] = if c == "add" {
+                    &["devices", "add"]
+                } else {
+                    &["telegram"]
+                };
+                let mut a = gruntas(
+                    &bin,
+                    &home,
+                    &api,
+                    args,
+                    cmd["answers"].as_str().unwrap_or(""),
+                )
+                .spawn()
+                .unwrap();
                 let rx = lines(&mut a);
                 let deadline = Instant::now() + Duration::from_secs(30);
                 let (mut code, mut session) = (None, None);
                 while code.is_none() && Instant::now() < deadline {
-                    let Ok(l) = rx.recv_timeout(Duration::from_millis(200)) else { continue };
+                    let Ok(l) = rx.recv_timeout(Duration::from_millis(200)) else {
+                        continue;
+                    };
                     if let Some(c) = l.trim().strip_prefix("Code: ") {
                         code = Some(c.split_whitespace().next().unwrap().to_string());
                     }
@@ -250,12 +374,17 @@ fn main() {
                         session = Some(s.trim().to_string());
                     }
                 }
-                out(serde_json::json!({ "code": code, "session": session, "machine": host.to_string() }));
+                out(
+                    serde_json::json!({ "code": code, "session": session, "machine": host.to_string() }),
+                );
                 adding = Some((a, rx));
             }
             Some("remote") => {
                 let level = Remote::parse(cmd["level"].as_str().unwrap_or_default()).unwrap();
-                let mut raw: serde_json::Map<String, serde_json::Value> = std::fs::read(&config).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+                let mut raw: serde_json::Map<String, serde_json::Value> = std::fs::read(&config)
+                    .ok()
+                    .and_then(|b| serde_json::from_slice(&b).ok())
+                    .unwrap_or_default();
                 raw.insert("remote".into(), level.name().into());
                 std::fs::write(&config, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
                 out(serde_json::json!({ "remote": level.name() }));
@@ -264,23 +393,48 @@ fn main() {
             Some("assistant") => out(follows.lock().unwrap().clone()),
             Some("pin") => {
                 use gruntas_client::approval::ApprovalKeys;
-                use gruntas_client::assistant::{open_record, Fetched};
+                use gruntas_client::assistant::{Fetched, open_record};
                 let chain = Chain::verify(&entries(&api, LAPTOP), None).unwrap();
                 let keystore = Keystore::new(&home.join(".gruntas"));
                 let keys = keystore.user_keys().unwrap().unwrap();
-                let reader = gruntas_api::Client::new(&api, LAPTOP).signed_by(DeviceSigner::new(host, keystore.signing_key().unwrap()).shared());
-                let at = OpenRecord { person: &user, keys: &keys, chain: &chain, seen: None, pins: &[], epoch: 0, attributed: false, floors: &Floors::default() };
+                let reader = gruntas_api::Client::new(&api, LAPTOP)
+                    .signed_by(DeviceSigner::new(host, keystore.signing_key().unwrap()).shared());
+                let at = OpenRecord {
+                    person: &user,
+                    keys: &keys,
+                    chain: &chain,
+                    seen: None,
+                    pins: &[],
+                    epoch: 0,
+                    attributed: false,
+                    floors: &Floors::default(),
+                };
                 let listed = match Registry(&reader).get(RecordKind::ApprovalKeys, 0) {
-                    Ok(Fetched::Record(row)) => open_record::<ApprovalKeys>(&row.sealed, &at).unwrap().record.listed(&user, &chain),
+                    Ok(Fetched::Record(row)) => open_record::<ApprovalKeys>(&row.sealed, &at)
+                        .unwrap()
+                        .record
+                        .listed(&user, &chain),
                     _ => Vec::new(),
                 };
-                let Some(key) = listed.into_iter().find(|l| Some(l.name.as_str()) == cmd["name"].as_str()) else {
+                let Some(key) = listed
+                    .into_iter()
+                    .find(|l| Some(l.name.as_str()) == cmd["name"].as_str())
+                else {
                     out(serde_json::json!({ "pins": 0, "fingerprint": null }));
                     continue;
                 };
-                let mut raw: serde_json::Map<String, serde_json::Value> = std::fs::read(&config).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-                let mut pins: Vec<Pin> = Pin::read(raw.get(PINS_KEY)).into_iter().filter(|p| p.device != key.device.to_string()).collect();
-                pins.push(Pin { device: key.device.to_string(), fingerprint: key.fingerprint.clone() });
+                let mut raw: serde_json::Map<String, serde_json::Value> = std::fs::read(&config)
+                    .ok()
+                    .and_then(|b| serde_json::from_slice(&b).ok())
+                    .unwrap_or_default();
+                let mut pins: Vec<Pin> = Pin::read(raw.get(PINS_KEY))
+                    .into_iter()
+                    .filter(|p| p.device != key.device.to_string())
+                    .collect();
+                pins.push(Pin {
+                    device: key.device.to_string(),
+                    fingerprint: key.fingerprint.clone(),
+                });
                 raw.insert(PINS_KEY.into(), serde_json::to_value(&pins).unwrap());
                 std::fs::write(&config, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
                 out(serde_json::json!({ "pins": pins.len(), "fingerprint": key.fingerprint }));
@@ -295,9 +449,18 @@ fn main() {
                 let _ = a.kill();
                 let said = rx.try_iter().collect::<Vec<_>>().join("\n");
                 let chain = Chain::verify(&entries(&api, LAPTOP), None).unwrap();
-                let listed: Vec<_> = chain.devices().iter().map(|d| serde_json::json!([d.name, format!("{:?}", d.kind).to_lowercase()])).collect();
-                let config: serde_json::Value = std::fs::read(&config).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-                out(serde_json::json!({ "ok": ok, "said": said, "listed": listed, "config": config }));
+                let listed: Vec<_> = chain
+                    .devices()
+                    .iter()
+                    .map(|d| serde_json::json!([d.name, format!("{:?}", d.kind).to_lowercase()]))
+                    .collect();
+                let config: serde_json::Value = std::fs::read(&config)
+                    .ok()
+                    .and_then(|b| serde_json::from_slice(&b).ok())
+                    .unwrap_or_default();
+                out(
+                    serde_json::json!({ "ok": ok, "said": said, "listed": listed, "config": config }),
+                );
             }
             _ => break,
         }
@@ -329,7 +492,6 @@ const OLDER_NONCE: &str = "40112233445566778899aabbccddeeff";
 /// The plan Gruntas proposed in the chat, which `PLAN_NONCE` names.
 const CHAT_PLAN: &str = "p7";
 
-
 /// What the studio's host holds, as the test drives it.
 struct Host {
     heard: Vec<serde_json::Value>,
@@ -339,7 +501,9 @@ struct Host {
 /// The studio's lists and decisions. The open decision's question and an
 /// option carry markup, which the Mini App must show as text.
 fn fixture() -> gruntas_client::lists::ListsPage {
-    let ago = |minutes: i64| (jiff::Timestamp::now() - jiff::SignedDuration::from_mins(minutes)).to_string();
+    let ago = |minutes: i64| {
+        (jiff::Timestamp::now() - jiff::SignedDuration::from_mins(minutes)).to_string()
+    };
     let decision = |id: &str, key: &str, question: &str, options: &[&str]| {
         serde_json::json!({
             "id": id, "key": key, "project": "github.com/acme/storefront", "list": "checkout", "question": question,
@@ -347,18 +511,35 @@ fn fixture() -> gruntas_client::lists::ListsPage {
             "openedBy": WORKING, "openedAt": ago(5), "state": "open"
         })
     };
-    let mut open = decision(OPEN, "provider", "<img src=x onerror=\"window.pwned=1\">Which payment provider for <b>checkout</b>?", &["Stripe", "Adyen <i>EU</i>"]);
-    open["recommendation"] = serde_json::json!({ "option": "a", "why": "Stripe has the SDK we already use." });
-    let mut ruled = decision(RULED, "retry", "Retry the flaky payment test?", &["Retry", "Skip"]);
+    let mut open = decision(
+        OPEN,
+        "provider",
+        "<img src=x onerror=\"window.pwned=1\">Which payment provider for <b>checkout</b>?",
+        &["Stripe", "Adyen <i>EU</i>"],
+    );
+    open["recommendation"] =
+        serde_json::json!({ "option": "a", "why": "Stripe has the SDK we already use." });
+    let mut ruled = decision(
+        RULED,
+        "retry",
+        "Retry the flaky payment test?",
+        &["Retry", "Skip"],
+    );
     ruled["kind"] = "retry".into();
     ruled["reversible"] = true.into();
     ruled["state"] = "answered".into();
     ruled["answer"] = serde_json::json!({ "choice": { "option": "a" }, "by": { "user": "u", "device": "00", "kind": "agent", "role": "assistant" }, "at": ago(2) });
-    let second = decision(SECOND, "flag", "Name the feature flag?", &["checkout_v2", "new_checkout"]);
+    let second = decision(
+        SECOND,
+        "flag",
+        "Name the feature flag?",
+        &["checkout_v2", "new_checkout"],
+    );
     let permission = |id: &str, key: &str, command: &str| {
         let mut p = decision(id, key, "Allow Bash?", &["Allow once", "Deny"]);
         p["kind"] = "permission".into();
-        p["permission"] = serde_json::json!({ "tool": "Bash", "input": { "command": command }, "call": key });
+        p["permission"] =
+            serde_json::json!({ "tool": "Bash", "input": { "command": command }, "call": key });
         p
     };
     let prompt = permission(PROMPT, "perm-1", "rm -rf node_modules");
@@ -376,7 +557,14 @@ fn fixture() -> gruntas_client::lists::ListsPage {
 
 impl Host {
     /// A command the host took, answered as a host answers it.
-    fn answer(&mut self, command: HostCommand, from: &DeviceId, chain: &Chain, pins: &[Pin], remote: Remote) -> HostAnswer {
+    fn answer(
+        &mut self,
+        command: HostCommand,
+        from: &DeviceId,
+        chain: &Chain,
+        pins: &[Pin],
+        remote: Remote,
+    ) -> HostAnswer {
         use gruntas_client::lists::{Answer, Answerer, Choice, DecisionState};
         match command {
             HostCommand::Ping { .. } => HostAnswer::Pong { session: None, remote: Some(remote.name().into()) },
@@ -444,22 +632,57 @@ impl Designated {
     /// renewal is asked) and the notebook beside it.
     fn start(api: &str, dir: &std::path::Path, person: &str, me: DeviceId) -> Designated {
         let store = Keystore::new(dir);
-        let client = gruntas_api::Client::new(api, LAPTOP).signed_by(DeviceSigner::new(me, store.signing_key().unwrap()).shared());
+        let client = gruntas_api::Client::new(api, LAPTOP)
+            .signed_by(DeviceSigner::new(me, store.signing_key().unwrap()).shared());
         let keys = store.user_keys().unwrap().unwrap();
         let chain = store.device_list().unwrap().unwrap();
         let now = jiff::Timestamp::now();
-        let ago = |hours: i64| now.checked_sub(jiff::SignedDuration::from_hours(hours)).unwrap().to_string();
+        let ago = |hours: i64| {
+            now.checked_sub(jiff::SignedDuration::from_hours(hours))
+                .unwrap()
+                .to_string()
+        };
         let record = AssistantRecord {
             epoch: 1,
-            designation: Some(Designation { device: me.to_string(), account: "claude:work".into(), harness: None, epoch: 1, previous: None, reach: vec![me.to_string()], lease_start: ago(28 * 24), brief: "08:30".into() }),
+            designation: Some(Designation {
+                device: me.to_string(),
+                account: "claude:work".into(),
+                harness: None,
+                epoch: 1,
+                previous: None,
+                reach: vec![me.to_string()],
+                lease_start: ago(28 * 24),
+                brief: "08:30".into(),
+            }),
             ..AssistantRecord::default()
         };
         let floors = Floors::default();
-        let at = OpenRecord { person, keys: &keys, chain: &chain, seen: None, pins: &[], epoch: 0, attributed: true, floors: &floors };
-        attributed::write(&Registry(&client), &at, &me, &store.signing_key().unwrap(), None, &record, 0).unwrap();
+        let at = OpenRecord {
+            person,
+            keys: &keys,
+            chain: &chain,
+            seen: None,
+            pins: &[],
+            epoch: 0,
+            attributed: true,
+            floors: &floors,
+        };
+        attributed::write(
+            &Registry(&client),
+            &at,
+            &me,
+            &store.signing_key().unwrap(),
+            None,
+            &record,
+            0,
+        )
+        .unwrap();
         let notebook = Notebook {
             epoch: 1,
-            pause: Some(Pause { reason: PauseReason::Runs, since: ago(1) }),
+            pause: Some(Pause {
+                reason: PauseReason::Runs,
+                since: ago(1),
+            }),
             rule_proposals: vec![RuleProposal {
                 id: "q1".into(),
                 project: "github.com/acme/storefront".into(),
@@ -473,13 +696,37 @@ impl Designated {
             // The plan Gruntas proposed in the chat, which a ring's Face ID button names.
             plans: vec![Plan {
                 id: CHAT_PLAN.into(),
-                steps: ["Replace the card form with Stripe Elements", "Run the checkout tests and fix what fails"].map(|t| Step::Message { machine: me.to_string(), session: SESSION.into(), text: t.into() }).to_vec(),
+                steps: [
+                    "Replace the card form with Stripe Elements",
+                    "Run the checkout tests and fix what fails",
+                ]
+                .map(|t| Step::Message {
+                    machine: me.to_string(),
+                    session: SESSION.into(),
+                    text: t.into(),
+                })
+                .to_vec(),
                 proposed_at: now.to_string(),
             }],
-            recommendations: vec![StoredRecommendation { machine: me.to_string(), decision: OPEN.into(), option: "b".into(), why: "Adyen already settles the EU accounts.".into(), evidence: vec![] }],
+            recommendations: vec![StoredRecommendation {
+                machine: me.to_string(),
+                decision: OPEN.into(),
+                option: "b".into(),
+                why: "Adyen already settles the EU accounts.".into(),
+                evidence: vec![],
+            }],
             ..Notebook::default()
         };
-        let mut d = Designated { client, store, person: person.into(), me, notebook, notebook_revision: 0, ledger: vec![], carried: vec![] };
+        let mut d = Designated {
+            client,
+            store,
+            person: person.into(),
+            me,
+            notebook,
+            notebook_revision: 0,
+            ledger: vec![],
+            carried: vec![],
+        };
         d.note("assistant_status", "read the person's machines", "ok");
         d.save_notebook(&keys, &chain);
         d
@@ -487,71 +734,186 @@ impl Designated {
 
     fn save_notebook(&mut self, keys: &gruntas_client::user_key::UserKeys, chain: &Chain) {
         let revision = self.notebook_revision + 1;
-        let sealed = assistant::seal_record(&self.notebook, &self.person, revision, &self.me, &self.store.signing_key().unwrap(), keys, chain.generation()).unwrap();
-        Registry(&self.client).put(RecordKind::Notebook, &sealed, revision, self.notebook_revision).unwrap();
+        let sealed = assistant::seal_record(
+            &self.notebook,
+            &self.person,
+            revision,
+            &self.me,
+            &self.store.signing_key().unwrap(),
+            keys,
+            chain.generation(),
+        )
+        .unwrap();
+        Registry(&self.client)
+            .put(
+                RecordKind::Notebook,
+                &sealed,
+                revision,
+                self.notebook_revision,
+            )
+            .unwrap();
         self.notebook_revision = revision;
     }
 
     fn note(&mut self, tool: &str, summary: &str, outcome: &str) {
         let prev = self.ledger.last().map(LedgerEntry::hash);
-        let entry = LedgerEntry { seq: self.ledger.len() as u64, at: jiff::Timestamp::now().to_string(), run: "r1".into(), tool: tool.into(), summary: summary.into(), outcome: outcome.into(), why: None, prev };
+        let entry = LedgerEntry {
+            seq: self.ledger.len() as u64,
+            at: jiff::Timestamp::now().to_string(),
+            run: "r1".into(),
+            tool: tool.into(),
+            summary: summary.into(),
+            outcome: outcome.into(),
+            why: None,
+            prev,
+        };
         self.ledger.push(entry);
     }
 
     /// An assistant's command, answered as the designated daemon does.
-    fn answer(&mut self, command: HostCommand, config: &std::path::Path, keys: &gruntas_client::user_key::UserKeys, chain: &Chain) -> HostAnswer {
+    fn answer(
+        &mut self,
+        command: HostCommand,
+        config: &std::path::Path,
+        keys: &gruntas_client::user_key::UserKeys,
+        chain: &Chain,
+    ) -> HostAnswer {
         let now = jiff::Timestamp::now().to_string();
         match command {
             HostCommand::AssistantRequest(ask) if ask.text.to_lowercase().contains("brief") => {
-                let brief = Brief { id: "b1".into(), at: now, text: "Your brief: 4 answered by your rules overnight, 2 waiting on you.".into(), ..Brief::default() };
+                let brief = Brief {
+                    id: "b1".into(),
+                    at: now,
+                    text: "Your brief: 4 answered by your rules overnight, 2 waiting on you."
+                        .into(),
+                    ..Brief::default()
+                };
                 self.notebook.briefs.push(brief.clone());
                 self.save_notebook(keys, chain);
-                HostAnswer::Reply(Box::new(AssistantReply { text: brief.text, plan: None, brief: Some(brief.id) }))
+                HostAnswer::Reply(Box::new(AssistantReply {
+                    text: brief.text,
+                    plan: None,
+                    brief: Some(brief.id),
+                }))
             }
             HostCommand::AssistantRequest(ask) => {
                 // Numbered apart from the plan the chat proposed.
-                let id = format!("p{}", self.notebook.plans.iter().filter(|p| p.id != CHAT_PLAN).count() + 1);
-                let step = Step::Message { machine: self.me.to_string(), session: SESSION.into(), text: format!("Do as the person asked: {}", ask.text.trim()) };
-                self.notebook.plans.push(Plan { id: id.clone(), steps: vec![step], proposed_at: now });
+                let id = format!(
+                    "p{}",
+                    self.notebook
+                        .plans
+                        .iter()
+                        .filter(|p| p.id != CHAT_PLAN)
+                        .count()
+                        + 1
+                );
+                let step = Step::Message {
+                    machine: self.me.to_string(),
+                    session: SESSION.into(),
+                    text: format!("Do as the person asked: {}", ask.text.trim()),
+                };
+                self.notebook.plans.push(Plan {
+                    id: id.clone(),
+                    steps: vec![step],
+                    proposed_at: now,
+                });
                 self.save_notebook(keys, chain);
-                self.note("assistant_propose_plan", &format!("proposed plan {id}"), "ok");
-                HostAnswer::Reply(Box::new(AssistantReply { text: "I can do that: one message to the storefront session. Review the plan.".into(), plan: Some(id), brief: None }))
+                self.note(
+                    "assistant_propose_plan",
+                    &format!("proposed plan {id}"),
+                    "ok",
+                );
+                HostAnswer::Reply(Box::new(AssistantReply {
+                    text: "I can do that: one message to the storefront session. Review the plan."
+                        .into(),
+                    plan: Some(id),
+                    brief: None,
+                }))
             }
             HostCommand::Ledger(q) => {
                 let entries: Vec<LedgerEntry> = self.ledger.iter().rev().cloned().collect();
-                let page = q.page.as_deref().and_then(|p| p.parse::<usize>().ok()).unwrap_or(0);
+                let page = q
+                    .page
+                    .as_deref()
+                    .and_then(|p| p.parse::<usize>().ok())
+                    .unwrap_or(0);
                 let next = (entries.len() > page + 20).then(|| (page + 20).to_string());
-                HostAnswer::Ledger(Box::new(LedgerPage { entries: entries.into_iter().skip(page).take(20).collect(), next }))
+                HostAnswer::Ledger(Box::new(LedgerPage {
+                    entries: entries.into_iter().skip(page).take(20).collect(),
+                    next,
+                }))
             }
             HostCommand::Lower { setting, value } => {
-                let mut raw: serde_json::Map<String, serde_json::Value> = std::fs::read(config).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-                let current = raw.get(setting.key()).and_then(|v| v.as_str()).unwrap_or("steer").to_string();
+                let mut raw: serde_json::Map<String, serde_json::Value> = std::fs::read(config)
+                    .ok()
+                    .and_then(|b| serde_json::from_slice(&b).ok())
+                    .unwrap_or_default();
+                let current = raw
+                    .get(setting.key())
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("steer")
+                    .to_string();
                 if !setting.narrows(&value, &current) {
-                    return HostAnswer::refused(host_command::refusal::WIDEN_ON_TERMINAL, format!("{value} is wider than {current}: only a terminal raises it"));
+                    return HostAnswer::refused(
+                        host_command::refusal::WIDEN_ON_TERMINAL,
+                        format!("{value} is wider than {current}: only a terminal raises it"),
+                    );
                 }
                 raw.insert(setting.key().into(), value.clone().into());
                 std::fs::write(config, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
                 HostAnswer::Lowered { setting, value }
             }
-            other => HostAnswer::refused(host_command::refusal::UNKNOWN_COMMAND, format!("the browser world's host does not run {other:?}")),
+            other => HostAnswer::refused(
+                host_command::refusal::UNKNOWN_COMMAND,
+                format!("the browser world's host does not run {other:?}"),
+            ),
         }
     }
 
     /// The record as this machine follows it, under `pins`: each plan
     /// approved there whose steps hash as the notebook's proposal carried
     /// out once; what counts, for the test to read.
-    fn follow(&mut self, keys: &gruntas_client::user_key::UserKeys, chain: &Chain, pins: &[Pin], remote: Remote) -> serde_json::Value {
+    fn follow(
+        &mut self,
+        keys: &gruntas_client::user_key::UserKeys,
+        chain: &Chain,
+        pins: &[Pin],
+        remote: Remote,
+    ) -> serde_json::Value {
         let floors = Floors::default();
-        let at = OpenRecord { person: &self.person, keys, chain, seen: None, pins, epoch: 0, attributed: true, floors: &floors };
+        let at = OpenRecord {
+            person: &self.person,
+            keys,
+            chain,
+            seen: None,
+            pins,
+            epoch: 0,
+            attributed: true,
+            floors: &floors,
+        };
         let record = match attributed::follow(&Registry(&self.client), &at) {
             Ok(Some(f)) => f.opened.record,
             Ok(None) => AssistantRecord::default(),
             Err(e) => return serde_json::json!({ "error": format!("{e:?}") }),
         };
         let now = jiff::Timestamp::now();
-        let due: Vec<Plan> = self.notebook.plans.iter().filter(|p| !self.carried.contains(&p.id) && assistant::plans::in_force(&record, &p.id, now).is_some_and(|a| a.steps == p.hashes())).cloned().collect();
+        let due: Vec<Plan> = self
+            .notebook
+            .plans
+            .iter()
+            .filter(|p| {
+                !self.carried.contains(&p.id)
+                    && assistant::plans::in_force(&record, &p.id, now)
+                        .is_some_and(|a| a.steps == p.hashes())
+            })
+            .cloned()
+            .collect();
         for p in due {
-            self.note("assistant_plan_step", &format!("plan {} step 1: a message to session {SESSION}", p.id), "ok");
+            self.note(
+                "assistant_plan_step",
+                &format!("plan {} step 1: a message to session {SESSION}", p.id),
+                "ok",
+            );
             self.carried.push(p.id);
         }
         let d = record.current();

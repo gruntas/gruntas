@@ -50,7 +50,7 @@ use super::chat::{self, Spoken};
 use super::god::changes;
 use crate::daemon::lists::Store;
 use crate::daemon::registry::write_private_synced;
-use gruntas_client::assistant::{label_set, AssistantRecord};
+use gruntas_client::assistant::{AssistantRecord, label_set};
 use gruntas_client::chat::ChatSend;
 use gruntas_client::e2e::DeviceId;
 use gruntas_client::host_command::{HostAnswer, ListEvent};
@@ -125,8 +125,19 @@ pub struct Rung {
 
 /// The rings this machine rang for `decision`, newest first.
 pub fn rung_for(dir: &Path, decision: &str) -> Vec<Rung> {
-    let Ok(nonces) = load::<Nonces>(dir, NONCES) else { return Vec::new() };
-    nonces.rung.into_iter().rev().filter(|k| matches!(&k.item, Item::Decision { decision: d, .. } if d == decision)).map(|k| Rung { nonce: k.nonce, said: k.said }).collect()
+    let Ok(nonces) = load::<Nonces>(dir, NONCES) else {
+        return Vec::new();
+    };
+    nonces
+        .rung
+        .into_iter()
+        .rev()
+        .filter(|k| matches!(&k.item, Item::Decision { decision: d, .. } if d == decision))
+        .map(|k| Rung {
+            nonce: k.nonce,
+            said: k.said,
+        })
+        .collect()
 }
 
 /// The rings with these nonces that the registry has not taken yet,
@@ -228,14 +239,23 @@ struct Outbox {
 /// does not read, so it is never saved over.
 fn load<T: Default + for<'de> Deserialize<'de>>(dir: &Path, file: &str) -> std::io::Result<T> {
     match std::fs::read(dir.join(file)) {
-        Ok(b) => serde_json::from_slice(&b).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{file} does not read: {e}"))),
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{file} does not read: {e}"),
+            )
+        }),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
         Err(e) => Err(e),
     }
 }
 
 fn save<T: Serialize>(dir: &Path, file: &str, v: &T) -> std::io::Result<()> {
-    write_private_synced(dir, file, &serde_json::to_vec(v).map_err(std::io::Error::other)?)
+    write_private_synced(
+        dir,
+        file,
+        &serde_json::to_vec(v).map_err(std::io::Error::other)?,
+    )
 }
 
 fn at(s: &str) -> Option<Timestamp> {
@@ -248,7 +268,10 @@ fn at(s: &str) -> Option<Timestamp> {
 fn with<T>(dir: &Path, f: impl FnOnce(&mut Nonces, &mut Outbox) -> T) -> std::io::Result<T> {
     let _held = LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let (mut nonces, mut outbox): (Nonces, Outbox) = (load(dir, NONCES)?, load(dir, FILE)?);
-    let before = (serde_json::to_vec(&nonces).ok(), serde_json::to_vec(&outbox).ok());
+    let before = (
+        serde_json::to_vec(&nonces).ok(),
+        serde_json::to_vec(&outbox).ok(),
+    );
     let out = f(&mut nonces, &mut outbox);
     if serde_json::to_vec(&outbox).ok() != before.1 {
         save(dir, FILE, &outbox)?;
@@ -262,17 +285,43 @@ fn with<T>(dir: &Path, f: impl FnOnce(&mut Nonces, &mut Outbox) -> T) -> std::io
 /// A ring for `event`, this machine's own id for it, queued at `now`: a
 /// fresh nonce kept beside `item`. Whether it was queued: an event that
 /// rang already does not ring again.
-pub fn ring(dir: &Path, class: Class, count: u32, item: Item, event: &str, now: Timestamp) -> std::io::Result<bool> {
+pub fn ring(
+    dir: &Path,
+    class: Class,
+    count: u32,
+    item: Item,
+    event: &str,
+    now: Timestamp,
+) -> std::io::Result<bool> {
     ring_saying(dir, class, count, item, event, now, None)
 }
 
 /// `ring`, saying `spoken` in the chat (D8) where the registry takes it.
-pub fn ring_saying(dir: &Path, class: Class, count: u32, item: Item, event: &str, now: Timestamp, spoken: Option<Spoken>) -> std::io::Result<bool> {
-    with(dir, |n, o| queue(n, o, class, count, item, event, now, spoken))
+pub fn ring_saying(
+    dir: &Path,
+    class: Class,
+    count: u32,
+    item: Item,
+    event: &str,
+    now: Timestamp,
+    spoken: Option<Spoken>,
+) -> std::io::Result<bool> {
+    with(dir, |n, o| {
+        queue(n, o, class, count, item, event, now, spoken)
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
-fn queue(n: &mut Nonces, o: &mut Outbox, class: Class, count: u32, item: Item, event: &str, now: Timestamp, spoken: Option<Spoken>) -> bool {
+fn queue(
+    n: &mut Nonces,
+    o: &mut Outbox,
+    class: Class,
+    count: u32,
+    item: Item,
+    event: &str,
+    now: Timestamp,
+    spoken: Option<Spoken>,
+) -> bool {
     let digest = ring::digest(&n.key(), event);
     let oldest = now - ring::NONCE_KEPT;
     n.rung.retain(|k| at(&k.at).is_some_and(|t| t > oldest));
@@ -280,9 +329,28 @@ fn queue(n: &mut Nonces, o: &mut Outbox, class: Class, count: u32, item: Item, e
         return false;
     }
     let nonce = ring::nonce();
-    let said = spoken.as_ref().map(|s| Said { project: s.project.clone(), kind: s.kind.clone() });
-    n.rung.push(Kept { nonce: nonce.clone(), class, item, at: now.to_string(), digest: digest.clone(), said });
-    o.waiting.push(Waiting { class, count: count.max(1), nonce, digest, queued: now.to_string(), tries: 0, next: now.to_string(), spoken });
+    let said = spoken.as_ref().map(|s| Said {
+        project: s.project.clone(),
+        kind: s.kind.clone(),
+    });
+    n.rung.push(Kept {
+        nonce: nonce.clone(),
+        class,
+        item,
+        at: now.to_string(),
+        digest: digest.clone(),
+        said,
+    });
+    o.waiting.push(Waiting {
+        class,
+        count: count.max(1),
+        nonce,
+        digest,
+        queued: now.to_string(),
+        tries: 0,
+        next: now.to_string(),
+        spoken,
+    });
     let over = o.waiting.len().saturating_sub(MOST_WAITING);
     o.waiting.drain(..over);
     true
@@ -304,12 +372,32 @@ pub enum Shown {
 /// A new nonce each time, so its Face ID button opens it; never silent and
 /// never counted as a ring, since it answers the person.
 pub fn show(dir: &Path, store: &Store, decision: &str, now: Timestamp) -> std::io::Result<Shown> {
-    let Some(d) = store.decisions().iter().find(|d| d.id == decision && d.state == DecisionState::Open) else { return Ok(Shown::NotOpen) };
+    let Some(d) = store
+        .decisions()
+        .iter()
+        .find(|d| d.id == decision && d.state == DecisionState::Open)
+    else {
+        return Ok(Shown::NotOpen);
+    };
     let spoken = match d.permission {
         Some(_) => return Ok(Shown::NotOpen),
-        None => Spoken { answer: true, ..chat::decision(d) },
+        None => Spoken {
+            answer: true,
+            ..chat::decision(d)
+        },
     };
-    with(dir, |n, o| queue(n, o, Class::Decision, 1, decision_item(d), &format!("shown:{}:{now}", d.id), now, Some(spoken)))?;
+    with(dir, |n, o| {
+        queue(
+            n,
+            o,
+            Class::Decision,
+            1,
+            decision_item(d),
+            &format!("shown:{}:{now}", d.id),
+            now,
+            Some(spoken),
+        )
+    })?;
     Ok(Shown::Queued)
 }
 
@@ -318,25 +406,51 @@ pub fn show(dir: &Path, store: &Store, decision: &str, now: Timestamp) -> std::i
 pub fn show_answer(dir: &Path, decision: &str, now: Timestamp) -> HostAnswer {
     let store = match Store::read(dir, now) {
         Ok(s) => s,
-        Err(e) => return HostAnswer::refused("host_failed", format!("this machine's lists could not be read: {e}")),
+        Err(e) => {
+            return HostAnswer::refused(
+                "host_failed",
+                format!("this machine's lists could not be read: {e}"),
+            );
+        }
     };
     match show(dir, &store, decision, now) {
-        Ok(Shown::Queued) => HostAnswer::Shown { decision: decision.to_string() },
-        Ok(Shown::NotOpen) => HostAnswer::refused("no_decision", format!("no open decision {decision} on this machine")),
-        Err(e) => HostAnswer::refused("host_failed", format!("the card could not be kept to send: {e}")),
+        Ok(Shown::Queued) => HostAnswer::Shown {
+            decision: decision.to_string(),
+        },
+        Ok(Shown::NotOpen) => HostAnswer::refused(
+            "no_decision",
+            format!("no open decision {decision} on this machine"),
+        ),
+        Err(e) => HostAnswer::refused(
+            "host_failed",
+            format!("the card could not be kept to send: {e}"),
+        ),
     }
 }
 
 /// A nonce kept for `item` without a ring (a chat message's Face ID button
 /// opens the Mini App by it, D4): one per `event`, as a ring's is.
-pub fn nonce_for(dir: &Path, class: Class, item: Item, event: &str, now: Timestamp) -> std::io::Result<String> {
+pub fn nonce_for(
+    dir: &Path,
+    class: Class,
+    item: Item,
+    event: &str,
+    now: Timestamp,
+) -> std::io::Result<String> {
     with(dir, |n, _| {
         let digest = ring::digest(&n.key(), event);
         if let Some(k) = n.rung.iter().find(|k| k.digest == digest) {
             return k.nonce.clone();
         }
         let nonce = ring::nonce();
-        n.rung.push(Kept { nonce: nonce.clone(), class, item, at: now.to_string(), digest, said: None });
+        n.rung.push(Kept {
+            nonce: nonce.clone(),
+            class,
+            item,
+            at: now.to_string(),
+            digest,
+            said: None,
+        });
         nonce
     })
 }
@@ -345,18 +459,38 @@ pub fn nonce_for(dir: &Path, class: Class, item: Item, event: &str, now: Timesta
 /// `unknown_ring` for one this machine does not hold or held too long.
 /// The answer carries this machine's `remote` level, which also says it
 /// takes chat acts (the chat-first Telegram spec, D22).
-pub fn resolve(dir: &Path, nonce: &str, now: Timestamp, remote: gruntas_client::remote::Remote) -> HostAnswer {
-    let refused = || HostAnswer::refused(ring::UNKNOWN_RING, "this machine rang nothing with that nonce in the last 7 days — open Needs you");
+pub fn resolve(
+    dir: &Path,
+    nonce: &str,
+    now: Timestamp,
+    remote: gruntas_client::remote::Remote,
+) -> HostAnswer {
+    let refused = || {
+        HostAnswer::refused(
+            ring::UNKNOWN_RING,
+            "this machine rang nothing with that nonce in the last 7 days — open Needs you",
+        )
+    };
     if !ring::nonce_shaped(nonce) {
         return refused();
     }
     // Written whole and renamed into place: read without `LOCK`, so a send
     // in progress never holds up the answer.
     let Ok(nonces) = load::<Nonces>(dir, NONCES) else {
-        return HostAnswer::refused("unreadable", format!("this machine's {NONCES} could not be read"));
+        return HostAnswer::refused(
+            "unreadable",
+            format!("this machine's {NONCES} could not be read"),
+        );
     };
     match nonces.rung.into_iter().find(|k| k.nonce == nonce) {
-        Some(k) if at(&k.at).is_some_and(|t| now < t + ring::NONCE_KEPT) => HostAnswer::Ring(Box::new(Rang { class: k.class, item: k.item, at: k.at, remote: Some(remote.name().into()) })),
+        Some(k) if at(&k.at).is_some_and(|t| now < t + ring::NONCE_KEPT) => {
+            HostAnswer::Ring(Box::new(Rang {
+                class: k.class,
+                item: k.item,
+                at: k.at,
+                remote: Some(remote.name().into()),
+            }))
+        }
         _ => refused(),
     }
 }
@@ -388,7 +522,11 @@ impl Ringer for gruntas_api::Client {
     fn ring(&self, r: &RingRequest) -> Result<(), Unsent> {
         gruntas_api::Client::ring(self, r).map_err(|e| {
             let words = format!("{} ({})", super::announce::words(&e), e.code());
-            if matches!(e.status, 400 | 413 | 422) { Unsent::Final(words) } else { Unsent::Later(words) }
+            if matches!(e.status, 400 | 413 | 422) {
+                Unsent::Final(words)
+            } else {
+                Unsent::Later(words)
+            }
         })
     }
 
@@ -410,17 +548,39 @@ impl Ringer for gruntas_api::Client {
 /// than `OUTBOX_KEPT` goes, and one whose decision is no longer open goes
 /// unsent (`closed`), however it was answered. The failure to try again
 /// after, if any.
-pub fn flush(dir: &Path, to: &dyn Ringer, name: &str, me: &DeviceId, now: Timestamp) -> Result<(), String> {
+pub fn flush(
+    dir: &Path,
+    to: &dyn Ringer,
+    name: &str,
+    me: &DeviceId,
+    now: Timestamp,
+) -> Result<(), String> {
     let oldest = now - OUTBOX_KEPT;
     let fresh = |w: &Waiting| at(&w.queued).is_some_and(|t| t > oldest);
     // Read before `LOCK`, as `observe` does; unreadable, no ring is closed.
     let store = Store::read(dir, now).ok();
     let (due, shut): (Vec<Waiting>, Vec<String>) = {
         let _held = LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let waiting = load::<Outbox>(dir, FILE).map_err(|e| e.to_string())?.waiting;
-        let rung = load::<Nonces>(dir, NONCES).map(|n| n.rung).unwrap_or_default();
-        let shut: Vec<String> = waiting.iter().filter(|w| closed(store.as_ref(), &rung, w)).map(|w| w.nonce.clone()).collect();
-        (waiting.into_iter().filter(|w| fresh(w) && !shut.contains(&w.nonce) && !at(&w.next).is_some_and(|t| t > now)).collect(), shut)
+        let waiting = load::<Outbox>(dir, FILE)
+            .map_err(|e| e.to_string())?
+            .waiting;
+        let rung = load::<Nonces>(dir, NONCES)
+            .map(|n| n.rung)
+            .unwrap_or_default();
+        let shut: Vec<String> = waiting
+            .iter()
+            .filter(|w| closed(store.as_ref(), &rung, w))
+            .map(|w| w.nonce.clone())
+            .collect();
+        (
+            waiting
+                .into_iter()
+                .filter(|w| {
+                    fresh(w) && !shut.contains(&w.nonce) && !at(&w.next).is_some_and(|t| t > now)
+                })
+                .collect(),
+            shut,
+        )
     };
     let machine = ring::machine_name(name);
     let mut gone: Vec<String> = shut;
@@ -444,7 +604,9 @@ pub fn flush(dir: &Path, to: &dyn Ringer, name: &str, me: &DeviceId, now: Timest
                 }
                 Err(Unsent::Final(e)) => {
                     gone.push(w.nonce.clone());
-                    eprintln!("gruntas: the registry refused one of this machine's rings, which is dropped: {e}");
+                    eprintln!(
+                        "gruntas: the registry refused one of this machine's rings, which is dropped: {e}"
+                    );
                     continue;
                 }
                 Err(Unsent::Later(e)) => {
@@ -454,19 +616,31 @@ pub fn flush(dir: &Path, to: &dyn Ringer, name: &str, me: &DeviceId, now: Timest
                 Err(Unsent::Unsupported) => {}
             }
         }
-        let r = RingRequest { class: w.class, count: w.count, machine: machine.clone(), fingerprint: me.to_string(), nonce: w.nonce.clone(), digest: w.digest.clone() };
+        let r = RingRequest {
+            class: w.class,
+            count: w.count,
+            machine: machine.clone(),
+            fingerprint: me.to_string(),
+            nonce: w.nonce.clone(),
+            digest: w.digest.clone(),
+        };
         match to.ring(&r) {
             Ok(()) => gone.push(w.nonce.clone()),
             Err(Unsent::Final(e)) => {
                 gone.push(w.nonce.clone());
-                eprintln!("gruntas: the registry refused one of this machine's rings, which is dropped: {e}");
+                eprintln!(
+                    "gruntas: the registry refused one of this machine's rings, which is dropped: {e}"
+                );
             }
             Err(Unsent::Later(e)) => {
                 failed = Some((w.nonce.clone(), e));
                 break;
             }
             Err(Unsent::Unsupported) => {
-                failed = Some((w.nonce.clone(), "the registry has no route for a ring".into()));
+                failed = Some((
+                    w.nonce.clone(),
+                    "the registry has no route for a ring".into(),
+                ));
                 break;
             }
         }
@@ -476,10 +650,21 @@ pub fn flush(dir: &Path, to: &dyn Ringer, name: &str, me: &DeviceId, now: Timest
     let before = o.waiting.clone();
     o.waiting.retain(|w| fresh(w) && !gone.contains(&w.nonce));
     if let Some((nonce, _)) = &failed {
-        let tries = o.waiting.iter().find(|w| w.nonce == *nonce).map_or(1, |w| w.tries + 1);
-        let wait = BACKOFF.checked_mul(1 << tries.saturating_sub(1).min(16)).unwrap_or(BACKOFF_MOST).min(BACKOFF_MOST);
+        let tries = o
+            .waiting
+            .iter()
+            .find(|w| w.nonce == *nonce)
+            .map_or(1, |w| w.tries + 1);
+        let wait = BACKOFF
+            .checked_mul(1 << tries.saturating_sub(1).min(16))
+            .unwrap_or(BACKOFF_MOST)
+            .min(BACKOFF_MOST);
         let retry = (now + wait).to_string();
-        for w in o.waiting.iter_mut().filter(|w| due.iter().any(|d| d.nonce == w.nonce)) {
+        for w in o
+            .waiting
+            .iter_mut()
+            .filter(|w| due.iter().any(|d| d.nonce == w.nonce))
+        {
             if w.nonce == *nonce {
                 w.tries = tries;
             }
@@ -501,15 +686,28 @@ fn ruled(record: Option<&AssistantRecord>, me: &DeviceId, d: &Decision) -> bool 
     let me = me.to_string();
     d.reversible
         && des.reach.iter().any(|m| m.eq_ignore_ascii_case(&me))
-        && r.rules.iter().any(|rule| rule.project == d.project && d.kind.as_deref() == Some(rule.kind.as_str()) && rule.list.as_ref().is_none_or(|l| *l == d.list) && label_set(&d.options).as_ref() == Some(&rule.labels))
+        && r.rules.iter().any(|rule| {
+            rule.project == d.project
+                && d.kind.as_deref() == Some(rule.kind.as_str())
+                && rule.list.as_ref().is_none_or(|l| *l == d.list)
+                && label_set(&d.options).as_ref() == Some(&rule.labels)
+        })
 }
 
 fn open_count(store: &Store) -> u32 {
-    store.decisions().iter().filter(|d| d.state == DecisionState::Open).count() as u32
+    store
+        .decisions()
+        .iter()
+        .filter(|d| d.state == DecisionState::Open)
+        .count() as u32
 }
 
 fn decision_item(d: &Decision) -> Item {
-    Item::Decision { decision: d.id.clone(), project: d.project.clone(), list: d.list.clone() }
+    Item::Decision {
+        decision: d.id.clone(),
+        project: d.project.clone(),
+        list: d.list.clone(),
+    }
 }
 
 /// This machine's own events looked at, as the presence publisher sees
@@ -518,9 +716,28 @@ fn decision_item(d: &Decision) -> Item {
 /// decision's event is passed over.
 /// `prompts_allow`: this machine's `permissionPrompts` is `allow`, so a
 /// permission prompt's ring offers Allow with Face ID beside Deny (D4).
-pub fn observe(dir: &Path, tasks: &[Task], record: Option<&AssistantRecord>, me: &DeviceId, prompts_allow: bool, now: Timestamp) -> std::io::Result<()> {
+pub fn observe(
+    dir: &Path,
+    tasks: &[Task],
+    record: Option<&AssistantRecord>,
+    me: &DeviceId,
+    prompts_allow: bool,
+    now: Timestamp,
+) -> std::io::Result<()> {
     let store = Store::read(dir, now).ok();
-    with(dir, |n, o| look(dir, n, o, store.as_ref(), tasks, record, me, prompts_allow, now))
+    with(dir, |n, o| {
+        look(
+            dir,
+            n,
+            o,
+            store.as_ref(),
+            tasks,
+            record,
+            me,
+            prompts_allow,
+            now,
+        )
+    })
 }
 
 /// What a list's ring says: its title, and for a failed one the tasks that
@@ -531,21 +748,57 @@ fn list_spoken(store: Option<&Store>, project: &str, key: &str, class: Class) ->
     let title = list.map_or_else(|| key.to_string(), |l| l.title.clone());
     let (kind, text) = match class {
         Class::ListFinished => ("List finished", title.clone()),
-        Class::HolderGone => ("Holder gone", format!("{title}: the session holding this list is gone, and the list is unfinished.")),
+        Class::HolderGone => (
+            "Holder gone",
+            format!("{title}: the session holding this list is gone, and the list is unfinished."),
+        ),
         _ => {
-            let why: Vec<String> = list.map(|l| l.tasks.iter().filter(|t| t.state == ListTaskState::Failed).map(|t| t.note.as_ref().map_or_else(|| t.title.clone(), |n| format!("{}: {n}", t.title))).collect()).unwrap_or_default();
-            ("List failed", if why.is_empty() { format!("{title} failed.") } else { format!("{title} failed.\n{}", why.join("\n")) })
+            let why: Vec<String> = list
+                .map(|l| {
+                    l.tasks
+                        .iter()
+                        .filter(|t| t.state == ListTaskState::Failed)
+                        .map(|t| {
+                            t.note
+                                .as_ref()
+                                .map_or_else(|| t.title.clone(), |n| format!("{}: {n}", t.title))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            (
+                "List failed",
+                if why.is_empty() {
+                    format!("{title} failed.")
+                } else {
+                    format!("{title} failed.\n{}", why.join("\n"))
+                },
+            )
         }
     };
     chat::plain(chat::project_name(project), kind, &lists_clean(&text))
 }
 
 fn lists_clean(s: &str) -> String {
-    s.lines().map(gruntas_client::lists::clean).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
+    s.lines()
+        .map(gruntas_client::lists::clean)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[allow(clippy::too_many_arguments)]
-fn look(dir: &Path, n: &mut Nonces, o: &mut Outbox, store: Option<&Store>, tasks: &[Task], record: Option<&AssistantRecord>, me: &DeviceId, prompts_allow: bool, now: Timestamp) {
+fn look(
+    dir: &Path,
+    n: &mut Nonces,
+    o: &mut Outbox,
+    store: Option<&Store>,
+    tasks: &[Task],
+    record: Option<&AssistantRecord>,
+    me: &DeviceId,
+    prompts_allow: bool,
+    now: Timestamp,
+) {
     // The change log's list events since the last look.
     let mut since = o.since.clone().unwrap_or_else(|| now.to_string());
     for _ in 0..if store.is_some() { PAGES } else { 0 } {
@@ -556,9 +809,22 @@ fn look(dir: &Path, n: &mut Nonces, o: &mut Outbox, store: Option<&Store>, tasks
         since = page.at.clone();
         for c in page.changes {
             let Some(l) = c.list else { continue };
-            let find = |id: &Option<String>| store.and_then(|s| s.decisions().iter().find(|d| Some(&d.id) == id.as_ref()));
-            let list = Item::List { project: l.project.clone(), list: l.key.clone() };
-            let event = |class: Class| format!("{}:{}\u{0}{}\u{0}{}", class.as_str(), l.project, l.key, c.at);
+            let find = |id: &Option<String>| {
+                store.and_then(|s| s.decisions().iter().find(|d| Some(&d.id) == id.as_ref()))
+            };
+            let list = Item::List {
+                project: l.project.clone(),
+                list: l.key.clone(),
+            };
+            let event = |class: Class| {
+                format!(
+                    "{}:{}\u{0}{}\u{0}{}",
+                    class.as_str(),
+                    l.project,
+                    l.key,
+                    c.at
+                )
+            };
             match l.event {
                 ListEvent::DecisionOpened => match find(&l.decision) {
                     // A held permission prompt rings as one, below.
@@ -566,21 +832,79 @@ fn look(dir: &Path, n: &mut Nonces, o: &mut Outbox, store: Option<&Store>, tasks
                     // A messaged session's decision is its follow-up's.
                     Some(d) if super::follow::claims(dir, d) => {}
                     Some(d) if d.state == DecisionState::Open && ruled(record, me, d) => {
-                        o.checking.push(Checking { decision: d.id.clone(), until: (now + RULE_CHECK).to_string() });
+                        o.checking.push(Checking {
+                            decision: d.id.clone(),
+                            until: (now + RULE_CHECK).to_string(),
+                        });
                     }
                     Some(d) if d.state == DecisionState::Open => {
-                        queue(n, o, Class::Decision, store.map_or(1, open_count), decision_item(d), &format!("decision:{}", d.id), now, Some(chat::decision(d)));
+                        queue(
+                            n,
+                            o,
+                            Class::Decision,
+                            store.map_or(1, open_count),
+                            decision_item(d),
+                            &format!("decision:{}", d.id),
+                            now,
+                            Some(chat::decision(d)),
+                        );
                     }
                     _ => {}
                 },
                 ListEvent::DecisionAnswered => {
-                    if let Some(d) = find(&l.decision).filter(|d| d.answer.as_ref().is_some_and(|a| a.by.role == Some(OriginRole::Assistant))) {
-                        queue(n, o, Class::RuleAnswer, 1, decision_item(d), &format!("rule_answer:{}", d.id), now, Some(chat::rule_answer(d)));
+                    if let Some(d) = find(&l.decision).filter(|d| {
+                        d.answer
+                            .as_ref()
+                            .is_some_and(|a| a.by.role == Some(OriginRole::Assistant))
+                    }) {
+                        queue(
+                            n,
+                            o,
+                            Class::RuleAnswer,
+                            1,
+                            decision_item(d),
+                            &format!("rule_answer:{}", d.id),
+                            now,
+                            Some(chat::rule_answer(d)),
+                        );
                     }
                 }
-                ListEvent::ListFinished => _ = queue(n, o, Class::ListFinished, 1, list, &event(Class::ListFinished), now, Some(list_spoken(store, &l.project, &l.key, Class::ListFinished))),
-                ListEvent::ListFailed => _ = queue(n, o, Class::ListFailed, 1, list, &event(Class::ListFailed), now, Some(list_spoken(store, &l.project, &l.key, Class::ListFailed))),
-                ListEvent::HolderGone => _ = queue(n, o, Class::HolderGone, 1, list, &event(Class::HolderGone), now, Some(list_spoken(store, &l.project, &l.key, Class::HolderGone))),
+                ListEvent::ListFinished => {
+                    _ = queue(
+                        n,
+                        o,
+                        Class::ListFinished,
+                        1,
+                        list,
+                        &event(Class::ListFinished),
+                        now,
+                        Some(list_spoken(store, &l.project, &l.key, Class::ListFinished)),
+                    )
+                }
+                ListEvent::ListFailed => {
+                    _ = queue(
+                        n,
+                        o,
+                        Class::ListFailed,
+                        1,
+                        list,
+                        &event(Class::ListFailed),
+                        now,
+                        Some(list_spoken(store, &l.project, &l.key, Class::ListFailed)),
+                    )
+                }
+                ListEvent::HolderGone => {
+                    _ = queue(
+                        n,
+                        o,
+                        Class::HolderGone,
+                        1,
+                        list,
+                        &event(Class::HolderGone),
+                        now,
+                        Some(list_spoken(store, &l.project, &l.key, Class::HolderGone)),
+                    )
+                }
                 ListEvent::Other => {}
             }
         }
@@ -593,14 +917,29 @@ fn look(dir: &Path, n: &mut Nonces, o: &mut Outbox, store: Option<&Store>, tasks
     if let Some(store) = store {
         let checking = std::mem::take(&mut o.checking);
         for c in checking {
-            let Some(d) = store.decisions().iter().find(|d| d.id == c.decision && d.state == DecisionState::Open) else { continue };
+            let Some(d) = store
+                .decisions()
+                .iter()
+                .find(|d| d.id == c.decision && d.state == DecisionState::Open)
+            else {
+                continue;
+            };
             if super::follow::claims(dir, d) {
                 continue;
             }
             if at(&c.until).is_some_and(|t| now < t) {
                 o.checking.push(c);
             } else {
-                queue(n, o, Class::Decision, open_count(store), decision_item(d), &format!("decision:{}", d.id), now, Some(chat::decision(d)));
+                queue(
+                    n,
+                    o,
+                    Class::Decision,
+                    open_count(store),
+                    decision_item(d),
+                    &format!("decision:{}", d.id),
+                    now,
+                    Some(chat::decision(d)),
+                );
             }
         }
     }
@@ -608,24 +947,55 @@ fn look(dir: &Path, n: &mut Nonces, o: &mut Outbox, store: Option<&Store>, tasks
     // The permission prompts held for the phone (D12): an unattended
     // session's at once, an attended one's once its own dialog has had
     // `ATTENDED_WAIT`; each once.
-    let held: Vec<&Decision> = store.map(|s| s.decisions().iter().filter(|d| d.permission.is_some() && d.state == DecisionState::Open).collect()).unwrap_or_default();
+    let held: Vec<&Decision> = store
+        .map(|s| {
+            s.decisions()
+                .iter()
+                .filter(|d| d.permission.is_some() && d.state == DecisionState::Open)
+                .collect()
+        })
+        .unwrap_or_default();
     for d in &held {
         let attended = d.permission.as_ref().is_some_and(|p| p.attended);
         if !attended || at(&d.opened_at).is_some_and(|t| now.duration_since(t) >= ATTENDED_WAIT) {
-            queue(n, o, Class::Permission, held.len() as u32, decision_item(d), &format!("permission:{}", d.id), now, chat::permission_prompt(d, prompts_allow));
+            queue(
+                n,
+                o,
+                Class::Permission,
+                held.len() as u32,
+                decision_item(d),
+                &format!("permission:{}", d.id),
+                now,
+                chat::permission_prompt(d, prompts_allow),
+            );
         }
     }
 
     // The stalls. An empty board (`status.json` unread) changes none. A
     // session waiting on a held prompt rang for it, never as a stall.
     if !tasks.is_empty() {
-        o.stalls.retain(|id, _| tasks.iter().any(|t| t.id == *id && t.status.state == TaskState::InputRequired));
-        for t in tasks.iter().filter(|t| t.status.state == TaskState::InputRequired) {
-            o.stalls.entry(t.id.clone()).or_insert_with(|| Stall { since: now.to_string(), rung: false });
+        o.stalls.retain(|id, _| {
+            tasks
+                .iter()
+                .any(|t| t.id == *id && t.status.state == TaskState::InputRequired)
+        });
+        for t in tasks
+            .iter()
+            .filter(|t| t.status.state == TaskState::InputRequired)
+        {
+            o.stalls.entry(t.id.clone()).or_insert_with(|| Stall {
+                since: now.to_string(),
+                rung: false,
+            });
         }
         let stalled = |s: &Stall| at(&s.since).is_some_and(|t| now.duration_since(t) >= STALL);
         let count = o.stalls.values().filter(|s| stalled(s)).count() as u32;
-        let due: Vec<(String, String)> = o.stalls.iter().filter(|(_, s)| !s.rung && stalled(s)).map(|(id, s)| (id.clone(), s.since.clone())).collect();
+        let due: Vec<(String, String)> = o
+            .stalls
+            .iter()
+            .filter(|(_, s)| !s.rung && stalled(s))
+            .map(|(id, s)| (id.clone(), s.since.clone()))
+            .collect();
         for (id, since) in due {
             if held.iter().any(|d| d.opened_by == id) {
                 if let Some(s) = o.stalls.get_mut(&id) {
@@ -633,9 +1003,31 @@ fn look(dir: &Path, n: &mut Nonces, o: &mut Outbox, store: Option<&Store>, tasks
                 }
                 continue;
             }
-            let last = tasks.iter().find(|t| t.id == id).and_then(|t| t.status.message.as_ref()).map(|m| lists_clean(&m.summary())).filter(|s| !s.is_empty()).unwrap_or_else(|| "Waiting for input.".into());
-            let spoken = Spoken { item: Some(gruntas_client::chat::ChatItem::Session { session: id.clone() }), ..chat::plain(None, "Waiting", &last) };
-            queue(n, o, Class::Stalled, count, Item::Session { session: id.clone() }, &format!("stalled:{id}:{since}"), now, Some(spoken));
+            let last = tasks
+                .iter()
+                .find(|t| t.id == id)
+                .and_then(|t| t.status.message.as_ref())
+                .map(|m| lists_clean(&m.summary()))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Waiting for input.".into());
+            let spoken = Spoken {
+                item: Some(gruntas_client::chat::ChatItem::Session {
+                    session: id.clone(),
+                }),
+                ..chat::plain(None, "Waiting", &last)
+            };
+            queue(
+                n,
+                o,
+                Class::Stalled,
+                count,
+                Item::Session {
+                    session: id.clone(),
+                },
+                &format!("stalled:{id}:{since}"),
+                now,
+                Some(spoken),
+            );
             if let Some(s) = o.stalls.get_mut(&id) {
                 s.rung = true;
             }

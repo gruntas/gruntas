@@ -116,7 +116,15 @@ pub use gruntas_client::assistant::Gap;
 
 /// Whether `change` starts a run (D2).
 pub fn starts_a_run(change: &Change) -> bool {
-    change.list.as_ref().is_some_and(|l| matches!(l.event, ListEvent::DecisionOpened | ListEvent::ListFinished | ListEvent::ListFailed | ListEvent::HolderGone))
+    change.list.as_ref().is_some_and(|l| {
+        matches!(
+            l.event,
+            ListEvent::DecisionOpened
+                | ListEvent::ListFinished
+                | ListEvent::ListFailed
+                | ListEvent::HolderGone
+        )
+    })
 }
 
 /// What this daemon holds of one machine.
@@ -193,8 +201,17 @@ pub struct Triggers {
 impl Triggers {
     /// The schedule kept in `dir`, telling the time in `tz` (the system's).
     pub fn load(dir: &Path, tz: TimeZone) -> Triggers {
-        let state = std::fs::read(dir.join(FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Triggers { dir: dir.to_path_buf(), tz, state, presence: false, seen: Vec::new() }
+        let state = std::fs::read(dir.join(FILE))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        Triggers {
+            dir: dir.to_path_buf(),
+            tz,
+            state,
+            presence: false,
+            seen: Vec::new(),
+        }
     }
 
     /// A machine came or went: every machine is asked at the next tick.
@@ -218,9 +235,18 @@ impl Triggers {
     /// closes, the brief at `brief` (`HH:MM`, local) and each of
     /// `follow_ups` come due. `follow_ups` is the notebook's, as read: a
     /// notebook that did not read is no tick. Written when something moved.
-    pub fn tick(&mut self, now: Timestamp, brief: &str, follow_ups: &[FollowUp], machines: &dyn Machines, starter: &mut dyn Starter) {
+    pub fn tick(
+        &mut self,
+        now: Timestamp,
+        brief: &str,
+        follow_ups: &[FollowUp],
+        machines: &dyn Machines,
+        starter: &mut dyn Starter,
+    ) {
         let closing = self.closing(now);
-        let due = self.presence || closing || time(&self.state.collected_at).is_none_or(|c| now >= c + COLLECT_EVERY || now < c);
+        let due = self.presence
+            || closing
+            || time(&self.state.collected_at).is_none_or(|c| now >= c + COLLECT_EVERY || now < c);
         let mut moved = due;
         if due {
             self.presence = false;
@@ -247,13 +273,17 @@ impl Triggers {
     /// stamped by the clocks of different devices. `move` and `off` clear
     /// the ask, so a new designated machine starts none it never saw.
     pub fn asked(&mut self, now: Timestamp, asked: Option<&str>, starter: &mut dyn Starter) {
-        let Some(at) = asked.and_then(|a| a.parse::<Timestamp>().ok()) else { return };
+        let Some(at) = asked.and_then(|a| a.parse::<Timestamp>().ok()) else {
+            return;
+        };
         if time(&self.state.asked) == Some(at) {
             return;
         }
         self.state.asked = Some(at.to_string());
         if now.duration_since(at) <= KEPT {
-            starter.start(Trigger::Asked { gaps: std::mem::take(&mut self.state.gaps) });
+            starter.start(Trigger::Asked {
+                gaps: std::mem::take(&mut self.state.gaps),
+            });
         }
         self.save();
     }
@@ -261,25 +291,60 @@ impl Triggers {
     /// Whether the open batch would close at `now`: quiet for `BATCH`, past
     /// `BATCH_MOST`, or opened in what is now the future.
     fn closing(&self, now: Timestamp) -> bool {
-        let (Some(opened), Some(joined)) = (time(&self.state.batch_at), time(&self.state.joined_at)) else { return false };
+        let (Some(opened), Some(joined)) =
+            (time(&self.state.batch_at), time(&self.state.joined_at))
+        else {
+            return false;
+        };
         now >= joined + BATCH || now >= opened + BATCH_MOST || now < opened
     }
 
     /// Every machine asked since its last answer handled: whether a change
     /// that starts a run joined the batch.
     fn collect(&mut self, now: Timestamp, machines: &dyn Machines) -> bool {
-        let before = self.state.collected_at.replace(now.to_string()).unwrap_or_else(|| now.to_string());
+        let before = self
+            .state
+            .collected_at
+            .replace(now.to_string())
+            .unwrap_or_else(|| now.to_string());
         let mut joined = false;
         for m in machines.machines() {
             let seen = self.state.machines.get(&m).cloned();
-            let Some((since, changes, ended)) = read(machines, &m, seen.as_ref().map_or(FIRST, |s| s.since.as_str())) else { continue };
+            let Some((since, changes, ended)) = read(
+                machines,
+                &m,
+                seen.as_ref().map_or(FIRST, |s| s.since.as_str()),
+            ) else {
+                continue;
+            };
             let starting = seen.as_ref().map_or(Some(now), |s| time(&s.starting));
-            if let Some(last) = seen.as_ref().and_then(|s| s.answered.parse::<Timestamp>().ok()).filter(|last| now.duration_since(*last) > KEPT) {
-                self.state.gaps.push(Gap { machine: m.clone(), from: last.to_string(), to: (now - KEPT).to_string() });
+            if let Some(last) = seen
+                .as_ref()
+                .and_then(|s| s.answered.parse::<Timestamp>().ok())
+                .filter(|last| now.duration_since(*last) > KEPT)
+            {
+                self.state.gaps.push(Gap {
+                    machine: m.clone(),
+                    from: last.to_string(),
+                    to: (now - KEPT).to_string(),
+                });
             }
-            let after = |c: &Change| starting.is_none_or(|first| c.at.parse::<Timestamp>().is_ok_and(|at| at > first));
-            let listed: Vec<Collected> = changes.into_iter().filter(|c| c.list.is_some() && after(c)).map(|change| Collected { machine: m.clone(), change }).collect();
-            let new: Vec<Collected> = listed.iter().filter(|c| starts_a_run(&c.change)).cloned().collect();
+            let after = |c: &Change| {
+                starting.is_none_or(|first| c.at.parse::<Timestamp>().is_ok_and(|at| at > first))
+            };
+            let listed: Vec<Collected> = changes
+                .into_iter()
+                .filter(|c| c.list.is_some() && after(c))
+                .map(|change| Collected {
+                    machine: m.clone(),
+                    change,
+                })
+                .collect();
+            let new: Vec<Collected> = listed
+                .iter()
+                .filter(|c| starts_a_run(&c.change))
+                .cloned()
+                .collect();
             self.seen.extend(listed);
             if !new.is_empty() {
                 joined = true;
@@ -288,17 +353,28 @@ impl Triggers {
                 self.state.batch.extend(new);
             }
             let starting = starting.filter(|_| !ended).map(|t| t.to_string());
-            self.state.machines.insert(m, Seen { since, answered: now.to_string(), starting });
+            self.state.machines.insert(
+                m,
+                Seen {
+                    since,
+                    answered: now.to_string(),
+                    starting,
+                },
+            );
         }
         joined
     }
 
     /// The brief started once a day at its local time (`daily`).
     fn brief(&mut self, now: Timestamp, brief: &str, starter: &mut dyn Starter) -> bool {
-        let Ok(time) = brief.parse::<jiff::civil::Time>() else { return false };
+        let Ok(time) = brief.parse::<jiff::civil::Time>() else {
+            return false;
+        };
         let (moved, due) = daily(&self.tz, now, time, &mut self.state.briefed);
         if due {
-            starter.start(Trigger::Brief { gaps: std::mem::take(&mut self.state.gaps) });
+            starter.start(Trigger::Brief {
+                gaps: std::mem::take(&mut self.state.gaps),
+            });
         }
         moved
     }
@@ -328,14 +404,27 @@ impl Triggers {
     /// Each follow-up due started once. One started is remembered while
     /// the notebook holds it, or for `KEPT` after it started, so a notebook
     /// read short once starts none again.
-    fn follow_ups(&mut self, now: Timestamp, follow_ups: &[FollowUp], starter: &mut dyn Starter) -> bool {
+    fn follow_ups(
+        &mut self,
+        now: Timestamp,
+        follow_ups: &[FollowUp],
+        starter: &mut dyn Starter,
+    ) -> bool {
         let before = self.state.fired.len();
-        self.state.fired.retain(|f| follow_ups.contains(&f.follow_up) || f.started.parse::<Timestamp>().is_ok_and(|s| now.duration_since(s) <= KEPT));
+        self.state.fired.retain(|f| {
+            follow_ups.contains(&f.follow_up)
+                || f.started
+                    .parse::<Timestamp>()
+                    .is_ok_and(|s| now.duration_since(s) <= KEPT)
+        });
         let mut moved = self.state.fired.len() != before;
         for f in follow_ups {
             let due = f.at.parse::<Timestamp>().is_ok_and(|at| at <= now);
             if due && !self.state.fired.iter().any(|d| d.follow_up == *f) {
-                self.state.fired.push(Fired { follow_up: f.clone(), started: now.to_string() });
+                self.state.fired.push(Fired {
+                    follow_up: f.clone(),
+                    started: now.to_string(),
+                });
                 starter.start(Trigger::FollowUp(f.clone()));
                 moved = true;
             }
@@ -355,13 +444,22 @@ impl Triggers {
 /// With no day yet, today's counts as done when its time has passed, so
 /// turning the assistant (or the wrap) on in the afternoon starts it
 /// tomorrow; a daemon that was down at the time starts it when it is back.
-fn daily(tz: &TimeZone, now: Timestamp, time: jiff::civil::Time, day: &mut Option<String>) -> (bool, bool) {
+fn daily(
+    tz: &TimeZone,
+    now: Timestamp,
+    time: jiff::civil::Time,
+    day: &mut Option<String>,
+) -> (bool, bool) {
     let local = now.to_zoned(tz.clone());
     let today = local.date().to_string();
     let passed = local.time() >= time;
     match day {
         None => {
-            *day = Some(if passed { today } else { local.date().yesterday().map_or(today, |d| d.to_string()) });
+            *day = Some(if passed {
+                today
+            } else {
+                local.date().yesterday().map_or(today, |d| d.to_string())
+            });
             (true, false)
         }
         Some(d) if passed && *d < today => {
@@ -380,10 +478,17 @@ fn time(t: &Option<String>) -> Option<Timestamp> {
 /// the changes and whether the log was read to its end; None when it gave
 /// no answer that reads. An answer whose time does not read stops the
 /// reading, as its `at` would be no `since`.
-fn read(machines: &dyn Machines, machine: &str, since: &str) -> Option<(String, Vec<Change>, bool)> {
-    let (mut since, mut changes, mut answered, mut ended) = (since.to_string(), Vec::new(), false, false);
+fn read(
+    machines: &dyn Machines,
+    machine: &str,
+    since: &str,
+) -> Option<(String, Vec<Change>, bool)> {
+    let (mut since, mut changes, mut answered, mut ended) =
+        (since.to_string(), Vec::new(), false, false);
     for _ in 0..PAGES {
-        let Ok(answer) = machines.changes(machine, &since) else { break };
+        let Ok(answer) = machines.changes(machine, &since) else {
+            break;
+        };
         if answer.at.parse::<Timestamp>().is_err() {
             break;
         }

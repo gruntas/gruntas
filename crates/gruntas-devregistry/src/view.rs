@@ -3,8 +3,8 @@
 
 use crate::encode::Json;
 use crate::store::{
-    Artifact, DEFAULT_VISIBILITY, Run, SHARED_VISIBILITY, Store, UPLOAD_URL_LIFETIME, base64_sum, random_base36,
-    rfc3339_nano,
+    Artifact, DEFAULT_VISIBILITY, Run, SHARED_VISIBILITY, Store, UPLOAD_URL_LIFETIME, base64_sum,
+    random_base36, rfc3339_nano,
 };
 use crate::{encode, json};
 
@@ -36,7 +36,12 @@ pub fn serialize_artifact(s: &Store, a: &Artifact) -> Json {
         ("paste", paste_for(a)),
         ("expires_at", Json::opt(a.expires_at.map(rfc3339_nano))),
         ("created_at", Json::str(&a.created_at)),
-        ("metadata", a.metadata.as_deref().map_or(Json::Null, |m| Json::Raw(encode::compact(m)))),
+        (
+            "metadata",
+            a.metadata
+                .as_deref()
+                .map_or(Json::Null, |m| Json::Raw(encode::compact(m))),
+        ),
     ])
 }
 
@@ -46,7 +51,11 @@ fn serialize_artifact_run(s: &Store, a: &Artifact) -> Json {
     let Some(r) = s.runs.get(&a.run).filter(|_| !a.run.is_empty()) else {
         return Json::Null;
     };
-    let metadata = if r.metadata.is_empty() { "{}".to_owned() } else { encode::compact(&r.metadata) };
+    let metadata = if r.metadata.is_empty() {
+        "{}".to_owned()
+    } else {
+        encode::compact(&r.metadata)
+    };
     Json::map([
         ("slug", Json::str(&r.slug)),
         ("metadata", Json::Raw(metadata)),
@@ -70,21 +79,32 @@ pub fn serialize_run(r: &Run) -> Json {
 /// to do next. A replay and a represign answer the same shape, with the upload
 /// minted again — a stored signature is usually dead by then.
 pub fn declared(s: &Store, a: &Artifact, claim_token: &str) -> Json {
-    let Json::Obj(mut payload) = serialize_artifact(s, a) else { unreachable!() };
+    let Json::Obj(mut payload) = serialize_artifact(s, a) else {
+        unreachable!()
+    };
     let mut headers = vec![
         ("Content-Type".to_owned(), Json::str(&a.content_type)),
-        ("Content-Length".to_owned(), Json::str(a.byte_size.to_string())),
+        (
+            "Content-Length".to_owned(),
+            Json::str(a.byte_size.to_string()),
+        ),
     ];
     // The real presign signs the checksum as a header, and storage refuses the
     // PUT without it.
     if !a.checksum.is_empty() {
-        headers.push(("x-amz-checksum-sha256".to_owned(), Json::str(base64_sum(&a.checksum))));
+        headers.push((
+            "x-amz-checksum-sha256".to_owned(),
+            Json::str(base64_sum(&a.checksum)),
+        ));
     }
     payload.push((
         "upload".into(),
         Json::map([
             ("method", Json::str("PUT")),
-            ("url", Json::str(format!("{}?upload_token={}", a.file_url, a.upload_tok))),
+            (
+                "url",
+                Json::str(format!("{}?upload_token={}", a.file_url, a.upload_tok)),
+            ),
             ("headers", Json::map_of(headers)),
             ("expires_at", Json::str(rfc3339_nano(a.upload_til))),
         ]),
@@ -92,7 +112,11 @@ pub fn declared(s: &Store, a: &Artifact, claim_token: &str) -> Json {
     // Spelled out because the caller is often an agent following instructions.
     // Whether the recovery carries a claim token follows the claim hash, not a
     // token in hand: this is served again on every represign.
-    let with_token = if a.claim_hash.is_empty() { "" } else { " with claim_token" };
+    let with_token = if a.claim_hash.is_empty() {
+        ""
+    } else {
+        " with claim_token"
+    };
     payload.push((
         "next_step".into(),
         Json::str(format!(
@@ -120,7 +144,8 @@ pub fn share_url(card_url: &str, token: &str) -> String {
 
 /// Null unless shared; otherwise the card page carrying the token.
 pub fn share_url_value(a: &Artifact) -> Option<String> {
-    (a.visibility == SHARED_VISIBILITY && !a.share_token.is_empty()).then(|| share_url(&a.url, &a.share_token))
+    (a.visibility == SHARED_VISIBILITY && !a.share_token.is_empty())
+        .then(|| share_url(&a.url, &a.share_token))
 }
 
 /// Which paste form each tool wants. Here and only here, because a tool
@@ -137,10 +162,16 @@ const DESTINATION_CLASSES: [(&str, &str); 8] = [
 ];
 
 fn paste_for(a: &Artifact) -> Json {
-    let destinations = DESTINATION_CLASSES.iter().map(|(k, v)| (k.to_string(), Json::str(*v))).collect();
+    let destinations = DESTINATION_CLASSES
+        .iter()
+        .map(|(k, v)| (k.to_string(), Json::str(*v)))
+        .collect();
     Json::map([
         ("markdown", Json::str(paste_block(a))),
-        ("url", Json::str(share_url_value(a).unwrap_or_else(|| a.url.clone()))),
+        (
+            "url",
+            Json::str(share_url_value(a).unwrap_or_else(|| a.url.clone())),
+        ),
         ("destinations", Json::map_of(destinations)),
     ])
 }
@@ -152,13 +183,21 @@ fn paste_block(a: &Artifact) -> String {
     let caption = escape_label(&paste_caption(a));
     let image = a.content_type.starts_with("image/");
     let link = share_url_value(a).unwrap_or_else(|| a.url.clone());
-    let label = if image { caption.clone() } else { format!("**{caption}**") };
+    let label = if image {
+        caption.clone()
+    } else {
+        format!("**{caption}**")
+    };
     let mut parts = vec![label, format!("[View preview ↗]({link})")];
     if let Some(at) = a.expires_at {
         parts.push(format!("expires {}", at.strftime("%b %-d")));
     }
     let line = parts.join(" · ");
-    if image { format!("[![{caption}]({})]({link})\n{line}", a.file_url) } else { line }
+    if image {
+        format!("[![{caption}]({})]({link})\n{line}", a.file_url)
+    } else {
+        line
+    }
 }
 
 /// The caption recorded at push time, else the filename.
@@ -211,16 +250,34 @@ fn safe_filename(filename: &str) -> String {
         (false, true) => "/",
         _ => trimmed.rsplit('/').next().unwrap_or(trimmed),
     };
-    let cleaned: String =
-        base.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '-' }).collect();
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
     let cleaned = cleaned.trim_matches(|c| c == '-' || c == '.');
-    if cleaned.is_empty() { "file".to_owned() } else { cleaned.to_owned() }
+    if cleaned.is_empty() {
+        "file".to_owned()
+    } else {
+        cleaned.to_owned()
+    }
 }
 
 /// Where the bytes live, and the shape of the key is the whole of what makes a
 /// non-public artifact private: a public key names the workspace and the
 /// artifact, every other one replaces both with a single fresh secret.
-pub fn storage_key_for(visibility: &str, region: &str, workspace: &str, slug: &str, filename: &str) -> String {
+pub fn storage_key_for(
+    visibility: &str,
+    region: &str,
+    workspace: &str,
+    slug: &str,
+    filename: &str,
+) -> String {
     if visibility == DEFAULT_VISIBILITY {
         format!("{region}/{workspace}/{slug}/{}", safe_filename(filename))
     } else {
@@ -243,7 +300,10 @@ mod tests {
 
     #[test]
     fn labels_escape_what_would_break_a_link() {
-        assert_eq!(markdown("frame[0].png", "image/png", "f", "c"), r"[![frame\[0\].png](f)](c)");
+        assert_eq!(
+            markdown("frame[0].png", "image/png", "f", "c"),
+            r"[![frame\[0\].png](f)](c)"
+        );
         assert_eq!(markdown("a\nb", "text/plain", "f", "c"), "[a b](c)");
     }
 }

@@ -21,7 +21,7 @@
 //! Pure code: the daemon that keeps and publishes the board, and the views
 //! that read it, are elsewhere.
 
-use crate::device_chain::{refused_in_name, Chain, Kind};
+use crate::device_chain::{Chain, Kind, refused_in_name};
 use crate::e2e::{self, DeviceId, Label};
 use crate::user_key::UserKeys;
 use schemars::JsonSchema;
@@ -61,7 +61,9 @@ pub const MAX_LOAD_SAMPLES: usize = 37;
 
 /// A2A's `TaskState`, as ProtoJSON writes it. A state this build does not
 /// know reads as `Unspecified`, rather than refusing the whole board.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 pub enum TaskState {
     #[serde(rename = "TASK_STATE_SUBMITTED")]
     Submitted,
@@ -87,7 +89,10 @@ pub enum TaskState {
 impl TaskState {
     /// A2A's terminal states: the Task is over.
     pub fn is_terminal(self) -> bool {
-        matches!(self, TaskState::Completed | TaskState::Failed | TaskState::Canceled | TaskState::Rejected)
+        matches!(
+            self,
+            TaskState::Completed | TaskState::Failed | TaskState::Canceled | TaskState::Rejected
+        )
     }
 }
 
@@ -95,7 +100,9 @@ impl TaskState {
 /// `SERVING` while its harness process lives, `NOT_SERVING` once it is
 /// gone; a machine is `SERVING` while its presence is live, `UNKNOWN` once
 /// it lapses. One this build does not know reads as `UNKNOWN`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Health {
     Serving,
@@ -109,7 +116,11 @@ impl Health {
     /// (`online`, by the registry's clock against the record's 30-second
     /// lifetime): `SERVING` while live, `UNKNOWN` once it lapses.
     pub fn of_machine(online: bool) -> Health {
-        if online { Health::Serving } else { Health::Unknown }
+        if online {
+            Health::Serving
+        } else {
+            Health::Unknown
+        }
     }
 }
 
@@ -133,11 +144,17 @@ pub struct Field<T> {
 
 impl<T> Field<T> {
     pub fn agent(value: T) -> Field<T> {
-        Field { value, source: Provenance::Agent }
+        Field {
+            value,
+            source: Provenance::Agent,
+        }
     }
 
     pub fn harness(value: T) -> Field<T> {
-        Field { value, source: Provenance::Harness }
+        Field {
+            value,
+            source: Provenance::Harness,
+        }
     }
 }
 
@@ -181,7 +198,12 @@ pub struct Message {
 impl Message {
     /// An agent message of one text part: a summary.
     pub fn text(message_id: impl Into<String>, text: impl Into<String>) -> Message {
-        Message { message_id: message_id.into(), role: Role::Agent, parts: vec![Part { text: text.into() }], metadata: None }
+        Message {
+            message_id: message_id.into(),
+            role: Role::Agent,
+            parts: vec![Part { text: text.into() }],
+            metadata: None,
+        }
     }
 
     /// Its text parts, joined.
@@ -353,7 +375,11 @@ pub struct Board {
     /// older than it, and the first thing `fit` drops. One an older or a
     /// newer reader cannot read, or finds out of bounds (a shape changed since), reads as empty,
     /// rather than refusing the whole board.
-    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_samples")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "lenient_samples"
+    )]
     pub load_history: Vec<LoadSample>,
 }
 
@@ -380,21 +406,39 @@ impl LoadSample {
             return None;
         }
         let in_use = in_use.min(total);
-        let percent = u8::try_from((u64::from(in_use) * 100 + u64::from(total) / 2) / u64::from(total)).unwrap_or(100);
-        Some(LoadSample { at: at.to_string(), in_use, total, percent })
+        let percent =
+            u8::try_from((u64::from(in_use) * 100 + u64::from(total) / 2) / u64::from(total))
+                .unwrap_or(100);
+        Some(LoadSample {
+            at: at.to_string(),
+            in_use,
+            total,
+            percent,
+        })
     }
 
     fn holds(&self) -> bool {
-        self.total > 0 && self.in_use <= self.total && self.percent <= 100 && timestamp(&self.at).is_some()
+        self.total > 0
+            && self.in_use <= self.total
+            && self.percent <= 100
+            && timestamp(&self.at).is_some()
     }
 }
 
 fn lenient_samples<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<LoadSample>, D::Error> {
     let v = Option::<serde_json::Value>::deserialize(d)?;
-    let samples: Vec<LoadSample> = v.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    let samples: Vec<LoadSample> = v
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
     // A chart is never a reason to refuse a board: one a later build
     // widened (more samples, another bound) reads as no history here.
-    Ok(if samples.len() > MAX_LOAD_SAMPLES || samples.iter().any(|l| !l.holds()) { Vec::new() } else { samples })
+    Ok(
+        if samples.len() > MAX_LOAD_SAMPLES || samples.iter().any(|l| !l.holds()) {
+            Vec::new()
+        } else {
+            samples
+        },
+    )
 }
 
 impl Board {
@@ -403,7 +447,8 @@ impl Board {
     /// `MAX_TASKS` Tasks and sessions and `MAX_HISTORY` reports a Task, and
     /// a publish time that reads as one.
     pub fn check(&self) -> Result<(), String> {
-        let v = serde_json::to_value(self).map_err(|e| format!("the board does not encode: {e}"))?;
+        let v =
+            serde_json::to_value(self).map_err(|e| format!("the board does not encode: {e}"))?;
         if refused_string(&v) {
             return Err("the board has a control character in it".into());
         }
@@ -411,13 +456,26 @@ impl Board {
             return Err(format!("the board lists more than {MAX_TASKS} sessions"));
         }
         if let Some(t) = self.tasks.iter().find(|t| t.history.len() > MAX_HISTORY) {
-            return Err(format!("the board keeps more than {MAX_HISTORY} reports for session {}", t.id));
+            return Err(format!(
+                "the board keeps more than {MAX_HISTORY} reports for session {}",
+                t.id
+            ));
         }
-        if self.tasks.iter().any(|t| t.metadata.gruntas.cost.as_ref().is_some_and(|c| !c.value.is_finite())) {
+        if self.tasks.iter().any(|t| {
+            t.metadata
+                .gruntas
+                .cost
+                .as_ref()
+                .is_some_and(|c| !c.value.is_finite())
+        }) {
             return Err("the board has a cost that is not a number".into());
         }
-        if self.load_history.len() > MAX_LOAD_SAMPLES || self.load_history.iter().any(|l| !l.holds()) {
-            return Err(format!("the board's load history has more than {MAX_LOAD_SAMPLES} samples, or one no machine could have"));
+        if self.load_history.len() > MAX_LOAD_SAMPLES
+            || self.load_history.iter().any(|l| !l.holds())
+        {
+            return Err(format!(
+                "the board's load history has more than {MAX_LOAD_SAMPLES} samples, or one no machine could have"
+            ));
         }
         timestamp(&self.published_at).ok_or("the board's publish time is not an RFC 3339 time")?;
         Ok(())
@@ -429,14 +487,21 @@ impl Board {
     /// space, and a cost that is not a finite number is dropped.
     pub fn sanitise(&mut self) {
         for t in &mut self.tasks {
-            if t.metadata.gruntas.cost.as_ref().is_some_and(|c| !c.value.is_finite()) {
+            if t.metadata
+                .gruntas
+                .cost
+                .as_ref()
+                .is_some_and(|c| !c.value.is_finite())
+            {
                 t.metadata.gruntas.cost = None;
             }
         }
         self.load_history.retain(LoadSample::holds);
         let over = self.load_history.len().saturating_sub(MAX_LOAD_SAMPLES);
         self.load_history.drain(..over);
-        let Ok(mut v) = serde_json::to_value(&*self) else { return };
+        let Ok(mut v) = serde_json::to_value(&*self) else {
+            return;
+        };
         if !refused_string(&v) {
             return;
         }
@@ -467,10 +532,14 @@ impl Board {
         if self.sealed_len() <= MAX_SEALED {
             return Ok(());
         }
-        let published = timestamp(&self.published_at).ok_or("the board's publish time is not an RFC 3339 time")?;
+        let published = timestamp(&self.published_at)
+            .ok_or("the board's publish time is not an RFC 3339 time")?;
         let cutoff = published - jiff::SignedDuration::from_secs(FINISHED_KEPT_SECONDS);
         // A finished Task whose time does not read is old.
-        self.tasks.retain(|t| !t.status.state.is_terminal() || timestamp(&t.status.timestamp).is_some_and(|at| at >= cutoff));
+        self.tasks.retain(|t| {
+            !t.status.state.is_terminal()
+                || timestamp(&t.status.timestamp).is_some_and(|at| at >= cutoff)
+        });
         if self.sealed_len() <= MAX_SEALED {
             return Ok(());
         }
@@ -488,7 +557,9 @@ impl Board {
         }
         match self.sealed_len() {
             n if n <= MAX_SEALED => Ok(()),
-            n => Err(format!("the board seals to {n} bytes even trimmed, more than {MAX_SEALED}")),
+            n => Err(format!(
+                "the board seals to {n} bytes even trimmed, more than {MAX_SEALED}"
+            )),
         }
     }
 }
@@ -499,12 +570,18 @@ fn shorten(m: &mut Message) {
         return;
     }
     let short: String = text.chars().take(SHORT_SUMMARY - 1).collect();
-    m.parts = vec![Part { text: short + "…" }];
+    m.parts = vec![Part {
+        text: short + "…"
+    }];
 }
 
 fn clean(v: &mut serde_json::Value) {
     use serde_json::Value;
-    let clean_str = |s: &str| s.chars().map(|c| if refused_in_name(c) { ' ' } else { c }).collect::<String>();
+    let clean_str = |s: &str| {
+        s.chars()
+            .map(|c| if refused_in_name(c) { ' ' } else { c })
+            .collect::<String>()
+    };
     match v {
         Value::String(s) => *s = clean_str(s),
         Value::Array(a) => a.iter_mut().for_each(clean),
@@ -528,7 +605,9 @@ fn refused_string(v: &serde_json::Value) -> bool {
     match v {
         Value::String(s) => s.chars().any(refused_in_name),
         Value::Array(a) => a.iter().any(refused_string),
-        Value::Object(m) => m.iter().any(|(k, v)| k.chars().any(refused_in_name) || refused_string(v)),
+        Value::Object(m) => m
+            .iter()
+            .any(|(k, v)| k.chars().any(refused_in_name) || refused_string(v)),
         _ => false,
     }
 }
@@ -539,13 +618,21 @@ fn refused_string(v: &serde_json::Value) -> bool {
 /// spaces to a multiple of `PAD` bytes. A board over budget even after
 /// D8's steps is refused whole, so whatever fills a Task (the report tool,
 /// the hooks) caps its fields as it takes them.
-pub fn seal_board(b: &Board, keys: &UserKeys, current_generation: u32, me: &DeviceId) -> Result<Vec<u8>, String> {
+pub fn seal_board(
+    b: &Board,
+    keys: &UserKeys,
+    current_generation: u32,
+    me: &DeviceId,
+) -> Result<Vec<u8>, String> {
     let mut b = b.clone();
     b.sanitise();
     b.fit()?;
     b.check()?;
     if b.device != me.to_string() {
-        return Err(format!("the board is about device {}, not this one ({me})", b.device));
+        return Err(format!(
+            "the board is about device {}, not this one ({me})",
+            b.device
+        ));
     }
     let mut json = serde_json::to_vec(&b).map_err(|e| format!("the board does not encode: {e}"))?;
     json.resize(json.len().div_ceil(PAD) * PAD, b' ');
@@ -556,23 +643,48 @@ pub fn seal_board(b: &Board, keys: &UserKeys, current_generation: u32, me: &Devi
 /// from a device on the verified list `chain` (not the recovery kit), be
 /// within `MAX_SEALED`, sealed under the list's current generation or
 /// later, open bound to `device`, be about `device` and within its bounds.
-pub fn open_board(sealed: &[u8], device: &DeviceId, keys: &UserKeys, chain: &Chain) -> Result<Board, String> {
-    let listed = chain.devices().iter().find(|d| d.id() == *device).ok_or_else(|| format!("device {device} is not on your device list"))?;
+pub fn open_board(
+    sealed: &[u8],
+    device: &DeviceId,
+    keys: &UserKeys,
+    chain: &Chain,
+) -> Result<Board, String> {
+    let listed = chain
+        .devices()
+        .iter()
+        .find(|d| d.id() == *device)
+        .ok_or_else(|| format!("device {device} is not on your device list"))?;
     if listed.kind == Kind::Recovery {
-        return Err(format!("device {device} is your recovery kit, which publishes no status"));
+        return Err(format!(
+            "device {device} is your recovery kit, which publishes no status"
+        ));
     }
     if sealed.len() > MAX_SEALED {
-        return Err(format!("the status board from {device} is longer than {MAX_SEALED} bytes"));
+        return Err(format!(
+            "the status board from {device} is longer than {MAX_SEALED} bytes"
+        ));
     }
     let generation = e2e::person_generation(sealed).map_err(|e| e.0)?;
     if generation < chain.generation() {
-        return Err(format!("the status board from {device} is sealed under user key generation {generation}, older than the generation {} your device list names current", chain.generation()));
+        return Err(format!(
+            "the status board from {device} is sealed under user key generation {generation}, older than the generation {} your device list names current",
+            chain.generation()
+        ));
     }
-    let json = e2e::open_from_person(sealed, Label::StatusBoard, &device.0, keys).map_err(|e| e.0)?;
-    let b: Board = serde_json::from_slice(&json).map_err(|e| format!("the status board from {device} does not decode: {}", e.to_string().escape_debug()))?;
+    let json =
+        e2e::open_from_person(sealed, Label::StatusBoard, &device.0, keys).map_err(|e| e.0)?;
+    let b: Board = serde_json::from_slice(&json).map_err(|e| {
+        format!(
+            "the status board from {device} does not decode: {}",
+            e.to_string().escape_debug()
+        )
+    })?;
     b.check()?;
     if b.device != device.to_string() {
-        return Err(format!("the status board from {device} is about another device ({})", b.device));
+        return Err(format!(
+            "the status board from {device} is about another device ({})",
+            b.device
+        ));
     }
     Ok(b)
 }
@@ -583,10 +695,18 @@ pub fn open_board(sealed: &[u8], device: &DeviceId, keys: &UserKeys, chain: &Cha
 /// publisher's clock, plus the time since the board was received, so no
 /// time on one machine is ever compared with another's. None when the
 /// Task has no last activity or a time does not read; never negative.
-pub fn quiet_for(board: &Board, task: &Task, received: jiff::Timestamp, now: jiff::Timestamp) -> Option<jiff::SignedDuration> {
+pub fn quiet_for(
+    board: &Board,
+    task: &Task,
+    received: jiff::Timestamp,
+    now: jiff::Timestamp,
+) -> Option<jiff::SignedDuration> {
     let published = timestamp(&board.published_at)?;
     let active = timestamp(&task.metadata.gruntas.last_activity.as_ref()?.value)?;
-    let quiet = published.duration_since(active).max(jiff::SignedDuration::ZERO) + now.duration_since(received).max(jiff::SignedDuration::ZERO);
+    let quiet = published
+        .duration_since(active)
+        .max(jiff::SignedDuration::ZERO)
+        + now.duration_since(received).max(jiff::SignedDuration::ZERO);
     Some(quiet)
 }
 
@@ -610,10 +730,19 @@ pub struct Counts {
 impl Counts {
     /// The counts of `b`'s Tasks, from a machine that is serving.
     pub fn of(b: &Board) -> Counts {
-        let mut c = Counts { health: Health::Serving, states: BTreeMap::new(), health_counts: BTreeMap::new() };
+        let mut c = Counts {
+            health: Health::Serving,
+            states: BTreeMap::new(),
+            health_counts: BTreeMap::new(),
+        };
         for t in &b.tasks {
             *c.states.entry(t.status.state).or_default() += 1;
-            let health = t.metadata.gruntas.health.as_ref().map_or(Health::Unknown, |h| h.value);
+            let health = t
+                .metadata
+                .gruntas
+                .health
+                .as_ref()
+                .map_or(Health::Unknown, |h| h.value);
             *c.health_counts.entry(health).or_default() += 1;
         }
         c
@@ -623,7 +752,10 @@ impl Counts {
 /// A fresh statistics id: 16 random bytes in lower-case hex, drawn once per
 /// device and kept, never derived from the device id.
 pub fn statistics_id() -> String {
-    e2e::random::<16>().iter().map(|b| format!("{b:02x}")).collect()
+    e2e::random::<16>()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Whether `id` has a statistics id's form: 32 lower-case hex digits.

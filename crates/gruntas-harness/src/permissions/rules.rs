@@ -121,32 +121,66 @@ pub fn parse(text: &str, source: &str, root: &Path) -> Result<Rule, String> {
     let (tool, spec) = match t.find('(') {
         Some(open) => {
             if !t.ends_with(')') {
-                return Err(format!("the rule {t:?} opens a `(` it does not close at its end"));
+                return Err(format!(
+                    "the rule {t:?} opens a `(` it does not close at its end"
+                ));
             }
             let spec = t[open + 1..t.len() - 1].trim();
-            (&t[..open], (!spec.is_empty() && spec != "*").then(|| spec.to_string()))
+            (
+                &t[..open],
+                (!spec.is_empty() && spec != "*").then(|| spec.to_string()),
+            )
         }
         None => (t, None),
     };
     let tool = tool.trim();
-    if tool.is_empty() || !tool.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '*') {
+    if tool.is_empty()
+        || !tool
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '*')
+    {
         return Err(format!("the rule {t:?} does not start with a tool name"));
     }
     // `Mcp(server:tool)` is `mcp__server__tool`: one form to match.
     let (tool, spec) = match (canonical(tool).as_str(), spec) {
         ("Mcp", Some(s)) => {
             let (server, t2) = s.split_once(':').unwrap_or((&s, "*"));
-            (if t2 == "*" || t2.is_empty() { format!("mcp__{server}") } else { format!("mcp__{server}__{t2}") }, None)
+            (
+                if t2 == "*" || t2.is_empty() {
+                    format!("mcp__{server}")
+                } else {
+                    format!("mcp__{server}__{t2}")
+                },
+                None,
+            )
         }
         ("Mcp", None) => ("mcp__*".to_string(), None),
         (name, spec) => (name.to_string(), spec),
     };
     if let Some(s) = &spec
-        && matches!(tool.as_str(), "Read" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "NotebookRead" | "Grep" | "Glob" | "LS" | "Publish")
+        && matches!(
+            tool.as_str(),
+            "Read"
+                | "Edit"
+                | "Write"
+                | "MultiEdit"
+                | "NotebookEdit"
+                | "NotebookRead"
+                | "Grep"
+                | "Glob"
+                | "LS"
+                | "Publish"
+        )
     {
         check_path_spec(s).map_err(|e| format!("the rule {t:?}: {e}"))?;
     }
-    Ok(Rule { tool, spec, text: t.to_string(), source: source.to_string(), root: root.to_path_buf() })
+    Ok(Rule {
+        tool,
+        spec,
+        text: t.to_string(),
+        source: source.to_string(),
+        root: root.to_path_buf(),
+    })
 }
 
 /// The rule in Claude Code's own spelling, for `--disallowedTools`.
@@ -162,9 +196,25 @@ pub fn claude_spelling(r: &Rule) -> Option<String> {
     if r.tool == "Publish" || r.tool == "mcp__*" || r.tool.starts_with("mcp__gruntas") {
         return None;
     }
-    let path_tool = matches!(r.tool.as_str(), "Read" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "NotebookRead" | "Grep" | "Glob" | "LS");
+    let path_tool = matches!(
+        r.tool.as_str(),
+        "Read"
+            | "Edit"
+            | "Write"
+            | "MultiEdit"
+            | "NotebookEdit"
+            | "NotebookRead"
+            | "Grep"
+            | "Glob"
+            | "LS"
+    );
     Some(match &r.spec {
-        Some(s) if path_tool && s.starts_with('/') && !s.starts_with("//") => format!("{}(/{}/{})", r.tool, r.root.display().to_string().trim_end_matches('/'), s.trim_start_matches('/')),
+        Some(s) if path_tool && s.starts_with('/') && !s.starts_with("//") => format!(
+            "{}(/{}/{})",
+            r.tool,
+            r.root.display().to_string().trim_end_matches('/'),
+            s.trim_start_matches('/')
+        ),
         Some(s) => format!("{}({s})", r.tool),
         None => r.tool.clone(),
     })
@@ -230,15 +280,27 @@ pub fn matches(r: &Rule, call: &Call, at: &Places<'_>, all: bool) -> bool {
     match &call.access {
         Access::Bash(cmd) => r.tool == "Bash" && bash_matches(r.spec.as_deref(), cmd, all, at.cwd),
         Access::Skill(file) => {
-            let by_name = r.tool == "Skill" && r.spec.as_deref().is_none_or(|s| call.subject.as_deref().is_some_and(|n| wildcard(s, n)));
-            let read = Call { tool: "Read".into(), access: Access::Read(file.iter().cloned().collect()), subject: None };
+            let by_name = r.tool == "Skill"
+                && r.spec
+                    .as_deref()
+                    .is_none_or(|s| call.subject.as_deref().is_some_and(|n| wildcard(s, n)));
+            let read = Call {
+                tool: "Read".into(),
+                access: Access::Read(file.iter().cloned().collect()),
+                subject: None,
+            };
             by_name || (!all && r.tool == "Read" && file.is_some() && matches(r, &read, at, false))
         }
         Access::Read(paths) | Access::Edit(paths) | Access::Publish(paths) => {
-            let family = matches!(call.access, Access::Edit(_)) && matches!(r.tool.as_str(), "Edit" | "Write" | "MultiEdit" | "NotebookEdit");
+            let family = matches!(call.access, Access::Edit(_))
+                && matches!(
+                    r.tool.as_str(),
+                    "Edit" | "Write" | "MultiEdit" | "NotebookEdit"
+                );
             let family = family || (matches!(call.access, Access::Read(_)) && r.tool == "Read");
             // What a deny rule keeps from being read is not uploaded either.
-            let family = family || (matches!(call.access, Access::Publish(_)) && !all && r.tool == "Read");
+            let family =
+                family || (matches!(call.access, Access::Publish(_)) && !all && r.tool == "Read");
             if !family && r.tool != call.tool {
                 return false;
             }
@@ -248,7 +310,11 @@ pub fn matches(r: &Rule, call: &Call, at: &Places<'_>, all: bool) -> bool {
             if paths.is_empty() {
                 return false;
             }
-            if all { paths.iter().all(hit) } else { paths.iter().any(hit) }
+            if all {
+                paths.iter().all(hit)
+            } else {
+                paths.iter().any(hit)
+            }
         }
         Access::Fetch(url) => {
             if r.tool != "WebFetch" {
@@ -264,18 +330,30 @@ pub fn matches(r: &Rule, call: &Call, at: &Places<'_>, all: bool) -> bool {
         }
         Access::Mcp { server, tool } => mcp_matches(&r.tool, server, tool),
         Access::Free | Access::Other => {
-            r.tool == call.tool && r.spec.as_deref().is_none_or(|s| call.subject.as_deref().is_some_and(|subj| wildcard(s, subj)))
+            r.tool == call.tool
+                && r.spec.as_deref().is_none_or(|s| {
+                    call.subject
+                        .as_deref()
+                        .is_some_and(|subj| wildcard(s, subj))
+                })
         }
         // An agent's name is matched regardless of case, as it is looked
         // up: `Task(reviewer)` holds a definition spelled `Reviewer` too.
         Access::Session => {
-            r.tool == call.tool && r.spec.as_deref().is_none_or(|s| call.subject.as_deref().is_some_and(|subj| wildcard(&s.to_lowercase(), &subj.to_lowercase())))
+            r.tool == call.tool
+                && r.spec.as_deref().is_none_or(|s| {
+                    call.subject
+                        .as_deref()
+                        .is_some_and(|subj| wildcard(&s.to_lowercase(), &subj.to_lowercase()))
+                })
         }
     }
 }
 
 fn mcp_matches(rule_tool: &str, server: &str, tool: &str) -> bool {
-    let Some(rest) = rule_tool.strip_prefix("mcp__") else { return false };
+    let Some(rest) = rule_tool.strip_prefix("mcp__") else {
+        return false;
+    };
     if rest == "*" {
         return true;
     }
@@ -288,7 +366,8 @@ fn mcp_matches(rule_tool: &str, server: &str, tool: &str) -> bool {
 
 fn host_of(url: &str) -> Option<String> {
     let u = url::Url::parse(url).ok()?;
-    u.host_str().map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+    u.host_str()
+        .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
 }
 
 fn domain_matches(pattern: &str, host: &str) -> bool {
@@ -350,12 +429,18 @@ fn anchor<'s>(spec: &'s str, root: &Path, at: &Places<'_>) -> Anchor<'s> {
     if let Some(rest) = spec.strip_prefix("//") {
         Anchor::At(PathBuf::from("/"), rest.to_string())
     } else if let Some(rest) = spec.strip_prefix("~/") {
-        at.home.map_or(Anchor::Unknown, |h| Anchor::At(h.to_path_buf(), rest.to_string()))
+        at.home.map_or(Anchor::Unknown, |h| {
+            Anchor::At(h.to_path_buf(), rest.to_string())
+        })
     } else if let Some(rest) = spec.strip_prefix('/') {
         Anchor::At(root.to_path_buf(), rest.to_string())
     } else {
         let rest = spec.trim_start_matches("./");
-        if rest.contains('/') { Anchor::At(at.rules_cwd.to_path_buf(), rest.to_string()) } else { Anchor::Name(rest) }
+        if rest.contains('/') {
+            Anchor::At(at.rules_cwd.to_path_buf(), rest.to_string())
+        } else {
+            Anchor::Name(rest)
+        }
     }
 }
 
@@ -363,7 +448,11 @@ fn anchor<'s>(spec: &'s str, root: &Path, at: &Places<'_>) -> Anchor<'s> {
 /// meaning everything under it (as in .gitignore).
 fn normal(spec: &str) -> String {
     let spec = spec.trim();
-    if spec.ends_with('/') { format!("{spec}**") } else { spec.to_string() }
+    if spec.ends_with('/') {
+        format!("{spec}**")
+    } else {
+        spec.to_string()
+    }
 }
 
 /// Whether a path rule's specifier compiles. A settings file whose rule
@@ -371,12 +460,22 @@ fn normal(spec: &str) -> String {
 /// match would stop holding without a word.
 pub fn check_path_spec(spec: &str) -> Result<(), String> {
     let spec = normal(spec);
-    let glob = match anchor(&spec, Path::new("/"), &Places { cwd: Path::new("/"), home: Some(Path::new("/")), rules_cwd: Path::new("/") }) {
+    let glob = match anchor(
+        &spec,
+        Path::new("/"),
+        &Places {
+            cwd: Path::new("/"),
+            home: Some(Path::new("/")),
+            rules_cwd: Path::new("/"),
+        },
+    ) {
         Anchor::At(_, rest) => format!("/{rest}"),
         Anchor::Name(n) => n.to_string(),
         Anchor::Unknown => return Ok(()),
     };
-    Glob::new(&glob).map(drop).map_err(|e| format!("the path pattern {spec:?} does not compile: {e}"))
+    Glob::new(&glob)
+        .map(drop)
+        .map_err(|e| format!("the path pattern {spec:?} does not compile: {e}"))
 }
 
 impl PathPattern {
@@ -388,7 +487,11 @@ impl PathPattern {
             Anchor::Unknown => (None, None),
             Anchor::Name(n) => (None, both(n)),
         };
-        PathPattern { anchored, name, cwd: at.rules_cwd.to_path_buf() }
+        PathPattern {
+            anchored,
+            name,
+            cwd: at.rules_cwd.to_path_buf(),
+        }
     }
 
     /// Judged as the path is spelled and as it really leads, and — for a
@@ -401,8 +504,14 @@ impl PathPattern {
         let below = |f: &Path, dir: &Path, folded: bool| -> Option<String> {
             let dirs = [dir.to_path_buf(), canon(dir)];
             dirs.iter().find_map(|d| {
-                let (f, d) = if folded { (fold(f), fold(d)) } else { (f.to_path_buf(), d.clone()) };
-                f.strip_prefix(&d).ok().map(|r| format!("/{}", r.to_string_lossy()))
+                let (f, d) = if folded {
+                    (fold(f), fold(d))
+                } else {
+                    (f.to_path_buf(), d.clone())
+                };
+                f.strip_prefix(&d)
+                    .ok()
+                    .map(|r| format!("/{}", r.to_string_lossy()))
             })
         };
         let forms = [p.to_path_buf(), real];
@@ -415,16 +524,24 @@ impl PathPattern {
                 {
                     return true;
                 }
-                let Some((n, nf)) = &self.name else { return false };
+                let Some((n, nf)) = &self.name else {
+                    return false;
+                };
                 let n = if folded { nf } else { n };
                 let name_of = |c: std::path::Component<'_>| {
                     let s = c.as_os_str().to_string_lossy();
-                    if folded { s.to_lowercase() } else { s.into_owned() }
+                    if folded {
+                        s.to_lowercase()
+                    } else {
+                        s.into_owned()
+                    }
                 };
                 // A bare name is matched below the working directory, as a
                 // .gitignore's is below its own; a deny rule's anywhere else too.
                 match below(f, &self.cwd, folded) {
-                    Some(rel) => Path::new(&rel).components().any(|c| n.matches(Path::new(&name_of(c)))),
+                    Some(rel) => Path::new(&rel)
+                        .components()
+                        .any(|c| n.matches(Path::new(&name_of(c)))),
                     None => anywhere && f.components().any(|c| n.matches(Path::new(&name_of(c)))),
                 }
             })
@@ -472,7 +589,11 @@ pub fn split(cmd: &str) -> Parsed {
 }
 
 fn pairs(c: &Simple) -> Vec<(String, bool)> {
-    c.words.iter().cloned().zip(c.dynamic.iter().copied().chain(std::iter::repeat(false))).collect()
+    c.words
+        .iter()
+        .cloned()
+        .zip(c.dynamic.iter().copied().chain(std::iter::repeat(false)))
+        .collect()
 }
 
 /// Every form `c` runs as, the ones a deny rule is matched against
@@ -538,7 +659,15 @@ fn ansi_c(chars: &[char], mut i: usize) -> Option<(String, usize)> {
                         s.push(char::from_u32(v)?);
                     }
                     'x' | 'u' | 'U' => {
-                        let (v, n) = hex(chars, i, match e { 'x' => 2, 'u' => 4, _ => 8 });
+                        let (v, n) = hex(
+                            chars,
+                            i,
+                            match e {
+                                'x' => 2,
+                                'u' => 4,
+                                _ => 8,
+                            },
+                        );
                         if n == 0 {
                             return None;
                         }
@@ -608,9 +737,14 @@ fn lex(cmd: &str, out: &mut Parsed, depth: usize) {
                 w.started = true;
                 i = double_quoted(&chars, i + 1, &mut w, out, depth);
             }
-            '$' if chars.get(i + 1) == Some(&'(') => i = substitution(&chars, i, "$(…)", &mut w, out, depth),
+            '$' if chars.get(i + 1) == Some(&'(') => {
+                i = substitution(&chars, i, "$(…)", &mut w, out, depth)
+            }
             '`' => {
-                let end = chars[i + 1..].iter().position(|x| *x == '`').map(|e| i + 1 + e);
+                let end = chars[i + 1..]
+                    .iter()
+                    .position(|x| *x == '`')
+                    .map(|e| i + 1 + e);
                 let inner: String = chars[i + 1..end.unwrap_or(chars.len())].iter().collect();
                 if end.is_none() {
                     out.opaque = true;
@@ -621,7 +755,9 @@ fn lex(cmd: &str, out: &mut Parsed, depth: usize) {
                 w.dynamic = true;
                 i = end.map_or(chars.len(), |e| e + 1);
             }
-            '<' | '>' if chars.get(i + 1) == Some(&'(') => i = substitution(&chars, i, "<(…)", &mut w, out, depth),
+            '<' | '>' if chars.get(i + 1) == Some(&'(') => {
+                i = substitution(&chars, i, "<(…)", &mut w, out, depth)
+            }
             '>' | '<' => i = redirection(&chars, i, &mut w, &mut cur, &mut redirect),
             '&' if chars.get(i + 1) == Some(&'>') => {
                 end_word(&mut w, &mut cur, &mut redirect);
@@ -666,7 +802,13 @@ fn lex(cmd: &str, out: &mut Parsed, depth: usize) {
 /// writing, anything else is one of its words.
 fn end_word(w: &mut Word, cur: &mut Simple, redirect: &mut Option<bool>) {
     // `[` and `[[` alone are the test command, not a glob.
-    if w.text == "[" || w.text == "[[" || w.text == "]" || w.text == "]]" || w.text == "{" || w.text == "}" {
+    if w.text == "["
+        || w.text == "[["
+        || w.text == "]"
+        || w.text == "]]"
+        || w.text == "{"
+        || w.text == "}"
+    {
         w.dynamic = false;
     }
     if w.started {
@@ -695,7 +837,11 @@ fn end_command(cur: &mut Simple, out: &mut Parsed) {
 /// Shell grammar words are not commands: `if rm x; then …` runs `rm x`.
 fn strip_keywords(out: &mut Parsed) {
     for c in &mut out.commands {
-        while c.words.first().is_some_and(|w| KEYWORDS.contains(&w.as_str())) {
+        while c
+            .words
+            .first()
+            .is_some_and(|w| KEYWORDS.contains(&w.as_str()))
+        {
             c.words.remove(0);
             c.dynamic.remove(0);
         }
@@ -721,7 +867,13 @@ fn single_quoted(chars: &[char], i: usize, w: &mut Word, out: &mut Parsed) -> us
 
 /// A `"…"` string from just after its opening quote; the index after the
 /// closing one. The substitutions inside are lexed as commands of their own.
-fn double_quoted(chars: &[char], mut i: usize, w: &mut Word, out: &mut Parsed, depth: usize) -> usize {
+fn double_quoted(
+    chars: &[char],
+    mut i: usize,
+    w: &mut Word,
+    out: &mut Parsed,
+    depth: usize,
+) -> usize {
     let mut closed = false;
     while i < chars.len() {
         match chars[i] {
@@ -742,7 +894,10 @@ fn double_quoted(chars: &[char], mut i: usize, w: &mut Word, out: &mut Parsed, d
                 i = next;
             }
             '`' => {
-                let end = chars[i + 1..].iter().position(|x| *x == '`').map(|e| i + 1 + e);
+                let end = chars[i + 1..]
+                    .iter()
+                    .position(|x| *x == '`')
+                    .map(|e| i + 1 + e);
                 let inner: String = chars[i + 1..end.unwrap_or(chars.len())].iter().collect();
                 lex(&inner, out, depth + 1);
                 w.text.push_str("`…`");
@@ -768,7 +923,14 @@ fn double_quoted(chars: &[char], mut i: usize, w: &mut Word, out: &mut Parsed, d
 
 /// An unquoted `$(…)` or `<(…)`/`>(…)` at `i`, lexed as a command of its
 /// own and standing in the word as `marker`; the index after it.
-fn substitution(chars: &[char], i: usize, marker: &str, w: &mut Word, out: &mut Parsed, depth: usize) -> usize {
+fn substitution(
+    chars: &[char],
+    i: usize,
+    marker: &str,
+    w: &mut Word,
+    out: &mut Parsed,
+    depth: usize,
+) -> usize {
     let (inner, next) = balanced(chars, i + 2);
     lex(&inner, out, depth + 1);
     w.text.push_str(marker);
@@ -779,7 +941,13 @@ fn substitution(chars: &[char], i: usize, marker: &str, w: &mut Word, out: &mut 
 
 /// A redirection operator at `i`; the index after it. Unless it names a
 /// descriptor (`>&2`), the next word is its target.
-fn redirection(chars: &[char], mut i: usize, w: &mut Word, cur: &mut Simple, redirect: &mut Option<bool>) -> usize {
+fn redirection(
+    chars: &[char],
+    mut i: usize,
+    w: &mut Word,
+    cur: &mut Simple,
+    redirect: &mut Option<bool>,
+) -> usize {
     let c = chars[i];
     // A file descriptor written straight before it (`2>`) is part
     // of the redirection, not a word.
@@ -798,7 +966,10 @@ fn redirection(chars: &[char], mut i: usize, w: &mut Word, cur: &mut Simple, red
     if chars.get(i) == Some(&'&') {
         // `>&2`: a descriptor, not a file.
         i += 1;
-        let fd_end = chars[i..].iter().position(|x| !x.is_ascii_digit() && *x != '-').map_or(chars.len(), |e| i + e);
+        let fd_end = chars[i..]
+            .iter()
+            .position(|x| !x.is_ascii_digit() && *x != '-')
+            .map_or(chars.len(), |e| i + e);
         if fd_end > i {
             return fd_end;
         }
@@ -807,7 +978,10 @@ fn redirection(chars: &[char], mut i: usize, w: &mut Word, cur: &mut Simple, red
     i
 }
 
-const KEYWORDS: &[&str] = &["if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}", "case", "esac", "in"];
+const KEYWORDS: &[&str] = &[
+    "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}", "case",
+    "esac", "in",
+];
 
 /// The text up to the `)` that closes one opened just before `from`, and
 /// the index after it; quotes inside are respected.
@@ -842,7 +1016,10 @@ fn balanced(chars: &[char], from: usize) -> (String, usize) {
 /// Programs that run another program named by their arguments, with the
 /// options of theirs that take a value.
 const WRAPPERS: &[(&str, &[&str])] = &[
-    ("sudo", &["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U"]),
+    (
+        "sudo",
+        &["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U"],
+    ),
     ("doas", &["-u", "-C"]),
     ("command", &[]),
     ("builtin", &[]),
@@ -852,7 +1029,27 @@ const WRAPPERS: &[(&str, &[&str])] = &[
     ("ionice", &["-c", "-n", "-p"]),
     ("time", &["-f", "-o"]),
     ("env", &["-u", "-C", "-S"]),
-    ("xargs", &["-I", "-i", "-n", "-P", "-L", "-l", "-d", "-E", "-e", "-s", "-a", "--max-args", "--max-procs", "--delimiter", "--replace", "--arg-file"]),
+    (
+        "xargs",
+        &[
+            "-I",
+            "-i",
+            "-n",
+            "-P",
+            "-L",
+            "-l",
+            "-d",
+            "-E",
+            "-e",
+            "-s",
+            "-a",
+            "--max-args",
+            "--max-procs",
+            "--delimiter",
+            "--replace",
+            "--arg-file",
+        ],
+    ),
     ("timeout", &["-s", "-k", "--signal", "--kill-after"]),
     ("stdbuf", &["-i", "-o", "-e"]),
     ("unbuffer", &[]),
@@ -888,10 +1085,18 @@ fn deny_forms(words: &[(String, bool)], out: &mut Vec<Vec<String>>, depth: usize
     let mut w: Vec<(String, bool)> = words.to_vec();
     loop {
         // `FOO=bar cmd`
-        while w.first().is_some_and(|(x, _)| x.contains('=') && !x.starts_with('=') && x.split('=').next().is_some_and(|n| n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))) {
+        while w.first().is_some_and(|(x, _)| {
+            x.contains('=')
+                && !x.starts_with('=')
+                && x.split('=')
+                    .next()
+                    .is_some_and(|n| n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        }) {
             w.remove(0);
         }
-        let Some((first, dynamic)) = w.first().cloned() else { return unknown };
+        let Some((first, dynamic)) = w.first().cloned() else {
+            return unknown;
+        };
         if dynamic {
             return true;
         }
@@ -899,7 +1104,9 @@ fn deny_forms(words: &[(String, bool)], out: &mut Vec<Vec<String>>, depth: usize
         if prog != first {
             w[0].0 = prog.clone();
         }
-        let Some((_, takes)) = WRAPPERS.iter().find(|(n, _)| *n == prog) else { break };
+        let Some((_, takes)) = WRAPPERS.iter().find(|(n, _)| *n == prog) else {
+            break;
+        };
         w.remove(0);
         // Its options, and a value after each that takes one.
         while let Some((o, _)) = w.first().cloned() {
@@ -919,10 +1126,16 @@ fn deny_forms(words: &[(String, bool)], out: &mut Vec<Vec<String>>, depth: usize
             }
         }
         // `timeout 5 cmd`: its duration.
-        if prog == "timeout" && w.first().is_some_and(|(d, _)| d.chars().next().is_some_and(|c| c.is_ascii_digit())) {
+        if prog == "timeout"
+            && w.first()
+                .is_some_and(|(d, _)| d.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        {
             w.remove(0);
         }
-        if prog == "nice" && w.first().is_some_and(|(d, _)| d.starts_with('-') || d.parse::<i32>().is_ok()) {
+        if prog == "nice"
+            && w.first()
+                .is_some_and(|(d, _)| d.starts_with('-') || d.parse::<i32>().is_ok())
+        {
             w.remove(0);
         }
         if w.is_empty() {
@@ -934,7 +1147,10 @@ fn deny_forms(words: &[(String, bool)], out: &mut Vec<Vec<String>>, depth: usize
     let prog = w[0].0.clone();
     // `bash -c 'rm x'`, `eval 'rm x'`: the string is a command line.
     let nested: Option<(String, bool)> = if SHELLS.contains(&prog.as_str()) {
-        w.iter().position(|(a, _)| a.starts_with('-') && !a.starts_with("--") && a.contains('c')).and_then(|i| w.get(i + 1)).cloned()
+        w.iter()
+            .position(|(a, _)| a.starts_with('-') && !a.starts_with("--") && a.contains('c'))
+            .and_then(|i| w.get(i + 1))
+            .cloned()
     } else if prog == "eval" {
         Some((texts(&w[1..]).join(" "), w[1..].iter().any(|(_, d)| *d)))
     } else {
@@ -952,7 +1168,10 @@ fn deny_forms(words: &[(String, bool)], out: &mut Vec<Vec<String>>, depth: usize
         let mut i = 0;
         while i < w.len() {
             if matches!(w[i].0.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") {
-                let end = w[i + 1..].iter().position(|(a, _)| a == ";" || a == "+").map_or(w.len(), |e| i + 1 + e);
+                let end = w[i + 1..]
+                    .iter()
+                    .position(|(a, _)| a == ";" || a == "+")
+                    .map_or(w.len(), |e| i + 1 + e);
                 unknown |= deny_forms(&w[i + 1..end], out, depth + 1);
                 i = end;
             }
@@ -971,14 +1190,27 @@ fn spec_matches(spec: Option<&str>, words: &[String]) -> bool {
     let spec = spec.trim();
     let subject = words.join(" ");
     if let Some(prefix) = spec.strip_suffix(":*") {
-        let want = split(prefix).commands.into_iter().next().map(|c| c.words).unwrap_or_default();
+        let want = split(prefix)
+            .commands
+            .into_iter()
+            .next()
+            .map(|c| c.words)
+            .unwrap_or_default();
         return !want.is_empty() && words.len() >= want.len() && words[..want.len()] == want[..];
     }
     if spec.contains('*') {
         let norm = spec.split_whitespace().collect::<Vec<_>>().join(" ");
-        return wildcard(&norm, &subject) || norm.strip_suffix(" *").is_some_and(|base| wildcard(base, &subject));
+        return wildcard(&norm, &subject)
+            || norm
+                .strip_suffix(" *")
+                .is_some_and(|base| wildcard(base, &subject));
     }
-    let want = split(spec).commands.into_iter().next().map(|c| c.words).unwrap_or_default();
+    let want = split(spec)
+        .commands
+        .into_iter()
+        .next()
+        .map(|c| c.words)
+        .unwrap_or_default();
     want == words
 }
 
@@ -1011,8 +1243,18 @@ fn allow_units(cmd: &str, depth: usize, cwd: &Path) -> Option<Vec<Simple>> {
     }
     // A git after a `cd` runs somewhere gruntas did not judge: the line's
     // directories are not followed, so the pair is not covered.
-    let prog = |c: &Simple| c.words.iter().find(|w| !(w.contains('=') && !w.starts_with('='))).map(|w| basename(w).to_string()).unwrap_or_default();
-    if out.iter().any(|c| matches!(prog(c).as_str(), "cd" | "pushd" | "popd")) && out.iter().any(|c| prog(c) == "git") {
+    let prog = |c: &Simple| {
+        c.words
+            .iter()
+            .find(|w| !(w.contains('=') && !w.starts_with('=')))
+            .map(|w| basename(w).to_string())
+            .unwrap_or_default()
+    };
+    if out
+        .iter()
+        .any(|c| matches!(prog(c).as_str(), "cd" | "pushd" | "popd"))
+        && out.iter().any(|c| prog(c) == "git")
+    {
         return None;
     }
     Some(out)
@@ -1046,12 +1288,17 @@ fn allow_units(cmd: &str, depth: usize, cwd: &Path) -> Option<Vec<Simple>> {
 /// not on any list, so it fails closed. A bundle of short flags (`-ax`) is
 /// read letter by letter, and a letter that takes a value takes the rest.
 fn uncoverable(words: &[String], cwd: &Path) -> bool {
-    let Some(prog) = words.first() else { return false };
+    let Some(prog) = words.first() else {
+        return false;
+    };
     if basename(prog) != "git" {
         return false;
     }
     let args = &words[1..];
-    if args.iter().any(|a| a.starts_with("alias.") || a.contains(".alias.")) {
+    if args
+        .iter()
+        .any(|a| a.starts_with("alias.") || a.contains(".alias."))
+    {
         return true;
     }
     let mut i = 0;
@@ -1063,7 +1310,11 @@ fn uncoverable(words: &[String], cwd: &Path) -> bool {
         }
         // `-C <dir>` or `-C<dir>`, never in a bundle: it moves git.
         if let Some(v) = a.strip_prefix("-C") {
-            let (to, step) = if v.is_empty() { (args.get(i + 1), 2) } else { (Some(a), 1) };
+            let (to, step) = if v.is_empty() {
+                (args.get(i + 1), 2)
+            } else {
+                (Some(a), 1)
+            };
             let Some(to) = to else { return true };
             dir = dir.join(if v.is_empty() { to.as_str() } else { v });
             i += step;
@@ -1081,7 +1332,10 @@ fn uncoverable(words: &[String], cwd: &Path) -> bool {
     let Some(sub) = args.get(i) else { return false };
     let rest = &args[i + 1..];
     let opts = match sub.as_str() {
-        "filter-branch" | "send-email" | "instaweb" | "daemon" | "cvsserver" | "shell" | "upload-pack" | "receive-pack" | "upload-archive" | "remote-ext" | "web--browse" => return true,
+        "filter-branch" | "send-email" | "instaweb" | "daemon" | "cvsserver" | "shell"
+        | "upload-pack" | "receive-pack" | "upload-archive" | "remote-ext" | "web--browse" => {
+            return true;
+        }
         "clone" => CLONE,
         "init" => INIT,
         "fetch" => FETCH,
@@ -1100,16 +1354,45 @@ fn uncoverable(words: &[String], cwd: &Path) -> bool {
         // Everything else runs no program gruntas's model could name.
         _ => return false,
     };
-    let Some(positional) = options(rest, opts) else { return true };
+    let Some(positional) = options(rest, opts) else {
+        return true;
+    };
     match sub.as_str() {
         // Only reads: `--get*`/`--list`, `get`/`list`, or one key alone.
         "config" => {
-            let read_flag = rest.iter().any(|a| a.starts_with("--get") || a == "--list" || a == "-l");
-            let read = read_flag || matches!(positional.first().map(String::as_str), Some("get" | "list")) || (positional.len() == 1 && !matches!(positional[0].as_str(), "set" | "unset" | "rename-section" | "remove-section" | "edit"));
+            let read_flag = rest
+                .iter()
+                .any(|a| a.starts_with("--get") || a == "--list" || a == "-l");
+            let read = read_flag
+                || matches!(positional.first().map(String::as_str), Some("get" | "list"))
+                || (positional.len() == 1
+                    && !matches!(
+                        positional[0].as_str(),
+                        "set" | "unset" | "rename-section" | "remove-section" | "edit"
+                    ));
             !read
         }
-        "bisect" => !matches!(positional.first().map(String::as_str), None | Some("start" | "good" | "bad" | "new" | "old" | "skip" | "reset" | "log" | "terms")),
-        "submodule" => !matches!(positional.first().map(String::as_str), None | Some("status" | "init" | "deinit" | "update" | "sync" | "summary" | "absorbgitdirs" | "set-branch" | "set-url" | "add")),
+        "bisect" => !matches!(
+            positional.first().map(String::as_str),
+            None | Some(
+                "start" | "good" | "bad" | "new" | "old" | "skip" | "reset" | "log" | "terms"
+            )
+        ),
+        "submodule" => !matches!(
+            positional.first().map(String::as_str),
+            None | Some(
+                "status"
+                    | "init"
+                    | "deinit"
+                    | "update"
+                    | "sync"
+                    | "summary"
+                    | "absorbgitdirs"
+                    | "set-branch"
+                    | "set-url"
+                    | "add"
+            )
+        ),
         _ => false,
     }
 }
@@ -1123,13 +1406,21 @@ fn uncoverable(words: &[String], cwd: &Path) -> bool {
 /// which it could then fill with a pager or an fsmonitor for git to run.
 fn plain_repo_dir(dir: &Path, cwd: &Path) -> bool {
     let root = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
-    let Ok(mut at) = crate::permissions::scope::real_path(dir, 0) else { return false };
+    let Ok(mut at) = crate::permissions::scope::real_path(dir, 0) else {
+        return false;
+    };
     if !at.starts_with(&root) {
         return false;
     }
-    let bare = |d: &Path| d.join("HEAD").is_file() && (d.join("objects").is_dir() || d.join("refs").is_dir());
+    let bare = |d: &Path| {
+        d.join("HEAD").is_file() && (d.join("objects").is_dir() || d.join("refs").is_dir())
+    };
     loop {
-        let named_git = at.file_name().is_some_and(|n| n.to_string_lossy().trim_end_matches(['.', ' ']).eq_ignore_ascii_case(".git"));
+        let named_git = at.file_name().is_some_and(|n| {
+            n.to_string_lossy()
+                .trim_end_matches(['.', ' '])
+                .eq_ignore_ascii_case(".git")
+        });
         if named_git || at.join(".git").symlink_metadata().is_ok() {
             return true;
         }
@@ -1167,67 +1458,388 @@ struct Safe {
 const GLOBAL: &Safe = &Safe {
     flags: "pPv",
     valued: "",
-    long: &["--no-pager", "--paginate", "--no-replace-objects", "--no-lazy-fetch", "--no-optional-locks", "--no-advice", "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs", "--version", "--help", "--html-path", "--man-path", "--info-path"],
-    long_valued: &["--namespace", "--super-prefix", "--attr-source", "--list-cmds"],
+    long: &[
+        "--no-pager",
+        "--paginate",
+        "--no-replace-objects",
+        "--no-lazy-fetch",
+        "--no-optional-locks",
+        "--no-advice",
+        "--literal-pathspecs",
+        "--glob-pathspecs",
+        "--noglob-pathspecs",
+        "--icase-pathspecs",
+        "--version",
+        "--help",
+        "--html-path",
+        "--man-path",
+        "--info-path",
+    ],
+    long_valued: &[
+        "--namespace",
+        "--super-prefix",
+        "--attr-source",
+        "--list-cmds",
+    ],
     long_optional: &[],
 };
 const CLONE: &Safe = &Safe {
     flags: "qvnsl",
     valued: "bo",
-    long: &["--quiet", "--verbose", "--progress", "--no-progress", "--no-checkout", "--single-branch", "--no-single-branch", "--no-tags", "--sparse", "--reject-shallow", "--no-reject-shallow", "--local", "--no-hardlinks", "--shared", "--dissociate"],
-    long_valued: &["--depth", "--shallow-since", "--shallow-exclude", "--branch", "--origin", "--filter", "--revision", "--bundle-uri"],
+    long: &[
+        "--quiet",
+        "--verbose",
+        "--progress",
+        "--no-progress",
+        "--no-checkout",
+        "--single-branch",
+        "--no-single-branch",
+        "--no-tags",
+        "--sparse",
+        "--reject-shallow",
+        "--no-reject-shallow",
+        "--local",
+        "--no-hardlinks",
+        "--shared",
+        "--dissociate",
+    ],
+    long_valued: &[
+        "--depth",
+        "--shallow-since",
+        "--shallow-exclude",
+        "--branch",
+        "--origin",
+        "--filter",
+        "--revision",
+        "--bundle-uri",
+    ],
     long_optional: &[],
 };
-const INIT: &Safe = &Safe { flags: "q", valued: "b", long: &["--quiet"], long_valued: &["--initial-branch", "--object-format", "--ref-format"], long_optional: &[] };
+const INIT: &Safe = &Safe {
+    flags: "q",
+    valued: "b",
+    long: &["--quiet"],
+    long_valued: &["--initial-branch", "--object-format", "--ref-format"],
+    long_optional: &[],
+};
 const FETCH: &Safe = &Safe {
     flags: "qvpPtnfa",
     valued: "j",
-    long: &["--quiet", "--verbose", "--all", "--prune", "--no-prune", "--prune-tags", "--tags", "--no-tags", "--unshallow", "--dry-run", "--force", "--atomic", "--append", "--progress", "--no-progress", "--multiple", "--set-upstream", "--no-recurse-submodules", "--no-write-fetch-head", "--write-fetch-head", "--porcelain"],
-    long_valued: &["--depth", "--deepen", "--shallow-since", "--shallow-exclude", "--jobs", "--filter", "--refmap"],
+    long: &[
+        "--quiet",
+        "--verbose",
+        "--all",
+        "--prune",
+        "--no-prune",
+        "--prune-tags",
+        "--tags",
+        "--no-tags",
+        "--unshallow",
+        "--dry-run",
+        "--force",
+        "--atomic",
+        "--append",
+        "--progress",
+        "--no-progress",
+        "--multiple",
+        "--set-upstream",
+        "--no-recurse-submodules",
+        "--no-write-fetch-head",
+        "--write-fetch-head",
+        "--porcelain",
+    ],
+    long_valued: &[
+        "--depth",
+        "--deepen",
+        "--shallow-since",
+        "--shallow-exclude",
+        "--jobs",
+        "--filter",
+        "--refmap",
+    ],
     long_optional: &[],
 };
 const PULL: &Safe = &Safe {
     flags: "qvrpt",
     valued: "j",
-    long: &["--quiet", "--verbose", "--no-rebase", "--ff", "--no-ff", "--ff-only", "--squash", "--no-squash", "--commit", "--no-commit", "--stat", "--no-stat", "--autostash", "--no-autostash", "--all", "--prune", "--tags", "--no-tags", "--unshallow", "--progress", "--no-progress", "--dry-run", "--no-recurse-submodules"],
+    long: &[
+        "--quiet",
+        "--verbose",
+        "--no-rebase",
+        "--ff",
+        "--no-ff",
+        "--ff-only",
+        "--squash",
+        "--no-squash",
+        "--commit",
+        "--no-commit",
+        "--stat",
+        "--no-stat",
+        "--autostash",
+        "--no-autostash",
+        "--all",
+        "--prune",
+        "--tags",
+        "--no-tags",
+        "--unshallow",
+        "--progress",
+        "--no-progress",
+        "--dry-run",
+        "--no-recurse-submodules",
+    ],
     long_valued: &["--depth", "--deepen", "--shallow-since", "--jobs"],
     long_optional: &["--rebase"],
 };
 const PUSH: &Safe = &Safe {
     flags: "ufdnqv",
     valued: "o",
-    long: &["--set-upstream", "--force", "--force-if-includes", "--tags", "--follow-tags", "--no-follow-tags", "--all", "--branches", "--mirror", "--delete", "--dry-run", "--porcelain", "--quiet", "--verbose", "--progress", "--no-progress", "--atomic", "--no-atomic", "--no-verify", "--verify", "--prune"],
+    long: &[
+        "--set-upstream",
+        "--force",
+        "--force-if-includes",
+        "--tags",
+        "--follow-tags",
+        "--no-follow-tags",
+        "--all",
+        "--branches",
+        "--mirror",
+        "--delete",
+        "--dry-run",
+        "--porcelain",
+        "--quiet",
+        "--verbose",
+        "--progress",
+        "--no-progress",
+        "--atomic",
+        "--no-atomic",
+        "--no-verify",
+        "--verify",
+        "--prune",
+    ],
     long_valued: &["--push-option"],
     long_optional: &["--force-with-lease"],
 };
-const LS_REMOTE: &Safe = &Safe { flags: "tq", valued: "", long: &["--heads", "--branches", "--tags", "--refs", "--quiet", "--exit-code", "--get-url", "--symref"], long_valued: &["--sort"], long_optional: &[] };
-const ARCHIVE: &Safe = &Safe { flags: "lv0123456789", valued: "", long: &["--list", "--verbose", "--worktree-attributes"], long_valued: &["--format", "--prefix"], long_optional: &[] };
+const LS_REMOTE: &Safe = &Safe {
+    flags: "tq",
+    valued: "",
+    long: &[
+        "--heads",
+        "--branches",
+        "--tags",
+        "--refs",
+        "--quiet",
+        "--exit-code",
+        "--get-url",
+        "--symref",
+    ],
+    long_valued: &["--sort"],
+    long_optional: &[],
+};
+const ARCHIVE: &Safe = &Safe {
+    flags: "lv0123456789",
+    valued: "",
+    long: &["--list", "--verbose", "--worktree-attributes"],
+    long_valued: &["--format", "--prefix"],
+    long_optional: &[],
+};
 const REBASE: &Safe = &Safe {
     flags: "qvfr",
     valued: "",
-    long: &["--continue", "--abort", "--skip", "--quit", "--quiet", "--verbose", "--stat", "--no-stat", "--autostash", "--no-autostash", "--keep-empty", "--no-keep-empty", "--fork-point", "--no-fork-point", "--root", "--update-refs", "--no-update-refs", "--committer-date-is-author-date", "--reset-author-date", "--signoff", "--force-rebase", "--no-verify", "--verify", "--no-rebase-merges", "--apply", "--merge", "--show-current-patch"],
+    long: &[
+        "--continue",
+        "--abort",
+        "--skip",
+        "--quit",
+        "--quiet",
+        "--verbose",
+        "--stat",
+        "--no-stat",
+        "--autostash",
+        "--no-autostash",
+        "--keep-empty",
+        "--no-keep-empty",
+        "--fork-point",
+        "--no-fork-point",
+        "--root",
+        "--update-refs",
+        "--no-update-refs",
+        "--committer-date-is-author-date",
+        "--reset-author-date",
+        "--signoff",
+        "--force-rebase",
+        "--no-verify",
+        "--verify",
+        "--no-rebase-merges",
+        "--apply",
+        "--merge",
+        "--show-current-patch",
+    ],
     long_valued: &["--onto", "--empty"],
     long_optional: &["--rebase-merges"],
 };
 const GREP: &Safe = &Safe {
     flags: "iIwvnlLcEFGPhHrazoqWp",
     valued: "eABCmf",
-    long: &["--ignore-case", "--word-regexp", "--invert-match", "--line-number", "--files-with-matches", "--files-without-match", "--count", "--extended-regexp", "--fixed-strings", "--basic-regexp", "--perl-regexp", "--cached", "--no-index", "--untracked", "--recursive", "--no-recursive", "--text", "--only-matching", "--quiet", "--name-only", "--null", "--and", "--or", "--not", "--all-match", "--heading", "--break", "--no-color", "--column", "--exclude-standard", "--no-exclude-standard", "--full-name", "--function-context", "--show-function", "--recurse-submodules"],
-    long_valued: &["--max-depth", "--threads", "--context", "--after-context", "--before-context", "--max-count"],
+    long: &[
+        "--ignore-case",
+        "--word-regexp",
+        "--invert-match",
+        "--line-number",
+        "--files-with-matches",
+        "--files-without-match",
+        "--count",
+        "--extended-regexp",
+        "--fixed-strings",
+        "--basic-regexp",
+        "--perl-regexp",
+        "--cached",
+        "--no-index",
+        "--untracked",
+        "--recursive",
+        "--no-recursive",
+        "--text",
+        "--only-matching",
+        "--quiet",
+        "--name-only",
+        "--null",
+        "--and",
+        "--or",
+        "--not",
+        "--all-match",
+        "--heading",
+        "--break",
+        "--no-color",
+        "--column",
+        "--exclude-standard",
+        "--no-exclude-standard",
+        "--full-name",
+        "--function-context",
+        "--show-function",
+        "--recurse-submodules",
+    ],
+    long_valued: &[
+        "--max-depth",
+        "--threads",
+        "--context",
+        "--after-context",
+        "--before-context",
+        "--max-count",
+    ],
     long_optional: &["--color"],
 };
-const TOOL: &Safe = &Safe { flags: "yd", valued: "", long: &["--no-prompt", "--prompt", "--cached", "--staged", "--dir-diff", "--tool-help"], long_valued: &[], long_optional: &[] };
+const TOOL: &Safe = &Safe {
+    flags: "yd",
+    valued: "",
+    long: &[
+        "--no-prompt",
+        "--prompt",
+        "--cached",
+        "--staged",
+        "--dir-diff",
+        "--tool-help",
+    ],
+    long_valued: &[],
+    long_optional: &[],
+};
 const CONFIG: &Safe = &Safe {
     flags: "lz",
     valued: "f",
-    long: &["--global", "--system", "--local", "--worktree", "--show-origin", "--show-scope", "--name-only", "--null", "--includes", "--no-includes", "--bool", "--int", "--bool-or-int", "--path", "--expiry-date", "--list", "--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool", "--all", "--fixed-value"],
-    long_valued: &["--file", "--blob", "--type", "--default", "--regexp", "--value", "--url"],
+    long: &[
+        "--global",
+        "--system",
+        "--local",
+        "--worktree",
+        "--show-origin",
+        "--show-scope",
+        "--name-only",
+        "--null",
+        "--includes",
+        "--no-includes",
+        "--bool",
+        "--int",
+        "--bool-or-int",
+        "--path",
+        "--expiry-date",
+        "--list",
+        "--get",
+        "--get-all",
+        "--get-regexp",
+        "--get-urlmatch",
+        "--get-color",
+        "--get-colorbool",
+        "--all",
+        "--fixed-value",
+    ],
+    long_valued: &[
+        "--file",
+        "--blob",
+        "--type",
+        "--default",
+        "--regexp",
+        "--value",
+        "--url",
+    ],
     long_optional: &[],
 };
-const AM: &Safe = &Safe { flags: "3skqm", valued: "", long: &["--3way", "--signoff", "--keep", "--quiet", "--abort", "--continue", "--skip", "--quit", "--keep-cr", "--no-keep-cr", "--message-id", "--show-current-patch"], long_valued: &[], long_optional: &[] };
-const BISECT: &Safe = &Safe { flags: "", valued: "", long: &["--no-checkout", "--first-parent"], long_valued: &["--term-old", "--term-new", "--term-good", "--term-bad"], long_optional: &[] };
-const SUBMODULE: &Safe = &Safe { flags: "qfNj", valued: "jb", long: &["--quiet", "--recursive", "--init", "--remote", "--force", "--cached", "--all", "--no-fetch", "--checkout", "--recommend-shallow", "--no-recommend-shallow"], long_valued: &["--depth", "--jobs", "--branch", "--name"], long_optional: &[] };
-const HELP: &Safe = &Safe { flags: "ag", valued: "", long: &["--all", "--guides", "--config", "--user-interfaces", "--developer-interfaces"], long_valued: &[], long_optional: &[] };
+const AM: &Safe = &Safe {
+    flags: "3skqm",
+    valued: "",
+    long: &[
+        "--3way",
+        "--signoff",
+        "--keep",
+        "--quiet",
+        "--abort",
+        "--continue",
+        "--skip",
+        "--quit",
+        "--keep-cr",
+        "--no-keep-cr",
+        "--message-id",
+        "--show-current-patch",
+    ],
+    long_valued: &[],
+    long_optional: &[],
+};
+const BISECT: &Safe = &Safe {
+    flags: "",
+    valued: "",
+    long: &["--no-checkout", "--first-parent"],
+    long_valued: &["--term-old", "--term-new", "--term-good", "--term-bad"],
+    long_optional: &[],
+};
+const SUBMODULE: &Safe = &Safe {
+    flags: "qfNj",
+    valued: "jb",
+    long: &[
+        "--quiet",
+        "--recursive",
+        "--init",
+        "--remote",
+        "--force",
+        "--cached",
+        "--all",
+        "--no-fetch",
+        "--checkout",
+        "--recommend-shallow",
+        "--no-recommend-shallow",
+    ],
+    long_valued: &["--depth", "--jobs", "--branch", "--name"],
+    long_optional: &[],
+};
+const HELP: &Safe = &Safe {
+    flags: "ag",
+    valued: "",
+    long: &[
+        "--all",
+        "--guides",
+        "--config",
+        "--user-interfaces",
+        "--developer-interfaces",
+    ],
+    long_valued: &[],
+    long_optional: &[],
+};
 
 /// What the option word `a` is, if `s` knows it.
 fn known(a: &str, s: &Safe) -> Option<Takes> {
@@ -1255,7 +1867,11 @@ fn known(a: &str, s: &Safe) -> Option<Takes> {
     }
     for (k, c) in letters.iter().enumerate() {
         if s.valued.contains(*c) {
-            return Some(if k + 1 == letters.len() { Takes::Next } else { Takes::Nothing });
+            return Some(if k + 1 == letters.len() {
+                Takes::Next
+            } else {
+                Takes::Nothing
+            });
         }
         if !s.flags.contains(*c) {
             return None;
@@ -1288,7 +1904,8 @@ fn options(rest: &[String], s: &Safe) -> Option<Vec<String>> {
 /// allow and ask) or any one of them in any of its forms (deny).
 fn bash_matches(spec: Option<&str>, cmd: &str, all: bool, cwd: &Path) -> bool {
     if all {
-        return allow_units(cmd, 0, cwd).is_some_and(|units| units.iter().all(|c| spec_matches(spec, &c.words)));
+        return allow_units(cmd, 0, cwd)
+            .is_some_and(|units| units.iter().all(|c| spec_matches(spec, &c.words)));
     }
     if spec.is_none() {
         return true;
@@ -1304,7 +1921,13 @@ fn bash_matches(spec: Option<&str>, cmd: &str, all: bool, cwd: &Path) -> bool {
 /// for allow rules spread over several rules (`git status && npm test`
 /// under `Bash(git status)` and `Bash(npm test)`).
 pub fn bash_covered(rules: &[&Rule], cmd: &str, cwd: &Path) -> bool {
-    allow_units(cmd, 0, cwd).is_some_and(|units| units.iter().all(|c| rules.iter().any(|r| r.tool == "Bash" && spec_matches(r.spec.as_deref(), &c.words))))
+    allow_units(cmd, 0, cwd).is_some_and(|units| {
+        units.iter().all(|c| {
+            rules
+                .iter()
+                .any(|r| r.tool == "Bash" && spec_matches(r.spec.as_deref(), &c.words))
+        })
+    })
 }
 
 #[cfg(test)]
@@ -1316,20 +1939,47 @@ mod tests {
     }
 
     fn bash(t: &str, cmd: &str, all: bool) -> bool {
-        matches(&rule(t), &Call { tool: "Bash".into(), access: Access::Bash(cmd.into()), subject: None }, &Places { cwd: Path::new("/proj/sub"), home: Some(Path::new("/home/me")), rules_cwd: Path::new("/proj/sub") }, all)
+        matches(
+            &rule(t),
+            &Call {
+                tool: "Bash".into(),
+                access: Access::Bash(cmd.into()),
+                subject: None,
+            },
+            &Places {
+                cwd: Path::new("/proj/sub"),
+                home: Some(Path::new("/home/me")),
+                rules_cwd: Path::new("/proj/sub"),
+            },
+            all,
+        )
     }
 
     #[test]
     fn r_perm_1_rules_parse_in_claude_codes_syntax() {
         let r = rule("Bash(git:*)");
-        assert_eq!((r.tool.as_str(), r.spec.as_deref()), ("Bash", Some("git:*")));
-        assert_eq!(rule("bash").tool, "Bash", "gruntas's tool names are Claude's");
+        assert_eq!(
+            (r.tool.as_str(), r.spec.as_deref()),
+            ("Bash", Some("git:*"))
+        );
+        assert_eq!(
+            rule("bash").tool,
+            "Bash",
+            "gruntas's tool names are Claude's"
+        );
         assert_eq!(rule("Bash(*)").spec, None, "the bare tool");
-        assert_eq!(rule("Mcp(github:create_issue)").tool, "mcp__github__create_issue");
+        assert_eq!(
+            rule("Mcp(github:create_issue)").tool,
+            "mcp__github__create_issue"
+        );
         assert_eq!(rule("Mcp(github)").tool, "mcp__github");
         assert_eq!(rule("Mcp(github:*)").tool, "mcp__github");
         assert_eq!(rule("str_replace(src/**)").tool, "Edit");
-        assert!(parse("Bash(git", "t", Path::new("/")).is_err() && parse("", "t", Path::new("/")).is_err() && parse("(x)", "t", Path::new("/")).is_err());
+        assert!(
+            parse("Bash(git", "t", Path::new("/")).is_err()
+                && parse("", "t", Path::new("/")).is_err()
+                && parse("(x)", "t", Path::new("/")).is_err()
+        );
         // Every shape, as Claude Code's --disallowedTools reads it.
         for (written, claude) in [
             ("Mcp(s:t)", Some("mcp__s__t")),
@@ -1346,28 +1996,61 @@ mod tests {
             ("Skill(deploy)", Some("Skill(deploy)")),
             ("Publish(*.png)", None),
         ] {
-            assert_eq!(claude_spelling(&rule(written)).as_deref(), claude, "{written}");
+            assert_eq!(
+                claude_spelling(&rule(written)).as_deref(),
+                claude,
+                "{written}"
+            );
         }
     }
 
     #[test]
     fn r_perm_1_bash_rules_match_the_way_claude_code_documents_them() {
-        assert!(bash("Bash(git:*)", "git", true) && bash("Bash(git:*)", "git status", true) && !bash("Bash(git:*)", "gitk", true));
-        assert!(bash("Bash(npm run test:*)", "npm run test -- --watch", true) && !bash("Bash(npm run test:*)", "npm run build", true));
-        assert!(bash("Bash(npm test)", "npm test", true) && bash("Bash(npm test)", "npm  'test'", true) && !bash("Bash(npm test)", "npm test x", true));
-        assert!(bash("Bash(ls *)", "ls -la", true) && bash("Bash(ls *)", "ls", true) && !bash("Bash(ls *)", "lsof", true));
+        assert!(
+            bash("Bash(git:*)", "git", true)
+                && bash("Bash(git:*)", "git status", true)
+                && !bash("Bash(git:*)", "gitk", true)
+        );
+        assert!(
+            bash("Bash(npm run test:*)", "npm run test -- --watch", true)
+                && !bash("Bash(npm run test:*)", "npm run build", true)
+        );
+        assert!(
+            bash("Bash(npm test)", "npm test", true)
+                && bash("Bash(npm test)", "npm  'test'", true)
+                && !bash("Bash(npm test)", "npm test x", true)
+        );
+        assert!(
+            bash("Bash(ls *)", "ls -la", true)
+                && bash("Bash(ls *)", "ls", true)
+                && !bash("Bash(ls *)", "lsof", true)
+        );
         assert!(bash("Bash(* --version)", "node --version", true));
         assert!(bash("Bash", "anything at all", true));
         // Compound lines: every command must be allowed.
         assert!(!bash("Bash(git status:*)", "git status && rm -rf /", true));
-        assert!(!bash("Bash(echo:*)", "echo $(rm -rf x)", true), "a substitution is a command of its own");
+        assert!(
+            !bash("Bash(echo:*)", "echo $(rm -rf x)", true),
+            "a substitution is a command of its own"
+        );
         assert!(!bash("Bash(echo:*)", "echo `rm x`", true));
-        assert!(!bash("Bash(echo:*)", "echo hi > ~/.bashrc", true), "a redirection that writes is never allowed by a rule");
+        assert!(
+            !bash("Bash(echo:*)", "echo hi > ~/.bashrc", true),
+            "a redirection that writes is never allowed by a rule"
+        );
         assert!(bash("Bash(echo:*)", "echo hi > /dev/null 2>&1", true));
         assert!(!bash("Bash(echo:*)", "echo 'unterminated", true));
         let both = [rule("Bash(git status)"), rule("Bash(npm test)")];
-        assert!(bash_covered(&both.iter().collect::<Vec<_>>(), "git status && npm test", Path::new("/proj")));
-        assert!(!bash_covered(&both.iter().collect::<Vec<_>>(), "git status && npm publish", Path::new("/proj")));
+        assert!(bash_covered(
+            &both.iter().collect::<Vec<_>>(),
+            "git status && npm test",
+            Path::new("/proj")
+        ));
+        assert!(!bash_covered(
+            &both.iter().collect::<Vec<_>>(),
+            "git status && npm publish",
+            Path::new("/proj")
+        ));
     }
 
     #[test]
@@ -1401,42 +2084,164 @@ mod tests {
             "(cd sub && rm x)",
             "command rm x",
         ] {
-            assert!(bash("Bash(rm:*)", cmd, false), "{cmd:?} slipped past Bash(rm:*)");
+            assert!(
+                bash("Bash(rm:*)", cmd, false),
+                "{cmd:?} slipped past Bash(rm:*)"
+            );
         }
-        for cmd in ["ls", "git rm --cached x", "echo rm", "grep rm file", "npm run rmdir-thing"] {
+        for cmd in [
+            "ls",
+            "git rm --cached x",
+            "echo rm",
+            "grep rm file",
+            "npm run rmdir-thing",
+        ] {
             assert!(!bash("Bash(rm:*)", cmd, false), "{cmd:?} is not rm");
         }
     }
 
     #[test]
     fn r_perm_1_path_rules_resolve_like_claude_codes() {
-        let at = Places { cwd: Path::new("/proj/sub"), home: Some(Path::new("/home/me")), rules_cwd: Path::new("/proj/sub") };
-        let read = |t: &str, p: &str, all: bool| matches(&rule(t), &Call { tool: "Read".into(), access: Access::Read(vec![PathBuf::from(p)]), subject: None }, &at, all);
-        let edit = |t: &str, p: &str| matches(&rule(t), &Call { tool: "Write".into(), access: Access::Edit(vec![PathBuf::from(p)]), subject: None }, &at, true);
-        assert!(read("Read(//etc/**)", "/etc/hosts", true) && !read("Read(//etc/**)", "/proj/etc/x", true));
+        let at = Places {
+            cwd: Path::new("/proj/sub"),
+            home: Some(Path::new("/home/me")),
+            rules_cwd: Path::new("/proj/sub"),
+        };
+        let read = |t: &str, p: &str, all: bool| {
+            matches(
+                &rule(t),
+                &Call {
+                    tool: "Read".into(),
+                    access: Access::Read(vec![PathBuf::from(p)]),
+                    subject: None,
+                },
+                &at,
+                all,
+            )
+        };
+        let edit = |t: &str, p: &str| {
+            matches(
+                &rule(t),
+                &Call {
+                    tool: "Write".into(),
+                    access: Access::Edit(vec![PathBuf::from(p)]),
+                    subject: None,
+                },
+                &at,
+                true,
+            )
+        };
+        assert!(
+            read("Read(//etc/**)", "/etc/hosts", true)
+                && !read("Read(//etc/**)", "/proj/etc/x", true)
+        );
         assert!(read("Read(~/.ssh/**)", "/home/me/.ssh/id_rsa", true));
-        assert!(read("Read(/docs/**)", "/proj/docs/a.md", true), "/ is the project root");
-        assert!(read("Read(./src/**)", "/proj/sub/src/a.rs", true) && read("Read(src/**)", "/proj/sub/src/a.rs", true), "relative is the working directory");
-        assert!(read("Read(.env)", "/proj/sub/deep/.env", true), "a bare name at any depth");
-        assert!(!read("Read(.env)", "/elsewhere/.env", true), "an allow rule's bare name stays under the working directory");
-        assert!(read("Read(.env)", "/elsewhere/.env", false) && read("Read(.env)", "/proj/sub/.ENV", false), "a deny rule's bare name holds anywhere, in any case");
-        assert!(read("Read(secrets/)", "/proj/sub/secrets/a/b", true), "a directory is everything under it");
-        assert!(edit("Edit(src/**)", "/proj/sub/src/x.rs") && edit("Write(src/**)", "/proj/sub/src/x.rs"), "Edit rules cover every tool that writes");
-        assert!(!read("Edit(src/**)", "/proj/sub/src/x.rs", true), "and not reads");
+        assert!(
+            read("Read(/docs/**)", "/proj/docs/a.md", true),
+            "/ is the project root"
+        );
+        assert!(
+            read("Read(./src/**)", "/proj/sub/src/a.rs", true)
+                && read("Read(src/**)", "/proj/sub/src/a.rs", true),
+            "relative is the working directory"
+        );
+        assert!(
+            read("Read(.env)", "/proj/sub/deep/.env", true),
+            "a bare name at any depth"
+        );
+        assert!(
+            !read("Read(.env)", "/elsewhere/.env", true),
+            "an allow rule's bare name stays under the working directory"
+        );
+        assert!(
+            read("Read(.env)", "/elsewhere/.env", false)
+                && read("Read(.env)", "/proj/sub/.ENV", false),
+            "a deny rule's bare name holds anywhere, in any case"
+        );
+        assert!(
+            read("Read(secrets/)", "/proj/sub/secrets/a/b", true),
+            "a directory is everything under it"
+        );
+        assert!(
+            edit("Edit(src/**)", "/proj/sub/src/x.rs")
+                && edit("Write(src/**)", "/proj/sub/src/x.rs"),
+            "Edit rules cover every tool that writes"
+        );
+        assert!(
+            !read("Edit(src/**)", "/proj/sub/src/x.rs", true),
+            "and not reads"
+        );
         assert!(read("Read", "/anything", true));
-        let grep = matches(&rule("Read(//etc/**)"), &Call { tool: "Grep".into(), access: Access::Read(vec!["/etc".into(), "/etc/hosts".into()]), subject: None }, &at, false);
+        let grep = matches(
+            &rule("Read(//etc/**)"),
+            &Call {
+                tool: "Grep".into(),
+                access: Access::Read(vec!["/etc".into(), "/etc/hosts".into()]),
+                subject: None,
+            },
+            &at,
+            false,
+        );
         assert!(grep, "Read rules cover Grep");
     }
 
     #[test]
     fn r_perm_1_webfetch_and_mcp_rules() {
-        let at = Places { cwd: Path::new("/"), home: None, rules_cwd: Path::new("/") };
-        let fetch = |t: &str, u: &str| matches(&rule(t), &Call { tool: "WebFetch".into(), access: Access::Fetch(u.into()), subject: None }, &at, true);
-        assert!(fetch("WebFetch(domain:example.com)", "https://example.com/a") && !fetch("WebFetch(domain:example.com)", "https://evil.example.com.attacker.io/"));
-        assert!(fetch("WebFetch(domain:*.example.com)", "https://docs.example.com/") && !fetch("WebFetch(domain:example.com)", "https://docs.example.com/"));
-        let mcp = |t: &str, s: &str, tool: &str| matches(&rule(t), &Call { tool: format!("mcp__{s}__{tool}"), access: Access::Mcp { server: s.into(), tool: tool.into() }, subject: None }, &at, true);
-        assert!(mcp("Mcp(github:create_issue)", "github", "create_issue") && !mcp("Mcp(github:create_issue)", "github", "delete_repo"));
-        assert!(mcp("mcp__github", "github", "x") && mcp("mcp__github__*", "github", "x") && mcp("Mcp(github)", "github", "x") && !mcp("mcp__github", "gitlab", "x"));
+        let at = Places {
+            cwd: Path::new("/"),
+            home: None,
+            rules_cwd: Path::new("/"),
+        };
+        let fetch = |t: &str, u: &str| {
+            matches(
+                &rule(t),
+                &Call {
+                    tool: "WebFetch".into(),
+                    access: Access::Fetch(u.into()),
+                    subject: None,
+                },
+                &at,
+                true,
+            )
+        };
+        assert!(
+            fetch("WebFetch(domain:example.com)", "https://example.com/a")
+                && !fetch(
+                    "WebFetch(domain:example.com)",
+                    "https://evil.example.com.attacker.io/"
+                )
+        );
+        assert!(
+            fetch(
+                "WebFetch(domain:*.example.com)",
+                "https://docs.example.com/"
+            ) && !fetch("WebFetch(domain:example.com)", "https://docs.example.com/")
+        );
+        let mcp = |t: &str, s: &str, tool: &str| {
+            matches(
+                &rule(t),
+                &Call {
+                    tool: format!("mcp__{s}__{tool}"),
+                    access: Access::Mcp {
+                        server: s.into(),
+                        tool: tool.into(),
+                    },
+                    subject: None,
+                },
+                &at,
+                true,
+            )
+        };
+        assert!(
+            mcp("Mcp(github:create_issue)", "github", "create_issue")
+                && !mcp("Mcp(github:create_issue)", "github", "delete_repo")
+        );
+        assert!(
+            mcp("mcp__github", "github", "x")
+                && mcp("mcp__github__*", "github", "x")
+                && mcp("Mcp(github)", "github", "x")
+                && !mcp("mcp__github", "gitlab", "x")
+        );
     }
 
     fn units(cmd: &str) -> Vec<Vec<String>> {
@@ -1448,15 +2253,33 @@ mod tests {
         // `\'` inside $'…' does not end it: bash reads one word, then `;`,
         // then a second command. A splitter that ended the string early
         // would hide the `;` and the rm behind it.
-        for cmd in [r"echo $'it\'s'; rm -rf x", r#"echo $"it's"; rm -rf x"#, r"echo $'\x41\101\u0041'; rm -rf x"] {
+        for cmd in [
+            r"echo $'it\'s'; rm -rf x",
+            r#"echo $"it's"; rm -rf x"#,
+            r"echo $'\x41\101\u0041'; rm -rf x",
+        ] {
             let u = units(cmd);
             assert_eq!(u.len(), 2, "{cmd}: {u:?}");
             assert_eq!(u[1], ["rm", "-rf", "x"], "{cmd}");
-            assert!(!bash("Bash(echo:*)", cmd, true), "{cmd}: an allow on the first program does not cover the second");
-            assert!(bash("Bash(rm:*)", cmd, false), "{cmd}: a deny on the second matches");
+            assert!(
+                !bash("Bash(echo:*)", cmd, true),
+                "{cmd}: an allow on the first program does not cover the second"
+            );
+            assert!(
+                bash("Bash(rm:*)", cmd, false),
+                "{cmd}: a deny on the second matches"
+            );
         }
-        assert_eq!(units(r"echo $'\x41\101\u0041'")[0][1], "AAA", "escapes decoded as bash decodes them");
-        assert_eq!(units(r"$'\x72m' -rf x")[0][0], "rm", "a name spelled in escapes is still the name");
+        assert_eq!(
+            units(r"echo $'\x41\101\u0041'")[0][1],
+            "AAA",
+            "escapes decoded as bash decodes them"
+        );
+        assert_eq!(
+            units(r"$'\x72m' -rf x")[0][0],
+            "rm",
+            "a name spelled in escapes is still the name"
+        );
         assert!(bash("Bash(rm:*)", r"$'\x72m' -rf x", false));
         // An escape gruntas does not model, or a string that never closes: opaque.
         assert!(split(r"echo $'\cA'; rm x").opaque && split(r"echo $'open").opaque);
@@ -1464,22 +2287,66 @@ mod tests {
 
     #[test]
     fn r_perm_1_a_program_name_the_shell_computes_makes_the_line_opaque() {
-        for cmd in ["$(printf rm) -rf x", "`echo rm` x", "$CMD x", "r$IFS'm' x", "${X}rm x", "r{m,} x", "/bin/r? x", "/bin/r[m] x", "/bin/r* x", "sudo $X y", "bash -c \"$CMD\"", "eval $CMD", "env FOO=1 $X", "find . -exec $X {} \\;"] {
+        for cmd in [
+            "$(printf rm) -rf x",
+            "`echo rm` x",
+            "$CMD x",
+            "r$IFS'm' x",
+            "${X}rm x",
+            "r{m,} x",
+            "/bin/r? x",
+            "/bin/r[m] x",
+            "/bin/r* x",
+            "sudo $X y",
+            "bash -c \"$CMD\"",
+            "eval $CMD",
+            "env FOO=1 $X",
+            "find . -exec $X {} \\;",
+        ] {
             assert!(split(cmd).opaque, "{cmd:?} should be opaque");
-            assert!(!bash("Bash", cmd, true), "{cmd:?}: no allow rule covers what gruntas cannot read");
+            assert!(
+                !bash("Bash", cmd, true),
+                "{cmd:?}: no allow rule covers what gruntas cannot read"
+            );
         }
-        for cmd in ["ls *.rs", "echo $HOME", "rm -- \"$f\"", "[ -f x ] && echo y", "if [[ -n $x ]]; then ls; fi", "find . -exec rm {} \\;", "{ ls; }"] {
-            assert!(!split(cmd).opaque, "{cmd:?}: expansions in arguments, and test brackets, are fine");
+        for cmd in [
+            "ls *.rs",
+            "echo $HOME",
+            "rm -- \"$f\"",
+            "[ -f x ] && echo y",
+            "if [[ -n $x ]]; then ls; fi",
+            "find . -exec rm {} \\;",
+            "{ ls; }",
+        ] {
+            assert!(
+                !split(cmd).opaque,
+                "{cmd:?}: expansions in arguments, and test brackets, are fine"
+            );
         }
     }
 
     #[test]
     fn r_perm_1_a_read_write_redirection_writes() {
-        for cmd in ["cat <> f", "echo x 1<>f", "echo x > f", "echo x >> f", "echo x &> f", "echo x >| f"] {
+        for cmd in [
+            "cat <> f",
+            "echo x 1<>f",
+            "echo x > f",
+            "echo x >> f",
+            "echo x &> f",
+            "echo x >| f",
+        ] {
             assert!(split(cmd).commands[0].writes, "{cmd}");
-            assert!(!bash("Bash(echo:*)", cmd, true) && !bash("Bash(cat:*)", cmd, true), "{cmd}");
+            assert!(
+                !bash("Bash(echo:*)", cmd, true) && !bash("Bash(cat:*)", cmd, true),
+                "{cmd}"
+            );
         }
-        for cmd in ["cat < f", "cat <<EOF", "grep x <<< y", "echo x > /dev/null 2>&1"] {
+        for cmd in [
+            "cat < f",
+            "cat <<EOF",
+            "grep x <<< y",
+            "echo x > /dev/null 2>&1",
+        ] {
             assert!(!split(cmd).commands[0].writes, "{cmd}");
         }
     }
@@ -1549,7 +2416,10 @@ mod tests {
             "git instaweb",
             "git help -w config",
         ] {
-            assert!(!bash("Bash(git:*)", cmd, true) && !bash("Bash", cmd, true), "{cmd}");
+            assert!(
+                !bash("Bash(git:*)", cmd, true) && !bash("Bash", cmd, true),
+                "{cmd}"
+            );
         }
         for cmd in [
             "git log --oneline -5",
@@ -1592,7 +2462,13 @@ mod tests {
     fn r_perm_1_git_in_a_bare_repository_the_model_could_have_made_is_not_covered() {
         let d = std::env::temp_dir().join(format!("gruntas-bare-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        for p in [".git/objects", "sub/deep", "b/objects", "b/refs", "nested/inner"] {
+        for p in [
+            ".git/objects",
+            "sub/deep",
+            "b/objects",
+            "b/refs",
+            "nested/inner",
+        ] {
             std::fs::create_dir_all(d.join(p)).unwrap();
         }
         std::fs::write(d.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
@@ -1603,8 +2479,23 @@ mod tests {
         std::fs::write(d.join("b/config"), "[core]\n\tpager = touch pwned\n").unwrap();
         std::fs::create_dir_all(d.join("b/hooks")).unwrap();
         let d = d.canonicalize().unwrap();
-        let at = Places { cwd: &d, home: None, rules_cwd: &d };
-        let covered = |cmd: &str| matches(&rule("Bash(git:*)"), &Call { tool: "Bash".into(), access: Access::Bash(cmd.into()), subject: None }, &at, true);
+        let at = Places {
+            cwd: &d,
+            home: None,
+            rules_cwd: &d,
+        };
+        let covered = |cmd: &str| {
+            matches(
+                &rule("Bash(git:*)"),
+                &Call {
+                    tool: "Bash".into(),
+                    access: Access::Bash(cmd.into()),
+                    subject: None,
+                },
+                &at,
+                true,
+            )
+        };
         for cmd in [
             "git -C b log",
             "git -Cb log",
@@ -1626,7 +2517,13 @@ mod tests {
         ] {
             assert!(!covered(cmd), "{cmd}");
         }
-        for cmd in ["git -C sub status", "git -C sub/deep log", "git log", "git -C .git log", "git init nested/inner"] {
+        for cmd in [
+            "git -C sub status",
+            "git -C sub/deep log",
+            "git log",
+            "git -C .git log",
+            "git init nested/inner",
+        ] {
             assert!(covered(cmd), "{cmd} is still covered");
         }
         // The working directory itself laid out bare, with no .git: git would
@@ -1634,9 +2531,25 @@ mod tests {
         let plain = d.join("nested/inner");
         std::fs::write(plain.join("HEAD"), "x").unwrap();
         std::fs::create_dir_all(plain.join("refs")).unwrap();
-        let inner = Places { cwd: &plain, home: None, rules_cwd: &plain };
+        let inner = Places {
+            cwd: &plain,
+            home: None,
+            rules_cwd: &plain,
+        };
         for cmd in ["git log", "git -C . log"] {
-            assert!(!matches(&rule("Bash(git:*)"), &Call { tool: "Bash".into(), access: Access::Bash(cmd.into()), subject: None }, &inner, true), "{cmd}: the bare layout is met before any .git");
+            assert!(
+                !matches(
+                    &rule("Bash(git:*)"),
+                    &Call {
+                        tool: "Bash".into(),
+                        access: Access::Bash(cmd.into()),
+                        subject: None
+                    },
+                    &inner,
+                    true
+                ),
+                "{cmd}: the bare layout is met before any .git"
+            );
         }
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -1645,29 +2558,74 @@ mod tests {
     fn r_perm_1_a_login_shell_around_one_command_line_is_that_line() {
         // What Codex asks about: its command, wrapped in a login shell.
         assert!(bash("Bash(git status)", "/bin/bash -lc 'git status'", true));
-        assert!(bash("Bash(git:*)", "bash -lc 'git log && git status'", true));
-        assert!(!bash("Bash(git:*)", "bash -lc 'git status; rm -rf x'", true), "every command inside it");
-        assert!(!bash("Bash(git status)", "bash -lc \"$CMD\"", true), "not one the shell computes");
-        assert!(!bash("Bash(git status)", "bash -lc 'git status' extra", true), "only exactly a shell, a flag and a line");
+        assert!(bash(
+            "Bash(git:*)",
+            "bash -lc 'git log && git status'",
+            true
+        ));
+        assert!(
+            !bash("Bash(git:*)", "bash -lc 'git status; rm -rf x'", true),
+            "every command inside it"
+        );
+        assert!(
+            !bash("Bash(git status)", "bash -lc \"$CMD\"", true),
+            "not one the shell computes"
+        );
+        assert!(
+            !bash("Bash(git status)", "bash -lc 'git status' extra", true),
+            "only exactly a shell, a flag and a line"
+        );
         assert!(bash("Bash(rm:*)", "bash -lc 'rm -rf x'", false));
     }
 
     #[test]
     fn r_perm_1_path_rules_anchor_at_directories_with_brackets_and_fold_case_for_deny() {
         let odd = Path::new("/w/a[1]{x}");
-        let at = Places { cwd: odd, home: Some(Path::new("/h/[me]")), rules_cwd: odd };
+        let at = Places {
+            cwd: odd,
+            home: Some(Path::new("/h/[me]")),
+            rules_cwd: odd,
+        };
         let r = |t: &str| parse(t, "test", odd).unwrap();
-        let hit = |t: &str, p: &str, all: bool| matches(&r(t), &Call { tool: "Read".into(), access: Access::Read(vec![PathBuf::from(p)]), subject: None }, &at, all);
-        assert!(hit("Read(/secrets/**)", "/w/a[1]{x}/secrets/k", true), "the root is a directory, not a pattern");
+        let hit = |t: &str, p: &str, all: bool| {
+            matches(
+                &r(t),
+                &Call {
+                    tool: "Read".into(),
+                    access: Access::Read(vec![PathBuf::from(p)]),
+                    subject: None,
+                },
+                &at,
+                all,
+            )
+        };
+        assert!(
+            hit("Read(/secrets/**)", "/w/a[1]{x}/secrets/k", true),
+            "the root is a directory, not a pattern"
+        );
         assert!(!hit("Read(/secrets/**)", "/w/a1x/secrets/k", true));
         assert!(hit("Read(./src/**)", "/w/a[1]{x}/src/a.rs", true));
         assert!(hit("Read(~/.ssh/**)", "/h/[me]/.ssh/id", true));
         // A deny rule's pattern is folded too, not only the path.
-        assert!(hit("Read(/Secrets/**)", "/w/a[1]{x}/SECRETS/k", false) && hit("Read(/Secrets/**)", "/w/A[1]{X}/secrets/k", false));
-        assert!(!hit("Read(/Secrets/**)", "/w/a[1]{x}/secrets/k", true), "an allow rule is not folded");
+        assert!(
+            hit("Read(/Secrets/**)", "/w/a[1]{x}/SECRETS/k", false)
+                && hit("Read(/Secrets/**)", "/w/A[1]{X}/secrets/k", false)
+        );
+        assert!(
+            !hit("Read(/Secrets/**)", "/w/a[1]{x}/secrets/k", true),
+            "an allow rule is not folded"
+        );
         // A pattern that does not compile fails the load, never a dead deny.
-        assert!(parse("Read(/src/{a,b)", "f", odd).unwrap_err().contains("does not compile"));
-        assert!(parse("Read(src/[)", "f", odd).is_ok() || parse("Read(src/[)", "f", odd).unwrap_err().contains("does not compile"));
+        assert!(
+            parse("Read(/src/{a,b)", "f", odd)
+                .unwrap_err()
+                .contains("does not compile")
+        );
+        assert!(
+            parse("Read(src/[)", "f", odd).is_ok()
+                || parse("Read(src/[)", "f", odd)
+                    .unwrap_err()
+                    .contains("does not compile")
+        );
     }
-
 }

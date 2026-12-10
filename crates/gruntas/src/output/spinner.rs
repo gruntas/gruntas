@@ -2,7 +2,7 @@
 //! a terminal, and cleared before anything durable is printed.
 
 use std::io::Write;
-use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -32,7 +32,11 @@ impl Spinner {
             let mut err = std::io::stderr();
             for i in 0.. {
                 let text = words.lock().map(|s| s.clone()).unwrap_or_default();
-                let _ = write!(err, "{ERASE}{}", super::paint(true, "2", &format!("{} {text}", FRAMES[i % FRAMES.len()])));
+                let _ = write!(
+                    err,
+                    "{ERASE}{}",
+                    super::paint(true, "2", &format!("{} {text}", FRAMES[i % FRAMES.len()]))
+                );
                 let _ = err.flush();
                 match stopped.recv_timeout(INTERVAL) {
                     Err(RecvTimeoutError::Timeout) => continue,
@@ -42,7 +46,10 @@ impl Spinner {
             let _ = write!(err, "{ERASE}");
             let _ = err.flush();
         });
-        Spinner { say, running: Some((stop, handle)) }
+        Spinner {
+            say,
+            running: Some((stop, handle)),
+        }
     }
 
     /// Follows which file is moving.

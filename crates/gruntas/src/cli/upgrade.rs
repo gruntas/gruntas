@@ -8,8 +8,8 @@ mod sigstore;
 
 use super::{Ctx, VERSION};
 use crate::output::Format;
-use gruntas_api::{fail, Error};
-use serde_json::{json, Value};
+use gruntas_api::{Error, fail};
+use serde_json::{Value, json};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -28,11 +28,18 @@ const RELEASE_DOWNLOAD: &str = "https://github.com/gruntas/gruntas/releases/down
 /// here touches a build git owns.
 fn is_release(v: &str) -> bool {
     let parts: Vec<&str> = v.split('.').collect();
-    parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && (p.len() == 1 || !p.starts_with('0')))
+    parts.len() == 3
+        && parts.iter().all(|p| {
+            !p.is_empty()
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && (p.len() == 1 || !p.starts_with('0'))
+        })
 }
 
 fn numbers(v: &str) -> Vec<u64> {
-    v.split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect()
+    v.split('.')
+        .map(|p| p.parse::<u64>().unwrap_or(0))
+        .collect()
 }
 
 fn version_less(a: &str, b: &str) -> bool {
@@ -55,13 +62,21 @@ fn gap(current: &str, latest: &str) -> Option<Gap> {
         return None;
     }
     let (a, b) = (numbers(current), numbers(latest));
-    Some(if a[..2] != b[..2] { Gap::Update } else { Gap::Patch })
+    Some(if a[..2] != b[..2] {
+        Gap::Update
+    } else {
+        Gap::Patch
+    })
 }
 
 fn agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
-        .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build(),
+        )
         .build()
         .into()
 }
@@ -71,21 +86,40 @@ fn latest_version(timeout: Duration) -> Result<String, Error> {
         .get(RELEASE_API)
         .header("Accept", "application/vnd.github+json")
         .call()
-        .map_err(|e| fail("network_unreachable", format!("could not reach {RELEASE_API}: {e}")))?;
+        .map_err(|e| {
+            fail(
+                "network_unreachable",
+                format!("could not reach {RELEASE_API}: {e}"),
+            )
+        })?;
     let status = res.status().as_u16();
     if status != 200 {
-        return Err(fail("malformed_response", format!("the release API answered HTTP {status} — try again, or see {RELEASE_API}")));
+        return Err(fail(
+            "malformed_response",
+            format!("the release API answered HTTP {status} — try again, or see {RELEASE_API}"),
+        ));
     }
     let body: Value = res
         .body_mut()
         .with_config()
         .limit(1 << 20)
         .read_json()
-        .map_err(|e| fail("malformed_response", format!("the release API answered something unreadable: {e}")))?;
-    let tag = body.get("tag_name").and_then(Value::as_str).unwrap_or_default();
+        .map_err(|e| {
+            fail(
+                "malformed_response",
+                format!("the release API answered something unreadable: {e}"),
+            )
+        })?;
+    let tag = body
+        .get("tag_name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let version = tag.strip_prefix('v').unwrap_or(tag);
     if !is_release(version) {
-        return Err(fail("malformed_response", format!("the release API named no readable version (got {tag:?})")));
+        return Err(fail(
+            "malformed_response",
+            format!("the release API named no readable version (got {tag:?})"),
+        ));
     }
     Ok(version.to_string())
 }
@@ -97,16 +131,26 @@ fn read_releases(list: &Value) -> Option<(String, Vec<String>)> {
     let mut latest: Option<String> = None;
     let mut security = Vec::new();
     for r in list.as_array()? {
-        if r.get("draft").and_then(Value::as_bool).unwrap_or(false) || r.get("prerelease").and_then(Value::as_bool).unwrap_or(false) {
+        if r.get("draft").and_then(Value::as_bool).unwrap_or(false)
+            || r.get("prerelease")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        {
             continue;
         }
-        let tag = r.get("tag_name").and_then(Value::as_str).unwrap_or_default();
+        let tag = r
+            .get("tag_name")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let v = tag.strip_prefix('v').unwrap_or(tag);
         if !is_release(v) {
             continue;
         }
         let body = r.get("body").and_then(Value::as_str).unwrap_or_default();
-        if body.lines().any(|l| l.trim().eq_ignore_ascii_case("### security")) {
+        if body
+            .lines()
+            .any(|l| l.trim().eq_ignore_ascii_case("### security"))
+        {
             security.push(v.to_string());
         }
         if latest.as_deref().is_none_or(|l| version_less(l, v)) {
@@ -117,18 +161,30 @@ fn read_releases(list: &Value) -> Option<(String, Vec<String>)> {
 }
 
 fn recent_releases(timeout: Duration) -> Option<(String, Vec<String>)> {
-    let mut res = agent(timeout).get(RELEASES_API).header("Accept", "application/vnd.github+json").call().ok()?;
+    let mut res = agent(timeout)
+        .get(RELEASES_API)
+        .header("Accept", "application/vnd.github+json")
+        .call()
+        .ok()?;
     if res.status().as_u16() != 200 {
         return None;
     }
-    read_releases(&res.body_mut().with_config().limit(16 << 20).read_json().ok()?)
+    read_releases(
+        &res.body_mut()
+            .with_config()
+            .limit(16 << 20)
+            .read_json()
+            .ok()?,
+    )
 }
 
 pub(crate) fn upgrade(ctx: &mut Ctx) -> Result<(), Error> {
     if !is_release(VERSION) {
         return Err(fail(
             "not_upgradable",
-            format!("this build came from source (version {VERSION}) — upgrade with `git pull && make install`, or `cargo install --locked --git https://github.com/gruntas/gruntas --features harness gruntas`"),
+            format!(
+                "this build came from source (version {VERSION}) — upgrade with `git pull && make install`, or `cargo install --locked --git https://github.com/gruntas/gruntas --features harness gruntas`"
+            ),
         ));
     }
     let latest = latest_version(Duration::from_secs(10))?;
@@ -137,19 +193,35 @@ pub(crate) fn upgrade(ctx: &mut Ctx) -> Result<(), Error> {
     // ever raised: GitHub's "latest" can be a backport older than another.
     if let Some(path) = state_path(ctx) {
         let mut state = read_state(&path);
-        if state.get("latest").and_then(Value::as_str).is_none_or(|l| version_less(l, &latest)) {
+        if state
+            .get("latest")
+            .and_then(Value::as_str)
+            .is_none_or(|l| version_less(l, &latest))
+        {
             state["latest"] = json!(latest);
             write_state(&path, &state);
         }
     }
     if !version_less(VERSION, &latest) {
-        return report(ctx, json!({ "upgraded": false, "version": VERSION, "latest": latest }), &format!("gruntas {VERSION} is the latest release"));
+        return report(
+            ctx,
+            json!({ "upgraded": false, "version": VERSION, "latest": latest }),
+            &format!("gruntas {VERSION} is the latest release"),
+        );
     }
     let exe = std::env::current_exe()
         .and_then(|e| e.canonicalize())
-        .map_err(|e| fail("not_upgradable", format!("could not find this binary to replace it: {e}")))?;
+        .map_err(|e| {
+            fail(
+                "not_upgradable",
+                format!("could not find this binary to replace it: {e}"),
+            )
+        })?;
     if exe.components().any(|c| c.as_os_str() == "node_modules") {
-        return Err(fail("not_upgradable", "this gruntas was installed by npm, which owns its files — run `npm install -g @gruntas/cli@latest`"));
+        return Err(fail(
+            "not_upgradable",
+            "this gruntas was installed by npm, which owns its files — run `npm install -g @gruntas/cli@latest`",
+        ));
     }
     if cfg!(windows) {
         return Err(fail(
@@ -161,7 +233,11 @@ pub(crate) fn upgrade(ctx: &mut Ctx) -> Result<(), Error> {
     }
     let replaced = self_upgrade(exe.parent().unwrap_or(Path::new(".")), &latest)?;
     let human = format!("upgraded {VERSION} → {latest}\n  {}", replaced.join("\n  "));
-    report(ctx, json!({ "upgraded": true, "version": latest, "from": VERSION, "binaries": replaced }), &human)
+    report(
+        ctx,
+        json!({ "upgraded": true, "version": latest, "from": VERSION, "binaries": replaced }),
+        &human,
+    )
 }
 
 fn report(ctx: &mut Ctx, data: Value, human: &str) -> Result<(), Error> {
@@ -179,13 +255,21 @@ fn report(ctx: &mut Ctx, data: Value, human: &str) -> Result<(), Error> {
 /// `gruntas-lean_…`; anything with the session store into the full build,
 /// under the name every earlier release used.
 fn archive_name(version: &str) -> String {
-    let os = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS };
+    let os = if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        std::env::consts::OS
+    };
     let arch = match std::env::consts::ARCH {
         "x86_64" => "amd64",
         "aarch64" => "arm64",
         other => other,
     };
-    let name = if cfg!(feature = "sessions") { "gruntas" } else { "gruntas-lean" };
+    let name = if cfg!(feature = "sessions") {
+        "gruntas"
+    } else {
+        "gruntas-lean"
+    };
     format!("{name}_{version}_{os}_{arch}.tar.gz")
 }
 
@@ -214,49 +298,91 @@ fn self_upgrade(dest: &Path, version: &str) -> Result<Vec<String>, Error> {
         .ok_or_else(|| fail("malformed_response", format!("checksums.txt on release v{version} does not cover {archive} — nothing was installed")))?;
     let data = fetch(&format!("{base}/{archive}"), 1 << 30)?;
     use sha2::Digest;
-    let got: String = sha2::Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect();
+    let got: String = sha2::Sha256::digest(&data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     if got != want {
-        return Err(fail("malformed_response", format!("{archive} does not match its published checksum — nothing was installed; try again")));
+        return Err(fail(
+            "malformed_response",
+            format!(
+                "{archive} does not match its published checksum — nothing was installed; try again"
+            ),
+        ));
     }
     let mut replaced = Vec::new();
     let mut entries = tar::Archive::new(flate2::read::GzDecoder::new(&data[..]));
-    let unreadable = |e: std::io::Error| fail("malformed_response", format!("the release archive is unreadable: {e}"));
+    let unreadable = |e: std::io::Error| {
+        fail(
+            "malformed_response",
+            format!("the release archive is unreadable: {e}"),
+        )
+    };
     for entry in entries.entries().map_err(unreadable)? {
         let mut entry = entry.map_err(unreadable)?;
-        let name = entry.path().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
-        if !entry.header().entry_type().is_file() || !matches!(name.as_str(), "gruntas" | "gruntas-mcp") {
+        let name = entry
+            .path()
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_default();
+        if !entry.header().entry_type().is_file()
+            || !matches!(name.as_str(), "gruntas" | "gruntas-mcp")
+        {
             continue;
         }
         let target = dest.join(&name);
         write_binary(&mut entry, &target).map_err(|e| {
-            fail("not_upgradable", format!("could not write {}: {e} — anything already replaced stays replaced", target.display()))
+            fail(
+                "not_upgradable",
+                format!(
+                    "could not write {}: {e} — anything already replaced stays replaced",
+                    target.display()
+                ),
+            )
         })?;
         replaced.push(target.display().to_string());
     }
     if replaced.is_empty() {
-        return Err(fail("malformed_response", format!("{archive} holds no gruntas binary — nothing was installed")));
+        return Err(fail(
+            "malformed_response",
+            format!("{archive} holds no gruntas binary — nothing was installed"),
+        ));
     }
     Ok(replaced)
 }
 
 fn fetch(url: &str, limit: u64) -> Result<Vec<u8>, Error> {
-    let mut res = agent(Duration::from_secs(300)).get(url).call().map_err(|e| fail("network_unreachable", format!("could not reach {url}: {e}")))?;
+    let mut res = agent(Duration::from_secs(300))
+        .get(url)
+        .call()
+        .map_err(|e| fail("network_unreachable", format!("could not reach {url}: {e}")))?;
     let status = res.status().as_u16();
     if status != 200 {
-        return Err(fail("malformed_response", format!("{url} answered HTTP {status} — nothing was installed")));
+        return Err(fail(
+            "malformed_response",
+            format!("{url} answered HTTP {status} — nothing was installed"),
+        ));
     }
     let mut data = Vec::new();
     res.body_mut()
         .as_reader()
         .take(limit)
         .read_to_end(&mut data)
-        .map_err(|e| fail("network_unreachable", format!("the download from {url} broke off: {e}")))?;
+        .map_err(|e| {
+            fail(
+                "network_unreachable",
+                format!("the download from {url} broke off: {e}"),
+            )
+        })?;
     Ok(data)
 }
 
 fn write_binary(r: &mut impl Read, dest: &Path) -> std::io::Result<()> {
     let dir = dest.parent().unwrap_or(Path::new("."));
-    let prefix = format!(".{}.new-", dest.file_name().unwrap_or_default().to_string_lossy());
+    let prefix = format!(
+        ".{}.new-",
+        dest.file_name().unwrap_or_default().to_string_lossy()
+    );
     // A fresh, exclusively created name: the directory a binary lives in
     // may be shared, and a predictable name there is one a symlink can wait at.
     let (mut f, tmp) = gruntas_api::tempfile::create_file(dir, &prefix, "", 0o755)?;
@@ -277,11 +403,17 @@ fn write_binary(r: &mut impl Read, dest: &Path) -> std::io::Result<()> {
 /// when the releases were last asked about, the newest, the security ones,
 /// and the notice already given for the newest (`shown`).
 fn state_path(ctx: &Ctx) -> Option<PathBuf> {
-    gruntas_api::home::dir(ctx.io.env).ok().map(|h| h.join(gruntas_api::home::CACHE).join("update-check.json"))
+    gruntas_api::home::dir(ctx.io.env)
+        .ok()
+        .map(|h| h.join(gruntas_api::home::CACHE).join("update-check.json"))
 }
 
 fn read_state(path: &Path) -> Value {
-    std::fs::read(path).ok().and_then(|d| serde_json::from_slice::<Value>(&d).ok()).filter(Value::is_object).unwrap_or(json!({}))
+    std::fs::read(path)
+        .ok()
+        .and_then(|d| serde_json::from_slice::<Value>(&d).ok())
+        .filter(Value::is_object)
+        .unwrap_or(json!({}))
 }
 
 /// By rename: the refresh runs on a thread the process may end
@@ -290,13 +422,19 @@ fn write_state(path: &Path, state: &Value) {
     let Some(dir) = path.parent() else { return };
     let _ = std::fs::create_dir_all(dir);
     let tmp = dir.join(format!(".update-check-{}.json", std::process::id()));
-    if std::fs::write(&tmp, state.to_string()).and_then(|()| std::fs::rename(&tmp, path)).is_err() {
+    if std::fs::write(&tmp, state.to_string())
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .is_err()
+    {
         let _ = std::fs::remove_file(&tmp);
     }
 }
 
 fn at(state: &Value, key: &str) -> Option<jiff::Timestamp> {
-    state.get(key).and_then(Value::as_str).and_then(|t| t.parse().ok())
+    state
+        .get(key)
+        .and_then(Value::as_str)
+        .and_then(|t| t.parse().ok())
 }
 
 fn since(t: Option<jiff::Timestamp>, now: jiff::Timestamp) -> Option<i64> {
@@ -305,7 +443,10 @@ fn since(t: Option<jiff::Timestamp>, now: jiff::Timestamp) -> Option<i64> {
 
 /// Never on a source build, on CI, or when GRUNTAS_NO_UPDATE_CHECK says not to.
 fn enabled(ctx: &Ctx) -> bool {
-    is_release(VERSION) && !gruntas_api::truthy(&ctx.env("CI")) && ctx.env("GITHUB_ACTIONS").is_empty() && !gruntas_api::truthy(&ctx.env("GRUNTAS_NO_UPDATE_CHECK"))
+    is_release(VERSION)
+        && !gruntas_api::truthy(&ctx.env("CI"))
+        && ctx.env("GITHUB_ACTIONS").is_empty()
+        && !gruntas_api::truthy(&ctx.env("GRUNTAS_NO_UPDATE_CHECK"))
 }
 
 fn stale(state: &Value, now: jiff::Timestamp) -> bool {
@@ -342,7 +483,11 @@ pub(crate) struct Newer {
 fn line(latest: &str, security: bool) -> String {
     let n = numbers(latest);
     let line = format!("{}.{}", n[0], n[1]);
-    if security { format!("{line} security") } else { line }
+    if security {
+        format!("{line} security")
+    } else {
+        line
+    }
 }
 
 /// What `state` says about `current` at `now`; none when it is current.
@@ -352,9 +497,15 @@ fn newer(state: &Value, current: &str, now: jiff::Timestamp) -> Option<Newer> {
     let security = state
         .get("security")
         .and_then(Value::as_array)
-        .is_some_and(|s| s.iter().filter_map(Value::as_str).any(|v| version_less(current, v) && !version_less(&latest, v)));
+        .is_some_and(|s| {
+            s.iter()
+                .filter_map(Value::as_str)
+                .any(|v| version_less(current, v) && !version_less(&latest, v))
+        });
     let key = line(&latest, security);
-    let shown = state.get("shown").filter(|s| s.get("line").and_then(Value::as_str) == Some(key.as_str()));
+    let shown = state
+        .get("shown")
+        .filter(|s| s.get("line").and_then(Value::as_str) == Some(key.as_str()));
     let last = shown.and_then(|s| since(at(s, "last"), now));
     let due = if security {
         last.is_none_or(|s| s >= DAY)
@@ -364,13 +515,21 @@ fn newer(state: &Value, current: &str, now: jiff::Timestamp) -> Option<Newer> {
             Gap::Patch => false,
         }
     };
-    Some(Newer { latest, security, due, line: key })
+    Some(Newer {
+        latest,
+        security,
+        due,
+        line: key,
+    })
 }
 
 /// Records that the notice for `line` was given at `now`.
 fn mark_shown(state: &mut Value, line: &str, now: jiff::Timestamp) {
     let now = json!(now.to_string());
-    match state.get_mut("shown").filter(|s| s.get("line").and_then(Value::as_str) == Some(line)) {
+    match state
+        .get_mut("shown")
+        .filter(|s| s.get("line").and_then(Value::as_str) == Some(line))
+    {
         Some(s) => {
             s["times"] = json!(s.get("times").and_then(Value::as_u64).unwrap_or(0) + 1);
             s["last"] = now;
@@ -392,9 +551,19 @@ pub(crate) fn maybe_notify(ctx: &mut Ctx) {
     }
     let mut state = read_state(&path);
     let now = jiff::Timestamp::now();
-    let Some(n) = newer(&state, VERSION, now).filter(|n| n.due) else { return };
-    let what = if n.security { "with a security fix " } else { "" };
-    let _ = writeln!(ctx.io.stderr, "gruntas {} is available {what}(this is {VERSION}) — run `gruntas upgrade`", n.latest);
+    let Some(n) = newer(&state, VERSION, now).filter(|n| n.due) else {
+        return;
+    };
+    let what = if n.security {
+        "with a security fix "
+    } else {
+        ""
+    };
+    let _ = writeln!(
+        ctx.io.stderr,
+        "gruntas {} is available {what}(this is {VERSION}) — run `gruntas upgrade`",
+        n.latest
+    );
     mark_shown(&mut state, &n.line, now);
     write_state(&path, &state);
 }
@@ -405,21 +574,60 @@ mod tests {
 
     #[test]
     fn only_three_numbers_are_a_release_and_order_is_numeric() {
-        assert!(is_release("1.2.3") && !is_release("dev") && !is_release("0.0.0-golden") && !is_release("0.9.0-12-gabc"));
+        assert!(
+            is_release("1.2.3")
+                && !is_release("dev")
+                && !is_release("0.0.0-golden")
+                && !is_release("0.9.0-12-gabc")
+        );
         assert!(is_release("2026.11.0") && is_release("2026.1.3") && is_release("0.17.0"));
-        assert!(!is_release("2026.03.0") && !is_release("2026.11.01") && !is_release("1.2"), "no leading zero, as scripts/release_tag.sh");
-        assert!(version_less("1.9.0", "1.10.0") && !version_less("1.10.0", "1.9.0") && !version_less("dev", "9.9.9"));
-        assert!(version_less("0.17.0", "2026.11.0") && version_less("2026.9.4", "2026.10.0") && version_less("2026.12.3", "2027.1.0"));
-        let build = if cfg!(feature = "sessions") { "gruntas" } else { "gruntas-lean" };
-        assert!(archive_name("1.2.3").starts_with(&format!("{build}_1.2.3_")) && archive_name("1.2.3").ends_with(".tar.gz"));
+        assert!(
+            !is_release("2026.03.0") && !is_release("2026.11.01") && !is_release("1.2"),
+            "no leading zero, as scripts/release_tag.sh"
+        );
+        assert!(
+            version_less("1.9.0", "1.10.0")
+                && !version_less("1.10.0", "1.9.0")
+                && !version_less("dev", "9.9.9")
+        );
+        assert!(
+            version_less("0.17.0", "2026.11.0")
+                && version_less("2026.9.4", "2026.10.0")
+                && version_less("2026.12.3", "2027.1.0")
+        );
+        let build = if cfg!(feature = "sessions") {
+            "gruntas"
+        } else {
+            "gruntas-lean"
+        };
+        assert!(
+            archive_name("1.2.3").starts_with(&format!("{build}_1.2.3_"))
+                && archive_name("1.2.3").ends_with(".tar.gz")
+        );
     }
 
     #[test]
     fn a_newer_year_or_month_is_an_update_and_a_newer_n_a_patch() {
-        assert_eq!(gap("2026.12.3", "2027.1.0"), Some(Gap::Update), "a year change");
-        assert_eq!(gap("2026.11.2", "2026.12.0"), Some(Gap::Update), "a month change");
-        assert_eq!(gap("2026.11.0", "2026.11.1"), Some(Gap::Patch), "a same-month patch");
-        assert_eq!(gap("0.17.0", "2026.11.0"), Some(Gap::Update), "the jump from 0.x");
+        assert_eq!(
+            gap("2026.12.3", "2027.1.0"),
+            Some(Gap::Update),
+            "a year change"
+        );
+        assert_eq!(
+            gap("2026.11.2", "2026.12.0"),
+            Some(Gap::Update),
+            "a month change"
+        );
+        assert_eq!(
+            gap("2026.11.0", "2026.11.1"),
+            Some(Gap::Patch),
+            "a same-month patch"
+        );
+        assert_eq!(
+            gap("0.17.0", "2026.11.0"),
+            Some(Gap::Update),
+            "the jump from 0.x"
+        );
         assert_eq!(gap("0.12.1", "0.13.0"), Some(Gap::Update));
         assert_eq!(gap("2026.11.0", "2026.11.0"), None);
         assert_eq!(gap("dev", "2026.11.0"), None);
@@ -433,7 +641,10 @@ mod tests {
             { "tag_name": "v0.13.0", "body": "### Added\n\n- x\n\n### Security\n\n- y" },
             { "tag_name": "v0.12.9", "draft": true, "body": "" },
         ]);
-        assert_eq!(read_releases(&list), Some(("0.13.1".into(), vec!["0.13.0".into()])));
+        assert_eq!(
+            read_releases(&list),
+            Some(("0.13.1".into(), vec!["0.13.0".into()]))
+        );
         assert_eq!(read_releases(&json!([])), None);
     }
 
@@ -455,23 +666,50 @@ mod tests {
     #[test]
     fn an_update_is_said_once_and_a_patch_never() {
         let mut s = json!({ "latest": "2026.11.0" });
-        assert!(start(&mut s, "0.17.0", "2026-11-23T09:00:00Z"), "the jump from 0.x");
+        assert!(
+            start(&mut s, "0.17.0", "2026-11-23T09:00:00Z"),
+            "the jump from 0.x"
+        );
         assert!(!start(&mut s, "0.17.0", "2026-11-23T10:00:00Z"));
-        assert!(!start(&mut s, "0.17.0", "2026-12-01T09:00:00Z"), "no reminder a week later");
+        assert!(
+            !start(&mut s, "0.17.0", "2026-12-01T09:00:00Z"),
+            "no reminder a week later"
+        );
         s["latest"] = json!("2026.11.1");
-        assert!(!start(&mut s, "0.17.0", "2026-12-01T10:00:00Z"), "a patch in a month already said is not news");
+        assert!(
+            !start(&mut s, "0.17.0", "2026-12-01T10:00:00Z"),
+            "a patch in a month already said is not news"
+        );
         s["latest"] = json!("2026.12.0");
-        assert!(start(&mut s, "0.17.0", "2026-12-02T09:00:00Z"), "a newer month is news again");
+        assert!(
+            start(&mut s, "0.17.0", "2026-12-02T09:00:00Z"),
+            "a newer month is news again"
+        );
         let mut s = json!({ "latest": "2027.1.0" });
-        assert!(start(&mut s, "2026.12.3", "2027-01-05T09:00:00Z"), "a newer year");
+        assert!(
+            start(&mut s, "2026.12.3", "2027-01-05T09:00:00Z"),
+            "a newer year"
+        );
         let mut s = json!({ "latest": "2026.12.0" });
-        assert!(start(&mut s, "2026.11.2", "2026-12-05T09:00:00Z"), "a newer month");
+        assert!(
+            start(&mut s, "2026.11.2", "2026-12-05T09:00:00Z"),
+            "a newer month"
+        );
         let mut s = json!({ "latest": "0.12.2" });
-        assert!(!start(&mut s, "0.12.1", "2026-10-01T09:00:00Z"), "a same-line patch before calendar versions");
+        assert!(
+            !start(&mut s, "0.12.1", "2026-10-01T09:00:00Z"),
+            "a same-line patch before calendar versions"
+        );
         let mut s = json!({ "latest": "2026.11.1" });
-        assert!(!start(&mut s, "2026.11.0", "2026-11-25T09:00:00Z"), "a same-month patch");
+        assert!(
+            !start(&mut s, "2026.11.0", "2026-11-25T09:00:00Z"),
+            "a same-month patch"
+        );
         let n = newer(&s, "2026.11.0", ts("2026-11-25T09:00:00Z")).unwrap();
-        assert!(n.latest == "2026.11.1" && !n.due, "known, for the details overlay, but not said");
+        assert!(
+            n.latest == "2026.11.1" && !n.due,
+            "known, for the details overlay, but not said"
+        );
     }
 
     #[test]
@@ -480,11 +718,17 @@ mod tests {
         assert!(start(&mut s, "0.12.1", "2026-10-01T09:00:00Z"));
         assert!(!start(&mut s, "0.12.1", "2026-10-01T20:00:00Z"));
         assert!(start(&mut s, "0.12.1", "2026-10-02T09:00:00Z"));
-        assert!(!start(&mut s, "0.12.2", "2026-10-09T09:00:00Z"), "already has the fix: a patch, so nothing");
+        assert!(
+            !start(&mut s, "0.12.2", "2026-10-09T09:00:00Z"),
+            "already has the fix: a patch, so nothing"
+        );
         let mut s = json!({ "latest": "0.13.0" });
         assert!(start(&mut s, "0.12.1", "2026-10-01T09:00:00Z"));
         s["latest"] = json!("0.13.1");
         s["security"] = json!(["0.13.1"]);
-        assert!(start(&mut s, "0.12.1", "2026-10-01T12:00:00Z"), "a security fix on a line just said is said at once");
+        assert!(
+            start(&mut s, "0.12.1", "2026-10-01T12:00:00Z"),
+            "a security fix on a line just said is said at once"
+        );
     }
 }

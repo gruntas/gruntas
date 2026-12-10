@@ -32,7 +32,29 @@ use serde::{Deserialize, Serialize};
 
 /// The programs whose commands take a build slot.
 pub const HEAVY: &[&str] = &[
-    "cargo", "rustc", "make", "cmake", "ninja", "npm", "pnpm", "yarn", "bun", "npx", "go", "pytest", "tox", "gradle", "gradlew", "mvn", "rake", "rspec", "bundle", "mix", "dotnet", "swift", "xcodebuild",
+    "cargo",
+    "rustc",
+    "make",
+    "cmake",
+    "ninja",
+    "npm",
+    "pnpm",
+    "yarn",
+    "bun",
+    "npx",
+    "go",
+    "pytest",
+    "tox",
+    "gradle",
+    "gradlew",
+    "mvn",
+    "rake",
+    "rspec",
+    "bundle",
+    "mix",
+    "dotnet",
+    "swift",
+    "xcodebuild",
 ];
 
 /// The pool's name under the runtime directory.
@@ -64,7 +86,9 @@ impl BuildsConfig {
 
     /// The heavy list the plugin's hooks go by.
     pub fn heavy_list(&self) -> Vec<String> {
-        self.heavy.clone().unwrap_or_else(|| LISTED.iter().map(|s| s.to_string()).collect())
+        self.heavy
+            .clone()
+            .unwrap_or_else(|| LISTED.iter().map(|s| s.to_string()).collect())
     }
 }
 
@@ -93,7 +117,14 @@ impl Builds {
             own if own.is_empty() => (cores / slots).max(1).to_string(),
             own => own,
         };
-        Builds { pool: Some(crate::slots::Pool::new(crate::slots::runtime_dir(env), POOL, slots)), jobs: Some(jobs) }
+        Builds {
+            pool: Some(crate::slots::Pool::new(
+                crate::slots::runtime_dir(env),
+                POOL,
+                slots,
+            )),
+            jobs: Some(jobs),
+        }
     }
 }
 
@@ -118,7 +149,13 @@ enum Inside {
 /// quotes read as the commands it runs. Close enough to the shell's own
 /// reading to find each command's program; never used to run anything.
 fn tokens(command: &str) -> Vec<Token> {
-    let mut r = Reader { chars: command.chars().peekable(), out: Vec::new(), word: None, inside: Vec::new(), heredocs: Vec::new() };
+    let mut r = Reader {
+        chars: command.chars().peekable(),
+        out: Vec::new(),
+        word: None,
+        inside: Vec::new(),
+        heredocs: Vec::new(),
+    };
     while let Some(c) = r.chars.next() {
         if matches!(r.inside.last(), Some(Inside::Quotes)) {
             r.quoted(c);
@@ -216,9 +253,7 @@ impl Reader<'_> {
                     self.closed();
                 }
             }
-            '#' if self.word.is_none() => {
-                while self.chars.next_if(|c| *c != '\n').is_some() {}
-            }
+            '#' if self.word.is_none() => while self.chars.next_if(|c| *c != '\n').is_some() {},
             '\'' => {
                 let w = self.word.get_or_insert_with(String::new);
                 for c in self.chars.by_ref() {
@@ -252,7 +287,10 @@ impl Reader<'_> {
         let tabs = self.chars.next_if_eq(&'-').is_some();
         while self.chars.next_if(|c| *c == ' ' || *c == '\t').is_some() {}
         let mut delimiter = String::new();
-        while let Some(c) = self.chars.next_if(|c| !c.is_whitespace() && !";&|()<>".contains(*c)) {
+        while let Some(c) = self
+            .chars
+            .next_if(|c| !c.is_whitespace() && !";&|()<>".contains(*c))
+        {
             if !matches!(c, '\'' | '"' | '\\') {
                 delimiter.push(c);
             }
@@ -267,7 +305,11 @@ impl Reader<'_> {
         for (delimiter, tabs) in std::mem::take(&mut self.heredocs) {
             loop {
                 let line: String = self.chars.by_ref().take_while(|c| *c != '\n').collect();
-                let line = if tabs { line.trim_start_matches('\t') } else { line.as_str() };
+                let line = if tabs {
+                    line.trim_start_matches('\t')
+                } else {
+                    line.as_str()
+                };
                 if line == delimiter || self.chars.peek().is_none() {
                     break;
                 }
@@ -277,19 +319,26 @@ impl Reader<'_> {
 }
 
 /// The shell's own words that may stand before a command's program.
-const KEYWORDS: &[&str] = &["{", "}", "!", "if", "then", "else", "elif", "do", "while", "until"];
+const KEYWORDS: &[&str] = &[
+    "{", "}", "!", "if", "then", "else", "elif", "do", "while", "until",
+];
 
 /// A program's name without its directory or a Windows extension.
 fn program(word: &str) -> &str {
     let base = word.rsplit(['/', '\\']).next().unwrap_or(word);
-    [".exe", ".cmd", ".bat"].iter().find_map(|x| base.strip_suffix(x)).unwrap_or(base)
+    [".exe", ".cmd", ".bat"]
+        .iter()
+        .find_map(|x| base.strip_suffix(x))
+        .unwrap_or(base)
 }
 
 /// `NAME=value`, a variable set for the command.
 fn assignment(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, _)| {
         let mut c = name.chars();
-        c.next().is_some_and(|f| f.is_ascii_alphabetic() || f == '_') && c.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        c.next()
+            .is_some_and(|f| f.is_ascii_alphabetic() || f == '_')
+            && c.all(|c| c.is_ascii_alphanumeric() || c == '_')
     })
 }
 
@@ -304,7 +353,11 @@ const WRAPPERS: &[(&str, &[&str], usize)] = &[
     ("timeout", &["-s", "-k"], 1),
     ("exec", &["-a"], 0),
     ("command", &[], 0),
-    ("sudo", &["-u", "-g", "-C", "-h", "-p", "-D", "-r", "-t", "-T", "-U"], 0),
+    (
+        "sudo",
+        &["-u", "-g", "-C", "-h", "-p", "-D", "-r", "-t", "-T", "-U"],
+        0,
+    ),
     ("stdbuf", &["-i", "-o", "-e"], 0),
 ];
 
@@ -368,9 +421,23 @@ pub fn heavy(command: &str) -> bool {
 /// config.json's `builds.heavy` names none: a program and the words after
 /// it, options (`-p x`, `+nightly`) skipped between them.
 pub const LISTED: &[&str] = &[
-    "cargo build", "cargo test", "cargo check", "cargo clippy",
-    "npm test", "npm run test", "npm run build", "pnpm test", "pnpm build", "pnpm run test", "pnpm run build", "bun test", "bun build", "bun run test", "bun run build",
-    "go test", "go build",
+    "cargo build",
+    "cargo test",
+    "cargo check",
+    "cargo clippy",
+    "npm test",
+    "npm run test",
+    "npm run build",
+    "pnpm test",
+    "pnpm build",
+    "pnpm run test",
+    "pnpm run build",
+    "bun test",
+    "bun build",
+    "bun run test",
+    "bun run build",
+    "go test",
+    "go build",
     "make",
 ];
 
@@ -381,7 +448,11 @@ pub const LISTED: &[&str] = &[
 pub fn listed(command: &str, list: &[String]) -> bool {
     any_command(command, |words| {
         let p = program(&words[0]);
-        let args: Vec<&str> = words[1..].iter().map(String::as_str).filter(|w| !w.starts_with(['-', '+'])).collect();
+        let args: Vec<&str> = words[1..]
+            .iter()
+            .map(String::as_str)
+            .filter(|w| !w.starts_with(['-', '+']))
+            .collect();
         list.iter().any(|entry| {
             let mut e = entry.split_whitespace();
             e.next() == Some(p) && e.enumerate().all(|(i, w)| args.get(i) == Some(&w))
@@ -413,7 +484,11 @@ impl Running {
     pub fn start(&mut self, session: &str, call: &str, now: std::time::Instant) {
         let key = (session.to_string(), call.to_string());
         if self.started.len() >= RUNNING_MOST && !self.started.contains_key(&key) {
-            let oldest = self.started.iter().min_by_key(|(_, at)| **at).map(|(k, _)| k.clone());
+            let oldest = self
+                .started
+                .iter()
+                .min_by_key(|(_, at)| **at)
+                .map(|(k, _)| k.clone());
             if let Some(k) = oldest {
                 self.started.remove(&k);
             }
@@ -422,7 +497,8 @@ impl Running {
     }
 
     pub fn end(&mut self, session: &str, call: &str) {
-        self.started.remove(&(session.to_string(), call.to_string()));
+        self.started
+            .remove(&(session.to_string(), call.to_string()));
     }
 
     /// The turn, or the session, is over: whatever it still had running
@@ -433,13 +509,16 @@ impl Running {
 
     /// How many are running at `now`, the ones past `RUNNING_FOR` dropped.
     pub fn count(&mut self, now: std::time::Instant) -> usize {
-        self.started.retain(|_, at| now.saturating_duration_since(*at) < RUNNING_FOR);
+        self.started
+            .retain(|_, at| now.saturating_duration_since(*at) < RUNNING_FOR);
         self.started.len()
     }
 }
 
 /// This process's `Running`: the daemon's, which its announcer reads.
-pub static RUNNING: std::sync::Mutex<Running> = std::sync::Mutex::new(Running { started: std::collections::BTreeMap::new() });
+pub static RUNNING: std::sync::Mutex<Running> = std::sync::Mutex::new(Running {
+    started: std::collections::BTreeMap::new(),
+});
 
 /// What the live output shows while a heavy command waits.
 pub fn waiting_line(in_use: usize) -> String {
@@ -524,14 +603,44 @@ mod tests {
     #[test]
     fn kt03_the_heavy_list_names_a_program_and_its_first_words() {
         let list = BuildsConfig::default().heavy_list();
-        for c in ["cargo test", "cargo +nightly clippy --all", "cd x && cargo -q build", "RUST_LOG=1 timeout 60 cargo check", "make", "make -j8 check", "npm test", "bun build ./src", "npm run build", "pnpm build", "bun test", "go test ./...", "ls; go build", "/usr/bin/make all"] {
+        for c in [
+            "cargo test",
+            "cargo +nightly clippy --all",
+            "cd x && cargo -q build",
+            "RUST_LOG=1 timeout 60 cargo check",
+            "make",
+            "make -j8 check",
+            "npm test",
+            "bun build ./src",
+            "npm run build",
+            "pnpm build",
+            "bun test",
+            "go test ./...",
+            "ls; go build",
+            "/usr/bin/make all",
+        ] {
             assert!(listed(c, &list), "{c:?} is on the list");
         }
-        for c in ["cargo fmt", "cargo", "npm install", "npm run lint", "go vet", "echo cargo test", "git commit -m 'cargo test'", "bun run dev", "", "command -v make"] {
+        for c in [
+            "cargo fmt",
+            "cargo",
+            "npm install",
+            "npm run lint",
+            "go vet",
+            "echo cargo test",
+            "git commit -m 'cargo test'",
+            "bun run dev",
+            "",
+            "command -v make",
+        ] {
             assert!(!listed(c, &list), "{c:?} is not on the list");
         }
         let own = vec!["just ci".to_string()];
-        assert!(listed("just ci --fast", &own) && !listed("just lint", &own) && !listed("cargo test", &own));
+        assert!(
+            listed("just ci --fast", &own)
+                && !listed("just lint", &own)
+                && !listed("cargo test", &own)
+        );
     }
 
     /// KT03: heavy commands the hooks report counted, and dropped at their
@@ -551,7 +660,11 @@ mod tests {
         r.end_session("a");
         assert_eq!(r.count(t0), 1, "the turn's end ends a's");
         r.start("c", "1", t0 + RUNNING_FOR / 2);
-        assert_eq!(r.count(t0 + RUNNING_FOR), 1, "b's, never ended, is dropped after the limit; c's stays");
+        assert_eq!(
+            r.count(t0 + RUNNING_FOR),
+            1,
+            "b's, never ended, is dropped after the limit; c's stays"
+        );
         for n in 0..RUNNING_MOST + 10 {
             r.start("flood", &n.to_string(), t0 + RUNNING_FOR);
         }
@@ -566,11 +679,37 @@ mod tests {
         let slots = (cores / 4).max(1);
         assert_eq!(b.pool.as_ref().unwrap().size(), slots);
         assert_eq!(b.jobs, Some((cores / slots).max(1).to_string()));
-        let b = Builds::resolve(&BuildsConfig { slots: Some(cores * 2), ..Default::default() }, &none);
-        assert_eq!((b.pool.unwrap().size(), b.jobs.as_deref()), (cores * 2, Some("1")), "never fewer than one job");
-        let set = |k: &str| if k == "CARGO_BUILD_JOBS" { "3".to_string() } else { String::new() };
-        assert_eq!(Builds::resolve(&BuildsConfig::default(), &set).jobs.as_deref(), Some("3"), "the person's own setting, passed on as it is");
-        assert_eq!(Builds::default().pool, None, "a default host takes no slots");
+        let b = Builds::resolve(
+            &BuildsConfig {
+                slots: Some(cores * 2),
+                ..Default::default()
+            },
+            &none,
+        );
+        assert_eq!(
+            (b.pool.unwrap().size(), b.jobs.as_deref()),
+            (cores * 2, Some("1")),
+            "never fewer than one job"
+        );
+        let set = |k: &str| {
+            if k == "CARGO_BUILD_JOBS" {
+                "3".to_string()
+            } else {
+                String::new()
+            }
+        };
+        assert_eq!(
+            Builds::resolve(&BuildsConfig::default(), &set)
+                .jobs
+                .as_deref(),
+            Some("3"),
+            "the person's own setting, passed on as it is"
+        );
+        assert_eq!(
+            Builds::default().pool,
+            None,
+            "a default host takes no slots"
+        );
     }
 
     #[test]

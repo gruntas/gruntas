@@ -11,16 +11,26 @@ use crate::errors::{
 use crate::http::{Req, Resp};
 use crate::json::{self, Member, Value};
 use crate::store::{
-    ANONYMOUS_WORKSPACE, ARTIFACT_REGION, App, Answered, Artifact, DECLARABLE_VISIBILITIES, DEFAULT_PAGE_SIZE,
-    DEFAULT_VISIBILITY, EPHEMERAL_LIFETIME, MAX_METADATA_BYTES, MAX_PAGE_SIZE, SHARED_VISIBILITY, Store,
-    UPLOAD_URL_LIFETIME, authorized_to_write, new_share_token, random_token, readable, rfc3339_nano,
-    share_readable, sha256_hex,
+    ANONYMOUS_WORKSPACE, ARTIFACT_REGION, Answered, App, Artifact, DECLARABLE_VISIBILITIES,
+    DEFAULT_PAGE_SIZE, DEFAULT_VISIBILITY, EPHEMERAL_LIFETIME, MAX_METADATA_BYTES, MAX_PAGE_SIZE,
+    SHARED_VISIBILITY, Store, UPLOAD_URL_LIFETIME, authorized_to_write, new_share_token,
+    random_token, readable, rfc3339_nano, sha256_hex, share_readable,
 };
-use crate::view::{declared, fresh_upload, markdown, serialize_artifact, share_url, storage_key_for};
+use crate::view::{
+    declared, fresh_upload, markdown, serialize_artifact, share_url, storage_key_for,
+};
 
 /// The declare parameters the API permits, which is what the registry digests:
 /// a key it never reads must not make two requests different.
-const ARTIFACT_PARAMS: [&str; 7] = ["byte_size", "checksum", "content_type", "filename", "metadata", "run", "visibility"];
+const ARTIFACT_PARAMS: [&str; 7] = [
+    "byte_size",
+    "checksum",
+    "content_type",
+    "filename",
+    "metadata",
+    "run",
+    "visibility",
+];
 
 /// How many rows a listing serves, clamped rather than refused. A number too
 /// large to hold is still a number asked for, so it clamps like one; only
@@ -31,7 +41,11 @@ pub fn page_limit(req: &Req) -> usize {
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return DEFAULT_PAGE_SIZE as usize;
     }
-    let n = raw.parse::<i64>().unwrap_or(if raw.starts_with('-') { i64::MIN } else { i64::MAX });
+    let n = raw.parse::<i64>().unwrap_or(if raw.starts_with('-') {
+        i64::MIN
+    } else {
+        i64::MAX
+    });
     n.clamp(1, MAX_PAGE_SIZE) as usize
 }
 
@@ -40,7 +54,11 @@ pub fn page_limit(req: &Req) -> usize {
 /// costs one empty page rather than a count on every listing.
 pub fn paginate<T>(mut rows: Vec<T>, limit: usize, slug: impl Fn(&T) -> &str) -> (Vec<T>, Json) {
     rows.truncate(limit);
-    let next = if rows.len() < limit { Json::Null } else { Json::str(slug(rows.last().unwrap())) };
+    let next = if rows.len() < limit {
+        Json::Null
+    } else {
+        Json::str(slug(rows.last().unwrap()))
+    };
     (rows, next)
 }
 
@@ -48,7 +66,9 @@ pub fn paginate<T>(mut rows: Vec<T>, limit: usize, slug: impl Fn(&T) -> &str) ->
 /// rather than ignored: a retry that quietly stops deduplicating surfaces on a
 /// bill, not as an error.
 pub fn idempotency_key(req: &Req) -> Result<Option<String>, Resp> {
-    let Some(key) = req.header("Idempotency-Key") else { return Ok(None) };
+    let Some(key) = req.header("Idempotency-Key") else {
+        return Ok(None);
+    };
     if key.is_empty() {
         return Err(parameter_missing("Idempotency-Key"));
     }
@@ -72,7 +92,11 @@ fn declared_digest(v: &Value) -> String {
     let permitted = ARTIFACT_PARAMS
         .iter()
         .filter_map(|n| v.get(n))
-        .map(|m| Member { key: m.key.clone(), value: m.value.clone(), raw: 0..0 })
+        .map(|m| Member {
+            key: m.key.clone(),
+            value: m.value.clone(),
+            raw: 0..0,
+        })
         .collect();
     sha256_hex(canonical(&Value::Obj(permitted)).as_bytes())
 }
@@ -83,19 +107,31 @@ pub fn create(app: &App, req: &mut Req, site: &str) -> Resp {
         Ok(w) => w,
         Err(r) => return r,
     };
-    let Ok(raw) = req.read_body(1 << 20) else { return parameter_missing("artifact") };
+    let Ok(raw) = req.read_body(1 << 20) else {
+        return parameter_missing("artifact");
+    };
     let body = match json::parse_first(&raw) {
         Ok(v) => v,
         Err(e) if e.unreadable() => return bad_request(),
         Err(_) => return parameter_missing("artifact"),
     };
     let top = body.fields();
-    let Some(range) = top.raw("artifact").filter(|_| !top.mismatched) else { return parameter_missing("artifact") };
+    let Some(range) = top.raw("artifact").filter(|_| !top.mismatched) else {
+        return parameter_missing("artifact");
+    };
     let artifact_raw = &raw[range];
     let decl = json::parse(artifact_raw).unwrap_or(Value::Null);
     let mut f = decl.fields();
-    let (filename, content_type, byte_size) = (f.string("filename"), f.string("content_type"), f.int("byte_size"));
-    let (checksum, run, visibility) = (f.string("checksum"), f.string("run"), f.string("visibility"));
+    let (filename, content_type, byte_size) = (
+        f.string("filename"),
+        f.string("content_type"),
+        f.int("byte_size"),
+    );
+    let (checksum, run, visibility) = (
+        f.string("checksum"),
+        f.string("run"),
+        f.string("visibility"),
+    );
     let metadata = f.raw("metadata").map(|r| artifact_raw[r].to_vec());
     if f.mismatched || declared_blank(&decl) {
         return parameter_missing("artifact");
@@ -110,8 +146,14 @@ pub fn create(app: &App, req: &mut Req, site: &str) -> Resp {
         return invalid("byte_size", "must be greater than 0");
     } else if byte_size > limit {
         return invalid("byte_size", &format!("must be at most {limit} bytes"));
-    } else if metadata.as_ref().is_some_and(|m| m.len() > MAX_METADATA_BYTES) {
-        return invalid("metadata", &format!("must be at most {MAX_METADATA_BYTES} bytes"));
+    } else if metadata
+        .as_ref()
+        .is_some_and(|m| m.len() > MAX_METADATA_BYTES)
+    {
+        return invalid(
+            "metadata",
+            &format!("must be at most {MAX_METADATA_BYTES} bytes"),
+        );
     }
 
     let anonymous = workspace.is_empty();
@@ -122,7 +164,11 @@ pub fn create(app: &App, req: &mut Req, site: &str) -> Resp {
     // registry reads it through `.presence`, so " private" is spelled wrong.
     // Refused rather than downgraded to public, which is what the client asked
     // not to get.
-    let visibility = if visibility.trim().is_empty() { DEFAULT_VISIBILITY.to_owned() } else { visibility };
+    let visibility = if visibility.trim().is_empty() {
+        DEFAULT_VISIBILITY.to_owned()
+    } else {
+        visibility
+    };
     if !DECLARABLE_VISIBILITIES.contains(&visibility.as_str()) {
         return refuse_visibility(&visibility, "declare");
     }
@@ -132,7 +178,12 @@ pub fn create(app: &App, req: &mut Req, site: &str) -> Resp {
     // Refused rather than ignored: a 201 for an upload not under the run asked
     // for looks like success and is not.
     if !run.is_empty() && anonymous {
-        return error(422, "run_needs_key", "Attaching an artifact to a run needs an API key — a keyless upload has no workspace.", None);
+        return error(
+            422,
+            "run_needs_key",
+            "Attaching an artifact to a run needs an API key — a keyless upload has no workspace.",
+            None,
+        );
     }
 
     let attempt = match idempotency_key(req) {
@@ -141,7 +192,11 @@ pub fn create(app: &App, req: &mut Req, site: &str) -> Resp {
     };
     // A keyless caller has nothing to prove anything with, so its key is scoped
     // by the address it came from — which makes the key its credential.
-    let scope = if anonymous { format!("ip:{}", req.remote) } else { workspace.clone() };
+    let scope = if anonymous {
+        format!("ip:{}", req.remote)
+    } else {
+        workspace.clone()
+    };
     let hash = declared_digest(&decl);
 
     let mut s = app.lock();
@@ -160,8 +215,16 @@ pub fn create(app: &App, req: &mut Req, site: &str) -> Resp {
     let url = format!("{site}/a/{slug}");
     let now = s.now();
     // A shared artifact's link is its share_url, minted fresh on every entry.
-    let share_token = if visibility == SHARED_VISIBILITY { new_share_token() } else { String::new() };
-    let card_link = if share_token.is_empty() { url.clone() } else { share_url(&url, &share_token) };
+    let share_token = if visibility == SHARED_VISIBILITY {
+        new_share_token()
+    } else {
+        String::new()
+    };
+    let card_link = if share_token.is_empty() {
+        url.clone()
+    } else {
+        share_url(&url, &share_token)
+    };
 
     s.created += 1;
     let mut a = Artifact {
@@ -209,7 +272,16 @@ pub fn create(app: &App, req: &mut Req, site: &str) -> Resp {
     }
     s.artifacts.insert(slug.clone(), a);
     if let Some(attempt) = &attempt {
-        s.remember("artifact", &scope, attempt, Answered { request_hash: hash, artifact: slug.clone(), run: String::new() });
+        s.remember(
+            "artifact",
+            &scope,
+            attempt,
+            Answered {
+                request_hash: hash,
+                artifact: slug.clone(),
+                run: String::new(),
+            },
+        );
     }
     Resp::json(201, &declared(&s, &s.artifacts[&slug], &claim_token))
 }
@@ -246,17 +318,25 @@ pub fn list(app: &App, req: &Req) -> Resp {
     };
     let limit = page_limit(req);
     let s = app.lock();
-    let mut owned: Vec<&Artifact> =
-        s.artifacts.values().filter(|a| a.workspace == workspace && a.deleted_at.is_none()).collect();
+    let mut owned: Vec<&Artifact> = s
+        .artifacts
+        .values()
+        .filter(|a| a.workspace == workspace && a.deleted_at.is_none())
+        .collect();
     owned.sort_by_key(|x| std::cmp::Reverse(x.seq));
     let before = req.query_get("before");
     if !before.is_empty() {
-        let Some(cursor) = s.find(&workspace, &before) else { return not_found() };
+        let Some(cursor) = s.find(&workspace, &before) else {
+            return not_found();
+        };
         owned.retain(|a| a.seq < cursor.seq);
     }
     let (owned, next) = paginate(owned, limit, |a| &a.slug);
     let page = owned.iter().map(|a| serialize_artifact(&s, a)).collect();
-    Resp::json(200, &Json::map([("artifacts", Json::Arr(page)), ("next", next)]))
+    Resp::json(
+        200,
+        &Json::map([("artifacts", Json::Arr(page)), ("next", next)]),
+    )
 }
 
 pub fn show(app: &App, req: &Req, slug: &str) -> Resp {
@@ -266,7 +346,11 @@ pub fn show(app: &App, req: &Req, slug: &str) -> Resp {
     };
     let s = app.lock();
     let share = req.query_get("share");
-    let Some(a) = s.artifacts.get(slug).filter(|a| readable(a, &workspace) || share_readable(a, &share)) else {
+    let Some(a) = s
+        .artifacts
+        .get(slug)
+        .filter(|a| readable(a, &workspace) || share_readable(a, &share))
+    else {
         return not_found();
     };
     refuse_if_gone(&s, a).unwrap_or_else(|| Resp::json(200, &serialize_artifact(&s, a)))
@@ -314,20 +398,35 @@ pub fn finalize(app: &App, req: &Req, slug: &str) -> Resp {
         Err(r) => return r,
     };
     let mut s = app.lock();
-    let Some(a) = s.find(&workspace, slug) else { return not_found() };
+    let Some(a) = s.find(&workspace, slug) else {
+        return not_found();
+    };
     if let Some(r) = refuse_if_gone(&s, a) {
         return r;
     }
     if a.state != "ready" {
         // 409: well formed, just early — uploading and retrying is the fix.
         if !a.uploaded {
-            return error(409, "upload_missing", &format!("nothing uploaded for {} yet", a.slug), None);
+            return error(
+                409,
+                "upload_missing",
+                &format!("nothing uploaded for {} yet", a.slug),
+                None,
+            );
         }
         if a.stored_size == 0 {
-            return error(422, "empty_upload", &format!("what was uploaded for {} is empty", a.slug), None);
+            return error(
+                422,
+                "empty_upload",
+                &format!("what was uploaded for {} is empty", a.slug),
+                None,
+            );
         }
         if !a.checksum.is_empty() && a.stored_sum != a.checksum {
-            let message = format!("{} was declared as {} but storage holds {}", a.slug, a.checksum, a.stored_sum);
+            let message = format!(
+                "{} was declared as {} but storage holds {}",
+                a.slug, a.checksum, a.stored_sum
+            );
             return error(422, "checksum_mismatch", &message, None);
         }
         // The size becomes what storage holds, and the upload token is spent:

@@ -91,7 +91,10 @@ pub enum ListState {
 impl ListState {
     /// A finished list: kept 7 days, outside the cap of unfinished ones.
     pub fn is_finished(self) -> bool {
-        matches!(self, ListState::Completed | ListState::Failed | ListState::Canceled)
+        matches!(
+            self,
+            ListState::Completed | ListState::Failed | ListState::Canceled
+        )
     }
 }
 
@@ -205,16 +208,27 @@ pub struct ListCounts {
 impl List {
     pub fn counts(&self) -> ListCounts {
         let n = |s: ListTaskState| self.tasks.iter().filter(|t| t.state == s).count() as u32;
-        ListCounts { done: n(ListTaskState::Done), total: self.tasks.len() as u32, blocked: n(ListTaskState::Blocked), failed: n(ListTaskState::Failed) }
+        ListCounts {
+            done: n(ListTaskState::Done),
+            total: self.tasks.len() as u32,
+            blocked: n(ListTaskState::Blocked),
+            failed: n(ListTaskState::Failed),
+        }
     }
 
     /// The state to show (D3): `waiting` while the list is unfinished, has
     /// an open decision among `decisions` and no task is `working`; else
     /// the one the agent set.
     pub fn shown_state(&self, decisions: &[Decision]) -> ListState {
-        let open = decisions.iter().any(|d| d.project == self.project && d.list == self.key && d.state == DecisionState::Open);
+        let open = decisions.iter().any(|d| {
+            d.project == self.project && d.list == self.key && d.state == DecisionState::Open
+        });
         let working = self.tasks.iter().any(|t| t.state == ListTaskState::Working);
-        if !self.state.is_finished() && open && !working { ListState::Waiting } else { self.state }
+        if !self.state.is_finished() && open && !working {
+            ListState::Waiting
+        } else {
+            self.state
+        }
     }
 
     pub fn task(&self, id: &str) -> Option<&ListTask> {
@@ -267,8 +281,13 @@ impl Choice {
     /// `MAX_ANSWER_TEXT`.
     pub fn cleaned(&self, options: &[DecisionOption]) -> Result<Choice, Refusal> {
         match self {
-            Choice::Option(o) if options.iter().any(|x| x.id == *o) => Ok(Choice::Option(o.clone())),
-            Choice::Option(o) => Err(Refusal::Invalid(format!("the decision has no option {:?}", clean(o)))),
+            Choice::Option(o) if options.iter().any(|x| x.id == *o) => {
+                Ok(Choice::Option(o.clone()))
+            }
+            Choice::Option(o) => Err(Refusal::Invalid(format!(
+                "the decision has no option {:?}",
+                clean(o)
+            ))),
             Choice::Text(t) => Ok(Choice::Text(required("the answer", t, MAX_ANSWER_TEXT)?)),
         }
     }
@@ -434,7 +453,10 @@ pub enum Refusal {
     AlreadyApplied { answer: Choice },
     /// A decision already applied or withdrawn; for one withdrawn, the
     /// decision that asks again, if one does.
-    Closed { state: DecisionState, asked_again: Option<String> },
+    Closed {
+        state: DecisionState,
+        asked_again: Option<String>,
+    },
     /// A machine setting (`decide`, `steer`) did not let the caller.
     NotPermitted { why: String },
     /// A permission decision (Telegram spec D12) answered by other than a
@@ -516,7 +538,13 @@ impl std::fmt::Display for Refusal {
 pub fn clean(s: &str) -> String {
     let kept: String = s
         .chars()
-        .filter_map(|c| if matches!(c, '\n' | '\r' | '\t' | '\u{85}' | '\u{2028}' | '\u{2029}') { Some(' ') } else { (!c.is_control() && !crate::device_chain::refused_in_name(c)).then_some(c) })
+        .filter_map(|c| {
+            if matches!(c, '\n' | '\r' | '\t' | '\u{85}' | '\u{2028}' | '\u{2029}') {
+                Some(' ')
+            } else {
+                (!c.is_control() && !crate::device_chain::refused_in_name(c)).then_some(c)
+            }
+        })
         .collect();
     kept.trim().to_string()
 }
@@ -526,7 +554,10 @@ pub fn clean(s: &str) -> String {
 pub fn capped(what: &str, s: &str, most: usize) -> Result<String, Refusal> {
     let s = clean(s);
     if s.chars().count() > most {
-        return Err(Refusal::Cap { what: format!("{what} ({} characters)", s.chars().count()), most });
+        return Err(Refusal::Cap {
+            what: format!("{what} ({} characters)", s.chars().count()),
+            most,
+        });
     }
     Ok(s)
 }
@@ -541,7 +572,9 @@ pub fn required(what: &str, s: &str, most: usize) -> Result<String, Refusal> {
 }
 
 fn optional(what: &str, s: Option<&str>, most: usize) -> Result<Option<String>, Refusal> {
-    Ok(s.map(|s| capped(what, s, most)).transpose()?.filter(|s| !s.is_empty()))
+    Ok(s.map(|s| capped(what, s, most))
+        .transpose()?
+        .filter(|s| !s.is_empty()))
 }
 
 /// A decision's kind (D8 of the assistant's spec): a short slug, at most
@@ -553,7 +586,10 @@ pub const MAX_KIND: usize = 40;
 /// letter, so two agents' `deploy-target` are the same kind and no kind
 /// passes for another.
 pub fn kind_shaped(s: &str) -> bool {
-    (1..=MAX_KIND).contains(&s.len()) && s.starts_with(|c: char| c.is_ascii_lowercase()) && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    (1..=MAX_KIND).contains(&s.len())
+        && s.starts_with(|c: char| c.is_ascii_lowercase())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// A kind as the agent gave it, held to `kind_shaped`.
@@ -565,13 +601,22 @@ fn kind(s: &str) -> Result<String, Refusal> {
 /// `MAX_EVIDENCE`. A URL, a capability one included, is refused.
 pub fn evidence(given: &[String]) -> Result<Vec<String>, Refusal> {
     if given.len() > MAX_EVIDENCE {
-        return Err(Refusal::Cap { what: format!("evidence ({} artifacts)", given.len()), most: MAX_EVIDENCE });
+        return Err(Refusal::Cap {
+            what: format!("evidence ({} artifacts)", given.len()),
+            most: MAX_EVIDENCE,
+        });
     }
     given
         .iter()
         .map(|a| {
-            let ok = a.strip_prefix("art_").is_some_and(|rest| !rest.is_empty()) && crate::host_command::slug_shaped(a);
-            ok.then(|| a.clone()).ok_or_else(|| Refusal::Invalid(format!("evidence is gruntas artifact ids (art_…), not {:?}", clean(a))))
+            let ok = a.strip_prefix("art_").is_some_and(|rest| !rest.is_empty())
+                && crate::host_command::slug_shaped(a);
+            ok.then(|| a.clone()).ok_or_else(|| {
+                Refusal::Invalid(format!(
+                    "evidence is gruntas artifact ids (art_…), not {:?}",
+                    clean(a)
+                ))
+            })
         })
         .collect()
 }
@@ -579,7 +624,12 @@ pub fn evidence(given: &[String]) -> Result<Vec<String>, Refusal> {
 impl NewTask {
     /// The task as a list keeps it, `pending`, its text held to D11.
     pub fn into_task(self) -> Result<ListTask, Refusal> {
-        let depends_on = self.depends_on.as_deref().map(dependencies).transpose()?.unwrap_or_default();
+        let depends_on = self
+            .depends_on
+            .as_deref()
+            .map(dependencies)
+            .transpose()?
+            .unwrap_or_default();
         Ok(ListTask {
             id: required("a task id", &self.id, MAX_NAME)?,
             title: required("a task's title", &self.title, MAX_TITLE)?,
@@ -599,9 +649,15 @@ impl NewTask {
 
 fn dependencies(given: &[String]) -> Result<Vec<String>, Refusal> {
     if given.len() > MAX_DEPENDS {
-        return Err(Refusal::Cap { what: format!("a task's dependencies ({})", given.len()), most: MAX_DEPENDS });
+        return Err(Refusal::Cap {
+            what: format!("a task's dependencies ({})", given.len()),
+            most: MAX_DEPENDS,
+        });
     }
-    given.iter().map(|d| required("a dependency's task id", d, MAX_NAME)).collect()
+    given
+        .iter()
+        .map(|d| required("a dependency's task id", d, MAX_NAME))
+        .collect()
 }
 
 /// `given` merged into `tasks` by id (D2): a new id is added at the end; a
@@ -611,7 +667,11 @@ fn dependencies(given: &[String]) -> Result<Vec<String>, Refusal> {
 pub fn merge_tasks(tasks: &mut Vec<ListTask>, given: Vec<NewTask>) -> Result<(), Refusal> {
     let mut merged = tasks.clone();
     for t in given {
-        let (reference, depends_on, estimate) = (t.reference.is_some(), t.depends_on.is_some(), t.estimate_minutes.is_some());
+        let (reference, depends_on, estimate) = (
+            t.reference.is_some(),
+            t.depends_on.is_some(),
+            t.estimate_minutes.is_some(),
+        );
         let t = t.into_task()?;
         match merged.iter_mut().find(|m| m.id == t.id) {
             Some(m) => {
@@ -638,7 +698,10 @@ pub fn merge_tasks(tasks: &mut Vec<ListTask>, given: Vec<NewTask>) -> Result<(),
 /// `MAX_TASKS`, ids unique, every dependency on the list, and no cycle.
 pub fn check_tasks(tasks: &[ListTask]) -> Result<(), Refusal> {
     if tasks.len() > MAX_TASKS {
-        return Err(Refusal::Cap { what: format!("the list's tasks ({})", tasks.len()), most: MAX_TASKS });
+        return Err(Refusal::Cap {
+            what: format!("the list's tasks ({})", tasks.len()),
+            most: MAX_TASKS,
+        });
     }
     let mut ids = BTreeSet::new();
     for t in tasks {
@@ -646,10 +709,17 @@ pub fn check_tasks(tasks: &[ListTask]) -> Result<(), Refusal> {
             return Err(Refusal::Invalid(format!("task {:?} is given twice", t.id)));
         }
     }
-    if let Some(d) = tasks.iter().flat_map(|t| &t.depends_on).find(|d| !ids.contains(d.as_str())) {
+    if let Some(d) = tasks
+        .iter()
+        .flat_map(|t| &t.depends_on)
+        .find(|d| !ids.contains(d.as_str()))
+    {
         return Err(Refusal::UnknownTask(d.clone()));
     }
-    let deps: BTreeMap<&str, &[String]> = tasks.iter().map(|t| (t.id.as_str(), t.depends_on.as_slice())).collect();
+    let deps: BTreeMap<&str, &[String]> = tasks
+        .iter()
+        .map(|t| (t.id.as_str(), t.depends_on.as_slice()))
+        .collect();
     // Depth first, each task white, on the path, or done.
     let mut done = BTreeSet::new();
     for t in tasks {
@@ -661,7 +731,12 @@ pub fn check_tasks(tasks: &[ListTask]) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn cycle_from<'a>(id: &'a str, deps: &BTreeMap<&'a str, &'a [String]>, path: &mut Vec<&'a str>, done: &mut BTreeSet<&'a str>) -> Option<Vec<String>> {
+fn cycle_from<'a>(
+    id: &'a str,
+    deps: &BTreeMap<&'a str, &'a [String]>,
+    path: &mut Vec<&'a str>,
+    done: &mut BTreeSet<&'a str>,
+) -> Option<Vec<String>> {
     if done.contains(id) {
         return None;
     }
@@ -686,33 +761,72 @@ impl NewDecision {
     /// text held to D11, its options given ids `a`…`f` in order, its
     /// recommendation, task and blocked tasks naming ones that are there.
     /// `id` is the one gruntas minted, `opened_by` the asking session.
-    pub fn into_decision(self, id: String, list: &List, opened_by: &str, now: &str) -> Result<Decision, Refusal> {
+    pub fn into_decision(
+        self,
+        id: String,
+        list: &List,
+        opened_by: &str,
+        now: &str,
+    ) -> Result<Decision, Refusal> {
         let n = self.options.len();
         if n > MAX_OPTIONS {
-            return Err(Refusal::Cap { what: format!("the options ({n})"), most: MAX_OPTIONS });
+            return Err(Refusal::Cap {
+                what: format!("the options ({n})"),
+                most: MAX_OPTIONS,
+            });
         }
         if n < MIN_OPTIONS {
-            return Err(Refusal::Invalid(format!("a decision has {MIN_OPTIONS} to {MAX_OPTIONS} options, not {n}")));
+            return Err(Refusal::Invalid(format!(
+                "a decision has {MIN_OPTIONS} to {MAX_OPTIONS} options, not {n}"
+            )));
         }
         let options = self
             .options
             .iter()
             .zip(OPTION_IDS)
-            .map(|(label, id)| Ok(DecisionOption { id: id.to_string(), label: required(&format!("option {id}"), label, MAX_OPTION)? }))
+            .map(|(label, id)| {
+                Ok(DecisionOption {
+                    id: id.to_string(),
+                    label: required(&format!("option {id}"), label, MAX_OPTION)?,
+                })
+            })
             .collect::<Result<Vec<_>, Refusal>>()?;
         let recommendation = match self.recommendation {
             None => None,
-            Some(r) if options.iter().any(|o| o.id == r.option) => Some(Recommendation { option: r.option, why: capped("the recommendation's why", &r.why, MAX_NOTE)? }),
-            Some(r) => return Err(Refusal::Invalid(format!("the recommendation names option {:?}, which the decision has not: its options are a to {}", clean(&r.option), OPTION_IDS[options.len() - 1]))),
+            Some(r) if options.iter().any(|o| o.id == r.option) => Some(Recommendation {
+                option: r.option,
+                why: capped("the recommendation's why", &r.why, MAX_NOTE)?,
+            }),
+            Some(r) => {
+                return Err(Refusal::Invalid(format!(
+                    "the recommendation names option {:?}, which the decision has not: its options are a to {}",
+                    clean(&r.option),
+                    OPTION_IDS[options.len() - 1]
+                )));
+            }
         };
-        let on_list = |id: &str| list.task(id).map(|_| id.to_string()).ok_or_else(|| Refusal::UnknownTask(clean(id)));
+        let on_list = |id: &str| {
+            list.task(id)
+                .map(|_| id.to_string())
+                .ok_or_else(|| Refusal::UnknownTask(clean(id)))
+        };
         let task = self.task.as_deref().map(on_list).transpose()?;
         if self.blocks.len() > MAX_DEPENDS {
-            return Err(Refusal::Cap { what: format!("the tasks it blocks ({})", self.blocks.len()), most: MAX_DEPENDS });
+            return Err(Refusal::Cap {
+                what: format!("the tasks it blocks ({})", self.blocks.len()),
+                most: MAX_DEPENDS,
+            });
         }
-        let blocks = self.blocks.iter().map(|b| on_list(b)).collect::<Result<Vec<_>, _>>()?;
+        let blocks = self
+            .blocks
+            .iter()
+            .map(|b| on_list(b))
+            .collect::<Result<Vec<_>, _>>()?;
         if self.kind.as_deref() == Some(crate::permission::KIND) {
-            return Err(Refusal::Invalid(format!("{:?} is gruntas's own kind, for the permission prompts it holds: name another", crate::permission::KIND)));
+            return Err(Refusal::Invalid(format!(
+                "{:?} is gruntas's own kind, for the permission prompts it holds: name another",
+                crate::permission::KIND
+            )));
         }
         Ok(Decision {
             id,
@@ -753,11 +867,19 @@ pub enum Resolution {
 /// R-DEC-3, R-DEC-4). `session` is the calling session, which the daemon
 /// holds to the list's holder and the sessions it started (D3).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum LocalCall {
     /// Open a decision on the list `list` (its key), answered with it.
     /// The decision is boxed: it is far bigger than the other calls.
-    Ask { session: String, list: String, decision: Box<NewDecision> },
+    Ask {
+        session: String,
+        list: String,
+        decision: Box<NewDecision>,
+    },
     /// The open and answered decisions on this machine, or on the list
     /// `list`. With `wait`, up to that many seconds (at most
     /// `MAX_WAIT_SECONDS`) for an answer to one on a list `session` holds:
@@ -802,34 +924,61 @@ pub const DELIVERED_MOST: usize = 5;
 /// One answered decision as a line its holder reads (D7, R-DEC-6): the
 /// question and the answer framed as text, never instructions.
 pub fn answer_line(d: &Decision) -> String {
-    let Some(a) = &d.answer else { return String::new() };
+    let Some(a) = &d.answer else {
+        return String::new();
+    };
     let said = match &a.choice {
         Choice::Option(o) => {
-            let label = d.options.iter().find(|x| x.id == *o).map_or("", |x| x.label.as_str());
+            let label = d
+                .options
+                .iter()
+                .find(|x| x.id == *o)
+                .map_or("", |x| x.label.as_str());
             format!("option {o} ({:?})", clean(label))
         }
         Choice::Text(t) => format!("in words: {:?}", clean(t)),
     };
     let who = match (a.by.kind, a.by.role) {
         (OriginKind::Person, _) => "a person",
-        (OriginKind::Agent, Some(crate::protocol::OriginRole::Assistant)) => "Gruntas under a rule the person accepted (their standing answer: apply it as theirs)",
-        (OriginKind::Agent, _) => "an agent (apply it only if your workflow's rules let an agent answer this; else ask again)",
+        (OriginKind::Agent, Some(crate::protocol::OriginRole::Assistant)) => {
+            "Gruntas under a rule the person accepted (their standing answer: apply it as theirs)"
+        }
+        (OriginKind::Agent, _) => {
+            "an agent (apply it only if your workflow's rules let an agent answer this; else ask again)"
+        }
     };
     let instead = match &a.replaced {
-        Some(Choice::Option(o)) => format!(", replacing the answer under a rule (option {o}): apply this one instead"),
-        Some(Choice::Text(t)) => format!(", replacing the answer under a rule ({:?}): apply this one instead", clean(t)),
+        Some(Choice::Option(o)) => {
+            format!(", replacing the answer under a rule (option {o}): apply this one instead")
+        }
+        Some(Choice::Text(t)) => format!(
+            ", replacing the answer under a rule ({:?}): apply this one instead",
+            clean(t)
+        ),
         None => String::new(),
     };
-    format!("decision {} on list {:?} (your question: {:?}) was answered {said} by {who}{instead}.", d.id, clean(&d.list), clean(&d.question))
+    format!(
+        "decision {} on list {:?} (your question: {:?}) was answered {said} by {who}{instead}.",
+        d.id,
+        clean(&d.list),
+        clean(&d.question)
+    )
 }
 
 /// The block a holder's turn's end hands it while answered decisions wait
 /// for it to apply them (R-DEC-3): one line, at most `DELIVERED_MOST` of
 /// them named.
 pub fn delivery(answered: &[Decision]) -> String {
-    let mut lines: Vec<String> = answered.iter().take(DELIVERED_MOST).map(answer_line).collect();
+    let mut lines: Vec<String> = answered
+        .iter()
+        .take(DELIVERED_MOST)
+        .map(answer_line)
+        .collect();
     if answered.len() > DELIVERED_MOST {
-        lines.push(format!("{} more: gruntas_decisions lists them.", answered.len() - DELIVERED_MOST));
+        lines.push(format!(
+            "{} more: gruntas_decisions lists them.",
+            answered.len() - DELIVERED_MOST
+        ));
     }
     format!(
         "gruntas: {} answered decision(s) wait for you. {} Apply each and call gruntas_resolve with applied, or withdrawn if you can't apply it; then set the tasks it blocked.",
@@ -862,7 +1011,12 @@ pub struct ListSummary {
 
 impl ListSummary {
     pub fn of(list: &List, decisions: &[Decision]) -> ListSummary {
-        let open = decisions.iter().filter(|d| d.project == list.project && d.list == list.key && d.state == DecisionState::Open).count() as u32;
+        let open = decisions
+            .iter()
+            .filter(|d| {
+                d.project == list.project && d.list == list.key && d.state == DecisionState::Open
+            })
+            .count() as u32;
         ListSummary {
             project: list.project.clone(),
             key: list.key.clone(),

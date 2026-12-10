@@ -45,20 +45,27 @@ use crate::assistant::ledger::{Ledger, Ledgered};
 use crate::assistant::repo::{Ask, Repository};
 use crate::assistant::rules::Rules;
 use crate::assistant::shadow::{Shadow, Writer};
-use crate::assistant::{caps, keep, status, Adapter, Inputs, OpenDecision, RunError, RunKind, Runner, Tools, RUN_LIMIT};
+use crate::assistant::{
+    Adapter, Inputs, OpenDecision, RUN_LIMIT, RunError, RunKind, Runner, Tools, caps, keep, status,
+};
 use crate::engine::BoxFuture;
 use gruntas_client::assistant::basis::Cites;
 use gruntas_client::assistant::designation::{lease_lapses, pause_lifted};
-use gruntas_client::assistant::{plans, tool, AssistantRecord, Designation, FollowUp, FollowUpOn, Notebook, RecordStore, Step, MAX_FOLLOW_UPS};
+use gruntas_client::assistant::{
+    AssistantRecord, Designation, FollowUp, FollowUpOn, MAX_FOLLOW_UPS, Notebook, RecordStore,
+    Step, plans, tool,
+};
 use gruntas_client::device_chain::Chain;
 use gruntas_client::e2e::{DeviceId, SigningKey};
 use gruntas_client::host_command::{ChangesSince, HostAnswer, HostCommand, ListsQuery};
-use gruntas_client::lists::{clean, kind_shaped, required, DecisionState, ListsPage, MAX_NAME, MAX_NOTE};
+use gruntas_client::lists::{
+    DecisionState, ListsPage, MAX_NAME, MAX_NOTE, clean, kind_shaped, required,
+};
 use gruntas_client::ring::Class;
 use gruntas_client::user_key::UserKeys;
-use jiff::tz::TimeZone;
 use jiff::Timestamp;
-use serde_json::{json, Value};
+use jiff::tz::TimeZone;
+use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -177,7 +184,11 @@ pub struct World<'a> {
 
 impl<'a> World<'a> {
     fn reader(&self) -> Reader<'a> {
-        Reader { person: self.person, keys: self.keys, chain: self.chain }
+        Reader {
+            person: self.person,
+            keys: self.keys,
+            chain: self.chain,
+        }
     }
 }
 
@@ -216,7 +227,19 @@ impl Designated {
     /// For the device `me`, its records kept in `home` (`Keeper::new`),
     /// telling the time in `tz` (the system's).
     pub fn new(me: DeviceId, home: Option<PathBuf>, tz: TimeZone) -> Designated {
-        Designated { me, keeper: Keeper::new(me, home.clone()), home, tz, triggers: None, online: None, adopted: None, limit: RUN_LIMIT, answered: HashSet::new(), stop: None, said: HashSet::new() }
+        Designated {
+            me,
+            keeper: Keeper::new(me, home.clone()),
+            home,
+            tz,
+            triggers: None,
+            online: None,
+            adopted: None,
+            limit: RUN_LIMIT,
+            answered: HashSet::new(),
+            stop: None,
+            said: HashSet::new(),
+        }
     }
 
     /// Stopping when `stop` is set, between one run and the next.
@@ -250,8 +273,14 @@ impl Designated {
             }
             return Vec::new();
         }
-        let record = self.keeper.assistant().map(|o| o.record.clone()).unwrap_or_default();
-        let Some(d) = designated(&record, &self.me, now).cloned() else { return Vec::new() };
+        let record = self
+            .keeper
+            .assistant()
+            .map(|o| o.record.clone())
+            .unwrap_or_default();
+        let Some(d) = designated(&record, &self.me, now).cloned() else {
+            return Vec::new();
+        };
         let notebook = self.notebook();
         // Adopted from the previous designation, and not yet written under
         // this one: its ledger continues here (D4).
@@ -267,12 +296,18 @@ impl Designated {
                 Ok(_) => self.adopted = Some(head),
                 Err(e) => {
                     // No run without its ledger.
-                    self.say(format!("the previous machine's ledger could not be continued here: {e}"));
+                    self.say(format!(
+                        "the previous machine's ledger could not be continued here: {e}"
+                    ));
                     return Vec::new();
                 }
             }
         }
-        if notebook.pause.as_ref().is_some_and(|p| pause_lifted(p, &record)) {
+        if notebook
+            .pause
+            .as_ref()
+            .is_some_and(|p| pause_lifted(p, &record))
+        {
             self.write(w, now, |n| {
                 if n.pause.as_ref().is_some_and(|p| pause_lifted(p, &record)) {
                     caps::resume(n);
@@ -282,16 +317,33 @@ impl Designated {
         let mut online = w.fleet.online();
         online.iter_mut().for_each(|m| m.make_ascii_lowercase());
         online.sort();
-        let mut reach = Reach { fleet: w.fleet, reach: d.reach.clone(), online: online.clone(), me: self.me.to_string() };
+        let mut reach = Reach {
+            fleet: w.fleet,
+            reach: d.reach.clone(),
+            online: online.clone(),
+            me: self.me.to_string(),
+        };
         self.carry_out(w, &record, &reach, now);
-        let triggers = self.triggers.get_or_insert_with(|| Triggers::load(w.dir, self.tz.clone()));
+        let triggers = self
+            .triggers
+            .get_or_insert_with(|| Triggers::load(w.dir, self.tz.clone()));
         if self.online.as_ref().is_some_and(|o| *o != online) {
             triggers.presence_changed();
         }
         self.online = Some(online);
         let mut queue = Queue::default();
-        let follow_ups = self.keeper.notebook().map(|o| o.record.follow_ups.clone()).unwrap_or_default();
-        triggers.tick(now, record.brief_time().unwrap_or(&d.brief), &follow_ups, &reach, &mut queue);
+        let follow_ups = self
+            .keeper
+            .notebook()
+            .map(|o| o.record.follow_ups.clone())
+            .unwrap_or_default();
+        triggers.tick(
+            now,
+            record.brief_time().unwrap_or(&d.brief),
+            &follow_ups,
+            &reach,
+            &mut queue,
+        );
         triggers.asked(now, record.brief_asked.as_deref(), &mut queue);
         triggers.wrap(now, record.wrap_at.as_deref(), &mut queue);
         let seen = triggers.take_seen();
@@ -299,7 +351,11 @@ impl Designated {
             let changes: Vec<_> = seen.iter().map(|c| c.change.clone()).collect();
             self.write(w, now, |n| status::changed(n, &changes));
             // A run takes the decisions in itself, just before it starts.
-            if queue.0.is_empty() && seen.iter().any(|c| c.change.list.as_ref().is_some_and(|l| l.decision.is_some())) {
+            if queue.0.is_empty()
+                && seen
+                    .iter()
+                    .any(|c| c.change.list.as_ref().is_some_and(|l| l.decision.is_some()))
+            {
                 let all = reach.decisions();
                 self.observe(w, now, &all);
             }
@@ -311,7 +367,9 @@ impl Designated {
             // move, an `off`, a lapsed lease or records that did not read
             // start nothing more; a plan approved meanwhile is carried out.
             if nth > 0 {
-                let Some((r, nd)) = self.rejudge(w, now) else { break };
+                let Some((r, nd)) = self.rejudge(w, now) else {
+                    break;
+                };
                 (record, d) = (r, nd);
                 reach.reach = d.reach.clone();
                 self.carry_out(w, &record, &reach, now);
@@ -330,7 +388,12 @@ impl Designated {
     /// the daemon is stopping, they did not read, or this machine is no
     /// longer the designated one.
     fn rejudge(&mut self, w: &World<'_>, now: Timestamp) -> Option<(AssistantRecord, Designation)> {
-        if self.stop.as_ref().is_some_and(|s| s.load(std::sync::atomic::Ordering::SeqCst)) || !self.keeper.refresh(w.store, &w.reader()).is_empty() {
+        if self
+            .stop
+            .as_ref()
+            .is_some_and(|s| s.load(std::sync::atomic::Ordering::SeqCst))
+            || !self.keeper.refresh(w.store, &w.reader()).is_empty()
+        {
             return None;
         }
         let record = self.keeper.assistant()?.record.clone();
@@ -346,15 +409,24 @@ impl Designated {
     /// got no answer is sent again while the approval is in force: a target
     /// runs a step at most once, so one sent again is refused there, as is
     /// one sent again after a restart.
-    fn carry_out(&mut self, w: &World<'_>, record: &AssistantRecord, reach: &Reach<'_>, now: Timestamp) {
-        self.answered.retain(|(p, _)| record.plans.iter().any(|a| a.plan == *p));
+    fn carry_out(
+        &mut self,
+        w: &World<'_>,
+        record: &AssistantRecord,
+        reach: &Reach<'_>,
+        now: Timestamp,
+    ) {
+        self.answered
+            .retain(|(p, _)| record.plans.iter().any(|a| a.plan == *p));
         let notebook = self.notebook();
         let due: Vec<_> = record
             .plans
             .iter()
             .filter(|a| plans::in_force(record, &a.plan, now).is_some())
             .filter_map(|a| notebook.plans.iter().find(|p| p.id == a.plan).cloned())
-            .filter(|p| (0..p.steps.len() as u32).any(|i| !self.answered.contains(&(p.id.clone(), i))))
+            .filter(|p| {
+                (0..p.steps.len() as u32).any(|i| !self.answered.contains(&(p.id.clone(), i)))
+            })
             .collect();
         for plan in due {
             let _turn = scheduled_turn();
@@ -368,7 +440,10 @@ impl Designated {
             let (me, keeper, answered) = (self.me, &mut self.keeper, &self.answered);
             let mut in_force = || {
                 let _ = keeper.refresh(w.store, &w.reader());
-                keeper.assistant().is_some_and(|o| designated(&o.record, &me, now).is_some() && plans::in_force(&o.record, &plan.id, now).is_some())
+                keeper.assistant().is_some_and(|o| {
+                    designated(&o.record, &me, now).is_some()
+                        && plans::in_force(&o.record, &plan.id, now).is_some()
+                })
             };
             let mut send = |to: &DeviceId, c: HostCommand| -> super::plans::Answered {
                 let index = match &c {
@@ -382,7 +457,10 @@ impl Designated {
                 if answered.contains(&(plan.id.clone(), index)) {
                     Err((ANSWERED.into(), String::new()))
                 } else if !reach.reach.iter().any(|r| r.eq_ignore_ascii_case(&m)) {
-                    Err((NOT_IN_REACH.into(), format!("machine {m} is not one the assistant reaches")))
+                    Err((
+                        NOT_IN_REACH.into(),
+                        format!("machine {m} is not one the assistant reaches"),
+                    ))
                 } else if !reach.up(&m) {
                     Err((OFFLINE.into(), format!("machine {m} is offline")))
                 } else {
@@ -405,15 +483,48 @@ impl Designated {
                 // A step refused has failed: rung (the Telegram spec, D7).
                 // Not one refused as used: a step done before this daemon
                 // restarted, sent again since `answered` is not kept.
-                if outcome.starts_with("refused") && outcome != format!("refused: {}", gruntas_client::assistant::basis::BasisRefusal::Used.code()) {
-                    let item = crate::sync::rings::Item::PlanStep { plan: plan.id.clone(), step: s.index };
-                    let spoken = crate::sync::chat::plain(None, "Plan failed", &format!("Step {} of the plan failed: {}.", s.index + 1, outcome.trim_start_matches("refused: ")));
-                    if let Err(e) = crate::sync::rings::ring_saying(w.dir, Class::PlanFailed, 1, item, &format!("plan_failed:{}:{}", plan.id, s.index), now, Some(spoken)) {
+                if outcome.starts_with("refused")
+                    && outcome
+                        != format!(
+                            "refused: {}",
+                            gruntas_client::assistant::basis::BasisRefusal::Used.code()
+                        )
+                {
+                    let item = crate::sync::rings::Item::PlanStep {
+                        plan: plan.id.clone(),
+                        step: s.index,
+                    };
+                    let spoken = crate::sync::chat::plain(
+                        None,
+                        "Plan failed",
+                        &format!(
+                            "Step {} of the plan failed: {}.",
+                            s.index + 1,
+                            outcome.trim_start_matches("refused: ")
+                        ),
+                    );
+                    if let Err(e) = crate::sync::rings::ring_saying(
+                        w.dir,
+                        Class::PlanFailed,
+                        1,
+                        item,
+                        &format!("plan_failed:{}:{}", plan.id, s.index),
+                        now,
+                        Some(spoken),
+                    ) {
                         self.say(format!("a failed plan step was not rung: {e}"));
                     }
                 }
-                if let Err(e) = ledger.record(&plan.id, "planStep", &json!({ "plan": plan.id, "step": s.index + 1 }), &outcome, Timestamp::now()) {
-                    self.say(format!("a plan step's entry could not be written to the ledger: {e}"));
+                if let Err(e) = ledger.record(
+                    &plan.id,
+                    "planStep",
+                    &json!({ "plan": plan.id, "step": s.index + 1 }),
+                    &outcome,
+                    Timestamp::now(),
+                ) {
+                    self.say(format!(
+                        "a plan step's entry could not be written to the ledger: {e}"
+                    ));
                 }
             }
             let head = ledger.head();
@@ -422,12 +533,21 @@ impl Designated {
     }
 
     fn notebook(&self) -> Notebook {
-        self.keeper.notebook().map(|o| o.record.clone()).unwrap_or_default()
+        self.keeper
+            .notebook()
+            .map(|o| o.record.clone())
+            .unwrap_or_default()
     }
 
     /// The notebook changed by `change` and written; a failure said once.
     fn write(&mut self, w: &World<'_>, now: Timestamp, change: impl FnMut(&mut Notebook)) -> bool {
-        let written = Writer { keeper: &mut self.keeper, store: w.store, reader: w.reader(), signing: w.signing }.update(now, change);
+        let written = Writer {
+            keeper: &mut self.keeper,
+            store: w.store,
+            reader: w.reader(),
+            signing: w.signing,
+        }
+        .update(now, change);
         match written {
             Ok(_) => true,
             Err(p) => {
@@ -438,9 +558,17 @@ impl Designated {
     }
 
     fn observe(&mut self, w: &World<'_>, now: Timestamp, decisions: &[OpenDecision]) {
-        let observed = Writer { keeper: &mut self.keeper, store: w.store, reader: w.reader(), signing: w.signing }.observe(now, decisions);
+        let observed = Writer {
+            keeper: &mut self.keeper,
+            store: w.store,
+            reader: w.reader(),
+            signing: w.signing,
+        }
+        .observe(now, decisions);
         if let Err(p) = observed {
-            self.say(format!("the decisions answered were not taken into the notebook: {p}"));
+            self.say(format!(
+                "the decisions answered were not taken into the notebook: {p}"
+            ));
         }
     }
 
@@ -449,7 +577,16 @@ impl Designated {
     /// the schedule never starts one twice, so one left would only hold a
     /// place.
     #[allow(clippy::too_many_arguments)]
-    fn run(&mut self, w: &World<'_>, record: &AssistantRecord, d: &Designation, trigger: Trigger, nth: usize, reach: &Reach<'_>, now: Timestamp) -> Ran {
+    fn run(
+        &mut self,
+        w: &World<'_>,
+        record: &AssistantRecord,
+        d: &Designation,
+        trigger: Trigger,
+        nth: usize,
+        reach: &Reach<'_>,
+        now: Timestamp,
+    ) -> Ran {
         let (kind, by) = match &trigger {
             Trigger::Changes(_) => (RunKind::Triage, caps::Started::Changes),
             Trigger::Brief { .. } => (RunKind::Brief, caps::Started::Schedule),
@@ -480,27 +617,59 @@ impl Designated {
         });
         let started = match (counted, paused) {
             (false, _) => Err("the run was not counted, so it was not started".to_string()),
-            (true, Some(p)) => return Ran { trigger, kind, run: String::new(), ended: Err(p.to_string()) },
+            (true, Some(p)) => {
+                return Ran {
+                    trigger,
+                    kind,
+                    run: String::new(),
+                    ended: Err(p.to_string()),
+                };
+            }
             (true, None) => (w.adapter)(d).map_err(|e| e.to_string()),
         };
         let adapter = match started {
             Ok(a) => a,
             Err(why) => {
                 self.write(w, now, drop_follow_up);
-                return Ran { trigger, kind, run: String::new(), ended: Err(why) };
+                return Ran {
+                    trigger,
+                    kind,
+                    run: String::new(),
+                    ended: Err(why),
+                };
             }
         };
-        let open: Vec<OpenDecision> = all.into_iter().filter(|o| o.decision.state == DecisionState::Open).collect();
+        let open: Vec<OpenDecision> = all
+            .into_iter()
+            .filter(|o| o.decision.state == DecisionState::Open)
+            .collect();
         let notebook = self.notebook();
         let (changes, gaps) = match &trigger {
-            Trigger::Changes(batch) => (batch.iter().filter_map(|c| serde_json::to_value(c).ok()).collect(), Vec::new()),
+            Trigger::Changes(batch) => (
+                batch
+                    .iter()
+                    .filter_map(|c| serde_json::to_value(c).ok())
+                    .collect(),
+                Vec::new(),
+            ),
             Trigger::Brief { gaps } | Trigger::Asked { gaps } => (Vec::new(), gaps.clone()),
             Trigger::Wrap => (Vec::new(), Vec::new()),
             Trigger::FollowUp(f) => (vec![json!({ "followUp": f })], Vec::new()),
         };
-        let inputs = Inputs { decisions: open, changes, record: Some(record.clone()), notebook: Some(notebook.clone()), gaps, ..Inputs::default() };
+        let inputs = Inputs {
+            decisions: open,
+            changes,
+            record: Some(record.clone()),
+            notebook: Some(notebook.clone()),
+            gaps,
+            ..Inputs::default()
+        };
         // Named apart from the look's other runs, which share its time.
-        let nth = if nth == 0 { String::new() } else { format!("-{nth}") };
+        let nth = if nth == 0 {
+            String::new()
+        } else {
+            format!("-{nth}")
+        };
         let run = format!("{}-{}{nth}", word(kind), now.as_millisecond());
         // The ledger's head written while the turn is still held, so a run
         // after this one never has its head overwritten by this one's.
@@ -509,10 +678,17 @@ impl Designated {
             Ok(l) => l,
             Err(e) => {
                 self.write(w, now, drop_follow_up);
-                return Ran { trigger, kind, run: String::new(), ended: Err(format!("this machine's ledger could not be opened: {e}")) };
+                return Ran {
+                    trigger,
+                    kind,
+                    run: String::new(),
+                    ended: Err(format!("this machine's ledger could not be opened: {e}")),
+                };
             }
         };
-        let ended = self.serve(w, now, &ledger, &run, kind, &inputs, adapter, reach, record, &notebook);
+        let ended = self.serve(
+            w, now, &ledger, &run, kind, &inputs, adapter, reach, record, &notebook,
+        );
         let head = ledger.head();
         let id = format!("b{}{nth}", now.as_millisecond());
         let at = now.to_string();
@@ -527,32 +703,80 @@ impl Designated {
         // D7, D13); a brief the person asked for is answered where they
         // asked.
         let rung = match kind {
-            RunKind::Brief => Some((Class::Brief, "Brief", crate::sync::rings::Item::Brief { brief: id.clone() })),
-            RunKind::Wrap => Some((Class::Wrap, "Evening wrap", crate::sync::rings::Item::Wrap { wrap: id.clone() })),
+            RunKind::Brief => Some((
+                Class::Brief,
+                "Brief",
+                crate::sync::rings::Item::Brief { brief: id.clone() },
+            )),
+            RunKind::Wrap => Some((
+                Class::Wrap,
+                "Evening wrap",
+                crate::sync::rings::Item::Wrap { wrap: id.clone() },
+            )),
             _ => None,
         };
-        if let Some((class, label, item)) = rung.filter(|_| kept && ended.is_ok() && by == caps::Started::Schedule)
+        if let Some((class, label, item)) =
+            rung.filter(|_| kept && ended.is_ok() && by == caps::Started::Schedule)
             && let Err(e) = {
                 // Their full text, which the chat splits across messages (D8).
-                let spoken = ended.as_ref().ok().map(|end| crate::sync::chat::plain(None, label, &end.output));
-                crate::sync::rings::ring_saying(w.dir, class, 1, item, &format!("{}:{}:{id}", class.as_str(), self.me), now, spoken)
+                let spoken = ended
+                    .as_ref()
+                    .ok()
+                    .map(|end| crate::sync::chat::plain(None, label, &end.output));
+                crate::sync::rings::ring_saying(
+                    w.dir,
+                    class,
+                    1,
+                    item,
+                    &format!("{}:{}:{id}", class.as_str(), self.me),
+                    now,
+                    spoken,
+                )
             }
         {
             self.say(format!("the {} was not rung: {e}", word(kind)));
         }
-        Ran { trigger, kind, run, ended: ended.map(|e| e.output).map_err(|e| e.to_string()) }
+        Ran {
+            trigger,
+            kind,
+            run,
+            ended: ended.map(|e| e.output).map_err(|e| e.to_string()),
+        }
     }
 
     /// The run itself, its tools answered by `RunTools` through `ledger`.
     #[allow(clippy::too_many_arguments)]
-    fn serve(&self, w: &World<'_>, started: Timestamp, ledger: &Ledger, run: &str, kind: RunKind, inputs: &Inputs, adapter: Box<dyn Adapter>, reach: &Reach<'_>, record: &AssistantRecord, notebook: &Notebook) -> Result<crate::assistant::RunEnd, RunError> {
+    fn serve(
+        &self,
+        w: &World<'_>,
+        started: Timestamp,
+        ledger: &Ledger,
+        run: &str,
+        kind: RunKind,
+        inputs: &Inputs,
+        adapter: Box<dyn Adapter>,
+        reach: &Reach<'_>,
+        record: &AssistantRecord,
+        notebook: &Notebook,
+    ) -> Result<crate::assistant::RunEnd, RunError> {
         // Each tool writes the notebook through a keeper of its own: each
         // write re-reads what another wrote (`Keeper::update_notebook`).
-        let (mut ks, mut kr, mut kf) = (Keeper::new(self.me, self.home.clone()), Keeper::new(self.me, self.home.clone()), Keeper::new(self.me, self.home.clone()));
-        let writer = |k| Writer { keeper: k, store: w.store, reader: w.reader(), signing: w.signing };
+        let (mut ks, mut kr, mut kf) = (
+            Keeper::new(self.me, self.home.clone()),
+            Keeper::new(self.me, self.home.clone()),
+            Keeper::new(self.me, self.home.clone()),
+        );
+        let writer = |k| Writer {
+            keeper: k,
+            store: w.store,
+            reader: w.reader(),
+            signing: w.signing,
+        };
         let fleet = w.fleet;
         let send = Box::new(move |to: &DeviceId, c: HostCommand| fleet.ask(to, &c));
-        let ask = |machine: Option<String>, c: HostCommand| -> BoxFuture<'static, Result<HostAnswer, String>> {
+        let ask = |machine: Option<String>,
+                   c: HostCommand|
+         -> BoxFuture<'static, Result<HostAnswer, String>> {
             let answered = reach.owner_of(machine.as_deref(), &c);
             Box::pin(async move { answered })
         };
@@ -561,13 +785,28 @@ impl Designated {
             started,
             limit: self.limit,
             shadow: Shadow::new(&inputs.decisions, writer(&mut ks)),
-            rules: Rules::new(self.me, &inputs.decisions, writer(&mut kr), send).clocked(Timestamp::now, self.tz.clone()),
+            rules: Rules::new(self.me, &inputs.decisions, writer(&mut kr), send)
+                .clocked(Timestamp::now, self.tz.clone()),
             repository: Repository { ask },
             own: Mutex::new(writer(&mut kf)),
-            reads: Reads { reach, chain: w.chain, ledger_dir: w.dir, record, notebook, decisions: &inputs.decisions },
+            reads: Reads {
+                reach,
+                chain: w.chain,
+                ledger_dir: w.dir,
+                record,
+                notebook,
+                decisions: &inputs.decisions,
+            },
         };
-        let ledgered = Ledgered { ledger, run: run.to_string(), tools: &tools };
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| RunError::Failed(format!("no runtime for the run: {e}")))?;
+        let ledgered = Ledgered {
+            ledger,
+            run: run.to_string(),
+            tools: &tools,
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| RunError::Failed(format!("no runtime for the run: {e}")))?;
         runtime.block_on(Runner::limited(adapter, self.limit).run(kind, inputs, &ledgered))
     }
 
@@ -581,8 +820,14 @@ impl Designated {
 /// The designation in `record` when it is `me`'s (as `Keeper` judges the
 /// notebook's writer), under the current epoch, its lease not lapsed at
 /// `now`.
-pub fn designated<'r>(record: &'r AssistantRecord, me: &DeviceId, now: Timestamp) -> Option<&'r Designation> {
-    record.current().filter(|d| d.device == me.to_string() && lease_lapses(d).is_some_and(|at| now <= at))
+pub fn designated<'r>(
+    record: &'r AssistantRecord,
+    me: &DeviceId,
+    now: Timestamp,
+) -> Option<&'r Designation> {
+    record
+        .current()
+        .filter(|d| d.device == me.to_string() && lease_lapses(d).is_some_and(|at| now <= at))
 }
 
 fn word(kind: RunKind) -> &'static str {
@@ -617,14 +862,16 @@ struct Reach<'a> {
 impl Reach<'_> {
     /// Whether `machine` can be asked: this one, or one announced online.
     fn up(&self, machine: &str) -> bool {
-        machine.eq_ignore_ascii_case(&self.me) || self.online.iter().any(|o| o.eq_ignore_ascii_case(machine))
+        machine.eq_ignore_ascii_case(&self.me)
+            || self.online.iter().any(|o| o.eq_ignore_ascii_case(machine))
     }
 
     fn ask(&self, machine: &str, command: &HostCommand) -> Result<HostAnswer, String> {
         if !self.up(machine) {
             return Err(format!("machine {} is offline", clean(machine)));
         }
-        let to = DeviceId::parse(machine).ok_or_else(|| format!("{:?} is not a machine", clean(machine)))?;
+        let to = DeviceId::parse(machine)
+            .ok_or_else(|| format!("{:?} is not a machine", clean(machine)))?;
         match self.fleet.ask(&to, command) {
             Ok(HostAnswer::Refused { code, message }) => Err(format!("{code}: {message}")),
             Ok(answer) => Ok(answer),
@@ -635,8 +882,13 @@ impl Reach<'_> {
     /// The machines to ask for one the run named, or every one in reach.
     fn named(&self, machine: Option<&str>) -> Result<Vec<String>, String> {
         match machine {
-            Some(m) if self.reach.iter().any(|r| r.eq_ignore_ascii_case(m)) => Ok(vec![m.to_ascii_lowercase()]),
-            Some(m) => Err(format!("machine {} is not one the assistant reaches", clean(m))),
+            Some(m) if self.reach.iter().any(|r| r.eq_ignore_ascii_case(m)) => {
+                Ok(vec![m.to_ascii_lowercase()])
+            }
+            Some(m) => Err(format!(
+                "machine {} is not one the assistant reaches",
+                clean(m)
+            )),
             None => Ok(self.reach.clone()),
         }
     }
@@ -648,14 +900,41 @@ impl Reach<'_> {
         // lists are not in the store, asked (D22).
         let stored = self.fleet.stored_decisions();
         let read = stored.is_some();
-        let mut all: Vec<OpenDecision> = stored.unwrap_or_default().into_iter().filter(|d| self.reach.iter().any(|r| r.eq_ignore_ascii_case(&d.machine))).collect();
-        for m in self.reach.iter().filter(|m| self.up(m) && !(read && self.fleet.in_store(m))) {
+        let mut all: Vec<OpenDecision> = stored
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|d| {
+                self.reach
+                    .iter()
+                    .any(|r| r.eq_ignore_ascii_case(&d.machine))
+            })
+            .collect();
+        for m in self
+            .reach
+            .iter()
+            .filter(|m| self.up(m) && !(read && self.fleet.in_store(m)))
+        {
             let mut page = None;
             for _ in 0..LIST_PAGES {
-                let Ok(HostAnswer::Lists(p)) = self.ask(m, &HostCommand::Lists(ListsQuery { page: page.take(), ..ListsQuery::default() })) else { break };
+                let Ok(HostAnswer::Lists(p)) = self.ask(
+                    m,
+                    &HostCommand::Lists(ListsQuery {
+                        page: page.take(),
+                        ..ListsQuery::default()
+                    }),
+                ) else {
+                    break;
+                };
                 // One the store holds is the store's, not a copy's.
-                let fresh: Vec<_> = p.decisions.into_iter().filter(|d| !all.iter().any(|o: &OpenDecision| o.decision.id == d.id)).collect();
-                all.extend(fresh.into_iter().map(|decision| OpenDecision { machine: m.to_ascii_lowercase(), decision }));
+                let fresh: Vec<_> = p
+                    .decisions
+                    .into_iter()
+                    .filter(|d| !all.iter().any(|o: &OpenDecision| o.decision.id == d.id))
+                    .collect();
+                all.extend(fresh.into_iter().map(|decision| OpenDecision {
+                    machine: m.to_ascii_lowercase(),
+                    decision,
+                }));
                 match p.next {
                     Some(n) => page = Some(n),
                     None => break,
@@ -669,7 +948,11 @@ impl Reach<'_> {
     /// each in reach in turn until one holds the list.
     fn owner_of(&self, machine: Option<&str>, command: &HostCommand) -> Result<HostAnswer, String> {
         let mut last = Err("no machine the assistant reaches holds that list".to_string());
-        for m in self.named(machine)?.iter().filter(|m| machine.is_some() || self.up(m)) {
+        for m in self
+            .named(machine)?
+            .iter()
+            .filter(|m| machine.is_some() || self.up(m))
+        {
             last = self.ask(m, command);
             if last.is_ok() {
                 break;
@@ -688,9 +971,18 @@ impl Machines for Reach<'_> {
         if let Some(c) = self.fleet.stored_changes(machine, since) {
             return c;
         }
-        match self.ask(machine, &HostCommand::Changes { since: since.into() })? {
+        match self.ask(
+            machine,
+            &HostCommand::Changes {
+                since: since.into(),
+            },
+        )? {
             HostAnswer::Changes(c) => Ok(c),
-            other => Err(format!("machine {} answered something else: {}", clean(machine), tag(&other))),
+            other => Err(format!(
+                "machine {} answered something else: {}",
+                clean(machine),
+                tag(&other)
+            )),
         }
     }
 }
@@ -711,7 +1003,11 @@ struct RunTools<'a> {
 }
 
 impl Tools for RunTools<'_> {
-    fn call<'a>(&'a self, name: &'a str, arguments: &'a Value) -> BoxFuture<'a, Result<Value, String>> {
+    fn call<'a>(
+        &'a self,
+        name: &'a str,
+        arguments: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, String>> {
         Box::pin(async move {
             match name {
                 tool::RECOMMEND => self.shadow.call(name, arguments).await,
@@ -730,21 +1026,43 @@ impl RunTools<'_> {
     /// in the notebook under an id the daemon mints (`plans::propose`), for
     /// the person to approve with `gruntas ok <id>` on a terminal (D11).
     fn propose_plan(&self, arguments: &Value) -> Result<Value, String> {
-        let steps: Vec<Step> = serde_json::from_value(arguments.get("steps").cloned().unwrap_or(Value::Null)).map_err(|e| format!("{} takes steps, each a message, an interrupt or a delegate: {e}", tool::PROPOSE_PLAN))?;
-        let id = format!("plan-{}", gruntas_client::e2e::hex(&gruntas_client::e2e::random::<4>()));
+        let steps: Vec<Step> =
+            serde_json::from_value(arguments.get("steps").cloned().unwrap_or(Value::Null))
+                .map_err(|e| {
+                    format!(
+                        "{} takes steps, each a message, an interrupt or a delegate: {e}",
+                        tool::PROPOSE_PLAN
+                    )
+                })?;
+        let id = format!(
+            "plan-{}",
+            gruntas_client::e2e::hex(&gruntas_client::e2e::random::<4>())
+        );
         let mut proposed = Err(String::new());
         let mut w = self.own.lock().unwrap_or_else(|p| p.into_inner());
         // The record as it is now: an approval since the run started keeps
         // its plan, which `propose` would otherwise drop as lapsed.
         let record = {
-            let Writer { keeper, store, reader, .. } = &mut *w;
+            let Writer {
+                keeper,
+                store,
+                reader,
+                ..
+            } = &mut *w;
             let _ = keeper.refresh(*store, reader);
-            keeper.assistant().map_or_else(|| self.reads.record.clone(), |o| o.record.clone())
+            keeper
+                .assistant()
+                .map_or_else(|| self.reads.record.clone(), |o| o.record.clone())
         };
-        w.update(Timestamp::now(), |n| proposed = plans::propose(n, &record, &id, steps.clone(), Timestamp::now()).map_err(|r| r.to_string()))
-            .map_err(|p| format!("the plan was not kept: {p}"))?;
+        w.update(Timestamp::now(), |n| {
+            proposed = plans::propose(n, &record, &id, steps.clone(), Timestamp::now())
+                .map_err(|r| r.to_string())
+        })
+        .map_err(|p| format!("the plan was not kept: {p}"))?;
         let plan = proposed?;
-        Ok(json!({ "plan": plan.id, "steps": plan.steps.len(), "approve": format!("gruntas ok {}", plan.id) }))
+        Ok(
+            json!({ "plan": plan.id, "steps": plan.steps.len(), "approve": format!("gruntas ok {}", plan.id) }),
+        )
     }
 
     /// `assistant_follow_up`: a follow-up kept in the notebook, which
@@ -756,24 +1074,46 @@ impl RunTools<'_> {
     /// bounded, and all of them within `FOLLOW_UPS_ROOM`, so the notebook
     /// stays sealable.
     fn follow_up(&self, arguments: &Value) -> Result<Value, String> {
-        let f: FollowUp = serde_json::from_value(arguments.clone()).map_err(|e| format!("{} takes at, on and kind: {e}", tool::FOLLOW_UP))?;
-        let at = f.at.parse::<Timestamp>().map_err(|_| format!("a follow-up's time {:?} is not an RFC 3339 time", clean(&f.at)))?;
+        let f: FollowUp = serde_json::from_value(arguments.clone())
+            .map_err(|e| format!("{} takes at, on and kind: {e}", tool::FOLLOW_UP))?;
+        let at = f.at.parse::<Timestamp>().map_err(|_| {
+            format!(
+                "a follow-up's time {:?} is not an RFC 3339 time",
+                clean(&f.at)
+            )
+        })?;
         let soonest = self.started + self.limit + FOLLOW_UP_SOONEST;
         if at < soonest || at > self.started + FOLLOW_UP_LATEST {
-            return Err(format!("a follow-up is due from {soonest} (5 minutes after this run's own limit) to {} days after it started", FOLLOW_UP_LATEST.as_hours() / 24));
+            return Err(format!(
+                "a follow-up is due from {soonest} (5 minutes after this run's own limit) to {} days after it started",
+                FOLLOW_UP_LATEST.as_hours() / 24
+            ));
         }
         if !kind_shaped(&f.kind) {
-            return Err(format!("a follow-up's kind {:?} is not a kind", clean(&f.kind)));
+            return Err(format!(
+                "a follow-up's kind {:?} is not a kind",
+                clean(&f.kind)
+            ));
         }
         let bad = |e: gruntas_client::lists::Refusal| e.to_string();
         let on = match &f.on {
-            FollowUpOn::List { project, key } => FollowUpOn::List { project: required("a follow-up's project", project, MAX_NOTE).map_err(bad)?, key: required("a follow-up's list", key, MAX_NAME).map_err(bad)? },
+            FollowUpOn::List { project, key } => FollowUpOn::List {
+                project: required("a follow-up's project", project, MAX_NOTE).map_err(bad)?,
+                key: required("a follow-up's list", key, MAX_NAME).map_err(bad)?,
+            },
             FollowUpOn::Decision { machine, id } => {
                 self.reads.reach.named(Some(machine))?;
-                FollowUpOn::Decision { machine: machine.to_ascii_lowercase(), id: required("a follow-up's decision", id, MAX_NAME).map_err(bad)? }
+                FollowUpOn::Decision {
+                    machine: machine.to_ascii_lowercase(),
+                    id: required("a follow-up's decision", id, MAX_NAME).map_err(bad)?,
+                }
             }
         };
-        let f = FollowUp { at: at.to_string(), on, kind: f.kind };
+        let f = FollowUp {
+            at: at.to_string(),
+            on,
+            kind: f.kind,
+        };
         let mut refused = None;
         let mut w = self.own.lock().unwrap_or_else(|p| p.into_inner());
         w.update(Timestamp::now(), |n| {
@@ -782,11 +1122,19 @@ impl RunTools<'_> {
                 return;
             }
             if n.follow_ups.len() >= MAX_FOLLOW_UPS {
-                refused = Some(format!("the notebook holds {MAX_FOLLOW_UPS} follow-ups, the most it takes"));
+                refused = Some(format!(
+                    "the notebook holds {MAX_FOLLOW_UPS} follow-ups, the most it takes"
+                ));
                 return;
             }
-            if serde_json::to_vec(&n.follow_ups).map_or(usize::MAX, |v| v.len()) + serde_json::to_vec(&f).map_or(usize::MAX, |v| v.len()) > FOLLOW_UPS_ROOM {
-                refused = Some(format!("the notebook's follow-ups take {} KB, the most they may", FOLLOW_UPS_ROOM / 1024));
+            if serde_json::to_vec(&n.follow_ups).map_or(usize::MAX, |v| v.len())
+                + serde_json::to_vec(&f).map_or(usize::MAX, |v| v.len())
+                > FOLLOW_UPS_ROOM
+            {
+                refused = Some(format!(
+                    "the notebook's follow-ups take {} KB, the most they may",
+                    FOLLOW_UPS_ROOM / 1024
+                ));
                 return;
             }
             n.follow_ups.push(f.clone());
@@ -827,21 +1175,47 @@ impl Reads<'_> {
                 Ok(json!({ "machines": machines }))
             }
             tool::CHANGES => {
-                let since = s("since").ok_or_else(|| format!("{} takes since, an RFC 3339 time", tool::CHANGES))?;
-                let stored = |m: &str| self.reach.fleet.stored_changes(m, &since).map(|c| c.map(HostAnswer::Changes));
-                Ok(Value::Array(self.each_or(s("machine").as_deref(), &stored, &HostCommand::Changes { since: since.clone() })?))
+                let since = s("since")
+                    .ok_or_else(|| format!("{} takes since, an RFC 3339 time", tool::CHANGES))?;
+                let stored = |m: &str| {
+                    self.reach
+                        .fleet
+                        .stored_changes(m, &since)
+                        .map(|c| c.map(HostAnswer::Changes))
+                };
+                Ok(Value::Array(self.each_or(
+                    s("machine").as_deref(),
+                    &stored,
+                    &HostCommand::Changes {
+                        since: since.clone(),
+                    },
+                )?))
             }
             tool::TRANSCRIPT => {
-                let (Some(machine), Some(session)) = (s("machine"), s("session")) else { return Err(format!("{} takes machine, session and page", tool::TRANSCRIPT)) };
+                let (Some(machine), Some(session)) = (s("machine"), s("session")) else {
+                    return Err(format!(
+                        "{} takes machine, session and page",
+                        tool::TRANSCRIPT
+                    ));
+                };
                 self.reach.named(Some(&machine))?;
-                answered(self.reach.ask(&machine, &HostCommand::Read { session, page: s("page") }))
+                answered(self.reach.ask(
+                    &machine,
+                    &HostCommand::Read {
+                        session,
+                        page: s("page"),
+                    },
+                ))
             }
             tool::LISTS => {
                 // The store's lists once, for the machines whose lists are
                 // there; each other machine asked. A page names where it
                 // came from: the store's start `store/`, and goes only there.
                 let page = s("page");
-                let store_page = page.as_deref().and_then(|p| p.strip_prefix(STORE_PAGE)).map(str::to_string);
+                let store_page = page
+                    .as_deref()
+                    .and_then(|p| p.strip_prefix(STORE_PAGE))
+                    .map(str::to_string);
                 let named = self.reach.named(s("machine").as_deref())?;
                 let fleet = self.reach.fleet;
                 let mut out = Vec::new();
@@ -849,25 +1223,35 @@ impl Reads<'_> {
                 let mut stored = false;
                 if (page.is_none() || store_page.is_some())
                     && named.iter().any(|m| fleet.in_store(m))
-                    && let Some(page) = fleet.stored_lists(&ListsQuery { project: s("project"), key: s("key"), page: store_page.clone() })
+                    && let Some(page) = fleet.stored_lists(&ListsQuery {
+                        project: s("project"),
+                        key: s("key"),
+                        page: store_page.clone(),
+                    })
                 {
                     let page = page.map(|mut p| {
                         p.next = p.next.map(|n| format!("{STORE_PAGE}{n}"));
                         p
                     });
-                    out.push(match page.and_then(|p| answered(Ok(HostAnswer::Lists(Box::new(p))))) {
-                        Ok(v) => {
-                            stored = true;
-                            json!({ "machine": "store", "answer": v })
-                        }
-                        Err(e) => json!({ "machine": "store", "error": e }),
-                    });
+                    out.push(
+                        match page.and_then(|p| answered(Ok(HostAnswer::Lists(Box::new(p))))) {
+                            Ok(v) => {
+                                stored = true;
+                                json!({ "machine": "store", "answer": v })
+                            }
+                            Err(e) => json!({ "machine": "store", "error": e }),
+                        },
+                    );
                 }
                 if store_page.is_none() {
                     // Another machine's page is that machine's, never the
                     // store's machines'.
                     let skip = stored || page.is_some();
-                    let command = HostCommand::Lists(ListsQuery { project: s("project"), key: s("key"), page });
+                    let command = HostCommand::Lists(ListsQuery {
+                        project: s("project"),
+                        key: s("key"),
+                        page,
+                    });
                     for m in named.iter().filter(|m| !(skip && fleet.in_store(m))) {
                         out.extend(self.each(Some(m), &command)?);
                     }
@@ -876,10 +1260,15 @@ impl Reads<'_> {
             }
             tool::DECISIONS => Ok(json!({ "decisions": self.decisions })),
             tool::LEDGER => {
-                let ledger = Ledger::read(self.ledger_dir).map_err(|e| format!("the ledger could not be read: {e}"))?;
-                ledger.page(s("page").as_deref(), Timestamp::now()).map(|p| json!(p))
+                let ledger = Ledger::read(self.ledger_dir)
+                    .map_err(|e| format!("the ledger could not be read: {e}"))?;
+                ledger
+                    .page(s("page").as_deref(), Timestamp::now())
+                    .map(|p| json!(p))
             }
-            tool::RECORDS => Ok(json!({ "assistantRecord": self.record, "notebook": self.notebook })),
+            tool::RECORDS => {
+                Ok(json!({ "assistantRecord": self.record, "notebook": self.notebook }))
+            }
             other => Err(format!("the assistant has no tool {:?}", clean(other))),
         }
     }
@@ -891,14 +1280,24 @@ impl Reads<'_> {
     }
 
     /// `each`, a machine `stored` answers for from the store left unasked.
-    fn each_or(&self, machine: Option<&str>, stored: &dyn Fn(&str) -> Option<Result<HostAnswer, String>>, command: &HostCommand) -> Result<Vec<Value>, String> {
+    fn each_or(
+        &self,
+        machine: Option<&str>,
+        stored: &dyn Fn(&str) -> Option<Result<HostAnswer, String>>,
+        command: &HostCommand,
+    ) -> Result<Vec<Value>, String> {
         Ok(self
             .reach
             .named(machine)?
             .iter()
-            .map(|m| match stored(m).unwrap_or_else(|| self.reach.ask(m, command)).and_then(|a| answered(Ok(a))) {
-                Ok(v) => json!({ "machine": m, "answer": v }),
-                Err(e) => json!({ "machine": m, "error": e }),
+            .map(|m| {
+                match stored(m)
+                    .unwrap_or_else(|| self.reach.ask(m, command))
+                    .and_then(|a| answered(Ok(a)))
+                {
+                    Ok(v) => json!({ "machine": m, "answer": v }),
+                    Err(e) => json!({ "machine": m, "error": e }),
+                }
             })
             .collect())
     }
@@ -906,7 +1305,10 @@ impl Reads<'_> {
 
 /// A command's or an answer's type, as its JSON names it.
 fn tag(t: &impl serde::Serialize) -> String {
-    serde_json::to_value(t).ok().and_then(|v| v.get("type").and_then(Value::as_str).map(str::to_string)).unwrap_or_default()
+    serde_json::to_value(t)
+        .ok()
+        .and_then(|v| v.get("type").and_then(Value::as_str).map(str::to_string))
+        .unwrap_or_default()
 }
 
 fn answered(a: Result<HostAnswer, String>) -> Result<Value, String> {
@@ -941,12 +1343,23 @@ pub struct FromStore<'a> {
 }
 
 impl<'a> FromStore<'a> {
-    pub fn new(fleet: &'a dyn Fleet, reader: super::status_store::Reader<'a>, lists: Option<std::sync::Arc<super::shared_lists::Shared>>) -> FromStore<'a> {
-        FromStore { fleet, reader, lists, reading: std::sync::OnceLock::new() }
+    pub fn new(
+        fleet: &'a dyn Fleet,
+        reader: super::status_store::Reader<'a>,
+        lists: Option<std::sync::Arc<super::shared_lists::Shared>>,
+    ) -> FromStore<'a> {
+        FromStore {
+            fleet,
+            reader,
+            lists,
+            reading: std::sync::OnceLock::new(),
+        }
     }
 
     fn reading(&self) -> Option<&super::status_store::Reading> {
-        self.reading.get_or_init(|| super::status_store::read(&self.reader).ok()).as_ref()
+        self.reading
+            .get_or_init(|| super::status_store::read(&self.reader).ok())
+            .as_ref()
     }
 }
 
@@ -970,7 +1383,13 @@ impl Fleet for FromStore<'_> {
     }
 
     fn in_store(&self, machine: &str) -> bool {
-        self.lists.is_some() && self.reading().is_some_and(|r| r.capable.iter().any(|c| c.eq_ignore_ascii_case(machine)) || r.machines.iter().any(|m| m.live.is_some() && m.device.eq_ignore_ascii_case(machine)))
+        self.lists.is_some()
+            && self.reading().is_some_and(|r| {
+                r.capable.iter().any(|c| c.eq_ignore_ascii_case(machine))
+                    || r.machines
+                        .iter()
+                        .any(|m| m.live.is_some() && m.device.eq_ignore_ascii_case(machine))
+            })
     }
 
     fn stored_decisions(&self) -> Option<Vec<OpenDecision>> {
@@ -978,22 +1397,55 @@ impl Fleet for FromStore<'_> {
         let reading = self.reading();
         // The machine whose store-read sessions hold the list's holder,
         // else the list's last writer.
-        let host = |session: &str| reading.and_then(|r| r.machines.iter().find(|m| m.live.is_some() && m.board.as_ref().is_ok_and(|b| b.tasks.iter().any(|t| t.id == session))).map(|m| m.device.to_ascii_lowercase()));
-        Some(held.into_iter().flat_map(|h| {
-            let machine = host(&h.record.list.holder.session).unwrap_or_else(|| h.signer.to_string());
-            h.record.decisions.into_iter().map(move |decision| OpenDecision { machine: machine.clone(), decision })
-        }).collect())
+        let host = |session: &str| {
+            reading.and_then(|r| {
+                r.machines
+                    .iter()
+                    .find(|m| {
+                        m.live.is_some()
+                            && m.board
+                                .as_ref()
+                                .is_ok_and(|b| b.tasks.iter().any(|t| t.id == session))
+                    })
+                    .map(|m| m.device.to_ascii_lowercase())
+            })
+        };
+        Some(
+            held.into_iter()
+                .flat_map(|h| {
+                    let machine =
+                        host(&h.record.list.holder.session).unwrap_or_else(|| h.signer.to_string());
+                    h.record
+                        .decisions
+                        .into_iter()
+                        .map(move |decision| OpenDecision {
+                            machine: machine.clone(),
+                            decision,
+                        })
+                })
+                .collect(),
+        )
     }
 
     fn stored_lists(&self, q: &ListsQuery) -> Option<Result<ListsPage, String>> {
         let shared = self.lists.as_ref()?;
-        Some(super::shared_lists::page(shared, q, Timestamp::now(), None).and_then(|p| p.map_err(|r| r.to_string())))
+        Some(
+            super::shared_lists::page(shared, q, Timestamp::now(), None)
+                .and_then(|p| p.map_err(|r| r.to_string())),
+        )
     }
 }
 
 impl Fleet for Daemon<'_> {
     fn online(&self) -> Vec<String> {
-        self.a.api.list_presences().unwrap_or_default().into_iter().filter(|p| p.online).map(|p| p.device).collect()
+        self.a
+            .api
+            .list_presences()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| p.online)
+            .map(|p| p.device)
+            .collect()
     }
 
     fn ask(&self, to: &DeviceId, command: &HostCommand) -> Result<HostAnswer, (String, String)> {
@@ -1002,10 +1454,21 @@ impl Fleet for Daemon<'_> {
         }
         let me = self.a.device;
         Ok(match command.clone() {
-            c @ (HostCommand::Changes { .. } | HostCommand::Read { .. }) => super::god::answer(self.c, &super::fleet::command_id(), c),
+            c @ (HostCommand::Changes { .. } | HostCommand::Read { .. }) => {
+                super::god::answer(self.c, &super::fleet::command_id(), c)
+            }
             HostCommand::Lists(q) => super::lists::lists(self.c, &q),
-            c @ (HostCommand::RepoRead(_) | HostCommand::RuleAnswer(_) | HostCommand::Ledger(_)) => super::assistant::answer(self.c, &me, std::time::Instant::now(), c),
-            other => HostAnswer::refused("bad_command", format!("the assistant does not send {} to its own machine", tag(&other))),
+            c
+            @ (HostCommand::RepoRead(_) | HostCommand::RuleAnswer(_) | HostCommand::Ledger(_)) => {
+                super::assistant::answer(self.c, &me, std::time::Instant::now(), c)
+            }
+            other => HostAnswer::refused(
+                "bad_command",
+                format!(
+                    "the assistant does not send {} to its own machine",
+                    tag(&other)
+                ),
+            ),
         })
     }
 }
@@ -1018,13 +1481,19 @@ static ONE: Mutex<()> = Mutex::new(());
 /// when `stop` is set. It looks every `TICK` while this host announces
 /// itself; on a machine that is not the designated one a look reads the
 /// records when they changed and does nothing more.
-pub(crate) fn spawn(c: std::sync::Arc<super::auto::Config>, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) {
-    let spawned = std::thread::Builder::new().name("gruntas-assistant".into()).spawn(move || {
-        let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| serve(&c, &stop))).is_err() {
-            eprintln!("gruntas: the assistant stopped on this machine: its thread panicked");
-        }
-    });
+pub(crate) fn spawn(
+    c: std::sync::Arc<super::auto::Config>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    let spawned = std::thread::Builder::new()
+        .name("gruntas-assistant".into())
+        .spawn(move || {
+            let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| serve(&c, &stop))).is_err()
+            {
+                eprintln!("gruntas: the assistant stopped on this machine: its thread panicked");
+            }
+        });
     if let Err(e) = spawned {
         eprintln!("gruntas: the assistant cannot run on this machine: {e}");
     }
@@ -1032,7 +1501,13 @@ pub(crate) fn spawn(c: std::sync::Arc<super::auto::Config>, stop: std::sync::Arc
 
 fn serve(c: &super::auto::Config, stop: &std::sync::Arc<std::sync::atomic::AtomicBool>) {
     use std::sync::atomic::Ordering;
-    let (Some(o), Some(dir), Some(home)) = (c.announce.as_ref(), c.socket.parent(), c.gruntas_home.clone()) else { return };
+    let (Some(o), Some(dir), Some(home)) = (
+        c.announce.as_ref(),
+        c.socket.parent(),
+        c.gruntas_home.clone(),
+    ) else {
+        return;
+    };
     let mut designated: Option<Designated> = None;
     let mut person: Option<(DeviceId, String)> = None;
     loop {
@@ -1051,20 +1526,47 @@ fn serve(c: &super::auto::Config, stop: &std::sync::Arc<std::sync::atomic::Atomi
             person = a.api.user_id().ok().map(|p| (a.device, p));
         }
         let signing = gruntas_client::keystore::Keystore::new(&home).signing_key();
-        let (Some((_, p)), Ok(signing)) = (&person, signing) else { continue };
+        let (Some((_, p)), Ok(signing)) = (&person, signing) else {
+            continue;
+        };
         let d = match &mut designated {
             Some(d) if d.me == a.device => d,
-            slot => slot.insert(Designated::new(a.device, Some(home.clone()), TimeZone::system()).stopping(stop.clone())),
+            slot => slot.insert(
+                Designated::new(a.device, Some(home.clone()), TimeZone::system())
+                    .stopping(stop.clone()),
+            ),
         };
         let store = super::records::Registry(&a.api);
         let adapter = |des: &Designation| account_adapter(&home, dir, des);
         let daemon = Daemon { c, a: &a };
         let cache = home.join(DAEMON_CACHE_FILE);
-        let fleet = FromStore::new(&daemon, super::status_store::Reader { api: &a.api, keys: &a.keys, chain: &a.chain, cache: Some(&cache) }, super::shared_lists::installed());
-        let w = World { me: a.device, person: p, keys: &a.keys, chain: &a.chain, signing: &signing, store: &store, fleet: &fleet, dir, adapter: &adapter };
+        let fleet = FromStore::new(
+            &daemon,
+            super::status_store::Reader {
+                api: &a.api,
+                keys: &a.keys,
+                chain: &a.chain,
+                cache: Some(&cache),
+            },
+            super::shared_lists::installed(),
+        );
+        let w = World {
+            me: a.device,
+            person: p,
+            keys: &a.keys,
+            chain: &a.chain,
+            signing: &signing,
+            store: &store,
+            fleet: &fleet,
+            dir,
+            adapter: &adapter,
+        };
         for r in d.look(&w, Timestamp::now()) {
             if let Err(why) = &r.ended {
-                d.say(format!("the assistant's {} run did not run to its end: {why}", word(r.kind)));
+                d.say(format!(
+                    "the assistant's {} run did not run to its end: {why}",
+                    word(r.kind)
+                ));
             }
         }
     }
@@ -1072,15 +1574,29 @@ fn serve(c: &super::auto::Config, stop: &std::sync::Arc<std::sync::atomic::Atomi
 
 /// The adapter for the designation's harness and account on this machine
 /// (AS06, AS06b), its runs started in the daemon's `assistant` directory.
-pub fn account_adapter(home: &Path, dir: &Path, d: &Designation) -> Result<Box<dyn Adapter>, RunError> {
+pub fn account_adapter(
+    home: &Path,
+    dir: &Path,
+    d: &Designation,
+) -> Result<Box<dyn Adapter>, RunError> {
     let env = |k: &str| std::env::var(k).unwrap_or_default();
-    let raw = std::fs::read(home.join(gruntas_api::home::CONFIG)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or_default();
-    let cfg = crate::instances::from_config_json(&raw).map_err(|why| RunError::Failed(format!("this machine's accounts could not be read: {why}")))?;
+    let raw = std::fs::read(home.join(gruntas_api::home::CONFIG))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .unwrap_or_default();
+    let cfg = crate::instances::from_config_json(&raw).map_err(|why| {
+        RunError::Failed(format!("this machine's accounts could not be read: {why}"))
+    })?;
     let instances = crate::instances::Registry::resolve(&cfg, &env);
     let account = instances.get(&d.account).map_err(|_| RunError::Refused(format!("this machine has no account {:?} for the assistant's runs: `gruntas providers list` shows them", clean(&d.account))))?;
     // The harness the designation names (pi, on a Claude Code account), else the account's own.
-    let harness = crate::assistant::Harness::designated(d.harness.as_deref(), account.kind).map_err(|why| RunError::Refused(format!("{:?}: {}", clean(&d.account), clean(&why))))?;
+    let harness = crate::assistant::Harness::designated(d.harness.as_deref(), account.kind)
+        .map_err(|why| RunError::Refused(format!("{:?}: {}", clean(&d.account), clean(&why))))?;
     let cwd = dir.join("assistant");
-    std::fs::create_dir_all(&cwd).map_err(|e| RunError::Failed(format!("the assistant's run directory could not be made: {e}")))?;
+    std::fs::create_dir_all(&cwd).map_err(|e| {
+        RunError::Failed(format!(
+            "the assistant's run directory could not be made: {e}"
+        ))
+    })?;
     crate::assistant::adapter(harness, account, cwd)
 }

@@ -15,7 +15,9 @@
 //! anywhere off the LAN, nor to another local service.
 
 use super::direct::Candidate;
-use mdns_sd::{IfKind, RecvTimeoutError, ResolvedService, ServiceDaemon, ServiceEvent, ServiceInfo};
+use mdns_sd::{
+    IfKind, RecvTimeoutError, ResolvedService, ServiceDaemon, ServiceEvent, ServiceInfo,
+};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
@@ -35,7 +37,10 @@ pub fn tag(session: [u8; 16]) -> String {
     let mut h = Sha256::new();
     h.update(TAG_LABEL);
     h.update(session);
-    h.finalize()[..16].iter().map(|b| format!("{b:02x}")).collect()
+    h.finalize()[..16]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// An address mDNS may hand a viewer: a private IPv4 one, which reaches no
@@ -69,7 +74,12 @@ pub fn lan_addresses() -> Vec<IpAddr> {
 /// An interface Docker, Podman, libvirt, LXD, Kubernetes' CNIs or a VM
 /// host's tools make for what runs on this machine.
 fn virtual_bridge(name: &str) -> bool {
-    ["docker", "br-", "veth", "virbr", "lxdbr", "lxcbr", "podman", "cni", "flannel", "cali", "vmnet", "vboxnet", "bridge"].iter().any(|p| name.starts_with(p))
+    [
+        "docker", "br-", "veth", "virbr", "lxdbr", "lxcbr", "podman", "cni", "flannel", "cali",
+        "vmnet", "vboxnet", "bridge",
+    ]
+    .iter()
+    .any(|p| name.starts_with(p))
 }
 
 /// A responder that answers for one session's listener while it lives.
@@ -95,9 +105,19 @@ fn daemon() -> Result<ServiceDaemon, String> {
 pub fn advertise(session: [u8; 16], addrs: &[Ipv4Addr], port: u16) -> Result<Advertised, String> {
     let name = tag(session);
     let addrs: Vec<IpAddr> = addrs.iter().copied().map(IpAddr::V4).collect();
-    let info = ServiceInfo::new(SERVICE, &name, &format!("{name}.local."), &addrs[..], port, None::<HashMap<String, String>>).map_err(|e| format!("mDNS: {e}"))?;
+    let info = ServiceInfo::new(
+        SERVICE,
+        &name,
+        &format!("{name}.local."),
+        &addrs[..],
+        port,
+        None::<HashMap<String, String>>,
+    )
+    .map_err(|e| format!("mDNS: {e}"))?;
     let daemon = daemon()?;
-    daemon.register(info).map_err(|e| format!("mDNS could not advertise: {e}"))?;
+    daemon
+        .register(info)
+        .map_err(|e| format!("mDNS could not advertise: {e}"))?;
     Ok(Advertised { daemon })
 }
 
@@ -107,22 +127,40 @@ fn candidates(name: &str, s: &ResolvedService, loopback: bool) -> Vec<Candidate>
     if s.fullname != format!("{name}.{SERVICE}") || s.port == 0 {
         return Vec::new();
     }
-    let mut ips: Vec<IpAddr> = s.get_addresses_v4().into_iter().map(IpAddr::V4).filter(|ip| on_lan(ip, loopback)).collect();
+    let mut ips: Vec<IpAddr> = s
+        .get_addresses_v4()
+        .into_iter()
+        .map(IpAddr::V4)
+        .filter(|ip| on_lan(ip, loopback))
+        .collect();
     ips.sort();
-    ips.into_iter().map(|ip| Candidate { url: format!("ws://{ip}:{}", s.port), via: "mdns".into() }).collect()
+    ips.into_iter()
+        .map(|ip| Candidate {
+            url: format!("ws://{ip}:{}", s.port),
+            via: "mdns".into(),
+        })
+        .collect()
 }
 
 /// Looks for `session`'s host for up to `wait`, handing on each address
 /// found as it is found, `MOST` at most, loopback ones only with
 /// `loopback`; blocking, so run off the runtime. Ends early when `found` is
 /// closed: the race it feeds is over.
-pub fn browse(session: [u8; 16], wait: Duration, loopback: bool, found: tokio::sync::mpsc::UnboundedSender<Candidate>) {
+pub fn browse(
+    session: [u8; 16],
+    wait: Duration,
+    loopback: bool,
+    found: tokio::sync::mpsc::UnboundedSender<Candidate>,
+) {
     let Ok(daemon) = daemon() else { return };
     let name = tag(session);
     if let Ok(rx) = daemon.browse(SERVICE) {
         let mut sent = std::collections::HashSet::new();
         let until = Instant::now() + wait;
-        while let Some(left) = until.checked_duration_since(Instant::now()).filter(|l| !l.is_zero()) {
+        while let Some(left) = until
+            .checked_duration_since(Instant::now())
+            .filter(|l| !l.is_zero())
+        {
             if found.is_closed() {
                 break;
             }
@@ -160,7 +198,9 @@ mod tests {
         let _a = advertise(session, &[Ipv4Addr::LOCALHOST], 45_123).unwrap();
         let look = |s: [u8; 16], wait| async move {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-            tokio::task::spawn_blocking(move || browse(s, wait, true, tx)).await.unwrap();
+            tokio::task::spawn_blocking(move || browse(s, wait, true, tx))
+                .await
+                .unwrap();
             let mut got = Vec::new();
             while let Ok(c) = rx.try_recv() {
                 got.push(c);
@@ -168,14 +208,34 @@ mod tests {
             got
         };
         let got = look(session, Duration::from_secs(3)).await;
-        assert!(got.contains(&Candidate { url: "ws://127.0.0.1:45123".into(), via: "mdns".into() }), "{got:?}");
-        assert!(look(other, Duration::from_secs(1)).await.is_empty(), "another session's tag was answered");
+        assert!(
+            got.contains(&Candidate {
+                url: "ws://127.0.0.1:45123".into(),
+                via: "mdns".into()
+            }),
+            "{got:?}"
+        );
+        assert!(
+            look(other, Duration::from_secs(1)).await.is_empty(),
+            "another session's tag was answered"
+        );
     }
 
     /// Container and VM bridges are no LAN; Wi-Fi and Ethernet are.
     #[test]
     fn container_and_vm_bridges_are_not_the_lan() {
-        for v in ["docker0", "br-3f2a", "veth12ab", "virbr0", "lxdbr0", "podman0", "cni0", "vboxnet0", "vmnet8", "bridge100"] {
+        for v in [
+            "docker0",
+            "br-3f2a",
+            "veth12ab",
+            "virbr0",
+            "lxdbr0",
+            "podman0",
+            "cni0",
+            "vboxnet0",
+            "vmnet8",
+            "bridge100",
+        ] {
             assert!(virtual_bridge(v), "{v}");
         }
         for lan in ["eth0", "enp3s0", "wlan0", "wlp2s0", "en0", "en1"] {
@@ -204,12 +264,39 @@ mod tests {
             assert!(on_lan(&ok.parse().unwrap(), false), "{ok}");
         }
         assert!(on_lan(&"127.0.0.1".parse().unwrap(), true));
-        for bad in ["127.0.0.1", "169.254.1.1", "8.8.8.8", "100.64.0.1", "fe80::1", "::1"] {
+        for bad in [
+            "127.0.0.1",
+            "169.254.1.1",
+            "8.8.8.8",
+            "100.64.0.1",
+            "fe80::1",
+            "::1",
+        ] {
             assert!(!on_lan(&bad.parse().unwrap(), false), "{bad}");
         }
         let name = tag([3; 16]);
-        let info = |instance: &str, port| ServiceInfo::new(SERVICE, instance, "h.local.", &["192.168.1.9".parse::<IpAddr>().unwrap(), "8.8.8.8".parse().unwrap()][..], port, None::<HashMap<String, String>>).unwrap().as_resolved_service();
-        assert_eq!(candidates(&name, &info(&name, 4000), false), [Candidate { url: "ws://192.168.1.9:4000".into(), via: "mdns".into() }]);
+        let info = |instance: &str, port| {
+            ServiceInfo::new(
+                SERVICE,
+                instance,
+                "h.local.",
+                &[
+                    "192.168.1.9".parse::<IpAddr>().unwrap(),
+                    "8.8.8.8".parse().unwrap(),
+                ][..],
+                port,
+                None::<HashMap<String, String>>,
+            )
+            .unwrap()
+            .as_resolved_service()
+        };
+        assert_eq!(
+            candidates(&name, &info(&name, 4000), false),
+            [Candidate {
+                url: "ws://192.168.1.9:4000".into(),
+                via: "mdns".into()
+            }]
+        );
         assert!(candidates(&name, &info(&tag([4; 16]), 4000), false).is_empty());
         assert!(candidates(&name, &info(&name, 0), false).is_empty());
     }

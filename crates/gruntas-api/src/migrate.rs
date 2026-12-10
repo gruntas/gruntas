@@ -40,7 +40,11 @@ fn old(env: Env, user: &Path, var: &str, fallback: &str) -> PathBuf {
 /// The old config, data and cache directories.
 fn olds(home: &Path, env: Env) -> Option<[PathBuf; 3]> {
     let user = home.parent()?;
-    Some([old(env, user, "XDG_CONFIG_HOME", ".config"), old(env, user, "XDG_DATA_HOME", ".local/share"), old(env, user, "XDG_CACHE_HOME", ".cache")])
+    Some([
+        old(env, user, "XDG_CONFIG_HOME", ".config"),
+        old(env, user, "XDG_DATA_HOME", ".local/share"),
+        old(env, user, "XDG_CACHE_HOME", ".cache"),
+    ])
 }
 
 fn exists(p: &Path) -> bool {
@@ -50,7 +54,10 @@ fn exists(p: &Path) -> bool {
 /// The old credential files: the registry key, and a dev build's provider
 /// file.
 fn old_creds(cfg: &Path) -> [PathBuf; 2] {
-    [cfg.join(home::CREDENTIALS), cfg.join("providers").join(home::CREDENTIALS)]
+    [
+        cfg.join(home::CREDENTIALS),
+        cfg.join("providers").join(home::CREDENTIALS),
+    ]
 }
 
 /// `<home>.migrating`, where the move builds the home.
@@ -82,14 +89,27 @@ fn sync_dir(dir: &Path) {
 /// Moves an older krowk's config and keys into `home`, which does not
 /// exist. Nothing to move is nothing done.
 pub fn run(home: &Path, env: Env) -> Result<(), String> {
-    let Some([cfg, _, cache]) = olds(home, env) else { return Ok(()) };
+    let Some([cfg, _, cache]) = olds(home, env) else {
+        return Ok(());
+    };
     let (conf, creds_files, staging) = (cfg.join(home::CONFIG), old_creds(&cfg), staging(home));
     if !exists(&conf) && !creds_files.iter().any(|f| exists(f)) && !exists(&staging) {
         return Ok(());
     }
-    let io = |what: &Path, e: std::io::Error| format!("moving krowk's config and keys into {}: {}: {e}", home.display(), what.display());
+    let io = |what: &Path, e: std::io::Error| {
+        format!(
+            "moving krowk's config and keys into {}: {}: {e}",
+            home.display(),
+            what.display()
+        )
+    };
     let lock_file = lock_path(home);
-    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_file).map_err(|e| io(&lock_file, e))?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_file)
+        .map_err(|e| io(&lock_file, e))?;
     lock.lock().map_err(|e| io(&lock_file, e))?;
     if exists(home) {
         // Another krowk finished while this one waited.
@@ -101,7 +121,12 @@ pub fn run(home: &Path, env: Env) -> Result<(), String> {
     }
     // Read everything first: an old key file krowk cannot read stops the
     // move before anything is written, and keeps the file.
-    let aside = |e: String| format!("{e} — fix it or move it aside, and gruntas moves its config and keys into {}", home.display());
+    let aside = |e: String| {
+        format!(
+            "{e} — fix it or move it aside, and gruntas moves its config and keys into {}",
+            home.display()
+        )
+    };
     let [reg, prov] = &creds_files;
     let mut merged: Map<String, Value> = creds::read(prov).map_err(aside)?;
     merge(&mut merged, creds::registry_section(reg).map_err(aside)?).map_err(|e| format!("{} and {} {e} — keep the one you want in one file, and gruntas moves its config and keys into {}", prov.display(), reg.display(), home.display()))?;
@@ -123,7 +148,8 @@ pub fn run(home: &Path, env: Env) -> Result<(), String> {
         if let Some(b) = &config {
             // As it was, byte for byte, with its own mode.
             let to = staging.join(home::CONFIG);
-            let f = std::fs::File::create(&to).and_then(|mut f| std::io::Write::write_all(&mut f, b).and_then(|()| f.sync_all()));
+            let f = std::fs::File::create(&to)
+                .and_then(|mut f| std::io::Write::write_all(&mut f, b).and_then(|()| f.sync_all()));
             f.map_err(|e| io(&to, e))?;
             if let Ok(m) = std::fs::metadata(&conf) {
                 let _ = std::fs::set_permissions(&to, m.permissions());
@@ -138,7 +164,10 @@ pub fn run(home: &Path, env: Env) -> Result<(), String> {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(e);
     }
-    eprintln!("gruntas: moved krowk's config and keys to {}", home.display());
+    eprintln!(
+        "gruntas: moved krowk's config and keys to {}",
+        home.display()
+    );
     #[cfg(test)]
     if CRASH_AFTER_RENAME.with(|c| c.get()) {
         return Ok(());
@@ -149,8 +178,16 @@ pub fn run(home: &Path, env: Env) -> Result<(), String> {
     }
     // A directory linked in from a dotfiles repository: the files were
     // deleted in it, and its history still holds them.
-    if let Some(to) = std::fs::symlink_metadata(&cfg).is_ok_and(|m| m.file_type().is_symlink()).then(|| std::fs::read_link(&cfg).ok()).flatten() {
-        eprintln!("gruntas: {} is a link to {}, where the old keys were deleted — if a repository tracks it, its history still holds them", cfg.display(), to.display());
+    if let Some(to) = std::fs::symlink_metadata(&cfg)
+        .is_ok_and(|m| m.file_type().is_symlink())
+        .then(|| std::fs::read_link(&cfg).ok())
+        .flatten()
+    {
+        eprintln!(
+            "gruntas: {} is a link to {}, where the old keys were deleted — if a repository tracks it, its history still holds them",
+            cfg.display(),
+            to.display()
+        );
     }
     let _ = std::fs::remove_file(conf);
     leftovers(&cfg, &cache);
@@ -168,8 +205,15 @@ pub fn krowk_home(home: &Path) -> PathBuf {
 /// Claude account's plugin lists.
 fn naming_home(home: &Path) -> Vec<PathBuf> {
     let mut files = vec![home.join(home::CONFIG)];
-    for a in std::fs::read_dir(home.join(home::ACCOUNTS)).into_iter().flatten().flatten() {
-        files.extend(["known_marketplaces.json", "installed_plugins.json"].map(|f| a.path().join("plugins").join(f)));
+    for a in std::fs::read_dir(home.join(home::ACCOUNTS))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        files.extend(
+            ["known_marketplaces.json", "installed_plugins.json"]
+                .map(|f| a.path().join("plugins").join(f)),
+        );
     }
     files
 }
@@ -187,9 +231,21 @@ pub fn copy_krowk(home: &Path) -> Result<bool, String> {
     if !std::fs::symlink_metadata(&from).is_ok_and(|m| m.is_dir()) {
         return Ok(false);
     }
-    let io = |what: &Path, e: std::io::Error| format!("copying {} into {}: {}: {e}", from.display(), home.display(), what.display());
+    let io = |what: &Path, e: std::io::Error| {
+        format!(
+            "copying {} into {}: {}: {e}",
+            from.display(),
+            home.display(),
+            what.display()
+        )
+    };
     let (lock_file, staging) = (lock_path(home), staging(home));
-    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_file).map_err(|e| io(&lock_file, e))?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_file)
+        .map_err(|e| io(&lock_file, e))?;
     lock.lock().map_err(|e| io(&lock_file, e))?;
     if exists(home) {
         return Ok(true);
@@ -197,7 +253,12 @@ pub fn copy_krowk(home: &Path) -> Result<bool, String> {
     if exists(&staging) {
         std::fs::remove_dir_all(&staging).map_err(|e| io(&staging, e))?;
     }
-    eprintln!("gruntas: copying {} into {}, once — {} is left as it is", from.display(), home.display(), from.display());
+    eprintln!(
+        "gruntas: copying {} into {}, once — {} is left as it is",
+        from.display(),
+        home.display(),
+        from.display()
+    );
     let built = (|| {
         copy_tree(&from, &staging).map_err(|(p, e)| io(&p, e))?;
         let sessions = staging.join(home::SESSIONS);
@@ -213,7 +274,9 @@ pub fn copy_krowk(home: &Path) -> Result<bool, String> {
         let (old, new) = (json(&from), json(home));
         let (old_open, new_open) = (old.trim_end_matches('"'), new.trim_end_matches('"'));
         for f in naming_home(&staging) {
-            let Ok(text) = std::fs::read_to_string(&f) else { continue };
+            let Ok(text) = std::fs::read_to_string(&f) else {
+                continue;
+            };
             let mut moved = text.replace(&old, &new);
             for sep in ["/", "\\\\"] {
                 moved = moved.replace(&format!("{old_open}{sep}"), &format!("{new_open}{sep}"));
@@ -229,7 +292,10 @@ pub fn copy_krowk(home: &Path) -> Result<bool, String> {
     })();
     if let Err(e) = built {
         let _ = std::fs::remove_dir_all(&staging);
-        return Err(format!("{e} — fix it, and gruntas copies {} again on its next run", from.display()));
+        return Err(format!(
+            "{e} — fix it, and gruntas copies {} again on its next run",
+            from.display()
+        ));
     }
     Ok(true)
 }
@@ -255,7 +321,9 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), (PathBuf, std::io::Error)> {
         let done = if t.is_dir() {
             copy_tree(&src, &dst)
         } else if t.is_file() {
-            std::fs::copy(&src, &dst).map(|_| ()).map_err(|e| (src.clone(), e))
+            std::fs::copy(&src, &dst)
+                .map(|_| ())
+                .map_err(|e| (src.clone(), e))
         } else if t.is_symlink() {
             link(&src, &dst)
         } else {
@@ -290,14 +358,18 @@ fn merge(into: &mut Map<String, Value>, other: Map<String, Value>) -> Result<(),
             (Some(Value::Object(a)), Value::Object(b)) => {
                 for (e, bv) in b {
                     match a.get(&e) {
-                        Some(av) if *av != bv => return Err(format!("both name {k}.{e}, differently")),
+                        Some(av) if *av != bv => {
+                            return Err(format!("both name {k}.{e}, differently"));
+                        }
                         _ => {
                             a.insert(e, bv);
                         }
                     }
                 }
             }
-            (Some(a), b) if k != "version" && *a != b => return Err(format!("both set {k}, differently")),
+            (Some(a), b) if k != "version" && *a != b => {
+                return Err(format!("both set {k}, differently"));
+            }
             (Some(_), _) => {}
             (None, b) => {
                 into.insert(k, b);
@@ -311,10 +383,17 @@ fn merge(into: &mut Map<String, Value>, other: Map<String, Value>) -> Result<(),
 /// repository's file linked into place) loses only the link, so the file it
 /// led to — which still holds the keys — is named.
 fn remove_secret(f: &Path) {
-    let link = std::fs::symlink_metadata(f).is_ok_and(|m| m.file_type().is_symlink()).then(|| std::fs::read_link(f).ok()).flatten();
+    let link = std::fs::symlink_metadata(f)
+        .is_ok_and(|m| m.file_type().is_symlink())
+        .then(|| std::fs::read_link(f).ok())
+        .flatten();
     let _ = std::fs::remove_file(f);
     if let Some(to) = link {
-        eprintln!("gruntas: {} was a link to {}, which still holds the old keys — delete it (and its history, if a repository tracks it)", f.display(), to.display());
+        eprintln!(
+            "gruntas: {} was a link to {}, which still holds the old keys — delete it (and its history, if a repository tracks it)",
+            f.display(),
+            to.display()
+        );
     }
 }
 
@@ -323,7 +402,11 @@ fn remove_secret(f: &Path) {
 /// by name, never a directory whole, since the XDG variables may put the
 /// cache, config and data directories in one.
 fn leftovers(cfg: &Path, cache: &Path) {
-    for f in [cfg.join("providers").join("credentials.lock"), cfg.join("update-check.json"), cache.join("models.json")] {
+    for f in [
+        cfg.join("providers").join("credentials.lock"),
+        cfg.join("update-check.json"),
+        cache.join("models.json"),
+    ] {
         let _ = std::fs::remove_file(f);
     }
     let _ = std::fs::remove_dir(cfg.join("providers"));
@@ -336,7 +419,9 @@ fn leftovers(cfg: &Path, cache: &Path) {
 /// tokens refresh), and its default.
 fn held(old: &Map<String, Value>, new: &Map<String, Value>) -> bool {
     old.iter().all(|(k, v)| match (v, new.get(k)) {
-        (Value::Object(o), Some(Value::Object(n))) if k == "instances" => o.keys().all(|e| n.contains_key(e)),
+        (Value::Object(o), Some(Value::Object(n))) if k == "instances" => {
+            o.keys().all(|e| n.contains_key(e))
+        }
         (Value::Object(o), Some(Value::Object(n))) => o.iter().all(|(e, ov)| n.get(e) == Some(ov)),
         (Value::Object(o), _) => o.is_empty(),
         (_, n) => k == "version" || n.is_some(),
@@ -352,10 +437,15 @@ pub fn note_old(home: &Path, env: Env) {
     if exists(&marker) {
         return;
     }
-    let Some([cfg, data, cache]) = olds(home, env) else { return };
+    let Some([cfg, data, cache]) = olds(home, env) else {
+        return;
+    };
     let new: Map<String, Value> = creds::read(&home.join(home::CREDENTIALS)).unwrap_or_default();
     let [reg, prov] = old_creds(&cfg);
-    for (f, old) in [(&reg, creds::registry_section(&reg)), (&prov, creds::read(&prov))] {
+    for (f, old) in [
+        (&reg, creds::registry_section(&reg)),
+        (&prov, creds::read(&prov)),
+    ] {
         if exists(f) && old.is_ok_and(|o| held(&o, &new)) {
             remove_secret(f);
         }
@@ -370,7 +460,11 @@ pub fn note_old(home: &Path, env: Env) {
     let mut lines: Vec<String> = Vec::new();
     let mut other: Vec<String> = Vec::new();
     // One directory when the XDG variables put config and data together.
-    let dirs: Vec<&PathBuf> = if data == cfg { vec![&cfg] } else { vec![&cfg, &data] };
+    let dirs: Vec<&PathBuf> = if data == cfg {
+        vec![&cfg]
+    } else {
+        vec![&cfg, &data]
+    };
     for dir in dirs {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let (p, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
@@ -404,7 +498,10 @@ pub fn note_old(home: &Path, env: Env) {
         lines.push(format!("to keep the rest, {}", other.join(", ")));
     }
     if !lines.is_empty() {
-        eprintln!("gruntas: old krowk files gruntas no longer reads:\n  {}", lines.join("\n  "));
+        eprintln!(
+            "gruntas: old krowk files gruntas no longer reads:\n  {}",
+            lines.join("\n  ")
+        );
     }
     if lines.is_empty() {
         for d in [&cfg, &data] {
@@ -425,13 +522,23 @@ mod tests {
     fn old_layout(name: &str) -> (PathBuf, impl Fn(&str) -> String + Clone + use<>) {
         let d = std::env::temp_dir().join(format!("krowk-migrate-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        let (cfg, data, cache) = (d.join(".config/krowk"), d.join(".local/share/krowk"), d.join(".cache/krowk"));
+        let (cfg, data, cache) = (
+            d.join(".config/krowk"),
+            d.join(".local/share/krowk"),
+            d.join(".cache/krowk"),
+        );
         for dir in [cfg.join("providers"), data.clone(), cache.clone()] {
             std::fs::create_dir_all(dir).unwrap();
         }
         let files = [
-            (cfg.join("credentials.json"), json!({"default": "ws", "workspaces": {"ws": {"token": KEY}}}).to_string()),
-            (cfg.join("providers/credentials.json"), r#"{"version":1,"keys":{"openai":{"env":"K"}}}"#.to_string()),
+            (
+                cfg.join("credentials.json"),
+                json!({"default": "ws", "workspaces": {"ws": {"token": KEY}}}).to_string(),
+            ),
+            (
+                cfg.join("providers/credentials.json"),
+                r#"{"version":1,"keys":{"openai":{"env":"K"}}}"#.to_string(),
+            ),
             (cfg.join("config.json"), r#"{"workspace":"ws"}"#.to_string()),
             (cfg.join("update-check.json"), "{}".to_string()),
             (data.join("krowk.db"), "db".to_string()),
@@ -441,18 +548,43 @@ mod tests {
             std::fs::write(f, body).unwrap();
         }
         let h = d.display().to_string();
-        (d, move |k: &str| if k == "HOME" { h.clone() } else { String::new() })
+        (d, move |k: &str| {
+            if k == "HOME" {
+                h.clone()
+            } else {
+                String::new()
+            }
+        })
     }
 
     fn assert_moved(d: &Path) {
         let home = d.join(".gruntas");
         let c: Map<String, Value> = creds::read(&home.join(home::CREDENTIALS)).unwrap();
-        assert_eq!((c["workspaces"]["ws"]["token"].as_str(), c["keys"]["openai"]["env"].as_str()), (Some(KEY), Some("K")));
-        assert_eq!(std::fs::read_to_string(home.join(home::CONFIG)).unwrap(), r#"{"workspace":"ws"}"#);
-        for gone in [".config/krowk/credentials.json", ".config/krowk/providers", ".config/krowk/config.json", ".config/krowk/update-check.json", ".cache/krowk", ".gruntas.migrating"] {
+        assert_eq!(
+            (
+                c["workspaces"]["ws"]["token"].as_str(),
+                c["keys"]["openai"]["env"].as_str()
+            ),
+            (Some(KEY), Some("K"))
+        );
+        assert_eq!(
+            std::fs::read_to_string(home.join(home::CONFIG)).unwrap(),
+            r#"{"workspace":"ws"}"#
+        );
+        for gone in [
+            ".config/krowk/credentials.json",
+            ".config/krowk/providers",
+            ".config/krowk/config.json",
+            ".config/krowk/update-check.json",
+            ".cache/krowk",
+            ".gruntas.migrating",
+        ] {
             assert!(!d.join(gone).exists(), "{gone} is left");
         }
-        assert!(d.join(".local/share/krowk/krowk.db").exists(), "the index is not moved");
+        assert!(
+            d.join(".local/share/krowk/krowk.db").exists(),
+            "the index is not moved"
+        );
     }
 
     #[test]
@@ -463,8 +595,22 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(d.join(".gruntas/credentials.json")).unwrap().permissions().mode() & 0o777, 0o600);
-            assert_eq!(std::fs::metadata(d.join(".gruntas")).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(
+                std::fs::metadata(d.join(".gruntas/credentials.json"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+            assert_eq!(
+                std::fs::metadata(d.join(".gruntas"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700
+            );
         }
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -476,10 +622,20 @@ mod tests {
         CRASH_AFTER_RENAME.with(|c| c.set(true));
         run(&home, &env).unwrap();
         CRASH_AFTER_RENAME.with(|c| c.set(false));
-        assert!(d.join(".config/krowk/credentials.json").exists(), "the crash left the old key");
+        assert!(
+            d.join(".config/krowk/credentials.json").exists(),
+            "the crash left the old key"
+        );
         note_old(&home, &env);
-        assert!(!d.join(".config/krowk/credentials.json").exists() && !d.join(".config/krowk/providers").exists(), "deleted on the next start");
-        assert!(!d.join(".config/krowk/config.json").exists(), "and the old config, identical to the new");
+        assert!(
+            !d.join(".config/krowk/credentials.json").exists()
+                && !d.join(".config/krowk/providers").exists(),
+            "deleted on the next start"
+        );
+        assert!(
+            !d.join(".config/krowk/config.json").exists(),
+            "and the old config, identical to the new"
+        );
         assert!(home.join(home::CHECKED).exists());
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -504,24 +660,47 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         // The home names the registry's workspace with another key: the old
         // one is not the home's, and is kept.
-        std::fs::write(home.join(home::CREDENTIALS), json!({"default": "ws", "workspaces": {"ws": {"token": "rotated"}}}).to_string()).unwrap();
+        std::fs::write(
+            home.join(home::CREDENTIALS),
+            json!({"default": "ws", "workspaces": {"ws": {"token": "rotated"}}}).to_string(),
+        )
+        .unwrap();
         note_old(&home, &env);
-        assert!(d.join(".config/krowk/credentials.json").exists(), "a workspace the home holds with another key: kept");
+        assert!(
+            d.join(".config/krowk/credentials.json").exists(),
+            "a workspace the home holds with another key: kept"
+        );
         // The home holds it as it is (a move a crash cut short), but not the
         // provider key.
         let _ = std::fs::remove_file(home.join(home::CHECKED));
         let reg = creds::registry_section(&d.join(".config/krowk/credentials.json")).unwrap();
         creds::write(&home.join(home::CREDENTIALS), &reg).unwrap();
         note_old(&home, &env);
-        assert!(!d.join(".config/krowk/credentials.json").exists(), "every entry is in the home as it is: deleted");
-        assert!(d.join(".config/krowk/providers/credentials.json").exists(), "a key the home lacks: kept");
+        assert!(
+            !d.join(".config/krowk/credentials.json").exists(),
+            "every entry is in the home as it is: deleted"
+        );
+        assert!(
+            d.join(".config/krowk/providers/credentials.json").exists(),
+            "a key the home lacks: kept"
+        );
         let c: Map<String, Value> = creds::read(&home.join(home::CREDENTIALS)).unwrap();
         assert!(c.get("keys").is_none(), "nothing merged in");
-        assert!(d.join(".config/krowk/config.json").exists(), "a config that differs is kept");
+        assert!(
+            d.join(".config/krowk/config.json").exists(),
+            "a config that differs is kept"
+        );
         // Once per home: the marker ends it.
-        std::fs::write(home.join(home::CREDENTIALS), json!({"keys": {"openai": {}}}).to_string()).unwrap();
+        std::fs::write(
+            home.join(home::CREDENTIALS),
+            json!({"keys": {"openai": {}}}).to_string(),
+        )
+        .unwrap();
         note_old(&home, &env);
-        assert!(d.join(".config/krowk/providers/credentials.json").exists(), "checked once");
+        assert!(
+            d.join(".config/krowk/providers/credentials.json").exists(),
+            "checked once"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -535,7 +714,10 @@ mod tests {
         let x = d.join("xdg/krowk");
         std::fs::create_dir_all(x.join("claude/claude-work")).unwrap();
         for (f, body) in [
-            ("credentials.json", json!({"default": "ws", "workspaces": {"ws": {"token": KEY}}}).to_string()),
+            (
+                "credentials.json",
+                json!({"default": "ws", "workspaces": {"ws": {"token": KEY}}}).to_string(),
+            ),
             ("config.json", r#"{"workspace":"ws"}"#.to_string()),
             ("update-check.json", "{}".to_string()),
             ("models.json", "{}".to_string()),
@@ -552,12 +734,18 @@ mod tests {
             _ => String::new(),
         };
         run(&d.join(".gruntas"), &env).unwrap();
-        let c: Map<String, Value> = creds::read(&d.join(".gruntas").join(home::CREDENTIALS)).unwrap();
+        let c: Map<String, Value> =
+            creds::read(&d.join(".gruntas").join(home::CREDENTIALS)).unwrap();
         assert_eq!(c["workspaces"]["ws"]["token"].as_str(), Some(KEY));
         for kept in ["trusted.json", "krowk.db", "claude/claude-work/fake-login"] {
             assert!(x.join(kept).exists(), "{kept} was deleted");
         }
-        for gone in ["credentials.json", "config.json", "update-check.json", "models.json"] {
+        for gone in [
+            "credentials.json",
+            "config.json",
+            "update-check.json",
+            "models.json",
+        ] {
             assert!(!x.join(gone).exists(), "{gone} is left");
         }
         let _ = std::fs::remove_dir_all(&d);
@@ -571,8 +759,16 @@ mod tests {
         let reg = d.join(".config/krowk/credentials.json");
         std::fs::write(&reg, json!({"default": "ws", "workspaces": {"ws": {"token": KEY}}, "keys": {"anthropic": {"env": "A"}}}).to_string()).unwrap();
         run(&d.join(".gruntas"), &env).unwrap();
-        let c: Map<String, Value> = creds::read(&d.join(".gruntas").join(home::CREDENTIALS)).unwrap();
-        assert_eq!((c["keys"]["anthropic"]["env"].as_str(), c["keys"]["openai"]["env"].as_str()), (Some("A"), Some("K")), "both files' keys: {c:?}");
+        let c: Map<String, Value> =
+            creds::read(&d.join(".gruntas").join(home::CREDENTIALS)).unwrap();
+        assert_eq!(
+            (
+                c["keys"]["anthropic"]["env"].as_str(),
+                c["keys"]["openai"]["env"].as_str()
+            ),
+            (Some("A"), Some("K")),
+            "both files' keys: {c:?}"
+        );
         let _ = std::fs::remove_dir_all(&d);
 
         let (d, env) = old_layout("conflict");
@@ -580,7 +776,10 @@ mod tests {
         std::fs::write(&reg, json!({"default": "ws", "workspaces": {"ws": {"token": KEY}}, "keys": {"openai": {"env": "OTHER"}}}).to_string()).unwrap();
         let e = run(&d.join(".gruntas"), &env).unwrap_err();
         assert!(e.contains("keys.openai") && !e.contains(KEY), "{e}");
-        assert!(reg.exists() && prov_exists(&d) && !d.join(".gruntas").exists(), "nothing moved, nothing deleted");
+        assert!(
+            reg.exists() && prov_exists(&d) && !d.join(".gruntas").exists(),
+            "nothing moved, nothing deleted"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -612,7 +811,14 @@ mod tests {
         let home = d.join(".gruntas");
         std::fs::create_dir_all(staging(&home)).unwrap();
         let h = d.display().to_string();
-        run(&home, &move |k: &str| if k == "HOME" { h.clone() } else { String::new() }).unwrap();
+        run(&home, &move |k: &str| {
+            if k == "HOME" {
+                h.clone()
+            } else {
+                String::new()
+            }
+        })
+        .unwrap();
         assert!(!staging(&home).exists() && !home.exists());
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -623,8 +829,13 @@ mod tests {
         let reg = d.join(".config/krowk/credentials.json");
         std::fs::write(&reg, format!("{{\"token\": \"{KEY}\", oops}}")).unwrap();
         let e = run(&d.join(".gruntas"), &env).unwrap_err();
-        assert!(e.contains("is not valid (line 1, column") && !e.contains(KEY), "{e}");
-        assert!(reg.exists() && !d.join(".gruntas").exists() && !d.join(".gruntas.migrating").exists());
+        assert!(
+            e.contains("is not valid (line 1, column") && !e.contains(KEY),
+            "{e}"
+        );
+        assert!(
+            reg.exists() && !d.join(".gruntas").exists() && !d.join(".gruntas.migrating").exists()
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -660,26 +871,87 @@ mod tests {
         std::fs::create_dir_all(old.join("sessions")).unwrap();
         let account = old.join("accounts/claude-work").display().to_string();
         let config = json!({"instances": {"claude:work": {"kind": "claude-code", "configDir": account}}, "note": format!("{}x", old.display()), "win": format!("{}\\accounts", old.display())}).to_string();
-        for (f, body) in [("config.json", config.as_str()), ("credentials.json", "{}"), ("sessions/krowk.db", "db"), ("sessions/krowk.db-wal", "wal"), ("accounts/claude-work/plugins/known_marketplaces.json", &format!("{{\"m\": {{\"installLocation\": \"{account}/plugins/m\"}}}}"))] {
+        for (f, body) in [
+            ("config.json", config.as_str()),
+            ("credentials.json", "{}"),
+            ("sessions/krowk.db", "db"),
+            ("sessions/krowk.db-wal", "wal"),
+            (
+                "accounts/claude-work/plugins/known_marketplaces.json",
+                &format!("{{\"m\": {{\"installLocation\": \"{account}/plugins/m\"}}}}"),
+            ),
+        ] {
             std::fs::write(old.join(f), body).unwrap();
         }
-        std::fs::set_permissions(old.join("credentials.json"), std::fs::Permissions::from_mode(0o600)).unwrap();
-        std::os::unix::fs::symlink("../../../shared/skill", old.join("accounts/claude-work/skill")).unwrap();
+        std::fs::set_permissions(
+            old.join("credentials.json"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            "../../../shared/skill",
+            old.join("accounts/claude-work/skill"),
+        )
+        .unwrap();
         let before = std::fs::read_to_string(old.join("config.json")).unwrap();
 
         assert!(copy_krowk(&home).unwrap());
-        assert_eq!(std::fs::read_to_string(home.join("sessions/gruntas.db")).unwrap(), "db");
-        assert_eq!(std::fs::read_to_string(home.join("sessions/gruntas.db-wal")).unwrap(), "wal");
+        assert_eq!(
+            std::fs::read_to_string(home.join("sessions/gruntas.db")).unwrap(),
+            "db"
+        );
+        assert_eq!(
+            std::fs::read_to_string(home.join("sessions/gruntas.db-wal")).unwrap(),
+            "wal"
+        );
         assert!(!home.join("sessions/krowk.db").exists() && !staging(&home).exists());
-        assert_eq!(std::fs::metadata(home.join("credentials.json")).unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(std::fs::read_link(home.join("accounts/claude-work/skill")).unwrap(), Path::new("../../../shared/skill"));
-        let c: Value = serde_json::from_str(&std::fs::read_to_string(home.join("config.json")).unwrap()).unwrap();
-        assert_eq!(c["instances"]["claude:work"]["configDir"].as_str(), Some(home.join("accounts/claude-work").to_str().unwrap()));
-        assert_eq!(c["note"].as_str(), Some(format!("{}x", old.display()).as_str()), "only a path into the home moves");
-        assert_eq!(c["win"].as_str(), Some(format!("{}\\accounts", home.display()).as_str()), "a Windows separator too");
-        let m = std::fs::read_to_string(home.join("accounts/claude-work/plugins/known_marketplaces.json")).unwrap();
-        assert!(m.contains(&home.join("accounts/claude-work/plugins/m").display().to_string()), "{m}");
-        assert_eq!(std::fs::read_to_string(old.join("config.json")).unwrap(), before, "~/.krowk untouched");
+        assert_eq!(
+            std::fs::metadata(home.join("credentials.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::read_link(home.join("accounts/claude-work/skill")).unwrap(),
+            Path::new("../../../shared/skill")
+        );
+        let c: Value =
+            serde_json::from_str(&std::fs::read_to_string(home.join("config.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            c["instances"]["claude:work"]["configDir"].as_str(),
+            Some(home.join("accounts/claude-work").to_str().unwrap())
+        );
+        assert_eq!(
+            c["note"].as_str(),
+            Some(format!("{}x", old.display()).as_str()),
+            "only a path into the home moves"
+        );
+        assert_eq!(
+            c["win"].as_str(),
+            Some(format!("{}\\accounts", home.display()).as_str()),
+            "a Windows separator too"
+        );
+        let m = std::fs::read_to_string(
+            home.join("accounts/claude-work/plugins/known_marketplaces.json"),
+        )
+        .unwrap();
+        assert!(
+            m.contains(
+                &home
+                    .join("accounts/claude-work/plugins/m")
+                    .display()
+                    .to_string()
+            ),
+            "{m}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(old.join("config.json")).unwrap(),
+            before,
+            "~/.krowk untouched"
+        );
         assert!(old.join("sessions/krowk.db").exists());
 
         // Once: a home that is there takes nothing more.
@@ -695,10 +967,20 @@ mod tests {
     #[test]
     fn the_single_key_file_of_older_logins_is_normalised() {
         let (d, env) = old_layout("legacy");
-        std::fs::write(d.join(".config/krowk/credentials.json"), r#"{"token":"legacy-key","workspace":"ws"}"#).unwrap();
+        std::fs::write(
+            d.join(".config/krowk/credentials.json"),
+            r#"{"token":"legacy-key","workspace":"ws"}"#,
+        )
+        .unwrap();
         run(&d.join(".gruntas"), &env).unwrap();
         let c: Map<String, Value> = creds::read(&d.join(".gruntas/credentials.json")).unwrap();
-        assert_eq!((c["workspaces"]["ws"]["token"].as_str(), c["default"].as_str()), (Some("legacy-key"), Some("ws")));
+        assert_eq!(
+            (
+                c["workspaces"]["ws"]["token"].as_str(),
+                c["default"].as_str()
+            ),
+            (Some("legacy-key"), Some("ws"))
+        );
         assert!(c.get("token").is_none());
         let _ = std::fs::remove_dir_all(&d);
     }

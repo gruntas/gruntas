@@ -70,10 +70,10 @@
 //! `daemon::tests::r_lag_9_no_blocking_io_on_the_daemons_thread` checks:
 //! nothing in it runs on that thread.
 
+use super::{PING, host};
 use crate::daemon::client::Client as Daemon;
 use crate::daemon::server::TurnEvent;
 use crate::protocol::LogBody;
-use super::{host, PING};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -149,26 +149,47 @@ pub fn policy(env: &dyn Fn(&str) -> String, config: Option<&Value>) -> Result<Po
             None => None,
             Some(Value::Object(o)) => Some(o),
             // `"sync": false` must not read as "absent, so on".
-            Some(v) => return Err(format!("sync in config.json is {}, not an object — write it as {{\"auto\": false}} to turn automatic sync off, or remove it", kind(v))),
+            Some(v) => {
+                return Err(format!(
+                    "sync in config.json is {}, not an object — write it as {{\"auto\": false}} to turn automatic sync off, or remove it",
+                    kind(v)
+                ));
+            }
         },
-        Some(v) => return Err(format!("config.json is {}, not an object — fix it, or remove it", kind(v))),
+        Some(v) => {
+            return Err(format!(
+                "config.json is {}, not an object — fix it, or remove it",
+                kind(v)
+            ));
+        }
     };
     if let Some(k) = sync.and_then(|o| o.keys().find(|k| !KEYS.contains(&k.as_str()))) {
-        return Err(format!("sync.{k} in config.json is not a setting — sync takes {}; fix the name, or remove it", KEYS.join(", ")));
+        return Err(format!(
+            "sync.{k} in config.json is not a setting — sync takes {}; fix the name, or remove it",
+            KEYS.join(", ")
+        ));
     }
     let key = |k: &str| sync.and_then(|o| o.get(k));
 
     let configured = match key("auto") {
         None | Some(Value::Bool(true)) => (true, None),
         Some(Value::Bool(false)) => (false, Some(AUTO_KEY)),
-        Some(v) => return Err(format!("{AUTO_KEY} is {v}, not true or false — set it to false to turn automatic sync off, or remove it")),
+        Some(v) => {
+            return Err(format!(
+                "{AUTO_KEY} is {v}, not true or false — set it to false to turn automatic sync off, or remove it"
+            ));
+        }
     };
     let (on, off_by) = match env(AUTO_ENV).trim() {
         "" => configured,
         s => match s.to_ascii_lowercase().as_str() {
             "0" | "false" | "off" => (false, Some(AUTO_ENV)),
             "1" | "true" | "on" => (true, None),
-            _ => return Err(format!("{AUTO_ENV} is {s:?}, not a switch — set it to 0, false or off to turn automatic sync off, to 1, true or on to turn it on, or unset it")),
+            _ => {
+                return Err(format!(
+                    "{AUTO_ENV} is {s:?}, not a switch — set it to 0, false or off to turn automatic sync off, to 1, true or on to turn it on, or unset it"
+                ));
+            }
         },
     };
 
@@ -200,10 +221,20 @@ pub fn policy(env: &dyn Fn(&str) -> String, config: Option<&Value>) -> Result<Po
     let accepting = match key("accept") {
         None | Some(Value::Bool(true)) => true,
         Some(Value::Bool(false)) => false,
-        Some(v) => return Err(format!("sync.accept in config.json is {v}, not true or false — run gruntas server accept on or off, or remove it")),
+        Some(v) => {
+            return Err(format!(
+                "sync.accept in config.json is {v}, not true or false — run gruntas server accept on or off, or remove it"
+            ));
+        }
     };
 
-    Ok(Policy { on, off_by, exclude, idle: (secs > 0 && secs < NEVER_AFTER).then(|| Duration::from_secs(secs)), accepting })
+    Ok(Policy {
+        on,
+        off_by,
+        exclude,
+        idle: (secs > 0 && secs < NEVER_AFTER).then(|| Duration::from_secs(secs)),
+        accepting,
+    })
 }
 
 impl Policy {
@@ -222,10 +253,17 @@ impl Policy {
     /// gives it; a relative one would be read against this process's own
     /// directory. Blocking: a few `stat`s per ancestor.
     pub fn opted_out(&self, cwd: &Path, gruntas_home: Option<&Path>) -> Option<OptOut> {
-        debug_assert!(cwd.is_absolute(), "a session's directory is absolute: {}", cwd.display());
+        debug_assert!(
+            cwd.is_absolute(),
+            "a session's directory is absolute: {}",
+            cwd.display()
+        );
         let cwds = forms(cwd);
         for entry in &self.exclude {
-            if forms(entry).iter().any(|e| cwds.iter().any(|c| c.starts_with(e))) {
+            if forms(entry)
+                .iter()
+                .any(|e| cwds.iter().any(|c| c.starts_with(e)))
+            {
                 return Some(OptOut::Excluded(entry.clone()));
             }
         }
@@ -239,7 +277,11 @@ impl Policy {
                 let marker = dot.join("no-sync");
                 match std::fs::symlink_metadata(&marker) {
                     // `.gruntas` a file is no marker either.
-                    Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {}
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                        ) => {}
                     _ => return Some(OptOut::Marker(marker)),
                 }
             }
@@ -267,7 +309,11 @@ fn canonical(p: &Path) -> PathBuf {
 /// The path as given and canonicalized, once when they are the same.
 fn forms(p: &Path) -> Vec<PathBuf> {
     let c = canonical(p);
-    if c == p { vec![c] } else { vec![c, p.to_path_buf()] }
+    if c == p {
+        vec![c]
+    } else {
+        vec![c, p.to_path_buf()]
+    }
 }
 
 /// A session's own directory, from its log.
@@ -298,7 +344,14 @@ pub fn session_dir(sessions: &Path, id: &str) -> Option<SessionDir> {
     let first = std::io::BufReader::new(f).lines().next()?.ok()?;
     let e = serde_json::from_str::<crate::protocol::LogEvent>(&first).ok()?;
     match e.body {
-        LogBody::SessionStarted { cwd, parent_session_id, .. } if e.session_id == id && Path::new(&cwd).is_absolute() => Some(SessionDir { cwd: PathBuf::from(cwd), child: parent_session_id.is_some() }),
+        LogBody::SessionStarted {
+            cwd,
+            parent_session_id,
+            ..
+        } if e.session_id == id && Path::new(&cwd).is_absolute() => Some(SessionDir {
+            cwd: PathBuf::from(cwd),
+            child: parent_session_id.is_some(),
+        }),
         _ => None,
     }
 }
@@ -358,7 +411,10 @@ pub const PAID_PAUSE: Duration = Duration::from_secs(60 * 60);
 /// by a host that crashed, which lapses within its TTL (`host::LEASE_TTL`,
 /// no longer than this): it is tried once more then.
 pub const LEASE_HELD_WAIT: Duration = Duration::from_secs(60);
-const _: () = assert!(LEASE_HELD_WAIT.as_secs() >= host::LEASE_TTL, "a crashed daemon's lease lapses before the one more try");
+const _: () = assert!(
+    LEASE_HELD_WAIT.as_secs() >= host::LEASE_TTL,
+    "a crashed daemon's lease lapses before the one more try"
+);
 
 /// How much longer than `LEASE_HELD_WAIT` the one more try waits: a
 /// crashed daemon's lease lapses within a TTL of its last renewal, before
@@ -394,7 +450,10 @@ const DROPPED_GRACE: Duration = Duration::from_secs(10);
 /// end of it (`Supervisor::spawn`): unbounded, so the daemon's thread never
 /// waits on the supervisor. Here so the daemon's owner (`gruntas host serve`)
 /// links no async runtime of its own to make it.
-pub fn turn_hook() -> (mpsc::UnboundedSender<TurnEvent>, mpsc::UnboundedReceiver<TurnEvent>) {
+pub fn turn_hook() -> (
+    mpsc::UnboundedSender<TurnEvent>,
+    mpsc::UnboundedReceiver<TurnEvent>,
+) {
     mpsc::unbounded_channel()
 }
 
@@ -450,7 +509,12 @@ impl Supervisor {
                 None
             }
         };
-        Handle { stop: Some(stop), presence, done, thread }
+        Handle {
+            stop: Some(stop),
+            presence,
+            done,
+            thread,
+        }
     }
 }
 
@@ -473,9 +537,13 @@ impl Handle {
                     let _ = t.join();
                 }
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => eprintln!("gruntas: automatic sync did not stop in {}; leaving it", human(grace)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => eprintln!(
+                "gruntas: automatic sync did not stop in {}; leaving it",
+                human(grace)
+            ),
         }
-        self.presence.wait((grace + Duration::from_secs(1)).saturating_sub(started.elapsed()));
+        self.presence
+            .wait((grace + Duration::from_secs(1)).saturating_sub(started.elapsed()));
     }
 
     /// Ends the announcement's publisher as a crash would, its announcement
@@ -509,19 +577,35 @@ enum No {
 fn check(c: &Config, session: &str) -> Result<(PathBuf, Option<Duration>), No> {
     let p = match (c.policy)() {
         Ok(p) if p.on => p,
-        Ok(p) => return Err(No::Device(format!("automatic sync is off ({}); a session syncs only with `gruntas sync host`", p.off_by.unwrap_or("turned off")))),
+        Ok(p) => {
+            return Err(No::Device(format!(
+                "automatic sync is off ({}); a session syncs only with `gruntas sync host`",
+                p.off_by.unwrap_or("turned off")
+            )));
+        }
         // Fail closed: a policy that cannot be read is off.
         Err(e) => return Err(No::Device(format!("automatic sync is off: {e}"))),
     };
     (c.ready)().map_err(|e| No::Device(format!("automatic sync is not set up here: {e}")))?;
-    let dir = session_dir(&c.sessions, session).ok_or_else(|| No::Session("its log does not say which directory it runs in".into()))?;
+    let dir = session_dir(&c.sessions, session)
+        .ok_or_else(|| No::Session("its log does not say which directory it runs in".into()))?;
     if dir.child {
-        return Err(No::Session("it is a subagent's, which rides its parent's bridge".into()));
+        return Err(No::Session(
+            "it is a subagent's, which rides its parent's bridge".into(),
+        ));
     }
     match p.opted_out(&dir.cwd, c.gruntas_home.as_deref()) {
         None => Ok((dir.cwd, p.idle)),
-        Some(OptOut::Excluded(e)) => Err(No::Session(format!("{} is under {}, in sync.exclude", dir.cwd.display(), e.display()))),
-        Some(OptOut::Marker(m)) => Err(No::Session(format!("{} opts {} out", m.display(), dir.cwd.display()))),
+        Some(OptOut::Excluded(e)) => Err(No::Session(format!(
+            "{} is under {}, in sync.exclude",
+            dir.cwd.display(),
+            e.display()
+        ))),
+        Some(OptOut::Marker(m)) => Err(No::Session(format!(
+            "{} opts {} out",
+            m.display(),
+            dir.cwd.display()
+        ))),
     }
 }
 
@@ -545,10 +629,13 @@ type Rescan = (Result<Policy, String>, Vec<(String, Option<OptOut>)>);
 fn rescan(c: &Config, dirs: Vec<(String, PathBuf)>) -> Rescan {
     let p = (c.policy)();
     let outs = match &p {
-        Ok(p) if p.on => dirs.into_iter().map(|(s, cwd)| {
-            let out = p.opted_out(&cwd, c.gruntas_home.as_deref());
-            (s, out)
-        }).collect(),
+        Ok(p) if p.on => dirs
+            .into_iter()
+            .map(|(s, cwd)| {
+                let out = p.opted_out(&cwd, c.gruntas_home.as_deref());
+                (s, out)
+            })
+            .collect(),
         _ => Vec::new(),
     };
     (p, outs)
@@ -557,7 +644,12 @@ fn rescan(c: &Config, dirs: Vec<(String, PathBuf)>) -> Rescan {
 /// When a bridge with no turn running, quiet since `quiet`, is let go
 /// under the idle window `idle`: never while a turn runs, while it is
 /// stopping already, or with no window. Pure: the clock is the caller's.
-fn idle_at(quiet: Instant, running: bool, stopping: bool, idle: Option<Duration>) -> Option<Instant> {
+fn idle_at(
+    quiet: Instant,
+    running: bool,
+    stopping: bool,
+    idle: Option<Duration>,
+) -> Option<Instant> {
     match idle {
         Some(idle) if !running && !stopping => quiet.checked_add(idle),
         _ => None,
@@ -573,14 +665,25 @@ fn paid_fix(error: &str) -> String {
         Some(i) if error[i + PAID.len()..].trim().is_empty() => error[..i].trim(),
         _ => "",
     };
-    if fix.is_empty() { "run `gruntas billing` to choose a paid plan for this workspace".into() } else { fix.into() }
+    if fix.is_empty() {
+        "run `gruntas billing` to choose a paid plan for this workspace".into()
+    } else {
+        fix.into()
+    }
 }
 
 /// One bridge: its options built, its own daemon client connected in the
 /// session's own directory — a background one, so it never keeps the
 /// daemon up, and answering, so viewers can approve — and
 /// `host::run` until `stop` or its end.
-async fn bridge(c: Arc<Config>, lists: Arc<Lists>, session: String, cwd: PathBuf, stop: watch::Receiver<bool>, supervised: host::Supervised) -> Result<(), String> {
+async fn bridge(
+    c: Arc<Config>,
+    lists: Arc<Lists>,
+    session: String,
+    cwd: PathBuf,
+    stop: watch::Receiver<bool>,
+    supervised: host::Supervised,
+) -> Result<(), String> {
     let built = {
         let (c, session, cwd) = (c.clone(), session.clone(), cwd.clone());
         tokio::task::spawn_blocking(move || (c.build)(&session, &cwd)).await
@@ -597,10 +700,16 @@ async fn bridge(c: Arc<Config>, lists: Arc<Lists>, session: String, cwd: PathBuf
     if *stop.borrow() {
         return Ok(());
     }
-    let daemon = Daemon::connect_as(&c.socket, &cwd, &c.version, true, true).await.map_err(|e| match e {
-        crate::daemon::client::ConnectError::Absent => "the host daemon does not answer".to_string(),
-        crate::daemon::client::ConnectError::Failed(e) => format!("the host daemon refused it: {}", e.message),
-    })?;
+    let daemon = Daemon::connect_as(&c.socket, &cwd, &c.version, true, true)
+        .await
+        .map_err(|e| match e {
+            crate::daemon::client::ConnectError::Absent => {
+                "the host daemon does not answer".to_string()
+            }
+            crate::daemon::client::ConnectError::Failed(e) => {
+                format!("the host daemon refused it: {}", e.message)
+            }
+        })?;
     if *stop.borrow() {
         return Ok(());
     }
@@ -665,19 +774,35 @@ impl Lists {
         let mut l = lists.lock();
         if !l.reading {
             let reader = lists.clone();
-            if std::thread::Builder::new().name("gruntas-sync-list".into()).spawn(move || read_lists(&reader, host::LIST_EVERY)).is_err() {
+            if std::thread::Builder::new()
+                .name("gruntas-sync-list".into())
+                .spawn(move || read_lists(&reader, host::LIST_EVERY))
+                .is_err()
+            {
                 return None;
             }
             l.reading = true;
         }
         // The newer of the two: a longer one, or one started over since
         // (a bridge is built on the list as the registry has it now).
-        if l.chain.as_ref().is_none_or(|c| c.root() != o.chain.root() || c.head().seq < o.chain.head().seq) {
+        if l.chain
+            .as_ref()
+            .is_none_or(|c| c.root() != o.chain.root() || c.head().seq < o.chain.head().seq)
+        {
             l.chain = Some(o.chain.clone());
         }
         let id = l.next;
         l.next += 1;
-        l.bridges.insert(id, Reader { session: o.session.clone(), stale: stale.clone(), api: o.api.clone(), device: o.device, chain: o.chain.clone() });
+        l.bridges.insert(
+            id,
+            Reader {
+                session: o.session.clone(),
+                stale: stale.clone(),
+                api: o.api.clone(),
+                device: o.device,
+                chain: o.chain.clone(),
+            },
+        );
         o.stale = Some(stale);
         Some(Listed(lists.clone(), id))
     }
@@ -685,7 +810,10 @@ impl Lists {
 
 /// Whether list `a` is one `b` reads on from — the same list, started from
 /// the same first entry — and no longer than it.
-fn behind(a: &gruntas_client::device_chain::Chain, b: &gruntas_client::device_chain::Chain) -> bool {
+fn behind(
+    a: &gruntas_client::device_chain::Chain,
+    b: &gruntas_client::device_chain::Chain,
+) -> bool {
     a.root() == b.root() && a.head().seq <= b.head().seq
 }
 
@@ -695,7 +823,11 @@ fn behind(a: &gruntas_client::device_chain::Chain, b: &gruntas_client::device_ch
 /// later one. One built on another list is stopped as started over — unless
 /// the read found `read` itself started over, when that other list may be
 /// the new one. Pure.
-fn told(built: &gruntas_client::device_chain::Chain, read: &gruntas_client::device_chain::Chain, end: Option<&host::ListEnd>) -> Option<host::ListEnd> {
+fn told(
+    built: &gruntas_client::device_chain::Chain,
+    read: &gruntas_client::device_chain::Chain,
+    end: Option<&host::ListEnd>,
+) -> Option<host::ListEnd> {
     if built.root() != read.root() {
         (end != Some(&host::ListEnd::StartedOver)).then_some(host::ListEnd::StartedOver)
     } else if behind(built, read) {
@@ -735,7 +867,10 @@ fn read_lists(lists: &Lists, every: Duration) {
     let _panicked = Panicked(lists);
     let mut next = std::time::Instant::now() + every;
     loop {
-        std::thread::sleep(Duration::from_millis(100).min(next.saturating_duration_since(std::time::Instant::now())));
+        std::thread::sleep(
+            Duration::from_millis(100)
+                .min(next.saturating_duration_since(std::time::Instant::now())),
+        );
         let asked = {
             let mut l = lists.lock();
             if l.bridges.is_empty() {
@@ -750,7 +885,9 @@ fn read_lists(lists: &Lists, every: Duration) {
             next = std::time::Instant::now() + every;
             let any = l.bridges.values().next().expect("one at least");
             let (api, device) = (any.api.clone(), any.device);
-            let Some(chain) = l.chain.clone() else { continue };
+            let Some(chain) = l.chain.clone() else {
+                continue;
+            };
             // Judged by this read: the bridges there now, and any added while
             // it runs on the list it read.
             let read_for: HashSet<u64> = l.bridges.keys().copied().collect();
@@ -774,12 +911,23 @@ fn read_lists(lists: &Lists, every: Duration) {
             // One added during the read is judged too when built on the
             // list it read: only a newer or another list may be what the
             // read did not see.
-            let Some(why) = told(&b.chain, &chain, end.as_ref()).filter(|_| read_for.contains(id) || behind(&b.chain, &chain)) else { return true };
-            b.stale.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(|| why.why(&b.session));
+            let Some(why) = told(&b.chain, &chain, end.as_ref())
+                .filter(|_| read_for.contains(id) || behind(&b.chain, &chain))
+            else {
+                return true;
+            };
+            b.stale
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_or_insert_with(|| why.why(&b.session));
             false
         });
         if end.is_some() || l.chain.as_ref().is_some_and(|c| c.root() != chain.root()) {
-            l.chain = l.bridges.iter().max_by_key(|(id, _)| **id).map(|(_, b)| b.chain.clone());
+            l.chain = l
+                .bridges
+                .iter()
+                .max_by_key(|(id, _)| **id)
+                .map(|(_, b)| b.chain.clone());
         }
     }
 }
@@ -797,7 +945,12 @@ static LIMITED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 /// What the registry said when it refused `session`'s bridge over the
 /// machine limit, if it did.
 pub fn limited(session: &str) -> Option<String> {
-    LIMITED.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(s, _)| s == session).map(|(_, said)| said.clone())
+    LIMITED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(s, _)| s == session)
+        .map(|(_, said)| said.clone())
 }
 
 pub(super) fn limit_refused(session: &str, said: &str) {
@@ -969,7 +1122,10 @@ struct Wait {
 /// window, so sync resumes by itself (R-OFF-2) for a session in use, and a
 /// session nobody uses makes no call until its next turn. Pure.
 fn wanted_again(w: &Wait, running: bool, idle: Option<Duration>, now: Instant) -> bool {
-    running || w.wanted || w.once_more || (!w.lazy && idle_at(w.quiet, false, false, idle).is_none_or(|at| now < at))
+    running
+        || w.wanted
+        || w.once_more
+        || (!w.lazy && idle_at(w.quiet, false, false, idle).is_none_or(|at| now < at))
 }
 
 /// The parked links' next heartbeat after `now`, on the one schedule that
@@ -991,7 +1147,11 @@ fn unpaid(error: &str) -> bool {
 
 /// How a person reads a pause: an hour, or what `human` says.
 fn for_how_long(d: Duration) -> String {
-    if d == Duration::from_secs(3600) { "an hour".into() } else { human(d) }
+    if d == Duration::from_secs(3600) {
+        "an hour".into()
+    } else {
+        human(d)
+    }
 }
 
 impl Sup {
@@ -1029,7 +1189,11 @@ impl Sup {
         }
     }
 
-    async fn run(mut self, mut turns: mpsc::UnboundedReceiver<TurnEvent>, mut stop: oneshot::Receiver<Duration>) {
+    async fn run(
+        mut self,
+        mut turns: mpsc::UnboundedReceiver<TurnEvent>,
+        mut stop: oneshot::Receiver<Duration>,
+    ) {
         let mut hooked = true;
         let grace = loop {
             // One timer, for the first of the backoffs and the idle
@@ -1074,8 +1238,17 @@ impl Sup {
     /// the window — that one not while a rescan reads the policy, whose
     /// answer lets it go.
     fn next_due(&self) -> Option<Instant> {
-        let idle = if self.rescans.is_empty() { self.idle_deadlines().min() } else { None };
-        self.backing.values().map(|w| w.at).chain(idle).chain(self.recheck_at()).min()
+        let idle = if self.rescans.is_empty() {
+            self.idle_deadlines().min()
+        } else {
+            None
+        };
+        self.backing
+            .values()
+            .map(|w| w.at)
+            .chain(idle)
+            .chain(self.recheck_at())
+            .min()
     }
 
     /// When the policy is read again for sessions no turn of their own
@@ -1086,15 +1259,28 @@ impl Sup {
     fn recheck_at(&self) -> Option<Instant> {
         let unread = self.has.iter().any(|(s, h)| match h {
             Has::Parked { .. } => true,
-            Has::Bridging { viewed, stopping, .. } => *viewed && !*stopping && !self.running.contains(s),
+            Has::Bridging {
+                viewed, stopping, ..
+            } => *viewed && !*stopping && !self.running.contains(s),
             Has::Checking(_) => false,
         });
-        (unread && self.rescans.is_empty()).then(|| next_beat(self.epoch, self.rescanned_at + self.c.parked_recheck))
+        (unread && self.rescans.is_empty())
+            .then(|| next_beat(self.epoch, self.rescanned_at + self.c.parked_recheck))
     }
 
     fn idle_deadlines(&self) -> impl Iterator<Item = Instant> + '_ {
         self.has.iter().filter_map(|(s, h)| match h {
-            Has::Bridging { quiet, stopping, viewed, .. } => idle_at(*quiet, self.running.contains(s), *stopping, window(self.idle, *viewed)),
+            Has::Bridging {
+                quiet,
+                stopping,
+                viewed,
+                ..
+            } => idle_at(
+                *quiet,
+                self.running.contains(s),
+                *stopping,
+                window(self.idle, *viewed),
+            ),
             Has::Checking(_) | Has::Parked { .. } => None,
         })
     }
@@ -1102,7 +1288,9 @@ impl Sup {
     fn due(&mut self) {
         self.retry();
         let now = Instant::now();
-        if self.idle_deadlines().any(|at| at <= now) || self.recheck_at().is_some_and(|at| at <= now) {
+        if self.idle_deadlines().any(|at| at <= now)
+            || self.recheck_at().is_some_and(|at| at <= now)
+        {
             self.rescan();
         }
     }
@@ -1125,7 +1313,12 @@ impl Sup {
             return;
         }
         match self.has.get_mut(&session) {
-            Some(Has::Bridging { quiet, stopping, again, .. }) => {
+            Some(Has::Bridging {
+                quiet,
+                stopping,
+                again,
+                ..
+            }) => {
                 *quiet = Instant::now();
                 if !*stopping {
                     self.rescan();
@@ -1168,13 +1361,17 @@ impl Sup {
         if self.has.contains_key(&session) || self.backing.contains_key(&session) || self.paused() {
             return false;
         }
-        self.has.insert(session.clone(), Has::Checking(self.generation));
+        self.has
+            .insert(session.clone(), Has::Checking(self.generation));
         let c = self.c.clone();
         self.checks.spawn(async move {
             let s = session.clone();
             let r = tokio::task::spawn_blocking(move || check(&c, &s)).await;
             // A check that panicked is a no: fail closed.
-            (session, r.unwrap_or_else(|e| Err(No::Session(format!("its checks failed: {e}")))))
+            (
+                session,
+                r.unwrap_or_else(|e| Err(No::Session(format!("its checks failed: {e}")))),
+            )
         });
         true
     }
@@ -1190,7 +1387,8 @@ impl Sup {
         // sync off, or a directory opted out — or a turn event came: its
         // answer may be out of date, so it is checked again rather than
         // bridged on it.
-        let stale = matches!(self.has.get(&session), Some(Has::Checking(g)) if *g != self.generation);
+        let stale =
+            matches!(self.has.get(&session), Some(Has::Checking(g)) if *g != self.generation);
         match r {
             // Paused since the check began: nothing is sent.
             Ok(_) if self.paused() => {
@@ -1207,12 +1405,43 @@ impl Sup {
                 self.idle = idle;
                 let (stop, stop_rx) = watch::channel(false);
                 self.serial += 1;
-                let (serial, slot, tx, of) = (self.serial, Arc::<Mutex<Option<host::Parked>>>::default(), self.viewers_tx.clone(), session.clone());
-                let supervised = host::Supervised { viewers: Box::new(move |viewed| { let _ = tx.send((of.clone(), serial, viewed)); }), park: slot.clone() };
-                let task = self.bridges.spawn(bridge(self.c.clone(), self.lists.clone(), session.clone(), cwd.clone(), stop_rx, supervised));
+                let (serial, slot, tx, of) = (
+                    self.serial,
+                    Arc::<Mutex<Option<host::Parked>>>::default(),
+                    self.viewers_tx.clone(),
+                    session.clone(),
+                );
+                let supervised = host::Supervised {
+                    viewers: Box::new(move |viewed| {
+                        let _ = tx.send((of.clone(), serial, viewed));
+                    }),
+                    park: slot.clone(),
+                };
+                let task = self.bridges.spawn(bridge(
+                    self.c.clone(),
+                    self.lists.clone(),
+                    session.clone(),
+                    cwd.clone(),
+                    stop_rx,
+                    supervised,
+                ));
                 self.of_task.insert(task.id(), session.clone());
                 let now = Instant::now();
-                self.has.insert(session, Has::Bridging { stop, since: now, cwd, quiet: now, stopping: false, again: false, serial, viewed: false, parking: false, slot });
+                self.has.insert(
+                    session,
+                    Has::Bridging {
+                        stop,
+                        since: now,
+                        cwd,
+                        quiet: now,
+                        stopping: false,
+                        again: false,
+                        serial,
+                        viewed: false,
+                        parking: false,
+                        slot,
+                    },
+                );
             }
             Err(no) => {
                 self.has.remove(&session);
@@ -1227,7 +1456,9 @@ impl Sup {
                     }
                     No::Session(why) => {
                         if self.said_of.get(&session) != Some(&why) {
-                            eprintln!("gruntas: session {session} is not synced automatically: {why}");
+                            eprintln!(
+                                "gruntas: session {session} is not synced automatically: {why}"
+                            );
                             if self.said_of.len() >= SAID_MOST {
                                 self.said_of.clear();
                             }
@@ -1252,24 +1483,48 @@ impl Sup {
             .has
             .iter()
             .filter_map(|(s, h)| match h {
-                Has::Bridging { cwd, stopping: false, .. } | Has::Parked { cwd, .. } => Some((s.clone(), cwd.clone())),
+                Has::Bridging {
+                    cwd,
+                    stopping: false,
+                    ..
+                }
+                | Has::Parked { cwd, .. } => Some((s.clone(), cwd.clone())),
                 _ => None,
             })
             .collect();
         let c = self.c.clone();
         self.rescans.spawn(async move {
             // A rescan that panicked reads as a policy that does not: off.
-            match tokio::time::timeout(RESCAN_MOST, tokio::task::spawn_blocking(move || rescan(&c, dirs))).await {
+            match tokio::time::timeout(
+                RESCAN_MOST,
+                tokio::task::spawn_blocking(move || rescan(&c, dirs)),
+            )
+            .await
+            {
                 Ok(Ok(r)) => r,
-                Ok(Err(e)) => (Err(format!("its policy could not be read again: {e}")), Vec::new()),
-                Err(_) => (Err(format!("its policy and the sessions' directories took over {} to read", human(RESCAN_MOST))), Vec::new()),
+                Ok(Err(e)) => (
+                    Err(format!("its policy could not be read again: {e}")),
+                    Vec::new(),
+                ),
+                Err(_) => (
+                    Err(format!(
+                        "its policy and the sessions' directories took over {} to read",
+                        human(RESCAN_MOST)
+                    )),
+                    Vec::new(),
+                ),
             }
         });
     }
 
     fn rescanned(&mut self, r: Result<Rescan, JoinError>) {
         self.rescanned_at = Instant::now();
-        let (policy, outs) = r.unwrap_or_else(|e| (Err(format!("its policy could not be read again: {e}")), Vec::new()));
+        let (policy, outs) = r.unwrap_or_else(|e| {
+            (
+                Err(format!("its policy could not be read again: {e}")),
+                Vec::new(),
+            )
+        });
         // Checks begun before it are out of date only when it stops something.
         if !matches!(&policy, Ok(p) if p.on) || outs.iter().any(|(_, o)| o.is_some()) {
             self.generation += 1;
@@ -1280,14 +1535,23 @@ impl Sup {
                 for (session, out) in outs {
                     let Some(out) = out else { continue };
                     if self.stop_one(&session) {
-                        eprintln!("gruntas: stopped syncing session {session}: opted out by {}", source(&out));
+                        eprintln!(
+                            "gruntas: stopped syncing session {session}: opted out by {}",
+                            source(&out)
+                        );
                     } else if self.unpark(&session) {
-                        eprintln!("gruntas: session {session} is off the relay: opted out by {}", source(&out));
+                        eprintln!(
+                            "gruntas: session {session} is off the relay: opted out by {}",
+                            source(&out)
+                        );
                     }
                 }
             }
             // Fail closed: off, or a policy that does not read, stops all.
-            Ok(p) => self.stop_every(&format!("automatic sync is off ({})", p.off_by.unwrap_or("turned off"))),
+            Ok(p) => self.stop_every(&format!(
+                "automatic sync is off ({})",
+                p.off_by.unwrap_or("turned off")
+            )),
             Err(e) => self.stop_every(&format!("automatic sync is off: {e}")),
         }
         self.release_idle(Instant::now());
@@ -1304,7 +1568,21 @@ impl Sup {
             .has
             .iter()
             .filter_map(|(s, h)| match h {
-                Has::Bridging { quiet, stopping, viewed, .. } if idle_at(*quiet, self.running.contains(s), *stopping, window(Some(idle), *viewed)).is_some_and(|at| at <= now) => Some((s.clone(), *viewed)),
+                Has::Bridging {
+                    quiet,
+                    stopping,
+                    viewed,
+                    ..
+                } if idle_at(
+                    *quiet,
+                    self.running.contains(s),
+                    *stopping,
+                    window(Some(idle), *viewed),
+                )
+                .is_some_and(|at| at <= now) =>
+                {
+                    Some((s.clone(), *viewed))
+                }
                 _ => None,
             })
             .collect();
@@ -1314,9 +1592,15 @@ impl Sup {
                     *parking = true;
                 }
                 if viewed {
-                    eprintln!("gruntas: stopped syncing session {s}: nothing ran in it for {}, though a device still has it open; that device's next prompt, or a turn here, syncs it again", human(idle.max(WATCHED_MOST)));
+                    eprintln!(
+                        "gruntas: stopped syncing session {s}: nothing ran in it for {}, though a device still has it open; that device's next prompt, or a turn here, syncs it again",
+                        human(idle.max(WATCHED_MOST))
+                    );
                 } else {
-                    eprintln!("gruntas: stopped syncing session {s}: nothing ran in it, and no device watched it, for {}; its next turn, or a device opening it, syncs it again", human(idle));
+                    eprintln!(
+                        "gruntas: stopped syncing session {s}: nothing ran in it, and no device watched it, for {}; its next turn, or a device opening it, syncs it again",
+                        human(idle)
+                    );
                 }
             }
         }
@@ -1330,7 +1614,12 @@ impl Sup {
     /// idle that sync off or an opt-out stops again is not parked either.
     fn stop_one(&mut self, session: &str) -> bool {
         match self.has.get_mut(session) {
-            Some(Has::Bridging { stop, stopping, parking, .. }) => {
+            Some(Has::Bridging {
+                stop,
+                stopping,
+                parking,
+                ..
+            }) => {
                 *parking = false;
                 if *stopping {
                     return false;
@@ -1360,7 +1649,11 @@ impl Sup {
     /// bridged, so no sync call made, for `paid_pause`.
     fn pause(&mut self, error: &str) {
         if !self.paused() {
-            eprintln!("gruntas: automatic sync is off for {}: this workspace has no paid plan ({})", for_how_long(self.c.paid_pause), paid_fix(error));
+            eprintln!(
+                "gruntas: automatic sync is off for {}: this workspace has no paid plan ({})",
+                for_how_long(self.c.paid_pause),
+                paid_fix(error)
+            );
             self.paused = Some(Instant::now() + self.c.paid_pause);
         }
         self.unpark_every();
@@ -1380,10 +1673,28 @@ impl Sup {
             Ok((id, r)) => (id, r),
             Err(e) => (e.id(), Err(panicked(e))),
         };
-        let Some(session) = self.of_task.remove(&id) else { return };
+        let Some(session) = self.of_task.remove(&id) else {
+            return;
+        };
         let retried = self.lease_retry.remove(&session);
         let (since, quiet, stopping, again, parking, slot) = match self.has.remove(&session) {
-            Some(Has::Bridging { since, quiet, stopping, again, parking, slot, cwd, .. }) => (since, quiet, stopping, again, parking.then_some(cwd), Some(slot)),
+            Some(Has::Bridging {
+                since,
+                quiet,
+                stopping,
+                again,
+                parking,
+                slot,
+                cwd,
+                ..
+            }) => (
+                since,
+                quiet,
+                stopping,
+                again,
+                parking.then_some(cwd),
+                Some(slot),
+            ),
             _ => (Instant::now(), Instant::now(), false, false, None, None),
         };
         // The link a bridge left as it stopped, which only an idle release
@@ -1424,7 +1735,9 @@ impl Sup {
             } else if let Some(cwd) = parking.filter(|_| !self.gone) {
                 match parked {
                     Some(p) => self.park(session, cwd, p),
-                    None if r.is_ok() => eprintln!("gruntas: session {session} was off the relay as it was let go, so only its next turn syncs it again"),
+                    None if r.is_ok() => eprintln!(
+                        "gruntas: session {session} was off the relay as it was let go, so only its next turn syncs it again"
+                    ),
                     None => {}
                 }
             }
@@ -1447,8 +1760,21 @@ impl Sup {
             // The turn that asked for it is not left unsynced: tried once
             // more when the wait runs out, by when a crashed host's lease
             // has lapsed (ticket 98). Refused again, it waits for a turn.
-            Err(e) if e.starts_with(host::NOT_GRANTED) && e.contains("(lease_held)") => self.wait_for_lease(session, quiet, self.c.lease_held_wait, !retried, "another bridge holds its lease"),
-            Err(e) if e.starts_with(host::LEASE_LOST) => self.wait_for_lease(session, quiet, LEASE_LOST_WAIT, false, "another device took its lease"),
+            Err(e) if e.starts_with(host::NOT_GRANTED) && e.contains("(lease_held)") => self
+                .wait_for_lease(
+                    session,
+                    quiet,
+                    self.c.lease_held_wait,
+                    !retried,
+                    "another bridge holds its lease",
+                ),
+            Err(e) if e.starts_with(host::LEASE_LOST) => self.wait_for_lease(
+                session,
+                quiet,
+                LEASE_LOST_WAIT,
+                false,
+                "another device took its lease",
+            ),
             // Any other end — an error, a panic, an end it gave no reason
             // for — is this session's alone: it backs off.
             r => {
@@ -1466,13 +1792,25 @@ impl Sup {
                     eprintln!("gruntas: automatic sync of session {session} stopped: {why}");
                     return;
                 }
-                eprintln!("gruntas: automatic sync of session {session} stopped: {why}; trying again in {}", human(wait));
+                eprintln!(
+                    "gruntas: automatic sync of session {session} stopped: {why}; trying again in {}",
+                    human(wait)
+                );
                 // The registry's minute is no failure of the session's own
                 // to double the next backoff from.
                 if !limited {
                     self.waits.insert(session.clone(), wait);
                 }
-                self.backing.insert(session, Wait { at: Instant::now() + wait, lazy: false, quiet, wanted: false, once_more: false });
+                self.backing.insert(
+                    session,
+                    Wait {
+                        at: Instant::now() + wait,
+                        lazy: false,
+                        quiet,
+                        wanted: false,
+                        once_more: false,
+                    },
+                );
             }
         }
     }
@@ -1480,7 +1818,14 @@ impl Sup {
     /// `session` left alone for `wait` — its lease is another's — and
     /// then taken up at its next turn, or at once if one ran meanwhile;
     /// `once_more`, tried again as the wait runs out all the same.
-    fn wait_for_lease(&mut self, session: String, quiet: Instant, wait: Duration, once_more: bool, why: &str) {
+    fn wait_for_lease(
+        &mut self,
+        session: String,
+        quiet: Instant,
+        wait: Duration,
+        once_more: bool,
+        why: &str,
+    ) {
         self.waits.remove(&session);
         if self.gone {
             return;
@@ -1488,9 +1833,15 @@ impl Sup {
         // Said once while the reason stands, not at every try: the same
         // words for the one more try and the wait after it.
         let line = if wait == self.c.lease_held_wait {
-            format!("{why}; it is left to it, tried once more in {}, then at a turn", human(wait + ONCE_MORE_SLACK))
+            format!(
+                "{why}; it is left to it, tried once more in {}, then at a turn",
+                human(wait + ONCE_MORE_SLACK)
+            )
         } else {
-            format!("{why}; it is left to it, and tried again at a turn after {}", human(wait))
+            format!(
+                "{why}; it is left to it, and tried again at a turn after {}",
+                human(wait)
+            )
         };
         if self.said_lease.get(&session) != Some(&line) {
             eprintln!("gruntas: automatic sync skips session {session}: {line}");
@@ -1499,17 +1850,39 @@ impl Sup {
             }
             self.said_lease.insert(session.clone(), line);
         }
-        let at = Instant::now() + wait + if once_more { ONCE_MORE_SLACK } else { Duration::ZERO };
-        self.backing.insert(session, Wait { at, lazy: true, quiet, wanted: false, once_more });
+        let at = Instant::now()
+            + wait
+            + if once_more {
+                ONCE_MORE_SLACK
+            } else {
+                Duration::ZERO
+            };
+        self.backing.insert(
+            session,
+            Wait {
+                at,
+                lazy: true,
+                quiet,
+                wanted: false,
+                once_more,
+            },
+        );
     }
 
     /// Every session whose wait ran out, started again if it is still
     /// wanted (`wanted_again`); otherwise left for its next turn.
     fn retry(&mut self) {
         let now = Instant::now();
-        let due: Vec<String> = self.backing.iter().filter(|(_, w)| w.at <= now).map(|(s, _)| s.clone()).collect();
+        let due: Vec<String> = self
+            .backing
+            .iter()
+            .filter(|(_, w)| w.at <= now)
+            .map(|(s, _)| s.clone())
+            .collect();
         for s in due {
-            let Some(w) = self.backing.remove(&s) else { continue };
+            let Some(w) = self.backing.remove(&s) else {
+                continue;
+            };
             if wanted_again(&w, self.running.contains(&s), self.idle, now) {
                 // Asked for by no turn since: refused again, it waits for one.
                 let retry = w.lazy && !(w.wanted || self.running.contains(&s));
@@ -1526,7 +1899,12 @@ impl Sup {
     /// window runs again from when its last viewer left. One of a bridge
     /// that is gone is dropped.
     fn viewed(&mut self, session: &str, serial: u64, viewed: bool) {
-        if let Some(Has::Bridging { serial: s, viewed: v, quiet, .. }) = self.has.get_mut(session)
+        if let Some(Has::Bridging {
+            serial: s,
+            viewed: v,
+            quiet,
+            ..
+        }) = self.has.get_mut(session)
             && *s == serial
         {
             *v = viewed;
@@ -1541,18 +1919,41 @@ impl Sup {
     /// longest parked is let go.
     fn park(&mut self, session: String, cwd: PathBuf, p: host::Parked) {
         let (stop, stop_rx) = watch::channel(false);
-        let task = self.parks.spawn(host::parked(p, stop_rx, next_beat(self.epoch, Instant::now())));
+        let task = self.parks.spawn(host::parked(
+            p,
+            stop_rx,
+            next_beat(self.epoch, Instant::now()),
+        ));
         self.of_park.insert(task.id(), session.clone());
-        self.has.insert(session, Has::Parked { stop, task: task.id(), cwd, at: Instant::now() });
-        let parked = self.has.values().filter(|h| matches!(h, Has::Parked { .. })).count();
+        self.has.insert(
+            session,
+            Has::Parked {
+                stop,
+                task: task.id(),
+                cwd,
+                at: Instant::now(),
+            },
+        );
+        let parked = self
+            .has
+            .values()
+            .filter(|h| matches!(h, Has::Parked { .. }))
+            .count();
         if parked > PARKED_MOST
-            && let Some(oldest) = self.has.iter().filter_map(|(s, h)| match h {
-                Has::Parked { at, .. } => Some((*at, s.clone())),
-                _ => None,
-            }).min().map(|(_, s)| s)
+            && let Some(oldest) = self
+                .has
+                .iter()
+                .filter_map(|(s, h)| match h {
+                    Has::Parked { at, .. } => Some((*at, s.clone())),
+                    _ => None,
+                })
+                .min()
+                .map(|(_, s)| s)
         {
             self.unpark(&oldest);
-            eprintln!("gruntas: session {oldest} is off the relay: {PARKED_MOST} sessions let go more lately are held there; its next turn syncs it again");
+            eprintln!(
+                "gruntas: session {oldest} is off the relay: {PARKED_MOST} sessions let go more lately are held there; its next turn syncs it again"
+            );
         }
     }
 
@@ -1573,7 +1974,12 @@ impl Sup {
     /// Every parked link let go: sync is off, paused, or the daemon gone.
     /// How many there were.
     fn unpark_every(&mut self) -> usize {
-        let parked: Vec<String> = self.has.iter().filter(|(_, h)| matches!(h, Has::Parked { .. })).map(|(s, _)| s.clone()).collect();
+        let parked: Vec<String> = self
+            .has
+            .iter()
+            .filter(|(_, h)| matches!(h, Has::Parked { .. }))
+            .map(|(s, _)| s.clone())
+            .collect();
         for s in &parked {
             self.unpark(s);
         }
@@ -1589,17 +1995,23 @@ impl Sup {
             Ok((id, w)) => (id, w),
             Err(e) => (e.id(), host::Woke::Gone(panicked(e))),
         };
-        let Some(session) = self.of_park.remove(&id) else { return };
+        let Some(session) = self.of_park.remove(&id) else {
+            return;
+        };
         if !matches!(self.has.get(&session), Some(Has::Parked { task, .. }) if *task == id) {
             return;
         }
         self.has.remove(&session);
         match woke {
             host::Woke::Viewer if !self.gone => {
-                eprintln!("gruntas: a device opened session {session}; syncing it again, as its checks allow");
+                eprintln!(
+                    "gruntas: a device opened session {session}; syncing it again, as its checks allow"
+                );
                 self.start(session);
             }
-            host::Woke::Gone(why) => eprintln!("gruntas: session {session} is off the relay ({why}); its next turn syncs it again"),
+            host::Woke::Gone(why) => eprintln!(
+                "gruntas: session {session} is off the relay ({why}); its next turn syncs it again"
+            ),
             _ => {}
         }
     }
@@ -1628,13 +2040,20 @@ impl Sup {
                 }
                 Ok(None) => break,
                 Err(_) => {
-                    eprintln!("gruntas: automatic sync left {} bridge(s) that did not stop in {}", self.bridges.len(), human(grace));
+                    eprintln!(
+                        "gruntas: automatic sync left {} bridge(s) that did not stop in {}",
+                        self.bridges.len(),
+                        human(grace)
+                    );
                     break;
                 }
             }
         }
         // A parked link says goodbye within a second of being let go.
-        while tokio::time::timeout_at(deadline, self.parks.join_next()).await.is_ok_and(|r| r.is_some()) {}
+        while tokio::time::timeout_at(deadline, self.parks.join_next())
+            .await
+            .is_ok_and(|r| r.is_some())
+        {}
         self.parks.abort_all();
         // Whatever is left is no longer bridged: the runtime goes with it.
         let mut b = lock(&self.c.bridged);
@@ -1647,7 +2066,11 @@ impl Sup {
 /// Why a bridge's task ended without its own answer: what it panicked with.
 fn panicked(e: JoinError) -> String {
     match e.try_into_panic() {
-        Ok(p) => match p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()) {
+        Ok(p) => match p
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| p.downcast_ref::<String>().cloned())
+        {
             Some(m) => format!("its bridge panicked: {m}"),
             None => "its bridge panicked".into(),
         },
@@ -1671,7 +2094,13 @@ mod tests {
     use serde_json::json;
 
     fn env<'a>(pairs: &'a [(&'a str, String)]) -> impl Fn(&str) -> String + 'a {
-        move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone()).unwrap_or_default()
+        move |k| {
+            pairs
+                .iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
+        }
     }
 
     const NONE: [(&str, String); 0] = [];
@@ -1682,9 +2111,21 @@ mod tests {
     #[test]
     fn r_alloc_12_a_machine_accepts_work_unless_told_not_to() {
         assert!(policy(&env(&NONE), None).unwrap().accepting);
-        assert!(policy(&env(&NONE), Some(&json!({"sync": {"accept": true}}))).unwrap().accepting);
-        assert!(!policy(&env(&NONE), Some(&json!({"sync": {"accept": false}}))).unwrap().accepting);
-        assert!(policy(&env(&NONE), Some(&json!({"sync": {"accept": "no"}}))).unwrap_err().contains("gruntas server accept"));
+        assert!(
+            policy(&env(&NONE), Some(&json!({"sync": {"accept": true}})))
+                .unwrap()
+                .accepting
+        );
+        assert!(
+            !policy(&env(&NONE), Some(&json!({"sync": {"accept": false}})))
+                .unwrap()
+                .accepting
+        );
+        assert!(
+            policy(&env(&NONE), Some(&json!({"sync": {"accept": "no"}})))
+                .unwrap_err()
+                .contains("gruntas server accept")
+        );
     }
 
     /// R-SYNC-3: on unless the device turns it off. R-SYNC-1: the policy is
@@ -1694,10 +2135,18 @@ mod tests {
     #[test]
     fn r_sync_3_the_switch_comes_from_the_env_then_config_and_is_on_by_default() {
         let p = policy(&env(&NONE), None).unwrap();
-        assert_eq!((p.on, p.off_by), (true, None), "R-SYNC-3: synced without a command");
+        assert_eq!(
+            (p.on, p.off_by),
+            (true, None),
+            "R-SYNC-3: synced without a command"
+        );
         assert!(policy(&env(&NONE), Some(&json!({}))).unwrap().on);
         assert!(policy(&env(&NONE), Some(&json!({"sync": {}}))).unwrap().on);
-        assert!(policy(&env(&NONE), Some(&json!({"sync": {"auto": true}}))).unwrap().on);
+        assert!(
+            policy(&env(&NONE), Some(&json!({"sync": {"auto": true}})))
+                .unwrap()
+                .on
+        );
         let off = json!({"sync": {"auto": false}});
         let p = policy(&env(&NONE), Some(&off)).unwrap();
         assert_eq!((p.on, p.off_by), (false, Some("sync.auto in config.json")));
@@ -1705,54 +2154,124 @@ mod tests {
         for s in ["0", "false", "off", "OFF", " False "] {
             let e = [("GRUNTAS_SYNC_AUTO", s.to_string())];
             let p = policy(&env(&e), Some(&json!({"sync": {"auto": true}}))).unwrap();
-            assert_eq!((p.on, p.off_by), (false, Some("GRUNTAS_SYNC_AUTO")), "{s:?} turns it off, over config");
+            assert_eq!(
+                (p.on, p.off_by),
+                (false, Some("GRUNTAS_SYNC_AUTO")),
+                "{s:?} turns it off, over config"
+            );
         }
         for s in ["1", "true", "on", "On"] {
             let e = [("GRUNTAS_SYNC_AUTO", s.to_string())];
             let p = policy(&env(&e), Some(&off)).unwrap();
-            assert_eq!((p.on, p.off_by), (true, None), "{s:?} turns it on, over config");
+            assert_eq!(
+                (p.on, p.off_by),
+                (true, None),
+                "{s:?} turns it on, over config"
+            );
         }
 
         let e = [("GRUNTAS_SYNC_AUTO", "maybe".to_string())];
         let err = policy(&env(&e), None).unwrap_err();
-        assert!(err.contains("GRUNTAS_SYNC_AUTO") && err.contains("\"maybe\"") && err.contains("off"), "{err}");
-        for bad in [json!({"sync": {"auto": "no"}}), json!({"sync": {"auto": 0}}), json!({"sync": {"auto": null}})] {
+        assert!(
+            err.contains("GRUNTAS_SYNC_AUTO") && err.contains("\"maybe\"") && err.contains("off"),
+            "{err}"
+        );
+        for bad in [
+            json!({"sync": {"auto": "no"}}),
+            json!({"sync": {"auto": 0}}),
+            json!({"sync": {"auto": null}}),
+        ] {
             let err = policy(&env(&NONE), Some(&bad)).unwrap_err();
             assert!(err.contains("sync.auto in config.json"), "{err}");
         }
         // `"sync": false` is no object, and not read as absent (which is on).
-        for bad in [json!({"sync": false}), json!({"sync": "off"}), json!({"sync": null})] {
-            assert!(policy(&env(&NONE), Some(&bad)).unwrap_err().contains("sync in config.json"), "{bad}");
+        for bad in [
+            json!({"sync": false}),
+            json!({"sync": "off"}),
+            json!({"sync": null}),
+        ] {
+            assert!(
+                policy(&env(&NONE), Some(&bad))
+                    .unwrap_err()
+                    .contains("sync in config.json"),
+                "{bad}"
+            );
         }
         for bad in [json!(null), json!([]), json!(false)] {
-            assert!(policy(&env(&NONE), Some(&bad)).unwrap_err().contains("config.json is"), "{bad}");
+            assert!(
+                policy(&env(&NONE), Some(&bad))
+                    .unwrap_err()
+                    .contains("config.json is"),
+                "{bad}"
+            );
         }
         // A misspelt opt-out is refused, never read as nothing said.
-        for (bad, named) in [(json!({"sync": {"Auto": false}}), "sync.Auto"), (json!({"sync": {"excludes": ["/w"]}}), "sync.excludes"), (json!({"sync": {"auto": false, "enabled": false}}), "sync.enabled")] {
+        for (bad, named) in [
+            (json!({"sync": {"Auto": false}}), "sync.Auto"),
+            (json!({"sync": {"excludes": ["/w"]}}), "sync.excludes"),
+            (
+                json!({"sync": {"auto": false, "enabled": false}}),
+                "sync.enabled",
+            ),
+        ] {
             let err = policy(&env(&NONE), Some(&bad)).unwrap_err();
-            assert!(err.contains(named) && err.contains("not a setting"), "{err}");
+            assert!(
+                err.contains(named) && err.contains("not a setting"),
+                "{err}"
+            );
         }
         // Every value is checked, the switch's override too: still an Err, so off.
         let e = [("GRUNTAS_SYNC_AUTO", "0".to_string())];
         assert!(policy(&env(&e), Some(&json!({"sync": {"exclude": "/w"}}))).is_err());
-        let e = [("GRUNTAS_SYNC_AUTO", "1".to_string()), ("GRUNTAS_SYNC_IDLE", "5".to_string())];
-        assert!(policy(&env(&e), Some(&json!({"sync": {"auto": "no"}}))).unwrap_err().contains("sync.auto"), "a bad value under the override is still refused");
-        assert!(policy(&env(&e), Some(&json!({"sync": {"idleMinutes": 0.005}}))).unwrap_err().contains("sync.idleMinutes"));
+        let e = [
+            ("GRUNTAS_SYNC_AUTO", "1".to_string()),
+            ("GRUNTAS_SYNC_IDLE", "5".to_string()),
+        ];
+        assert!(
+            policy(&env(&e), Some(&json!({"sync": {"auto": "no"}})))
+                .unwrap_err()
+                .contains("sync.auto"),
+            "a bad value under the override is still refused"
+        );
+        assert!(
+            policy(&env(&e), Some(&json!({"sync": {"idleMinutes": 0.005}})))
+                .unwrap_err()
+                .contains("sync.idleMinutes")
+        );
     }
 
     #[test]
     fn r_sync_3_the_exclude_list_takes_absolute_paths_only() {
         assert!(policy(&env(&NONE), None).unwrap().exclude.is_empty());
         let cfg = json!({"sync": {"exclude": ["/work/secret", "/home/me/client/"]}});
-        assert_eq!(policy(&env(&NONE), Some(&cfg)).unwrap().exclude, vec![PathBuf::from("/work/secret"), PathBuf::from("/home/me/client/")]);
-        for (entry, named) in [(json!("work/secret"), "\"work/secret\""), (json!("~/secret"), "\"~/secret\""), (json!(""), "\"\""), (json!(7), "7"), (json!({"path": "/x"}), "{\"path\":\"/x\"}")] {
+        assert_eq!(
+            policy(&env(&NONE), Some(&cfg)).unwrap().exclude,
+            vec![
+                PathBuf::from("/work/secret"),
+                PathBuf::from("/home/me/client/")
+            ]
+        );
+        for (entry, named) in [
+            (json!("work/secret"), "\"work/secret\""),
+            (json!("~/secret"), "\"~/secret\""),
+            (json!(""), "\"\""),
+            (json!(7), "7"),
+            (json!({"path": "/x"}), "{\"path\":\"/x\"}"),
+        ] {
             let cfg = json!({"sync": {"exclude": ["/ok", entry]}});
             let err = policy(&env(&NONE), Some(&cfg)).unwrap_err();
-            assert!(err.contains("sync.exclude in config.json") && err.contains(named), "{err}");
+            assert!(
+                err.contains("sync.exclude in config.json") && err.contains(named),
+                "{err}"
+            );
         }
         for not_a_list in [json!("/work/secret"), json!({"/work": true}), json!(null)] {
-            let err = policy(&env(&NONE), Some(&json!({"sync": {"exclude": not_a_list}}))).unwrap_err();
-            assert!(err.contains("sync.exclude in config.json") && err.contains("not a list"), "{err}");
+            let err =
+                policy(&env(&NONE), Some(&json!({"sync": {"exclude": not_a_list}}))).unwrap_err();
+            assert!(
+                err.contains("sync.exclude in config.json") && err.contains("not a list"),
+                "{err}"
+            );
         }
     }
 
@@ -1761,28 +2280,64 @@ mod tests {
         assert_eq!(policy(&env(&NONE), None).unwrap().idle, Some(DEFAULT_IDLE));
         assert_eq!(DEFAULT_IDLE, Duration::from_secs(600));
         let cfg = json!({"sync": {"idleMinutes": 2}});
-        assert_eq!(policy(&env(&NONE), Some(&cfg)).unwrap().idle, Some(Duration::from_secs(120)));
+        assert_eq!(
+            policy(&env(&NONE), Some(&cfg)).unwrap().idle,
+            Some(Duration::from_secs(120))
+        );
         let e = [("GRUNTAS_SYNC_IDLE", "3".to_string())];
-        assert_eq!(policy(&env(&e), Some(&cfg)).unwrap().idle, Some(Duration::from_secs(3)), "the env wins");
+        assert_eq!(
+            policy(&env(&e), Some(&cfg)).unwrap().idle,
+            Some(Duration::from_secs(3)),
+            "the env wins"
+        );
         let e = [("GRUNTAS_SYNC_IDLE", "0".to_string())];
-        assert_eq!(policy(&env(&e), Some(&cfg)).unwrap().idle, None, "0 never lets go");
-        assert_eq!(policy(&env(&NONE), Some(&json!({"sync": {"idleMinutes": 0}}))).unwrap().idle, None);
+        assert_eq!(
+            policy(&env(&e), Some(&cfg)).unwrap().idle,
+            None,
+            "0 never lets go"
+        );
+        assert_eq!(
+            policy(&env(&NONE), Some(&json!({"sync": {"idleMinutes": 0}})))
+                .unwrap()
+                .idle,
+            None
+        );
         for tiny in [json!(0.005), json!(-1), json!("10")] {
-            let err = policy(&env(&NONE), Some(&json!({"sync": {"idleMinutes": tiny}}))).unwrap_err();
-            assert!(err.contains("sync.idleMinutes in config.json") && err.contains("at least one second"), "not rounded down to never: {err}");
+            let err =
+                policy(&env(&NONE), Some(&json!({"sync": {"idleMinutes": tiny}}))).unwrap_err();
+            assert!(
+                err.contains("sync.idleMinutes in config.json")
+                    && err.contains("at least one second"),
+                "not rounded down to never: {err}"
+            );
         }
         let e = [("GRUNTAS_SYNC_IDLE", u64::MAX.to_string())];
-        assert_eq!(policy(&env(&e), None).unwrap().idle, None, "past a century is never, and no Instant overflows");
-        assert_eq!(policy(&env(&NONE), Some(&json!({"sync": {"idleMinutes": 1e300}}))).unwrap().idle, None);
+        assert_eq!(
+            policy(&env(&e), None).unwrap().idle,
+            None,
+            "past a century is never, and no Instant overflows"
+        );
+        assert_eq!(
+            policy(&env(&NONE), Some(&json!({"sync": {"idleMinutes": 1e300}})))
+                .unwrap()
+                .idle,
+            None
+        );
         for bad in ["soon", "-1", "1.5"] {
             let e = [("GRUNTAS_SYNC_IDLE", bad.to_string())];
-            assert!(policy(&env(&e), None).unwrap_err().contains("GRUNTAS_SYNC_IDLE"), "{bad}");
+            assert!(
+                policy(&env(&e), None)
+                    .unwrap_err()
+                    .contains("GRUNTAS_SYNC_IDLE"),
+                "{bad}"
+            );
         }
     }
 
     #[test]
     fn r_sync_3_a_directory_opts_out_by_the_list_or_a_marker_at_any_ancestor() {
-        let root = std::env::temp_dir().join(format!("gruntas-sync3-optout-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("gruntas-sync3-optout-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let root = {
             std::fs::create_dir_all(&root).unwrap();
@@ -1803,17 +2358,53 @@ mod tests {
         let (gruntas_home, in_home) = (mk("home/.gruntas"), mk("home/code/proj"));
         mk("home/.gruntas/no-sync");
 
-        let p = Policy { on: true, off_by: None, exclude: vec![secret.clone()], idle: None, accepting: true };
+        let p = Policy {
+            on: true,
+            off_by: None,
+            exclude: vec![secret.clone()],
+            idle: None,
+            accepting: true,
+        };
         let home = Some(gruntas_home.as_path());
-        assert_eq!(p.opted_out(&secret, home), Some(OptOut::Excluded(secret.clone())));
-        assert_eq!(p.opted_out(&deep, home), Some(OptOut::Excluded(secret.clone())), "its subdirectories too");
-        assert_eq!(p.opted_out(&sibling, home), None, "whole components: /work/a does not take /work/ab");
-        assert_eq!(p.opted_out(&root.join("repo"), home), Some(OptOut::Marker(root.join("repo/.gruntas/no-sync"))));
-        assert_eq!(p.opted_out(&repo_sub, home), Some(OptOut::Marker(root.join("repo/.gruntas/no-sync"))), "from the repository's root");
-        assert_eq!(p.opted_out(&high_sub, home), Some(OptOut::Marker(root.join("mono/.gruntas/no-sync"))), "from two levels above it, as a directory");
-        assert_eq!(p.opted_out(&in_home, home), None, "gruntas's home is no repository");
+        assert_eq!(
+            p.opted_out(&secret, home),
+            Some(OptOut::Excluded(secret.clone()))
+        );
+        assert_eq!(
+            p.opted_out(&deep, home),
+            Some(OptOut::Excluded(secret.clone())),
+            "its subdirectories too"
+        );
+        assert_eq!(
+            p.opted_out(&sibling, home),
+            None,
+            "whole components: /work/a does not take /work/ab"
+        );
+        assert_eq!(
+            p.opted_out(&root.join("repo"), home),
+            Some(OptOut::Marker(root.join("repo/.gruntas/no-sync")))
+        );
+        assert_eq!(
+            p.opted_out(&repo_sub, home),
+            Some(OptOut::Marker(root.join("repo/.gruntas/no-sync"))),
+            "from the repository's root"
+        );
+        assert_eq!(
+            p.opted_out(&high_sub, home),
+            Some(OptOut::Marker(root.join("mono/.gruntas/no-sync"))),
+            "from two levels above it, as a directory"
+        );
+        assert_eq!(
+            p.opted_out(&in_home, home),
+            None,
+            "gruntas's home is no repository"
+        );
         assert_eq!(p.opted_out(&root.join("home"), home), None);
-        assert_eq!(p.opted_out(&in_home, None), Some(OptOut::Marker(root.join("home/.gruntas/no-sync"))), "without the home given, it is just a .gruntas");
+        assert_eq!(
+            p.opted_out(&in_home, None),
+            Some(OptOut::Marker(root.join("home/.gruntas/no-sync"))),
+            "without the home given, it is just a .gruntas"
+        );
 
         // A `.gruntas` that is a file holds no marker; one that cannot be
         // looked into counts as one.
@@ -1822,29 +2413,60 @@ mod tests {
         assert_eq!(p.opted_out(&plain, home), None);
         mk("shut/.gruntas");
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(root.join("shut/.gruntas"), std::fs::Permissions::from_mode(0o000)).unwrap();
-        let unreadable = std::fs::symlink_metadata(root.join("shut/.gruntas/no-sync")).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+        std::fs::set_permissions(
+            root.join("shut/.gruntas"),
+            std::fs::Permissions::from_mode(0o000),
+        )
+        .unwrap();
+        let unreadable = std::fs::symlink_metadata(root.join("shut/.gruntas/no-sync"))
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
         let got = p.opted_out(&shut, home);
-        std::fs::set_permissions(root.join("shut/.gruntas"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(
+            root.join("shut/.gruntas"),
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
         if unreadable {
-            assert_eq!(got, Some(OptOut::Marker(root.join("shut/.gruntas/no-sync"))), "fails closed");
+            assert_eq!(
+                got,
+                Some(OptOut::Marker(root.join("shut/.gruntas/no-sync"))),
+                "fails closed"
+            );
         } // else root, which reads through any mode
 
         // A symlink on either side does not slip out.
         let link = root.join("link-to-a");
         std::os::unix::fs::symlink(&secret, &link).unwrap();
-        assert_eq!(p.opted_out(&link.join("src"), home), Some(OptOut::Excluded(secret.clone())), "a cwd reached through a link");
-        let by_link = Policy { exclude: vec![link.clone()], ..p.clone() };
-        assert_eq!(by_link.opted_out(&deep, home), Some(OptOut::Excluded(link.clone())), "an entry that is a link");
+        assert_eq!(
+            p.opted_out(&link.join("src"), home),
+            Some(OptOut::Excluded(secret.clone())),
+            "a cwd reached through a link"
+        );
+        let by_link = Policy {
+            exclude: vec![link.clone()],
+            ..p.clone()
+        };
+        assert_eq!(
+            by_link.opted_out(&deep, home),
+            Some(OptOut::Excluded(link.clone())),
+            "an entry that is a link"
+        );
         // The entry is named as written, even where it does not exist.
-        let gone = Policy { exclude: vec![root.join("nowhere")], ..p.clone() };
-        assert_eq!(gone.opted_out(&root.join("nowhere/x"), home), Some(OptOut::Excluded(root.join("nowhere"))));
+        let gone = Policy {
+            exclude: vec![root.join("nowhere")],
+            ..p.clone()
+        };
+        assert_eq!(
+            gone.opted_out(&root.join("nowhere/x"), home),
+            Some(OptOut::Excluded(root.join("nowhere")))
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn r_sync_3_a_sessions_directory_is_its_logs_own() {
-        let sessions = std::env::temp_dir().join(format!("gruntas-sync3-dir-{}", std::process::id()));
+        let sessions =
+            std::env::temp_dir().join(format!("gruntas-sync3-dir-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&sessions);
         let (root, kid, garbage, other, foreign, relative, absent) = (
             "01a0ec7b-0000-7000-8000-0000000000b1",
@@ -1857,23 +2479,71 @@ mod tests {
         );
         let write = |id: &str, first: String| {
             std::fs::create_dir_all(sessions.join(id)).unwrap();
-            std::fs::write(sessions.join(id).join(crate::log::EVENTS_FILE), format!("{first}\n{{\"later\": true}}\n")).unwrap();
+            std::fs::write(
+                sessions.join(id).join(crate::log::EVENTS_FILE),
+                format!("{first}\n{{\"later\": true}}\n"),
+            )
+            .unwrap();
         };
         let started = |id: &str, of: &str, cwd: &str, parent: Option<&str>| {
-            let e = crate::protocol::LogEvent { id: id.into(), parent_id: None, session_id: of.into(), time_ms: 1, body: LogBody::SessionStarted { cwd: cwd.into(), gruntas_version: "t".into(), protocol_version: 1, parent_session_id: parent.map(String::from), agent: None, attendance: None, started_by_session_id: None, fenced: false } };
+            let e = crate::protocol::LogEvent {
+                id: id.into(),
+                parent_id: None,
+                session_id: of.into(),
+                time_ms: 1,
+                body: LogBody::SessionStarted {
+                    cwd: cwd.into(),
+                    gruntas_version: "t".into(),
+                    protocol_version: 1,
+                    parent_session_id: parent.map(String::from),
+                    agent: None,
+                    attendance: None,
+                    started_by_session_id: None,
+                    fenced: false,
+                },
+            };
             serde_json::to_string(&e).unwrap()
         };
         write(root, started(root, root, "/work/repo", None));
         write(kid, started(kid, kid, "/work/repo/sub", Some(root)));
         write(garbage, "not json".into());
-        let ended = crate::protocol::LogEvent { id: other.into(), parent_id: None, session_id: other.into(), time_ms: 1, body: LogBody::TodosUpdated { turn_id: "t".into(), todos: Vec::new() } };
+        let ended = crate::protocol::LogEvent {
+            id: other.into(),
+            parent_id: None,
+            session_id: other.into(),
+            time_ms: 1,
+            body: LogBody::TodosUpdated {
+                turn_id: "t".into(),
+                todos: Vec::new(),
+            },
+        };
         write(other, serde_json::to_string(&ended).unwrap());
         write(foreign, started(foreign, root, "/elsewhere", None));
         write(relative, started(relative, relative, "repo", None));
 
-        assert_eq!(session_dir(&sessions, root), Some(SessionDir { cwd: "/work/repo".into(), child: false }));
-        assert_eq!(session_dir(&sessions, kid), Some(SessionDir { cwd: "/work/repo/sub".into(), child: true }));
-        for (id, why) in [(absent, "no log"), (garbage, "a garbage first line"), (other, "another kind of event"), (foreign, "another session's start"), (relative, "a relative cwd"), ("../x", "an invalid id"), ("", "an empty id")] {
+        assert_eq!(
+            session_dir(&sessions, root),
+            Some(SessionDir {
+                cwd: "/work/repo".into(),
+                child: false
+            })
+        );
+        assert_eq!(
+            session_dir(&sessions, kid),
+            Some(SessionDir {
+                cwd: "/work/repo/sub".into(),
+                child: true
+            })
+        );
+        for (id, why) in [
+            (absent, "no log"),
+            (garbage, "a garbage first line"),
+            (other, "another kind of event"),
+            (foreign, "another session's start"),
+            (relative, "a relative cwd"),
+            ("../x", "an invalid id"),
+            ("", "an empty id"),
+        ] {
             assert_eq!(session_dir(&sessions, id), None, "{why}");
         }
         let _ = std::fs::remove_dir_all(&sessions);
@@ -1887,14 +2557,44 @@ mod tests {
     #[test]
     fn r_sync_3_off_unreadable_or_not_set_up_builds_nothing() {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        let sessions = std::env::temp_dir().join(format!("gruntas-sync3-sup-{}", std::process::id()));
+        let sessions =
+            std::env::temp_dir().join(format!("gruntas-sync3-sup-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&sessions);
         let id = "01a0ec7b-0000-7000-8000-0000000000c1";
         std::fs::create_dir_all(sessions.join(id)).unwrap();
-        let e = crate::protocol::LogEvent { id: id.into(), parent_id: None, session_id: id.into(), time_ms: 1, body: LogBody::SessionStarted { cwd: sessions.display().to_string(), gruntas_version: "t".into(), protocol_version: 1, parent_session_id: None, agent: None, attendance: None, started_by_session_id: None, fenced: false } };
-        std::fs::write(sessions.join(id).join(crate::log::EVENTS_FILE), format!("{}\n", serde_json::to_string(&e).unwrap())).unwrap();
-        let on = Policy { on: true, off_by: None, exclude: Vec::new(), idle: None, accepting: true };
-        let off = Policy { on: false, off_by: Some("GRUNTAS_SYNC_AUTO"), ..on.clone() };
+        let e = crate::protocol::LogEvent {
+            id: id.into(),
+            parent_id: None,
+            session_id: id.into(),
+            time_ms: 1,
+            body: LogBody::SessionStarted {
+                cwd: sessions.display().to_string(),
+                gruntas_version: "t".into(),
+                protocol_version: 1,
+                parent_session_id: None,
+                agent: None,
+                attendance: None,
+                started_by_session_id: None,
+                fenced: false,
+            },
+        };
+        std::fs::write(
+            sessions.join(id).join(crate::log::EVENTS_FILE),
+            format!("{}\n", serde_json::to_string(&e).unwrap()),
+        )
+        .unwrap();
+        let on = Policy {
+            on: true,
+            off_by: None,
+            exclude: Vec::new(),
+            idle: None,
+            accepting: true,
+        };
+        let off = Policy {
+            on: false,
+            off_by: Some("GRUNTAS_SYNC_AUTO"),
+            ..on.clone()
+        };
         type Case = (Result<Policy, String>, Result<(), String>, usize);
         let cases: [Case; 4] = [
             (Ok(off), Ok(()), 0),
@@ -1924,19 +2624,33 @@ mod tests {
             };
             let (turns, rx) = mpsc::unbounded_channel();
             let h = Supervisor::spawn(c, rx);
-            turns.send(TurnEvent { session: id.into(), running: true }).unwrap();
+            turns
+                .send(TurnEvent {
+                    session: id.into(),
+                    running: true,
+                })
+                .unwrap();
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             while want > 0 && built.load(Ordering::SeqCst) < want {
                 assert!(std::time::Instant::now() < deadline, "never built");
                 std::thread::sleep(Duration::from_millis(10));
             }
             // A second turn: the first is backing off, or still refused.
-            turns.send(TurnEvent { session: id.into(), running: true }).unwrap();
+            turns
+                .send(TurnEvent {
+                    session: id.into(),
+                    running: true,
+                })
+                .unwrap();
             std::thread::sleep(Duration::from_millis(300));
             assert_eq!(built.load(Ordering::SeqCst), want);
             let t = std::time::Instant::now();
             h.stop(Duration::from_secs(5));
-            assert!(t.elapsed() < Duration::from_secs(1), "nothing to wait for: {:?}", t.elapsed());
+            assert!(
+                t.elapsed() < Duration::from_secs(1),
+                "nothing to wait for: {:?}",
+                t.elapsed()
+            );
         }
         let _ = std::fs::remove_dir_all(&sessions);
     }
@@ -1959,13 +2673,33 @@ mod tests {
         let window = Some(Duration::from_secs(600));
         let at = idle_at(quiet, false, false, window).unwrap();
         assert_eq!(at, quiet + Duration::from_secs(600));
-        let due = |now: Instant, running: bool, stopping: bool, idle: Option<Duration>| idle_at(quiet, running, stopping, idle).is_some_and(|at| at <= now);
-        assert!(!due(quiet + Duration::from_secs(599), false, false, window), "not before the window");
-        assert!(due(quiet + Duration::from_secs(600), false, false, window), "at it");
-        assert!(due(quiet + Duration::from_secs(86_400), false, false, window), "and long after");
-        assert!(!due(quiet + Duration::from_secs(86_400), true, false, window), "never while a turn runs, however long");
-        assert!(!due(quiet + Duration::from_secs(86_400), false, true, window), "never twice");
-        assert!(!due(quiet + Duration::from_secs(86_400), false, false, None), "never with no window");
+        let due = |now: Instant, running: bool, stopping: bool, idle: Option<Duration>| {
+            idle_at(quiet, running, stopping, idle).is_some_and(|at| at <= now)
+        };
+        assert!(
+            !due(quiet + Duration::from_secs(599), false, false, window),
+            "not before the window"
+        );
+        assert!(
+            due(quiet + Duration::from_secs(600), false, false, window),
+            "at it"
+        );
+        assert!(
+            due(quiet + Duration::from_secs(86_400), false, false, window),
+            "and long after"
+        );
+        assert!(
+            !due(quiet + Duration::from_secs(86_400), true, false, window),
+            "never while a turn runs, however long"
+        );
+        assert!(
+            !due(quiet + Duration::from_secs(86_400), false, true, window),
+            "never twice"
+        );
+        assert!(
+            !due(quiet + Duration::from_secs(86_400), false, false, None),
+            "never with no window"
+        );
     }
 
     /// R-SYNC-3 (ticket 116): a watched session waits an hour with no turn,
@@ -1974,7 +2708,11 @@ mod tests {
     fn r_sync_3_a_watched_session_waits_an_hour_at_most() {
         let m = |n: u64| Some(Duration::from_secs(n * 60));
         assert_eq!(window(m(10), false), m(10));
-        assert_eq!(window(m(10), true), m(60), "a ghost viewer holds a bridge an hour, not for good");
+        assert_eq!(
+            window(m(10), true),
+            m(60),
+            "a ghost viewer holds a bridge an hour, not for good"
+        );
         assert_eq!(window(m(90), true), m(90), "never shorter than the window");
         assert_eq!(window(None, true), None);
     }
@@ -1986,11 +2724,27 @@ mod tests {
     fn r_sync_3_parked_links_beat_together_on_one_schedule() {
         let epoch = Instant::now();
         let at = |ms: u64| epoch + Duration::from_millis(ms);
-        assert_eq!(next_beat(epoch, epoch), at(10_000), "the first beat is a PING on, never now");
-        assert_eq!(next_beat(epoch, at(3_700)), at(10_000), "parked mid-way: the same beat as the first");
-        assert_eq!(next_beat(epoch, at(10_000)), at(20_000), "on a beat: the next one");
+        assert_eq!(
+            next_beat(epoch, epoch),
+            at(10_000),
+            "the first beat is a PING on, never now"
+        );
+        assert_eq!(
+            next_beat(epoch, at(3_700)),
+            at(10_000),
+            "parked mid-way: the same beat as the first"
+        );
+        assert_eq!(
+            next_beat(epoch, at(10_000)),
+            at(20_000),
+            "on a beat: the next one"
+        );
         assert_eq!(next_beat(epoch, at(123_456)), at(130_000));
-        assert_eq!(PING, Duration::from_secs(10), "the relay's heartbeat (relay.md → Heartbeats)");
+        assert_eq!(
+            PING,
+            Duration::from_secs(10),
+            "the relay's heartbeat (relay.md → Heartbeats)"
+        );
     }
 
     /// R-SYNC-1: the paid-plan refusal is found in either shape a bridge
@@ -2001,15 +2755,29 @@ mod tests {
         let taken = format!("{} (sync_requires_paid_plan): {fix}", host::NOT_GRANTED);
         let built = format!("{fix} (sync_requires_paid_plan)");
         let shown = "the registry did not say whether it holds session x (sync_requires_paid_plan) — nothing was published; try again";
-        let renewed = format!("the registry refused to renew the lease (sync_requires_paid_plan): {fix}");
+        let renewed =
+            format!("the registry refused to renew the lease (sync_requires_paid_plan): {fix}");
         for e in [&taken, &built, &renewed] {
             assert!(unpaid(e), "{e}");
             assert_eq!(paid_fix(e), fix, "{e}");
         }
         assert!(unpaid(shown));
-        assert!(paid_fix(shown).contains("gruntas billing"), "{}", paid_fix(shown));
-        assert!(!unpaid(&format!("{} (lease_held): device x holds it", host::NOT_GRANTED)));
-        assert!(!unpaid(&format!("{} session x to device (sync_requires_paid_plan)", host::HANDED_OVER)), "a device's name says nothing");
+        assert!(
+            paid_fix(shown).contains("gruntas billing"),
+            "{}",
+            paid_fix(shown)
+        );
+        assert!(!unpaid(&format!(
+            "{} (lease_held): device x holds it",
+            host::NOT_GRANTED
+        )));
+        assert!(
+            !unpaid(&format!(
+                "{} session x to device (sync_requires_paid_plan)",
+                host::HANDED_OVER
+            )),
+            "a device's name says nothing"
+        );
     }
 
     /// R-SYNC-17: a machine over its limit ends its bridge with the
@@ -2019,16 +2787,33 @@ mod tests {
     fn r_sync_17_a_machine_limit_refusal_is_no_pause() {
         let mut refused = gruntas_api::fail("sync_machine_limit", "");
         refused.body.insert("details".into(), serde_json::json!({"plan": "free", "limit": 2, "machines": ["mbp", "x (sync_requires_paid_plan)\n"]}));
-        refused.body.insert("fix".into(), gruntas_api::sync::machine_limit_fix(refused.body.get("details")).into());
+        refused.body.insert(
+            "fix".into(),
+            gruntas_api::sync::machine_limit_fix(refused.body.get("details")).into(),
+        );
         let e = host::over_limit(&refused);
         let (said, details) = host::machine_limit(&e).expect("read back");
-        assert!(said.starts_with("Free syncs sessions from two machines, and this would be a third (mbp, "), "{said}");
+        assert!(
+            said.starts_with(
+                "Free syncs sessions from two machines, and this would be a third (mbp, "
+            ),
+            "{said}"
+        );
         assert_eq!(details["limit"], 2);
         // A name may say anything, even the paid code: `ended` reads the
         // limit first, so it never pauses.
         assert!(unpaid(&e), "why the limit is read before the paid refusal");
-        assert!(host::machine_limit(&format!("{} (sync_requires_paid_plan): fix", host::NOT_GRANTED)).is_none());
-        assert!(host::machine_limit(&format!("{}mbp: Free syncs …", host::MOVE_REFUSED)).is_none(), "a hand-over's refusal is the target's, not this machine's");
+        assert!(
+            host::machine_limit(&format!(
+                "{} (sync_requires_paid_plan): fix",
+                host::NOT_GRANTED
+            ))
+            .is_none()
+        );
+        assert!(
+            host::machine_limit(&format!("{}mbp: Free syncs …", host::MOVE_REFUSED)).is_none(),
+            "a hand-over's refusal is the target's, not this machine's"
+        );
     }
 
     /// R-OFF-2 and R-SYNC-2: a session whose wait ran out is started again
@@ -2039,22 +2824,52 @@ mod tests {
     fn r_off_2_a_session_backing_off_is_started_again_only_while_in_use() {
         let quiet = Instant::now();
         let idle = Some(Duration::from_secs(600));
-        let w = |lazy: bool, wanted: bool| Wait { at: quiet, lazy, quiet, wanted, once_more: false };
+        let w = |lazy: bool, wanted: bool| Wait {
+            at: quiet,
+            lazy,
+            quiet,
+            wanted,
+            once_more: false,
+        };
         let soon = quiet + Duration::from_secs(60);
         let late = quiet + Duration::from_secs(601);
-        assert!(wanted_again(&w(false, false), false, idle, soon), "used a minute ago: sync resumes by itself");
-        assert!(!wanted_again(&w(false, false), false, idle, late), "nobody used it for the window: its next turn");
-        assert!(wanted_again(&w(false, false), false, None, late), "no window: as before, always");
-        assert!(wanted_again(&w(false, false), true, idle, late), "a turn runs");
-        assert!(wanted_again(&w(false, true), false, idle, late), "a turn started meanwhile");
-        assert!(!wanted_again(&w(true, false), false, idle, soon), "another's lease: only for a turn");
+        assert!(
+            wanted_again(&w(false, false), false, idle, soon),
+            "used a minute ago: sync resumes by itself"
+        );
+        assert!(
+            !wanted_again(&w(false, false), false, idle, late),
+            "nobody used it for the window: its next turn"
+        );
+        assert!(
+            wanted_again(&w(false, false), false, None, late),
+            "no window: as before, always"
+        );
+        assert!(
+            wanted_again(&w(false, false), true, idle, late),
+            "a turn runs"
+        );
+        assert!(
+            wanted_again(&w(false, true), false, idle, late),
+            "a turn started meanwhile"
+        );
+        assert!(
+            !wanted_again(&w(true, false), false, idle, soon),
+            "another's lease: only for a turn"
+        );
         assert!(!wanted_again(&w(true, false), false, None, soon));
         assert!(wanted_again(&w(true, true), false, idle, late));
         assert!(wanted_again(&w(true, false), true, idle, late));
         // The turn refused another's lease (a crashed host's, say) is tried
         // once more as its wait runs out, used or not.
-        let once = Wait { once_more: true, ..w(true, false) };
-        assert!(wanted_again(&once, false, idle, late), "the refused turn's once more");
+        let once = Wait {
+            once_more: true,
+            ..w(true, false)
+        };
+        assert!(
+            wanted_again(&once, false, idle, late),
+            "the refused turn's once more"
+        );
     }
 
     /// The reader's one read stops each bridge it should and no other: one
@@ -2064,24 +2879,80 @@ mod tests {
     /// on the new list is never stopped by a read of the old.
     #[test]
     fn one_list_read_stops_the_bridges_it_should_and_no_other() {
-        use gruntas_client::device_chain::{Change, Chain, Kind, Subject};
+        use gruntas_client::device_chain::{Chain, Change, Kind, Subject};
         use gruntas_client::e2e::{DeviceKey, SigningKey};
-        let subject = |name: &str, d: &DeviceKey, s: &SigningKey| Subject { kind: Kind::Device, name: name.into(), os: "linux".into(), device: d.public(), signing: s.public() };
+        let subject = |name: &str, d: &DeviceKey, s: &SigningKey| Subject {
+            kind: Kind::Device,
+            name: name.into(),
+            os: "linux".into(),
+            device: d.public(),
+            signing: s.public(),
+        };
         let (laptop, laptop_s) = (DeviceKey::generate(), SigningKey::generate());
         let (desktop, desktop_s) = (DeviceKey::generate(), SigningKey::generate());
-        let (one, start) = Chain::start(subject("laptop", &laptop, &laptop_s), &laptop_s, None, 1_790_000_000).unwrap();
-        let (two, _) = one.batch(&start.newest, vec![Change::Add(subject("desktop", &desktop, &desktop_s))], laptop.id(), &laptop_s, 1_790_000_001).unwrap();
-        let (over, _) = Chain::start(subject("laptop", &laptop, &laptop_s), &laptop_s, None, 1_790_000_002).unwrap();
+        let (one, start) = Chain::start(
+            subject("laptop", &laptop, &laptop_s),
+            &laptop_s,
+            None,
+            1_790_000_000,
+        )
+        .unwrap();
+        let (two, _) = one
+            .batch(
+                &start.newest,
+                vec![Change::Add(subject("desktop", &desktop, &desktop_s))],
+                laptop.id(),
+                &laptop_s,
+                1_790_000_001,
+            )
+            .unwrap();
+        let (over, _) = Chain::start(
+            subject("laptop", &laptop, &laptop_s),
+            &laptop_s,
+            None,
+            1_790_000_002,
+        )
+        .unwrap();
         let moved = host::ListEnd::Moved;
-        assert_eq!(told(&one, &one, Some(&moved)), Some(moved.clone()), "built on the list read");
-        assert_eq!(told(&one, &two, Some(&moved)), Some(moved.clone()), "built on an earlier state of it");
-        assert_eq!(told(&two, &one, Some(&moved)), None, "built on a longer list: its own");
+        assert_eq!(
+            told(&one, &one, Some(&moved)),
+            Some(moved.clone()),
+            "built on the list read"
+        );
+        assert_eq!(
+            told(&one, &two, Some(&moved)),
+            Some(moved.clone()),
+            "built on an earlier state of it"
+        );
+        assert_eq!(
+            told(&two, &one, Some(&moved)),
+            None,
+            "built on a longer list: its own"
+        );
         assert_eq!(told(&one, &two, None), None, "nothing found: nothing stops");
-        assert_eq!(told(&one, &over, None), Some(host::ListEnd::StartedOver), "a list started over since");
-        assert_eq!(told(&over, &two, Some(&moved)), Some(host::ListEnd::StartedOver), "read on the other list");
+        assert_eq!(
+            told(&one, &over, None),
+            Some(host::ListEnd::StartedOver),
+            "a list started over since"
+        );
+        assert_eq!(
+            told(&over, &two, Some(&moved)),
+            Some(host::ListEnd::StartedOver),
+            "read on the other list"
+        );
         assert_eq!(told(&over, &over, None), None, "the new list, read");
-        assert_eq!(told(&over, &two, Some(&host::ListEnd::StartedOver)), None, "the old list read and found started over: the new one is not");
-        assert_eq!(told(&two, &two, Some(&host::ListEnd::StartedOver)), Some(host::ListEnd::StartedOver));
-        assert!(moved.why("s1").starts_with(host::LIST_MOVED) && moved.why("s1").contains("s1"), "each bridge's own words, LIST_MOVED first");
+        assert_eq!(
+            told(&over, &two, Some(&host::ListEnd::StartedOver)),
+            None,
+            "the old list read and found started over: the new one is not"
+        );
+        assert_eq!(
+            told(&two, &two, Some(&host::ListEnd::StartedOver)),
+            Some(host::ListEnd::StartedOver)
+        );
+        assert!(
+            moved.why("s1").starts_with(host::LIST_MOVED) && moved.why("s1").contains("s1"),
+            "each bridge's own words, LIST_MOVED first"
+        );
     }
 }

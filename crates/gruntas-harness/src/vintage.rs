@@ -28,7 +28,7 @@
 use crate::log::{self, CONTEXT_FILE, EVENTS_FILE};
 use crate::protocol::LogEvent;
 use gruntas_api::sync::Vintage;
-use gruntas_api::{fail, Client, Error};
+use gruntas_api::{Client, Error, fail};
 use gruntas_client::e2e;
 use gruntas_client::user_key::UserKeys;
 use serde::{Deserialize, Serialize};
@@ -83,7 +83,15 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let mp = (5 * doy + 2) / 153;
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (if m <= 2 { yoe + era * 400 + 1 } else { yoe + era * 400 }, m, d)
+    (
+        if m <= 2 {
+            yoe + era * 400 + 1
+        } else {
+            yoe + era * 400
+        },
+        m,
+        d,
+    )
 }
 
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
@@ -143,7 +151,9 @@ impl Stub {
     pub fn of(events: &[LogEvent], week: &str, now_ms: i64) -> Option<Stub> {
         let th = crate::project::thread(events, &mut gruntas_import::ReadResult::default())?;
         let parent = match &events.first()?.body {
-            crate::protocol::LogBody::SessionStarted { parent_session_id, .. } => parent_session_id.clone(),
+            crate::protocol::LogBody::SessionStarted {
+                parent_session_id, ..
+            } => parent_session_id.clone(),
             _ => None,
         };
         let summary = th
@@ -151,9 +161,21 @@ impl Stub {
             .iter()
             .filter(|m| m.role == gruntas_store::Role::User)
             .flat_map(|m| m.parts.iter().filter(|p| p.kind == "text"))
-            .map(|p| serde_json::from_str::<serde_json::Value>(&p.data).ok().and_then(|v| v.get("text")?.as_str().map(str::to_owned)).unwrap_or_default())
+            .map(|p| {
+                serde_json::from_str::<serde_json::Value>(&p.data)
+                    .ok()
+                    .and_then(|v| v.get("text")?.as_str().map(str::to_owned))
+                    .unwrap_or_default()
+            })
             .find(|t| !t.trim().is_empty())
-            .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(280).collect())
+            .map(|t| {
+                t.split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(280)
+                    .collect()
+            })
             .unwrap_or_default();
         let mut models: Vec<String> = Vec::new();
         let turns = th
@@ -161,8 +183,15 @@ impl Stub {
             .iter()
             .enumerate()
             .map(|(i, t)| {
-                let answer = th.messages.iter().rev().find(|m| m.turn_seq == Some(i as i64) && m.role == gruntas_store::Role::Assistant && !m.model.is_empty());
-                let (provider, model) = answer.map_or((th.session.provider.clone(), th.session.model.clone()), |m| (m.provider.clone(), m.model.clone()));
+                let answer = th.messages.iter().rev().find(|m| {
+                    m.turn_seq == Some(i as i64)
+                        && m.role == gruntas_store::Role::Assistant
+                        && !m.model.is_empty()
+                });
+                let (provider, model) = answer.map_or(
+                    (th.session.provider.clone(), th.session.model.clone()),
+                    |m| (m.provider.clone(), m.model.clone()),
+                );
                 if !model.is_empty() && !models.contains(&model) {
                     models.push(model.clone());
                 }
@@ -213,7 +242,9 @@ pub fn read_stub(sessions: &Path, id: &str) -> Option<Stub> {
 
 /// Whether a session was archived and has not been restored.
 pub fn is_archived(sessions: &Path, id: &str) -> bool {
-    log::valid_id(id) && sessions.join(id).join(STUB_FILE).is_file() && !sessions.join(id).join(EVENTS_FILE).is_file()
+    log::valid_id(id)
+        && sessions.join(id).join(STUB_FILE).is_file()
+        && !sessions.join(id).join(EVENTS_FILE).is_file()
 }
 
 /// Whether a session is archived with its local copy kept (`archive`'s
@@ -224,7 +255,9 @@ pub fn is_kept(sessions: &Path, id: &str) -> bool {
 
 /// Every archived session, as (id, stub path).
 pub fn list_archived(sessions: &Path) -> Vec<(String, PathBuf)> {
-    let Ok(entries) = std::fs::read_dir(sessions) else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(sessions) else {
+        return Vec::new();
+    };
     let mut out: Vec<(String, PathBuf)> = entries
         .filter_map(Result::ok)
         .filter_map(|e| {
@@ -240,11 +273,30 @@ pub fn list_archived(sessions: &Path) -> Vec<(String, PathBuf)> {
 pub fn pin(sessions: &Path, id: &str, pinned: bool) -> Result<(), String> {
     let dir = sessions.join(id);
     if !log::valid_id(id) || !dir.is_dir() {
-        return Err(format!("no gruntas session {id:?} in {}", sessions.display()));
+        return Err(format!(
+            "no gruntas session {id:?} in {}",
+            sessions.display()
+        ));
     }
     let marker = dir.join(PIN_FILE);
-    let r = if pinned { std::fs::write(&marker, b"") } else { std::fs::remove_file(&marker).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) };
-    r.map_err(|e| format!("{} {}: {e}", if pinned { "write" } else { "remove" }, marker.display()))
+    let r = if pinned {
+        std::fs::write(&marker, b"")
+    } else {
+        std::fs::remove_file(&marker).or_else(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                Ok(())
+            } else {
+                Err(e)
+            }
+        })
+    };
+    r.map_err(|e| {
+        format!(
+            "{} {}: {e}",
+            if pinned { "write" } else { "remove" },
+            marker.display()
+        )
+    })
 }
 
 pub fn is_pinned(sessions: &Path, id: &str) -> bool {
@@ -253,12 +305,16 @@ pub fn is_pinned(sessions: &Path, id: &str) -> bool {
 
 /// Whether the weekly job is due: never run, or last run a week ago.
 pub fn due(sessions: &Path, now_ms: i64) -> bool {
-    let last: i64 = std::fs::read_to_string(sessions.join(STAMP_FILE)).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+    let last: i64 = std::fs::read_to_string(sessions.join(STAMP_FILE))
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
     now_ms - last >= WEEK_MS
 }
 
 fn stamp(sessions: &Path, now_ms: i64) -> Result<(), String> {
-    std::fs::write(sessions.join(STAMP_FILE), now_ms.to_string()).map_err(|e| format!("write {}: {e}", sessions.join(STAMP_FILE).display()))
+    std::fs::write(sessions.join(STAMP_FILE), now_ms.to_string())
+        .map_err(|e| format!("write {}: {e}", sessions.join(STAMP_FILE).display()))
 }
 
 /// One session going into a vintage. It holds its log's lock from being
@@ -282,21 +338,33 @@ fn candidates(sessions: &Path, now_ms: i64, idle_ms: i64) -> Vec<Candidate> {
         if is_pinned(sessions, &id) {
             continue;
         }
-        let Ok(events) = log::read_events(&path) else { continue };
+        let Ok(events) = log::read_events(&path) else {
+            continue;
+        };
         let last = last_active(&events);
         if last == 0 || now_ms - last <= idle_ms {
             continue;
         }
         let week = iso_week(last);
-        let Some(stub) = Stub::of(&events, &week, now_ms) else { continue };
-        if stub.parent_session_id.as_deref().is_some_and(|p| log::valid_id(p) && is_pinned(sessions, p)) {
+        let Some(stub) = Stub::of(&events, &week, now_ms) else {
+            continue;
+        };
+        if stub
+            .parent_session_id
+            .as_deref()
+            .is_some_and(|p| log::valid_id(p) && is_pinned(sessions, p))
+        {
             continue;
         }
-        let Ok(lock) = std::fs::OpenOptions::new().append(true).open(&path) else { continue };
+        let Ok(lock) = std::fs::OpenOptions::new().append(true).open(&path) else {
+            continue;
+        };
         if lock.try_lock().is_err() {
             continue;
         }
-        let Ok(ev) = std::fs::read_to_string(&path) else { continue };
+        let Ok(ev) = std::fs::read_to_string(&path) else {
+            continue;
+        };
         // Only a missing context is an empty one. One that cannot be read
         // would go into the vintage as nothing and then be deleted, so the
         // session is left where it is instead.
@@ -305,7 +373,15 @@ fn candidates(sessions: &Path, now_ms: i64, idle_ms: i64) -> Vec<Candidate> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(_) => continue,
         };
-        out.push(Candidate { id, dir, week, stub, events: ev, context, _lock: lock });
+        out.push(Candidate {
+            id,
+            dir,
+            week,
+            stub,
+            events: ev,
+            context,
+            _lock: lock,
+        });
     }
     out
 }
@@ -334,7 +410,13 @@ fn line_v1() -> u32 {
 
 impl Line {
     pub fn new(id: &str, events: String, context: String) -> Line {
-        Line { v: LINE_V1, id: id.to_owned(), events, context, rest: serde_json::Map::new() }
+        Line {
+            v: LINE_V1,
+            id: id.to_owned(),
+            events,
+            context,
+            rest: serde_json::Map::new(),
+        }
     }
 }
 
@@ -350,9 +432,14 @@ pub fn pack(lines: &BTreeMap<String, Line>) -> Vec<u8> {
 
 pub fn unpack(packed: &[u8]) -> Result<BTreeMap<String, Line>, String> {
     use std::io::{BufRead, Read};
-    let d = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(packed, MAX_WINDOW).map_err(|e| format!("the vintage is not zstd, or asks for a window past {MAX_WINDOW} bytes: {e}"))?;
+    let d = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(packed, MAX_WINDOW)
+        .map_err(|e| {
+            format!("the vintage is not zstd, or asks for a window past {MAX_WINDOW} bytes: {e}")
+        })?;
     let mut jsonl = Vec::new();
-    d.take(MAX_PLAIN + 1).read_to_end(&mut jsonl).map_err(|e| format!("the vintage does not decompress: {e}"))?;
+    d.take(MAX_PLAIN + 1)
+        .read_to_end(&mut jsonl)
+        .map_err(|e| format!("the vintage does not decompress: {e}"))?;
     if jsonl.len() as u64 > MAX_PLAIN {
         return Err(format!("the vintage decompresses past {MAX_PLAIN} bytes"));
     }
@@ -362,12 +449,19 @@ pub fn unpack(packed: &[u8]) -> Result<BTreeMap<String, Line>, String> {
         if line.trim().is_empty() {
             continue;
         }
-        let l: Line = serde_json::from_str(&line).map_err(|e| format!("the vintage holds a line this gruntas does not read: {e}"))?;
+        let l: Line = serde_json::from_str(&line)
+            .map_err(|e| format!("the vintage holds a line this gruntas does not read: {e}"))?;
         if l.v > LINE_V1 {
-            return Err(format!("the vintage holds session {} in format {}, newer than this gruntas reads — upgrade gruntas", l.id, l.v));
+            return Err(format!(
+                "the vintage holds session {} in format {}, newer than this gruntas reads — upgrade gruntas",
+                l.id, l.v
+            ));
         }
         if !log::valid_id(&l.id) {
-            return Err(format!("the vintage names a session {:?} that is no gruntas session id", l.id));
+            return Err(format!(
+                "the vintage names a session {:?} that is no gruntas session id",
+                l.id
+            ));
         }
         out.insert(l.id.clone(), l);
     }
@@ -388,7 +482,9 @@ pub struct Keys {
 /// The week's vintage as the registry holds it, opened: its slug, to name
 /// as replaced, and its sessions.
 fn fetch(client: &Client, keys: &Keys, week: &str) -> Result<Option<(String, Week)>, String> {
-    let Some(v) = client.week_vintage(week).map_err(|e| e.fix())? else { return Ok(None) };
+    let Some(v) = client.week_vintage(week).map_err(|e| e.fix())? else {
+        return Ok(None);
+    };
     let lines = open(client, keys, &v)?;
     Ok(Some((v.slug, lines)))
 }
@@ -430,7 +526,14 @@ pub struct Run {
 /// in place — and ends the run. With `keep`, each archived session's log
 /// files move into its `KEPT_DIR` rather than going: on Free the vintage
 /// expires, and this machine's copy is then the only one.
-pub fn archive(client: &Client, keys: &Keys, sessions: &Path, now_ms: i64, idle_days: u64, keep: bool) -> Run {
+pub fn archive(
+    client: &Client,
+    keys: &Keys,
+    sessions: &Path,
+    now_ms: i64,
+    idle_days: u64,
+    keep: bool,
+) -> Run {
     let mut weeks: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
     for c in candidates(sessions, now_ms, idle_days as i64 * DAY_MS) {
         weeks.entry(c.week.clone()).or_default().push(c);
@@ -450,7 +553,10 @@ pub fn archive(client: &Client, keys: &Keys, sessions: &Path, now_ms: i64, idle_
                 run.failed = Some(e);
                 return run;
             }
-            run.archived.push(Archived { id: c.id, week: week.clone() });
+            run.archived.push(Archived {
+                id: c.id,
+                week: week.clone(),
+            });
         }
     }
     let _ = std::fs::create_dir_all(sessions);
@@ -462,23 +568,39 @@ pub fn archive(client: &Client, keys: &Keys, sessions: &Path, now_ms: i64, idle_
 
 /// Writes the week's vintage with `group` merged into whatever it already
 /// holds, reading again when another machine replaced it meanwhile.
-fn store_week(client: &Client, keys: &Keys, week: &str, group: &[Candidate]) -> Result<String, String> {
+fn store_week(
+    client: &Client,
+    keys: &Keys,
+    week: &str,
+    group: &[Candidate],
+) -> Result<String, String> {
     for _ in 0..MERGE_TRIES {
         let (replaces, mut lines) = match fetch(client, keys, week)? {
             Some((slug, lines)) => (Some(slug), lines),
             None => (None, BTreeMap::new()),
         };
         for c in group {
-            lines.insert(c.id.clone(), Line::new(&c.id, c.events.clone(), c.context.clone()));
+            lines.insert(
+                c.id.clone(),
+                Line::new(&c.id, c.events.clone(), c.context.clone()),
+            );
         }
-        let sealed = e2e::seal_vintage(&keys.user, keys.generation, week, &pack(&lines)).map_err(|e| e.to_string())?;
+        let sealed = e2e::seal_vintage(&keys.user, keys.generation, week, &pack(&lines))
+            .map_err(|e| e.to_string())?;
         match client.put_vintage(week, &sealed, replaces.as_deref()) {
             Ok(v) => return Ok(v.slug),
             Err(e) if e.code() == "vintage_conflict" => continue,
-            Err(e) => return Err(format!("the vintage for {week} was not stored, so its sessions stay on this machine: {}", e.fix())),
+            Err(e) => {
+                return Err(format!(
+                    "the vintage for {week} was not stored, so its sessions stay on this machine: {}",
+                    e.fix()
+                ));
+            }
         }
     }
-    Err(format!("the vintage for {week} kept being replaced by another machine; its sessions stay here until the next run"))
+    Err(format!(
+        "the vintage for {week} kept being replaced by another machine; its sessions stay here until the next run"
+    ))
 }
 
 /// The registry holds the session: the stub goes in, then the log goes —
@@ -489,7 +611,9 @@ fn store_week(client: &Client, keys: &Keys, week: &str, group: &[Candidate]) -> 
 fn leave_stub(c: &Candidate, keep: bool) -> Result<(), String> {
     let kept = c.dir.join(KEPT_DIR);
     match std::fs::remove_dir_all(&kept) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("remove {}: {e}", kept.display())),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!("remove {}: {e}", kept.display()));
+        }
         _ => {}
     }
     let stub = serde_json::to_vec_pretty(&c.stub).map_err(|e| e.to_string())?;
@@ -498,12 +622,24 @@ fn leave_stub(c: &Candidate, keep: bool) -> Result<(), String> {
         let mut b = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-        b.recursive(true).create(&kept).map_err(|e| format!("create {}: {e}", kept.display()))?;
+        b.recursive(true)
+            .create(&kept)
+            .map_err(|e| format!("create {}: {e}", kept.display()))?;
     }
     for f in [EVENTS_FILE, CONTEXT_FILE] {
-        let gone = if keep { std::fs::rename(c.dir.join(f), kept.join(f)) } else { std::fs::remove_file(c.dir.join(f)) };
+        let gone = if keep {
+            std::fs::rename(c.dir.join(f), kept.join(f))
+        } else {
+            std::fs::remove_file(c.dir.join(f))
+        };
         match gone {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{} {}: {e}", if keep { "keep" } else { "remove" }, c.dir.join(f).display())),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!(
+                    "{} {}: {e}",
+                    if keep { "keep" } else { "remove" },
+                    c.dir.join(f).display()
+                ));
+            }
             _ => {}
         }
     }
@@ -514,22 +650,34 @@ fn leave_stub(c: &Candidate, keep: bool) -> Result<(), String> {
 /// with no registry: its files move back and the stub goes. Its `vintage`
 /// is empty, since none was read. None when it is not kept here, for
 /// `restore` to read its vintage instead.
-pub fn restore_kept(sessions: &Path, id: &str, waiting: &mut dyn FnMut()) -> Result<Option<Restored>, Error> {
+pub fn restore_kept(
+    sessions: &Path,
+    id: &str,
+    waiting: &mut dyn FnMut(),
+) -> Result<Option<Restored>, Error> {
     if !is_kept(sessions, id) {
         return Ok(None);
     }
-    let Some(_held) = hold(sessions, id, waiting)? else { return restored_meanwhile(sessions, id).map(Some) };
+    let Some(_held) = hold(sessions, id, waiting)? else {
+        return restored_meanwhile(sessions, id).map(Some);
+    };
     if !is_kept(sessions, id) {
         return Ok(None);
     }
     let (dir, kept) = (sessions.join(id), sessions.join(id).join(KEPT_DIR));
     for f in [CONTEXT_FILE, EVENTS_FILE] {
         match std::fs::rename(kept.join(f), dir.join(f)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(restore_failed(format!("restore {}: {e}", kept.join(f).display()))),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(restore_failed(format!(
+                    "restore {}: {e}",
+                    kept.join(f).display()
+                )));
+            }
             _ => {}
         }
     }
-    std::fs::remove_file(dir.join(STUB_FILE)).map_err(|e| restore_failed(format!("remove {}: {e}", dir.join(STUB_FILE).display())))?;
+    std::fs::remove_file(dir.join(STUB_FILE))
+        .map_err(|e| restore_failed(format!("remove {}: {e}", dir.join(STUB_FILE).display())))?;
     let _ = std::fs::remove_dir(&kept);
     Ok(Some(Restored::default()))
 }
@@ -550,34 +698,82 @@ pub fn restore_kept(sessions: &Path, id: &str, waiting: &mut dyn FnMut()) -> Res
 /// vintage but the recorded one, it says so, and why each it passed over
 /// was — a digest or a seal that did not check out included.
 /// `waiting` is called before it waits for another gruntas restoring it.
-pub fn restore(client: &Client, keys: &Keys, sessions: &Path, id: &str, waiting: &mut dyn FnMut()) -> Result<Restored, Error> {
-    let Some(_held) = hold(sessions, id, waiting)? else { return restored_meanwhile(sessions, id) };
-    let stub = read_stub(sessions, id).ok_or_else(|| restore_failed(format!("session {id} is not archived on this machine")))?;
+pub fn restore(
+    client: &Client,
+    keys: &Keys,
+    sessions: &Path,
+    id: &str,
+    waiting: &mut dyn FnMut(),
+) -> Result<Restored, Error> {
+    let Some(_held) = hold(sessions, id, waiting)? else {
+        return restored_meanwhile(sessions, id);
+    };
+    let stub = read_stub(sessions, id)
+        .ok_or_else(|| restore_failed(format!("session {id} is not archived on this machine")))?;
     let current = client.week_vintage(&stub.week)?;
     let mut tried = Vec::new();
-    if let Some(v) = current.as_ref().filter(|v| stub.vintage.is_empty() || v.slug == stub.vintage)
+    if let Some(v) = current
+        .as_ref()
+        .filter(|v| stub.vintage.is_empty() || v.slug == stub.vintage)
         && let Some(line) = current_enough(client, keys, &stub, v, id, &mut tried)
     {
         unpack_session(sessions, id, &line).map_err(restore_failed)?;
-        return Ok(Restored { vintage: v.slug.clone(), ..Restored::default() });
+        return Ok(Restored {
+            vintage: v.slug.clone(),
+            ..Restored::default()
+        });
     }
     // A listing that fails keeps its code — the registry unreachable is
     // not the session lost — and what was read before it.
-    let replaced = client.replaced_vintages(&stub.week).map_err(|e| match tried.is_empty() {
-        true => e,
-        false => fail(&e.code(), failed(&stub.week, id, &tried, &format!("its replaced vintages could not be listed: {}", e.fix()))),
-    })?;
-    let (recorded, rest): (Vec<Vintage>, Vec<Vintage>) = replaced.into_iter().partition(|v| v.slug == stub.vintage);
+    let replaced = client
+        .replaced_vintages(&stub.week)
+        .map_err(|e| match tried.is_empty() {
+            true => e,
+            false => fail(
+                &e.code(),
+                failed(
+                    &stub.week,
+                    id,
+                    &tried,
+                    &format!("its replaced vintages could not be listed: {}", e.fix()),
+                ),
+            ),
+        })?;
+    let (recorded, rest): (Vec<Vintage>, Vec<Vintage>) =
+        replaced.into_iter().partition(|v| v.slug == stub.vintage);
     let read_first = tried.first().map(|(slug, _)| slug.clone());
-    for v in recorded.iter().chain(current.iter().filter(|v| Some(&v.slug) != read_first.as_ref())).chain(&rest) {
+    for v in recorded
+        .iter()
+        .chain(
+            current
+                .iter()
+                .filter(|v| Some(&v.slug) != read_first.as_ref()),
+        )
+        .chain(&rest)
+    {
         if let Some(line) = current_enough(client, keys, &stub, v, id, &mut tried) {
             unpack_session(sessions, id, &line).map_err(restore_failed)?;
             let mut warnings = Vec::new();
-            if !stub.vintage.is_empty() && v.slug != stub.vintage && !tried.iter().any(|(s, _)| *s == stub.vintage) {
-                warnings.push(format!("session {id} was archived into vintage {}, which the registry no longer keeps", stub.vintage));
+            if !stub.vintage.is_empty()
+                && v.slug != stub.vintage
+                && !tried.iter().any(|(s, _)| *s == stub.vintage)
+            {
+                warnings.push(format!(
+                    "session {id} was archived into vintage {}, which the registry no longer keeps",
+                    stub.vintage
+                ));
             }
-            warnings.extend(tried.iter().map(|(slug, why)| format!("session {id} was restored from vintage {}, not {slug}: {slug} {why}", v.slug)));
-            return Ok(Restored { vintage: v.slug.clone(), warnings, already: false });
+            warnings.extend(tried.iter().map(|(slug, why)| {
+                format!(
+                    "session {id} was restored from vintage {}, not {slug}: {slug} {why}",
+                    v.slug
+                )
+            }));
+            return Ok(Restored {
+                vintage: v.slug.clone(),
+                warnings,
+                already: false,
+            });
         }
     }
     Err(restore_failed(failed(&stub.week, id, &tried, "")))
@@ -590,13 +786,21 @@ fn restore_failed(why: String) -> Error {
 /// Why no vintage of `week` gave session `id` back: each one read, and why
 /// it was passed over, and `more` when there is more to say.
 fn failed(week: &str, id: &str, tried: &[(String, String)], more: &str) -> String {
-    let mut why: Vec<String> = tried.iter().map(|(slug, why)| format!("{slug} {why}")).collect();
+    let mut why: Vec<String> = tried
+        .iter()
+        .map(|(slug, why)| format!("{slug} {why}"))
+        .collect();
     if !more.is_empty() {
         why.push(more.to_owned());
     }
     match why.is_empty() {
-        true => format!("the registry keeps no vintage for {week}, where session {id} was archived"),
-        false => format!("no vintage of {week} the registry keeps gave session {id} back ({})", why.join("; ")),
+        true => {
+            format!("the registry keeps no vintage for {week}, where session {id} was archived")
+        }
+        false => format!(
+            "no vintage of {week} the registry keeps gave session {id} back ({})",
+            why.join("; ")
+        ),
     }
 }
 
@@ -619,20 +823,31 @@ pub struct Restored {
 /// the file opened, so it is checked to be the stub still at its path once
 /// had — a stub written again meanwhile is opened and locked afresh — and
 /// what a write cut short left beside the session's files is swept.
-fn hold(sessions: &Path, id: &str, waiting: &mut dyn FnMut()) -> Result<Option<std::fs::File>, Error> {
+fn hold(
+    sessions: &Path,
+    id: &str,
+    waiting: &mut dyn FnMut(),
+) -> Result<Option<std::fs::File>, Error> {
     use std::os::unix::fs::MetadataExt;
     let path = sessions.join(id).join(STUB_FILE);
     loop {
-        let stub = match std::fs::OpenOptions::new().read(true).write(true).open(&path) {
+        let stub = match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+        {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(restore_failed(format!("open {}: {e}", path.display()))),
         };
         if stub.try_lock().is_err() {
             waiting();
-            stub.lock().map_err(|e| restore_failed(format!("lock {}: {e}", path.display())))?;
+            stub.lock()
+                .map_err(|e| restore_failed(format!("lock {}: {e}", path.display())))?;
         }
-        let held = stub.metadata().map_err(|e| restore_failed(format!("stat {}: {e}", path.display())))?;
+        let held = stub
+            .metadata()
+            .map_err(|e| restore_failed(format!("stat {}: {e}", path.display())))?;
         match std::fs::metadata(&path) {
             Ok(now) if (now.dev(), now.ino()) != (held.dev(), held.ino()) => continue,
             Ok(_) if is_archived(sessions, id) => {
@@ -651,10 +866,15 @@ const STALE_TEMPORARY: std::time::Duration = std::time::Duration::from_secs(5 * 
 /// Removes the temporaries `write_private` left in `dir` — a gruntas killed
 /// between writing one and renaming it — once they are past being written.
 fn sweep_temporaries(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in entries.filter_map(Result::ok) {
         let name = e.file_name().to_string_lossy().into_owned();
-        let stale = e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age > STALE_TEMPORARY));
+        let stale = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > STALE_TEMPORARY));
         if name.starts_with('.') && name.ends_with(".tmp") && stale {
             let _ = std::fs::remove_file(e.path());
         }
@@ -664,8 +884,16 @@ fn sweep_temporaries(dir: &Path) {
 /// What a restore that found the session already back says.
 fn restored_meanwhile(sessions: &Path, id: &str) -> Result<Restored, Error> {
     match log::valid_id(id) && sessions.join(id).join(EVENTS_FILE).is_file() {
-        true => Ok(Restored { already: true, warnings: vec![format!("session {id} was restored meanwhile by another gruntas")], ..Restored::default() }),
-        false => Err(restore_failed(format!("session {id} is not archived on this machine"))),
+        true => Ok(Restored {
+            already: true,
+            warnings: vec![format!(
+                "session {id} was restored meanwhile by another gruntas"
+            )],
+            ..Restored::default()
+        }),
+        false => Err(restore_failed(format!(
+            "session {id} is not archived on this machine"
+        ))),
     }
 }
 
@@ -673,25 +901,60 @@ fn restored_meanwhile(sessions: &Path, id: &str) -> Result<Restored, Error> {
 /// or replaced, whichever the others hold: what a person picks when the
 /// one `restore` finds is not the one they want. A copy older than the stub
 /// records is restored here, since it was asked for by name, and said to be.
-pub fn restore_from(client: &Client, keys: &Keys, sessions: &Path, id: &str, slug: &str, waiting: &mut dyn FnMut()) -> Result<Restored, Error> {
-    let Some(_held) = hold(sessions, id, waiting)? else { return restored_meanwhile(sessions, id) };
-    let stub = read_stub(sessions, id).ok_or_else(|| restore_failed(format!("session {id} is not archived on this machine")))?;
+pub fn restore_from(
+    client: &Client,
+    keys: &Keys,
+    sessions: &Path,
+    id: &str,
+    slug: &str,
+    waiting: &mut dyn FnMut(),
+) -> Result<Restored, Error> {
+    let Some(_held) = hold(sessions, id, waiting)? else {
+        return restored_meanwhile(sessions, id);
+    };
+    let stub = read_stub(sessions, id)
+        .ok_or_else(|| restore_failed(format!("session {id} is not archived on this machine")))?;
     let all = week_vintages(client, &stub.week)?;
     let v = all.iter().find(|v| v.slug == slug).ok_or_else(|| restore_failed(format!("{slug} is no vintage of {} the registry keeps — `gruntas sessions vintage {id}` lists them", stub.week)))?;
     let mut tried = Vec::new();
-    let line = holding(client, keys, v, id, &mut tried).ok_or_else(|| restore_failed(format!("vintage {slug} {}", tried.pop().map(|(_, why)| why).unwrap_or_default())))?;
-    let warnings = older_than_stub(&stub, &line).map(|why| format!("session {id} was restored from vintage {slug}, which {why}")).into_iter().collect();
+    let line = holding(client, keys, v, id, &mut tried).ok_or_else(|| {
+        restore_failed(format!(
+            "vintage {slug} {}",
+            tried.pop().map(|(_, why)| why).unwrap_or_default()
+        ))
+    })?;
+    let warnings = older_than_stub(&stub, &line)
+        .map(|why| format!("session {id} was restored from vintage {slug}, which {why}"))
+        .into_iter()
+        .collect();
     unpack_session(sessions, id, &line).map_err(restore_failed)?;
-    Ok(Restored { vintage: v.slug.clone(), warnings, already: false })
+    Ok(Restored {
+        vintage: v.slug.clone(),
+        warnings,
+        already: false,
+    })
 }
 
 /// Session `id`'s line in vintage `v` when it is no older than the stub
 /// records; else none, and why kept in `tried`.
-fn current_enough(client: &Client, keys: &Keys, stub: &Stub, v: &Vintage, id: &str, tried: &mut Vec<(String, String)>) -> Option<Line> {
+fn current_enough(
+    client: &Client,
+    keys: &Keys,
+    stub: &Stub,
+    v: &Vintage,
+    id: &str,
+    tried: &mut Vec<(String, String)>,
+) -> Option<Line> {
     let line = holding(client, keys, v, id, tried)?;
     match older_than_stub(stub, &line) {
         Some(why) => {
-            tried.push((v.slug.clone(), format!("{why} — `gruntas sessions restore {id} --from {}` restores it anyway", v.slug)));
+            tried.push((
+                v.slug.clone(),
+                format!(
+                    "{why} — `gruntas sessions restore {id} --from {}` restores it anyway",
+                    v.slug
+                ),
+            ));
             None
         }
         None => Some(line),
@@ -701,16 +964,31 @@ fn current_enough(client: &Client, keys: &Keys, stub: &Stub, v: &Vintage, id: &s
 /// How a session's copy in a vintage is older than its stub records — fewer
 /// turns, or last active earlier — or none when it is not.
 fn older_than_stub(stub: &Stub, line: &Line) -> Option<String> {
-    let Ok(events) = line.events.lines().filter(|l| !l.trim().is_empty()).map(serde_json::from_str::<LogEvent>).collect::<Result<Vec<_>, _>>() else {
+    let Ok(events) = line
+        .events
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(serde_json::from_str::<LogEvent>)
+        .collect::<Result<Vec<_>, _>>()
+    else {
         return Some("holds a copy whose log does not read".to_owned());
     };
-    let (last, turns) = (last_active(&events), Stub::of(&events, &stub.week, 0).map_or(0, |s| s.turns.len()));
+    let (last, turns) = (
+        last_active(&events),
+        Stub::of(&events, &stub.week, 0).map_or(0, |s| s.turns.len()),
+    );
     let mut older = Vec::new();
     if turns < stub.turns.len() {
-        older.push(format!("{turns} turn(s) where the stub records {}", stub.turns.len()));
+        older.push(format!(
+            "{turns} turn(s) where the stub records {}",
+            stub.turns.len()
+        ));
     }
     if last < stub.last_active_ms {
-        older.push(format!("last active {} before the stub says", ago(stub.last_active_ms - last)));
+        older.push(format!(
+            "last active {} before the stub says",
+            ago(stub.last_active_ms - last)
+        ));
     }
     (!older.is_empty()).then(|| format!("holds an older copy ({})", older.join(", ")))
 }
@@ -727,7 +1005,13 @@ fn ago(ms: i64) -> String {
 
 /// Session `id`'s line in vintage `v`, or why there is none, kept in
 /// `tried` against its slug.
-fn holding(client: &Client, keys: &Keys, v: &Vintage, id: &str, tried: &mut Vec<(String, String)>) -> Option<Line> {
+fn holding(
+    client: &Client,
+    keys: &Keys,
+    v: &Vintage,
+    id: &str,
+    tried: &mut Vec<(String, String)>,
+) -> Option<Line> {
     match open(client, keys, v) {
         Ok(mut lines) => lines.remove(id).or_else(|| {
             tried.push((v.slug.clone(), format!("does not hold session {id}")));
@@ -745,7 +1029,8 @@ fn unpack_session(sessions: &Path, id: &str, line: &Line) -> Result<(), String> 
     let dir = sessions.join(id);
     write_private(&dir.join(CONTEXT_FILE), line.context.as_bytes())?;
     write_private(&dir.join(EVENTS_FILE), line.events.as_bytes())?;
-    std::fs::remove_file(dir.join(STUB_FILE)).map_err(|e| format!("remove {}: {e}", dir.join(STUB_FILE).display()))?;
+    std::fs::remove_file(dir.join(STUB_FILE))
+        .map_err(|e| format!("remove {}: {e}", dir.join(STUB_FILE).display()))?;
     // A copy kept here, passed over for the vintage asked for by name.
     let _ = std::fs::remove_dir_all(dir.join(KEPT_DIR));
     Ok(())
@@ -759,14 +1044,25 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
     static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|f| f.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let tmp = path.with_file_name(format!(".{name}.{}-{n}.tmp", std::process::id()));
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-    let mut f = o.open(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
-    let written = f.write_all(bytes).and_then(|()| f.sync_all()).map_err(|e| format!("write {}: {e}", tmp.display())).and_then(|()| std::fs::rename(&tmp, path).map_err(|e| format!("rename {}: {e}", path.display())));
+    let mut f = o
+        .open(&tmp)
+        .map_err(|e| format!("create {}: {e}", tmp.display()))?;
+    let written = f
+        .write_all(bytes)
+        .and_then(|()| f.sync_all())
+        .map_err(|e| format!("write {}: {e}", tmp.display()))
+        .and_then(|()| {
+            std::fs::rename(&tmp, path).map_err(|e| format!("rename {}: {e}", path.display()))
+        });
     // A write that did not land leaves nothing beside the file.
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -789,8 +1085,16 @@ mod tests {
     #[test]
     fn r_vint_1_sessions_are_grouped_by_iso_week() {
         assert_eq!(iso_week(at(2026, 9, 29)), "2026-W40");
-        assert_eq!(iso_week(at(2026, 9, 28)), "2026-W40", "Monday starts the week");
-        assert_eq!(iso_week(at(2026, 9, 27) + DAY - 1), "2026-W39", "Sunday ends the one before");
+        assert_eq!(
+            iso_week(at(2026, 9, 28)),
+            "2026-W40",
+            "Monday starts the week"
+        );
+        assert_eq!(
+            iso_week(at(2026, 9, 27) + DAY - 1),
+            "2026-W39",
+            "Sunday ends the one before"
+        );
         assert_eq!(iso_week(at(2021, 1, 1)), "2020-W53");
         assert_eq!(iso_week(at(2024, 12, 30)), "2025-W01");
         assert_eq!(iso_week(0), "1970-W01");
@@ -801,17 +1105,26 @@ mod tests {
     #[test]
     fn r_vint_1_a_week_packs_as_zstd_jsonl_and_unpacks_whole() {
         let id = "0192f1e2-3a4b-7c5d-8e6f-0123456789ab".to_string();
-        let lines = BTreeMap::from([(id.clone(), Line::new(&id, "{\"a\":1}\n".repeat(200), "{}\n".into()))]);
+        let lines = BTreeMap::from([(
+            id.clone(),
+            Line::new(&id, "{\"a\":1}\n".repeat(200), "{}\n".into()),
+        )]);
         let packed = pack(&lines);
         assert_eq!(&packed[..4], &[0x28, 0xb5, 0x2f, 0xfd], "a zstd frame");
         assert!(packed.len() < 200 * 8, "compressed");
         assert_eq!(unpack(&packed).unwrap(), lines);
-        let bad = ruzstd::encoding::compress_to_vec(&b"{\"id\":\"../x\",\"events\":\"\",\"context\":\"\"}\n"[..], ruzstd::encoding::CompressionLevel::Fastest);
+        let bad = ruzstd::encoding::compress_to_vec(
+            &b"{\"id\":\"../x\",\"events\":\"\",\"context\":\"\"}\n"[..],
+            ruzstd::encoding::CompressionLevel::Fastest,
+        );
         assert!(unpack(&bad).is_err());
     }
 
     fn packed(jsonl: &str) -> Vec<u8> {
-        ruzstd::encoding::compress_to_vec(jsonl.as_bytes(), ruzstd::encoding::CompressionLevel::Fastest)
+        ruzstd::encoding::compress_to_vec(
+            jsonl.as_bytes(),
+            ruzstd::encoding::CompressionLevel::Fastest,
+        )
     }
 
     /// A merge by this gruntas keeps what a later one wrote into a line it
@@ -824,15 +1137,27 @@ mod tests {
         let mut week = unpack(&packed(&format!("{{\"v\":1,\"id\":\"{theirs}\",\"events\":\"e\\n\",\"context\":\"\",\"forks\":[{{\"head\":\"x\"}}]}}\n"))).unwrap();
         week.insert(ours.into(), Line::new(ours, "mine\n".into(), String::new()));
         let again = unpack(&pack(&week)).unwrap();
-        assert_eq!(again[theirs].rest["forks"], serde_json::json!([{"head": "x"}]), "kept through the merge");
+        assert_eq!(
+            again[theirs].rest["forks"],
+            serde_json::json!([{"head": "x"}]),
+            "kept through the merge"
+        );
         assert_eq!(again[ours].v, LINE_V1);
-        let newer = unpack(&packed(&format!("{{\"v\":2,\"id\":\"{theirs}\",\"events\":\"\",\"context\":\"\"}}\n"))).unwrap_err();
+        let newer = unpack(&packed(&format!(
+            "{{\"v\":2,\"id\":\"{theirs}\",\"events\":\"\",\"context\":\"\"}}\n"
+        )))
+        .unwrap_err();
         assert!(newer.contains("upgrade gruntas"), "{newer}");
     }
 
     fn idle_session(sessions: &Path, days: i64) -> String {
         let (mut l, root) = log::SessionLog::create(sessions, sessions, "test").unwrap();
-        l.append(crate::protocol::LogBody::ItemCompleted { turn_id: "t".into(), item_id: "i".into(), item: crate::protocol::Item::user("hi") }).unwrap();
+        l.append(crate::protocol::LogBody::ItemCompleted {
+            turn_id: "t".into(),
+            item_id: "i".into(),
+            item: crate::protocol::Item::user("hi"),
+        })
+        .unwrap();
         drop(l);
         let path = sessions.join(&root.session_id).join(EVENTS_FILE);
         let aged: String = log::read_events(&path)
@@ -848,7 +1173,8 @@ mod tests {
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("gruntas-vintage-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("gruntas-vintage-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -866,7 +1192,11 @@ mod tests {
         let now = gruntas_store::now_ms();
         assert!(candidates(&dir, now, 14 * DAY).is_empty());
         std::fs::remove_dir(&context).unwrap();
-        assert_eq!(candidates(&dir, now, 14 * DAY).len(), 1, "a missing context is an empty one");
+        assert_eq!(
+            candidates(&dir, now, 14 * DAY).len(),
+            1,
+            "a missing context is an empty one"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -890,7 +1220,11 @@ mod tests {
         });
         let left = std::fs::read_to_string(&path).unwrap();
         assert!(left == a || left == b, "whole: {} bytes", left.len());
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temporary left behind");
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            1,
+            "no temporary left behind"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -908,7 +1242,11 @@ mod tests {
             move || {
                 let mut waited = false;
                 let held = hold(&dir, id, &mut || waited = true).unwrap();
-                (held.is_none(), waited, restored_meanwhile(&dir, id).unwrap().already)
+                (
+                    held.is_none(),
+                    waited,
+                    restored_meanwhile(&dir, id).unwrap().already,
+                )
             }
         });
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -916,7 +1254,11 @@ mod tests {
         write_private(&dir.join(id).join(EVENTS_FILE), b"").unwrap();
         std::fs::remove_file(dir.join(id).join(STUB_FILE)).unwrap();
         drop(first);
-        assert_eq!(second.join().unwrap(), (true, true, true), "said it waited, then found it back, and did not restore it again");
+        assert_eq!(
+            second.join().unwrap(),
+            (true, true, true),
+            "said it waited, then found it back, and did not restore it again"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -930,11 +1272,19 @@ mod tests {
         let session = dir.join(id);
         std::fs::create_dir_all(&session).unwrap();
         std::fs::write(session.join(STUB_FILE), b"{}").unwrap();
-        let (stale, fresh) = (session.join(".events.jsonl.1-0.tmp"), session.join(".events.jsonl.2-0.tmp"));
+        let (stale, fresh) = (
+            session.join(".events.jsonl.1-0.tmp"),
+            session.join(".events.jsonl.2-0.tmp"),
+        );
         for t in [&stale, &fresh] {
             std::fs::write(t, b"half").unwrap();
         }
-        std::fs::File::options().write(true).open(&stale).unwrap().set_modified(std::time::SystemTime::now() - STALE_TEMPORARY * 2).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&stale)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - STALE_TEMPORARY * 2)
+            .unwrap();
         drop(hold(&dir, id, &mut || {}).unwrap().expect("archived"));
         assert!(!stale.exists() && fresh.exists() && session.join(STUB_FILE).exists());
         std::fs::remove_file(&fresh).unwrap();
@@ -942,7 +1292,11 @@ mod tests {
         std::fs::create_dir(session.join(EVENTS_FILE)).unwrap();
         std::fs::write(session.join(EVENTS_FILE).join("x"), b"").unwrap();
         assert!(write_private(&session.join(EVENTS_FILE), b"log").is_err());
-        let left: Vec<String> = std::fs::read_dir(&session).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".tmp")).collect();
+        let left: Vec<String> = std::fs::read_dir(&session)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
         assert!(left.is_empty(), "{left:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -958,12 +1312,21 @@ mod tests {
         let url = format!("http://{}/v1", dead.local_addr().unwrap());
         drop(dead);
         let client = Client::new(&url, "krowk_sk_dead_000000000000000000000000");
-        let keys = Keys { user: UserKeys::new(gruntas_client::user_key::UserKey::first(), []).unwrap(), generation: 1 };
+        let keys = Keys {
+            user: UserKeys::new(gruntas_client::user_key::UserKey::first(), []).unwrap(),
+            generation: 1,
+        };
         let run = archive(&client, &keys, &dir, gruntas_store::now_ms(), 14, false);
         assert!(run.archived.is_empty() && run.failed.is_some(), "{run:?}");
-        assert_eq!(std::fs::read(dir.join(&id).join(EVENTS_FILE)).unwrap(), before);
+        assert_eq!(
+            std::fs::read(dir.join(&id).join(EVENTS_FILE)).unwrap(),
+            before
+        );
         assert!(!dir.join(&id).join(STUB_FILE).exists());
-        assert!(due(&dir, gruntas_store::now_ms()), "an unfinished run is not stamped");
+        assert!(
+            due(&dir, gruntas_store::now_ms()),
+            "an unfinished run is not stamped"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

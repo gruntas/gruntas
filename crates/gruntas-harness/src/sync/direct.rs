@@ -14,8 +14,8 @@
 //! relayed one.
 
 use super::tailscale::{self, SameUser};
-use gruntas_client::e2e::DeviceId;
 use crate::relay::{self, Limits, Roster};
+use gruntas_client::e2e::DeviceId;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, TcpListener};
 use std::time::{Duration, Instant};
@@ -86,7 +86,8 @@ impl Listening {
 
 impl Drop for Listening {
     fn drop(&mut self) {
-        self.following.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.following
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         if let Some(s) = &self.stop {
             let _ = s.send(true);
         }
@@ -99,7 +100,11 @@ impl Drop for Listening {
 pub fn running(socket: &tailscale::LocalApi) -> Result<tailscale::Status, String> {
     let status = tailscale::status(socket).map_err(|e| format!("Tailscale: {e}"))?;
     if !status.running() {
-        return Err(if status.backend_state.is_empty() { "Tailscale isn't running".into() } else { format!("Tailscale isn't running: it is {}", status.backend_state) });
+        return Err(if status.backend_state.is_empty() {
+            "Tailscale isn't running".into()
+        } else {
+            format!("Tailscale isn't running: it is {}", status.backend_state)
+        });
     }
     Ok(status)
 }
@@ -111,10 +116,15 @@ pub fn running(socket: &tailscale::LocalApi) -> Result<tailscale::Status, String
 /// tagged machine and turn away the person's own. It is refused there.
 pub fn same_user(status: &tailscale::Status) -> Result<u64, String> {
     if let Some(tags) = status.me.tags.as_ref().filter(|t| !t.is_empty()) {
-        return Err(format!("Tailscale owns this machine by its tags ({}), not by a person, so the same-user check cannot hold — remove them, or leave GRUNTAS_TAILSCALE_SAME_USER unset", tags.join(", ")));
+        return Err(format!(
+            "Tailscale owns this machine by its tags ({}), not by a person, so the same-user check cannot hold — remove them, or leave GRUNTAS_TAILSCALE_SAME_USER unset",
+            tags.join(", ")
+        ));
     }
     if status.me.user_id == 0 {
-        return Err("Tailscale names no user for this machine, so the same-user check cannot pass".into());
+        return Err(
+            "Tailscale names no user for this machine, so the same-user check cannot pass".into(),
+        );
     }
     Ok(status.me.user_id)
 }
@@ -123,9 +133,16 @@ pub fn same_user(status: &tailscale::Status) -> Result<u64, String> {
 /// user the same-user check holds to, by login and id, since one login can
 /// carry two ids and a device under the other is turned away.
 pub fn same_user_line(status: &tailscale::Status, user: u64) -> String {
-    let login = status.user.as_ref().and_then(|u| u.get(&user.to_string())).map(|p| p.login_name.as_str()).filter(|l| !l.is_empty());
+    let login = status
+        .user
+        .as_ref()
+        .and_then(|u| u.get(&user.to_string()))
+        .map(|p| p.login_name.as_str())
+        .filter(|l| !l.is_empty());
     match login {
-        Some(login) => format!("gruntas: the same-user check admits only nodes of {login} (tailnet user {user})"),
+        Some(login) => format!(
+            "gruntas: the same-user check admits only nodes of {login} (tailnet user {user})"
+        ),
         None => format!("gruntas: the same-user check admits only nodes of tailnet user {user}"),
     }
 }
@@ -134,7 +151,11 @@ pub fn same_user_line(status: &tailscale::Status, user: u64) -> String {
 /// LAN address), on one port; with the LAN offered, Tailscale not running
 /// leaves the LAN alone, advertised over mDNS too. Errors say why there is
 /// no direct path; the session then goes by the relay alone.
-pub fn listen(c: &Config, session: [u8; 16], host: gruntas_client::e2e::DeviceId) -> Result<Listening, String> {
+pub fn listen(
+    c: &Config,
+    session: [u8; 16],
+    host: gruntas_client::e2e::DeviceId,
+) -> Result<Listening, String> {
     // Never the LAN with the same-user check: tailscaled knows no one on
     // the LAN, so every LAN connection would be turned away.
     let lan = c.lan && !c.same_user;
@@ -147,25 +168,51 @@ pub fn listen(c: &Config, session: [u8; 16], host: gruntas_client::e2e::DeviceId
         IpAddr::V6(v6) => format!("ws://[{v6}]:{port}"),
         IpAddr::V4(v4) => format!("ws://{v4}:{port}"),
     };
-    let (mut listeners, mut candidates, mut port, mut whois, mut tailnet) = (Vec::new(), Vec::new(), 0, None, None);
+    let (mut listeners, mut candidates, mut port, mut whois, mut tailnet) =
+        (Vec::new(), Vec::new(), 0, None, None);
     if let Some(status) = &status {
         // Only a tailnet address is listened on, whatever the LocalAPI
         // says: on macOS it is a port on 127.0.0.1 that anyone may bind
         // once the app quits, and an answer of 0.0.0.0 would put plain
         // ws:// on every network, past GRUNTAS_DIRECT_LAN.
-        let ips: Vec<IpAddr> = status.me.tailscale_ips.iter().copied().filter(tailscale::is_tailnet).collect();
-        let ip = ips.iter().find(|i| i.is_ipv4()).or(ips.first()).copied().ok_or("Tailscale gives this machine no tailnet address")?;
-        whois = if c.same_user { Some(SameUser { socket: c.socket.clone(), user: same_user(status)? }) } else { None };
-        let first = TcpListener::bind((ip, 0)).map_err(|e| format!("the tailnet address {ip} could not be listened on: {e}"))?;
+        let ips: Vec<IpAddr> = status
+            .me
+            .tailscale_ips
+            .iter()
+            .copied()
+            .filter(tailscale::is_tailnet)
+            .collect();
+        let ip = ips
+            .iter()
+            .find(|i| i.is_ipv4())
+            .or(ips.first())
+            .copied()
+            .ok_or("Tailscale gives this machine no tailnet address")?;
+        whois = if c.same_user {
+            Some(SameUser {
+                socket: c.socket.clone(),
+                user: same_user(status)?,
+            })
+        } else {
+            None
+        };
+        let first = TcpListener::bind((ip, 0))
+            .map_err(|e| format!("the tailnet address {ip} could not be listened on: {e}"))?;
         port = first.local_addr().map_err(|e| e.to_string())?.port();
         // Once listening, so the line never names a check that isn't held.
         if let Some(w) = &whois {
             eprintln!("{}", same_user_line(status, w.user));
         }
         listeners.push(first);
-        candidates.push(Candidate { url: url(ip, port), via: "tailscale".into() });
+        candidates.push(Candidate {
+            url: url(ip, port),
+            via: "tailscale".into(),
+        });
         if let Some(name) = status.magic_dns() {
-            candidates.push(Candidate { url: format!("ws://{name}:{port}"), via: "magicdns".into() });
+            candidates.push(Candidate {
+                url: format!("ws://{name}:{port}"),
+                via: "magicdns".into(),
+            });
         }
         tailnet = Some(ip);
     }
@@ -173,15 +220,23 @@ pub fn listen(c: &Config, session: [u8; 16], host: gruntas_client::e2e::DeviceId
     // its uplink outlives a LAN address it loses; never offered to a viewer.
     let mut origins = Vec::new();
     if lan && status.is_none() {
-        let own = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).map_err(|e| format!("the direct listener could not be opened on loopback: {e}"))?;
-        origins.push(url(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), own.local_addr().map_err(|e| e.to_string())?.port()));
+        let own = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .map_err(|e| format!("the direct listener could not be opened on loopback: {e}"))?;
+        origins.push(url(
+            IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            own.local_addr().map_err(|e| e.to_string())?.port(),
+        ));
         listeners.push(own);
     }
     let read_lan: LanAt = match (&c.lan_at, &status) {
         (Some(at), _) => at.clone(),
         (None, Some(_)) => {
             let socket = c.socket.clone();
-            std::sync::Arc::new(move || tailscale::status(&socket).map(|s| s.lan()).unwrap_or_default())
+            std::sync::Arc::new(move || {
+                tailscale::status(&socket)
+                    .map(|s| s.lan())
+                    .unwrap_or_default()
+            })
         }
         (None, None) => std::sync::Arc::new(super::mdns::lan_addresses),
     };
@@ -190,21 +245,41 @@ pub fn listen(c: &Config, session: [u8; 16], host: gruntas_client::e2e::DeviceId
         for ip in read_lan().into_iter().filter(|l| Some(*l) != tailnet) {
             // The same port, so a viewer's candidates name one listener; an
             // address taken there is simply not offered.
-            let Ok(l) = TcpListener::bind((ip, port)) else { continue };
+            let Ok(l) = TcpListener::bind((ip, port)) else {
+                continue;
+            };
             if port == 0 {
                 port = l.local_addr().map_err(|e| e.to_string())?.port();
             }
             listeners.push(l);
-            candidates.push(Candidate { url: url(ip, port), via: "lan".into() });
+            candidates.push(Candidate {
+                url: url(ip, port),
+                via: "lan".into(),
+            });
             bound.push(ip);
         }
         if candidates.is_empty() {
-            return Err(format!("{}, and no LAN address of this machine could be listened on", down.unwrap_or_default()));
+            return Err(format!(
+                "{}, and no LAN address of this machine could be listened on",
+                down.unwrap_or_default()
+            ));
         }
     }
     let dial = origins.first().unwrap_or(&candidates[0].url).clone();
     origins.extend(candidates.iter().map(|c| c.url.clone()));
-    let config = relay::Config { roster: c.roster.clone(), origin: None, limits: Limits { first_link: FIRST_LINK, whois_kept: c.whois_kept.unwrap_or(Limits::default().whois_kept), ..Limits::default() }, state: None, origins, whois, pin: Some((session, host)) };
+    let config = relay::Config {
+        roster: c.roster.clone(),
+        origin: None,
+        limits: Limits {
+            first_link: FIRST_LINK,
+            whois_kept: c.whois_kept.unwrap_or(Limits::default().whois_kept),
+            ..Limits::default()
+        },
+        state: None,
+        origins,
+        whois,
+        pin: Some((session, host)),
+    };
     let (stop, rx) = match c.stop.clone() {
         Some(rx) => (None, rx),
         None => {
@@ -218,7 +293,11 @@ pub fn listen(c: &Config, session: [u8; 16], host: gruntas_client::e2e::DeviceId
         let (tx, changes) = tokio::sync::mpsc::unbounded_channel();
         let (following, stopped, now) = (following.clone(), rx.clone(), now.clone());
         let check = c.lan_check.unwrap_or(LAN_CHECK);
-        std::thread::spawn(move || follow_lan(session, check, port, tailnet, bound, read_lan, tx, following, stopped, now));
+        std::thread::spawn(move || {
+            follow_lan(
+                session, check, port, tailnet, bound, read_lan, tx, following, stopped, now,
+            )
+        });
         Some(changes)
     } else {
         None
@@ -228,7 +307,13 @@ pub fn listen(c: &Config, session: [u8; 16], host: gruntas_client::e2e::DeviceId
             eprintln!("gruntas: the direct listener stopped: {e}");
         }
     });
-    Ok(Listening { dial, candidates, stop, following, now })
+    Ok(Listening {
+        dial,
+        candidates,
+        stop,
+        following,
+        now,
+    })
 }
 
 /// The LAN addresses as the machine moves (`LAN_CHECK`): each new one
@@ -238,20 +323,46 @@ pub fn listen(c: &Config, session: [u8; 16], host: gruntas_client::e2e::DeviceId
 /// addresses, which name only those the session started with. Ends with
 /// the listener.
 #[allow(clippy::too_many_arguments)]
-fn follow_lan(session: [u8; 16], lan_check: Duration, port: u16, tailnet: Option<IpAddr>, mut bound: Vec<IpAddr>, read_lan: LanAt, changes: tokio::sync::mpsc::UnboundedSender<relay::Change>, following: std::sync::Arc<std::sync::atomic::AtomicBool>, stopped: watch::Receiver<bool>, offered: std::sync::Arc<std::sync::Mutex<Vec<Candidate>>>) {
+fn follow_lan(
+    session: [u8; 16],
+    lan_check: Duration,
+    port: u16,
+    tailnet: Option<IpAddr>,
+    mut bound: Vec<IpAddr>,
+    read_lan: LanAt,
+    changes: tokio::sync::mpsc::UnboundedSender<relay::Change>,
+    following: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    stopped: watch::Receiver<bool>,
+    offered: std::sync::Arc<std::sync::Mutex<Vec<Candidate>>>,
+) {
     let url = |ip: &IpAddr| match ip {
         IpAddr::V6(v6) => format!("ws://[{v6}]:{port}"),
         IpAddr::V4(v4) => format!("ws://{v4}:{port}"),
     };
     let advertise = |bound: &[IpAddr]| {
-        let v4: Vec<std::net::Ipv4Addr> = bound.iter().filter_map(|ip| if let IpAddr::V4(v4) = ip { Some(*v4) } else { None }).collect();
+        let v4: Vec<std::net::Ipv4Addr> = bound
+            .iter()
+            .filter_map(|ip| {
+                if let IpAddr::V4(v4) = ip {
+                    Some(*v4)
+                } else {
+                    None
+                }
+            })
+            .collect();
         if v4.is_empty() {
             return None;
         }
-        super::mdns::advertise(session, &v4, port).map_err(|e| eprintln!("gruntas: {e}; the LAN path is offered without it")).ok()
+        super::mdns::advertise(session, &v4, port)
+            .map_err(|e| eprintln!("gruntas: {e}; the LAN path is offered without it"))
+            .ok()
     };
     let mut advertised = advertise(&bound);
-    let on = || following.load(std::sync::atomic::Ordering::SeqCst) && !*stopped.borrow() && !changes.is_closed();
+    let on = || {
+        following.load(std::sync::atomic::Ordering::SeqCst)
+            && !*stopped.borrow()
+            && !changes.is_closed()
+    };
     while on() {
         let until = Instant::now() + lan_check;
         while on() && Instant::now() < until {
@@ -260,7 +371,10 @@ fn follow_lan(session: [u8; 16], lan_check: Duration, port: u16, tailnet: Option
         if !on() {
             break;
         }
-        let now: Vec<IpAddr> = read_lan().into_iter().filter(|l| Some(*l) != tailnet).collect();
+        let now: Vec<IpAddr> = read_lan()
+            .into_iter()
+            .filter(|l| Some(*l) != tailnet)
+            .collect();
         // None read — tailscaled not answering this once, or no network at
         // all — lets nothing go: a listener on an address that is gone
         // costs nothing, and one let go too soon is a path lost.
@@ -277,7 +391,11 @@ fn follow_lan(session: [u8; 16], lan_check: Duration, port: u16, tailnet: Option
         for ip in new {
             // Made ready to accept here, so the relay takes it as it is:
             // an address is advertised only once something listens there.
-            let Ok(l) = TcpListener::bind((ip, port)).and_then(|l| l.set_nonblocking(true).map(|()| l)) else { continue };
+            let Ok(l) =
+                TcpListener::bind((ip, port)).and_then(|l| l.set_nonblocking(true).map(|()| l))
+            else {
+                continue;
+            };
             if changes.send(relay::Change::Add(l, url(&ip))).is_err() {
                 return;
             }
@@ -287,7 +405,10 @@ fn follow_lan(session: [u8; 16], lan_check: Duration, port: u16, tailnet: Option
         if moved {
             let mut o = offered.lock().unwrap_or_else(|e| e.into_inner());
             o.retain(|c| c.via != "lan");
-            o.extend(bound.iter().map(|ip| Candidate { url: url(ip), via: "lan".into() }));
+            o.extend(bound.iter().map(|ip| Candidate {
+                url: url(ip),
+                via: "lan".into(),
+            }));
             drop(o);
             // The old responder says goodbye as it goes; the new one
             // announces what is listened on now.
@@ -324,7 +445,12 @@ pub struct Unreached {
 
 impl Default for Unreached {
     fn default() -> Self {
-        Unreached { since: HashMap::new(), seen: HashSet::new(), told: HashSet::new(), down: true }
+        Unreached {
+            since: HashMap::new(),
+            seen: HashSet::new(),
+            told: HashSet::new(),
+            down: true,
+        }
     }
 }
 
@@ -379,7 +505,12 @@ impl Unreached {
         if self.down {
             return Vec::new();
         }
-        let mut due: Vec<DeviceId> = self.since.values().filter(|(_, t)| now.saturating_duration_since(*t) >= UNREACHED_AFTER).map(|(d, _)| *d).collect();
+        let mut due: Vec<DeviceId> = self
+            .since
+            .values()
+            .filter(|(_, t)| now.saturating_duration_since(*t) >= UNREACHED_AFTER)
+            .map(|(d, _)| *d)
+            .collect();
         due.sort_by_key(|d| d.to_string());
         due.dedup_by(|a, b| a.0 == b.0);
         for d in &due {
@@ -392,13 +523,36 @@ impl Unreached {
 
 /// What the host says of a viewer `device` that never reached
 /// `candidates`; `same_user` when that check could have turned it away.
-pub fn unreached_line(session: &str, device: &DeviceId, candidates: &[Candidate], same_user: bool) -> String {
-    let at = candidates.iter().map(|c| c.url.trim_start_matches("ws://")).collect::<Vec<_>>().join(", ");
+pub fn unreached_line(
+    session: &str,
+    device: &DeviceId,
+    candidates: &[Candidate],
+    same_user: bool,
+) -> String {
+    let at = candidates
+        .iter()
+        .map(|c| c.url.trim_start_matches("ws://"))
+        .collect::<Vec<_>>()
+        .join(", ");
     let short: String = device.to_string().chars().take(8).collect();
-    let why = if candidates.iter().any(|c| !c.on_lan()) { "if it is on this tailnet, a firewall here or the tailnet's access policy may be refusing the port" } else { "a firewall here may be refusing the port" };
-    let check = if same_user { ", or the same-user check (GRUNTAS_TAILSCALE_SAME_USER) turned it away" } else { "" };
-    let mac = if cfg!(target_os = "macos") { " — on macOS, allow incoming connections for gruntas under System Settings → Network → Firewall → Options" } else { "" };
-    format!("gruntas: session {session}: device {short} stays on the relay — nothing it sent reached this machine's direct addresses ({at}); {why}{check}{mac}")
+    let why = if candidates.iter().any(|c| !c.on_lan()) {
+        "if it is on this tailnet, a firewall here or the tailnet's access policy may be refusing the port"
+    } else {
+        "a firewall here may be refusing the port"
+    };
+    let check = if same_user {
+        ", or the same-user check (GRUNTAS_TAILSCALE_SAME_USER) turned it away"
+    } else {
+        ""
+    };
+    let mac = if cfg!(target_os = "macos") {
+        " — on macOS, allow incoming connections for gruntas under System Settings → Network → Firewall → Options"
+    } else {
+        ""
+    };
+    format!(
+        "gruntas: session {session}: device {short} stays on the relay — nothing it sent reached this machine's direct addresses ({at}); {why}{check}{mac}"
+    )
 }
 
 #[cfg(test)]
@@ -428,10 +582,21 @@ mod tests {
         u.relay_joined(4, device(1), t0 + Duration::from_secs(5));
         u.direct_joined(device(2));
         u.relay_left(3);
-        assert!(u.due(t0 + UNREACHED_AFTER - Duration::from_millis(1)).is_empty(), "not before the race is over");
-        assert_eq!(u.due(t0 + UNREACHED_AFTER), [device(1)], "from its first link, once");
+        assert!(
+            u.due(t0 + UNREACHED_AFTER - Duration::from_millis(1))
+                .is_empty(),
+            "not before the race is over"
+        );
+        assert_eq!(
+            u.due(t0 + UNREACHED_AFTER),
+            [device(1)],
+            "from its first link, once"
+        );
         u.relay_joined(5, device(1), t0 + UNREACHED_AFTER);
-        assert!(u.due(t0 + UNREACHED_AFTER * 3).is_empty(), "each device once");
+        assert!(
+            u.due(t0 + UNREACHED_AFTER * 3).is_empty(),
+            "each device once"
+        );
     }
 
     /// R-NET-2: a viewer that reached the direct path and fell back to the
@@ -458,29 +623,55 @@ mod tests {
         let t0 = Instant::now();
         let mut u = Unreached::default();
         u.relay_joined(1, device(1), t0);
-        assert!(u.due(t0 + UNREACHED_AFTER).is_empty(), "down from the start");
+        assert!(
+            u.due(t0 + UNREACHED_AFTER).is_empty(),
+            "down from the start"
+        );
         let up = t0 + UNREACHED_AFTER;
         u.direct_up(up);
         let named = up + crate::sync::viewer::REPROBE_MAX + UNREACHED_AFTER;
-        assert!(u.due(named - Duration::from_millis(1)).is_empty(), "past the viewer's backoff first");
+        assert!(
+            u.due(named - Duration::from_millis(1)).is_empty(),
+            "past the viewer's backoff first"
+        );
         assert_eq!(u.due(named), [device(1)], "then named");
 
         let mut u = listening(t0);
         u.relay_joined(1, device(2), t0);
         u.relay_lost();
-        assert!(u.due(t0 + UNREACHED_AFTER * 5).is_empty(), "a viewer that left while the relay was away is not named");
+        assert!(
+            u.due(t0 + UNREACHED_AFTER * 5).is_empty(),
+            "a viewer that left while the relay was away is not named"
+        );
     }
 
     /// The line names the device by its id's first eight characters, every
     /// address, and the same-user check when it is on.
     #[test]
     fn r_net_2_the_unreached_line_names_the_addresses_and_the_checks() {
-        let c = [Candidate { url: "ws://100.64.0.1:51915".into(), via: "tailscale".into() }, Candidate { url: "ws://a.tail1.ts.net:51915".into(), via: "magicdns".into() }];
+        let c = [
+            Candidate {
+                url: "ws://100.64.0.1:51915".into(),
+                via: "tailscale".into(),
+            },
+            Candidate {
+                url: "ws://a.tail1.ts.net:51915".into(),
+                via: "magicdns".into(),
+            },
+        ];
         let line = unreached_line("s1", &device(0xab), &c, false);
-        assert!(line.contains("device abababab ") && line.contains("100.64.0.1:51915, a.tail1.ts.net:51915") && line.contains("tailnet's access policy"), "{line}");
+        assert!(
+            line.contains("device abababab ")
+                && line.contains("100.64.0.1:51915, a.tail1.ts.net:51915")
+                && line.contains("tailnet's access policy"),
+            "{line}"
+        );
         assert!(!line.contains("same-user"));
         assert!(unreached_line("s1", &device(1), &c, true).contains("GRUNTAS_TAILSCALE_SAME_USER"));
-        let lan = [Candidate { url: "ws://192.168.1.2:51915".into(), via: "lan".into() }];
+        let lan = [Candidate {
+            url: "ws://192.168.1.2:51915".into(),
+            via: "lan".into(),
+        }];
         assert!(!unreached_line("s1", &device(1), &lan, false).contains("tailnet"));
     }
 
@@ -489,11 +680,23 @@ mod tests {
     /// tailnet's shared `tagged-devices` user, never a person.
     #[test]
     fn r_net_3_the_same_user_check_is_refused_on_a_tagged_host() {
-        let status = |me: serde_json::Value| -> tailscale::Status { serde_json::from_value(serde_json::json!({"BackendState": "Running", "Self": me})).unwrap() };
+        let status = |me: serde_json::Value| -> tailscale::Status {
+            serde_json::from_value(serde_json::json!({"BackendState": "Running", "Self": me}))
+                .unwrap()
+        };
         assert_eq!(same_user(&status(serde_json::json!({"UserID": 7}))), Ok(7));
-        assert_eq!(same_user(&status(serde_json::json!({"UserID": 7, "Tags": []}))), Ok(7));
-        let tagged = same_user(&status(serde_json::json!({"UserID": 478457612062579_u64, "Tags": ["tag:ops"]}))).unwrap_err();
-        assert!(tagged.contains("tag:ops") && tagged.contains("GRUNTAS_TAILSCALE_SAME_USER"), "{tagged}");
+        assert_eq!(
+            same_user(&status(serde_json::json!({"UserID": 7, "Tags": []}))),
+            Ok(7)
+        );
+        let tagged = same_user(&status(
+            serde_json::json!({"UserID": 478457612062579_u64, "Tags": ["tag:ops"]}),
+        ))
+        .unwrap_err();
+        assert!(
+            tagged.contains("tag:ops") && tagged.contains("GRUNTAS_TAILSCALE_SAME_USER"),
+            "{tagged}"
+        );
         assert!(same_user(&status(serde_json::json!({}))).is_err());
     }
 
@@ -502,7 +705,13 @@ mod tests {
     #[test]
     fn the_same_user_line_names_the_login_and_its_id() {
         let status: tailscale::Status = serde_json::from_value(serde_json::json!({"BackendState": "Running", "Self": {"UserID": 7}, "User": {"7": {"ID": 7, "LoginName": "ada@example.com"}, "8": {"ID": 8, "LoginName": "ada@example.com"}}})).unwrap();
-        assert_eq!(same_user_line(&status, 7), "gruntas: the same-user check admits only nodes of ada@example.com (tailnet user 7)");
-        assert_eq!(same_user_line(&status, 9), "gruntas: the same-user check admits only nodes of tailnet user 9");
+        assert_eq!(
+            same_user_line(&status, 7),
+            "gruntas: the same-user check admits only nodes of ada@example.com (tailnet user 7)"
+        );
+        assert_eq!(
+            same_user_line(&status, 9),
+            "gruntas: the same-user check admits only nodes of tailnet user 9"
+        );
     }
 }

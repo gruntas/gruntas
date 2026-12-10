@@ -376,7 +376,11 @@ impl<'a> Reader<'a> {
     }
 
     fn end(self) -> Result<(), Error> {
-        if self.0.is_empty() { Ok(()) } else { Err(failed()) }
+        if self.0.is_empty() {
+            Ok(())
+        } else {
+            Err(failed())
+        }
     }
 }
 
@@ -398,13 +402,21 @@ impl Keys {
         let hk = hkdf::Hkdf::<Sha256>::new(None, shared);
         let mut confirm = [0u8; 32];
         let mut seal = [0u8; 32];
-        hk.expand(CONFIRM_KEY, &mut confirm).expect("32 bytes is a valid HKDF-SHA256 length");
-        hk.expand(SEAL_KEY, &mut seal).expect("32 bytes is a valid HKDF-SHA256 length");
-        Keys { version, confirm, seal, transcript }
+        hk.expand(CONFIRM_KEY, &mut confirm)
+            .expect("32 bytes is a valid HKDF-SHA256 length");
+        hk.expand(SEAL_KEY, &mut seal)
+            .expect("32 bytes is a valid HKDF-SHA256 length");
+        Keys {
+            version,
+            confirm,
+            seal,
+            transcript,
+        }
     }
 
     fn mac(&self, what: &[u8], extra: &[u8]) -> [u8; MAC] {
-        let mut m = hmac::Hmac::<Sha256>::new_from_slice(&self.confirm).expect("HMAC takes any key length");
+        let mut m =
+            hmac::Hmac::<Sha256>::new_from_slice(&self.confirm).expect("HMAC takes any key length");
         m.update(what);
         m.update(&self.transcript);
         m.update(extra);
@@ -413,7 +425,8 @@ impl Keys {
 
     /// In constant time, through `hmac`'s own comparison.
     fn verify(&self, what: &[u8], extra: &[u8], tag: &[u8]) -> Result<(), Error> {
-        let mut m = hmac::Hmac::<Sha256>::new_from_slice(&self.confirm).expect("HMAC takes any key length");
+        let mut m =
+            hmac::Hmac::<Sha256>::new_from_slice(&self.confirm).expect("HMAC takes any key length");
         m.update(what);
         m.update(&self.transcript);
         m.update(extra);
@@ -427,7 +440,12 @@ impl Keys {
 
 /// SHA-256 over everything both sides said and bound: the identities, both
 /// SPAKE2 messages, and B's keys, name and OS; v2 adds B's kind.
-fn transcript(identities: &[u8], msg_a: &[u8], msg_b: &[u8], me: &NewDevice) -> Result<[u8; 32], Error> {
+fn transcript(
+    identities: &[u8],
+    msg_a: &[u8],
+    msg_b: &[u8],
+    me: &NewDevice,
+) -> Result<[u8; 32], Error> {
     let version = version_of(me.kind)?;
     let mut v = Vec::new();
     v.extend_from_slice(label_of(version));
@@ -469,7 +487,10 @@ impl spake2::rand_core::TryCryptoRng for OsRng {}
 
 fn spake_key(state: Spake2<Ed25519Group>, theirs: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
     check_point(theirs)?;
-    state.finish(theirs).map(Zeroizing::new).map_err(|_| failed())
+    state
+        .finish(theirs)
+        .map(Zeroizing::new)
+        .map_err(|_| failed())
 }
 
 /// The peer's SPAKE2 point, after its side byte: on the curve, spelled the
@@ -480,7 +501,10 @@ fn spake_key(state: Spake2<Ed25519Group>, theirs: &[u8]) -> Result<Zeroizing<Vec
 /// about (review n1 of #198).
 fn check_point(msg: &[u8]) -> Result<(), Error> {
     use curve25519_dalek::edwards::CompressedEdwardsY;
-    let bytes: [u8; 32] = msg.get(1..).and_then(|b| b.try_into().ok()).ok_or_else(failed)?;
+    let bytes: [u8; 32] = msg
+        .get(1..)
+        .and_then(|b| b.try_into().ok())
+        .ok_or_else(failed)?;
     let point = CompressedEdwardsY(bytes).decompress().ok_or_else(failed)?;
     if point.compress().0 != bytes || !point.is_torsion_free() || point.is_small_order() {
         return Err(failed());
@@ -502,12 +526,21 @@ pub struct PairA {
 impl PairA {
     /// A new pairing, with a new code from the OS random source. Refused
     /// for a user id that is empty or longer than `MAX_USER_ID`.
-    pub fn new(kind: PeerKind, user_id: impl Into<String>, a_device: DeviceId) -> Result<PairA, Error> {
+    pub fn new(
+        kind: PeerKind,
+        user_id: impl Into<String>,
+        a_device: DeviceId,
+    ) -> Result<PairA, Error> {
         let user_id = user_id.into();
         if user_id.is_empty() || user_id.len() > MAX_USER_ID {
             return Err(Error(format!("a user id is 1 to {MAX_USER_ID} bytes")));
         }
-        Ok(PairA { code: PairingCode::generate(), kind, user_id, a_device })
+        Ok(PairA {
+            code: PairingCode::generate(),
+            kind,
+            user_id,
+            a_device,
+        })
     }
 
     /// The code to show, `XXXX-XXXX` when displayed.
@@ -526,13 +559,32 @@ impl PairA {
         let b_device = DeviceId(r.array()?);
         let msg_b = r.array::<SPAKE_MSG>()?;
         r.end()?;
-        let binding = Binding { kind: self.kind, user_id: self.user_id, a_device: self.a_device, b_device, b_kind };
+        let binding = Binding {
+            kind: self.kind,
+            user_id: self.user_id,
+            a_device: self.a_device,
+            b_device,
+            b_kind,
+        };
         let (id_a, id_b, identities) = binding.identities()?;
-        let (state, msg_a) =
-            Spake2::<Ed25519Group>::start_a_with_rng(&Password::new(self.code.as_bytes()), &id_a, &id_b, OsRng);
+        let (state, msg_a) = Spake2::<Ed25519Group>::start_a_with_rng(
+            &Password::new(self.code.as_bytes()),
+            &id_a,
+            &id_b,
+            OsRng,
+        );
         let shared = spake_key(state, &msg_b)?;
         let out = [&[version_of(b_kind)?, SPAKE_A][..], &msg_a].concat();
-        Ok((AwaitConfirm { binding, identities, msg_a, msg_b: msg_b.to_vec(), shared }, out))
+        Ok((
+            AwaitConfirm {
+                binding,
+                identities,
+                msg_a,
+                msg_b: msg_b.to_vec(),
+                shared,
+            },
+            out,
+        ))
     }
 }
 
@@ -557,13 +609,27 @@ impl AwaitConfirm {
         let os = r.string(MAX_OS)?;
         let tag = r.array::<MAC>()?;
         r.end()?;
-        let new = NewDevice { kind: self.binding.b_kind, device, signing, name, os };
-        let keys = Keys::derive(version_of(new.kind)?, &self.shared, transcript(&self.identities, &self.msg_a, &self.msg_b, &new)?);
+        let new = NewDevice {
+            kind: self.binding.b_kind,
+            device,
+            signing,
+            name,
+            os,
+        };
+        let keys = Keys::derive(
+            version_of(new.kind)?,
+            &self.shared,
+            transcript(&self.identities, &self.msg_a, &self.msg_b, &new)?,
+        );
         keys.verify(MAC_B_CONFIRM, &[], &tag)?;
         if new.id() != self.binding.b_device {
             return Err(failed());
         }
-        Ok(Confirmed { binding: self.binding, new, keys })
+        Ok(Confirmed {
+            binding: self.binding,
+            new,
+            keys,
+        })
     }
 }
 
@@ -593,11 +659,25 @@ impl Confirmed {
         let nonce: [u8; NONCE] = random();
         let aead = XChaCha20Poly1305::new((&self.keys.seal).into());
         let sealed = aead
-            .encrypt(&XNonce::from(nonce), Payload { msg: &plain, aad: &self.keys.reply_ad() })
+            .encrypt(
+                &XNonce::from(nonce),
+                Payload {
+                    msg: &plain,
+                    aad: &self.keys.reply_ad(),
+                },
+            )
             .map_err(|_| failed())?;
         let reply = [&[self.keys.version, REPLY][..], &nonce, &sealed].concat();
         let reply_hash: [u8; 32] = Sha256::digest(&reply).into();
-        Ok((AwaitAck { binding: self.binding, new: self.new, keys: self.keys, reply_hash }, reply))
+        Ok((
+            AwaitAck {
+                binding: self.binding,
+                new: self.new,
+                keys: self.keys,
+                reply_hash,
+            },
+            reply,
+        ))
     }
 }
 
@@ -617,7 +697,10 @@ impl AwaitAck {
         let tag = r.array::<MAC>()?;
         r.end()?;
         self.keys.verify(MAC_B_ACK, &self.reply_hash, &tag)?;
-        Ok(Paired { binding: self.binding, device: self.new })
+        Ok(Paired {
+            binding: self.binding,
+            device: self.new,
+        })
     }
 }
 
@@ -664,17 +747,44 @@ impl PairB {
     /// restart on the caller's own: every start gives a registry posing as
     /// A one more guess, since B's confirmation MAC lets it test one code
     /// offline. The caller must not keep the typed string to parse again.
-    pub fn start(binding: Binding, code: PairingCode, me: NewDevice) -> Result<(PairB, Vec<u8>), Error> {
-        if binding.b_device != me.id() || binding.b_kind != me.kind || !printable(&me.name, MAX_NAME) || !printable(&me.os, MAX_OS) {
+    pub fn start(
+        binding: Binding,
+        code: PairingCode,
+        me: NewDevice,
+    ) -> Result<(PairB, Vec<u8>), Error> {
+        if binding.b_device != me.id()
+            || binding.b_kind != me.kind
+            || !printable(&me.name, MAX_NAME)
+            || !printable(&me.os, MAX_OS)
+        {
             return Err(Error("the new device's name or OS cannot be sent: use printable text, 64 and 32 bytes at most".into()));
         }
         let (id_a, id_b, identities) = binding.identities()?;
-        let (state, msg_b) = Spake2::<Ed25519Group>::start_b_with_rng(&Password::new(code.as_bytes()), &id_a, &id_b, OsRng);
+        let (state, msg_b) = Spake2::<Ed25519Group>::start_b_with_rng(
+            &Password::new(code.as_bytes()),
+            &id_a,
+            &id_b,
+            OsRng,
+        );
         let hello = match version_of(binding.b_kind)? {
             V1 => [&[V1, HELLO][..], &binding.b_device.0, &msg_b].concat(),
-            v => [&[v, HELLO, binding.b_kind as u8][..], &binding.b_device.0, &msg_b].concat(),
+            v => [
+                &[v, HELLO, binding.b_kind as u8][..],
+                &binding.b_device.0,
+                &msg_b,
+            ]
+            .concat(),
         };
-        Ok((PairB { binding, me, identities, msg_b, state }, hello))
+        Ok((
+            PairB {
+                binding,
+                me,
+                identities,
+                msg_b,
+                state,
+            },
+            hello,
+        ))
     }
 
     /// Takes A's SPAKE2 message, and answers with B's confirmation.
@@ -684,14 +794,24 @@ impl PairB {
         let msg_a = r.array::<SPAKE_MSG>()?;
         r.end()?;
         let shared = spake_key(self.state, &msg_a)?;
-        let keys = Keys::derive(version, &shared, transcript(&self.identities, &msg_a, &self.msg_b, &self.me)?);
+        let keys = Keys::derive(
+            version,
+            &shared,
+            transcript(&self.identities, &msg_a, &self.msg_b, &self.me)?,
+        );
         let mut out = vec![version, CONFIRM];
         out.extend_from_slice(&self.me.device.0);
         out.extend_from_slice(&self.me.signing.0);
         put_str(&mut out, &self.me.name, MAX_NAME)?;
         put_str(&mut out, &self.me.os, MAX_OS)?;
         out.extend_from_slice(&keys.mac(MAC_B_CONFIRM, &[]));
-        Ok((AwaitReply { binding: self.binding, keys }, out))
+        Ok((
+            AwaitReply {
+                binding: self.binding,
+                keys,
+            },
+            out,
+        ))
     }
 }
 
@@ -714,13 +834,25 @@ impl AwaitReply {
         }
         let aead = XChaCha20Poly1305::new((&self.keys.seal).into());
         let plain = Zeroizing::new(
-            aead.decrypt(&XNonce::from(nonce), Payload { msg: sealed, aad: &self.keys.reply_ad() })
-                .map_err(|_| failed())?,
+            aead.decrypt(
+                &XNonce::from(nonce),
+                Payload {
+                    msg: sealed,
+                    aad: &self.keys.reply_ad(),
+                },
+            )
+            .map_err(|_| failed())?,
         );
         let (payload, tag) = plain.split_at(plain.len() - MAC);
-        self.keys.verify(MAC_A_REPLY, &Sha256::digest(payload), tag)?;
+        self.keys
+            .verify(MAC_A_REPLY, &Sha256::digest(payload), tag)?;
         let reply_hash: [u8; 32] = Sha256::digest(reply).into();
-        Ok(Received { binding: self.binding, payload: Zeroizing::new(payload.to_vec()), keys: self.keys, reply_hash })
+        Ok(Received {
+            binding: self.binding,
+            payload: Zeroizing::new(payload.to_vec()),
+            keys: self.keys,
+            reply_hash,
+        })
     }
 }
 
@@ -749,7 +881,11 @@ impl Received {
 
     /// The payload checked out: the ack for A, and the payload to keep.
     pub fn acknowledge(self) -> (Zeroizing<Vec<u8>>, Vec<u8>) {
-        let ack = [&[self.keys.version, ACK][..], &self.keys.mac(MAC_B_ACK, &self.reply_hash)].concat();
+        let ack = [
+            &[self.keys.version, ACK][..],
+            &self.keys.mac(MAC_B_ACK, &self.reply_hash),
+        ]
+        .concat();
         (self.payload, ack)
     }
 }
@@ -759,8 +895,20 @@ mod tests {
     use super::*;
 
     fn fixed(kind: Kind) -> (Binding, NewDevice) {
-        let me = NewDevice { kind, device: DevicePublic([3; 32]), signing: SigningPublic([4; 32]), name: "Firefox".into(), os: "Linux".into() };
-        let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: "user-1".into(), a_device: DeviceId([0xA1; 16]), b_device: DeviceId([0xB2; 16]), b_kind: kind };
+        let me = NewDevice {
+            kind,
+            device: DevicePublic([3; 32]),
+            signing: SigningPublic([4; 32]),
+            name: "Firefox".into(),
+            os: "Linux".into(),
+        };
+        let binding = Binding {
+            kind: PeerKind::SamePersonDevice,
+            user_id: "user-1".into(),
+            a_device: DeviceId([0xA1; 16]),
+            b_device: DeviceId([0xB2; 16]),
+            b_kind: kind,
+        };
         (binding, me)
     }
 
@@ -776,12 +924,32 @@ mod tests {
         let (msg_a, msg_b) = ([0x11u8; SPAKE_MSG], [0x22u8; SPAKE_MSG]);
         let (v1, me1) = fixed(Kind::Device);
         let id_a = v1.identity(&v1.a_device).unwrap();
-        assert_eq!(hex(&id_a), format!("{}01{:04x}{}{}", hex(LABEL), 6, hex(b"user-1"), "a1".repeat(16)), "v1 is unchanged: label, peer kind, user id, device id");
+        assert_eq!(
+            hex(&id_a),
+            format!(
+                "{}01{:04x}{}{}",
+                hex(LABEL),
+                6,
+                hex(b"user-1"),
+                "a1".repeat(16)
+            ),
+            "v1 is unchanged: label, peer kind, user id, device id"
+        );
         let (_, _, both1) = v1.identities().unwrap();
         let t1 = transcript(&both1, &msg_a, &msg_b, &me1).unwrap();
         let (v2, me2) = fixed(Kind::Browser);
         let id_a = v2.identity(&v2.a_device).unwrap();
-        assert_eq!(hex(&id_a), format!("{}0103{:04x}{}{}", hex(LABEL_V2), 6, hex(b"user-1"), "a1".repeat(16)), "v2 binds the new device's kind after the peer kind");
+        assert_eq!(
+            hex(&id_a),
+            format!(
+                "{}0103{:04x}{}{}",
+                hex(LABEL_V2),
+                6,
+                hex(b"user-1"),
+                "a1".repeat(16)
+            ),
+            "v2 binds the new device's kind after the peer kind"
+        );
         let (_, _, both2) = v2.identities().unwrap();
         let t2 = transcript(&both2, &msg_a, &msg_b, &me2).unwrap();
         assert_ne!(t1, t2);

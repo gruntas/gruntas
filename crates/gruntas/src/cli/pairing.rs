@@ -45,7 +45,7 @@ use super::Ctx;
 use super::sync::{device_name, keyed_client, keystore, printable};
 use crate::output::Format;
 use gruntas_api::sync::{ListPost, Pairing, PairingRequestState, PairingStep};
-use gruntas_api::{fail, Client, Error};
+use gruntas_api::{Client, Error, fail};
 use gruntas_client::device_chain::{Action, Chain, Change, Entry, Kind, SignedEntry, Subject};
 use gruntas_client::e2e::{self, DeviceId, DeviceKey, DeviceSigner, SigningKey};
 use gruntas_client::keystore::{Keystore, Slot};
@@ -98,17 +98,40 @@ fn clip(s: &str, max: usize) -> String {
     s[..end].trim().to_string()
 }
 
-fn signer(store: &Keystore, device: &DeviceKey) -> Result<(SigningKey, std::sync::Arc<dyn gruntas_api::client::RequestSigner>), Error> {
-    let signing = store.signing_key().map_err(|e| fail("sync_setup_failed", e))?;
-    let copy = SigningKey::from_secret(&*signing.secret_bytes()).map_err(|e| fail("sync_setup_failed", e.0))?;
+fn signer(
+    store: &Keystore,
+    device: &DeviceKey,
+) -> Result<
+    (
+        SigningKey,
+        std::sync::Arc<dyn gruntas_api::client::RequestSigner>,
+    ),
+    Error,
+> {
+    let signing = store
+        .signing_key()
+        .map_err(|e| fail("sync_setup_failed", e))?;
+    let copy = SigningKey::from_secret(&*signing.secret_bytes())
+        .map_err(|e| fail("sync_setup_failed", e.0))?;
     Ok((signing, DeviceSigner::new(device.id(), copy).shared()))
 }
 
 fn entries(list: &gruntas_api::sync::DeviceList) -> Result<Vec<SignedEntry>, Error> {
-    let bad = || fail("device_list_invalid", "the registry served a device list entry that is not hex — nothing was changed");
+    let bad = || {
+        fail(
+            "device_list_invalid",
+            "the registry served a device list entry that is not hex — nothing was changed",
+        )
+    };
     list.entries
         .iter()
-        .map(|e| SignedEntry::from_parts(e2e::unhex(&e.entry).ok_or_else(bad)?, &e2e::unhex(&e.signatures).ok_or_else(bad)?).map_err(|e| fail("device_list_invalid", e.0)))
+        .map(|e| {
+            SignedEntry::from_parts(
+                e2e::unhex(&e.entry).ok_or_else(bad)?,
+                &e2e::unhex(&e.signatures).ok_or_else(bad)?,
+            )
+            .map_err(|e| fail("device_list_invalid", e.0))
+        })
         .collect()
 }
 
@@ -136,7 +159,10 @@ impl Interrupts {
         // async-signal-safe.
         #[cfg(unix)]
         unsafe {
-            libc::signal(libc::SIGINT, on_interrupt as extern "C" fn(libc::c_int) as libc::sighandler_t);
+            libc::signal(
+                libc::SIGINT,
+                on_interrupt as extern "C" fn(libc::c_int) as libc::sighandler_t,
+            );
         }
         Interrupts
     }
@@ -161,7 +187,12 @@ fn interrupted() -> bool {
 /// guess, so a read the network lost is only a read, asked again until the
 /// window closes. B's wait, which ends at any failure, is
 /// `gruntas_client::pairing_join`'s.
-fn wait_for(client: &Client, id: &str, field: Field, failed: &dyn Fn(Option<Error>) -> Error) -> Result<Vec<u8>, Error> {
+fn wait_for(
+    client: &Client,
+    id: &str,
+    field: Field,
+    failed: &dyn Fn(Option<Error>) -> Error,
+) -> Result<Vec<u8>, Error> {
     let deadline = Instant::now() + WAIT;
     loop {
         let p = match client.show_pairing(id) {
@@ -195,7 +226,10 @@ const ADD_OFF_TERMINAL: &str = "`gruntas machines add` hands your key to another
 /// pairing that ends before the reply posts nothing.
 pub(super) fn add(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if !args.is_empty() {
-        return Err(fail("bad_argument", "`gruntas machines add` takes no arguments — it shows a code for the new machine to type"));
+        return Err(fail(
+            "bad_argument",
+            "`gruntas machines add` takes no arguments — it shows a code for the new machine to type",
+        ));
     }
     let Added { name, os, next, .. } = add_with(ctx, None)?;
     let seq = next.head().seq;
@@ -235,28 +269,59 @@ pub(super) struct Added {
 
 /// `devices add`, or with `tg` `gruntas telegram`'s pairing: see `add`.
 pub(super) fn add_with(ctx: &mut Ctx, tg: Option<&Telegram>) -> Result<Added, Error> {
-    terminal(ctx, if tg.is_some() { TELEGRAM_OFF_TERMINAL } else { ADD_OFF_TERMINAL })?;
+    terminal(
+        ctx,
+        if tg.is_some() {
+            TELEGRAM_OFF_TERMINAL
+        } else {
+            ADD_OFF_TERMINAL
+        },
+    )?;
     // ^C from here on ends the pairing rather than leaving it open.
     let interrupts = Interrupts::catch();
     let store = keystore(ctx)?;
-    let setup_first = || fail("no_user_key", "this machine is not on your device list yet — set sync up with `gruntas sync init`, or add it from another device with `gruntas sync join`");
-    let device = store.device().map_err(|e| fail("sync_setup_failed", e))?.ok_or_else(setup_first)?;
-    if store.user_keys().map_err(|e| fail("sync_setup_failed", e))?.is_none() {
+    let setup_first = || {
+        fail(
+            "no_user_key",
+            "this machine is not on your device list yet — set sync up with `gruntas sync init`, or add it from another device with `gruntas sync join`",
+        )
+    };
+    let device = store
+        .device()
+        .map_err(|e| fail("sync_setup_failed", e))?
+        .ok_or_else(setup_first)?;
+    if store
+        .user_keys()
+        .map_err(|e| fail("sync_setup_failed", e))?
+        .is_none()
+    {
         return Err(setup_first());
     }
-    if store.device_list().map_err(|e| fail("sync_setup_failed", e))?.is_none() {
+    if store
+        .device_list()
+        .map_err(|e| fail("sync_setup_failed", e))?
+        .is_none()
+    {
         return Err(setup_first());
     }
     let (signing, shared) = signer(&store, &device)?;
     let client = keyed_client(ctx, "`gruntas machines add`")?.signed_by(shared);
 
     let (served_entries, chain, keys) = current_list(&store, &client, &device)?;
-    if !chain.devices().iter().any(|d| d.id() == device.id() && d.kind == Kind::Device) {
-        return Err(fail("device_removed", "this machine is not on your device list — it was removed; pair it again with `gruntas sync join`"));
+    if !chain
+        .devices()
+        .iter()
+        .any(|d| d.id() == device.id() && d.kind == Kind::Device)
+    {
+        return Err(fail(
+            "device_removed",
+            "this machine is not on your device list — it was removed; pair it again with `gruntas sync join`",
+        ));
     }
 
     let user = client.verify_key()?.user_id;
-    let a = PairA::new(PeerKind::SamePersonDevice, user.clone(), device.id()).map_err(|e| fail("pairing_failed", e.0))?;
+    let a = PairA::new(PeerKind::SamePersonDevice, user.clone(), device.id())
+        .map_err(|e| fail("pairing_failed", e.0))?;
     let opened = match tg {
         Some(t) => client.open_telegram_pairing(&t.session, &t.taken)?,
         None => client.open_pairing()?,
@@ -264,7 +329,16 @@ pub(super) fn add_with(ctx: &mut Ctx, tg: Option<&Telegram>) -> Result<Added, Er
     let id = opened.id.clone();
     // Up to the reply, anything that goes wrong ends the pairing on the
     // registry too, so the new machine hears it at once, and adds nothing.
-    let sealed = match seal_reply(ctx, &client, &id, a, (&chain, served_entries), &keys, (&device, &signing), tg) {
+    let sealed = match seal_reply(
+        ctx,
+        &client,
+        &id,
+        a,
+        (&chain, served_entries),
+        &keys,
+        (&device, &signing),
+        tg,
+    ) {
         Ok(sealed) => sealed,
         Err(e) => {
             let _ = client.end_pairing();
@@ -273,7 +347,12 @@ pub(super) fn add_with(ctx: &mut Ctx, tg: Option<&Telegram>) -> Result<Added, Er
     };
     // The reply went out with the user key in it: from here on the entry is
     // posted whatever B does, so a machine that may hold the key is listed.
-    let acked = wait_for(&client, &id, Field::JoinerAck, &a_failed).and_then(|ack| sealed.await_ack.receive_ack(&ack).map_err(|_| a_failed(None)));
+    let acked = wait_for(&client, &id, Field::JoinerAck, &a_failed).and_then(|ack| {
+        sealed
+            .await_ack
+            .receive_ack(&ack)
+            .map_err(|_| a_failed(None))
+    });
     if acked.is_err() {
         let _ = client.end_pairing();
     }
@@ -286,18 +365,33 @@ pub(super) fn add_with(ctx: &mut Ctx, tg: Option<&Telegram>) -> Result<Added, Er
             let _ = store.save_device_list(&sealed.entries);
             return Err(fail(
                 "pairing_unconfirmed",
-                format!("'{name}' was sent your key but never confirmed it. It is on your devices so you can take it off and rotate your key away from it: `gruntas machines remove '{name}'`"),
+                format!(
+                    "'{name}' was sent your key but never confirmed it. It is on your devices so you can take it off and rotate your key away from it: `gruntas machines remove '{name}'`"
+                ),
             ));
         }
         (_, Err(e)) => {
             return Err(fail(
                 "pairing_unconfirmed",
-                format!("'{name}' was sent your key, but it could not be added to your devices ({}) — it may hold your key without being listed. Check `gruntas machines`; rotate your key with the next `gruntas machines remove`", e.code()),
+                format!(
+                    "'{name}' was sent your key, but it could not be added to your devices ({}) — it may hold your key without being listed. Check `gruntas machines`; rotate your key with the next `gruntas machines remove`",
+                    e.code()
+                ),
             ));
         }
     }
-    store.save_device_list(&sealed.entries).map_err(|e| fail("sync_setup_failed", e))?;
-    Ok(Added { client, pairing: id, user, device: sealed.device, name, os, next: sealed.next })
+    store
+        .save_device_list(&sealed.entries)
+        .map_err(|e| fail("sync_setup_failed", e))?;
+    Ok(Added {
+        client,
+        pairing: id,
+        user,
+        device: sealed.device,
+        name,
+        os,
+        next: sealed.next,
+    })
 }
 
 const TELEGRAM_OFF_TERMINAL: &str = "`gruntas telegram` hands your key to your phone once a person has said yes to it, so it needs a person at a terminal — run it in one";
@@ -309,9 +403,25 @@ const TELEGRAM_OFF_TERMINAL: &str = "`gruntas telegram` hands your key to your p
 #[cfg(unix)]
 pub(super) fn introducer(ctx: &Ctx) -> Result<gruntas_harness::sync::introduce::Introducer, Error> {
     let store = keystore(ctx)?;
-    let setup_first = || fail("no_user_key", "this machine is not on your device list yet — set sync up with `gruntas sync init`, or add it from another device with `gruntas sync join`");
-    let device = store.device().map_err(|e| fail("sync_setup_failed", e))?.ok_or_else(setup_first)?;
-    if store.user_keys().map_err(|e| fail("sync_setup_failed", e))?.is_none() || store.device_list().map_err(|e| fail("sync_setup_failed", e))?.is_none() {
+    let setup_first = || {
+        fail(
+            "no_user_key",
+            "this machine is not on your device list yet — set sync up with `gruntas sync init`, or add it from another device with `gruntas sync join`",
+        )
+    };
+    let device = store
+        .device()
+        .map_err(|e| fail("sync_setup_failed", e))?
+        .ok_or_else(setup_first)?;
+    if store
+        .user_keys()
+        .map_err(|e| fail("sync_setup_failed", e))?
+        .is_none()
+        || store
+            .device_list()
+            .map_err(|e| fail("sync_setup_failed", e))?
+            .is_none()
+    {
         return Err(setup_first());
     }
     let (signing, shared) = signer(&store, &device)?;
@@ -319,8 +429,17 @@ pub(super) fn introducer(ctx: &Ctx) -> Result<gruntas_harness::sync::introduce::
     let (entries, chain, keys) = current_list(&store, &client, &device)?;
     // The list this machine keeps as its pin, taken up to the new entry once
     // it is posted, as `devices add` does.
-    let keep: gruntas_harness::sync::introduce::Keep = Box::new(move |entries| store.save_device_list(entries).map(|_| ()));
-    Ok(gruntas_harness::sync::introduce::Introducer { api: std::sync::Arc::new(client), keys, chain, entries, device: device.id(), signing, keep: Some(keep) })
+    let keep: gruntas_harness::sync::introduce::Keep =
+        Box::new(move |entries| store.save_device_list(entries).map(|_| ()));
+    Ok(gruntas_harness::sync::introduce::Introducer {
+        api: std::sync::Arc::new(client),
+        keys,
+        chain,
+        entries,
+        device: device.id(),
+        signing,
+        keep: Some(keep),
+    })
 }
 
 /// The device list as the registry has it now, kept only if it extends
@@ -329,13 +448,19 @@ pub(super) fn introducer(ctx: &Ctx) -> Result<gruntas_harness::sync::introduce::
 /// current. What a device wraps to or seals under is this, never the list
 /// it kept from before, which a removal it slept through has left behind:
 /// a registry that cannot be reached is a refusal, not a fall back to it.
-pub(super) fn current_list(store: &Keystore, client: &Client, device: &DeviceKey) -> Result<(Vec<SignedEntry>, Chain, UserKeys), Error> {
+pub(super) fn current_list(
+    store: &Keystore,
+    client: &Client,
+    device: &DeviceKey,
+) -> Result<(Vec<SignedEntry>, Chain, UserKeys), Error> {
     let served = client.device_list_all().map_err(|mut e| {
         e.body.insert("fix".into(), json!("the registry could not be asked for your device list, and nothing is sealed under a list that may be stale — try again when it answers"));
         e
     })?;
     let served = entries(&served)?;
-    let chain = store.save_device_list(&served).map_err(|e| fail("device_list_refused", e))?;
+    let chain = store
+        .save_device_list(&served)
+        .map_err(|e| fail("device_list_refused", e))?;
     let keys = caught_up(store, client, &chain, device)?;
     Ok((served, chain, keys))
 }
@@ -345,31 +470,71 @@ pub(super) fn current_list(store: &Keystore, client: &Client, device: &DeviceKey
 /// here, as every device does (`UserKeys::adopt`): its wrap must open to the
 /// id the chain names, and lead back down to the key it holds. Every older
 /// generation is then held to the chain's ids too (`verified_by`).
-fn caught_up(store: &Keystore, client: &Client, chain: &Chain, device: &DeviceKey) -> Result<UserKeys, Error> {
+fn caught_up(
+    store: &Keystore,
+    client: &Client,
+    chain: &Chain,
+    device: &DeviceKey,
+) -> Result<UserKeys, Error> {
     let setup = |e: String| fail("sync_setup_failed", e);
-    let held = store.user_keys().map_err(setup)?.ok_or_else(|| fail("no_user_key", "this machine holds no user key — add it from another device with `gruntas sync join`"))?;
+    let held = store.user_keys().map_err(setup)?.ok_or_else(|| {
+        fail(
+            "no_user_key",
+            "this machine holds no user key — add it from another device with `gruntas sync join`",
+        )
+    })?;
     if held.newest().generation() < chain.generation() {
-        let behind = || fail("user_key_behind", "the registry holds no wrap of your current user key for this machine — it may have been removed; check `gruntas machines`");
+        let behind = || {
+            fail(
+                "user_key_behind",
+                "the registry holds no wrap of your current user key for this machine — it may have been removed; check `gruntas machines`",
+            )
+        };
         let served = client.user_key()?;
         let g = chain.generation();
-        let wrap = served.wraps.iter().find(|w| w.generation == g).and_then(|w| e2e::unhex(&w.wrapped_key)).ok_or_else(behind)?;
-        let links = served.generations.iter().filter(|x| !x.wrapped_previous.is_empty()).filter_map(|x| e2e::unhex(&x.wrapped_previous));
-        let adopted = UserKeys::adopt(held.newest(), &wrap, g, chain.key_id(), device, links).map_err(|e| fail("user_key_refused", e.0))?;
+        let wrap = served
+            .wraps
+            .iter()
+            .find(|w| w.generation == g)
+            .and_then(|w| e2e::unhex(&w.wrapped_key))
+            .ok_or_else(behind)?;
+        let links = served
+            .generations
+            .iter()
+            .filter(|x| !x.wrapped_previous.is_empty())
+            .filter_map(|x| e2e::unhex(&x.wrapped_previous));
+        let adopted = UserKeys::adopt(held.newest(), &wrap, g, chain.key_id(), device, links)
+            .map_err(|e| fail("user_key_refused", e.0))?;
         store.save_user_keys(&adopted).map_err(setup)?;
     }
-    let keys = store.user_keys().map_err(setup)?.ok_or_else(|| setup("the user keys went missing".into()))?;
-    keys.verified_by(chain).map_err(|e| fail("user_key_refused", e.0))
+    let keys = store
+        .user_keys()
+        .map_err(setup)?
+        .ok_or_else(|| setup("the user keys went missing".into()))?;
+    keys.verified_by(chain)
+        .map_err(|e| fail("user_key_refused", e.0))
 }
 
 fn a_failed(e: Option<Error>) -> Error {
     let why = e.map(|e| format!(" ({})", e.code())).unwrap_or_default();
-    fail("pairing_failed", format!("the pairing ended before the new device was added{why} — nothing was added; run `gruntas machines add` again for a new code"))
+    fail(
+        "pairing_failed",
+        format!(
+            "the pairing ended before the new device was added{why} — nothing was added; run `gruntas machines add` again for a new code"
+        ),
+    )
 }
 
 /// One of A's steps, sent once. When its answer is lost, the pairing is
 /// read back: the step landed if it holds what was sent, and the pairing is
 /// over otherwise — sending it again would be out of turn.
-fn a_step(client: &Client, id: &str, step: PairingStep, field: Field, message: &[u8]) -> Result<(), Error> {
+fn a_step(
+    client: &Client,
+    id: &str,
+    step: PairingStep,
+    field: Field,
+    message: &[u8],
+) -> Result<(), Error> {
     match client.pairing_step(step, message) {
         Ok(_) => Ok(()),
         Err(e) if e.status == 0 => match client.show_pairing(id) {
@@ -391,7 +556,9 @@ fn send_reply(client: &Client, id: &str, reply: &[u8]) -> Result<(), Error> {
         // Lost on the way back, or a gateway's answer, which may come after
         // the registry stored it: either way it may have landed.
         Err(e) if matches!(e.status, 0 | 502..=504) => match client.show_pairing(id) {
-            Ok(p) if Field::SealedReply.blob(&p).as_deref() != Some(reply) => Err(a_failed(Some(e))),
+            Ok(p) if Field::SealedReply.blob(&p).as_deref() != Some(reply) => {
+                Err(a_failed(Some(e)))
+            }
             _ => Ok(()),
         },
         Err(e) => Err(a_failed(Some(e))),
@@ -417,20 +584,45 @@ struct Sealed {
 /// From the hello to the reply: B's confirmation checked before the person
 /// is asked anything, then the reply sealed and sent.
 #[allow(clippy::too_many_arguments)]
-fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, mut all): Verified<'_>, keys: &UserKeys, (device, signing): (&DeviceKey, &SigningKey), tg: Option<&Telegram>) -> Result<Sealed, Error> {
+fn seal_reply(
+    ctx: &mut Ctx,
+    client: &Client,
+    id: &str,
+    a: PairA,
+    (chain, mut all): Verified<'_>,
+    keys: &UserKeys,
+    (device, signing): (&DeviceKey, &SigningKey),
+    tg: Option<&Telegram>,
+) -> Result<Sealed, Error> {
     match tg {
         // The link carries the session's id alone: the code is typed.
         Some(t) => {
-            let _ = writeln!(ctx.io.stderr, "Pair your phone from Telegram\n{}\nScan this with your phone's camera, or open {}\nThen type this code in the Gruntas Mini App:\n  Code: {}          valid 10 minutes, once\nWaiting…", t.qr, t.link, a.code());
+            let _ = writeln!(
+                ctx.io.stderr,
+                "Pair your phone from Telegram\n{}\nScan this with your phone's camera, or open {}\nThen type this code in the Gruntas Mini App:\n  Code: {}          valid 10 minutes, once\nWaiting…",
+                t.qr,
+                t.link,
+                a.code()
+            );
         }
         None => {
-            let _ = writeln!(ctx.io.stderr, "Pair a new device\n  Code: {}          valid 10 minutes, once\nOn the new device run:  gruntas sync join\nWaiting…", a.code());
+            let _ = writeln!(
+                ctx.io.stderr,
+                "Pair a new device\n  Code: {}          valid 10 minutes, once\nOn the new device run:  gruntas sync join\nWaiting…",
+                a.code()
+            );
         }
     }
     let _ = ctx.io.stderr.flush();
     let hello = wait_for(client, id, Field::JoinerMessage, &a_failed)?;
     let (await_confirm, spake) = a.receive_hello(&hello).map_err(|_| a_failed(None))?;
-    a_step(client, id, PairingStep::Answer, Field::InitiatorMessage, &spake)?;
+    a_step(
+        client,
+        id,
+        PairingStep::Answer,
+        Field::InitiatorMessage,
+        &spake,
+    )?;
     let confirmation = wait_for(client, id, Field::JoinerConfirmation, &a_failed)?;
     // A wrong code fails here: the pairing ends, and the person is asked
     // nothing.
@@ -441,11 +633,24 @@ fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, mut al
     let (name, os) = (printable(&new.name), printable(&new.os));
     // Before the person is asked: a name that reads like a listed device's
     // is the new machine's to change, and the pairing ends here.
-    if let Some(d) = chain.devices().iter().find(|d| gruntas_client::device_chain::confusable_names(&d.name, &new.name)) {
-        return Err(fail("device_name_taken", format!("the new device calls itself '{name}', which reads like '{}' already on your devices — nothing was added. On the new device run `gruntas sync join --name <another name>`, and here `gruntas machines add` again", printable(&d.name))));
+    if let Some(d) = chain
+        .devices()
+        .iter()
+        .find(|d| gruntas_client::device_chain::confusable_names(&d.name, &new.name))
+    {
+        return Err(fail(
+            "device_name_taken",
+            format!(
+                "the new device calls itself '{name}', which reads like '{}' already on your devices — nothing was added. On the new device run `gruntas sync join --name <another name>`, and here `gruntas machines add` again",
+                printable(&d.name)
+            ),
+        ));
     }
     if tg.is_some() && new.kind != Kind::Browser {
-        return Err(fail("pairing_failed", "a machine, not the Mini App, answered the Telegram pairing — nothing was added. Run `gruntas telegram` again for a new code"));
+        return Err(fail(
+            "pairing_failed",
+            "a machine, not the Mini App, answered the Telegram pairing — nothing was added. Run `gruntas telegram` again for a new code",
+        ));
     }
     let question = if new.kind == Kind::Browser {
         let _ = writeln!(ctx.io.stderr, "{}", browser_warning(chain, device.id()));
@@ -456,8 +661,14 @@ fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, mut al
     if tg.is_some() {
         // D6's own words, as a line on the terminal.
         let q = format!("Add the browser \"{name}\" ({os}) to your devices? [Y/n]");
-        if !matches!(super::chain::ask_key(ctx, &q, &[]).as_str(), "" | "y" | "yes") {
-            return Err(fail("selection_cancelled", "not added — your phone was told, and nothing reached your device list"));
+        if !matches!(
+            super::chain::ask_key(ctx, &q, &[]).as_str(),
+            "" | "y" | "yes"
+        ) {
+            return Err(fail(
+                "selection_cancelled",
+                "not added — your phone was told, and nothing reached your device list",
+            ));
         }
     } else {
         ask(ctx, &question)?;
@@ -465,34 +676,82 @@ fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, mut al
     if interrupted() {
         return Err(a_failed(None));
     }
-    let subject = Subject { kind: new.kind, name: new.name.clone(), os: new.os.clone(), device: new.device, signing: new.signing };
-    let (next, batch) = chain.batch(keys.newest(), vec![Change::Add(subject)], device.id(), signing, now()).map_err(|e| fail("device_list_refused", e.0))?;
-    let wrapped = batch.wraps.iter().find(|(d, _)| *d == new.id()).map(|(_, w)| w.clone()).ok_or_else(|| fail("device_list_refused", "the new device's entry carried no wrap for it"))?;
+    let subject = Subject {
+        kind: new.kind,
+        name: new.name.clone(),
+        os: new.os.clone(),
+        device: new.device,
+        signing: new.signing,
+    };
+    let (next, batch) = chain
+        .batch(
+            keys.newest(),
+            vec![Change::Add(subject)],
+            device.id(),
+            signing,
+            now(),
+        )
+        .map_err(|e| fail("device_list_refused", e.0))?;
+    let wrapped = batch
+        .wraps
+        .iter()
+        .find(|(d, _)| *d == new.id())
+        .map(|(_, w)| w.clone())
+        .ok_or_else(|| {
+            fail(
+                "device_list_refused",
+                "the new device's entry carried no wrap for it",
+            )
+        })?;
     all.extend(batch.entries.iter().cloned());
     let bytes = pairing_payload::seal(&all, keys, next.generation(), &wrapped, &signing.public());
     let (await_ack, reply) = confirmed.approve(&bytes).map_err(|_| a_failed(None))?;
     send_reply(client, id, &reply)?;
-    Ok(Sealed { batch, entries: all, next, await_ack, device: new.id(), name, os })
+    Ok(Sealed {
+        batch,
+        entries: all,
+        next,
+        await_ack,
+        device: new.id(),
+        name,
+        os,
+    })
 }
 
 /// What the person is told before a browser is added: no client records
 /// its version, and one older than the `browser` kind refuses the list it
 /// finds one on and stops syncing it, so every other device is named.
 fn browser_warning(chain: &Chain, me: DeviceId) -> String {
-    let others: Vec<String> = chain.devices().iter().filter(|d| d.kind != Kind::Recovery && d.id() != me).map(|d| format!("'{}'", printable(&d.name))).collect();
+    let others: Vec<String> = chain
+        .devices()
+        .iter()
+        .filter(|d| d.kind != Kind::Recovery && d.id() != me)
+        .map(|d| format!("'{}'", printable(&d.name)))
+        .collect();
     if others.is_empty() {
         return "Adding a browser: it reads what your machines share and signs commands, never your device list.".into();
     }
-    format!("Adding a browser changes your device list in a way older gruntas releases refuse. Every other device on it — {} — must run this release or later, or it stops syncing the list. Upgrade them first if you are unsure.", others.join(", "))
+    format!(
+        "Adding a browser changes your device list in a way older gruntas releases refuse. Every other device on it — {} — must run this release or later, or it stops syncing the list. Upgrade them first if you are unsure.",
+        others.join(", ")
+    )
 }
 
 /// Posts the new device's entry and wrap, once. When the answer is lost the
 /// list is read back: the post landed if the entry is on it.
 fn post_add(client: &Client, batch: &gruntas_client::device_chain::Batch) -> Result<(), Error> {
     let post = ListPost {
-        entries: batch.entries.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect(),
+        entries: batch
+            .entries
+            .iter()
+            .map(|e| (hex(&e.bytes), hex(&e.signatures_bytes())))
+            .collect(),
         links: batch.links.iter().map(|l| hex(l)).collect(),
-        wraps: batch.wraps.iter().map(|(d, w)| (d.to_string(), hex(w))).collect(),
+        wraps: batch
+            .wraps
+            .iter()
+            .map(|(d, w)| (d.to_string(), hex(w)))
+            .collect(),
         start_over: false,
     };
     match client.append_device_list(&post) {
@@ -517,7 +776,10 @@ fn ask(ctx: &mut Ctx, question: &str) -> Result<(), Error> {
     }
     match inquire::Confirm::new(question).with_default(true).prompt() {
         Ok(true) => Ok(()),
-        _ => Err(fail("selection_cancelled", "not added — the new device was told, and nothing reached your device list")),
+        _ => Err(fail(
+            "selection_cancelled",
+            "not added — the new device was told, and nothing reached your device list",
+        )),
     }
 }
 
@@ -537,7 +799,10 @@ pub(super) fn show_offer(ctx: &mut Ctx) {
     let deadline = Instant::now() + WAIT;
     let mut said_code = false;
     loop {
-        let Ok(Some(offer)) = gruntas_harness::daemon::pairing_offer(ctx.io.env, super::VERSION) else { return };
+        let Ok(Some(offer)) = gruntas_harness::daemon::pairing_offer(ctx.io.env, super::VERSION)
+        else {
+            return;
+        };
         if Instant::now() > deadline {
             return;
         }
@@ -546,29 +811,52 @@ pub(super) fn show_offer(ctx: &mut Ctx) {
                 // The code goes only to a person at a terminal: an agent that
                 // runs `gruntas machines` is not shown it.
                 if !ask_here {
-                    let _ = writeln!(ctx.io.stdout, "A new machine signed in to your account. Run gruntas machines in a terminal to see its code.");
+                    let _ = writeln!(
+                        ctx.io.stdout,
+                        "A new machine signed in to your account. Run gruntas machines in a terminal to see its code."
+                    );
                     return;
                 }
-                let _ = writeln!(ctx.io.stdout, "A new machine signed in to your account. Its code: {}", printable(&offer.code));
+                let _ = writeln!(
+                    ctx.io.stdout,
+                    "A new machine signed in to your account. Its code: {}",
+                    printable(&offer.code)
+                );
                 said_code = true;
                 // The person walks to the new machine and types it: the
                 // question comes when its checks have passed.
                 loop {
                     std::thread::sleep(POLL);
                     match gruntas_harness::daemon::pairing_offer(ctx.io.env, super::VERSION) {
-                        Ok(Some(o)) if o.stage == OfferStage::Waiting && Instant::now() < deadline => {}
+                        Ok(Some(o))
+                            if o.stage == OfferStage::Waiting && Instant::now() < deadline => {}
                         _ => break,
                     }
                 }
             }
             OfferStage::Confirm => {
                 if !ask_here {
-                    let _ = writeln!(ctx.io.stdout, "A new machine is waiting to be added. Run gruntas machines in a terminal to answer.");
+                    let _ = writeln!(
+                        ctx.io.stdout,
+                        "A new machine is waiting to be added. Run gruntas machines in a terminal to answer."
+                    );
                     return;
                 }
-                let question = format!("Add '{}' ({}) to your devices? [Y/n]", printable(&offer.name), printable(&offer.os));
-                let yes = matches!(super::chain::ask_key(ctx, &question, &[]).as_str(), "" | "y" | "yes");
-                if let Err(e) = gruntas_harness::daemon::pairing_answer(ctx.io.env, super::VERSION, &offer.pairing, yes) {
+                let question = format!(
+                    "Add '{}' ({}) to your devices? [Y/n]",
+                    printable(&offer.name),
+                    printable(&offer.os)
+                );
+                let yes = matches!(
+                    super::chain::ask_key(ctx, &question, &[]).as_str(),
+                    "" | "y" | "yes"
+                );
+                if let Err(e) = gruntas_harness::daemon::pairing_answer(
+                    ctx.io.env,
+                    super::VERSION,
+                    &offer.pairing,
+                    yes,
+                ) {
                     let _ = writeln!(ctx.io.stderr, "{}", printable(&e.message));
                     return;
                 }
@@ -576,7 +864,8 @@ pub(super) fn show_offer(ctx: &mut Ctx) {
                 // outcome follows.
                 for _ in 0..40 {
                     std::thread::sleep(POLL);
-                    if let Ok(Some(o)) = gruntas_harness::daemon::pairing_offer(ctx.io.env, super::VERSION)
+                    if let Ok(Some(o)) =
+                        gruntas_harness::daemon::pairing_offer(ctx.io.env, super::VERSION)
                         && matches!(o.stage, OfferStage::Added | OfferStage::Failed)
                     {
                         let _ = writeln!(ctx.io.stdout, "{}", printable(&o.note));
@@ -609,7 +898,9 @@ const JOIN_OFF_TERMINAL: &str = "`gruntas sync join` takes a pairing code typed 
 fn b_failed(from: &str) -> Error {
     fail(
         "pairing_failed",
-        format!("the pairing failed, and a code works once — run `gruntas` here again for a new one from '{from}' or another of your machines. Nothing was kept"),
+        format!(
+            "the pairing failed, and a code works once — run `gruntas` here again for a new one from '{from}' or another of your machines. Nothing was kept"
+        ),
     )
 }
 
@@ -618,10 +909,16 @@ fn b_failed(from: &str) -> Error {
 fn typed_code(ctx: &Ctx) -> Result<PairingCode, Error> {
     let typed = if unattended(ctx) {
         let mut line = String::new();
-        std::io::stdin().read_line(&mut line).map_err(|_| fail("selection_cancelled", "no pairing code was entered"))?;
+        std::io::stdin()
+            .read_line(&mut line)
+            .map_err(|_| fail("selection_cancelled", "no pairing code was entered"))?;
         gruntas_client::Zeroizing::new(line)
     } else {
-        gruntas_client::Zeroizing::new(inquire::Text::new("Code:").prompt().map_err(|_| fail("selection_cancelled", "no pairing code was entered"))?)
+        gruntas_client::Zeroizing::new(
+            inquire::Text::new("Code:")
+                .prompt()
+                .map_err(|_| fail("selection_cancelled", "no pairing code was entered"))?,
+        )
     };
     // Parsed once: the string is dropped here, and the code it made is
     // consumed by the one pairing it starts.
@@ -633,7 +930,10 @@ fn typed_code(ctx: &Ctx) -> Result<PairingCode, Error> {
 /// chain A sealed adds exactly this machine.
 pub(super) fn join(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if !args.is_empty() {
-        return Err(fail("bad_argument", "`gruntas sync join` takes the code at its prompt, never as an argument — one given here is in your shell history now, so get a new code with `gruntas machines add` and type it when asked"));
+        return Err(fail(
+            "bad_argument",
+            "`gruntas sync join` takes the code at its prompt, never as an argument — one given here is in your shell history now, so get a new code with `gruntas machines add` and type it when asked",
+        ));
     }
     terminal(ctx, JOIN_OFF_TERMINAL)?;
     let mut client = super::agent::new_client(ctx)?;
@@ -655,16 +955,32 @@ pub(super) fn join_new_machine(ctx: &mut Ctx, client: Client) -> Result<(), Erro
 
 fn join_with(ctx: &mut Ctx, client: Client, offers: bool) -> Result<(), Error> {
     let key = client.verify_key()?;
-    let who = if !key.email.is_empty() { &key.email } else if key.workspace_name.is_empty() { &key.workspace } else { &key.workspace_name };
+    let who = if !key.email.is_empty() {
+        &key.email
+    } else if key.workspace_name.is_empty() {
+        &key.workspace
+    } else {
+        &key.workspace_name
+    };
     let _ = writeln!(ctx.io.stderr, "Signed in as {}", printable(who));
     let store = keystore(ctx)?;
-    let mut device = store.device_key().map_err(|e| fail("sync_setup_failed", e))?;
+    let mut device = store
+        .device_key()
+        .map_err(|e| fail("sync_setup_failed", e))?;
     let (mut signing, mut shared) = signer(&store, &device)?;
     // Nothing here is forgotten on the registry's word: a user key left by
     // a pairing A never posted is replaced only once A's own chain says so.
     match listed(&client, &device.id())? {
-        Listing::Active if store.user_keys().map_err(|e| fail("sync_setup_failed", e))?.is_some() => {
-            return Err(fail("already_joined", "this machine is already on your device list — there is nothing to join"));
+        Listing::Active
+            if store
+                .user_keys()
+                .map_err(|e| fail("sync_setup_failed", e))?
+                .is_some() =>
+        {
+            return Err(fail(
+                "already_joined",
+                "this machine is already on your device list — there is nothing to join",
+            ));
         }
         // Its keys are in the list's history, so no list takes them again:
         // the person is offered to start over with new ones, the old moved
@@ -672,38 +988,70 @@ fn join_with(ctx: &mut Ctx, client: Client, offers: bool) -> Result<(), Error> {
         Listing::Removed => {
             let old = device.id();
             start_over(ctx, &store)?;
-            device = store.device_key().map_err(|e| fail("sync_setup_failed", e))?;
+            device = store
+                .device_key()
+                .map_err(|e| fail("sync_setup_failed", e))?;
             if device.id() == old {
-                return Err(fail("sync_setup_failed", "this machine's old keys could not be moved aside, so it has no new ones — move them aside by hand, then run `gruntas sync join` again"));
+                return Err(fail(
+                    "sync_setup_failed",
+                    "this machine's old keys could not be moved aside, so it has no new ones — move them aside by hand, then run `gruntas sync join` again",
+                ));
             }
             (signing, shared) = signer(&store, &device)?;
         }
         _ => {}
     }
     let (open, code) = open_pairing_and_code(ctx, &client)?;
-    let a_device = DeviceId::parse(&open.initiator_device.id).ok_or_else(|| fail("malformed_response", "the pairing names no device id"))?;
+    let a_device = DeviceId::parse(&open.initiator_device.id)
+        .ok_or_else(|| fail("malformed_response", "the pairing names no device id"))?;
     // Only the paired device's id is bound by the pairing; its name is the
     // registry's, shown as a hint.
     let from = printable(&open.initiator_device.name);
     let _ = writeln!(ctx.io.stderr, "Waiting for {from}…");
     let _ = ctx.io.stderr.flush();
-    let me = NewDevice { kind: Kind::Device, device: device.public(), signing: signing.public(), name: clip(&device_name(ctx), pairing::MAX_NAME), os: os_name().into() };
-    let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: key.user_id.clone(), a_device, b_device: device.id(), b_kind: Kind::Device };
+    let me = NewDevice {
+        kind: Kind::Device,
+        device: device.public(),
+        signing: signing.public(),
+        name: clip(&device_name(ctx), pairing::MAX_NAME),
+        os: os_name().into(),
+    };
+    let binding = Binding {
+        kind: PeerKind::SamePersonDevice,
+        user_id: key.user_id.clone(),
+        a_device,
+        b_device: device.id(),
+        b_kind: Kind::Device,
+    };
     // One client for the whole join, signed by this device for the claim;
     // B's steps still go with the key alone (`pairing_step` signs only A's).
-    let mailbox = ClientMailbox { client: client.signed_by(shared), id: open.id.clone() };
-    let joined = pairing_join::join(&mailbox, &store, &device, binding, code, me, &pairing_join::Timing::default());
+    let mailbox = ClientMailbox {
+        client: client.signed_by(shared),
+        id: open.id.clone(),
+    };
+    let joined = pairing_join::join(
+        &mailbox,
+        &store,
+        &device,
+        binding,
+        code,
+        me,
+        &pairing_join::Timing::default(),
+    );
     let pairing_join::Joined { seq, name } = match joined {
         Ok(joined) => joined,
         Err(JoinFailed::CodeUsedUp) => return Err(b_failed(&from)),
         Err(JoinFailed::NotAdded) => {
             return Err(fail(
                 "pairing_failed",
-                format!("'{from}' did not add this machine to your device list, or the registry could not be reached to see it — the keys were forgotten and the code is used up; run `gruntas` here again for a new code"),
+                format!(
+                    "'{from}' did not add this machine to your device list, or the registry could not be reached to see it — the keys were forgotten and the code is used up; run `gruntas` here again for a new code"
+                ),
             ));
         }
     };
-    let summary = format!("Joined as '{name}'. This machine syncs in every workspace you're a member of.");
+    let summary =
+        format!("Joined as '{name}'. This machine syncs in every workspace you're a member of.");
     if ctx.format == Format::Human {
         let _ = writeln!(ctx.io.stdout, "{summary}");
     }
@@ -715,10 +1063,15 @@ fn join_with(ctx: &mut Ctx, client: Client, offers: bool) -> Result<(), Error> {
     if ctx.format == Format::Human {
         return Ok(());
     }
-    super::sessions::emit_data(ctx, json!({ "device": device.id().to_string(), "name": name, "seq": seq, "joined": true, "hostService": service }), summary)
+    super::sessions::emit_data(
+        ctx,
+        json!({ "device": device.id().to_string(), "name": name, "seq": seq, "joined": true, "hostService": service }),
+        summary,
+    )
 }
 
-const NO_HOST: &str = "None of your machines is online to show a code. Run gruntas machines add on one of them.";
+const NO_HOST: &str =
+    "None of your machines is online to show a code. Run gruntas machines add on one of them.";
 
 /// A pairing a person already has open (a `gruntas machines add` or `gruntas
 /// devices add` on another machine) is joined as it stands. With none, the
@@ -730,7 +1083,10 @@ fn open_pairing_and_code(ctx: &mut Ctx, client: &Client) -> Result<(Pairing, Pai
         Err(e) if e.code() == "no_pairing" => ask_hosts(ctx, client)?,
         Err(e) => return Err(e),
     };
-    let _ = writeln!(ctx.io.stderr, "Type the code shown on your other machine: ____-____");
+    let _ = writeln!(
+        ctx.io.stderr,
+        "Type the code shown on your other machine: ____-____"
+    );
     let code = typed_code(ctx)?;
     Ok((open, code))
 }
@@ -739,7 +1095,11 @@ fn open_pairing_and_code(ctx: &mut Ctx, client: &Client) -> Result<(Pairing, Pai
 /// says none is online: three of a host's refreshes (`announce::EVERY`) and a
 /// breath. A debug build's tests shorten it.
 fn no_host_after(ctx: &Ctx) -> Duration {
-    let tested = ctx.env("GRUNTAS_TEST_NO_HOST_SECS").parse::<u64>().ok().filter(|_| cfg!(debug_assertions));
+    let tested = ctx
+        .env("GRUNTAS_TEST_NO_HOST_SECS")
+        .parse::<u64>()
+        .ok()
+        .filter(|_| cfg!(debug_assertions));
     Duration::from_secs(tested.unwrap_or(40))
 }
 
@@ -753,13 +1113,23 @@ fn ask_hosts(ctx: &mut Ctx, client: &Client) -> Result<Pairing, Error> {
         // this very machine asked a moment ago): read it.
         Err(e) if e.code() == "pairing_request_pending" => client.pairing_request()?,
         Err(e) if e.code() == "no_device_list" => {
-            return Err(fail("no_device_list", "your account has no devices yet, so there is no machine to show a code — set this one up first with `gruntas`"));
+            return Err(fail(
+                "no_device_list",
+                "your account has no devices yet, so there is no machine to show a code — set this one up first with `gruntas`",
+            ));
         }
         Err(e) => return Err(e),
     };
-    let _ = writeln!(ctx.io.stderr, "Asking your other machines to show a code… `gruntas machines` on one of them shows it.");
+    let _ = writeln!(
+        ctx.io.stderr,
+        "Asking your other machines to show a code… `gruntas machines` on one of them shows it."
+    );
     let _ = ctx.io.stderr.flush();
-    let poll = if unattended(ctx) { Duration::from_millis(100) } else { Duration::from_secs(request.poll_interval.clamp(1, 5)) };
+    let poll = if unattended(ctx) {
+        Duration::from_millis(100)
+    } else {
+        Duration::from_secs(request.poll_interval.clamp(1, 5))
+    };
     // A host online refreshes its presence every few seconds, and a request
     // reaches it in that refresh: a few refreshes with no pairing opened
     // means none is. (The new machine is no device yet, so it cannot read
@@ -774,7 +1144,11 @@ fn ask_hosts(ctx: &mut Ctx, client: &Client) -> Result<Pairing, Error> {
             Err(e) if e.status == 0 => {}
             Err(e) => return Err(e),
         }
-        if client.pairing_request().is_ok_and(|r| r.state == PairingRequestState::Expired) || Instant::now() > deadline {
+        if client
+            .pairing_request()
+            .is_ok_and(|r| r.state == PairingRequestState::Expired)
+            || Instant::now() > deadline
+        {
             return Err(fail("no_host_online", NO_HOST));
         }
         std::thread::sleep(poll);
@@ -792,7 +1166,12 @@ fn start_over(ctx: &mut Ctx, store: &Keystore) -> Result<(), Error> {
     } else {
         match inquire::Confirm::new(question).with_default(true).prompt() {
             Ok(true) => {}
-            _ => return Err(fail("selection_cancelled", "this machine stays as it was — it can join only with new device keys")),
+            _ => {
+                return Err(fail(
+                    "selection_cancelled",
+                    "this machine stays as it was — it can join only with new device keys",
+                ));
+            }
         }
     }
     let stamp = now();
@@ -803,10 +1182,18 @@ fn start_over(ctx: &mut Ctx, store: &Keystore) -> Result<(), Error> {
         match std::fs::rename(&from, std::path::PathBuf::from(&to)) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(fail("sync_setup_failed", format!("{} could not be moved aside: {e}", from.display()))),
+            Err(e) => {
+                return Err(fail(
+                    "sync_setup_failed",
+                    format!("{} could not be moved aside: {e}", from.display()),
+                ));
+            }
         }
     }
-    let _ = writeln!(ctx.io.stderr, "The old keys are moved aside (…removed-{stamp}).");
+    let _ = writeln!(
+        ctx.io.stderr,
+        "The old keys are moved aside (…removed-{stamp})."
+    );
     Ok(())
 }
 
@@ -837,10 +1224,17 @@ fn offer_service(ctx: &mut Ctx) -> bool {
         // installs a service it was not asked to.
         let read = std::io::stdin().read_line(&mut line).unwrap_or(0);
         let answer = (read > 0).then(|| !matches!(line.trim().to_lowercase().as_str(), "n" | "no"));
-        let _ = writeln!(ctx.io.stderr, "{question} [Y/n] {}", if answer == Some(true) { "y" } else { "n" });
+        let _ = writeln!(
+            ctx.io.stderr,
+            "{question} [Y/n] {}",
+            if answer == Some(true) { "y" } else { "n" }
+        );
         answer
     } else {
-        inquire::Confirm::new(question).with_default(true).prompt().ok()
+        inquire::Confirm::new(question)
+            .with_default(true)
+            .prompt()
+            .ok()
     };
     if answer != Some(true) {
         // Only a real no is kept as declined, as first run keeps it.
@@ -849,16 +1243,26 @@ fn offer_service(ctx: &mut Ctx) -> bool {
         {
             let _ = writeln!(ctx.io.stderr, "Your answer was not kept: {}", e.fix());
         }
-        let _ = writeln!(ctx.io.stderr, "Not installed. `gruntas server install` does it later.");
+        let _ = writeln!(
+            ctx.io.stderr,
+            "Not installed. `gruntas server install` does it later."
+        );
         return false;
     }
     match super::host::set_service(ctx, true) {
         Ok((file, _)) => {
-            let _ = writeln!(ctx.io.stderr, "The server starts on its own: {}", file.display());
+            let _ = writeln!(
+                ctx.io.stderr,
+                "The server starts on its own: {}",
+                file.display()
+            );
             true
         }
         Err(e) => {
-            let _ = writeln!(ctx.io.stderr, "The server did not start: {e} Run `gruntas server install` to try again.");
+            let _ = writeln!(
+                ctx.io.stderr,
+                "The server did not start: {e} Run `gruntas server install` to try again."
+            );
             false
         }
     }
@@ -882,7 +1286,10 @@ enum Listing {
 fn listed(client: &Client, device: &DeviceId) -> Result<Listing, Error> {
     let list = client.device_list_all()?;
     let mut at = Listing::Never;
-    for e in entries(&list)?.iter().filter_map(|e| Entry::decode(&e.bytes).ok()) {
+    for e in entries(&list)?
+        .iter()
+        .filter_map(|e| Entry::decode(&e.bytes).ok())
+    {
         if e.subjects.iter().any(|s| s.id() == *device) {
             at = match e.action {
                 Action::Add => Listing::Active,
@@ -933,17 +1340,50 @@ mod tests {
     /// and not the recovery kit.
     #[test]
     fn bc02_the_browser_warning_names_every_other_device() {
-        let subject = |kind: Kind, name: &str| (Subject { kind, name: name.into(), os: "linux".into(), device: DeviceKey::generate().public(), signing: SigningKey::generate().public() }, SigningKey::generate());
+        let subject = |kind: Kind, name: &str| {
+            (
+                Subject {
+                    kind,
+                    name: name.into(),
+                    os: "linux".into(),
+                    device: DeviceKey::generate().public(),
+                    signing: SigningKey::generate().public(),
+                },
+                SigningKey::generate(),
+            )
+        };
         let (mut laptop, lk) = subject(Kind::Device, "laptop");
         laptop.signing = lk.public();
         let (kit, kk) = subject(Kind::Recovery, "recovery kit");
-        let kit = Subject { signing: kk.public(), ..kit };
+        let kit = Subject {
+            signing: kk.public(),
+            ..kit
+        };
         let (chain, start) = Chain::start(laptop.clone(), &lk, Some((kit, &kk)), 1_000).unwrap();
-        let (desk, tablet) = (subject(Kind::Device, "desk").0, subject(Kind::Device, "tablet").0);
-        let (chain, _) = chain.batch(&start.newest, vec![Change::Add(desk), Change::Add(tablet)], laptop.id(), &lk, 1_001).unwrap();
+        let (desk, tablet) = (
+            subject(Kind::Device, "desk").0,
+            subject(Kind::Device, "tablet").0,
+        );
+        let (chain, _) = chain
+            .batch(
+                &start.newest,
+                vec![Change::Add(desk), Change::Add(tablet)],
+                laptop.id(),
+                &lk,
+                1_001,
+            )
+            .unwrap();
         let said = browser_warning(&chain, laptop.id());
-        assert!(said.contains("'desk', 'tablet'") && said.contains("this release or later") && said.contains("stops syncing"), "{said}");
-        assert!(!said.contains("laptop") && !said.contains("recovery"), "{said}");
+        assert!(
+            said.contains("'desk', 'tablet'")
+                && said.contains("this release or later")
+                && said.contains("stops syncing"),
+            "{said}"
+        );
+        assert!(
+            !said.contains("laptop") && !said.contains("recovery"),
+            "{said}"
+        );
         // Alone on the list, nothing needs upgrading.
         let (alone, _) = Chain::start(laptop.clone(), &lk, None, 1_000).unwrap();
         assert!(!browser_warning(&alone, laptop.id()).contains("must run"));

@@ -154,28 +154,89 @@ fn signed_message(person: &str, revision: u64, signer: &DeviceId, key: &IdKey) -
 
 /// `key` at `revision`, signed by the writer and sealed to `person`'s
 /// devices under the current generation.
-pub fn seal(key: &IdKey, person: &str, revision: u64, by: &super::Writer<'_>) -> Result<Vec<u8>, Refusal> {
-    let signature = by.signing.sign_labelled(StoreSignature::Record, &signed_message(person, revision, &by.device, key)).map_err(|e| Refusal::Unreadable(e.0))?;
-    let record = Record { revision, key: e2e::hex(&key.0), signer: by.device.to_string(), signature: e2e::hex(&signature) };
-    let plain = zeroize::Zeroizing::new(serde_json::to_vec(&record).expect("the id key record encodes"));
-    e2e::seal_to_person(by.keys, by.current_generation, Label::StoreIdKey, person.as_bytes(), &plain).map_err(|e| Refusal::Unreadable(e.0))
+pub fn seal(
+    key: &IdKey,
+    person: &str,
+    revision: u64,
+    by: &super::Writer<'_>,
+) -> Result<Vec<u8>, Refusal> {
+    let signature = by
+        .signing
+        .sign_labelled(
+            StoreSignature::Record,
+            &signed_message(person, revision, &by.device, key),
+        )
+        .map_err(|e| Refusal::Unreadable(e.0))?;
+    let record = Record {
+        revision,
+        key: e2e::hex(&key.0),
+        signer: by.device.to_string(),
+        signature: e2e::hex(&signature),
+    };
+    let plain =
+        zeroize::Zeroizing::new(serde_json::to_vec(&record).expect("the id key record encodes"));
+    e2e::seal_to_person(
+        by.keys,
+        by.current_generation,
+        Label::StoreIdKey,
+        person.as_bytes(),
+        &plain,
+    )
+    .map_err(|e| Refusal::Unreadable(e.0))
 }
 
 /// The id key record `sealed`, stored at `revision`, opened and checked:
 /// `person`'s, at the revision the registry holds it at, signed by a
 /// device on the list that is not the recovery kit.
-pub fn open(sealed: &[u8], revision: u64, person: &str, r: &super::Reader<'_>) -> Result<IdKey, Refusal> {
-    let plain = zeroize::Zeroizing::new(e2e::open_from_person(sealed, Label::StoreIdKey, person.as_bytes(), r.keys).map_err(|e| Refusal::Unreadable(e.0))?);
-    let record: Record = serde_json::from_slice(&plain).map_err(|_| Refusal::Unreadable("the id key record does not decode".into()))?;
+pub fn open(
+    sealed: &[u8],
+    revision: u64,
+    person: &str,
+    r: &super::Reader<'_>,
+) -> Result<IdKey, Refusal> {
+    let plain = zeroize::Zeroizing::new(
+        e2e::open_from_person(sealed, Label::StoreIdKey, person.as_bytes(), r.keys)
+            .map_err(|e| Refusal::Unreadable(e.0))?,
+    );
+    let record: Record = serde_json::from_slice(&plain)
+        .map_err(|_| Refusal::Unreadable("the id key record does not decode".into()))?;
     if record.revision != revision {
-        return Err(Refusal::Unreadable(format!("the id key is signed at revision {} but the registry holds it at {revision}", record.revision)));
+        return Err(Refusal::Unreadable(format!(
+            "the id key is signed at revision {} but the registry holds it at {revision}",
+            record.revision
+        )));
     }
-    let key = zeroize::Zeroizing::new(e2e::unhex(&record.key).ok_or_else(|| Refusal::Unreadable("the id key is not hex".into()))?);
-    let key = IdKey(<[u8; 32]>::try_from(&key[..]).map_err(|_| Refusal::Unreadable("the id key is not 32 bytes".into()))?);
-    let signer = DeviceId::parse(&record.signer).filter(|d| d.to_string() == record.signer).ok_or_else(|| Refusal::Unreadable("its signer is not a device id".into()))?;
-    let listed = r.chain.devices().iter().find(|d| d.id() == signer && d.kind != DeviceKind::Recovery).ok_or(Refusal::UnlistedSigner { signer: signer.to_string() })?;
-    let signature = e2e::unhex(&record.signature).ok_or_else(|| Refusal::Unreadable("its signature is not hex".into()))?;
-    listed.signing.verify_labelled(StoreSignature::Record, &signature, &signed_message(person, revision, &signer, &key)).map_err(|_| Refusal::BadSignature { signer: signer.to_string() })?;
+    let key = zeroize::Zeroizing::new(
+        e2e::unhex(&record.key)
+            .ok_or_else(|| Refusal::Unreadable("the id key is not hex".into()))?,
+    );
+    let key = IdKey(
+        <[u8; 32]>::try_from(&key[..])
+            .map_err(|_| Refusal::Unreadable("the id key is not 32 bytes".into()))?,
+    );
+    let signer = DeviceId::parse(&record.signer)
+        .filter(|d| d.to_string() == record.signer)
+        .ok_or_else(|| Refusal::Unreadable("its signer is not a device id".into()))?;
+    let listed = r
+        .chain
+        .devices()
+        .iter()
+        .find(|d| d.id() == signer && d.kind != DeviceKind::Recovery)
+        .ok_or(Refusal::UnlistedSigner {
+            signer: signer.to_string(),
+        })?;
+    let signature = e2e::unhex(&record.signature)
+        .ok_or_else(|| Refusal::Unreadable("its signature is not hex".into()))?;
+    listed
+        .signing
+        .verify_labelled(
+            StoreSignature::Record,
+            &signature,
+            &signed_message(person, revision, &signer, &key),
+        )
+        .map_err(|_| Refusal::BadSignature {
+            signer: signer.to_string(),
+        })?;
     Ok(key)
 }
 
@@ -191,7 +252,11 @@ pub enum IdKeyError {
 impl std::fmt::Display for IdKeyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            IdKeyError::Store(s) => write!(f, "the registry did not give the store's id key: {}", s.message),
+            IdKeyError::Store(s) => write!(
+                f,
+                "the registry did not give the store's id key: {}",
+                s.message
+            ),
             IdKeyError::Refused(r) => write!(f, "the store's id key is refused: {r}"),
         }
     }
@@ -201,10 +266,20 @@ impl std::fmt::Display for IdKeyError {
 /// holds, or, when there is none, one minted here and written expecting
 /// none (D6). A write that loses a race reads the winner's and adopts it,
 /// so two devices minting at once end with one key.
-pub fn establish(store: &impl RecordStore, person: &str, by: &super::Writer<'_>, r: &super::Reader<'_>) -> Result<(IdKey, u64), IdKeyError> {
+pub fn establish(
+    store: &impl RecordStore,
+    person: &str,
+    by: &super::Writer<'_>,
+    r: &super::Reader<'_>,
+) -> Result<(IdKey, u64), IdKeyError> {
     let read = |store: &dyn RecordStore| -> Result<Option<(IdKey, u64)>, IdKeyError> {
-        match store.get(RecordKind::StoreIdKey, 0).map_err(IdKeyError::Store)? {
-            Fetched::Record(row) => open(&row.sealed, row.revision, person, r).map(|k| Some((k, row.revision))).map_err(IdKeyError::Refused),
+        match store
+            .get(RecordKind::StoreIdKey, 0)
+            .map_err(IdKeyError::Store)?
+        {
+            Fetched::Record(row) => open(&row.sealed, row.revision, person, r)
+                .map(|k| Some((k, row.revision)))
+                .map_err(IdKeyError::Refused),
             Fetched::Absent | Fetched::Unchanged => Ok(None),
         }
     };
@@ -215,7 +290,13 @@ pub fn establish(store: &impl RecordStore, person: &str, by: &super::Writer<'_>,
     let sealed = seal(&key, person, 1, by).map_err(IdKeyError::Refused)?;
     match store.put(RecordKind::StoreIdKey, &sealed, 1, 0) {
         Ok(_) => Ok((key, 1)),
-        Err(PutError::Conflict { .. }) => read(store)?.ok_or_else(|| IdKeyError::Store(StoreRefusal { code: "record_conflict".into(), message: "another device wrote the id key, and the registry does not show it".into() })),
+        Err(PutError::Conflict { .. }) => read(store)?.ok_or_else(|| {
+            IdKeyError::Store(StoreRefusal {
+                code: "record_conflict".into(),
+                message: "another device wrote the id key, and the registry does not show it"
+                    .into(),
+            })
+        }),
         Err(PutError::Refused(s)) => Err(IdKeyError::Store(s)),
     }
 }
@@ -223,12 +304,25 @@ pub fn establish(store: &impl RecordStore, person: &str, by: &super::Writer<'_>,
 /// `key`, held at `revision`, rewrapped under the writer's current
 /// generation at the next revision (D6): what the device that rotates the
 /// user key writes. The key, and so every id, is unchanged.
-pub fn rewrap(store: &impl RecordStore, key: &IdKey, revision: u64, person: &str, by: &super::Writer<'_>) -> Result<u64, IdKeyError> {
-    let next = revision.checked_add(1).ok_or_else(|| IdKeyError::Refused(Refusal::Unreadable("the id key's revision has no next".into())))?;
+pub fn rewrap(
+    store: &impl RecordStore,
+    key: &IdKey,
+    revision: u64,
+    person: &str,
+    by: &super::Writer<'_>,
+) -> Result<u64, IdKeyError> {
+    let next = revision.checked_add(1).ok_or_else(|| {
+        IdKeyError::Refused(Refusal::Unreadable(
+            "the id key's revision has no next".into(),
+        ))
+    })?;
     let sealed = seal(key, person, next, by).map_err(IdKeyError::Refused)?;
     match store.put(RecordKind::StoreIdKey, &sealed, next, revision) {
         Ok(row) => Ok(row.revision),
-        Err(PutError::Conflict { stored }) => Err(IdKeyError::Store(StoreRefusal { code: "record_conflict".into(), message: format!("the id key moved on to revision {stored}; read it again") })),
+        Err(PutError::Conflict { stored }) => Err(IdKeyError::Store(StoreRefusal {
+            code: "record_conflict".into(),
+            message: format!("the id key moved on to revision {stored}; read it again"),
+        })),
         Err(PutError::Refused(s)) => Err(IdKeyError::Store(s)),
     }
 }

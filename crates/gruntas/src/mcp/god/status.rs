@@ -7,13 +7,13 @@
 //! board's publish time, gruntas_changes each answer's time, as
 //! `<device>=<time>` pairs joined by commas, so no two clocks are compared.
 
-use super::super::{arguments, Outcome};
+use super::super::{Outcome, arguments};
 use crate::cli::{Asked, Machine};
 use gruntas_api::fail;
 use gruntas_client::host_command::{Change, HostAnswer, ListEvent};
 use gruntas_client::status::TaskState;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 /// Rows per page of gruntas_status (D1).
@@ -28,18 +28,37 @@ struct StatusArgs {
 
 pub(super) fn status(args: &Value) -> Outcome {
     let a: StatusArgs = arguments(args, "gruntas_status takes optionally a project and a page")?;
-    let only = a.project.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(|p| gruntas_client::presence::normalise_origin(p).unwrap_or_else(|| p.to_string()));
+    let only = a
+        .project
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| gruntas_client::presence::normalise_origin(p).unwrap_or_else(|| p.to_string()));
     let (machines, unopened, notes) = crate::cli::boards()?;
-    let mut out = told_status(&machines, only.as_deref(), a.page.unwrap_or(1), jiff::Timestamp::now());
+    let mut out = told_status(
+        &machines,
+        only.as_deref(),
+        a.page.unwrap_or(1),
+        jiff::Timestamp::now(),
+    );
     for (_, name, e) in &unopened {
-        out.0.push_str(&format!("\n{}'s status board does not open here: {}", one_line(name), one_line(e)));
+        out.0.push_str(&format!(
+            "\n{}'s status board does not open here: {}",
+            one_line(name),
+            one_line(e)
+        ));
     }
     let said = crate::cli::said(&machines, &notes);
     for line in &said {
         out.0.push_str(&format!("\n{}", one_line(line)));
     }
     out.1["said"] = json!(said);
-    out.1["unopened"] = json!(unopened.iter().map(|(d, n, e)| json!({"device": d, "name": n, "error": e})).collect::<Vec<Value>>());
+    out.1["unopened"] = json!(
+        unopened
+            .iter()
+            .map(|(d, n, e)| json!({"device": d, "name": n, "error": e}))
+            .collect::<Vec<Value>>()
+    );
     Ok(out)
 }
 
@@ -48,15 +67,27 @@ type Row = (String, String, String);
 
 /// `machines`' tree, `only` the project asked, page `page` of it as the
 /// tool says it, as of `now`.
-fn told_status(machines: &[Machine], only: Option<&str>, page: usize, now: jiff::Timestamp) -> (String, Value) {
+fn told_status(
+    machines: &[Machine],
+    only: Option<&str>,
+    page: usize,
+    now: jiff::Timestamp,
+) -> (String, Value) {
     let (tree, _) = crate::cli::tree(machines, only, now);
     let mut rows: Vec<Row> = Vec::new();
     for p in &tree {
         let project = one_line(p["project"].as_str().unwrap_or_default());
         for m in p["machines"].as_array().into_iter().flatten() {
-            let machine = format!("  {}  {}{}", one_line(m["name"].as_str().unwrap_or_default()), m["health"].as_str().unwrap_or_default(), crate::cli::last_known_words(m));
+            let machine = format!(
+                "  {}  {}{}",
+                one_line(m["name"].as_str().unwrap_or_default()),
+                m["health"].as_str().unwrap_or_default(),
+                crate::cli::last_known_words(m)
+            );
             for s in m["sessions"].as_array().into_iter().flatten() {
-                session_rows(s, 2, &mut |line| rows.push((project.clone(), machine.clone(), line)));
+                session_rows(s, 2, &mut |line| {
+                    rows.push((project.clone(), machine.clone(), line))
+                });
             }
         }
     }
@@ -83,21 +114,54 @@ fn told_status(machines: &[Machine], only: Option<&str>, page: usize, now: jiff:
         });
     }
     if pages > 1 {
-        lines.push(format!("Page {page} of {pages} ({} sessions); pass page {} for more.", rows.len(), if page < pages { page + 1 } else { 1 }));
+        lines.push(format!(
+            "Page {page} of {pages} ({} sessions); pass page {} for more.",
+            rows.len(),
+            if page < pages { page + 1 } else { 1 }
+        ));
     }
-    let since = token(machines.iter().map(|m| (m.device.as_str(), m.board.published_at.as_str())));
+    let since = token(
+        machines
+            .iter()
+            .map(|m| (m.device.as_str(), m.board.published_at.as_str())),
+    );
     lines.push(format!("since: {since}"));
-    let shown: Vec<Value> = shown.iter().map(|(p, m, l)| json!({ "project": p, "machine": m.trim(), "line": l.trim() })).collect();
-    (lines.join("\n"), json!({ "rows": shown, "page": page, "pages": pages, "sessions": rows.len(), "since": since }))
+    let shown: Vec<Value> = shown
+        .iter()
+        .map(|(p, m, l)| json!({ "project": p, "machine": m.trim(), "line": l.trim() }))
+        .collect();
+    (
+        lines.join("\n"),
+        json!({ "rows": shown, "page": page, "pages": pages, "sessions": rows.len(), "since": since }),
+    )
 }
 
 /// `s` and its children, depth first, one line each: id, state, health,
 /// quiet for and summary.
 fn session_rows(s: &Value, depth: usize, push: &mut dyn FnMut(String)) {
-    let state = serde_json::from_value::<TaskState>(s["state"].clone()).map_or_else(|_| "unspecified".into(), crate::cli::state_word);
-    let quiet = s["quietForSeconds"].as_i64().map_or_else(|| "quiet ?".into(), |q| format!("quiet {}", crate::cli::span(jiff::SignedDuration::from_secs(q))));
-    let summary = s["summary"].as_str().filter(|m| !m.is_empty()).map(|m| format!("  {}", one_line(m))).unwrap_or_default();
-    push(format!("{:indent$}{}  {state}  {}  {quiet}{summary}", "", one_line(s["id"].as_str().unwrap_or_default()), s["health"].as_str().unwrap_or_default(), indent = depth * 2));
+    let state = serde_json::from_value::<TaskState>(s["state"].clone())
+        .map_or_else(|_| "unspecified".into(), crate::cli::state_word);
+    let quiet = s["quietForSeconds"].as_i64().map_or_else(
+        || "quiet ?".into(),
+        |q| {
+            format!(
+                "quiet {}",
+                crate::cli::span(jiff::SignedDuration::from_secs(q))
+            )
+        },
+    );
+    let summary = s["summary"]
+        .as_str()
+        .filter(|m| !m.is_empty())
+        .map(|m| format!("  {}", one_line(m)))
+        .unwrap_or_default();
+    push(format!(
+        "{:indent$}{}  {state}  {}  {quiet}{summary}",
+        "",
+        one_line(s["id"].as_str().unwrap_or_default()),
+        s["health"].as_str().unwrap_or_default(),
+        indent = depth * 2
+    ));
     for c in s["children"].as_array().into_iter().flatten() {
         session_rows(c, depth + 1, push);
     }
@@ -106,12 +170,17 @@ fn session_rows(s: &Value, depth: usize, push: &mut dyn FnMut(String)) {
 /// Text from a board or a host, on one line: a newline in it must not read
 /// as a row of its own.
 fn one_line(s: &str) -> String {
-    s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+    s.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 /// Each machine's own time, as `since` carries it.
 fn token<'a>(times: impl Iterator<Item = (&'a str, &'a str)>) -> String {
-    times.map(|(d, t)| format!("{d}={t}")).collect::<Vec<_>>().join(",")
+    times
+        .map(|(d, t)| format!("{d}={t}"))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// A `since` read: one time for every machine, or each machine's own; a
@@ -124,8 +193,13 @@ fn since_for(since: &str) -> Result<(BTreeMap<String, String>, String), String> 
     let mut each = BTreeMap::new();
     let mut oldest: Option<jiff::Timestamp> = None;
     for pair in since.split(',') {
-        let (d, t) = pair.split_once('=').ok_or("since is neither a time nor the since a gruntas tool returned")?;
-        let t: jiff::Timestamp = t.trim().parse().map_err(|_| format!("{:?} in since is not a time", t.escape_debug().to_string()))?;
+        let (d, t) = pair
+            .split_once('=')
+            .ok_or("since is neither a time nor the since a gruntas tool returned")?;
+        let t: jiff::Timestamp = t
+            .trim()
+            .parse()
+            .map_err(|_| format!("{:?} in since is not a time", t.escape_debug().to_string()))?;
         oldest = Some(oldest.map_or(t, |o| o.min(t)));
         each.insert(d.trim().to_ascii_lowercase(), t.to_string());
     }
@@ -139,9 +213,16 @@ struct ChangesArgs {
 }
 
 pub(super) fn changes(args: &Value) -> Outcome {
-    let a: ChangesArgs = arguments(args, "gruntas_changes takes since: the since a gruntas_status or gruntas_changes returned, or an RFC 3339 time")?;
+    let a: ChangesArgs = arguments(
+        args,
+        "gruntas_changes takes since: the since a gruntas_status or gruntas_changes returned, or an RFC 3339 time",
+    )?;
     let (each, rest) = since_for(&a.since).map_err(|why| fail("bad_arguments", why))?;
-    let asked_since = |device: &str| each.get(&device.to_ascii_lowercase()).cloned().unwrap_or_else(|| rest.clone());
+    let asked_since = |device: &str| {
+        each.get(&device.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or_else(|| rest.clone())
+    };
     let (asked, last_known) = crate::cli::changes_every(asked_since)?;
     Ok(told_changes(asked, &asked_since, &last_known))
 }
@@ -151,41 +232,63 @@ pub(super) fn changes(args: &Value) -> Outcome {
 /// `since`, an unknown machine's left where it was. A machine in
 /// `last_known` (its device, how long ago) was read from the store and is
 /// offline: its changes up to its last head, said as last known.
-fn told_changes(mut asked: Vec<Asked>, since: &dyn Fn(&str) -> String, last_known: &BTreeMap<String, String>) -> (String, Value) {
+fn told_changes(
+    mut asked: Vec<Asked>,
+    since: &dyn Fn(&str) -> String,
+    last_known: &BTreeMap<String, String>,
+) -> (String, Value) {
     asked.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
-    let (mut lines, mut unknown, mut answered, mut next) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut lines, mut unknown, mut answered, mut next) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (name, device, answer) in asked {
         let name = one_line(&name);
         let why = match answer {
             Ok(HostAnswer::Changes(c)) => {
                 let known = last_known.get(&device);
-                lines.push(format!("{name}: {}since {}{}", if c.changes.is_empty() { "nothing " } else { "" }, c.since, known.map(|k| format!(" ({k})")).unwrap_or_default()));
+                lines.push(format!(
+                    "{name}: {}since {}{}",
+                    if c.changes.is_empty() { "nothing " } else { "" },
+                    c.since,
+                    known.map(|k| format!(" ({k})")).unwrap_or_default()
+                ));
                 lines.extend(c.changes.iter().map(change_line));
                 next.push((device.clone(), c.at.clone()));
                 answered.push(json!({ "name": name, "device": device, "since": c.since, "at": c.at, "changes": c.changes, "lastKnown": known }));
                 continue;
             }
-            Ok(other) => other.refusal_line(&name).unwrap_or_else(|| format!("{name} answered as another command")),
+            Ok(other) => other
+                .refusal_line(&name)
+                .unwrap_or_else(|| format!("{name} answered as another command")),
             Err((_, why)) => why,
         };
         next.push((device.clone(), since(&device)));
         unknown.push(json!({ "name": name, "device": device, "why": why }));
     }
     for u in &unknown {
-        lines.push(format!("{}: unknown — {}", u["name"].as_str().unwrap_or_default(), one_line(u["why"].as_str().unwrap_or_default())));
+        lines.push(format!(
+            "{}: unknown — {}",
+            u["name"].as_str().unwrap_or_default(),
+            one_line(u["why"].as_str().unwrap_or_default())
+        ));
     }
     if answered.is_empty() && unknown.is_empty() {
         lines.push("No machine of yours publishes a status board yet.".into());
     }
     let next = token(next.iter().map(|(d, t)| (d.as_str(), t.as_str())));
     lines.push(format!("since: {next}"));
-    (lines.join("\n"), json!({ "machines": answered, "unknown": unknown, "since": next }))
+    (
+        lines.join("\n"),
+        json!({ "machines": answered, "unknown": unknown, "since": next }),
+    )
 }
 
 /// An agent's text on one line, in quotes, a quote or backslash in it
 /// escaped: it reads as the agent's own, never as more of the line.
 fn quoted(s: &str) -> String {
-    format!("\"{}\"", one_line(s).replace('\\', "\\\\").replace('"', "\\\""))
+    format!(
+        "\"{}\"",
+        one_line(s).replace('\\', "\\\\").replace('"', "\\\"")
+    )
 }
 
 /// A change on one line: a session's state and report, or one of a list's
@@ -200,11 +303,26 @@ fn change_line(c: &Change) -> String {
             ListEvent::HolderGone => "holder gone",
             ListEvent::Other => "list changed",
         };
-        let decision = l.decision.as_deref().map(|d| format!("  decision {}", one_line(d))).unwrap_or_default();
-        return format!("  {}  {}  {what}  list {} in {}: {}{decision}", c.at, one_line(&c.session), quoted(&l.key), one_line(&l.project), quoted(&l.title));
+        let decision = l
+            .decision
+            .as_deref()
+            .map(|d| format!("  decision {}", one_line(d)))
+            .unwrap_or_default();
+        return format!(
+            "  {}  {}  {what}  list {} in {}: {}{decision}",
+            c.at,
+            one_line(&c.session),
+            quoted(&l.key),
+            one_line(&l.project),
+            quoted(&l.title)
+        );
     }
     let state = c.state.map(crate::cli::state_word).unwrap_or_default();
-    let summary = c.summary.as_deref().map(|s| format!("  reported: {}", one_line(s))).unwrap_or_default();
+    let summary = c
+        .summary
+        .as_deref()
+        .map(|s| format!("  reported: {}", one_line(s)))
+        .unwrap_or_default();
     format!("  {}  {}  {state}{summary}", c.at, one_line(&c.session))
 }
 
@@ -215,17 +333,35 @@ struct PingArgs {
 }
 
 pub(super) fn ping(args: &Value) -> Outcome {
-    let a: PingArgs = arguments(args, "gruntas_ping takes a target: a machine's name or a session's id")?;
+    let a: PingArgs = arguments(
+        args,
+        "gruntas_ping takes a target: a machine's name or a session's id",
+    )?;
     if a.target.trim().is_empty() {
-        return Err(fail("bad_arguments", "gruntas_ping needs a target: a machine's name, as gruntas_status lists it, or a session's id"));
+        return Err(fail(
+            "bad_arguments",
+            "gruntas_ping needs a target: a machine's name, as gruntas_status lists it, or a session's id",
+        ));
     }
     let data = crate::cli::ping_data(a.target.trim())?;
     let machine = one_line(data["machine"].as_str().unwrap_or_default());
     let took = data["answeredInSeconds"].as_f64().unwrap_or_default();
     let text = match data.get("session").filter(|s| !s.is_null()) {
         Some(s) => {
-            let quiet = s["quietForSeconds"].as_i64().map_or_else(|| "no activity known".into(), |q| format!("quiet for {}", crate::cli::span(jiff::SignedDuration::from_secs(q))));
-            format!("{} on {machine}: answered in {took:.1} s, {}, {quiet}", one_line(s["id"].as_str().unwrap_or_default()), s["health"].as_str().unwrap_or("UNKNOWN"))
+            let quiet = s["quietForSeconds"].as_i64().map_or_else(
+                || "no activity known".into(),
+                |q| {
+                    format!(
+                        "quiet for {}",
+                        crate::cli::span(jiff::SignedDuration::from_secs(q))
+                    )
+                },
+            );
+            format!(
+                "{} on {machine}: answered in {took:.1} s, {}, {quiet}",
+                one_line(s["id"].as_str().unwrap_or_default()),
+                s["health"].as_str().unwrap_or("UNKNOWN")
+            )
         }
         None => format!("{machine}: answered in {took:.1} s"),
     };
@@ -245,30 +381,91 @@ mod tests {
         metadata.gruntas.project = Some(Field::harness(project.to_string()));
         metadata.gruntas.last_activity = Some(Field::harness(AT.to_string()));
         metadata.gruntas.health = Some(Field::harness(Health::Serving));
-        Task { id, status: TaskStatus { state: TaskState::Working, message: Some(Message::text("m", "building")), timestamp: AT.into() }, history: Vec::new(), metadata }
+        Task {
+            id,
+            status: TaskStatus {
+                state: TaskState::Working,
+                message: Some(Message::text("m", "building")),
+                timestamp: AT.into(),
+            },
+            history: Vec::new(),
+            metadata,
+        }
     }
 
     fn machine(name: &str, tasks: Vec<Task>) -> Machine {
-        let board = Board { device: format!("{name}-device"), published_at: AT.into(), sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks, load_history: Vec::new() };
-        Machine { device: board.device.clone(), name: name.into(), health: Health::Serving, board, received_at: AT.parse().unwrap(), live: None, needs_update: false, reports: Vec::new(), changes: None }
+        let board = Board {
+            device: format!("{name}-device"),
+            published_at: AT.into(),
+            sessions: tasks.iter().map(|t| t.id.clone()).collect(),
+            tasks,
+            load_history: Vec::new(),
+        };
+        Machine {
+            device: board.device.clone(),
+            name: name.into(),
+            health: Health::Serving,
+            board,
+            received_at: AT.parse().unwrap(),
+            live: None,
+            needs_update: false,
+            reports: Vec::new(),
+            changes: None,
+        }
     }
 
     /// R-GOD-2: one line per session under its project and machine, one
     /// project when asked, paged beyond 200 rows with the headers again.
     #[test]
     fn ga03_status_filters_by_project_and_pages() {
-        let many = (0..250).map(|i| task(format!("app-{i:03}"), "github.com/acme/app")).collect();
-        let machines = [machine("laptop", many), machine("desk", vec![task("site-1".into(), "github.com/acme/site")])];
+        let many = (0..250)
+            .map(|i| task(format!("app-{i:03}"), "github.com/acme/app"))
+            .collect();
+        let machines = [
+            machine("laptop", many),
+            machine("desk", vec![task("site-1".into(), "github.com/acme/site")]),
+        ];
         let now = "2026-11-24T10:03:00Z".parse().unwrap();
         let (text, data) = told_status(&machines, Some("github.com/acme/site"), 1, now);
-        assert_eq!(text.lines().collect::<Vec<_>>(), ["github.com/acme/site", "  desk  SERVING", "    site-1  working  SERVING  quiet 3m  building", "since: laptop-device=2026-11-24T10:00:00Z,desk-device=2026-11-24T10:00:00Z"]);
-        assert_eq!((data["pages"].as_u64(), data["rows"][0]["line"].as_str()), (Some(1), Some("site-1  working  SERVING  quiet 3m  building")));
+        assert_eq!(
+            text.lines().collect::<Vec<_>>(),
+            [
+                "github.com/acme/site",
+                "  desk  SERVING",
+                "    site-1  working  SERVING  quiet 3m  building",
+                "since: laptop-device=2026-11-24T10:00:00Z,desk-device=2026-11-24T10:00:00Z"
+            ]
+        );
+        assert_eq!(
+            (data["pages"].as_u64(), data["rows"][0]["line"].as_str()),
+            (
+                Some(1),
+                Some("site-1  working  SERVING  quiet 3m  building")
+            )
+        );
         let (first, data) = told_status(&machines, None, 1, now);
-        assert_eq!((data["pages"].as_u64(), data["rows"].as_array().map(Vec::len), first.lines().filter(|l| l.starts_with("    ")).count()), (Some(2), Some(ROWS), ROWS));
-        assert!(first.contains("Page 1 of 2 (251 sessions); pass page 2 for more."), "{first}");
+        assert_eq!(
+            (
+                data["pages"].as_u64(),
+                data["rows"].as_array().map(Vec::len),
+                first.lines().filter(|l| l.starts_with("    ")).count()
+            ),
+            (Some(2), Some(ROWS), ROWS)
+        );
+        assert!(
+            first.contains("Page 1 of 2 (251 sessions); pass page 2 for more."),
+            "{first}"
+        );
         let (second, _) = told_status(&machines, None, 2, now);
         let second: Vec<&str> = second.lines().collect();
-        assert_eq!(second[..3], ["github.com/acme/app", "  laptop  SERVING", "    app-200  working  SERVING  quiet 3m  building"]);
+        assert_eq!(
+            second[..3],
+            [
+                "github.com/acme/app",
+                "  laptop  SERVING",
+                "    app-200  working  SERVING  quiet 3m  building"
+            ]
+        );
         assert_eq!(second.iter().filter(|l| l.starts_with("    ")).count(), 51);
     }
 
@@ -277,21 +474,73 @@ mod tests {
     #[test]
     fn ga03_changes_list_a_silent_machine_as_unknown() {
         let (each, rest) = since_for("aa=2026-11-24T09:00:00Z,bb=2026-11-24T08:00:00Z").unwrap();
-        assert_eq!((each["aa"].as_str(), rest.as_str()), ("2026-11-24T09:00:00Z", "2026-11-24T08:00:00Z"));
+        assert_eq!(
+            (each["aa"].as_str(), rest.as_str()),
+            ("2026-11-24T09:00:00Z", "2026-11-24T08:00:00Z")
+        );
         assert!(since_for("yesterday").is_err());
-        let change = Change { session: "s1".into(), at: "2026-11-24T09:30:00Z".into(), state: Some(TaskState::Completed), summary: Some("built it".into()), list: None };
+        let change = Change {
+            session: "s1".into(),
+            at: "2026-11-24T09:30:00Z".into(),
+            state: Some(TaskState::Completed),
+            summary: Some("built it".into()),
+            list: None,
+        };
         let asked: Vec<Asked> = vec![
-            ("laptop".into(), "aa".into(), Ok(HostAnswer::Changes(ChangesSince { since: "2026-11-24T09:00:00Z".into(), at: "2026-11-24T10:00:00Z".into(), changes: vec![change] }))),
-            ("desk".into(), "bb".into(), Err(("host_silent".into(), "desk didn't answer within 30 s".into()))),
-            ("old".into(), "cc".into(), Err(("host_outdated".into(), "old: that machine needs updating — update gruntas there".into()))),
+            (
+                "laptop".into(),
+                "aa".into(),
+                Ok(HostAnswer::Changes(ChangesSince {
+                    since: "2026-11-24T09:00:00Z".into(),
+                    at: "2026-11-24T10:00:00Z".into(),
+                    changes: vec![change],
+                })),
+            ),
+            (
+                "desk".into(),
+                "bb".into(),
+                Err((
+                    "host_silent".into(),
+                    "desk didn't answer within 30 s".into(),
+                )),
+            ),
+            (
+                "old".into(),
+                "cc".into(),
+                Err((
+                    "host_outdated".into(),
+                    "old: that machine needs updating — update gruntas there".into(),
+                )),
+            ),
         ];
-        let since = |d: &str| if d == "aa" { "2026-11-24T09:00:00Z".to_string() } else { rest.clone() };
+        let since = |d: &str| {
+            if d == "aa" {
+                "2026-11-24T09:00:00Z".to_string()
+            } else {
+                rest.clone()
+            }
+        };
         let (text, data) = told_changes(asked, &since, &BTreeMap::new());
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines[..2], ["laptop: since 2026-11-24T09:00:00Z", "  2026-11-24T09:30:00Z  s1  completed  reported: built it"]);
-        assert_eq!(lines[2..4], ["desk: unknown — desk didn't answer within 30 s", "old: unknown — old: that machine needs updating — update gruntas there"]);
+        assert_eq!(
+            lines[..2],
+            [
+                "laptop: since 2026-11-24T09:00:00Z",
+                "  2026-11-24T09:30:00Z  s1  completed  reported: built it"
+            ]
+        );
+        assert_eq!(
+            lines[2..4],
+            [
+                "desk: unknown — desk didn't answer within 30 s",
+                "old: unknown — old: that machine needs updating — update gruntas there"
+            ]
+        );
         assert_eq!(data["unknown"].as_array().unwrap().len(), 2);
-        assert_eq!(data["since"], "bb=2026-11-24T08:00:00Z,aa=2026-11-24T10:00:00Z,cc=2026-11-24T08:00:00Z");
+        assert_eq!(
+            data["since"],
+            "bb=2026-11-24T08:00:00Z,aa=2026-11-24T10:00:00Z,cc=2026-11-24T08:00:00Z"
+        );
     }
 
     /// CS07 (central state D21): an offline machine's changes, read from
@@ -299,11 +548,31 @@ mod tests {
     /// said as last known.
     #[test]
     fn cs07_an_offline_machines_changes_read_as_last_known() {
-        let change = Change { session: "s1".into(), at: "2026-11-24T09:30:00Z".into(), state: Some(TaskState::InputRequired), summary: None, list: None };
-        let asked: Vec<Asked> = vec![("laptop".into(), "aa".into(), Ok(HostAnswer::Changes(ChangesSince { since: "2026-11-24T09:00:00Z".into(), at: change.at.clone(), changes: vec![change] })))];
+        let change = Change {
+            session: "s1".into(),
+            at: "2026-11-24T09:30:00Z".into(),
+            state: Some(TaskState::InputRequired),
+            summary: None,
+            list: None,
+        };
+        let asked: Vec<Asked> = vec![(
+            "laptop".into(),
+            "aa".into(),
+            Ok(HostAnswer::Changes(ChangesSince {
+                since: "2026-11-24T09:00:00Z".into(),
+                at: change.at.clone(),
+                changes: vec![change],
+            })),
+        )];
         let known = BTreeMap::from([("aa".to_string(), "last known 3m ago".to_string())]);
         let (text, data) = told_changes(asked, &|_| "2026-11-24T09:00:00Z".to_string(), &known);
-        assert_eq!(text.lines().take(2).collect::<Vec<_>>(), ["laptop: since 2026-11-24T09:00:00Z (last known 3m ago)", "  2026-11-24T09:30:00Z  s1  input-required"]);
+        assert_eq!(
+            text.lines().take(2).collect::<Vec<_>>(),
+            [
+                "laptop: since 2026-11-24T09:00:00Z (last known 3m ago)",
+                "  2026-11-24T09:30:00Z  s1  input-required"
+            ]
+        );
         assert_eq!(data["machines"][0]["lastKnown"], "last known 3m ago");
     }
 
@@ -313,12 +582,46 @@ mod tests {
     #[test]
     fn ld05_a_list_event_reads_with_its_key_and_title() {
         use gruntas_client::host_command::ListChange;
-        let list = |event, decision: Option<&str>| ListChange { event, project: "github.com/acme/app".into(), key: "integration/lists".into(), title: "Lists\nand decisions".into(), decision: decision.map(str::to_string) };
+        let list = |event, decision: Option<&str>| ListChange {
+            event,
+            project: "github.com/acme/app".into(),
+            key: "integration/lists".into(),
+            title: "Lists\nand decisions".into(),
+            decision: decision.map(str::to_string),
+        };
         let at = "2026-11-28T10:00:00.000000001Z";
-        let change = |session: &str, l| Change { session: session.into(), at: at.into(), state: None, summary: None, list: Some(l) };
-        assert_eq!(change_line(&change("s1", list(ListEvent::DecisionOpened, Some("dec-1")))), format!("  {at}  s1  decision opened  list \"integration/lists\" in github.com/acme/app: \"Lists and decisions\"  decision dec-1"));
-        assert_eq!(change_line(&change("s2", list(ListEvent::HolderGone, None))), format!("  {at}  s2  holder gone  list \"integration/lists\" in github.com/acme/app: \"Lists and decisions\""));
-        let faked = ListChange { key: "k\" in x: \"t\"  list finished  list \"y".into(), title: "Café — हिन्दी ❤️ \\".into(), ..list(ListEvent::ListFailed, None) };
-        assert_eq!(change_line(&change("s3", faked)), format!(r#"  {at}  s3  list failed  list "k\" in x: \"t\"  list finished  list \"y" in github.com/acme/app: "Café — हिन्दी ❤️ \\""#));
+        let change = |session: &str, l| Change {
+            session: session.into(),
+            at: at.into(),
+            state: None,
+            summary: None,
+            list: Some(l),
+        };
+        assert_eq!(
+            change_line(&change(
+                "s1",
+                list(ListEvent::DecisionOpened, Some("dec-1"))
+            )),
+            format!(
+                "  {at}  s1  decision opened  list \"integration/lists\" in github.com/acme/app: \"Lists and decisions\"  decision dec-1"
+            )
+        );
+        assert_eq!(
+            change_line(&change("s2", list(ListEvent::HolderGone, None))),
+            format!(
+                "  {at}  s2  holder gone  list \"integration/lists\" in github.com/acme/app: \"Lists and decisions\""
+            )
+        );
+        let faked = ListChange {
+            key: "k\" in x: \"t\"  list finished  list \"y".into(),
+            title: "Café — हिन्दी ❤️ \\".into(),
+            ..list(ListEvent::ListFailed, None)
+        };
+        assert_eq!(
+            change_line(&change("s3", faked)),
+            format!(
+                r#"  {at}  s3  list failed  list "k\" in x: \"t\"  list finished  list \"y" in github.com/acme/app: "Café — हिन्दी ❤️ \\""#
+            )
+        );
     }
 }

@@ -8,20 +8,35 @@
 //! item carries the readable text, and the signature or the redacted data
 //! rides in the item's `ProviderBlob` untouched (R-LOG-3).
 
-use crate::sse::SseEvent;
 use crate::engine::{EngineError, EngineEvent};
 use crate::protocol::{Delta, Item, ItemKind, ProviderBlob, Usage, WireApi};
+use crate::sse::SseEvent;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub const PROVIDER: &str = "anthropic";
 
 enum Block {
-    Text { id: String, text: String },
-    Thinking { id: String, text: String, signature: String },
-    Redacted { id: String, data: String },
-    ToolUse { id: String, call_id: String, name: String, json: String },
+    Text {
+        id: String,
+        text: String,
+    },
+    Thinking {
+        id: String,
+        text: String,
+        signature: String,
+    },
+    Redacted {
+        id: String,
+        data: String,
+    },
+    ToolUse {
+        id: String,
+        call_id: String,
+        name: String,
+        json: String,
+    },
     /// A block type gruntas does not model (a server tool's, say): skipped
     /// whole, so an unknown type never breaks the stream.
     Other,
@@ -68,8 +83,15 @@ impl Decoder {
         if ev.event == "ping" {
             return Ok(Vec::new());
         }
-        let raw: Raw = serde_json::from_str(&ev.data)
-            .map_err(|e| EngineError::new("malformed_response", format!("Anthropic sent a stream event that is not JSON ({e}): {}", clip(&ev.data))))?;
+        let raw: Raw = serde_json::from_str(&ev.data).map_err(|e| {
+            EngineError::new(
+                "malformed_response",
+                format!(
+                    "Anthropic sent a stream event that is not JSON ({e}): {}",
+                    clip(&ev.data)
+                ),
+            )
+        })?;
         let mut out = Vec::new();
         match raw.kind.as_str() {
             "message_start" => {
@@ -84,19 +106,51 @@ impl Decoder {
                 let b = raw.content_block.unwrap_or_default();
                 let id = gruntas_store::new_id();
                 let (block, kind) = match str_of(&b, "type") {
-                    "text" => (Block::Text { id: id.clone(), text: str_of(&b, "text").into() }, Some(ItemKind::AssistantText)),
+                    "text" => (
+                        Block::Text {
+                            id: id.clone(),
+                            text: str_of(&b, "text").into(),
+                        },
+                        Some(ItemKind::AssistantText),
+                    ),
                     "thinking" => (
-                        Block::Thinking { id: id.clone(), text: str_of(&b, "thinking").into(), signature: str_of(&b, "signature").into() },
+                        Block::Thinking {
+                            id: id.clone(),
+                            text: str_of(&b, "thinking").into(),
+                            signature: str_of(&b, "signature").into(),
+                        },
                         Some(ItemKind::Reasoning),
                     ),
-                    "redacted_thinking" => (Block::Redacted { id: id.clone(), data: str_of(&b, "data").into() }, Some(ItemKind::Reasoning)),
+                    "redacted_thinking" => (
+                        Block::Redacted {
+                            id: id.clone(),
+                            data: str_of(&b, "data").into(),
+                        },
+                        Some(ItemKind::Reasoning),
+                    ),
                     "tool_use" => {
-                        let (call_id, name) = (str_of(&b, "id").to_string(), str_of(&b, "name").to_string());
+                        let (call_id, name) =
+                            (str_of(&b, "id").to_string(), str_of(&b, "name").to_string());
                         // An input that arrived whole in the start event, not
                         // as deltas, is kept as its JSON text.
-                        let json = b.get("input").filter(|i| i.as_object().is_some_and(|o| !o.is_empty())).map(Value::to_string).unwrap_or_default();
-                        let kind = ItemKind::ToolCall { call_id: call_id.clone(), name: name.clone() };
-                        (Block::ToolUse { id: id.clone(), call_id, name, json }, Some(kind))
+                        let json = b
+                            .get("input")
+                            .filter(|i| i.as_object().is_some_and(|o| !o.is_empty()))
+                            .map(Value::to_string)
+                            .unwrap_or_default();
+                        let kind = ItemKind::ToolCall {
+                            call_id: call_id.clone(),
+                            name: name.clone(),
+                        };
+                        (
+                            Block::ToolUse {
+                                id: id.clone(),
+                                call_id,
+                                name,
+                                json,
+                            },
+                            Some(kind),
+                        )
                     }
                     _ => (Block::Other, None),
                 };
@@ -111,20 +165,33 @@ impl Decoder {
                     (Some(Block::Text { id, text }), "text_delta") => {
                         let t = str_of(&d, "text");
                         text.push_str(t);
-                        out.push(EngineEvent::ItemDelta { item_id: id.clone(), delta: Delta::Text { text: t.into() } });
+                        out.push(EngineEvent::ItemDelta {
+                            item_id: id.clone(),
+                            delta: Delta::Text { text: t.into() },
+                        });
                     }
                     (Some(Block::Thinking { id, text, .. }), "thinking_delta") => {
                         let t = str_of(&d, "thinking");
                         text.push_str(t);
-                        out.push(EngineEvent::ItemDelta { item_id: id.clone(), delta: Delta::Text { text: t.into() } });
+                        out.push(EngineEvent::ItemDelta {
+                            item_id: id.clone(),
+                            delta: Delta::Text { text: t.into() },
+                        });
                     }
                     // A signature is never shown and never streamed: it is
                     // collected whole, byte for byte.
-                    (Some(Block::Thinking { signature, .. }), "signature_delta") => signature.push_str(str_of(&d, "signature")),
+                    (Some(Block::Thinking { signature, .. }), "signature_delta") => {
+                        signature.push_str(str_of(&d, "signature"))
+                    }
                     (Some(Block::ToolUse { id, json, .. }), "input_json_delta") => {
                         let p = str_of(&d, "partial_json");
                         json.push_str(p);
-                        out.push(EngineEvent::ItemDelta { item_id: id.clone(), delta: Delta::ToolInput { partial_json: p.into() } });
+                        out.push(EngineEvent::ItemDelta {
+                            item_id: id.clone(),
+                            delta: Delta::ToolInput {
+                                partial_json: p.into(),
+                            },
+                        });
                     }
                     // Citations and anything newer ride along unmodelled.
                     _ => {}
@@ -134,12 +201,20 @@ impl Decoder {
                 if let Some(block) = self.blocks.remove(&raw.index)
                     && let Some((id, item)) = complete(block)?
                 {
-                    out.push(EngineEvent::ItemCompleted { item_id: id.clone(), item: item.clone() });
+                    out.push(EngineEvent::ItemCompleted {
+                        item_id: id.clone(),
+                        item: item.clone(),
+                    });
                     self.items.push((id, item));
                 }
             }
             "message_delta" => {
-                if let Some(r) = raw.delta.as_ref().and_then(|d| d.get("stop_reason")).and_then(Value::as_str) {
+                if let Some(r) = raw
+                    .delta
+                    .as_ref()
+                    .and_then(|d| d.get("stop_reason"))
+                    .and_then(Value::as_str)
+                {
                     self.stop_reason = Some(r.into());
                 }
                 if let Some(u) = &raw.usage {
@@ -158,7 +233,10 @@ impl Decoder {
                     "rate_limit_error" => ("rate_limited", 429),
                     _ => ("provider_error", 0),
                 };
-                let message = format!("Anthropic stopped the response ({kind}: {}) — run the prompt again with --resume", str_of(&e, "message"));
+                let message = format!(
+                    "Anthropic stopped the response ({kind}: {}) — run the prompt again with --resume",
+                    str_of(&e, "message")
+                );
                 return Err(EngineError::new(code, message).with_status(status));
             }
             _ => {}
@@ -182,7 +260,11 @@ impl Decoder {
         if let Some(out) = n("output_tokens") {
             // Thinking is counted inside output; where the API says how much
             // of it was thinking, the split is kept, as the importers keep it.
-            let thinking = u.pointer("/output_tokens_details/thinking_tokens").and_then(Value::as_i64).unwrap_or(0).clamp(0, out.max(0));
+            let thinking = u
+                .pointer("/output_tokens_details/thinking_tokens")
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+                .clamp(0, out.max(0));
             self.usage.output_tokens = out - thinking;
             self.usage.reasoning_tokens = thinking;
         }
@@ -198,7 +280,10 @@ impl Decoder {
                 && !text.is_empty()
             {
                 let item = Item::AssistantText { text };
-                out.push(EngineEvent::ItemCompleted { item_id: id.clone(), item: item.clone() });
+                out.push(EngineEvent::ItemCompleted {
+                    item_id: id.clone(),
+                    item: item.clone(),
+                });
                 self.items.push((id, item));
             }
         }
@@ -209,9 +294,30 @@ impl Decoder {
 fn complete(block: Block) -> Result<Option<(String, Item)>, EngineError> {
     Ok(Some(match block {
         Block::Text { id, text } => (id, Item::AssistantText { text }),
-        Block::Thinking { id, text, signature } => (id, Item::Reasoning { text, blob: Some(blob(json!({ "type": "thinking", "signature": signature }))) }),
-        Block::Redacted { id, data } => (id, Item::Reasoning { text: String::new(), blob: Some(blob(json!({ "type": "redacted_thinking", "data": data }))) }),
-        Block::ToolUse { id, call_id, name, json } => {
+        Block::Thinking {
+            id,
+            text,
+            signature,
+        } => (
+            id,
+            Item::Reasoning {
+                text,
+                blob: Some(blob(json!({ "type": "thinking", "signature": signature }))),
+            },
+        ),
+        Block::Redacted { id, data } => (
+            id,
+            Item::Reasoning {
+                text: String::new(),
+                blob: Some(blob(json!({ "type": "redacted_thinking", "data": data }))),
+            },
+        ),
+        Block::ToolUse {
+            id,
+            call_id,
+            name,
+            json,
+        } => {
             let input = if json.trim().is_empty() {
                 json!({})
             } else {
@@ -219,16 +325,31 @@ fn complete(block: Block) -> Result<Option<(String, Item)>, EngineError> {
                     EngineError::new("malformed_response", format!("Anthropic sent tool input for {name} that is not JSON ({e}) — the call may have been cut off by max_tokens"))
                 })?
             };
-            (id, Item::ToolCall { call_id, name, input })
+            (
+                id,
+                Item::ToolCall {
+                    call_id,
+                    name,
+                    input,
+                },
+            )
         }
         Block::Other => return Ok(None),
     }))
 }
 
 fn blob(data: Value) -> ProviderBlob {
-    ProviderBlob { provider: PROVIDER.into(), wire_api: WireApi::AnthropicMessages, data }
+    ProviderBlob {
+        provider: PROVIDER.into(),
+        wire_api: WireApi::AnthropicMessages,
+        data,
+    }
 }
 
 fn clip(s: &str) -> String {
-    if s.chars().count() <= 200 { s.to_string() } else { s.chars().take(200).collect::<String>() + "…" }
+    if s.chars().count() <= 200 {
+        s.to_string()
+    } else {
+        s.chars().take(200).collect::<String>() + "…"
+    }
 }

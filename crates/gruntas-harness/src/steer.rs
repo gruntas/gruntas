@@ -59,7 +59,10 @@ impl Setting {
             "children" => Ok(Setting::Children),
             "attended" => Ok(Setting::Attended),
             "any" => Ok(Setting::Any),
-            other => Err(format!("{other:?} is not a steer setting — use {}", Setting::NAMES.join(", "))),
+            other => Err(format!(
+                "{other:?} is not a steer setting — use {}",
+                Setting::NAMES.join(", ")
+            )),
         }
     }
 }
@@ -75,7 +78,12 @@ pub fn read(sessions: &Path) -> Setting {
 /// The setting `key` names, `steer` or `decide` (lists-and-decisions D9,
 /// which takes `steer`'s values), read as `read` reads `steer`.
 pub fn read_key(sessions: &Path, key: &str) -> Setting {
-    let Some(file) = sessions.parent().map(|home| home.join(gruntas_api::home::CONFIG)) else { return Setting::default() };
+    let Some(file) = sessions
+        .parent()
+        .map(|home| home.join(gruntas_api::home::CONFIG))
+    else {
+        return Setting::default();
+    };
     let raw = match std::fs::read(&file) {
         Ok(raw) => raw,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Setting::default(),
@@ -84,7 +92,10 @@ pub fn read_key(sessions: &Path, key: &str) -> Setting {
     match serde_json::from_slice::<serde_json::Value>(&raw) {
         Ok(v) => match v.get(key).filter(|v| !v.is_null()) {
             None => Setting::default(),
-            Some(v) => v.as_str().and_then(|s| Setting::parse(s).ok()).unwrap_or(Setting::Children),
+            Some(v) => v
+                .as_str()
+                .and_then(|s| Setting::parse(s).ok())
+                .unwrap_or(Setting::Children),
         },
         Err(_) => Setting::Children,
     }
@@ -105,7 +116,9 @@ pub struct Start {
 pub fn unattended_here(sessions: &Path, session: &str) -> bool {
     let mut at = session.to_string();
     for _ in 0..8 {
-        let Some(s) = start_of(sessions, &at) else { return false };
+        let Some(s) = start_of(sessions, &at) else {
+            return false;
+        };
         match (s.attendance, s.subagent_of) {
             (Some(a), _) => return a == Attendance::Unattended,
             (None, Some(up)) => at = up,
@@ -126,7 +139,16 @@ pub fn start_of(sessions: &Path, session: &str) -> Option<Start> {
     let first = std::io::BufReader::new(f).lines().next()?.ok()?;
     let e: crate::protocol::LogEvent = serde_json::from_str(&first).ok()?;
     match e.body {
-        LogBody::SessionStarted { parent_session_id, started_by_session_id, attendance, .. } if e.session_id == session => Some(Start { parent: started_by_session_id.or(parent_session_id.clone()), subagent_of: parent_session_id, attendance }),
+        LogBody::SessionStarted {
+            parent_session_id,
+            started_by_session_id,
+            attendance,
+            ..
+        } if e.session_id == session => Some(Start {
+            parent: started_by_session_id.or(parent_session_id.clone()),
+            subagent_of: parent_session_id,
+            attendance,
+        }),
         _ => None,
     }
 }
@@ -135,17 +157,44 @@ pub fn start_of(sessions: &Path, session: &str) -> Option<Start> {
 /// for a command that is not steering.
 pub fn steers(c: &Command) -> Option<(&str, Option<&Origin>)> {
     match c {
-        Command::Prompt { session_id: Some(s), origin, .. } | Command::SwitchModel { session_id: Some(s), origin, .. } => Some((s, origin.as_deref())),
-        Command::Steer { session_id, origin, .. } | Command::Interrupt { session_id, origin } | Command::Approve { session_id, origin, .. } => Some((session_id, origin.as_deref())),
+        Command::Prompt {
+            session_id: Some(s),
+            origin,
+            ..
+        }
+        | Command::SwitchModel {
+            session_id: Some(s),
+            origin,
+            ..
+        } => Some((s, origin.as_deref())),
+        Command::Steer {
+            session_id, origin, ..
+        }
+        | Command::Interrupt { session_id, origin }
+        | Command::Approve {
+            session_id, origin, ..
+        } => Some((session_id, origin.as_deref())),
         _ => None,
     }
 }
 
 /// Whether `origin` may steer `target` under `setting`, `Err` with the
 /// refusal, which names the setting and how a person changes it.
-pub fn allow(setting: Setting, origin: Option<&Origin>, target: &str, sessions: &Path) -> Result<(), String> {
+pub fn allow(
+    setting: Setting,
+    origin: Option<&Origin>,
+    target: &str,
+    sessions: &Path,
+) -> Result<(), String> {
     let parent = start_of(sessions, target).and_then(|s| s.parent);
-    judge(setting, KEY, &format!("steer session {target}"), origin, parent.as_deref(), sessions)
+    judge(
+        setting,
+        KEY,
+        &format!("steer session {target}"),
+        origin,
+        parent.as_deref(),
+        sessions,
+    )
 }
 
 /// `allow`'s judgement under the setting `key` names, for an origin that
@@ -153,20 +202,40 @@ pub fn allow(setting: Setting, origin: Option<&Origin>, target: &str, sessions: 
 /// D9 judges an answer as a steer of the list's holder, its parent the one
 /// its start record names or, once that is gone, the list's word of it).
 /// The refusal names the setting and how a person changes it.
-pub fn judge(setting: Setting, key: &str, act: &str, origin: Option<&Origin>, parent: Option<&str>, sessions: &Path) -> Result<(), String> {
-    let refuse = |who: &str| Err(format!("{who} may not {act}: this machine's {key} setting is {}. A person changes it with `gruntas config set {key} <{}>` on a terminal", setting.name(), Setting::NAMES.join("|")));
-    let Some(o) = origin.filter(|o| o.kind == OriginKind::Agent) else { return Ok(()) };
+pub fn judge(
+    setting: Setting,
+    key: &str,
+    act: &str,
+    origin: Option<&Origin>,
+    parent: Option<&str>,
+    sessions: &Path,
+) -> Result<(), String> {
+    let refuse = |who: &str| {
+        Err(format!(
+            "{who} may not {act}: this machine's {key} setting is {}. A person changes it with `gruntas config set {key} <{}>` on a terminal",
+            setting.name(),
+            Setting::NAMES.join("|")
+        ))
+    };
+    let Some(o) = origin.filter(|o| o.kind == OriginKind::Agent) else {
+        return Ok(());
+    };
     if setting == Setting::Any {
         return Ok(());
     }
-    let Some(from) = o.session_id.as_deref() else { return refuse("an agent with no session of its own") };
+    let Some(from) = o.session_id.as_deref() else {
+        return refuse("an agent with no session of its own");
+    };
     if parent == Some(from) {
         return Ok(());
     }
-    let unattended = o.attendance == Some(Attendance::Unattended) || unattended_here(sessions, from);
+    let unattended =
+        o.attendance == Some(Attendance::Unattended) || unattended_here(sessions, from);
     match setting {
         Setting::Attended if !unattended => Ok(()),
-        Setting::Attended => refuse(&format!("session {from}, which runs unattended and did not start it,")),
+        Setting::Attended => refuse(&format!(
+            "session {from}, which runs unattended and did not start it,"
+        )),
         _ => refuse(&format!("session {from}, which did not start it,")),
     }
 }
@@ -185,13 +254,28 @@ pub fn check(c: &Command, sessions: &Path) -> Result<(), String> {
 /// own — a script or an agent's shell piping lines in — which the host holds
 /// to the `steer` setting like any other agent.
 pub fn attach_origin(terminal: bool, device: Option<String>) -> Origin {
-    Origin { role: None, kind: if terminal { OriginKind::Person } else { OriginKind::Agent }, session_id: None, device, attendance: None, via: None }
+    Origin {
+        role: None,
+        kind: if terminal {
+            OriginKind::Person
+        } else {
+            OriginKind::Agent
+        },
+        session_id: None,
+        device,
+        attendance: None,
+        via: None,
+    }
 }
 
 /// `c` with `origin` as the one it carries, when it is a steering command.
 pub fn stamp(c: &mut Command, origin: &Origin) {
     match c {
-        Command::Prompt { origin: o, .. } | Command::SwitchModel { origin: o, .. } | Command::Steer { origin: o, .. } | Command::Interrupt { origin: o, .. } | Command::Approve { origin: o, .. } => *o = Some(Box::new(origin.clone())),
+        Command::Prompt { origin: o, .. }
+        | Command::SwitchModel { origin: o, .. }
+        | Command::Steer { origin: o, .. }
+        | Command::Interrupt { origin: o, .. }
+        | Command::Approve { origin: o, .. } => *o = Some(Box::new(origin.clone())),
         _ => {}
     }
 }
@@ -207,7 +291,13 @@ mod tests {
     const UNATTENDED: &str = "01a0ec7b-0000-7000-8000-0000000000c2";
     const STRANGER: &str = "01a0ec7b-0000-7000-8000-0000000000c3";
 
-    fn start(home: &Path, id: &str, parent: Option<&str>, subagent: Option<&str>, attendance: Option<Attendance>) {
+    fn start(
+        home: &Path,
+        id: &str,
+        parent: Option<&str>,
+        subagent: Option<&str>,
+        attendance: Option<Attendance>,
+    ) {
         let dir = home.join("sessions").join(id);
         std::fs::create_dir_all(&dir).unwrap();
         let e = LogEvent {
@@ -215,17 +305,37 @@ mod tests {
             parent_id: None,
             session_id: id.into(),
             time_ms: 1,
-            body: LogBody::SessionStarted { cwd: "/r".into(), gruntas_version: "t".into(), protocol_version: 1, parent_session_id: subagent.map(String::from), agent: None, attendance, started_by_session_id: parent.map(String::from), fenced: false },
+            body: LogBody::SessionStarted {
+                cwd: "/r".into(),
+                gruntas_version: "t".into(),
+                protocol_version: 1,
+                parent_session_id: subagent.map(String::from),
+                agent: None,
+                attendance,
+                started_by_session_id: parent.map(String::from),
+                fenced: false,
+            },
         };
-        std::fs::write(dir.join(crate::log::EVENTS_FILE), format!("{}\n", serde_json::to_string(&e).unwrap())).unwrap();
+        std::fs::write(
+            dir.join(crate::log::EVENTS_FILE),
+            format!("{}\n", serde_json::to_string(&e).unwrap()),
+        )
+        .unwrap();
     }
 
     /// A home with the target, started by `PARENT`, and an attended and an
     /// unattended session; `stranger` has no log here.
     fn home(name: &str) -> std::path::PathBuf {
-        let home = std::env::temp_dir().join(format!("gruntas-steer-{name}-{}", std::process::id()));
+        let home =
+            std::env::temp_dir().join(format!("gruntas-steer-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
-        start(&home, TARGET, Some(PARENT), None, Some(Attendance::Attended));
+        start(
+            &home,
+            TARGET,
+            Some(PARENT),
+            None,
+            Some(Attendance::Attended),
+        );
         start(&home, PARENT, None, None, Some(Attendance::Unattended));
         start(&home, ATTENDED, None, None, Some(Attendance::Attended));
         start(&home, UNATTENDED, None, None, Some(Attendance::Unattended));
@@ -233,7 +343,14 @@ mod tests {
     }
 
     fn agent(session: Option<&str>) -> Origin {
-        Origin { role: None, kind: OriginKind::Agent, session_id: session.map(String::from), device: None, attendance: None, via: None }
+        Origin {
+            role: None,
+            kind: OriginKind::Agent,
+            session_id: session.map(String::from),
+            device: None,
+            attendance: None,
+            via: None,
+        }
     }
 
     /// R-SEC-4, D4: each setting against a person, the parent, an attended
@@ -243,25 +360,67 @@ mod tests {
     fn r_sec_4_each_setting_decides_by_origin() {
         let home = home("matrix");
         let sessions = home.join("sessions");
-        let person = Origin { role: None, kind: OriginKind::Person, session_id: None, device: Some("laptop".into()), attendance: None, via: None };
-        let says_unattended = Origin { attendance: Some(Attendance::Unattended), ..agent(Some(STRANGER)) };
+        let person = Origin {
+            role: None,
+            kind: OriginKind::Person,
+            session_id: None,
+            device: Some("laptop".into()),
+            attendance: None,
+            via: None,
+        };
+        let says_unattended = Origin {
+            attendance: Some(Attendance::Unattended),
+            ..agent(Some(STRANGER))
+        };
         // (who, children, attended, any)
         let cases: Vec<(&str, Option<Origin>, [bool; 3])> = vec![
             ("a person", Some(person), [true, true, true]),
             ("no origin: an older client", None, [true, true, true]),
-            ("the parent, though it is unattended", Some(agent(Some(PARENT))), [true, true, true]),
-            ("an attended agent", Some(agent(Some(ATTENDED))), [false, true, true]),
-            ("an unattended agent", Some(agent(Some(UNATTENDED))), [false, false, true]),
-            ("an agent on another machine, attended by its word", Some(agent(Some(STRANGER))), [false, true, true]),
-            ("an agent on another machine, unattended by its word", Some(says_unattended), [false, false, true]),
-            ("an agent with no session", Some(agent(None)), [false, false, true]),
+            (
+                "the parent, though it is unattended",
+                Some(agent(Some(PARENT))),
+                [true, true, true],
+            ),
+            (
+                "an attended agent",
+                Some(agent(Some(ATTENDED))),
+                [false, true, true],
+            ),
+            (
+                "an unattended agent",
+                Some(agent(Some(UNATTENDED))),
+                [false, false, true],
+            ),
+            (
+                "an agent on another machine, attended by its word",
+                Some(agent(Some(STRANGER))),
+                [false, true, true],
+            ),
+            (
+                "an agent on another machine, unattended by its word",
+                Some(says_unattended),
+                [false, false, true],
+            ),
+            (
+                "an agent with no session",
+                Some(agent(None)),
+                [false, false, true],
+            ),
         ];
         for (who, origin, expect) in cases {
-            for (setting, ok) in [Setting::Children, Setting::Attended, Setting::Any].into_iter().zip(expect) {
+            for (setting, ok) in [Setting::Children, Setting::Attended, Setting::Any]
+                .into_iter()
+                .zip(expect)
+            {
                 let got = allow(setting, origin.as_ref(), TARGET, &sessions);
                 assert_eq!(got.is_ok(), ok, "{who} under {}: {got:?}", setting.name());
                 if let Err(why) = got {
-                    assert!(why.contains(&format!("steer setting is {}", setting.name())) && why.contains("gruntas config set steer") && why.contains("on a terminal"), "{why}");
+                    assert!(
+                        why.contains(&format!("steer setting is {}", setting.name()))
+                            && why.contains("gruntas config set steer")
+                            && why.contains("on a terminal"),
+                        "{why}"
+                    );
                 }
             }
         }
@@ -276,14 +435,56 @@ mod tests {
         let home = home("parentless");
         let sessions = home.join("sessions");
         start(&home, STRANGER, None, None, None);
-        assert!(allow(Setting::Children, Some(&agent(Some(PARENT))), STRANGER, &sessions).is_err());
-        assert!(allow(Setting::Attended, Some(&agent(Some(ATTENDED))), STRANGER, &sessions).is_ok());
+        assert!(
+            allow(
+                Setting::Children,
+                Some(&agent(Some(PARENT))),
+                STRANGER,
+                &sessions
+            )
+            .is_err()
+        );
+        assert!(
+            allow(
+                Setting::Attended,
+                Some(&agent(Some(ATTENDED))),
+                STRANGER,
+                &sessions
+            )
+            .is_ok()
+        );
         start(&home, STRANGER, None, Some(PARENT), None);
         // A subagent of an unattended session is unattended with it.
-        assert!(allow(Setting::Attended, Some(&agent(Some(STRANGER))), TARGET, &sessions).is_err(), "the unattended label carries down to a subagent");
-        assert!(allow(Setting::Children, Some(&agent(Some(PARENT))), STRANGER, &sessions).is_ok(), "a subagent's parent steers it");
+        assert!(
+            allow(
+                Setting::Attended,
+                Some(&agent(Some(STRANGER))),
+                TARGET,
+                &sessions
+            )
+            .is_err(),
+            "the unattended label carries down to a subagent"
+        );
+        assert!(
+            allow(
+                Setting::Children,
+                Some(&agent(Some(PARENT))),
+                STRANGER,
+                &sessions
+            )
+            .is_ok(),
+            "a subagent's parent steers it"
+        );
         // No log at all: no parent either.
-        assert!(allow(Setting::Children, Some(&agent(Some(PARENT))), "01a0ec7b-0000-7000-8000-0000000000ff", &sessions).is_err());
+        assert!(
+            allow(
+                Setting::Children,
+                Some(&agent(Some(PARENT))),
+                "01a0ec7b-0000-7000-8000-0000000000ff",
+                &sessions
+            )
+            .is_err()
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -296,7 +497,15 @@ mod tests {
         let sessions = home.join("sessions");
         let config = home.join(gruntas_api::home::CONFIG);
         assert_eq!(read(&sessions), Setting::Attended, "none named");
-        for (text, want) in [(r#"{"steer":"any"}"#, Setting::Any), (r#"{"steer":"children"}"#, Setting::Children), (r#"{"other":1}"#, Setting::Attended), (r#"{"steer":null}"#, Setting::Attended), (r#"{"steer":"everyone"}"#, Setting::Children), (r#"{"steer":7}"#, Setting::Children), ("not json", Setting::Children)] {
+        for (text, want) in [
+            (r#"{"steer":"any"}"#, Setting::Any),
+            (r#"{"steer":"children"}"#, Setting::Children),
+            (r#"{"other":1}"#, Setting::Attended),
+            (r#"{"steer":null}"#, Setting::Attended),
+            (r#"{"steer":"everyone"}"#, Setting::Children),
+            (r#"{"steer":7}"#, Setting::Children),
+            ("not json", Setting::Children),
+        ] {
             std::fs::write(&config, text).unwrap();
             assert_eq!(read(&sessions), want, "{text}");
         }
@@ -309,30 +518,98 @@ mod tests {
     #[test]
     fn r_sec_4_only_commands_on_another_session_are_steering() {
         let o = Some(Box::new(agent(Some(PARENT))));
-        let prompt = |id: Option<&str>| Command::Prompt { session_id: id.map(String::from), text: "t".into(), images: Vec::new(), model: None, permission_mode: Default::default(), toolset: None, effort: None, rollover: None, budget: None, attendance: None, fenced: false, origin: o.clone() };
+        let prompt = |id: Option<&str>| Command::Prompt {
+            session_id: id.map(String::from),
+            text: "t".into(),
+            images: Vec::new(),
+            model: None,
+            permission_mode: Default::default(),
+            toolset: None,
+            effort: None,
+            rollover: None,
+            budget: None,
+            attendance: None,
+            fenced: false,
+            origin: o.clone(),
+        };
         assert_eq!(steers(&prompt(Some(TARGET))).map(|(s, _)| s), Some(TARGET));
-        assert!(steers(&prompt(None)).is_none(), "a prompt that starts a session steers nothing");
-        let model = crate::protocol::ModelRef { instance: "i".into(), model: "m".into() };
-        assert!(steers(&Command::SwitchModel { session_id: None, model: model.clone(), origin: o.clone() }).is_none());
+        assert!(
+            steers(&prompt(None)).is_none(),
+            "a prompt that starts a session steers nothing"
+        );
+        let model = crate::protocol::ModelRef {
+            instance: "i".into(),
+            model: "m".into(),
+        };
+        assert!(
+            steers(&Command::SwitchModel {
+                session_id: None,
+                model: model.clone(),
+                origin: o.clone()
+            })
+            .is_none()
+        );
         for c in [
-            Command::SwitchModel { session_id: Some(TARGET.into()), model, origin: o.clone() },
-            Command::Steer { session_id: TARGET.into(), text: "t".into(), images: Vec::new(), origin: o.clone() },
-            Command::Interrupt { session_id: TARGET.into(), origin: o.clone() },
-            Command::Approve { session_id: TARGET.into(), request_id: "r".into(), decision: crate::protocol::ApprovalDecision::Allow, answers: Vec::new(), origin: o.clone() },
+            Command::SwitchModel {
+                session_id: Some(TARGET.into()),
+                model,
+                origin: o.clone(),
+            },
+            Command::Steer {
+                session_id: TARGET.into(),
+                text: "t".into(),
+                images: Vec::new(),
+                origin: o.clone(),
+            },
+            Command::Interrupt {
+                session_id: TARGET.into(),
+                origin: o.clone(),
+            },
+            Command::Approve {
+                session_id: TARGET.into(),
+                request_id: "r".into(),
+                decision: crate::protocol::ApprovalDecision::Allow,
+                answers: Vec::new(),
+                origin: o.clone(),
+            },
         ] {
-            assert_eq!(steers(&c).map(|(s, origin)| (s, origin.map(|o| o.kind))), Some((TARGET, Some(OriginKind::Agent))), "{c:?}");
+            assert_eq!(
+                steers(&c).map(|(s, origin)| (s, origin.map(|o| o.kind))),
+                Some((TARGET, Some(OriginKind::Agent))),
+                "{c:?}"
+            );
         }
-        assert!(steers(&Command::PutImage { session_id: Some(TARGET.into()), sha256: String::new(), media_type: "image/png".into(), data: String::new() }).is_none());
+        assert!(
+            steers(&Command::PutImage {
+                session_id: Some(TARGET.into()),
+                sha256: String::new(),
+                media_type: "image/png".into(),
+                data: String::new()
+            })
+            .is_none()
+        );
     }
 
     /// D6: attach is a person only when its input is a terminal, and the
     /// origin it stamps replaces whatever a typed command carried.
     #[test]
     fn r_sec_5_attach_is_a_person_only_on_a_terminal() {
-        let (tty, piped) = (attach_origin(true, Some("laptop".into())), attach_origin(false, Some("laptop".into())));
-        assert_eq!((tty.kind, tty.session_id.as_deref(), tty.device.as_deref()), (OriginKind::Person, None, Some("laptop")));
-        assert_eq!((piped.kind, piped.session_id.as_deref()), (OriginKind::Agent, None));
-        let mut c = Command::Interrupt { session_id: TARGET.into(), origin: Some(Box::new(agent(Some(PARENT)))) };
+        let (tty, piped) = (
+            attach_origin(true, Some("laptop".into())),
+            attach_origin(false, Some("laptop".into())),
+        );
+        assert_eq!(
+            (tty.kind, tty.session_id.as_deref(), tty.device.as_deref()),
+            (OriginKind::Person, None, Some("laptop"))
+        );
+        assert_eq!(
+            (piped.kind, piped.session_id.as_deref()),
+            (OriginKind::Agent, None)
+        );
+        let mut c = Command::Interrupt {
+            session_id: TARGET.into(),
+            origin: Some(Box::new(agent(Some(PARENT)))),
+        };
         stamp(&mut c, &piped);
         assert!(matches!(c, Command::Interrupt { origin: Some(o), .. } if *o == piped));
     }

@@ -13,18 +13,22 @@
 //! client goes.
 
 use super::super::auto::Config;
-use super::inbox::Steer;
 use super::Target;
+use super::inbox::Steer;
 use crate::daemon::client::{Client, ConnectError};
 use crate::engine::EngineError;
-use crate::protocol::{Attendance, Command, LogBody, Origin, PermissionMode, PluginHarness, StreamLine};
-use gruntas_client::host_command::{refusal, HostAnswer};
+use crate::protocol::{
+    Attendance, Command, LogBody, Origin, PermissionMode, PluginHarness, StreamLine,
+};
+use gruntas_client::host_command::{HostAnswer, refusal};
 use std::path::Path;
 
 /// Why a Codex session is not steered (the launcher build makes it so).
-pub const CODEX: &str = "it is a Codex session, and gruntas delivers nothing to Codex until it starts Codex itself";
+pub const CODEX: &str =
+    "it is a Codex session, and gruntas delivers nothing to Codex until it starts Codex itself";
 /// Why a subagent is not: it runs inside its parent's turn.
-pub const SUBAGENT: &str = "it is a subagent, which runs inside its parent's turn; message the session that started it";
+pub const SUBAGENT: &str =
+    "it is a subagent, which runs inside its parent's turn; message the session that started it";
 /// Why a Claude Code session with no terminal is not.
 pub const HEADLESS: &str = "it runs headless, with no terminal, so nothing in it reads a message";
 /// Why a Claude Code session whose plugin mod does not answer is not (the
@@ -36,14 +40,21 @@ pub const NO_EXTENSION: &str = "it is a pi session, and no gruntas extension in 
 
 /// The refusal for a session that can't be steered yet, saying `why`.
 pub fn cant_steer(why: &str) -> HostAnswer {
-    HostAnswer::refused(refusal::CANT_STEER, format!("can't steer this session yet: {why}"))
+    HostAnswer::refused(
+        refusal::CANT_STEER,
+        format!("can't steer this session yet: {why}"),
+    )
 }
 
 /// Which path steers `session`, or the refusal: `no_session` when this
 /// machine holds none by that id, `cant_steer` with the reason for a kind
 /// that can't be steered yet.
 pub(crate) fn target(c: &Config, session: &str) -> Result<Target, HostAnswer> {
-    target_in(c.socket.parent().unwrap_or(Path::new("/")), &c.sessions, session)
+    target_in(
+        c.socket.parent().unwrap_or(Path::new("/")),
+        &c.sessions,
+        session,
+    )
 }
 
 /// `target` over the daemon's directory (its registrations) and the
@@ -52,13 +63,18 @@ pub fn target_in(daemon: &Path, sessions: &Path, session: &str) -> Result<Target
     match crate::daemon::registry::Registry::read(daemon).get(session) {
         Some(r) if r.harness == PluginHarness::Codex => Err(cant_steer(CODEX)),
         // pi's extension reads the inbox in every mode, print and RPC too.
-        Some(r) if r.harness == PluginHarness::Pi => Ok(Target::Inbox { unread: NO_EXTENSION }),
+        Some(r) if r.harness == PluginHarness::Pi => Ok(Target::Inbox {
+            unread: NO_EXTENSION,
+        }),
         Some(r) if r.attendance == Some(Attendance::Unattended) => Err(cant_steer(HEADLESS)),
         Some(_) => Ok(Target::Inbox { unread: NO_MOD }),
         None => match crate::steer::start_of(sessions, session) {
             Some(s) if s.subagent_of.is_some() => Err(cant_steer(SUBAGENT)),
             Some(_) => Ok(Target::GruntasRun),
-            None => Err(HostAnswer::refused(refusal::NO_SESSION, format!("this machine has no session {session}"))),
+            None => Err(HostAnswer::refused(
+                refusal::NO_SESSION,
+                format!("this machine has no session {session}"),
+            )),
         },
     }
 }
@@ -70,13 +86,25 @@ const WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 /// `s` given to the gruntas-run session `session`: `HostAnswer::Delivered`,
 /// or refused (`nothing_running` for an interrupt with no turn).
 pub(crate) fn deliver(c: &Config, session: &str, s: &Steer) -> HostAnswer {
-    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
-        return HostAnswer::refused("host_failed", "this machine has no async runtime for the steer — try again");
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return HostAnswer::refused(
+            "host_failed",
+            "this machine has no async runtime for the steer — try again",
+        );
     };
     rt.block_on(async {
         match tokio::time::timeout(WAIT, deliver_on(&c.socket, &c.version, session, s)).await {
             Ok(answer) => answer,
-            Err(_) => HostAnswer::refused("host_failed", format!("session {session} was not steered within {} s; it may yet take the message", WAIT.as_secs())),
+            Err(_) => HostAnswer::refused(
+                "host_failed",
+                format!(
+                    "session {session} was not steered within {} s; it may yet take the message",
+                    WAIT.as_secs()
+                ),
+            ),
         }
     })
 }
@@ -88,29 +116,65 @@ pub async fn deliver_on(socket: &Path, version: &str, session: &str, s: &Steer) 
     let d = match Client::connect_as(socket, Path::new("/"), version, false, true).await {
         Ok(d) => d,
         Err(ConnectError::Failed(e)) => return refused(e),
-        Err(ConnectError::Absent) => return HostAnswer::refused("host_unavailable", "the host daemon is not running — it starts again with the next gruntas there"),
+        Err(ConnectError::Absent) => {
+            return HostAnswer::refused(
+                "host_unavailable",
+                "the host daemon is not running — it starts again with the next gruntas there",
+            );
+        }
     };
-    let delivered = || HostAnswer::Delivered { session: session.to_string() };
+    let delivered = || HostAnswer::Delivered {
+        session: session.to_string(),
+    };
     let origin = s.origin().cloned().map(Box::new);
     match s {
-        Steer::Interrupt { .. } => match d.execute(Command::Interrupt { session_id: session.to_string(), origin }, tokio::sync::mpsc::channel(1).0).await {
+        Steer::Interrupt { .. } => match d
+            .execute(
+                Command::Interrupt {
+                    session_id: session.to_string(),
+                    origin,
+                },
+                tokio::sync::mpsc::channel(1).0,
+            )
+            .await
+        {
             Ok(_) => delivered(),
-            Err(e) if e.code == "no_running_turn" => HostAnswer::refused(refusal::NOTHING_RUNNING, format!("nothing is running in session {session}")),
+            Err(e) if e.code == "no_running_turn" => HostAnswer::refused(
+                refusal::NOTHING_RUNNING,
+                format!("nothing is running in session {session}"),
+            ),
             Err(e) => refused(e),
         },
-        Steer::Message { text, origin: o, .. } => {
-            let steer = || d.execute(Command::Steer { session_id: session.to_string(), text: text.clone(), images: Vec::new(), origin: origin.clone() }, tokio::sync::mpsc::channel(1).0);
+        Steer::Message {
+            text, origin: o, ..
+        } => {
+            let steer = || {
+                d.execute(
+                    Command::Steer {
+                        session_id: session.to_string(),
+                        text: text.clone(),
+                        images: Vec::new(),
+                        origin: origin.clone(),
+                    },
+                    tokio::sync::mpsc::channel(1).0,
+                )
+            };
             match steer().await {
                 Ok(_) => delivered(),
                 Err(e) if e.code == "no_running_turn" => match prompt(&d, session, text, o).await {
                     // A turn started between the two: it takes the steer.
-                    HostAnswer::Refused { code, .. } if code == "session_busy" => steer().await.map_or_else(refused, |_| delivered()),
+                    HostAnswer::Refused { code, .. } if code == "session_busy" => {
+                        steer().await.map_or_else(refused, |_| delivered())
+                    }
                     answer => answer,
                 },
                 Err(e) => refused(e),
             }
         }
-        Steer::Notice { .. } => HostAnswer::refused(refusal::CANT_STEER, "a notice is shown in a Claude Code session, not sent to a gruntas-run one"),
+        Steer::Notice { .. } => HostAnswer::refused(
+            refusal::CANT_STEER,
+            "a notice is shown in a Claude Code session, not sent to a gruntas-run one",
+        ),
     }
 }
 
@@ -119,7 +183,20 @@ pub async fn deliver_on(socket: &Path, version: &str, session: &str, s: &Steer) 
 async fn prompt(d: &Client, session: &str, text: &str, origin: &Origin) -> HostAnswer {
     let (tx, mut rx) = tokio::sync::mpsc::channel(256);
     let framed = crate::neutral::steer_framed(text, origin);
-    let cmd = Command::Prompt { session_id: Some(session.to_string()), text: framed, images: Vec::new(), model: None, permission_mode: PermissionMode::Default, toolset: None, effort: None, rollover: None, budget: None, attendance: None, fenced: false, origin: Some(Box::new(origin.clone())) };
+    let cmd = Command::Prompt {
+        session_id: Some(session.to_string()),
+        text: framed,
+        images: Vec::new(),
+        model: None,
+        permission_mode: PermissionMode::Default,
+        toolset: None,
+        effort: None,
+        rollover: None,
+        budget: None,
+        attendance: None,
+        fenced: false,
+        origin: Some(Box::new(origin.clone())),
+    };
     let run = d.execute(cmd, tx);
     tokio::pin!(run);
     let started = |l: &StreamLine| matches!(l, StreamLine::Log(ev) if matches!(ev.body, LogBody::TurnStarted { .. }));
@@ -160,14 +237,42 @@ mod tests {
     fn started(sessions: &Path, subagent_of: Option<&str>) {
         let dir = sessions.join(SESSION);
         std::fs::create_dir_all(&dir).unwrap();
-        let body = LogBody::SessionStarted { cwd: "/r".into(), gruntas_version: "t".into(), protocol_version: 1, parent_session_id: subagent_of.map(String::from), agent: None, attendance: None, started_by_session_id: None, fenced: false };
-        let e = crate::protocol::LogEvent { id: SESSION.into(), parent_id: None, session_id: SESSION.into(), time_ms: 1, body };
-        std::fs::write(dir.join(crate::log::EVENTS_FILE), format!("{}\n", serde_json::to_string(&e).unwrap())).unwrap();
+        let body = LogBody::SessionStarted {
+            cwd: "/r".into(),
+            gruntas_version: "t".into(),
+            protocol_version: 1,
+            parent_session_id: subagent_of.map(String::from),
+            agent: None,
+            attendance: None,
+            started_by_session_id: None,
+            fenced: false,
+        };
+        let e = crate::protocol::LogEvent {
+            id: SESSION.into(),
+            parent_id: None,
+            session_id: SESSION.into(),
+            time_ms: 1,
+            body,
+        };
+        std::fs::write(
+            dir.join(crate::log::EVENTS_FILE),
+            format!("{}\n", serde_json::to_string(&e).unwrap()),
+        )
+        .unwrap();
     }
 
     fn registered(daemon: &Path, harness: PluginHarness, attendance: Option<Attendance>) {
         let mut r = crate::daemon::registry::Registry::default();
-        let reg = Registration { session_id: SESSION.into(), harness, harness_pid: None, config_home: None, cwd: Some("/r".into()), repository: None, transcript_path: None, attendance };
+        let reg = Registration {
+            session_id: SESSION.into(),
+            harness,
+            harness_pid: None,
+            config_home: None,
+            cwd: Some("/r".into()),
+            repository: None,
+            transcript_path: None,
+            attendance,
+        };
         r.apply(&crate::protocol::Activity::Register(reg));
         r.save(daemon).unwrap();
     }
@@ -189,25 +294,65 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let (daemon, sessions) = (root.join("run"), root.join("sessions"));
         std::fs::create_dir_all(&daemon).unwrap();
-        assert_eq!(refusal_of(target_in(&daemon, &sessions, SESSION)).0, refusal::NO_SESSION);
+        assert_eq!(
+            refusal_of(target_in(&daemon, &sessions, SESSION)).0,
+            refusal::NO_SESSION
+        );
         started(&sessions, Some(GOD));
-        assert_eq!(refusal_of(target_in(&daemon, &sessions, SESSION)).1, format!("can't steer this session yet: {SUBAGENT}"));
+        assert_eq!(
+            refusal_of(target_in(&daemon, &sessions, SESSION)).1,
+            format!("can't steer this session yet: {SUBAGENT}")
+        );
         started(&sessions, None);
-        assert_eq!(target_in(&daemon, &sessions, SESSION), Ok(Target::GruntasRun));
+        assert_eq!(
+            target_in(&daemon, &sessions, SESSION),
+            Ok(Target::GruntasRun)
+        );
         registered(&daemon, PluginHarness::Claude, None);
-        assert_eq!(target_in(&daemon, &sessions, SESSION), Ok(Target::Inbox { unread: NO_MOD }));
-        for attendance in [None, Some(Attendance::Attended), Some(Attendance::Unattended)] {
+        assert_eq!(
+            target_in(&daemon, &sessions, SESSION),
+            Ok(Target::Inbox { unread: NO_MOD })
+        );
+        for attendance in [
+            None,
+            Some(Attendance::Attended),
+            Some(Attendance::Unattended),
+        ] {
             registered(&daemon, PluginHarness::Pi, attendance);
-            assert_eq!(target_in(&daemon, &sessions, SESSION), Ok(Target::Inbox { unread: NO_EXTENSION }));
+            assert_eq!(
+                target_in(&daemon, &sessions, SESSION),
+                Ok(Target::Inbox {
+                    unread: NO_EXTENSION
+                })
+            );
         }
-        for (harness, attendance, why) in [(PluginHarness::Codex, None, CODEX), (PluginHarness::Claude, Some(Attendance::Unattended), HEADLESS)] {
+        for (harness, attendance, why) in [
+            (PluginHarness::Codex, None, CODEX),
+            (
+                PluginHarness::Claude,
+                Some(Attendance::Unattended),
+                HEADLESS,
+            ),
+        ] {
             registered(&daemon, harness, attendance);
-            assert_eq!(refusal_of(target_in(&daemon, &sessions, SESSION)), (refusal::CANT_STEER.to_string(), format!("can't steer this session yet: {why}")));
+            assert_eq!(
+                refusal_of(target_in(&daemon, &sessions, SESSION)),
+                (
+                    refusal::CANT_STEER.to_string(),
+                    format!("can't steer this session yet: {why}")
+                )
+            );
         }
         let plugin_less = cant_steer(NO_MOD);
-        assert!(matches!(plugin_less, HostAnswer::Refused { ref code, ref message } if code == refusal::CANT_STEER && message.contains("plugin")), "{plugin_less:?}");
+        assert!(
+            matches!(plugin_less, HostAnswer::Refused { ref code, ref message } if code == refusal::CANT_STEER && message.contains("plugin")),
+            "{plugin_less:?}"
+        );
         let extension_less = cant_steer(NO_EXTENSION);
-        assert!(matches!(extension_less, HostAnswer::Refused { ref code, ref message } if code == refusal::CANT_STEER && message.contains("pi session") && message.contains("update gruntas")), "{extension_less:?}");
+        assert!(
+            matches!(extension_less, HostAnswer::Refused { ref code, ref message } if code == refusal::CANT_STEER && message.contains("pi session") && message.contains("update gruntas")),
+            "{extension_less:?}"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

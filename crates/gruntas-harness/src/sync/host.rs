@@ -36,17 +36,19 @@
 //! numbered on from the last sent.
 
 use super::store::{self, Index, Writer};
-use super::{Answer, Batch, In, Join, ViewerFrame, Welcome, DEAD, FRAME, PING};
+use super::{Answer, Batch, DEAD, FRAME, In, Join, PING, ViewerFrame, Welcome};
 use crate::daemon::client::Client as Daemon;
-use crate::protocol::{ApprovalDecision, ApprovalRequest, Command, LiveEvent, LogBody, PermissionMode, StreamLine};
+use crate::protocol::{
+    ApprovalDecision, ApprovalRequest, Command, LiveEvent, LogBody, PermissionMode, StreamLine,
+};
 use gruntas_api::Client;
-use gruntas_client::e2e::{self, DeviceId, SessionKey, SessionKeys, SigningKey};
 use gruntas_client::device_chain::{Chain, SignedEntry};
+use gruntas_client::e2e::{self, DeviceId, SessionKey, SessionKeys, SigningKey};
+use gruntas_client::protocol::frame::{HEADER, KIND_ACK, KIND_ROUTED};
+use gruntas_client::relay_link::{HostLink, Inbound};
 use gruntas_client::session_record;
 use gruntas_client::user_key::UserKeys;
-use gruntas_client::protocol::frame::{KIND_ACK, KIND_ROUTED, HEADER};
-use gruntas_client::relay_link::{HostLink, Inbound};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -169,7 +171,11 @@ pub enum Woke {
 /// viewer came: a viewer's join, or anything routed from one, which is
 /// dropped unread — a viewer's hello, since a viewer holds its commands
 /// until a host welcomes it, and sends them to the bridge that does.
-pub async fn parked(p: Parked, mut stop: watch::Receiver<bool>, beats: tokio::time::Instant) -> Woke {
+pub async fn parked(
+    p: Parked,
+    mut stop: watch::Receiver<bool>,
+    beats: tokio::time::Instant,
+) -> Woke {
     let Parked { mut ws, viewed } = p;
     let mut beat = tokio::time::interval_at(beats, PING);
     // A beat missed (the process stopped, a laptop asleep) is let go
@@ -182,34 +188,40 @@ pub async fn parked(p: Parked, mut stop: watch::Receiver<bool>, beats: tokio::ti
         Woke::Viewer
     } else if !super::ping(&mut ws).await {
         Woke::Gone("a heartbeat could not be sent".into())
-    } else { loop {
-        tokio::select! {
-            _ = stop.changed() => break Woke::Stopped,
-            _ = beat.tick() => {
-                let gap = beaten.elapsed();
-                beaten = Instant::now();
-                if link_dead(gap, heard.elapsed(), 0, None) {
-                    break Woke::Gone(format!("nothing came on it for {} s", DEAD.as_secs()));
+    } else {
+        loop {
+            tokio::select! {
+                _ = stop.changed() => break Woke::Stopped,
+                _ = beat.tick() => {
+                    let gap = beaten.elapsed();
+                    beaten = Instant::now();
+                    if link_dead(gap, heard.elapsed(), 0, None) {
+                        break Woke::Gone(format!("nothing came on it for {} s", DEAD.as_secs()));
+                    }
+                    if !super::ping(&mut ws).await {
+                        break Woke::Gone("a heartbeat could not be sent".into());
+                    }
                 }
-                if !super::ping(&mut ws).await {
-                    break Woke::Gone("a heartbeat could not be sent".into());
-                }
-            }
-            m = super::recv(&mut ws) => {
-                heard = Instant::now();
-                match m {
-                    In::Closed => break Woke::Gone("the relay closed it".into()),
-                    In::Control(v) if v["type"] == "error" => break Woke::Gone(format!("the relay let it go: {}", v["code"].as_str().unwrap_or("?"))),
-                    In::Control(v) if v["type"] == "viewer" && v["event"] == "joined" => break Woke::Viewer,
-                    In::Envelope(b) if b[1] == KIND_ROUTED => break Woke::Viewer,
-                    _ => {}
+                m = super::recv(&mut ws) => {
+                    heard = Instant::now();
+                    match m {
+                        In::Closed => break Woke::Gone("the relay closed it".into()),
+                        In::Control(v) if v["type"] == "error" => break Woke::Gone(format!("the relay let it go: {}", v["code"].as_str().unwrap_or("?"))),
+                        In::Control(v) if v["type"] == "viewer" && v["event"] == "joined" => break Woke::Viewer,
+                        In::Envelope(b) if b[1] == KIND_ROUTED => break Woke::Viewer,
+                        _ => {}
+                    }
                 }
             }
         }
-    } };
+    };
     // Said goodbye to, so the relay tells the viewers the host went at
     // once rather than when the connection times out.
-    let _ = tokio::time::timeout(Duration::from_secs(1), futures_util::SinkExt::close(&mut ws)).await;
+    let _ = tokio::time::timeout(
+        Duration::from_secs(1),
+        futures_util::SinkExt::close(&mut ws),
+    )
+    .await;
     woke
 }
 
@@ -275,8 +287,12 @@ fn take(o: &Options) -> Result<(SessionKeys, Writer, Held), String> {
         // removed device's, planted under a generation it held, is never
         // written under (`store::open_session_key`).
         Ok(s) => {
-            let keys = store::open_session_key(&s, id, &o.keys, &o.chain, session_record::Signer::Listed)?;
-            let index = Index { host: Some(hosted_on(o)), ..store::open_index(&keys, id, &s.sealed_index)? };
+            let keys =
+                store::open_session_key(&s, id, &o.keys, &o.chain, session_record::Signer::Listed)?;
+            let index = Index {
+                host: Some(hosted_on(o)),
+                ..store::open_index(&keys, id, &s.sealed_index)?
+            };
             (keys, s.wrapped_key, index)
         }
         // Published only when the registry has no session under the id; a
@@ -284,35 +300,96 @@ fn take(o: &Options) -> Result<(SessionKeys, Writer, Held), String> {
         // afresh.
         Err(e) if e.status == 404 => {
             let keys = SessionKeys::from(SessionKey::generate());
-            let sealed_key = e2e::seal_session_keys(&keys, &raw, &o.keys, o.chain.generation()).map_err(|e| e.to_string())?;
-            let signature = session_record::sign(&raw, &sealed_key, session_record::SEAL_USER, o.keys.newest(), &o.signing).map_err(|e| e.to_string())?;
+            let sealed_key = e2e::seal_session_keys(&keys, &raw, &o.keys, o.chain.generation())
+                .map_err(|e| e.to_string())?;
+            let signature = session_record::sign(
+                &raw,
+                &sealed_key,
+                session_record::SEAL_USER,
+                o.keys.newest(),
+                &o.signing,
+            )
+            .map_err(|e| e.to_string())?;
             let wrapped = e2e::hex(&sealed_key);
-            let index = Index { title: o.title.clone(), cwd: o.cwd.clone(), host: Some(hosted_on(o)), ..Index::default() };
-            let sealed = e2e::hex(&e2e::seal_session_index(keys.current(), &raw, &serde_json::to_vec(&index).expect("json")));
-            o.api.put_sync_session(id, &wrapped, Some((&e2e::hex(&signature), &o.device.to_string())), Some(&sealed), None).map_err(|e| format!("the registry did not publish session {id} ({}): {}", e.code(), e.fix()))?;
+            let index = Index {
+                title: o.title.clone(),
+                cwd: o.cwd.clone(),
+                host: Some(hosted_on(o)),
+                ..Index::default()
+            };
+            let sealed = e2e::hex(&e2e::seal_session_index(
+                keys.current(),
+                &raw,
+                &serde_json::to_vec(&index).expect("json"),
+            ));
+            o.api
+                .put_sync_session(
+                    id,
+                    &wrapped,
+                    Some((&e2e::hex(&signature), &o.device.to_string())),
+                    Some(&sealed),
+                    None,
+                )
+                .map_err(|e| {
+                    format!(
+                        "the registry did not publish session {id} ({}): {}",
+                        e.code(),
+                        e.fix()
+                    )
+                })?;
             (keys, wrapped, index)
         }
-        Err(e) => return Err(format!("the registry did not say whether it holds session {id} ({e}) — nothing was published; try again")),
+        Err(e) => {
+            return Err(format!(
+                "the registry did not say whether it holds session {id} ({e}) — nothing was published; try again"
+            ));
+        }
     };
     let lease = match &o.handed {
-        Some(h) => gruntas_api::sync::Lease { token: h.token.clone(), fence: h.fence, relay_ticket: h.ticket.clone(), ..Default::default() },
+        Some(h) => gruntas_api::sync::Lease {
+            token: h.token.clone(),
+            fence: h.fence,
+            relay_ticket: h.ticket.clone(),
+            ..Default::default()
+        },
         // The fix said, not only the code: a lease that stalled must say the
         // registry stopped answering (R-REG-1), and a held one that another
         // device holds it.
-        None => o.api.acquire_lease(id, &o.device.to_string(), o.ttl, &o.env).map_err(|e| if e.code() == "sync_machine_limit" { over_limit(&e) } else { format!("{NOT_GRANTED} ({}): {}", e.code(), e.fix()) })?,
+        None => o
+            .api
+            .acquire_lease(id, &o.device.to_string(), o.ttl, &o.env)
+            .map_err(|e| {
+                if e.code() == "sync_machine_limit" {
+                    over_limit(&e)
+                } else {
+                    format!("{NOT_GRANTED} ({}): {}", e.code(), e.fix())
+                }
+            })?,
     };
     if lease.relay_ticket.is_empty() {
         return Err("the registry issued no host ticket: this device has no signing key on record — pair it again with `gruntas sync join`".into());
     }
     let (keys, wrapped) = rotate_if_behind(o, keys, wrapped, &index, &lease.token)?;
-    let writer = Writer::take_up(o.api.clone(), keys.clone(), id, wrapped, index, lease.fence)?.with_images(o.sessions.join(id));
-    Ok((keys, writer, Held { token: lease.token, fence: lease.fence, ticket: lease.relay_ticket }))
+    let writer = Writer::take_up(o.api.clone(), keys.clone(), id, wrapped, index, lease.fence)?
+        .with_images(o.sessions.join(id));
+    Ok((
+        keys,
+        writer,
+        Held {
+            token: lease.token,
+            fence: lease.fence,
+            ticket: lease.relay_ticket,
+        },
+    ))
 }
 
 /// This machine as the index names its host: what the index is next
 /// written with, so `gruntas machines` lists the session under it.
 fn hosted_on(o: &Options) -> store::HostedOn {
-    store::HostedOn { device: o.device.to_string(), tailnet: o.tailnet.clone() }
+    store::HostedOn {
+        device: o.device.to_string(),
+        tailnet: o.tailnet.clone(),
+    }
 }
 
 /// A session sealed under an older user key generation than the device
@@ -323,17 +400,40 @@ fn hosted_on(o: &Options) -> store::HostedOn {
 /// index written again with it, in one write under the lease. A rotation
 /// the registry refuses leaves the session unhosted: nothing more is sealed
 /// under a key a removed device holds.
-fn rotate_if_behind(o: &Options, keys: SessionKeys, wrapped: String, index: &Index, token: &str) -> Result<(SessionKeys, String), String> {
-    let generation = e2e::unhex(&wrapped).ok_or("the session's wrapped key is not hex").and_then(|w| e2e::session_key_generation(&w).map_err(|_| "the session's wrapped key is not one gruntas reads"))?;
+fn rotate_if_behind(
+    o: &Options,
+    keys: SessionKeys,
+    wrapped: String,
+    index: &Index,
+    token: &str,
+) -> Result<(SessionKeys, String), String> {
+    let generation = e2e::unhex(&wrapped)
+        .ok_or("the session's wrapped key is not hex")
+        .and_then(|w| {
+            e2e::session_key_generation(&w)
+                .map_err(|_| "the session's wrapped key is not one gruntas reads")
+        })?;
     if generation >= o.chain.generation() {
         return Ok((keys, wrapped));
     }
     let raw = crate::daemon::ws::uuid(&o.session);
     let rotated = keys.rotated().map_err(|e| e.to_string())?;
-    let sealed_key = e2e::seal_session_keys(&rotated, &raw, &o.keys, o.chain.generation()).map_err(|e| e.to_string())?;
-    let signature = session_record::sign(&raw, &sealed_key, session_record::SEAL_USER, o.keys.newest(), &o.signing).map_err(|e| e.to_string())?;
+    let sealed_key = e2e::seal_session_keys(&rotated, &raw, &o.keys, o.chain.generation())
+        .map_err(|e| e.to_string())?;
+    let signature = session_record::sign(
+        &raw,
+        &sealed_key,
+        session_record::SEAL_USER,
+        o.keys.newest(),
+        &o.signing,
+    )
+    .map_err(|e| e.to_string())?;
     let wrapped = e2e::hex(&sealed_key);
-    let sealed = e2e::hex(&e2e::seal_session_index(rotated.current(), &raw, &serde_json::to_vec(index).expect("json")));
+    let sealed = e2e::hex(&e2e::seal_session_index(
+        rotated.current(),
+        &raw,
+        &serde_json::to_vec(index).expect("json"),
+    ));
     o.api
         .put_sync_session(&o.session, &wrapped, Some((&e2e::hex(&signature), &o.device.to_string())), Some(&sealed), Some(token))
         .map_err(|e| format!("session {} is sealed under user key generation {generation}, from before a device was removed, and the registry refused its new key ({e}) — nothing is written under the old one; try again", o.session))?;
@@ -348,21 +448,34 @@ fn rotate_if_behind(o: &Options, keys: SessionKeys, wrapped: String, index: &Ind
 /// ends (R-SYNC-2's one writer). One refused because the workspace has no
 /// paid plan (any more) is not tried again: it says so in `stale`, and the
 /// bridge ends with it at its next sweep.
-fn renew_loop(o: Arc<Options>, held: Arc<Mutex<Held>>, stop: Arc<AtomicBool>, lost: Arc<AtomicBool>, stale: Arc<Mutex<Option<String>>>) {
+fn renew_loop(
+    o: Arc<Options>,
+    held: Arc<Mutex<Held>>,
+    stop: Arc<AtomicBool>,
+    lost: Arc<AtomicBool>,
+    stale: Arc<Mutex<Option<String>>>,
+) {
     let every = renew_every(o.ttl);
     let mut next = Instant::now() + every;
     while !stop.load(Ordering::Relaxed) && !lost.load(Ordering::Relaxed) {
-        std::thread::sleep(Duration::from_millis(100).min(next.saturating_duration_since(Instant::now())));
+        std::thread::sleep(
+            Duration::from_millis(100).min(next.saturating_duration_since(Instant::now())),
+        );
         if Instant::now() < next {
             continue;
         }
         let h = held.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let device = o.device.to_string();
-        let answer = match o.api.renew_lease(&o.session, &device, &h.token, o.ttl, &o.env) {
+        let answer = match o
+            .api
+            .renew_lease(&o.session, &device, &h.token, o.ttl, &o.env)
+        {
             // Never once halted: the halt comes before the lease is given
             // back, so a renewal refused because it was is not taken again.
             Err(_) if stop.load(Ordering::Relaxed) => return,
-            Err(e) if e.code().contains("lease") => o.api.acquire_lease(&o.session, &device, o.ttl, &o.env),
+            Err(e) if e.code().contains("lease") => {
+                o.api.acquire_lease(&o.session, &device, o.ttl, &o.env)
+            }
             other => other,
         };
         match answer {
@@ -380,13 +493,25 @@ fn renew_loop(o: Arc<Options>, held: Arc<Mutex<Held>>, stop: Arc<AtomicBool>, lo
             Err(e) if e.code() == "lease_held" => lost.store(true, Ordering::Relaxed),
             Err(e) if e.code() == "sync_requires_paid_plan" => {
                 // The first reason to stop stands (the list thread's too).
-                stale.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(|| format!("the registry refused to renew the lease ({}): {}", e.code(), e.fix()));
+                stale
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get_or_insert_with(|| {
+                        format!(
+                            "the registry refused to renew the lease ({}): {}",
+                            e.code(),
+                            e.fix()
+                        )
+                    });
                 return;
             }
             // The lease lapsed and taking it again is refused: this machine
             // is over its limit now, and stays a viewer.
             Err(e) if e.code() == "sync_machine_limit" => {
-                stale.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(|| over_limit(&e));
+                stale
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get_or_insert_with(|| over_limit(&e));
                 return;
             }
             Err(_) => next = Instant::now() + Duration::from_secs(2),
@@ -409,7 +534,9 @@ const GHOST_WAIT: Duration = Duration::from_secs(10);
 /// for `heard`; or it is a ghost, `unacked` batches past the relay's last
 /// ack, the oldest `waited` ago.
 fn link_dead(gap: Duration, heard: Duration, unacked: usize, waited: Option<Duration>) -> bool {
-    gap > DEAD || heard > DEAD || (unacked >= GHOST_UNACKED && waited.is_some_and(|w| w > GHOST_WAIT))
+    gap > DEAD
+        || heard > DEAD
+        || (unacked >= GHOST_UNACKED && waited.is_some_and(|w| w > GHOST_WAIT))
 }
 
 /// How often a running host reads the device list again: the list it
@@ -445,13 +572,23 @@ impl ListEnd {
     /// know to take the session up again under the new list.
     pub fn why(&self, session: &str) -> String {
         match self {
-            ListEnd::Removed => format!("this device was removed from your device list; it stopped hosting session {session}"),
+            ListEnd::Removed => format!(
+                "this device was removed from your device list; it stopped hosting session {session}"
+            ),
             // A removal revokes the device's keys, so this may be one; the
             // key refused is all that is known, and all that is said.
-            ListEnd::KeyRefused => format!("the registry refused this machine's key — it may have been removed from your devices, or signed out; it stopped hosting session {session}"),
-            ListEnd::StartedOver => format!("your device list was started over; it stopped hosting session {session}"),
-            ListEnd::Refused(e) => format!("your device list changed in a way this host does not follow ({e}); it stopped hosting session {session} — host it again"),
-            ListEnd::Moved => format!("{LIST_MOVED}; session {session} is hosted again under the new list"),
+            ListEnd::KeyRefused => format!(
+                "the registry refused this machine's key — it may have been removed from your devices, or signed out; it stopped hosting session {session}"
+            ),
+            ListEnd::StartedOver => {
+                format!("your device list was started over; it stopped hosting session {session}")
+            }
+            ListEnd::Refused(e) => format!(
+                "your device list changed in a way this host does not follow ({e}); it stopped hosting session {session} — host it again"
+            ),
+            ListEnd::Moved => {
+                format!("{LIST_MOVED}; session {session} is hosted again under the new list")
+            }
         }
     }
 }
@@ -476,13 +613,17 @@ pub fn list_news(api: &Client, device: DeviceId, chain: &Chain) -> Result<Option
         // A list that ends before the head held, or holds another entry
         // there, is a new one: a start-over.
         if let Some(h) = &served.head
-            && (h.seq < chain.head().seq || (h.seq == chain.head().seq && e2e::unhex(&h.hash).as_deref() != Some(&chain.head().hash[..])))
+            && (h.seq < chain.head().seq
+                || (h.seq == chain.head().seq
+                    && e2e::unhex(&h.hash).as_deref() != Some(&chain.head().hash[..])))
         {
             return Err(ListEnd::StartedOver);
         }
         let from = next.head().seq;
         for e in served.entries.iter().filter(|e| e.seq > from) {
-            let entry = e2e::unhex(&e.entry).zip(e2e::unhex(&e.signatures)).ok_or_else(|| refused("an entry is not hex".into()))?;
+            let entry = e2e::unhex(&e.entry)
+                .zip(e2e::unhex(&e.signatures))
+                .ok_or_else(|| refused("an entry is not hex".into()))?;
             let signed = SignedEntry::from_parts(entry.0, &entry.1).map_err(|e| refused(e.0))?;
             next = next.extend(&signed).map_err(|e| refused(e.0))?;
         }
@@ -511,7 +652,9 @@ fn list_loop(o: Arc<Options>, stop: Arc<AtomicBool>, stale: Arc<Mutex<Option<Str
     let mut chain = o.chain.clone();
     let mut next = Instant::now() + LIST_EVERY;
     while !stop.load(Ordering::Relaxed) {
-        std::thread::sleep(Duration::from_millis(100).min(next.saturating_duration_since(Instant::now())));
+        std::thread::sleep(
+            Duration::from_millis(100).min(next.saturating_duration_since(Instant::now())),
+        );
         if Instant::now() < next {
             continue;
         }
@@ -520,7 +663,10 @@ fn list_loop(o: Arc<Options>, stop: Arc<AtomicBool>, stale: Arc<Mutex<Option<Str
             Ok(Some(longer)) => chain = longer,
             Ok(None) => {}
             Err(end) => {
-                stale.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(end.why(&o.session));
+                stale
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get_or_insert(end.why(&o.session));
                 return;
             }
         }
@@ -563,11 +709,20 @@ fn say_limited(e: &str) {
     let mut said = LIMITED_SAID.lock().unwrap_or_else(|e| e.into_inner());
     if said.is_none_or(|at| at.elapsed() >= LIMITED) {
         *said = Some(Instant::now());
-        eprintln!("gruntas: the registry is limiting this machine's writes for a moment ({e}); the sessions' chunks are kept and put again in {} s", LIMITED.as_secs());
+        eprintln!(
+            "gruntas: the registry is limiting this machine's writes for a moment ({e}); the sessions' chunks are kept and put again in {} s",
+            LIMITED.as_secs()
+        );
     }
 }
 
-fn writer_loop(mut w: Writer, held: Arc<Mutex<Held>>, rx: std::sync::mpsc::Receiver<Write>, heads: mpsc::UnboundedSender<store::Head>, lost: Arc<AtomicBool>) {
+fn writer_loop(
+    mut w: Writer,
+    held: Arc<Mutex<Held>>,
+    rx: std::sync::mpsc::Receiver<Write>,
+    heads: mpsc::UnboundedSender<store::Head>,
+    lost: Arc<AtomicBool>,
+) {
     // Until when the registry asked to be left alone (`LIMITED`), and
     // whether a flush was put off meanwhile: owed as a staged chunk is.
     let mut quiet: Option<Instant> = None;
@@ -626,7 +781,9 @@ fn writer_loop(mut w: Writer, held: Arc<Mutex<Held>>, rx: std::sync::mpsc::Recei
                     // Each of these flushes first: through, nothing put off
                     // is left. What was owed is put again, the same chunk
                     // under the same index.
-                    (Ok(()), Some(Write::Checkpoint(tree))) => w.checkpoint(tree, &h.token).inspect(|()| put_off = false),
+                    (Ok(()), Some(Write::Checkpoint(tree))) => {
+                        w.checkpoint(tree, &h.token).inspect(|()| put_off = false)
+                    }
                     (Ok(()), Some(Write::Handoff(tree, done))) => {
                         let r = w.checkpoint(tree, &h.token).inspect(|()| put_off = false);
                         let _ = done.send(r.clone());
@@ -646,7 +803,9 @@ fn writer_loop(mut w: Writer, held: Arc<Mutex<Held>>, rx: std::sync::mpsc::Recei
                 say_limited(&e);
                 quiet = Some(Instant::now() + LIMITED);
             }
-            Err(e) => eprintln!("gruntas: a chunk of the session could not be written yet ({e}); it is kept and put again"),
+            Err(e) => eprintln!(
+                "gruntas: a chunk of the session could not be written yet ({e}); it is kept and put again"
+            ),
             Ok(()) => {}
         }
         if let Some(head) = w.head() {
@@ -657,7 +816,11 @@ fn writer_loop(mut w: Writer, held: Arc<Mutex<Held>>, rx: std::sync::mpsc::Recei
     // registry asks to be left alone, so a stop is not held up waiting on
     // it. What is still not stored the next bridge of the session writes,
     // from the daemon's log, when its next turn takes it up.
-    let tries = if quiet.is_some_and(|until| Instant::now() < until) { 1 } else { 3 };
+    let tries = if quiet.is_some_and(|until| Instant::now() < until) {
+        1
+    } else {
+        3
+    };
     for _ in 0..tries {
         if !(w.owes() || put_off) || lost.load(Ordering::Relaxed) {
             break;
@@ -686,8 +849,12 @@ fn writer_loop(mut w: Writer, held: Arc<Mutex<Held>>, rx: std::sync::mpsc::Recei
 /// child is steered or prompted by nobody but the host.
 fn for_this_session(c: &Command, session: &str, is_child: impl Fn(&str) -> bool) -> bool {
     match c {
-        Command::Prompt { session_id, .. } | Command::PutImage { session_id, .. } => session_id.as_deref() == Some(session),
-        Command::Interrupt { session_id, .. } | Command::Approve { session_id, .. } => session_id == session || is_child(session_id),
+        Command::Prompt { session_id, .. } | Command::PutImage { session_id, .. } => {
+            session_id.as_deref() == Some(session)
+        }
+        Command::Interrupt { session_id, .. } | Command::Approve { session_id, .. } => {
+            session_id == session || is_child(session_id)
+        }
         Command::Steer { session_id, .. } => session_id == session,
         Command::SwitchModel { session_id, .. } => session_id.as_deref() == Some(session),
         _ => false,
@@ -708,7 +875,9 @@ const OTHERS_AGAIN: Duration = Duration::from_secs(10);
 /// the bridge itself — a daemon that does not count — is taken as yes: the
 /// bridge never denies on a guess.
 fn others_in(status: Option<&crate::protocol::HostStatus>, session: &str) -> bool {
-    status.and_then(|s| s.sessions.iter().find(|s| s.session_id == session)).is_none_or(|s| s.answering != 1)
+    status
+        .and_then(|s| s.sessions.iter().find(|s| s.session_id == session))
+        .is_none_or(|s| s.answering != 1)
 }
 
 /// The requests the bridge denies by itself (`deny_late`): of a turn a
@@ -721,9 +890,25 @@ fn others_in(status: Option<&crate::protocol::HostStatus>, session: &str) -> boo
 /// bridge answering the session's approvals (`!others`) — the terminal
 /// that started a turn went away — every such request is denied, whoever
 /// started its turn: nobody is left to answer it.
-fn late<'a>(approvals: &'a BTreeMap<String, (ApprovalRequest, Instant)>, turns: &HashSet<String>, (children, current): (&HashMap<String, String>, Option<&str>), alone: bool, others: bool, waited: impl Fn(Instant) -> bool) -> Vec<&'a ApprovalRequest> {
-    let remote = |r: &ApprovalRequest| turns.contains(&r.turn_id) || children.get(&r.session_id).is_some_and(|t| turns.contains(t) && current == Some(t.as_str()));
-    approvals.values().filter(|(r, t)| alone && waited(*t) && (remote(r) || !others)).map(|(r, _)| r).collect()
+fn late<'a>(
+    approvals: &'a BTreeMap<String, (ApprovalRequest, Instant)>,
+    turns: &HashSet<String>,
+    (children, current): (&HashMap<String, String>, Option<&str>),
+    alone: bool,
+    others: bool,
+    waited: impl Fn(Instant) -> bool,
+) -> Vec<&'a ApprovalRequest> {
+    let remote = |r: &ApprovalRequest| {
+        turns.contains(&r.turn_id)
+            || children
+                .get(&r.session_id)
+                .is_some_and(|t| turns.contains(t) && current == Some(t.as_str()))
+    };
+    approvals
+        .values()
+        .filter(|(r, t)| alone && waited(*t) && (remote(r) || !others))
+        .map(|(r, _)| r)
+        .collect()
 }
 
 /// The child an event names as `session`'s own: its `subagent.started`,
@@ -734,7 +919,10 @@ fn late<'a>(approvals: &'a BTreeMap<String, (ApprovalRequest, Instant)>, turns: 
 /// word.
 fn child_of<'a>(e: &'a crate::protocol::LogEvent, session: &str) -> Option<&'a str> {
     match &e.body {
-        LogBody::SubagentStarted { subagent_session_id, .. } if e.session_id == session => Some(subagent_session_id),
+        LogBody::SubagentStarted {
+            subagent_session_id,
+            ..
+        } if e.session_id == session => Some(subagent_session_id),
         _ => None,
     }
 }
@@ -750,10 +938,17 @@ fn parent_here(sessions: &std::path::Path, child: &str, session: &str) -> bool {
     if !crate::log::valid_id(child) {
         return false;
     }
-    let Ok(f) = std::fs::File::open(sessions.join(child).join(crate::log::EVENTS_FILE)) else { return false };
-    let Some(Ok(first)) = std::io::BufReader::new(f).lines().next() else { return false };
+    let Ok(f) = std::fs::File::open(sessions.join(child).join(crate::log::EVENTS_FILE)) else {
+        return false;
+    };
+    let Some(Ok(first)) = std::io::BufReader::new(f).lines().next() else {
+        return false;
+    };
     match serde_json::from_str::<crate::protocol::LogEvent>(&first) {
-        Ok(e) => e.session_id == child && matches!(e.body, LogBody::SessionStarted { parent_session_id: Some(ref p), .. } if p == session),
+        Ok(e) => {
+            e.session_id == child
+                && matches!(e.body, LogBody::SessionStarted { parent_session_id: Some(ref p), .. } if p == session)
+        }
         Err(_) => false,
     }
 }
@@ -769,18 +964,49 @@ fn parent_here(sessions: &std::path::Path, child: &str, session: &str) -> bool {
 /// person's choice for their own turns, and a remote turn never runs looser
 /// than `default`. `plan`, which asks more, is kept.
 fn under_session_settings(c: Command, mode: PermissionMode) -> Command {
-    let mode = if mode == PermissionMode::Plan { PermissionMode::Plan } else { PermissionMode::Default };
+    let mode = if mode == PermissionMode::Plan {
+        PermissionMode::Plan
+    } else {
+        PermissionMode::Default
+    };
     match c {
         // The origin is the sender's and stays, and so does a fence, which
         // only holds the session tighter; the rest of what the sender chose does not.
-        Command::Prompt { session_id, text, images, model, fenced, origin, .. } => Command::Prompt { session_id, text, images, model, permission_mode: mode, toolset: None, effort: None, rollover: None, budget: None, attendance: None, fenced, origin },
+        Command::Prompt {
+            session_id,
+            text,
+            images,
+            model,
+            fenced,
+            origin,
+            ..
+        } => Command::Prompt {
+            session_id,
+            text,
+            images,
+            model,
+            permission_mode: mode,
+            toolset: None,
+            effort: None,
+            rollover: None,
+            budget: None,
+            attendance: None,
+            fenced,
+            origin,
+        },
         other => other,
     }
 }
 
 fn worktree(cwd: &str) -> Option<String> {
-    let out = gruntas_api::git::query(std::path::Path::new(cwd)).ok()?.args(["rev-parse", "HEAD"]).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    let out = gruntas_api::git::query(std::path::Path::new(cwd))
+        .ok()?
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 /// A handle on a running bridge: `checkpoint` cuts one on demand, `stop`
@@ -799,7 +1025,12 @@ const PAGE: usize = 256;
 
 /// Runs the bridge until `stop`. `daemon` is a client of the daemon that
 /// says it answers approvals.
-pub async fn run(o: Options, daemon: Arc<Daemon>, stop: watch::Receiver<bool>, on_demand: mpsc::UnboundedReceiver<()>) -> Result<(), String> {
+pub async fn run(
+    o: Options,
+    daemon: Arc<Daemon>,
+    stop: watch::Receiver<bool>,
+    on_demand: mpsc::UnboundedReceiver<()>,
+) -> Result<(), String> {
     let o = Arc::new(o);
     // Stopped before it began (the automatic sync's supervisor lets a
     // starting bridge go when its directory opts out): nothing is sent.
@@ -812,7 +1043,9 @@ pub async fn run(o: Options, daemon: Arc<Daemon>, stop: watch::Receiver<bool>, o
     // every other session's stream.
     let taken = {
         let o = o.clone();
-        tokio::task::spawn_blocking(move || take(&o).map(|t| (t, worktree(&o.cwd)))).await.map_err(|e| e.to_string())??
+        tokio::task::spawn_blocking(move || take(&o).map(|t| (t, worktree(&o.cwd))))
+            .await
+            .map_err(|e| e.to_string())??
     };
     let ((key, writer, held), commit) = taken;
     let held = Arc::new(Mutex::new(held));
@@ -829,7 +1062,13 @@ pub async fn run(o: Options, daemon: Arc<Daemon>, stop: watch::Receiver<bool>, o
     // bridge reads it itself.
     let stale = o.stale.clone().unwrap_or_default();
     {
-        let (o, held, halt, lost, stale) = (o.clone(), held.clone(), halt.clone(), lost.clone(), stale.clone());
+        let (o, held, halt, lost, stale) = (
+            o.clone(),
+            held.clone(),
+            halt.clone(),
+            lost.clone(),
+            stale.clone(),
+        );
         std::thread::spawn(move || renew_loop(o, held, halt, lost, stale));
     }
     if o.stale.is_none() {
@@ -868,9 +1107,15 @@ pub async fn run(o: Options, daemon: Arc<Daemon>, stop: watch::Receiver<bool>, o
     // Off the runtime too: it asks tailscaled and binds listeners.
     let listening = {
         let o = o.clone();
-        tokio::task::spawn_blocking(move || listen_direct(&o)).await.ok().flatten()
+        tokio::task::spawn_blocking(move || listen_direct(&o))
+            .await
+            .ok()
+            .flatten()
     };
-    let candidates = listening.as_ref().map(|l| l.candidates.clone()).unwrap_or_default();
+    let candidates = listening
+        .as_ref()
+        .map(|l| l.candidates.clone())
+        .unwrap_or_default();
     let (answers_tx, answers) = mpsc::unbounded_channel::<(u64, Answer)>();
     let mut h = Hosting {
         o: o.clone(),
@@ -914,7 +1159,10 @@ pub async fn run(o: Options, daemon: Arc<Daemon>, stop: watch::Receiver<bool>, o
         ws: None,
         heard: Instant::now(),
         retry: Instant::now(),
-        rejoin_rng: std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), &o.session),
+        rejoin_rng: std::hash::BuildHasher::hash_one(
+            &std::collections::hash_map::RandomState::new(),
+            &o.session,
+        ),
         unjoined: None,
         listening,
         candidates,
@@ -928,10 +1176,20 @@ pub async fn run(o: Options, daemon: Arc<Daemon>, stop: watch::Receiver<bool>, o
         viewed: false,
     };
     // The loop's end, however it comes, stops the bridge the one way.
-    let ended = h.serve(Inbox { lines, heads, answers, on_demand, stop }).await;
+    let ended = h
+        .serve(Inbox {
+            lines,
+            heads,
+            answers,
+            on_demand,
+            stop,
+        })
+        .await;
     // Stopped as its owner asked, with its lease its own to give back: the
     // owner may park its relay link (ticket 116).
-    let park = (ended.is_ok() && !lost.load(Ordering::Relaxed)).then(|| o.supervised.as_ref().map(|s| s.park.clone())).flatten();
+    let park = (ended.is_ok() && !lost.load(Ordering::Relaxed))
+        .then(|| o.supervised.as_ref().map(|s| s.park.clone()))
+        .flatten();
     if let Some((ws, viewed)) = h.stop(&halt, writing).await
         && let Some(slot) = park
     {
@@ -943,7 +1201,11 @@ pub async fn run(o: Options, daemon: Arc<Daemon>, stop: watch::Receiver<bool>, o
 /// The direct listener, when tailscaled gives this machine an address:
 /// a second uplink, sent every batch the relay is, never in its place.
 fn listen_direct(o: &Options) -> Option<super::direct::Listening> {
-    match o.direct.as_ref().map(|c| super::direct::listen(c, crate::daemon::ws::uuid(&o.session), o.device)) {
+    match o
+        .direct
+        .as_ref()
+        .map(|c| super::direct::listen(c, crate::daemon::ws::uuid(&o.session), o.device))
+    {
         Some(Ok(l)) => Some(l),
         Some(Err(e)) => {
             eprintln!("gruntas: no direct path ({e}); the session goes by the relay");
@@ -1086,7 +1348,9 @@ impl Hosting {
             }
             let stored = self.stored.contains(&e.id);
             if !stored {
-                let _ = self.jobs.send(Write::Event(serde_json::to_value(e).expect("json")));
+                let _ = self
+                    .jobs
+                    .send(Write::Event(serde_json::to_value(e).expect("json")));
             }
             if let Some(child) = child_of(e, &self.o.session) {
                 self.children.insert(child.to_string());
@@ -1109,7 +1373,11 @@ impl Hosting {
                         self.pack_result(e);
                     }
                 }
-                LogBody::TurnStarted { permission_mode, turn_id, .. } if own => {
+                LogBody::TurnStarted {
+                    permission_mode,
+                    turn_id,
+                    ..
+                } if own => {
                     self.mode = *permission_mode;
                     self.current_turn = (!stored).then(|| turn_id.clone());
                     // A turn the log already held, with no end, ended with
@@ -1122,7 +1390,8 @@ impl Hosting {
         }
         match &line {
             StreamLine::Live(LiveEvent::ApprovalRequested(r)) => {
-                self.approvals.insert(r.request_id.clone(), (r.clone(), Instant::now()));
+                self.approvals
+                    .insert(r.request_id.clone(), (r.clone(), Instant::now()));
             }
             StreamLine::Live(LiveEvent::ApprovalResolved { request_id, .. }) => {
                 self.approvals.remove(request_id);
@@ -1163,7 +1432,12 @@ impl Hosting {
         }
         if let Some(path) = p.discard {
             tokio::task::spawn_blocking(move || {
-                if stored.recv_timeout(Duration::from_secs(120)).is_ok_and(|r| r.is_ok()) && let Some(root) = gruntas_api::home::worktrees_root(&gruntas_api::home::process_env) {
+                if stored
+                    .recv_timeout(Duration::from_secs(120))
+                    .is_ok_and(|r| r.is_ok())
+                    && let Some(root) =
+                        gruntas_api::home::worktrees_root(&gruntas_api::home::process_env)
+                {
                     discard_worktree(&root, &path);
                 }
             });
@@ -1172,13 +1446,28 @@ impl Hosting {
 
     /// The lines waiting, sealed as one batch and sent up both uplinks.
     async fn send_batch(&mut self) -> Result<(), String> {
-        let body = serde_json::to_vec(&Batch { lines: std::mem::take(&mut self.waiting), head: self.head }).expect("json");
+        let body = serde_json::to_vec(&Batch {
+            lines: std::mem::take(&mut self.waiting),
+            head: self.head,
+        })
+        .expect("json");
         let sealed = self.link.batch(&body, false).map_err(|e| e.to_string())?;
         self.kept.push_back((self.link.last_seq(), sealed.clone()));
-        if self.kept.len() > self.o.keep.max(1) { self.kept.pop_front(); }
+        if self.kept.len() > self.o.keep.max(1) {
+            self.kept.pop_front();
+        }
         self.unacked_since.get_or_insert_with(Instant::now);
-        if let Some(w) = self.dws.as_mut() && !super::send(w, sealed.clone()).await { self.dws = None; self.dretry = Instant::now() + Duration::from_secs(1); }
-        if let Some(w) = self.ws.as_mut() && !super::send(w, sealed).await { self.let_go(false); }
+        if let Some(w) = self.dws.as_mut()
+            && !super::send(w, sealed.clone()).await
+        {
+            self.dws = None;
+            self.dretry = Instant::now() + Duration::from_secs(1);
+        }
+        if let Some(w) = self.ws.as_mut()
+            && !super::send(w, sealed).await
+        {
+            self.let_go(false);
+        }
         Ok(())
     }
 
@@ -1203,12 +1492,28 @@ impl Hosting {
                 }
             }
         }
-        if let Answer::Ack { id, .. } = &a && !id.is_empty() && !self.refused_moving.remove(id) {
-            if let Some(now) = self.running.remove(id) { to = now; }
+        if let Answer::Ack { id, .. } = &a
+            && !id.is_empty()
+            && !self.refused_moving.remove(id)
+        {
+            if let Some(now) = self.running.remove(id) {
+                to = now;
+            }
             self.remember(id, &a);
         }
-        let sock = if to >= super::direct::FIRST_LINK { &mut self.dws } else { &mut self.ws };
-        if let Some(w) = sock.as_mut() && let Ok(b) = self.link.to_viewer(to, &serde_json::to_vec(&a).expect("json"), false) && !super::send(w, b).await { *sock = None; }
+        let sock = if to >= super::direct::FIRST_LINK {
+            &mut self.dws
+        } else {
+            &mut self.ws
+        };
+        if let Some(w) = sock.as_mut()
+            && let Ok(b) = self
+                .link
+                .to_viewer(to, &serde_json::to_vec(&a).expect("json"), false)
+            && !super::send(w, b).await
+        {
+            *sock = None;
+        }
     }
 
     /// A command's ack, for a command sent again: bounded, the oldest let
@@ -1216,7 +1521,11 @@ impl Hosting {
     fn remember(&mut self, id: &str, a: &Answer) {
         if self.done.insert(id.to_string(), a.clone()).is_none() {
             self.done_order.push_back(id.to_string());
-            if self.done_order.len() > REMEMBERED && let Some(old) = self.done_order.pop_front() { self.done.remove(&old); }
+            if self.done_order.len() > REMEMBERED
+                && let Some(old) = self.done_order.pop_front()
+            {
+                self.done.remove(&old);
+            }
         }
     }
 
@@ -1230,10 +1539,18 @@ impl Hosting {
         if let Some(at) = self.handed_at
             && at.elapsed() > HANDED_GRACE
         {
-            return Err(self.moved.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_else(|| format!("{HANDED_OVER} session {}", self.o.session)));
+            return Err(self
+                .moved
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+                .unwrap_or_else(|| format!("{HANDED_OVER} session {}", self.o.session)));
         }
         if self.lost.load(Ordering::Relaxed) && !self.handing && self.handed_at.is_none() {
-            return Err(format!("{LEASE_LOST} {}'s lease now; this machine stopped syncing it", self.o.session));
+            return Err(format!(
+                "{LEASE_LOST} {}'s lease now; this machine stopped syncing it",
+                self.o.session
+            ));
         }
         // The daemon let this client go (it exited, or dropped a client
         // that read nothing): nothing more of the session reaches the bridge,
@@ -1242,7 +1559,10 @@ impl Hosting {
         // never across a handoff, which needs no daemon and ends its own way.
         if self.daemon.closed() && !self.handing && self.handed_at.is_none() {
             if self.daemon_gone {
-                return Err(format!("the host daemon closed its connection; this machine stopped syncing session {}", self.o.session));
+                return Err(format!(
+                    "the host daemon closed its connection; this machine stopped syncing session {}",
+                    self.o.session
+                ));
             }
             self.daemon_gone = true;
         }
@@ -1252,25 +1572,58 @@ impl Hosting {
         // Each uplink speaks for its own links only: a viewer on the
         // direct path is not one the relay could have named, nor the
         // other way round.
-        if let Some((here, since)) = &self.present && since.elapsed() > Duration::from_secs(1) {
-            for l in self.link.links() { if l < super::direct::FIRST_LINK && !here.contains(&l) { self.link.forget(l); } }
+        if let Some((here, since)) = &self.present
+            && since.elapsed() > Duration::from_secs(1)
+        {
+            for l in self.link.links() {
+                if l < super::direct::FIRST_LINK && !here.contains(&l) {
+                    self.link.forget(l);
+                }
+            }
             self.present = None;
         }
-        if let Some((here, since)) = &self.dpresent && since.elapsed() > Duration::from_secs(1) {
-            for l in self.link.links() { if l >= super::direct::FIRST_LINK && !here.contains(&l) { self.link.forget(l); } }
+        if let Some((here, since)) = &self.dpresent
+            && since.elapsed() > Duration::from_secs(1)
+        {
+            for l in self.link.links() {
+                if l >= super::direct::FIRST_LINK && !here.contains(&l) {
+                    self.link.forget(l);
+                }
+            }
             self.dpresent = None;
         }
-        if self.link.viewers().is_empty() { self.alone_since.get_or_insert_with(Instant::now); } else { self.alone_since = None; }
+        if self.link.viewers().is_empty() {
+            self.alone_since.get_or_insert_with(Instant::now);
+        } else {
+            self.alone_since = None;
+        }
         self.report_viewers();
         // However the host's link to its listener went, nothing is said
         // until it is back (`join_direct`).
-        if self.dws.is_none() { self.unreached.direct_down(); }
+        if self.dws.is_none() {
+            self.unreached.direct_down();
+        }
         let same_user = self.o.direct.as_ref().is_some_and(|c| c.same_user);
         // Nor while the relay link is down: a viewer that left meanwhile
         // is known only once the relay's replay leaves it out.
-        let due = if self.ws.is_some() { self.unreached.due(Instant::now()) } else { Vec::new() };
+        let due = if self.ws.is_some() {
+            self.unreached.due(Instant::now())
+        } else {
+            Vec::new()
+        };
         for d in due {
-            eprintln!("{}", super::direct::unreached_line(&self.o.session, &d, &self.listening.as_ref().map_or_else(|| self.candidates.clone(), |l| l.candidates_now()), same_user));
+            eprintln!(
+                "{}",
+                super::direct::unreached_line(
+                    &self.o.session,
+                    &d,
+                    &self
+                        .listening
+                        .as_ref()
+                        .map_or_else(|| self.candidates.clone(), |l| l.candidates_now()),
+                    same_user
+                )
+            );
         }
         self.deny_late().await;
         Ok(())
@@ -1305,12 +1658,38 @@ impl Hosting {
             self.others_asked = None;
             self.nobody_since.get_or_insert_with(Instant::now).elapsed() < again
         };
-        let turns = self.remote_turns.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let late: Vec<ApprovalRequest> = late(&self.approvals, &turns, (&self.child_turns, self.current_turn.as_deref()), alone, others, |t| t.elapsed() > wait).into_iter().cloned().collect();
+        let turns = self
+            .remote_turns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let late: Vec<ApprovalRequest> = late(
+            &self.approvals,
+            &turns,
+            (&self.child_turns, self.current_turn.as_deref()),
+            alone,
+            others,
+            |t| t.elapsed() > wait,
+        )
+        .into_iter()
+        .cloned()
+        .collect();
         for r in late {
             self.approvals.remove(&r.request_id);
             let (tx, _) = mpsc::channel(1);
-            let _ = self.daemon.execute(Command::Approve { session_id: r.session_id, request_id: r.request_id, decision: ApprovalDecision::Deny, answers: Vec::new(), origin: None }, tx).await;
+            let _ = self
+                .daemon
+                .execute(
+                    Command::Approve {
+                        session_id: r.session_id,
+                        request_id: r.request_id,
+                        decision: ApprovalDecision::Deny,
+                        answers: Vec::new(),
+                        origin: None,
+                    },
+                    tx,
+                )
+                .await;
         }
     }
 
@@ -1321,7 +1700,9 @@ impl Hosting {
         let viewed = !self.link.viewers().is_empty();
         if viewed != self.viewed {
             self.viewed = viewed;
-            if let Some(s) = &self.o.supervised { (s.viewers)(viewed); }
+            if let Some(s) = &self.o.supervised {
+                (s.viewers)(viewed);
+            }
         }
     }
 
@@ -1347,8 +1728,17 @@ impl Hosting {
         let gap = beaten.elapsed();
         *beaten = Instant::now();
         let waited = self.unacked_since.map(|t| t.elapsed());
-        if let Some(w) = self.ws.as_mut() && (link_dead(gap, self.heard.elapsed(), self.kept.len(), waited) || !super::ping(w).await) { self.let_go(false); }
-        if let Some(w) = self.dws.as_mut() && (link_dead(gap, self.dheard.elapsed(), 0, None) || !super::ping(w).await) { self.dws = None; }
+        if let Some(w) = self.ws.as_mut()
+            && (link_dead(gap, self.heard.elapsed(), self.kept.len(), waited)
+                || !super::ping(w).await)
+        {
+            self.let_go(false);
+        }
+        if let Some(w) = self.dws.as_mut()
+            && (link_dead(gap, self.dheard.elapsed(), 0, None) || !super::ping(w).await)
+        {
+            self.dws = None;
+        }
     }
 
     /// Joins the direct listener again.
@@ -1357,7 +1747,11 @@ impl Hosting {
         // however it was lost: none of them is here to answer, so a
         // remote turn's approval is denied after `APPROVAL_WAIT`
         // rather than waiting on a chain nobody holds.
-        for l in self.link.links() { if l >= super::direct::FIRST_LINK { self.link.forget(l); } }
+        for l in self.link.links() {
+            if l >= super::direct::FIRST_LINK {
+                self.link.forget(l);
+            }
+        }
         self.dpresent = None;
         // The direct listener, joined as the relay is: the same
         // ticket, the same stream. What the relay has not yet
@@ -1366,11 +1760,29 @@ impl Hosting {
         let ticket = self.held.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let dial = self.listening.as_ref().expect("listening").dial.clone();
         let o = &self.o;
-        let j = Join { relay: &dial, session: &o.session, env: &o.env, ticket: &ticket.ticket, device: o.device, signing: &o.signing, role: e2e::RELAY_ROLE_HOST, extra: json!({"fence": ticket.fence, "stream": e2e::hex(&self.link.stream())}) };
+        let j = Join {
+            relay: &dial,
+            session: &o.session,
+            env: &o.env,
+            ticket: &ticket.ticket,
+            device: o.device,
+            signing: &o.signing,
+            role: e2e::RELAY_ROLE_HOST,
+            extra: json!({"fence": ticket.fence, "stream": e2e::hex(&self.link.stream())}),
+        };
         self.dretry = Instant::now() + Duration::from_secs(2);
-        if let Ok((mut w, joined)) = super::join(j).await && self.link.continues_after(joined["seq"].as_u64().unwrap_or(0)) {
+        if let Ok((mut w, joined)) = super::join(j).await
+            && self
+                .link
+                .continues_after(joined["seq"].as_u64().unwrap_or(0))
+        {
             let at = joined["seq"].as_u64().unwrap_or(0);
-            if self.resend(&mut w, at).await { self.dws = Some(w); self.dheard = Instant::now(); self.dpresent = Some((HashSet::new(), Instant::now())); self.unreached.direct_up(Instant::now()); }
+            if self.resend(&mut w, at).await {
+                self.dws = Some(w);
+                self.dheard = Instant::now();
+                self.dpresent = Some((HashSet::new(), Instant::now()));
+                self.unreached.direct_up(Instant::now());
+            }
         }
     }
 
@@ -1378,7 +1790,16 @@ impl Hosting {
     async fn join_relay(&mut self) {
         let ticket = self.held.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let o = &self.o;
-        let j = Join { relay: &o.relay, session: &o.session, env: &o.env, ticket: &ticket.ticket, device: o.device, signing: &o.signing, role: e2e::RELAY_ROLE_HOST, extra: json!({"fence": ticket.fence, "stream": e2e::hex(&self.link.stream())}) };
+        let j = Join {
+            relay: &o.relay,
+            session: &o.session,
+            env: &o.env,
+            ticket: &ticket.ticket,
+            device: o.device,
+            signing: &o.signing,
+            role: e2e::RELAY_ROLE_HOST,
+            extra: json!({"fence": ticket.fence, "stream": e2e::hex(&self.link.stream())}),
+        };
         match super::join(j).await {
             Ok((mut w, joined)) => {
                 let at = joined["seq"].as_u64().unwrap_or(0);
@@ -1388,7 +1809,9 @@ impl Hosting {
                 // start another. Nothing is lost with the old one's
                 // batches: every viewer is told `resync`, joins again,
                 // and asks the host for the logged events it lacks.
-                if !self.link.continues_after(at) || (at > 0 && self.kept.front().is_some_and(|(s, _)| *s > at + 1)) {
+                if !self.link.continues_after(at)
+                    || (at > 0 && self.kept.front().is_some_and(|(s, _)| *s > at + 1))
+                {
                     self.link = HostLink::new(self.key.current(), self.raw);
                     self.kept.clear();
                     drop(w);
@@ -1402,7 +1825,9 @@ impl Hosting {
                     // What the relay says it holds is as good as acked:
                     // what `kept` still counts is only what went out on
                     // this link, which the relay's ack count starts from.
-                    while self.kept.front().is_some_and(|(s, _)| *s <= at) { self.kept.pop_front(); }
+                    while self.kept.front().is_some_and(|(s, _)| *s <= at) {
+                        self.kept.pop_front();
+                    }
                     self.unacked_since = (!self.kept.is_empty()).then(Instant::now);
                     self.present = Some((HashSet::new(), Instant::now()));
                     // Who is on the relay is said again by its replay; a
@@ -1414,7 +1839,10 @@ impl Hosting {
             }
             Err(e) => {
                 if self.unjoined.as_deref() != Some(e.as_str()) {
-                    eprintln!("gruntas: session {} is not on the relay {}: {e}; trying again every second or two", self.o.session, self.o.relay);
+                    eprintln!(
+                        "gruntas: session {} is not on the relay {}: {e}; trying again every second or two",
+                        self.o.session, self.o.relay
+                    );
                     self.unjoined = Some(e);
                 }
                 self.retry = Instant::now() + rejoin_wait(&mut self.rejoin_rng);
@@ -1426,7 +1854,9 @@ impl Hosting {
     /// one could not be sent.
     async fn resend(&self, w: &mut super::Ws, at: u64) -> bool {
         for (_, b) in self.kept.iter().filter(|(s, _)| *s > at) {
-            if !super::send(w, b.clone()).await { return false; }
+            if !super::send(w, b.clone()).await {
+                return false;
+            }
         }
         true
     }
@@ -1434,12 +1864,22 @@ impl Hosting {
     /// Lets an uplink go, to be joined again in a second, the relay's in
     /// one or two (`rejoin_wait`).
     fn let_go(&mut self, direct: bool) {
-        if direct { self.dws = None; self.dretry = Instant::now() + Duration::from_secs(1); } else { self.ws = None; self.retry = Instant::now() + rejoin_wait(&mut self.rejoin_rng); }
+        if direct {
+            self.dws = None;
+            self.dretry = Instant::now() + Duration::from_secs(1);
+        } else {
+            self.ws = None;
+            self.retry = Instant::now() + rejoin_wait(&mut self.rejoin_rng);
+        }
     }
 
     /// What came on an uplink.
     async fn inbound(&mut self, direct: bool, m: In) {
-        if direct { self.dheard = Instant::now(); } else { self.heard = Instant::now(); }
+        if direct {
+            self.dheard = Instant::now();
+        } else {
+            self.heard = Instant::now();
+        }
         match m {
             In::Closed => self.let_go(direct),
             In::Alive => {}
@@ -1449,7 +1889,11 @@ impl Hosting {
             // the link is let go here, and joined again, rather than kept as a
             // host connection the relay no longer counts.
             In::Control(v) if v["type"] == "error" => {
-                let why = format!("the relay let this host's link go: {} — {}; joining again", v["code"].as_str().unwrap_or("?"), v["message"].as_str().unwrap_or(""));
+                let why = format!(
+                    "the relay let this host's link go: {} — {}; joining again",
+                    v["code"].as_str().unwrap_or("?"),
+                    v["message"].as_str().unwrap_or("")
+                );
                 if self.unjoined.as_deref() != Some(why.as_str()) {
                     eprintln!("gruntas: session {}: {why}", self.o.session);
                     self.unjoined = Some(why);
@@ -1457,15 +1901,34 @@ impl Hosting {
                 self.let_go(direct);
             }
             In::Control(v) => {
-                if v["type"] == "viewer" && let Some(l) = v["link"].as_u64() {
-                    if v["event"] == "left" { self.link.forget(l); self.link_devices.remove(&l); }
-                    if v["event"] == "joined" && let Some(d) = v["device"].as_str().and_then(DeviceId::parse) { self.link_devices.insert(l, d); }
-                    if v["event"] == "joined" && let Some((here, _)) = if direct { self.dpresent.as_mut() } else { self.present.as_mut() } { here.insert(l); }
+                if v["type"] == "viewer"
+                    && let Some(l) = v["link"].as_u64()
+                {
+                    if v["event"] == "left" {
+                        self.link.forget(l);
+                        self.link_devices.remove(&l);
+                    }
+                    if v["event"] == "joined"
+                        && let Some(d) = v["device"].as_str().and_then(DeviceId::parse)
+                    {
+                        self.link_devices.insert(l, d);
+                    }
+                    if v["event"] == "joined"
+                        && let Some((here, _)) = if direct {
+                            self.dpresent.as_mut()
+                        } else {
+                            self.present.as_mut()
+                        }
+                    {
+                        here.insert(l);
+                    }
                     // The relay names the device; anything that is not an
                     // id is no device to say anything of.
                     if let Some(d) = v["device"].as_str().and_then(DeviceId::parse) {
                         match (v["event"].as_str(), direct) {
-                            (Some("joined"), false) if !self.candidates.is_empty() => self.unreached.relay_joined(l, d, Instant::now()),
+                            (Some("joined"), false) if !self.candidates.is_empty() => {
+                                self.unreached.relay_joined(l, d, Instant::now())
+                            }
                             (Some("left"), false) => self.unreached.relay_left(l),
                             (Some("joined"), true) => self.unreached.direct_joined(d),
                             _ => {}
@@ -1477,7 +1940,9 @@ impl Hosting {
             // is kept for the relay.
             In::Envelope(b) if b[1] == KIND_ACK && !direct => {
                 let upto = u64::from_be_bytes(b[20..28].try_into().expect("eight bytes"));
-                while self.kept.front().is_some_and(|(s, _)| *s <= upto) { self.kept.pop_front(); }
+                while self.kept.front().is_some_and(|(s, _)| *s <= upto) {
+                    self.kept.pop_front();
+                }
                 self.unacked_since = (!self.kept.is_empty()).then(Instant::now);
             }
             In::Envelope(b) if b[1] == KIND_ROUTED => self.routed(direct, &b).await,
@@ -1490,14 +1955,26 @@ impl Hosting {
         let from = u64::from_be_bytes(b[20..28].try_into().expect("eight bytes"));
         match self.link.open(from, &b[HEADER..]) {
             Ok(Inbound::Hello { .. }) => {
-                let body = serde_json::to_vec(&Welcome { head: self.head, approvals: self.approvals.values().map(|(r, _)| r.clone()).collect(), candidates: self.listening.as_ref().map_or_else(|| self.candidates.clone(), |l| l.candidates_now()) }).expect("json");
+                let body = serde_json::to_vec(&Welcome {
+                    head: self.head,
+                    approvals: self.approvals.values().map(|(r, _)| r.clone()).collect(),
+                    candidates: self
+                        .listening
+                        .as_ref()
+                        .map_or_else(|| self.candidates.clone(), |l| l.candidates_now()),
+                })
+                .expect("json");
                 let sealed = self.link.welcome(from, &body);
                 // Welcomed, the link counts as a viewer: said before the
                 // welcome goes, so the owner knows of the viewer by the time
                 // the viewer knows of the host.
                 self.report_viewers();
                 let sock = if direct { &mut self.dws } else { &mut self.ws };
-                if let (Some(w), Ok(sealed)) = (sock.as_mut(), sealed) && !super::send(w, sealed).await { *sock = None; }
+                if let (Some(w), Ok(sealed)) = (sock.as_mut(), sealed)
+                    && !super::send(w, sealed).await
+                {
+                    *sock = None;
+                }
             }
             Ok(Inbound::Frame { body, .. }) => self.frame(from, &body),
             // What does not open is dropped: the relay or a stranger sent it.
@@ -1516,27 +1993,59 @@ impl Hosting {
             Ok(ViewerFrame::Command(r)) if self.done.contains_key(&r.id) => {
                 let _ = self.answers_tx.send((from, self.done[&r.id].clone()));
             }
-            Ok(ViewerFrame::Command(r)) if self.running.contains_key(&r.id) => { self.running.insert(r.id, from); }
+            Ok(ViewerFrame::Command(r)) if self.running.contains_key(&r.id) => {
+                self.running.insert(r.id, from);
+            }
             Ok(ViewerFrame::Command(r)) if self.handing || self.handed_at.is_some() => {
                 self.refused_moving.insert(r.id.clone());
                 let _ = self.answers_tx.send((from, Answer::Ack { id: r.id, error: Some(format!("session {} is moving to another machine; send it there once it has moved", self.o.session)) }));
             }
-            Ok(ViewerFrame::Command(r)) if !for_this_session(&r.command, &self.o.session, |id| self.children.contains(id) && parent_here(&self.o.sessions, id, &self.o.session)) => {
+            Ok(ViewerFrame::Command(r))
+                if !for_this_session(&r.command, &self.o.session, |id| {
+                    self.children.contains(id) && parent_here(&self.o.sessions, id, &self.o.session)
+                }) =>
+            {
                 let _ = self.answers_tx.send((from, Answer::Ack { id: r.id, error: Some(format!("a viewer of session {} may prompt, steer, interrupt, switch the model of or answer an approval of that session, or interrupt or answer an approval of one of its own subagents, and nothing else", self.o.session)) }));
             }
             // A rule for the whole project is written into the
             // host's repository settings: made at the host, not
             // from a viewer, which allows once or for the session.
-            Ok(ViewerFrame::Command(r)) if matches!(r.command, Command::Approve { decision: ApprovalDecision::AllowProject, .. }) => {
+            Ok(ViewerFrame::Command(r))
+                if matches!(
+                    r.command,
+                    Command::Approve {
+                        decision: ApprovalDecision::AllowProject,
+                        ..
+                    }
+                ) =>
+            {
                 let _ = self.answers_tx.send((from, Answer::Ack { id: r.id, error: Some("a viewer allows a call once or for the session; a rule for the project is made on the host".into()) }));
             }
             // The session key let it through; the `steer` setting says
             // whether this origin may steer the target (D4, R-SEC-4).
-            Ok(ViewerFrame::Command(r)) => match crate::steer::check(&r.command, &self.o.sessions) {
-                Ok(()) => self.execute(from, r),
-                Err(why) => { let _ = self.answers_tx.send((from, Answer::Ack { id: r.id, error: Some(why) })); }
-            },
-            Err(e) => { let _ = self.answers_tx.send((from, Answer::Ack { id: String::new(), error: Some(format!("not a frame this host reads: {e}")) })); }
+            Ok(ViewerFrame::Command(r)) => {
+                match crate::steer::check(&r.command, &self.o.sessions) {
+                    Ok(()) => self.execute(from, r),
+                    Err(why) => {
+                        let _ = self.answers_tx.send((
+                            from,
+                            Answer::Ack {
+                                id: r.id,
+                                error: Some(why),
+                            },
+                        ));
+                    }
+                }
+            }
+            Err(e) => {
+                let _ = self.answers_tx.send((
+                    from,
+                    Answer::Ack {
+                        id: String::new(),
+                        error: Some(format!("not a frame this host reads: {e}")),
+                    },
+                ));
+            }
         }
     }
 
@@ -1563,14 +2072,33 @@ impl Hosting {
             }
             return;
         }
-        let refuse = |error: String| (from, Answer::Handoff { id: id.clone(), handed: None, error: Some(error) });
-        let to = DeviceId::parse(&device).filter(|d| *d != self.o.device && self.o.chain.devices().iter().any(|l| l.id() == *d));
+        let refuse = |error: String| {
+            (
+                from,
+                Answer::Handoff {
+                    id: id.clone(),
+                    handed: None,
+                    error: Some(error),
+                },
+            )
+        };
+        let to = DeviceId::parse(&device)
+            .filter(|d| *d != self.o.device && self.o.chain.devices().iter().any(|l| l.id() == *d));
         let refused = match () {
-            _ if to.is_none() => Some(format!("{device} is not another device on your device list")),
+            _ if to.is_none() => Some(format!(
+                "{device} is not another device on your device list"
+            )),
             // Only to the device asking, as the relay names it.
-            _ if self.link_devices.get(&from) != to.as_ref() => Some(format!("a session is handed to the device that asks for it, and this one is not {device}")),
-            _ if self.handing || self.handoff.is_some() => Some("a handoff of this session is under way already".to_string()),
-            _ if self.turn_running || !self.running.is_empty() => Some(format!("session {} is running a turn; take it once the turn ends, or interrupt it first", self.o.session)),
+            _ if self.link_devices.get(&from) != to.as_ref() => Some(format!(
+                "a session is handed to the device that asks for it, and this one is not {device}"
+            )),
+            _ if self.handing || self.handoff.is_some() => {
+                Some("a handoff of this session is under way already".to_string())
+            }
+            _ if self.turn_running || !self.running.is_empty() => Some(format!(
+                "session {} is running a turn; take it once the turn ends, or interrupt it first",
+                self.o.session
+            )),
             _ => None,
         };
         if let Some(why) = refused {
@@ -1581,58 +2109,147 @@ impl Hosting {
         self.handoff = Some((id.clone(), from, None, to.expect("checked")));
         let since = self.log.first().map_or(0, |e| e.time_ms);
         let backend = {
-            let events: Vec<Value> = self.log.iter().filter_map(|e| serde_json::to_value(e).ok()).collect();
+            let events: Vec<Value> = self
+                .log
+                .iter()
+                .filter_map(|e| serde_json::to_value(e).ok())
+                .collect();
             super::handoff::last_backend(&events)
         };
-        let (o, held, jobs, tx, moved_to) = (self.o.clone(), self.held.clone(), self.jobs.clone(), self.answers_tx.clone(), self.moved.clone());
+        let (o, held, jobs, tx, moved_to) = (
+            self.o.clone(),
+            self.held.clone(),
+            self.jobs.clone(),
+            self.answers_tx.clone(),
+            self.moved.clone(),
+        );
         tokio::task::spawn_blocking(move || {
             let run = || -> Result<(super::Handed, String), String> {
                 let (done, wait) = std::sync::mpsc::channel();
-                jobs.send(Write::Handoff(worktree(&o.cwd), done)).map_err(|_| "the session's writer has stopped".to_string())?;
-                wait.recv_timeout(Duration::from_secs(60)).map_err(|_| "the checkpoint was not stored in a minute".to_string())?.map_err(|e| format!("the checkpoint could not be stored ({e})"))?;
-                let transcript = backend.as_ref().map(|(b, id, path)| (b.as_str(), id.as_str(), std::path::Path::new(path.as_str())));
-                let bundle = super::handoff::pack(std::path::Path::new(&o.cwd), &o.session, since, transcript)?;
+                jobs.send(Write::Handoff(worktree(&o.cwd), done))
+                    .map_err(|_| "the session's writer has stopped".to_string())?;
+                wait.recv_timeout(Duration::from_secs(60))
+                    .map_err(|_| "the checkpoint was not stored in a minute".to_string())?
+                    .map_err(|e| format!("the checkpoint could not be stored ({e})"))?;
+                let transcript = backend.as_ref().map(|(b, id, path)| {
+                    (b.as_str(), id.as_str(), std::path::Path::new(path.as_str()))
+                });
+                let bundle = super::handoff::pack(
+                    std::path::Path::new(&o.cwd),
+                    &o.session,
+                    since,
+                    transcript,
+                )?;
                 let key: [u8; 32] = e2e::random();
-                let sealed = e2e::seal_transport(&key, &crate::daemon::ws::uuid(&o.session), &bundle.encode());
+                let sealed = e2e::seal_transport(
+                    &key,
+                    &crate::daemon::ws::uuid(&o.session),
+                    &bundle.encode(),
+                );
                 let token = held.lock().unwrap_or_else(|e| e.into_inner()).token.clone();
-                let t = o.api.put_transport(&o.session, &sealed, &token).map_err(|e| format!("the bundle could not be stored ({}): {}", e.code(), e.fix()))?;
-                let name = o.chain.devices().iter().find(|d| d.id().to_string() == device).map_or(device.clone(), |d| d.name.clone());
-                let lease = o.api.renew_lease(&o.session, &device, &token, o.ttl, &o.env).map_err(|e| {
-                    if e.code() == "sync_machine_limit" {
-                        // The target is over its limit (R-SYNC-17): said
-                        // here, in the host's log, and to the device that
-                        // asked; the session stays here.
-                        let said = format!("{MOVE_REFUSED}{name}: {}", e.fix());
-                        eprintln!("gruntas: {said}");
-                        said
-                    } else {
-                        format!("the registry did not hand the lease over ({}): {}", e.code(), e.fix())
-                    }
-                })?;
-                let handed = super::Handed { transport: t.slug, key: super::handoff::key_hex(&key), token: lease.token, fence: lease.fence, ticket: lease.relay_ticket, from_device: o.device.to_string() };
-                Ok((handed, format!("{HANDED_OVER} session {} to {name}; it runs there now", o.session)))
+                let t = o
+                    .api
+                    .put_transport(&o.session, &sealed, &token)
+                    .map_err(|e| {
+                        format!("the bundle could not be stored ({}): {}", e.code(), e.fix())
+                    })?;
+                let name = o
+                    .chain
+                    .devices()
+                    .iter()
+                    .find(|d| d.id().to_string() == device)
+                    .map_or(device.clone(), |d| d.name.clone());
+                let lease = o
+                    .api
+                    .renew_lease(&o.session, &device, &token, o.ttl, &o.env)
+                    .map_err(|e| {
+                        if e.code() == "sync_machine_limit" {
+                            // The target is over its limit (R-SYNC-17): said
+                            // here, in the host's log, and to the device that
+                            // asked; the session stays here.
+                            let said = format!("{MOVE_REFUSED}{name}: {}", e.fix());
+                            eprintln!("gruntas: {said}");
+                            said
+                        } else {
+                            format!(
+                                "the registry did not hand the lease over ({}): {}",
+                                e.code(),
+                                e.fix()
+                            )
+                        }
+                    })?;
+                let handed = super::Handed {
+                    transport: t.slug,
+                    key: super::handoff::key_hex(&key),
+                    token: lease.token,
+                    fence: lease.fence,
+                    ticket: lease.relay_ticket,
+                    from_device: o.device.to_string(),
+                };
+                Ok((
+                    handed,
+                    format!(
+                        "{HANDED_OVER} session {} to {name}; it runs there now",
+                        o.session
+                    ),
+                ))
             };
             let _ = tx.send(match run() {
                 Ok((handed, moved)) => {
                     *moved_to.lock().unwrap_or_else(|e| e.into_inner()) = Some(moved);
-                    (from, Answer::Handoff { id, handed: Some(handed), error: None })
+                    (
+                        from,
+                        Answer::Handoff {
+                            id,
+                            handed: Some(handed),
+                            error: None,
+                        },
+                    )
                 }
-                Err(e) if e.starts_with(MOVE_REFUSED) => (from, Answer::Handoff { id, handed: None, error: Some(e) }),
-                Err(e) => (from, Answer::Handoff { id, handed: None, error: Some(format!("{e} — the session stays here")) }),
+                Err(e) if e.starts_with(MOVE_REFUSED) => (
+                    from,
+                    Answer::Handoff {
+                        id,
+                        handed: None,
+                        error: Some(e),
+                    },
+                ),
+                Err(e) => (
+                    from,
+                    Answer::Handoff {
+                        id,
+                        handed: None,
+                        error: Some(format!("{e} — the session stays here")),
+                    },
+                ),
             });
         });
     }
 
     /// The logged events after `after`, a page at a time.
     fn catch_up(&self, from: u64, after: Option<String>) {
-        let from_here = after.and_then(|a| self.log.iter().position(|e| e.id == a)).map_or(0, |i| i + 1);
+        let from_here = after
+            .and_then(|a| self.log.iter().position(|e| e.id == a))
+            .map_or(0, |i| i + 1);
         let rest = &self.log[from_here..];
         let pages: Vec<_> = rest.chunks(PAGE).collect();
         if pages.is_empty() {
-            let _ = self.answers_tx.send((from, Answer::CatchUp { events: Vec::new(), more: false }));
+            let _ = self.answers_tx.send((
+                from,
+                Answer::CatchUp {
+                    events: Vec::new(),
+                    more: false,
+                },
+            ));
         }
         for (i, p) in pages.iter().enumerate() {
-            let _ = self.answers_tx.send((from, Answer::CatchUp { events: p.to_vec(), more: i + 1 < pages.len() }));
+            let _ = self.answers_tx.send((
+                from,
+                Answer::CatchUp {
+                    events: p.to_vec(),
+                    more: i + 1 < pages.len(),
+                },
+            ));
         }
     }
 
@@ -1640,7 +2257,12 @@ impl Hosting {
     fn execute(&mut self, from: u64, r: super::Remote) {
         self.running.insert(r.id.clone(), from);
         let command = under_session_settings(r.command, self.mode);
-        let (daemon, answers, tx, turns) = (self.daemon.clone(), self.answers_tx.clone(), self.lines_tx.clone(), self.remote_turns.clone());
+        let (daemon, answers, tx, turns) = (
+            self.daemon.clone(),
+            self.answers_tx.clone(),
+            self.lines_tx.clone(),
+            self.remote_turns.clone(),
+        );
         tokio::spawn(async move {
             let streaming = matches!(command, Command::Prompt { .. });
             let (mine, mut rx) = mpsc::channel(1024);
@@ -1650,11 +2272,20 @@ impl Hosting {
             tokio::spawn(async move {
                 let mut started_tx = Some(started_tx);
                 while let Some(l) = rx.recv().await {
-                    if let StreamLine::Log(e) = &l && let LogBody::TurnStarted { turn_id, .. } = &e.body {
-                        turns.lock().unwrap_or_else(|e| e.into_inner()).insert(turn_id.clone());
-                        if let Some(s) = started_tx.take() { let _ = s.send(()); }
+                    if let StreamLine::Log(e) = &l
+                        && let LogBody::TurnStarted { turn_id, .. } = &e.body
+                    {
+                        turns
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(turn_id.clone());
+                        if let Some(s) = started_tx.take() {
+                            let _ = s.send(());
+                        }
                     }
-                    if tx.send(l).await.is_err() { return; }
+                    if tx.send(l).await.is_err() {
+                        return;
+                    }
                 }
             });
             let run = daemon.execute(command, mine);
@@ -1672,9 +2303,17 @@ impl Hosting {
                     r = &mut run => Some(r.err().map(|e| e.to_string())),
                 };
                 match refused {
-                    Some(error) => { let _ = answers.send((from, Answer::Ack { id: r.id, error })); }
+                    Some(error) => {
+                        let _ = answers.send((from, Answer::Ack { id: r.id, error }));
+                    }
                     None => {
-                        let _ = answers.send((from, Answer::Ack { id: r.id, error: None }));
+                        let _ = answers.send((
+                            from,
+                            Answer::Ack {
+                                id: r.id,
+                                error: None,
+                            },
+                        ));
                         let _ = run.await;
                     }
                 }
@@ -1723,9 +2362,15 @@ impl Hosting {
     /// Stops the bridge: the stream ended, the listener closed, and the
     /// lease given back once the writer is done. Its relay link, while it
     /// is up and no handoff took the session, and whether a viewer was here.
-    async fn stop(mut self, halt: &AtomicBool, writing: std::thread::JoinHandle<()>) -> Option<(super::Ws, bool)> {
+    async fn stop(
+        mut self,
+        halt: &AtomicBool,
+        writing: std::thread::JoinHandle<()>,
+    ) -> Option<(super::Ws, bool)> {
         // A result being stored is waited for, so the log names it.
-        if let Some(rx) = self.packing.take() && let Ok(Ok(p)) = tokio::time::timeout(PACK_WAIT, rx).await {
+        if let Some(rx) = self.packing.take()
+            && let Ok(Ok(p)) = tokio::time::timeout(PACK_WAIT, rx).await
+        {
             self.packed(p);
         }
         self.seal().await;
@@ -1734,7 +2379,10 @@ impl Hosting {
         let _ = self.jobs.send(Write::Flush);
         drop(self.jobs);
         let viewed = !self.link.viewers().is_empty();
-        let ws = self.ws.take().filter(|_| !self.handing && self.handed_at.is_none());
+        let ws = self
+            .ws
+            .take()
+            .filter(|_| !self.handing && self.handed_at.is_none());
         give_back(self.o, self.held, self.lost, halt, writing).await;
         ws.map(|w| (w, viewed))
     }
@@ -1742,7 +2390,14 @@ impl Hosting {
     /// The stream's end, sealed: a viewer that sees the link stop without
     /// it knows it was cut short.
     async fn seal(&mut self) {
-        if let Ok(end) = self.link.batch(&serde_json::to_vec(&Batch { lines: std::mem::take(&mut self.waiting), head: self.head }).expect("json"), true) {
+        if let Ok(end) = self.link.batch(
+            &serde_json::to_vec(&Batch {
+                lines: std::mem::take(&mut self.waiting),
+                head: self.head,
+            })
+            .expect("json"),
+            true,
+        ) {
             if let Some(w) = self.dws.as_mut() {
                 let _ = super::send(w, end.clone()).await;
             }
@@ -1783,38 +2438,84 @@ async fn packed(p: &mut Option<tokio::sync::oneshot::Receiver<Packed>>) -> Optio
 /// the worktree stays. The worktree is to go only for a turn that
 /// completed, once the event is stored (`Hosting::packed`). None when the
 /// session has no task record.
-fn task_result(o: &Options, held: &Mutex<Held>, completed: &crate::protocol::LogEvent) -> Option<Packed> {
+fn task_result(
+    o: &Options,
+    held: &Mutex<Held>,
+    completed: &crate::protocol::LogEvent,
+) -> Option<Packed> {
     let task = super::commands::read_task(&o.sessions, &o.session)?;
-    let LogBody::TurnCompleted { turn_id, status, .. } = &completed.body else { return None };
+    let LogBody::TurnCompleted {
+        turn_id, status, ..
+    } = &completed.body
+    else {
+        return None;
+    };
     let stored = || -> Result<(Option<String>, Option<String>), String> {
         // Said whole when it is one of the result's own refusals; else what
         // failed is named, as the supervisor shows it as the task's failure.
-        let bundle = super::handoff::pack_result(std::path::Path::new(&task.worktree), &task.snapshot, &o.session).map_err(|e| if e == super::handoff::RESULT_TOO_BIG || e == super::handoff::RESULT_CONFIG { e } else { format!("the result could not be packed: {e}") })?;
+        let bundle = super::handoff::pack_result(
+            std::path::Path::new(&task.worktree),
+            &task.snapshot,
+            &o.session,
+        )
+        .map_err(|e| {
+            if e == super::handoff::RESULT_TOO_BIG || e == super::handoff::RESULT_CONFIG {
+                e
+            } else {
+                format!("the result could not be packed: {e}")
+            }
+        })?;
         if bundle.diff.is_empty() && bundle.untracked.is_empty() {
             return Ok((None, None));
         }
         let key: [u8; 32] = e2e::random();
-        let sealed = e2e::seal_transport(&key, &crate::daemon::ws::uuid(&o.session), &bundle.encode());
+        let sealed =
+            e2e::seal_transport(&key, &crate::daemon::ws::uuid(&o.session), &bundle.encode());
         let token = held.lock().unwrap_or_else(|e| e.into_inner()).token.clone();
-        let t = o.api.put_transport(&o.session, &sealed, &token).map_err(|e| format!("the result could not be stored ({}): {}", e.code(), e.fix()))?;
+        let t = o
+            .api
+            .put_transport(&o.session, &sealed, &token)
+            .map_err(|e| format!("the result could not be stored ({}): {}", e.code(), e.fix()))?;
         Ok((Some(t.slug), Some(super::handoff::key_hex(&key))))
     }();
     let (transport, key, error) = match stored {
         Ok((t, k)) => (t, k, None),
         Err(e) => {
-            eprintln!("gruntas: the result of task session {} was not stored: {e}", o.session);
+            eprintln!(
+                "gruntas: the result of task session {} was not stored: {e}",
+                o.session
+            );
             (None, None, Some(e.chars().take(500).collect::<String>()))
         }
     };
-    let discard = (error.is_none() && *status == crate::protocol::TurnStatus::Completed).then(|| task.worktree.clone());
-    let body = LogBody::TaskResult { turn_id: turn_id.clone(), transport, key, against: task.snapshot, denied: task.denied, error };
-    Some(Packed { event: crate::protocol::LogEvent { id: gruntas_store::new_id(), parent_id: Some(completed.id.clone()), session_id: o.session.clone(), time_ms: gruntas_store::now_ms(), body }, discard })
+    let discard = (error.is_none() && *status == crate::protocol::TurnStatus::Completed)
+        .then(|| task.worktree.clone());
+    let body = LogBody::TaskResult {
+        turn_id: turn_id.clone(),
+        transport,
+        key,
+        against: task.snapshot,
+        denied: task.denied,
+        error,
+    };
+    Some(Packed {
+        event: crate::protocol::LogEvent {
+            id: gruntas_store::new_id(),
+            parent_id: Some(completed.id.clone()),
+            session_id: o.session.clone(),
+            time_ms: gruntas_store::now_ms(),
+            body,
+        },
+        discard,
+    })
 }
 
 /// The worktree at `path`, if it is one gruntas made under `root`, removed
 /// with its branch; one that cannot be is left for `gruntas worktrees`.
 fn discard_worktree(root: &std::path::Path, path: &str) {
-    if let Ok(listed) = crate::worktree::manage::find(root, path) && let Some(w) = listed.worktree() {
+    if let Ok(listed) = crate::worktree::manage::find(root, path)
+        && let Some(w) = listed.worktree()
+    {
         let _ = crate::worktree::discard(&w);
     }
 }
@@ -1842,7 +2543,13 @@ impl Drop for Halting {
 /// host takes it at once rather than after its TTL — once the writer, its
 /// jobs' sender dropped, has put its last chunk, and unless the lease is
 /// another device's already.
-async fn give_back(o: Arc<Options>, held: Arc<Mutex<Held>>, lost: Arc<AtomicBool>, halt: &AtomicBool, writing: std::thread::JoinHandle<()>) {
+async fn give_back(
+    o: Arc<Options>,
+    held: Arc<Mutex<Held>>,
+    lost: Arc<AtomicBool>,
+    halt: &AtomicBool,
+    writing: std::thread::JoinHandle<()>,
+) {
     halt.store(true, Ordering::Relaxed);
     let _ = tokio::task::spawn_blocking(move || {
         let _ = writing.join();
@@ -1894,19 +2601,52 @@ mod tests {
     /// stored, and a path that is none of gruntas's is left alone.
     #[test]
     fn alloc_06_a_stored_tasks_worktree_is_removed() {
-        let root = std::env::temp_dir().join(format!("gruntas-alloc-06-discard-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("gruntas-alloc-06-discard-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let repo = root.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"]).args(args).current_dir(&repo).output().unwrap().status.success());
+        let git = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("git")
+                    .args([
+                        "-c",
+                        "user.name=t",
+                        "-c",
+                        "user.email=t@t",
+                        "-c",
+                        "init.defaultBranch=main"
+                    ])
+                    .args(args)
+                    .current_dir(&repo)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            )
+        };
         git(&["init", "-q"]);
         git(&["commit", "-q", "--allow-empty", "-m", "base"]);
-        let head = String::from_utf8(std::process::Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&repo).output().unwrap().stdout).unwrap().trim().to_string();
-        let (wt, held) = crate::worktree::create_at(&repo, &root.join("worktrees"), "s", &head).unwrap();
+        let head = String::from_utf8(
+            std::process::Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(&repo)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_string();
+        let (wt, held) =
+            crate::worktree::create_at(&repo, &root.join("worktrees"), "s", &head).unwrap();
         drop(held);
         std::fs::write(wt.path.join("child.txt"), "x").unwrap();
         discard_worktree(&root.join("worktrees"), &repo.display().to_string());
-        assert!(repo.exists() && wt.path.exists(), "a path that is no worktree of gruntas's stays");
+        assert!(
+            repo.exists() && wt.path.exists(),
+            "a path that is no worktree of gruntas's stays"
+        );
         discard_worktree(&root.join("worktrees"), &wt.path.display().to_string());
         assert!(!wt.path.exists(), "the worktree is gone");
         let _ = std::fs::remove_dir_all(&root);
@@ -1919,45 +2659,130 @@ mod tests {
     /// where in lockstep all 1225 pairs would.
     #[test]
     fn fifty_bridges_rejoin_spread_over_a_second() {
-        let seeded = std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default();
-        let mut rngs: Vec<u64> = (0..50).map(|i| std::hash::BuildHasher::hash_one(&seeded, format!("0190c0de-0000-7000-8000-{i:012x}"))).collect();
+        let seeded =
+            std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default();
+        let mut rngs: Vec<u64> = (0..50)
+            .map(|i| {
+                std::hash::BuildHasher::hash_one(
+                    &seeded,
+                    format!("0190c0de-0000-7000-8000-{i:012x}"),
+                )
+            })
+            .collect();
         for _ in 0..20 {
             let waits: Vec<Duration> = rngs.iter_mut().map(rejoin_wait).collect();
-            assert!(waits.iter().all(|w| (Duration::from_secs(1)..=Duration::from_secs(2)).contains(w)), "{waits:?}");
+            assert!(
+                waits
+                    .iter()
+                    .all(|w| (Duration::from_secs(1)..=Duration::from_secs(2)).contains(w)),
+                "{waits:?}"
+            );
             let mut windows = [0usize; 101];
             for w in &waits {
                 windows[(w.as_millis() as usize - 1_000) / 10] += 1;
             }
             let pairs: usize = windows.iter().map(|n| n * n.saturating_sub(1) / 2).sum();
-            assert!(pairs <= 30, "{pairs} pairs of the 50 rejoin within the same 10 ms: {waits:?}");
+            assert!(
+                pairs <= 30,
+                "{pairs} pairs of the 50 rejoin within the same 10 ms: {waits:?}"
+            );
         }
     }
 
     fn prompt(mode: PermissionMode) -> Command {
-        Command::Prompt { session_id: Some("s".into()), text: "t".into(), images: Vec::new(), model: None, permission_mode: mode, toolset: None, effort: None, rollover: None, budget: None, attendance: None, fenced: false, origin: None }
+        Command::Prompt {
+            session_id: Some("s".into()),
+            text: "t".into(),
+            images: Vec::new(),
+            model: None,
+            permission_mode: mode,
+            toolset: None,
+            effort: None,
+            rollover: None,
+            budget: None,
+            attendance: None,
+            fenced: false,
+            origin: None,
+        }
     }
 
     /// R-PERM-2: a remote prompt never runs looser than `default`, whatever
     /// it asks for and whatever the session last ran in.
     #[test]
     fn r_perm_2_a_remote_prompt_runs_no_looser_than_default() {
-        for session in [PermissionMode::Default, PermissionMode::AcceptEdits, PermissionMode::BypassPermissions, PermissionMode::Unhinged] {
-            for asked in [PermissionMode::Unhinged, PermissionMode::BypassPermissions, PermissionMode::Default] {
-                let Command::Prompt { permission_mode, .. } = under_session_settings(prompt(asked), session) else { unreachable!() };
-                assert_eq!(permission_mode, PermissionMode::Default, "session {session:?}, asked {asked:?}");
+        for session in [
+            PermissionMode::Default,
+            PermissionMode::AcceptEdits,
+            PermissionMode::BypassPermissions,
+            PermissionMode::Unhinged,
+        ] {
+            for asked in [
+                PermissionMode::Unhinged,
+                PermissionMode::BypassPermissions,
+                PermissionMode::Default,
+            ] {
+                let Command::Prompt {
+                    permission_mode, ..
+                } = under_session_settings(prompt(asked), session)
+                else {
+                    unreachable!()
+                };
+                assert_eq!(
+                    permission_mode,
+                    PermissionMode::Default,
+                    "session {session:?}, asked {asked:?}"
+                );
             }
         }
-        let Command::Prompt { permission_mode, .. } = under_session_settings(prompt(PermissionMode::Unhinged), PermissionMode::Plan) else { unreachable!() };
-        assert_eq!(permission_mode, PermissionMode::Plan, "plan asks more, and stays");
+        let Command::Prompt {
+            permission_mode, ..
+        } = under_session_settings(prompt(PermissionMode::Unhinged), PermissionMode::Plan)
+        else {
+            unreachable!()
+        };
+        assert_eq!(
+            permission_mode,
+            PermissionMode::Plan,
+            "plan asks more, and stays"
+        );
     }
 
     /// R-SWITCH-4, R-CRED-1: a remote prompt's model reaches the daemon's
     /// own checks; its toolset, effort and budget stay the host's.
     #[test]
     fn r_switch_4_a_remote_prompt_keeps_its_model_and_nothing_else() {
-        let model = crate::protocol::ModelRef { instance: "mock".into(), model: "m".into() };
-        let asked = Command::Prompt { session_id: Some("s".into()), text: "t".into(), images: Vec::new(), model: Some(model.clone()), permission_mode: PermissionMode::Unhinged, toolset: Some("all".into()), effort: Some(crate::protocol::Effort::Max), rollover: None, budget: Some(crate::protocol::BudgetLimits { max_usd: Some(100.0), max_tokens: None }), attendance: None, fenced: false, origin: None };
-        let Command::Prompt { model: kept, permission_mode, toolset, effort, budget, .. } = under_session_settings(asked, PermissionMode::Unhinged) else { unreachable!() };
+        let model = crate::protocol::ModelRef {
+            instance: "mock".into(),
+            model: "m".into(),
+        };
+        let asked = Command::Prompt {
+            session_id: Some("s".into()),
+            text: "t".into(),
+            images: Vec::new(),
+            model: Some(model.clone()),
+            permission_mode: PermissionMode::Unhinged,
+            toolset: Some("all".into()),
+            effort: Some(crate::protocol::Effort::Max),
+            rollover: None,
+            budget: Some(crate::protocol::BudgetLimits {
+                max_usd: Some(100.0),
+                max_tokens: None,
+            }),
+            attendance: None,
+            fenced: false,
+            origin: None,
+        };
+        let Command::Prompt {
+            model: kept,
+            permission_mode,
+            toolset,
+            effort,
+            budget,
+            ..
+        } = under_session_settings(asked, PermissionMode::Unhinged)
+        else {
+            unreachable!()
+        };
         assert_eq!(kept, Some(model));
         assert_eq!(permission_mode, PermissionMode::Default);
         assert!(toolset.is_none() && effort.is_none() && budget.is_none());
@@ -1974,31 +2799,116 @@ mod tests {
             parent_id: None,
             session_id: by.into(),
             time_ms: 1,
-            body: LogBody::SubagentStarted { turn_id: "t".into(), call_id: "c".into(), subagent_session_id: child.into(), description: "look".into(), agent: None, model: crate::protocol::ModelRef { instance: "anthropic".into(), model: "claude-haiku-4-5".into() }, ran_by: Default::default(), backend_id: None },
+            body: LogBody::SubagentStarted {
+                turn_id: "t".into(),
+                call_id: "c".into(),
+                subagent_session_id: child.into(),
+                description: "look".into(),
+                agent: None,
+                model: crate::protocol::ModelRef {
+                    instance: "anthropic".into(),
+                    model: "claude-haiku-4-5".into(),
+                },
+                ran_by: Default::default(),
+                backend_id: None,
+            },
         };
-        let children: HashSet<String> = [started("s", "kid"), started("kid", "grandkid"), started("other", "theirs")].iter().filter_map(|e| child_of(e, "s")).map(String::from).collect();
-        assert_eq!(children, HashSet::from(["kid".to_string()]), "the session's own start, and no other");
+        let children: HashSet<String> = [
+            started("s", "kid"),
+            started("kid", "grandkid"),
+            started("other", "theirs"),
+        ]
+        .iter()
+        .filter_map(|e| child_of(e, "s"))
+        .map(String::from)
+        .collect();
+        assert_eq!(
+            children,
+            HashSet::from(["kid".to_string()]),
+            "the session's own start, and no other"
+        );
 
         let is_child = |id: &str| children.contains(id);
-        let interrupt = |id: &str| Command::Interrupt { session_id: id.into(), origin: None };
-        assert!(for_this_session(&interrupt("s"), "s", is_child), "the session itself");
-        assert!(for_this_session(&interrupt("kid"), "s", is_child), "its own child");
+        let interrupt = |id: &str| Command::Interrupt {
+            session_id: id.into(),
+            origin: None,
+        };
+        assert!(
+            for_this_session(&interrupt("s"), "s", is_child),
+            "the session itself"
+        );
+        assert!(
+            for_this_session(&interrupt("kid"), "s", is_child),
+            "its own child"
+        );
         for refused in ["grandkid", "theirs", "other", "made-up"] {
-            assert!(!for_this_session(&interrupt(refused), "s", is_child), "{refused}");
+            assert!(
+                !for_this_session(&interrupt(refused), "s", is_child),
+                "{refused}"
+            );
         }
-        let steer = Command::Steer { session_id: "kid".into(), text: "t".into(), images: Vec::new(), origin: None };
-        let approve = Command::Approve { session_id: "kid".into(), request_id: "r".into(), decision: ApprovalDecision::Allow, answers: Vec::new(), origin: None };
-        let prompt = Command::Prompt { session_id: Some("kid".into()), text: "t".into(), images: Vec::new(), model: None, permission_mode: PermissionMode::Default, toolset: None, effort: None, rollover: None, budget: None, attendance: None, fenced: false, origin: None };
-        assert!(for_this_session(&approve, "s", is_child), "its own child's approval is the session's to answer");
+        let steer = Command::Steer {
+            session_id: "kid".into(),
+            text: "t".into(),
+            images: Vec::new(),
+            origin: None,
+        };
+        let approve = Command::Approve {
+            session_id: "kid".into(),
+            request_id: "r".into(),
+            decision: ApprovalDecision::Allow,
+            answers: Vec::new(),
+            origin: None,
+        };
+        let prompt = Command::Prompt {
+            session_id: Some("kid".into()),
+            text: "t".into(),
+            images: Vec::new(),
+            model: None,
+            permission_mode: PermissionMode::Default,
+            toolset: None,
+            effort: None,
+            rollover: None,
+            budget: None,
+            attendance: None,
+            fenced: false,
+            origin: None,
+        };
+        assert!(
+            for_this_session(&approve, "s", is_child),
+            "its own child's approval is the session's to answer"
+        );
         for refused in ["grandkid", "theirs", "other", "made-up"] {
-            let approve = Command::Approve { session_id: refused.into(), request_id: "r".into(), decision: ApprovalDecision::Allow, answers: Vec::new(), origin: None };
+            let approve = Command::Approve {
+                session_id: refused.into(),
+                request_id: "r".into(),
+                decision: ApprovalDecision::Allow,
+                answers: Vec::new(),
+                origin: None,
+            };
             assert!(!for_this_session(&approve, "s", is_child), "{refused}");
         }
-        let switch = |id: Option<&str>| Command::SwitchModel { session_id: id.map(String::from), model: crate::protocol::ModelRef { instance: "mock".into(), model: "m".into() }, origin: None };
-        assert!(for_this_session(&switch(Some("s")), "s", is_child), "the session's own model switch");
-        assert!(!for_this_session(&switch(None), "s", is_child), "a switch naming no session is only a check");
+        let switch = |id: Option<&str>| Command::SwitchModel {
+            session_id: id.map(String::from),
+            model: crate::protocol::ModelRef {
+                instance: "mock".into(),
+                model: "m".into(),
+            },
+            origin: None,
+        };
+        assert!(
+            for_this_session(&switch(Some("s")), "s", is_child),
+            "the session's own model switch"
+        );
+        assert!(
+            !for_this_session(&switch(None), "s", is_child),
+            "a switch naming no session is only a check"
+        );
         for c in [steer, prompt, switch(Some("kid"))] {
-            assert!(!for_this_session(&c, "s", is_child), "only an interrupt or an approval reaches a child: {c:?}");
+            assert!(
+                !for_this_session(&c, "s", is_child),
+                "only an interrupt or an approval reaches a child: {c:?}"
+            );
         }
     }
 
@@ -2009,15 +2919,55 @@ mod tests {
     /// while someone is here, nor before it has waited.
     #[test]
     fn r_sub_12_a_viewers_turns_childs_request_is_denied_late_as_the_turns_own() {
-        let req = |id: &str, session: &str, turn: &str| ApprovalRequest { session_id: session.into(), turn_id: turn.into(), request_id: id.into(), tool: "Bash".into(), input: serde_json::json!({}), summary: "Bash `x`".into(), reason: String::new(), remember: Vec::new(), questions: Vec::new() };
+        let req = |id: &str, session: &str, turn: &str| ApprovalRequest {
+            session_id: session.into(),
+            turn_id: turn.into(),
+            request_id: id.into(),
+            tool: "Bash".into(),
+            input: serde_json::json!({}),
+            summary: "Bash `x`".into(),
+            reason: String::new(),
+            remember: Vec::new(),
+            questions: Vec::new(),
+        };
         let at = Instant::now();
-        let approvals: BTreeMap<String, (ApprovalRequest, Instant)> = [req("own", "s", "remote"), req("kid", "k1", "k1-turn"), req("local-kid", "k2", "k2-turn"), req("local", "s", "terminal")].into_iter().map(|r| (r.request_id.clone(), (r, at))).collect();
+        let approvals: BTreeMap<String, (ApprovalRequest, Instant)> = [
+            req("own", "s", "remote"),
+            req("kid", "k1", "k1-turn"),
+            req("local-kid", "k2", "k2-turn"),
+            req("local", "s", "terminal"),
+        ]
+        .into_iter()
+        .map(|r| (r.request_id.clone(), (r, at)))
+        .collect();
         let turns = HashSet::from(["remote".to_string()]);
-        let children = HashMap::from([("k1".to_string(), "remote".to_string()), ("k2".to_string(), "terminal".to_string())]);
+        let children = HashMap::from([
+            ("k1".to_string(), "remote".to_string()),
+            ("k2".to_string(), "terminal".to_string()),
+        ]);
         // The terminal still follows the session (`others`).
-        let ids = |current: Option<&str>, alone: bool, waited: bool| late(&approvals, &turns, (&children, current), alone, true, |_| waited).iter().map(|r| r.request_id.clone()).collect::<Vec<_>>();
-        assert_eq!(ids(Some("remote"), true, true), ["kid", "own"], "the viewer's turn's, and its child's while that turn runs");
-        assert!(ids(Some("remote"), false, true).is_empty() && ids(Some("remote"), true, false).is_empty());
+        let ids = |current: Option<&str>, alone: bool, waited: bool| {
+            late(
+                &approvals,
+                &turns,
+                (&children, current),
+                alone,
+                true,
+                |_| waited,
+            )
+            .iter()
+            .map(|r| r.request_id.clone())
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(Some("remote"), true, true),
+            ["kid", "own"],
+            "the viewer's turn's, and its child's while that turn runs"
+        );
+        assert!(
+            ids(Some("remote"), false, true).is_empty()
+                && ids(Some("remote"), true, false).is_empty()
+        );
         // A background agent of the viewer's turn asking in a later turn
         // begun at the host's terminal, or between turns: the person there
         // is not overruled.
@@ -2033,15 +2983,55 @@ mod tests {
     /// is here, nor before it has waited.
     #[test]
     fn r_host_1_a_terminal_turns_request_is_denied_late_once_no_other_client_answers() {
-        let req = |id: &str, session: &str, turn: &str| ApprovalRequest { session_id: session.into(), turn_id: turn.into(), request_id: id.into(), tool: "Bash".into(), input: serde_json::json!({}), summary: "Bash `x`".into(), reason: String::new(), remember: Vec::new(), questions: Vec::new() };
+        let req = |id: &str, session: &str, turn: &str| ApprovalRequest {
+            session_id: session.into(),
+            turn_id: turn.into(),
+            request_id: id.into(),
+            tool: "Bash".into(),
+            input: serde_json::json!({}),
+            summary: "Bash `x`".into(),
+            reason: String::new(),
+            remember: Vec::new(),
+            questions: Vec::new(),
+        };
         let at = Instant::now();
-        let approvals: BTreeMap<String, (ApprovalRequest, Instant)> = [req("local", "s", "terminal"), req("local-kid", "k2", "k2-turn"), req("own", "s", "remote")].into_iter().map(|r| (r.request_id.clone(), (r, at))).collect();
+        let approvals: BTreeMap<String, (ApprovalRequest, Instant)> = [
+            req("local", "s", "terminal"),
+            req("local-kid", "k2", "k2-turn"),
+            req("own", "s", "remote"),
+        ]
+        .into_iter()
+        .map(|r| (r.request_id.clone(), (r, at)))
+        .collect();
         let turns = HashSet::from(["remote".to_string()]);
         let children = HashMap::from([("k2".to_string(), "terminal".to_string())]);
-        let ids = |alone: bool, others: bool, waited: bool| late(&approvals, &turns, (&children, Some("terminal")), alone, others, |_| waited).iter().map(|r| r.request_id.clone()).collect::<Vec<_>>();
-        assert_eq!(ids(true, false, true), ["local", "local-kid", "own"], "nobody but the bridge answers: every waiting request");
-        assert_eq!(ids(true, true, true), ["own"], "the terminal still follows: only the viewer's turn's");
-        assert!(ids(false, false, true).is_empty(), "a viewer is here to answer");
+        let ids = |alone: bool, others: bool, waited: bool| {
+            late(
+                &approvals,
+                &turns,
+                (&children, Some("terminal")),
+                alone,
+                others,
+                |_| waited,
+            )
+            .iter()
+            .map(|r| r.request_id.clone())
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(true, false, true),
+            ["local", "local-kid", "own"],
+            "nobody but the bridge answers: every waiting request"
+        );
+        assert_eq!(
+            ids(true, true, true),
+            ["own"],
+            "the terminal still follows: only the viewer's turn's"
+        );
+        assert!(
+            ids(false, false, true).is_empty(),
+            "a viewer is here to answer"
+        );
         assert!(ids(true, false, false).is_empty(), "not waited yet");
     }
 
@@ -2050,13 +3040,33 @@ mod tests {
     /// and the bridge denies nothing on a guess.
     #[test]
     fn r_host_1_nobody_else_answers_only_when_the_daemon_counts_the_bridge_alone() {
-        let of = |session: serde_json::Value| serde_json::from_value::<crate::protocol::HostStatus>(serde_json::json!({"pid": 1, "krowkVersion": "t", "protocolVersion": 1, "socket": "s", "uptimeMs": 1, "clients": 1, "sessions": [session]})).unwrap();
-        let status = |answering: u32| of(serde_json::json!({"sessionId": "s", "running": true, "clients": 2, "answering": answering}));
+        let of = |session: serde_json::Value| {
+            serde_json::from_value::<crate::protocol::HostStatus>(serde_json::json!({"pid": 1, "krowkVersion": "t", "protocolVersion": 1, "socket": "s", "uptimeMs": 1, "clients": 1, "sessions": [session]})).unwrap()
+        };
+        let status = |answering: u32| {
+            of(
+                serde_json::json!({"sessionId": "s", "running": true, "clients": 2, "answering": answering}),
+            )
+        };
         assert!(!others_in(Some(&status(1)), "s"), "the bridge alone");
         assert!(others_in(Some(&status(2)), "s"), "the terminal too");
-        assert!(others_in(Some(&status(0)), "s"), "a count that leaves out the bridge");
-        assert!(others_in(Some(&of(serde_json::json!({"sessionId": "s", "running": true, "clients": 2}))), "s"), "a daemon that does not count");
-        assert!(others_in(Some(&status(1)), "another"), "the session not listed");
+        assert!(
+            others_in(Some(&status(0)), "s"),
+            "a count that leaves out the bridge"
+        );
+        assert!(
+            others_in(
+                Some(&of(
+                    serde_json::json!({"sessionId": "s", "running": true, "clients": 2})
+                )),
+                "s"
+            ),
+            "a daemon that does not count"
+        );
+        assert!(
+            others_in(Some(&status(1)), "another"),
+            "the session not listed"
+        );
         assert!(others_in(None, "s"), "no status");
     }
 
@@ -2070,25 +3080,73 @@ mod tests {
     fn r_sub_12_a_child_is_one_whose_own_log_here_names_the_session_its_parent() {
         let sessions = std::env::temp_dir().join(format!("gruntas-sub12-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&sessions);
-        let (parent, kid, unrelated, orphan, absent) = ("01a0ec7b-0000-7000-8000-0000000000a1", "01a0ec7b-0000-7000-8000-0000000000a2", "01a0ec7b-0000-7000-8000-0000000000a3", "01a0ec7b-0000-7000-8000-0000000000a4", "01a0ec7b-0000-7000-8000-0000000000a5");
+        let (parent, kid, unrelated, orphan, absent) = (
+            "01a0ec7b-0000-7000-8000-0000000000a1",
+            "01a0ec7b-0000-7000-8000-0000000000a2",
+            "01a0ec7b-0000-7000-8000-0000000000a3",
+            "01a0ec7b-0000-7000-8000-0000000000a4",
+            "01a0ec7b-0000-7000-8000-0000000000a5",
+        );
         let root = |id: &str, of: Option<&str>| {
-            let e = crate::protocol::LogEvent { id: id.into(), parent_id: None, session_id: id.into(), time_ms: 1, body: LogBody::SessionStarted { cwd: "/r".into(), gruntas_version: "t".into(), protocol_version: 1, parent_session_id: of.map(String::from), agent: None, attendance: None, started_by_session_id: None, fenced: false } };
+            let e = crate::protocol::LogEvent {
+                id: id.into(),
+                parent_id: None,
+                session_id: id.into(),
+                time_ms: 1,
+                body: LogBody::SessionStarted {
+                    cwd: "/r".into(),
+                    gruntas_version: "t".into(),
+                    protocol_version: 1,
+                    parent_session_id: of.map(String::from),
+                    agent: None,
+                    attendance: None,
+                    started_by_session_id: None,
+                    fenced: false,
+                },
+            };
             std::fs::create_dir_all(sessions.join(id)).unwrap();
-            std::fs::write(sessions.join(id).join(crate::log::EVENTS_FILE), format!("{}\n", serde_json::to_string(&e).unwrap())).unwrap();
+            std::fs::write(
+                sessions.join(id).join(crate::log::EVENTS_FILE),
+                format!("{}\n", serde_json::to_string(&e).unwrap()),
+            )
+            .unwrap();
         };
         root(kid, Some(parent));
         root(unrelated, Some("01a0ec7b-0000-7000-8000-0000000000ff"));
         root(orphan, None);
         assert!(parent_here(&sessions, kid, parent), "its own child");
-        for (refused, why) in [(unrelated, "another session's child"), (orphan, "a session of its own"), (absent, "no log here"), ("../x", "no session id"), (parent, "the parent itself, which no parent names")] {
+        for (refused, why) in [
+            (unrelated, "another session's child"),
+            (orphan, "a session of its own"),
+            (absent, "no log here"),
+            ("../x", "no session id"),
+            (parent, "the parent itself, which no parent names"),
+        ] {
             assert!(!parent_here(&sessions, refused, parent), "{why}");
         }
         // A forged start in the session's own log names the unrelated one:
         // a candidate, and still refused.
         let forged: HashSet<String> = HashSet::from([unrelated.to_string(), kid.to_string()]);
         let is_child = |id: &str| forged.contains(id) && parent_here(&sessions, id, parent);
-        assert!(!for_this_session(&Command::Interrupt { session_id: unrelated.into(), origin: None }, parent, is_child), "a forged subagent.started stops nothing");
-        assert!(for_this_session(&Command::Interrupt { session_id: kid.into(), origin: None }, parent, is_child));
+        assert!(
+            !for_this_session(
+                &Command::Interrupt {
+                    session_id: unrelated.into(),
+                    origin: None
+                },
+                parent,
+                is_child
+            ),
+            "a forged subagent.started stops nothing"
+        );
+        assert!(for_this_session(
+            &Command::Interrupt {
+                session_id: kid.into(),
+                origin: None
+            },
+            parent,
+            is_child
+        ));
         let _ = std::fs::remove_dir_all(&sessions);
     }
 
@@ -2100,11 +3158,23 @@ mod tests {
     fn a_paused_silent_or_ghost_link_is_let_go() {
         let (s, now) = (Duration::from_secs, Duration::ZERO);
         assert!(!link_dead(PING, now, 0, None), "a live link");
-        assert!(link_dead(DEAD + s(1), now, 0, None), "a beat after a pause, the laptop asleep");
+        assert!(
+            link_dead(DEAD + s(1), now, 0, None),
+            "a beat after a pause, the laptop asleep"
+        );
         assert!(link_dead(PING, DEAD + s(1), 0, None), "nothing heard");
-        assert!(link_dead(PING, now, GHOST_UNACKED, Some(GHOST_WAIT + s(1))), "a ghost: heartbeats answered, nothing acked");
-        assert!(!link_dead(PING, now, GHOST_UNACKED - 1, Some(s(60))), "fewer unacked");
-        assert!(!link_dead(PING, now, GHOST_UNACKED, Some(s(2))), "not waited on long");
+        assert!(
+            link_dead(PING, now, GHOST_UNACKED, Some(GHOST_WAIT + s(1))),
+            "a ghost: heartbeats answered, nothing acked"
+        );
+        assert!(
+            !link_dead(PING, now, GHOST_UNACKED - 1, Some(s(60))),
+            "fewer unacked"
+        );
+        assert!(
+            !link_dead(PING, now, GHOST_UNACKED, Some(s(2))),
+            "not waited on long"
+        );
     }
 
     use gruntas_client::device_chain::{Change, Kind, Subject};
@@ -2125,10 +3195,20 @@ mod tests {
         fn new() -> Dev {
             let key = e2e::DeviceKey::generate();
             let token = format!("{TOKEN}#{}", key.id());
-            Dev { key, signing: SigningKey::generate(), token }
+            Dev {
+                key,
+                signing: SigningKey::generate(),
+                token,
+            }
         }
         fn subject(&self, name: &str) -> Subject {
-            Subject { kind: Kind::Device, name: name.into(), os: "linux".into(), device: self.key.public(), signing: self.signing.public() }
+            Subject {
+                kind: Kind::Device,
+                name: name.into(),
+                os: "linux".into(),
+                device: self.key.public(),
+                signing: self.signing.public(),
+            }
         }
         fn signing(&self) -> SigningKey {
             SigningKey::from_secret(&*self.signing.secret_bytes()).unwrap()
@@ -2138,9 +3218,17 @@ mod tests {
     /// A device list post of `b`, as the chain made it.
     fn post(b: &gruntas_client::device_chain::Batch) -> gruntas_api::sync::ListPost {
         gruntas_api::sync::ListPost {
-            entries: b.entries.iter().map(|e| (e2e::hex(&e.bytes), e2e::hex(&e.signatures_bytes()))).collect(),
+            entries: b
+                .entries
+                .iter()
+                .map(|e| (e2e::hex(&e.bytes), e2e::hex(&e.signatures_bytes())))
+                .collect(),
             links: b.links.iter().map(|l| e2e::hex(l)).collect(),
-            wraps: b.wraps.iter().map(|(d, w)| (d.to_string(), e2e::hex(w))).collect(),
+            wraps: b
+                .wraps
+                .iter()
+                .map(|(d, w)| (d.to_string(), e2e::hex(w)))
+                .collect(),
             start_over: false,
         }
     }
@@ -2149,8 +3237,17 @@ mod tests {
     /// registry at `url` too: the laptop starts it, which binds its key,
     /// adds the desktop, and the desktop's key claims it.
     fn list(url: &str, laptop: &Dev, desktop: &Dev) -> (Chain, UserKey) {
-        let (chain, start) = Chain::start(laptop.subject("laptop"), &laptop.signing, None, T0).unwrap();
-        let (chain, add) = chain.batch(&start.newest, vec![Change::Add(desktop.subject("desktop"))], laptop.key.id(), &laptop.signing, T0 + 1).unwrap();
+        let (chain, start) =
+            Chain::start(laptop.subject("laptop"), &laptop.signing, None, T0).unwrap();
+        let (chain, add) = chain
+            .batch(
+                &start.newest,
+                vec![Change::Add(desktop.subject("desktop"))],
+                laptop.key.id(),
+                &laptop.signing,
+                T0 + 1,
+            )
+            .unwrap();
         let as_laptop = client(url, laptop);
         as_laptop.init_device_list(&post(&start)).unwrap();
         as_laptop.append_device_list(&post(&add)).unwrap();
@@ -2160,17 +3257,42 @@ mod tests {
 
     /// The stand-in registry at `url` as `d`: on its own key, signed by it.
     fn client(url: &str, d: &Dev) -> Client {
-        Client::new(url, &d.token).signed_by(e2e::DeviceSigner::new(d.key.id(), d.signing()).shared())
+        Client::new(url, &d.token)
+            .signed_by(e2e::DeviceSigner::new(d.key.id(), d.signing()).shared())
     }
 
     /// `d` on the stand-in registry at `url`, hosting `session`.
     fn options(url: &str, d: &Dev, keys: UserKeys, chain: Chain, session: &str) -> Options {
         let api = Arc::new(client(url, d));
-        Options { relay: String::new(), env: "development".into(), api, device: d.key.id(), signing: d.signing(), keys, chain, session: session.into(), title: "t".into(), cwd: String::new(), sessions: std::path::PathBuf::new(), ttl: LEASE_TTL, keep: KEEP, direct: None, tailnet: None, handed: None, approval_wait: APPROVAL_WAIT, stale: None, supervised: None }
+        Options {
+            relay: String::new(),
+            env: "development".into(),
+            api,
+            device: d.key.id(),
+            signing: d.signing(),
+            keys,
+            chain,
+            session: session.into(),
+            title: "t".into(),
+            cwd: String::new(),
+            sessions: std::path::PathBuf::new(),
+            ttl: LEASE_TTL,
+            keep: KEEP,
+            direct: None,
+            tailnet: None,
+            handed: None,
+            approval_wait: APPROVAL_WAIT,
+            stale: None,
+            supervised: None,
+        }
     }
 
     fn registry() -> (gruntas_devregistry::Running, String) {
-        let reg = gruntas_devregistry::start(std::net::TcpListener::bind("127.0.0.1:0").unwrap(), Default::default()).unwrap();
+        let reg = gruntas_devregistry::start(
+            std::net::TcpListener::bind("127.0.0.1:0").unwrap(),
+            Default::default(),
+        )
+        .unwrap();
         let url = format!("{}/v1", reg.url());
         (reg, url)
     }
@@ -2184,29 +3306,73 @@ mod tests {
         let (_reg, url) = registry();
         let (laptop, desktop, phone) = (Dev::new(), Dev::new(), Dev::new());
         let id = "01a0ec7b-3333-7000-8000-0000000000da";
-        let (chain, start) = Chain::start(laptop.subject("laptop"), &laptop.signing, None, T0).unwrap();
-        let o = options(&url, &laptop, UserKeys::new(start.newest.clone(), []).unwrap(), chain.clone(), id);
+        let (chain, start) =
+            Chain::start(laptop.subject("laptop"), &laptop.signing, None, T0).unwrap();
+        let o = options(
+            &url,
+            &laptop,
+            UserKeys::new(start.newest.clone(), []).unwrap(),
+            chain.clone(),
+            id,
+        );
         o.api.init_device_list(&post(&start)).unwrap();
         // What the host's own reader (`list_loop`, as `gruntas sync host`
         // runs it with no `stale` given) ends the bridge with.
-        let list_news = |o: &Options, chain: &Chain| list_news(&o.api, o.device, chain).map_err(|e| e.why(&o.session));
+        let list_news = |o: &Options, chain: &Chain| {
+            list_news(&o.api, o.device, chain).map_err(|e| e.why(&o.session))
+        };
         assert!(list_news(&o, &chain).unwrap().is_none(), "nothing new");
 
-        let (two, add) = chain.batch(&start.newest, vec![Change::Add(desktop.subject("desktop")), Change::Add(phone.subject("phone"))], laptop.key.id(), &laptop.signing, T0 + 1).unwrap();
+        let (two, add) = chain
+            .batch(
+                &start.newest,
+                vec![
+                    Change::Add(desktop.subject("desktop")),
+                    Change::Add(phone.subject("phone")),
+                ],
+                laptop.key.id(),
+                &laptop.signing,
+                T0 + 1,
+            )
+            .unwrap();
         o.api.append_device_list(&post(&add)).unwrap();
-        assert_eq!(list_news(&o, &chain).unwrap().unwrap().head(), two.head(), "an add: it goes on, with the longer list");
+        assert_eq!(
+            list_news(&o, &chain).unwrap().unwrap().head(),
+            two.head(),
+            "an add: it goes on, with the longer list"
+        );
 
-        let (three, removed) = two.batch(&start.newest, vec![Change::Remove(phone.subject("phone"))], laptop.key.id(), &laptop.signing, T0 + 2).unwrap();
+        let (three, removed) = two
+            .batch(
+                &start.newest,
+                vec![Change::Remove(phone.subject("phone"))],
+                laptop.key.id(),
+                &laptop.signing,
+                T0 + 2,
+            )
+            .unwrap();
         o.api.append_device_list(&post(&removed)).unwrap();
         assert!(list_news(&o, &two).unwrap_err().starts_with(LIST_MOVED));
 
         // The desktop's own key: one person's, bound to its own device.
         let signer = e2e::DeviceSigner::new(desktop.key.id(), desktop.signing()).shared();
         let d = Client::new(&url, "krowk_sk_sync_host_take_000000000000#desktop").signed_by(signer);
-        let (_, gone) = three.batch(&removed.newest, vec![Change::Remove(laptop.subject("laptop"))], desktop.key.id(), &desktop.signing, T0 + 3).unwrap();
+        let (_, gone) = three
+            .batch(
+                &removed.newest,
+                vec![Change::Remove(laptop.subject("laptop"))],
+                desktop.key.id(),
+                &desktop.signing,
+                T0 + 3,
+            )
+            .unwrap();
         d.append_device_list(&post(&gone)).unwrap();
         // Its keys revoked with it, the read is refused, and the host says so.
-        assert!(list_news(&o, &three).unwrap_err().contains("refused this machine's key"));
+        assert!(
+            list_news(&o, &three)
+                .unwrap_err()
+                .contains("refused this machine's key")
+        );
     }
 
     /// D8b: a session the laptop published is taken up again on the
@@ -2222,7 +3388,11 @@ mod tests {
         let o = options(&url, &laptop, keys(), chain.clone(), id);
         let (key, _, held) = take(&o).unwrap();
         let s = o.api.show_sync_session(id).unwrap();
-        assert_eq!(s.signer, laptop.key.id().to_string(), "the record names its publisher");
+        assert_eq!(
+            s.signer,
+            laptop.key.id().to_string(),
+            "the record names its publisher"
+        );
         o.api.release_lease(id, &held.token).unwrap();
         let (again, _, _) = take(&options(&url, &desktop, keys(), chain, id)).unwrap();
         assert_eq!(key.current().as_bytes(), again.current().as_bytes());
@@ -2237,29 +3407,69 @@ mod tests {
         let (_reg, url) = registry();
         let (laptop, desktop) = (Dev::new(), Dev::new());
         let (chain, user) = list(&url, &laptop, &desktop);
-        let o = |id: &str| options(&url, &laptop, UserKeys::new(user.clone(), []).unwrap(), chain.clone(), id);
+        let o = |id: &str| {
+            options(
+                &url,
+                &laptop,
+                UserKeys::new(user.clone(), []).unwrap(),
+                chain.clone(),
+                id,
+            )
+        };
         let raw = |id: &str| crate::daemon::ws::uuid(id);
         let planted = |id: &str| e2e::wrap_session_key(&SessionKey::generate(), &raw(id), &user);
 
         let unsigned = "01a0ec7b-3333-7000-8000-0000000000d2";
         let host = o(unsigned);
-        host.api.put_sync_session(unsigned, &e2e::hex(&planted(unsigned)), None, None, None).unwrap();
+        host.api
+            .put_sync_session(unsigned, &e2e::hex(&planted(unsigned)), None, None, None)
+            .unwrap();
         assert!(take(&host).err().unwrap().contains("names no signer"));
 
         let foreign = "01a0ec7b-3333-7000-8000-0000000000d3";
         let stranger = Dev::new();
         let w = planted(foreign);
-        let sig = session_record::sign(&raw(foreign), &w, session_record::SEAL_USER, &user, &stranger.signing).unwrap();
+        let sig = session_record::sign(
+            &raw(foreign),
+            &w,
+            session_record::SEAL_USER,
+            &user,
+            &stranger.signing,
+        )
+        .unwrap();
         let host = o(foreign);
-        host.api.put_sync_session(foreign, &e2e::hex(&w), Some((&e2e::hex(&sig), &stranger.key.id().to_string())), None, None).unwrap();
+        host.api
+            .put_sync_session(
+                foreign,
+                &e2e::hex(&w),
+                Some((&e2e::hex(&sig), &stranger.key.id().to_string())),
+                None,
+                None,
+            )
+            .unwrap();
         assert!(take(&host).err().unwrap().contains("never held"));
 
         // Signed by a listed device's key, but named as another's.
         let misnamed = "01a0ec7b-3333-7000-8000-0000000000d4";
         let w = planted(misnamed);
-        let sig = session_record::sign(&raw(misnamed), &w, session_record::SEAL_USER, &user, &stranger.signing).unwrap();
+        let sig = session_record::sign(
+            &raw(misnamed),
+            &w,
+            session_record::SEAL_USER,
+            &user,
+            &stranger.signing,
+        )
+        .unwrap();
         let host = o(misnamed);
-        host.api.put_sync_session(misnamed, &e2e::hex(&w), Some((&e2e::hex(&sig), &desktop.key.id().to_string())), None, None).unwrap();
+        host.api
+            .put_sync_session(
+                misnamed,
+                &e2e::hex(&w),
+                Some((&e2e::hex(&sig), &desktop.key.id().to_string())),
+                None,
+                None,
+            )
+            .unwrap();
         assert!(take(&host).err().unwrap().contains("does not verify"));
     }
 
@@ -2268,18 +3478,41 @@ mod tests {
     /// there is no record of it but the registry's own.
     #[test]
     fn d8b_a_refused_publish_is_published_again() {
-        let config = gruntas_devregistry::Config { max_sessions: 1, ..Default::default() };
-        let _reg = gruntas_devregistry::start(std::net::TcpListener::bind("127.0.0.1:0").unwrap(), config).unwrap();
+        let config = gruntas_devregistry::Config {
+            max_sessions: 1,
+            ..Default::default()
+        };
+        let _reg =
+            gruntas_devregistry::start(std::net::TcpListener::bind("127.0.0.1:0").unwrap(), config)
+                .unwrap();
         let url = format!("{}/v1", _reg.url());
         let (laptop, desktop) = (Dev::new(), Dev::new());
         let (chain, user) = list(&url, &laptop, &desktop);
-        let o = |id: &str| options(&url, &laptop, UserKeys::new(user.clone(), []).unwrap(), chain.clone(), id);
+        let o = |id: &str| {
+            options(
+                &url,
+                &laptop,
+                UserKeys::new(user.clone(), []).unwrap(),
+                chain.clone(),
+                id,
+            )
+        };
         take(&o("01a0ec7b-3333-7000-8000-0000000000d5")).unwrap();
         let second = o("01a0ec7b-3333-7000-8000-0000000000d6");
         for _ in 0..2 {
             let refused = take(&second).err().expect("the registry is full");
-            assert!(refused.contains("session_limit_reached"), "each host tries the publish afresh: {refused}");
-            assert_eq!(second.api.show_sync_session(&second.session).unwrap_err().status, 404);
+            assert!(
+                refused.contains("session_limit_reached"),
+                "each host tries the publish afresh: {refused}"
+            );
+            assert_eq!(
+                second
+                    .api
+                    .show_sync_session(&second.session)
+                    .unwrap_err()
+                    .status,
+                404
+            );
         }
     }
 
@@ -2293,20 +3526,55 @@ mod tests {
         let (_reg, url) = registry();
         let (laptop, thief) = (Dev::new(), Dev::new());
         let (chain, g1) = list(&url, &laptop, &thief);
-        let (chain, removed) = chain.batch(&g1, vec![Change::Remove(thief.subject("desktop"))], laptop.key.id(), &laptop.signing, T0 + 2).unwrap();
+        let (chain, removed) = chain
+            .batch(
+                &g1,
+                vec![Change::Remove(thief.subject("desktop"))],
+                laptop.key.id(),
+                &laptop.signing,
+                T0 + 2,
+            )
+            .unwrap();
         let g2 = removed.newest;
         let keys = UserKeys::new(g2.clone(), [g2.wrap_previous(&g1).unwrap()]).unwrap();
         let id = "01a0ec7b-3333-7000-8000-0000000000d7";
         let raw = crate::daemon::ws::uuid(id);
         let thiefs = SessionKey::generate();
         let planted = e2e::wrap_session_key(&thiefs, &raw, &g1);
-        let sig = session_record::sign(&raw, &planted, session_record::SEAL_USER, &g1, &thief.signing).unwrap();
+        let sig = session_record::sign(
+            &raw,
+            &planted,
+            session_record::SEAL_USER,
+            &g1,
+            &thief.signing,
+        )
+        .unwrap();
         let o = options(&url, &laptop, keys, chain, id);
-        o.api.put_sync_session(id, &e2e::hex(&planted), Some((&e2e::hex(&sig), &thief.key.id().to_string())), None, None).unwrap();
-        assert!(e2e::unwrap_session_key(&planted, &raw, &o.keys).is_ok(), "the planted key opens down the chain");
-        let refused = take(&o).err().expect("a removed device's record is not taken up");
-        assert!(refused.contains("no longer on your device list"), "{refused}");
-        assert_eq!(o.api.show_sync_session(id).unwrap().wrapped_key, e2e::hex(&planted), "nothing was written over it");
+        o.api
+            .put_sync_session(
+                id,
+                &e2e::hex(&planted),
+                Some((&e2e::hex(&sig), &thief.key.id().to_string())),
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(
+            e2e::unwrap_session_key(&planted, &raw, &o.keys).is_ok(),
+            "the planted key opens down the chain"
+        );
+        let refused = take(&o)
+            .err()
+            .expect("a removed device's record is not taken up");
+        assert!(
+            refused.contains("no longer on your device list"),
+            "{refused}"
+        );
+        assert_eq!(
+            o.api.show_sync_session(id).unwrap().wrapped_key,
+            e2e::hex(&planted),
+            "nothing was written over it"
+        );
     }
 
     /// Key epochs (#200's M1 residual): a session published at generation
@@ -2322,29 +3590,82 @@ mod tests {
         let (chain, g1) = list(&url, &laptop, &thief);
         let id = "01a0ec7b-3333-7000-8000-0000000000d9";
         let raw = crate::daemon::ws::uuid(id);
-        let before = options(&url, &laptop, UserKeys::new(g1.clone(), []).unwrap(), chain.clone(), id);
+        let before = options(
+            &url,
+            &laptop,
+            UserKeys::new(g1.clone(), []).unwrap(),
+            chain.clone(),
+            id,
+        );
         let (old, mut w, held) = take(&before).unwrap();
         w.push(serde_json::json!({"id": "01a0ec7b-0000-7000-8000-000000000001", "type": "item.completed"}));
         w.flush(&held.token).unwrap();
         before.api.release_lease(id, &held.token).unwrap();
         let thiefs = UserKeys::new(g1.clone(), []).unwrap();
-        assert!(e2e::unwrap_session_keys(&e2e::unhex(&before.api.show_sync_session(id).unwrap().wrapped_key).unwrap(), &raw, &thiefs).is_ok(), "the thief holds the key so far");
+        assert!(
+            e2e::unwrap_session_keys(
+                &e2e::unhex(&before.api.show_sync_session(id).unwrap().wrapped_key).unwrap(),
+                &raw,
+                &thiefs
+            )
+            .is_ok(),
+            "the thief holds the key so far"
+        );
 
-        let (chain, removed) = chain.batch(&g1, vec![Change::Remove(thief.subject("desktop"))], laptop.key.id(), &laptop.signing, T0 + 2).unwrap();
+        let (chain, removed) = chain
+            .batch(
+                &g1,
+                vec![Change::Remove(thief.subject("desktop"))],
+                laptop.key.id(),
+                &laptop.signing,
+                T0 + 2,
+            )
+            .unwrap();
         let g2 = removed.newest;
-        let after = Options { keys: UserKeys::new(g2.clone(), [g2.wrap_previous(&g1).unwrap()]).unwrap(), chain, ..before };
+        let after = Options {
+            keys: UserKeys::new(g2.clone(), [g2.wrap_previous(&g1).unwrap()]).unwrap(),
+            chain,
+            ..before
+        };
         let (keys, mut w, held) = take(&after).unwrap();
-        assert_eq!((keys.epoch(), keys.at(0).unwrap().as_bytes()), (1, old.current().as_bytes()), "a key added, the old one kept");
+        assert_eq!(
+            (keys.epoch(), keys.at(0).unwrap().as_bytes()),
+            (1, old.current().as_bytes()),
+            "a key added, the old one kept"
+        );
         w.push(serde_json::json!({"id": "01a0ec7b-0000-7000-8000-000000000002", "type": "item.completed"}));
         w.flush(&held.token).unwrap();
         let s = after.api.show_sync_session(id).unwrap();
         let wrapped = e2e::unhex(&s.wrapped_key).unwrap();
-        assert_eq!((e2e::session_key_generation(&wrapped).unwrap(), s.signer.as_str()), (2, laptop.key.id().to_string().as_str()));
-        assert!(e2e::unwrap_session_keys(&wrapped, &raw, &thiefs).unwrap_err().0.contains("generation 2"), "the removed device opens nothing new");
+        assert_eq!(
+            (
+                e2e::session_key_generation(&wrapped).unwrap(),
+                s.signer.as_str()
+            ),
+            (2, laptop.key.id().to_string().as_str())
+        );
+        assert!(
+            e2e::unwrap_session_keys(&wrapped, &raw, &thiefs)
+                .unwrap_err()
+                .0
+                .contains("generation 2"),
+            "the removed device opens nothing new"
+        );
         let listed = after.api.list_chunks(id, None, 10).unwrap();
-        assert_eq!(after.api.read_chunk(&listed.chunks[1]).unwrap()[0], e2e::CHUNK_V2, "written under the new key");
+        assert_eq!(
+            after.api.read_chunk(&listed.chunks[1]).unwrap()[0],
+            e2e::CHUNK_V2,
+            "written under the new key"
+        );
         let index = store::open_index(&keys, id, &s.sealed_index).unwrap();
-        assert_eq!(store::attach(&after.api, &keys, id, index, None).unwrap().events.len(), 2, "the log reads across the rotation");
+        assert_eq!(
+            store::attach(&after.api, &keys, id, index, None)
+                .unwrap()
+                .events
+                .len(),
+            2,
+            "the log reads across the rotation"
+        );
         after.api.release_lease(id, &held.token).unwrap();
 
         let (again, _, _) = take(&after).unwrap();
@@ -2370,7 +3691,11 @@ mod tests {
                 let whole = loop {
                     if let Some(end) = req.windows(4).position(|w| w == b"\r\n\r\n") {
                         let head = String::from_utf8_lossy(&req[..end]).to_ascii_lowercase();
-                        let len: usize = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+                        let len: usize = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse().ok())
+                            .unwrap_or(0);
                         if req.len() >= end + 4 + len {
                             break true;
                         }
@@ -2390,7 +3715,9 @@ mod tests {
                 let line = req.windows(2).position(|w| w == b"\r\n").unwrap();
                 let req = [&req[..line + 2], b"Connection: close\r\n", &req[line + 2..]].concat();
                 std::thread::spawn(move || {
-                    let Ok(mut up) = std::net::TcpStream::connect(to) else { return };
+                    let Ok(mut up) = std::net::TcpStream::connect(to) else {
+                        return;
+                    };
                     let mut resp = Vec::new();
                     if up.write_all(&req).is_ok() && up.read_to_end(&mut resp).is_ok() {
                         let _ = c.write_all(&resp);
@@ -2422,12 +3749,21 @@ mod tests {
         let quiet = std::time::Duration::from_millis(300);
         let (via, reads) = quiet_once(reg.url().trim_start_matches("http://").parse().unwrap());
         let api = client(&via, &desktop).quiet_after(quiet);
-        let index = store::open_index(&keys, id, &api.show_sync_session(id).unwrap().sealed_index).unwrap();
+        let index =
+            store::open_index(&keys, id, &api.show_sync_session(id).unwrap().sealed_index).unwrap();
         let started = std::time::Instant::now();
         let attached = store::attach(&api, &keys, id, index, None).unwrap();
         assert_eq!(attached.events.len(), 2, "the whole log");
-        assert!(started.elapsed() < quiet + std::time::Duration::from_secs(5), "{:?}", started.elapsed());
-        assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 3, "two chunks, the first read twice");
+        assert!(
+            started.elapsed() < quiet + std::time::Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            reads.load(std::sync::atomic::Ordering::SeqCst),
+            3,
+            "two chunks, the first read twice"
+        );
     }
 
     /// D8 (M2 of #200's review): a host behind the generation the list
@@ -2437,11 +3773,25 @@ mod tests {
         let (_reg, url) = registry();
         let (laptop, desktop) = (Dev::new(), Dev::new());
         let (chain, user) = list(&url, &laptop, &desktop);
-        let (chain, _) = chain.batch(&user, vec![Change::Remove(desktop.subject("desktop"))], laptop.key.id(), &laptop.signing, T0 + 2).unwrap();
+        let (chain, _) = chain
+            .batch(
+                &user,
+                vec![Change::Remove(desktop.subject("desktop"))],
+                laptop.key.id(),
+                &laptop.signing,
+                T0 + 2,
+            )
+            .unwrap();
         let id = "01a0ec7b-4444-7000-8000-0000000000d8";
         let o = options(&url, &laptop, UserKeys::new(user, []).unwrap(), chain, id);
-        let refused = take(&o).err().expect("generation 1 seals nothing when the list names 2");
+        let refused = take(&o)
+            .err()
+            .expect("generation 1 seals nothing when the list names 2");
         assert!(refused.contains("names generation 2"), "{refused}");
-        assert_eq!(o.api.show_sync_session(id).unwrap_err().status, 404, "nothing reached the registry");
+        assert_eq!(
+            o.api.show_sync_session(id).unwrap_err().status,
+            404,
+            "nothing reached the registry"
+        );
     }
 }

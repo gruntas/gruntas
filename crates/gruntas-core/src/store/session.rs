@@ -30,41 +30,81 @@ impl SessionRecord {
     /// The record as a one-session board, which holds it to the board's
     /// bounds (`Board::check`, `Board::sanitise`).
     fn board(&self) -> Board {
-        Board { device: self.device.clone(), published_at: self.published_at.clone(), sessions: vec![self.task.id.clone()], tasks: vec![self.task.clone()], load_history: Vec::new() }
+        Board {
+            device: self.device.clone(),
+            published_at: self.published_at.clone(),
+            sessions: vec![self.task.id.clone()],
+            tasks: vec![self.task.clone()],
+            load_history: Vec::new(),
+        }
     }
 }
 
 /// `record` sealed as its session's record at `version`, replacing the
 /// sealed bytes `previous` (none at the first), made harmless first as a
 /// board is (`Board::sanitise`). Its device is the writer's.
-pub fn seal_session(record: &SessionRecord, version: u64, previous: Option<&[u8]>, ids: &IdKey, by: &Writer<'_>) -> Result<(RecordId, Sealed), Refusal> {
+pub fn seal_session(
+    record: &SessionRecord,
+    version: u64,
+    previous: Option<&[u8]>,
+    ids: &IdKey,
+    by: &Writer<'_>,
+) -> Result<(RecordId, Sealed), Refusal> {
     if record.device != by.device.to_string() {
-        return Err(Refusal::Unreadable("a session record is written only by its own device".into()));
+        return Err(Refusal::Unreadable(
+            "a session record is written only by its own device".into(),
+        ));
     }
     let mut b = record.board();
     b.sanitise();
-    let Some(task) = b.tasks.pop() else { return Err(Refusal::Unreadable("a session record holds one session".into())) };
-    let record = SessionRecord { task, ..record.clone() };
+    let Some(task) = b.tasks.pop() else {
+        return Err(Refusal::Unreadable(
+            "a session record holds one session".into(),
+        ));
+    };
+    let record = SessionRecord {
+        task,
+        ..record.clone()
+    };
     record.board().check().map_err(Refusal::Unreadable)?;
     let body = serde_json::to_vec(&record).expect("a session record encodes");
     let id = ids.session(&record.task.id);
-    super::seal(&Write { kind: Kind::Session, id, version, previous, body: &body }, by).map(|s| (id, s))
+    super::seal(
+        &Write {
+            kind: Kind::Session,
+            id,
+            version,
+            previous,
+            body: &body,
+        },
+        by,
+    )
+    .map(|s| (id, s))
 }
 
 /// The session record `stored`, opened against the reader's pin for it and
 /// held to its id and its signer: the session the id key names it by, the
 /// device that signed it, within a board's bounds.
-pub fn open_session(stored: &Stored, pin: Option<&super::Pin>, ids: &IdKey, r: &Reader<'_>) -> Result<(SessionRecord, Opened), Refusal> {
+pub fn open_session(
+    stored: &Stored,
+    pin: Option<&super::Pin>,
+    ids: &IdKey,
+    r: &Reader<'_>,
+) -> Result<(SessionRecord, Opened), Refusal> {
     let opened = super::open(stored, pin, r)?;
     if opened.kind != Kind::Session {
         return Err(Refusal::Unreadable("it is not a session record".into()));
     }
     let record: SessionRecord = opened.body()?;
     if opened.id != ids.session(&record.task.id) {
-        return Err(Refusal::Unreadable("the record holds another session than its id names".into()));
+        return Err(Refusal::Unreadable(
+            "the record holds another session than its id names".into(),
+        ));
     }
     if record.device != opened.signer.to_string() {
-        return Err(Refusal::Unreadable("the session record is about another device than its signer".into()));
+        return Err(Refusal::Unreadable(
+            "the session record is about another device than its signer".into(),
+        ));
     }
     record.board().check().map_err(Refusal::Unreadable)?;
     Ok((record, opened))

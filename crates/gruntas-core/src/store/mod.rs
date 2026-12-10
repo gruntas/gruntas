@@ -65,7 +65,9 @@ pub const PAD_UNIT: usize = 1024;
 pub const FIRST_VERSION: u64 = 1;
 
 /// What a record is (R-CST-1). The registry keeps it in the clear (D9).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum Kind {
     /// One session's status (D3), written only by the daemon hosting it.
@@ -85,7 +87,14 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 6] = [Kind::Session, Kind::List, Kind::Answer, Kind::Retraction, Kind::Head, Kind::Changes];
+    pub const ALL: [Kind; 6] = [
+        Kind::Session,
+        Kind::List,
+        Kind::Answer,
+        Kind::Retraction,
+        Kind::Head,
+        Kind::Changes,
+    ];
 
     /// The byte the signature and the seal's binding carry.
     pub fn byte(self) -> u8 {
@@ -122,7 +131,9 @@ impl Kind {
     /// of two from `PAD_UNIT` up for a list or a change-log segment.
     pub fn padded(self, sealed: usize) -> usize {
         match self {
-            Kind::Session | Kind::Answer | Kind::Retraction | Kind::Head => sealed.max(1).div_ceil(PAD_UNIT) * PAD_UNIT,
+            Kind::Session | Kind::Answer | Kind::Retraction | Kind::Head => {
+                sealed.max(1).div_ceil(PAD_UNIT) * PAD_UNIT
+            }
             Kind::List | Kind::Changes => sealed.max(PAD_UNIT).next_power_of_two(),
         }
     }
@@ -152,7 +163,9 @@ impl RecordId {
         if hex.len() != 64 || hex.bytes().any(|b| b.is_ascii_uppercase()) {
             return None;
         }
-        e2e::unhex(hex).and_then(|b| b.try_into().ok()).map(RecordId)
+        e2e::unhex(hex)
+            .and_then(|b| b.try_into().ok())
+            .map(RecordId)
     }
 }
 
@@ -207,7 +220,10 @@ pub struct Pin {
 impl Pin {
     /// The pin of `sealed` at `version`.
     pub fn of(version: u64, sealed: &[u8]) -> Pin {
-        Pin { version, hash: sealed_hash(sealed) }
+        Pin {
+            version,
+            hash: sealed_hash(sealed),
+        }
     }
 }
 
@@ -240,7 +256,11 @@ pub enum Refusal {
     /// version that names one before it.
     BrokenChain { version: u64 },
     /// Over `MAX_SEALED`, or a write that would seal over it.
-    TooLarge { kind: Kind, size: usize, most: usize },
+    TooLarge {
+        kind: Kind,
+        size: usize,
+        most: usize,
+    },
     /// Not padded to its kind's size (R-CST-4).
     Unpadded { kind: Kind, size: usize },
 }
@@ -265,14 +285,40 @@ impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Refusal::Unreadable(why) => write!(f, "the record does not read: {why}"),
-            Refusal::UnlistedSigner { signer } => write!(f, "the record is signed by device {signer}, which is not one of your devices"),
-            Refusal::OlderGeneration { got, current } => write!(f, "the record is sealed under user key generation {got}, older than the current {current}"),
-            Refusal::BadSignature { signer } => write!(f, "the record's signature by device {signer} does not verify"),
-            Refusal::Rollback { pinned, got } => write!(f, "the registry served version {got} of a record this device has seen at version {pinned}"),
-            Refusal::Fork { version } => write!(f, "the registry served a conflicting version {version} of this record; showing the last good one"),
-            Refusal::BrokenChain { version } => write!(f, "version {version} of the record does not follow from the version this device holds"),
-            Refusal::TooLarge { kind, size, most } => write!(f, "the {} record seals to {size} bytes, over the store's {most}", kind.wire()),
-            Refusal::Unpadded { kind, size } => write!(f, "the {} record is {size} bytes, not padded to its size", kind.wire()),
+            Refusal::UnlistedSigner { signer } => write!(
+                f,
+                "the record is signed by device {signer}, which is not one of your devices"
+            ),
+            Refusal::OlderGeneration { got, current } => write!(
+                f,
+                "the record is sealed under user key generation {got}, older than the current {current}"
+            ),
+            Refusal::BadSignature { signer } => write!(
+                f,
+                "the record's signature by device {signer} does not verify"
+            ),
+            Refusal::Rollback { pinned, got } => write!(
+                f,
+                "the registry served version {got} of a record this device has seen at version {pinned}"
+            ),
+            Refusal::Fork { version } => write!(
+                f,
+                "the registry served a conflicting version {version} of this record; showing the last good one"
+            ),
+            Refusal::BrokenChain { version } => write!(
+                f,
+                "version {version} of the record does not follow from the version this device holds"
+            ),
+            Refusal::TooLarge { kind, size, most } => write!(
+                f,
+                "the {} record seals to {size} bytes, over the store's {most}",
+                kind.wire()
+            ),
+            Refusal::Unpadded { kind, size } => write!(
+                f,
+                "the {} record is {size} bytes, not padded to its size",
+                kind.wire()
+            ),
         }
     }
 }
@@ -283,7 +329,14 @@ impl std::error::Error for Refusal {}
 /// ‖ id (32) ‖ version (8, big-endian) ‖ previous (32: the SHA-256 of the
 /// sealed version it replaces, zeros at the first) ‖ signer (16) ‖ SHA-256
 /// of the body (32)`. Every field is fixed-size, so it reads one way only.
-pub fn signed_message(kind: Kind, id: &RecordId, version: u64, previous: &[u8; 32], signer: &DeviceId, body: &[u8]) -> Vec<u8> {
+pub fn signed_message(
+    kind: Kind,
+    id: &RecordId,
+    version: u64,
+    previous: &[u8; 32],
+    signer: &DeviceId,
+    body: &[u8],
+) -> Vec<u8> {
     let mut m = e2e::LABEL_STORE_SIGNATURE_V1.to_vec();
     m.push(kind.byte());
     m.extend_from_slice(&id.0);
@@ -354,7 +407,10 @@ pub struct Sealed {
 /// an answer is at any version but the first, or when it would seal over
 /// `MAX_SEALED`, naming the cap.
 pub fn seal(w: &Write<'_>, by: &Writer<'_>) -> Result<Sealed, Refusal> {
-    let body = std::str::from_utf8(w.body).ok().filter(|b| serde_json::from_str::<serde_json::Value>(b).is_ok()).ok_or_else(|| Refusal::Unreadable("its body is not JSON".into()))?;
+    let body = std::str::from_utf8(w.body)
+        .ok()
+        .filter(|b| serde_json::from_str::<serde_json::Value>(b).is_ok())
+        .ok_or_else(|| Refusal::Unreadable("its body is not JSON".into()))?;
     if (w.version == FIRST_VERSION) != w.previous.is_none() || w.version < FIRST_VERSION {
         return Err(Refusal::BrokenChain { version: w.version });
     }
@@ -363,16 +419,41 @@ pub fn seal(w: &Write<'_>, by: &Writer<'_>) -> Result<Sealed, Refusal> {
     }
     let previous = w.previous.map_or([0u8; 32], sealed_hash);
     let message = signed_message(w.kind, &w.id, w.version, &previous, &by.device, w.body);
-    let signature = by.signing.sign_labelled(StoreSignature::Record, &message).map_err(|e| Refusal::Unreadable(e.0))?;
-    let signed = Signed { kind: w.kind, id: w.id.to_string(), version: w.version, previous: e2e::hex(&previous), signer: by.device.to_string(), body: body.to_string(), signature: e2e::hex(&signature) };
+    let signature = by
+        .signing
+        .sign_labelled(StoreSignature::Record, &message)
+        .map_err(|e| Refusal::Unreadable(e.0))?;
+    let signed = Signed {
+        kind: w.kind,
+        id: w.id.to_string(),
+        version: w.version,
+        previous: e2e::hex(&previous),
+        signer: by.device.to_string(),
+        body: body.to_string(),
+        signature: e2e::hex(&signature),
+    };
     let mut plain = serde_json::to_vec(&signed).expect("a signed record encodes");
     let size = w.kind.padded(plain.len() + e2e::PERSON_OVERHEAD);
     if size > MAX_SEALED {
-        return Err(Refusal::TooLarge { kind: w.kind, size, most: MAX_SEALED });
+        return Err(Refusal::TooLarge {
+            kind: w.kind,
+            size,
+            most: MAX_SEALED,
+        });
     }
     plain.resize(size - e2e::PERSON_OVERHEAD, b' ');
-    let bytes = e2e::seal_to_person(by.keys, by.current_generation, Label::StoreRecord, &binding(w.kind, &w.id), &plain).map_err(|e| Refusal::Unreadable(e.0))?;
-    Ok(Sealed { pin: Pin::of(w.version, &bytes), bytes })
+    let bytes = e2e::seal_to_person(
+        by.keys,
+        by.current_generation,
+        Label::StoreRecord,
+        &binding(w.kind, &w.id),
+        &plain,
+    )
+    .map_err(|e| Refusal::Unreadable(e.0))?;
+    Ok(Sealed {
+        pin: Pin::of(w.version, &bytes),
+        bytes,
+    })
 }
 
 /// What a reader holds every record to: its user keys and its verified
@@ -400,7 +481,12 @@ pub struct Opened {
 impl Opened {
     /// The body read as `T`.
     pub fn body<T: for<'de> Deserialize<'de>>(&self) -> Result<T, Refusal> {
-        serde_json::from_str(&self.body).map_err(|e| Refusal::Unreadable(format!("its body does not decode: {}", e.to_string().escape_debug())))
+        serde_json::from_str(&self.body).map_err(|e| {
+            Refusal::Unreadable(format!(
+                "its body does not decode: {}",
+                e.to_string().escape_debug()
+            ))
+        })
     }
 }
 
@@ -421,34 +507,90 @@ impl Opened {
 pub fn open(stored: &Stored, pin: Option<&Pin>, r: &Reader<'_>) -> Result<Opened, Refusal> {
     let (kind, size) = (stored.kind, stored.sealed.len());
     if size > MAX_SEALED {
-        return Err(Refusal::TooLarge { kind, size, most: MAX_SEALED });
+        return Err(Refusal::TooLarge {
+            kind,
+            size,
+            most: MAX_SEALED,
+        });
     }
     if kind.padded(size) != size {
         return Err(Refusal::Unpadded { kind, size });
     }
-    let generation = e2e::person_generation(&stored.sealed).map_err(|e| Refusal::Unreadable(e.0))?;
+    let generation =
+        e2e::person_generation(&stored.sealed).map_err(|e| Refusal::Unreadable(e.0))?;
     if generation < r.chain.generation() && !kind.write_once() {
-        return Err(Refusal::OlderGeneration { got: generation, current: r.chain.generation() });
+        return Err(Refusal::OlderGeneration {
+            got: generation,
+            current: r.chain.generation(),
+        });
     }
-    let plain = e2e::open_from_person(&stored.sealed, Label::StoreRecord, &binding(kind, &stored.id), r.keys).map_err(|e| Refusal::Unreadable(e.0))?;
-    let signed: Signed = serde_json::from_slice(&plain).map_err(|e| Refusal::Unreadable(format!("it does not decode: {}", e.to_string().escape_debug())))?;
+    let plain = e2e::open_from_person(
+        &stored.sealed,
+        Label::StoreRecord,
+        &binding(kind, &stored.id),
+        r.keys,
+    )
+    .map_err(|e| Refusal::Unreadable(e.0))?;
+    let signed: Signed = serde_json::from_slice(&plain).map_err(|e| {
+        Refusal::Unreadable(format!(
+            "it does not decode: {}",
+            e.to_string().escape_debug()
+        ))
+    })?;
     if signed.kind != kind || signed.id != stored.id.to_string() {
-        return Err(Refusal::Unreadable(format!("it is signed as {} {}, but the registry served it as {} {}", signed.kind.wire(), signed.id.escape_debug(), kind.wire(), stored.id)));
+        return Err(Refusal::Unreadable(format!(
+            "it is signed as {} {}, but the registry served it as {} {}",
+            signed.kind.wire(),
+            signed.id.escape_debug(),
+            kind.wire(),
+            stored.id
+        )));
     }
-    let signer = DeviceId::parse(&signed.signer).filter(|d| d.to_string() == signed.signer).ok_or_else(|| Refusal::Unreadable("its signer is not a device id".into()))?;
-    let listed = r.chain.devices().iter().find(|d| d.id() == signer && d.kind != DeviceKind::Recovery).ok_or(Refusal::UnlistedSigner { signer: signer.to_string() })?;
-    let previous: [u8; 32] = e2e::unhex(&signed.previous).filter(|_| signed.previous.len() == 64).and_then(|b| b.try_into().ok()).ok_or_else(|| Refusal::Unreadable("its previous hash is not 32 bytes of hex".into()))?;
-    let signature = e2e::unhex(&signed.signature).ok_or_else(|| Refusal::Unreadable("its signature is not hex".into()))?;
-    let message = signed_message(kind, &stored.id, signed.version, &previous, &signer, signed.body.as_bytes());
-    listed.signing.verify_labelled(StoreSignature::Record, &signature, &message).map_err(|_| Refusal::BadSignature { signer: signer.to_string() })?;
+    let signer = DeviceId::parse(&signed.signer)
+        .filter(|d| d.to_string() == signed.signer)
+        .ok_or_else(|| Refusal::Unreadable("its signer is not a device id".into()))?;
+    let listed = r
+        .chain
+        .devices()
+        .iter()
+        .find(|d| d.id() == signer && d.kind != DeviceKind::Recovery)
+        .ok_or(Refusal::UnlistedSigner {
+            signer: signer.to_string(),
+        })?;
+    let previous: [u8; 32] = e2e::unhex(&signed.previous)
+        .filter(|_| signed.previous.len() == 64)
+        .and_then(|b| b.try_into().ok())
+        .ok_or_else(|| Refusal::Unreadable("its previous hash is not 32 bytes of hex".into()))?;
+    let signature = e2e::unhex(&signed.signature)
+        .ok_or_else(|| Refusal::Unreadable("its signature is not hex".into()))?;
+    let message = signed_message(
+        kind,
+        &stored.id,
+        signed.version,
+        &previous,
+        &signer,
+        signed.body.as_bytes(),
+    );
+    listed
+        .signing
+        .verify_labelled(StoreSignature::Record, &signature, &message)
+        .map_err(|_| Refusal::BadSignature {
+            signer: signer.to_string(),
+        })?;
     let version = signed.version;
-    if version < FIRST_VERSION || (version == FIRST_VERSION) != (previous == [0u8; 32]) || (kind.write_once() && version != FIRST_VERSION) {
+    if version < FIRST_VERSION
+        || (version == FIRST_VERSION) != (previous == [0u8; 32])
+        || (kind.write_once() && version != FIRST_VERSION)
+    {
         return Err(Refusal::BrokenChain { version });
     }
     let mine = Pin::of(version, &stored.sealed);
     if let Some(p) = pin {
         if version < p.version {
-            return Err(Refusal::Rollback { pinned: p.version, got: version });
+            return Err(Refusal::Rollback {
+                pinned: p.version,
+                got: version,
+            });
         }
         if version == p.version && mine.hash != p.hash {
             return Err(Refusal::Fork { version });
@@ -460,7 +602,18 @@ pub fn open(stored: &Stored, pin: Option<&Pin>, r: &Reader<'_>) -> Result<Opened
     // After the pin, so bytes older than the pin served as a later version
     // read as the rollback they are.
     if version != stored.version {
-        return Err(Refusal::Unreadable(format!("it is signed as version {version}, but the registry served it as version {}", stored.version)));
+        return Err(Refusal::Unreadable(format!(
+            "it is signed as version {version}, but the registry served it as version {}",
+            stored.version
+        )));
     }
-    Ok(Opened { kind, id: stored.id, version, signer, generation, body: signed.body, pin: mine })
+    Ok(Opened {
+        kind,
+        id: stored.id,
+        version,
+        signer,
+        generation,
+        body: signed.body,
+        pin: mine,
+    })
 }

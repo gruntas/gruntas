@@ -79,7 +79,11 @@ fn serialize(r: &PairingRequest, now: Timestamp) -> Json {
 /// What a presence refresh carries: the person's pending requests, oldest
 /// first, each with only its id, name, OS and times.
 pub fn waiting(s: &SyncStore, person: &str, now: Timestamp) -> Json {
-    let mut pending: Vec<&PairingRequest> = s.pairing_requests.values().filter(|r| r.person == person && r.pending(now)).collect();
+    let mut pending: Vec<&PairingRequest> = s
+        .pairing_requests
+        .values()
+        .filter(|r| r.person == person && r.pending(now))
+        .collect();
     pending.sort_by_key(|r| r.order);
     let items = pending
         .into_iter()
@@ -100,7 +104,11 @@ pub fn waiting(s: &SyncStore, person: &str, now: Timestamp) -> Json {
 /// A pairing opening for the person answers the requests waiting on it
 /// (PairingRequest.answered!).
 pub fn answered(s: &mut SyncStore, person: &str, now: Timestamp) {
-    for r in s.pairing_requests.values_mut().filter(|r| r.person == person && r.pending(now)) {
+    for r in s
+        .pairing_requests
+        .values_mut()
+        .filter(|r| r.person == person && r.pending(now))
+    {
         r.opened = true;
     }
 }
@@ -108,8 +116,13 @@ pub fn answered(s: &mut SyncStore, person: &str, now: Timestamp) {
 /// One text field of the body's `pairing_request`, as the registry reads it
 /// before anything else: a string, trimmed of ASCII whitespace.
 fn raw_text(given: &Value, field: &str) -> Result<String, Resp> {
-    let Some(Value::Str(s)) = given.get(field).map(|m| &m.value) else { return Err(invalid(field, "must be a string")) };
-    Ok(s.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r')).to_owned())
+    let Some(Value::Str(s)) = given.get(field).map(|m| &m.value) else {
+        return Err(invalid(field, "must be a string"));
+    };
+    Ok(
+        s.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r'))
+            .to_owned(),
+    )
 }
 
 /// Not blank, within its length, with no control characters (they are
@@ -119,10 +132,16 @@ fn check_text(s: &str, field: &str, max: usize) -> Result<(), Resp> {
         return Err(invalid(field, "can't be blank"));
     }
     if s.chars().count() > max {
-        return Err(invalid(field, &format!("is too long (maximum is {max} characters)")));
+        return Err(invalid(
+            field,
+            &format!("is too long (maximum is {max} characters)"),
+        ));
     }
     if s.chars().any(|c| c.is_control() || is_invisible_format(c)) {
-        return Err(invalid(field, "cannot hold control or invisible formatting characters"));
+        return Err(invalid(
+            field,
+            "cannot hold control or invisible formatting characters",
+        ));
     }
     Ok(())
 }
@@ -140,31 +159,72 @@ fn is_invisible_format(c: char) -> bool {
 /// ask. One is pending per person, else `409 pairing_request_pending`.
 pub fn create(app: &App, req: &mut Req) -> Resp {
     let mut run = || -> Result<Resp, Resp> {
-        let body = req.read_body(1 << 20).map_err(|_| error(400, "bad_request", "the body could not be read", None))?;
+        let body = req
+            .read_body(1 << 20)
+            .map_err(|_| error(400, "bad_request", "the body could not be read", None))?;
         let mut s = app.lock();
         let now = s.now();
         let who = caller_of(&s.sync, req)?;
         burst(&mut s.sync, &caller(req), "pairing_requests", now)?;
         if s.sync.bindings.contains_key(&who.key) {
-            return Err(error(403, "device_mismatch", "this key already speaks for a device on your list — a pairing is asked for by a machine signed in there that is not on it", None));
+            return Err(error(
+                403,
+                "device_mismatch",
+                "this key already speaks for a device on your list — a pairing is asked for by a machine signed in there that is not on it",
+                None,
+            ));
         }
-        if !s.sync.people.get(&who.person).is_some_and(|p| !p.entries.is_empty()) {
+        if !s
+            .sync
+            .people
+            .get(&who.person)
+            .is_some_and(|p| !p.entries.is_empty())
+        {
             return Err(no_device_list());
         }
         let v = crate::json::parse(&body).ok_or_else(crate::errors::bad_request)?;
-        let given = v.get("pairing_request").map(|m| m.value.clone()).filter(|v| matches!(v, Value::Obj(_))).unwrap_or(Value::Null);
+        let given = v
+            .get("pairing_request")
+            .map(|m| m.value.clone())
+            .filter(|v| matches!(v, Value::Obj(_)))
+            .unwrap_or(Value::Null);
         let (name, os) = (raw_text(&given, "name")?, raw_text(&given, "os")?);
-        s.sync.pairing_requests.retain(|_, r| r.expires_at + GRACE > now);
-        if s.sync.pairing_requests.values().any(|r| r.person == who.person && r.pending(now)) {
-            return Err(error(409, "pairing_request_pending", "another machine's pairing request is still waiting — it lapses in 10 minutes, or when a pairing opens for it", None));
+        s.sync
+            .pairing_requests
+            .retain(|_, r| r.expires_at + GRACE > now);
+        if s.sync
+            .pairing_requests
+            .values()
+            .any(|r| r.person == who.person && r.pending(now))
+        {
+            return Err(error(
+                409,
+                "pairing_request_pending",
+                "another machine's pairing request is still waiting — it lapses in 10 minutes, or when a pairing opens for it",
+                None,
+            ));
         }
         check_text(&name, "name", MAX_NAME_CHARS)?;
         check_text(&os, "os", MAX_OS_CHARS)?;
         // A pairing already open is the one this machine joins: answered at
         // once, and no host is nudged to open another.
-        let opened = s.sync.pairings.values().any(|p| p.person == who.person && p.live_at(now));
+        let opened = s
+            .sync
+            .pairings
+            .values()
+            .any(|p| p.person == who.person && p.live_at(now));
         s.sync.seq += 1;
-        let r = PairingRequest { slug: generate_slug("prq"), person: who.person.clone(), key: who.key, name, os, created_at: now, expires_at: now + LIFETIME, opened, order: s.sync.seq };
+        let r = PairingRequest {
+            slug: generate_slug("prq"),
+            person: who.person.clone(),
+            key: who.key,
+            name,
+            os,
+            created_at: now,
+            expires_at: now + LIFETIME,
+            opened,
+            order: s.sync.seq,
+        };
         let resp = Resp::json(201, &Json::map([("pairing_request", serialize(&r, now))]));
         s.sync.pairing_requests.insert(r.slug.clone(), r);
         Ok(resp)
@@ -178,10 +238,23 @@ pub fn show(app: &App, req: &Req) -> Resp {
         let s = app.lock();
         let now = s.now();
         let who = caller_of(&s.sync, req)?;
-        let latest = s.sync.pairing_requests.values().filter(|r| r.person == who.person && r.key == who.key).max_by_key(|r| r.order);
+        let latest = s
+            .sync
+            .pairing_requests
+            .values()
+            .filter(|r| r.person == who.person && r.key == who.key)
+            .max_by_key(|r| r.order);
         match latest {
-            Some(r) => Ok(Resp::json(200, &Json::map([("pairing_request", serialize(r, now))]))),
-            None => Err(error(404, "no_pairing_request", "this machine has asked for no pairing", None)),
+            Some(r) => Ok(Resp::json(
+                200,
+                &Json::map([("pairing_request", serialize(r, now))]),
+            )),
+            None => Err(error(
+                404,
+                "no_pairing_request",
+                "this machine has asked for no pairing",
+                None,
+            )),
         }
     };
     run().unwrap_or_else(|r| r)

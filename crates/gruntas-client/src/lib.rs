@@ -20,7 +20,11 @@
 //! The design, and what a hostile server can and cannot learn from it, is
 //! `docs/security/crypto.md` (R-OSS-1).
 
-pub use gruntas_core::{approval, assistant, chat, device_chain, host_command, lists, pairing, pairing_payload, permission, presence, protocol, recovery, relay_link, remote, ring, session_record, status, store, user_key};
+pub use gruntas_core::{
+    approval, assistant, chat, cluster, device_chain, host_command, lists, pairing,
+    pairing_payload, people_list, permission, presence, protocol, recovery, relay_link, remote,
+    ring, session_record, status, store, user_key,
+};
 
 pub mod pairing_join;
 pub mod sync;

@@ -18,8 +18,8 @@
 //! says the person resumed after the pause began.
 
 use gruntas_client::assistant::{CapCounters, Notebook, Pause, PauseReason};
-use jiff::tz::TimeZone;
 use jiff::Timestamp;
+use jiff::tz::TimeZone;
 
 /// Runs a day started by changes, the schedule and follow-ups (D14).
 pub const RUNS: u32 = 100;
@@ -50,10 +50,15 @@ impl std::fmt::Display for Paused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let why = match self.0 {
             PauseReason::Runs => format!("today's {RUNS} runs are used"),
-            PauseReason::RuleAnswers => format!("today's {RULE_ANSWERS} answers under a rule are used"),
+            PauseReason::RuleAnswers => {
+                format!("today's {RULE_ANSWERS} answers under a rule are used")
+            }
             PauseReason::Other => "it was paused".to_string(),
         };
-        write!(f, "Gruntas is paused until tomorrow: {why}; `gruntas assistant resume` lifts it")
+        write!(
+            f,
+            "Gruntas is paused until tomorrow: {why}; `gruntas assistant resume` lifts it"
+        )
     }
 }
 
@@ -68,7 +73,10 @@ pub fn day(now: Timestamp, tz: &TimeZone) -> String {
 fn roll(n: &mut Notebook, now: Timestamp, tz: &TimeZone) {
     let today = day(now, tz);
     if today > n.caps.day {
-        n.caps = CapCounters { day: today, ..CapCounters::default() };
+        n.caps = CapCounters {
+            day: today,
+            ..CapCounters::default()
+        };
         n.pause = None;
     } else if today < n.caps.day {
         n.caps.day = today;
@@ -77,7 +85,10 @@ fn roll(n: &mut Notebook, now: Timestamp, tz: &TimeZone) {
 
 fn pause(n: &mut Notebook, reason: PauseReason, now: Timestamp) -> Paused {
     if n.pause.is_none() {
-        n.pause = Some(Pause { reason, since: now.to_string() });
+        n.pause = Some(Pause {
+            reason,
+            since: now.to_string(),
+        });
     }
     Paused(reason)
 }
@@ -85,7 +96,12 @@ fn pause(n: &mut Notebook, reason: PauseReason, now: Timestamp) -> Paused {
 /// Whether a run started by `by` may start at `now`: counted when it may,
 /// refused while paused or once the day's `RUNS` are used, which pauses.
 /// A request always may.
-pub fn start_run(n: &mut Notebook, by: Started, now: Timestamp, tz: &TimeZone) -> Result<(), Paused> {
+pub fn start_run(
+    n: &mut Notebook,
+    by: Started,
+    now: Timestamp,
+    tz: &TimeZone,
+) -> Result<(), Paused> {
     roll(n, now, tz);
     if by == Started::Request {
         return Ok(());
@@ -123,7 +139,10 @@ pub struct RequestsUsed;
 
 impl std::fmt::Display for RequestsUsed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "today's {REQUESTS} requests to Gruntas are used: ask again tomorrow, or read `gruntas brief` on a terminal")
+        write!(
+            f,
+            "today's {REQUESTS} requests to Gruntas are used: ask again tomorrow, or read `gruntas brief` on a terminal"
+        )
     }
 }
 

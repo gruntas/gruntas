@@ -23,10 +23,10 @@
 //! list is the API key's.
 
 use crate::client::{Client, slug_path};
-use crate::types::Upload;
 use crate::error::Error;
+use crate::types::Upload;
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const ATTEMPTS: u32 = 3;
 
@@ -40,7 +40,9 @@ pub const CHAT_UPDATES: &str = "chat/updates";
 /// the key's device).
 pub const ASSISTANT_FLAG: &str = "/key/device/assistant";
 
-pub(crate) fn nullable<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+pub(crate) fn nullable<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(
+    d: D,
+) -> Result<T, D::Error> {
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
@@ -127,8 +129,16 @@ pub struct ListPost {
 
 impl ListPost {
     fn body(&self) -> Value {
-        let entries: Vec<Value> = self.entries.iter().map(|(e, s)| json!({ "entry": e, "signatures": s })).collect();
-        let wraps: Vec<Value> = self.wraps.iter().map(|(d, w)| json!({ "device": d, "wrapped_key": w })).collect();
+        let entries: Vec<Value> = self
+            .entries
+            .iter()
+            .map(|(e, s)| json!({ "entry": e, "signatures": s }))
+            .collect();
+        let wraps: Vec<Value> = self
+            .wraps
+            .iter()
+            .map(|(d, w)| json!({ "device": d, "wrapped_key": w }))
+            .collect();
         let list = json!({ "entries": entries, "links": self.links, "wraps": wraps });
         json!({ "device_list": list })
     }
@@ -382,14 +392,19 @@ pub(crate) fn hex_bytes<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::E
 
 /// As `hex_bytes`, where null or absent is none rather than no bytes.
 fn opt_hex_bytes<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<u8>>, D::Error> {
-    Option::<String>::deserialize(d)?.map(|s| unhex(&s)).transpose()
+    Option::<String>::deserialize(d)?
+        .map(|s| unhex(&s))
+        .transpose()
 }
 
 fn unhex<E: serde::de::Error>(s: &str) -> Result<Vec<u8>, E> {
     if !s.len().is_multiple_of(2) || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(E::custom("sealed bytes are not hex"));
     }
-    Ok((0..s.len()).step_by(2).filter_map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect())
+    Ok((0..s.len())
+        .step_by(2)
+        .filter_map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect())
 }
 
 /// The user key as the signing device can open it: every generation, and
@@ -699,28 +714,80 @@ impl Client {
     /// chunk), put straight to storage, and finalized, each presenting the
     /// lease token (R-SYNC-2). `sealed` is what `e2e::ChunkSealer` made; the
     /// registry and storage see only it (R-E2E-1).
-    pub fn put_chunk(&self, session: &str, index: u64, sealed: &[u8], lease_token: &str) -> Result<Chunk, Error> {
-        self.put_chunk_keyed(session, index, sealed, lease_token, &crate::client::idempotency_key()?)
+    pub fn put_chunk(
+        &self,
+        session: &str,
+        index: u64,
+        sealed: &[u8],
+        lease_token: &str,
+    ) -> Result<Chunk, Error> {
+        self.put_chunk_keyed(
+            session,
+            index,
+            sealed,
+            lease_token,
+            &crate::client::idempotency_key()?,
+        )
     }
 
     /// `put_chunk` under an Idempotency-Key the caller keeps: a writer that
     /// retries one sealed chunk until it lands presents the same key every
     /// time, so a declare whose answer was lost is the same chunk, not a
     /// second one the registry refuses as `chunk_exists`.
-    pub fn put_chunk_keyed(&self, session: &str, index: u64, sealed: &[u8], lease_token: &str, key: &str) -> Result<Chunk, Error> {
+    pub fn put_chunk_keyed(
+        &self,
+        session: &str,
+        index: u64,
+        sealed: &[u8],
+        lease_token: &str,
+        key: &str,
+    ) -> Result<Chunk, Error> {
         let checksum = crate::client::sha256_hex(sealed);
         let body = json!({ "chunk": { "index": index, "byte_size": sealed.len(), "checksum": checksum, "lease_token": lease_token } });
-        let declared: Chunk = self.call_as_device("POST", &format!("/sessions/{}/chunks", slug_path(session)), Some(body), ATTEMPTS, Some(key.to_string()))?.0;
-        let upload = declared.upload.as_ref().filter(|u| !u.url.is_empty()).ok_or_else(|| crate::fail("no_upload_url", "the registry declared the chunk but did not say where to put its bytes"))?;
+        let declared: Chunk = self
+            .call_as_device(
+                "POST",
+                &format!("/sessions/{}/chunks", slug_path(session)),
+                Some(body),
+                ATTEMPTS,
+                Some(key.to_string()),
+            )?
+            .0;
+        let upload = declared
+            .upload
+            .as_ref()
+            .filter(|u| !u.url.is_empty())
+            .ok_or_else(|| {
+                crate::fail(
+                    "no_upload_url",
+                    "the registry declared the chunk but did not say where to put its bytes",
+                )
+            })?;
         self.put_blob(upload, sealed)?;
         let fin = json!({ "chunk": { "lease_token": lease_token } });
-        Ok(self.call_as_device("PUT", &format!("/sessions/{}/chunks/{index}/finalization", slug_path(session)), Some(fin), ATTEMPTS, None)?.0)
+        Ok(self
+            .call_as_device(
+                "PUT",
+                &format!(
+                    "/sessions/{}/chunks/{index}/finalization",
+                    slug_path(session)
+                ),
+                Some(fin),
+                ATTEMPTS,
+                None,
+            )?
+            .0)
     }
 
     /// A page of a session's ready chunks from after `after`, with the URL
     /// each is read from. Signed, as every session read is: the key alone,
     /// without this machine's signing key, reads nothing.
-    pub fn list_chunks(&self, session: &str, after: Option<u64>, limit: i64) -> Result<ChunkPage, Error> {
+    pub fn list_chunks(
+        &self,
+        session: &str,
+        after: Option<u64>,
+        limit: i64,
+    ) -> Result<ChunkPage, Error> {
         let mut path = format!("/sessions/{}/chunks?limit={limit}", slug_path(session));
         if let Some(a) = after {
             path.push_str(&format!("&after={a}"));
@@ -733,7 +800,13 @@ impl Client {
     pub fn read_chunk(&self, chunk: &Chunk) -> Result<Vec<u8>, Error> {
         let bytes = self.get_blob(&chunk.url, MAX_CHUNK_BYTES)?;
         if crate::client::sha256_hex(&bytes) != chunk.checksum {
-            return Err(crate::fail("checksum_mismatch", format!("chunk {} read back does not match its digest — read it again", chunk.index)));
+            return Err(crate::fail(
+                "checksum_mismatch",
+                format!(
+                    "chunk {} read back does not match its digest — read it again",
+                    chunk.index
+                ),
+            ));
         }
         Ok(bytes)
     }
@@ -746,27 +819,59 @@ impl Client {
     /// already ready is returned as it is, with nothing to put. On Free the
     /// declare restarts the image's 7 days, and one already expired is
     /// declared anew and put again.
-    pub fn put_image_object(&self, session: &str, name: &str, sealed: &[u8], lease_token: &str) -> Result<ImageObject, Error> {
+    pub fn put_image_object(
+        &self,
+        session: &str,
+        name: &str,
+        sealed: &[u8],
+        lease_token: &str,
+    ) -> Result<ImageObject, Error> {
         let base = format!("/sessions/{}/images", slug_path(session));
         let body = json!({ "image": { "name": name, "byte_size": sealed.len(), "checksum": crate::client::sha256_hex(sealed), "lease_token": lease_token } });
-        let declared: ImageObject = self.call_as_device("POST", &base, Some(body), ATTEMPTS, None)?.0;
+        let declared: ImageObject = self
+            .call_as_device("POST", &base, Some(body), ATTEMPTS, None)?
+            .0;
         if declared.state == "ready" {
             return Ok(declared);
         }
-        let upload = declared.upload.as_ref().filter(|u| !u.url.is_empty()).ok_or_else(|| crate::fail("no_upload_url", "the registry declared the image but did not say where to put its bytes"))?;
+        let upload = declared
+            .upload
+            .as_ref()
+            .filter(|u| !u.url.is_empty())
+            .ok_or_else(|| {
+                crate::fail(
+                    "no_upload_url",
+                    "the registry declared the image but did not say where to put its bytes",
+                )
+            })?;
         self.put_blob(upload, sealed)?;
         let fin = json!({ "image": { "lease_token": lease_token } });
-        Ok(self.call_as_device("PUT", &format!("{base}/{}/finalization", slug_path(name)), Some(fin), ATTEMPTS, None)?.0)
+        Ok(self
+            .call_as_device(
+                "PUT",
+                &format!("{base}/{}/finalization", slug_path(name)),
+                Some(fin),
+                ATTEMPTS,
+                None,
+            )?
+            .0)
     }
 
     /// A session's sealed image object by name: the presigned GET from the
     /// registry (signed, as every session read is), then the bytes, checked
     /// against the digest the registry recorded before anything opens them.
     pub fn get_image_object(&self, session: &str, name: &str) -> Result<Vec<u8>, Error> {
-        let image: ImageObject = self.get_as_device(&format!("/sessions/{}/images/{}", slug_path(session), slug_path(name)))?;
+        let image: ImageObject = self.get_as_device(&format!(
+            "/sessions/{}/images/{}",
+            slug_path(session),
+            slug_path(name)
+        ))?;
         let bytes = self.get_blob(&image.url, MAX_IMAGE_OBJECT_BYTES)?;
         if crate::client::sha256_hex(&bytes) != image.checksum {
-            return Err(crate::fail("checksum_mismatch", "an image object read back does not match its digest — read it again"));
+            return Err(crate::fail(
+                "checksum_mismatch",
+                "an image object read back does not match its digest — read it again",
+            ));
         }
         Ok(bytes)
     }
@@ -776,14 +881,38 @@ impl Client {
     /// from, and the registry refuses the write as `vintage_conflict` when
     /// that is no longer the week's — another machine replaced it first —
     /// so a vintage is never replaced by one that did not read it.
-    pub fn put_vintage(&self, week: &str, sealed: &[u8], replaces: Option<&str>) -> Result<Vintage, Error> {
+    pub fn put_vintage(
+        &self,
+        week: &str,
+        sealed: &[u8],
+        replaces: Option<&str>,
+    ) -> Result<Vintage, Error> {
         let checksum = crate::client::sha256_hex(sealed);
         let body = json!({ "vintage": { "week": week, "byte_size": sealed.len(), "checksum": checksum, "replaces": replaces } });
         let key = crate::client::idempotency_key()?;
-        let declared: Vintage = self.call_as_device("POST", "/vintages", Some(body), ATTEMPTS, Some(key))?.0;
-        let upload = declared.upload.as_ref().filter(|u| !u.url.is_empty()).ok_or_else(|| crate::fail("no_upload_url", "the registry declared the vintage but did not say where to put its bytes"))?;
+        let declared: Vintage = self
+            .call_as_device("POST", "/vintages", Some(body), ATTEMPTS, Some(key))?
+            .0;
+        let upload = declared
+            .upload
+            .as_ref()
+            .filter(|u| !u.url.is_empty())
+            .ok_or_else(|| {
+                crate::fail(
+                    "no_upload_url",
+                    "the registry declared the vintage but did not say where to put its bytes",
+                )
+            })?;
         self.put_blob(upload, sealed)?;
-        Ok(self.call_as_device("PUT", &format!("/vintages/{}/finalization", slug_path(&declared.slug)), Some(json!({})), ATTEMPTS, None)?.0)
+        Ok(self
+            .call_as_device(
+                "PUT",
+                &format!("/vintages/{}/finalization", slug_path(&declared.slug)),
+                Some(json!({})),
+                ATTEMPTS,
+                None,
+            )?
+            .0)
     }
 
     /// The week's ready vintage, if it has one.
@@ -805,8 +934,13 @@ impl Client {
     /// registry for a while after a newer one took their place, so what a
     /// replacement lost can still be read.
     pub fn replaced_vintages(&self, week: &str) -> Result<Vec<Vintage>, Error> {
-        let page: VintagePage = self.get(&format!("/vintages?week={}&replaced=1", slug_path(week)))?;
-        Ok(page.vintages.into_iter().filter(|v| v.week == week).collect())
+        let page: VintagePage =
+            self.get(&format!("/vintages?week={}&replaced=1", slug_path(week)))?;
+        Ok(page
+            .vintages
+            .into_iter()
+            .filter(|v| v.week == week)
+            .collect())
     }
 
     /// Makes a replaced vintage its week's current one again, the current
@@ -815,7 +949,15 @@ impl Client {
     /// second swap.
     pub fn restore_vintage(&self, slug: &str) -> Result<Vintage, Error> {
         let key = crate::client::idempotency_key()?;
-        Ok(self.call_as_device("POST", &format!("/vintages/{}/restoration", slug_path(slug)), Some(json!({})), ATTEMPTS, Some(key))?.0)
+        Ok(self
+            .call_as_device(
+                "POST",
+                &format!("/vintages/{}/restoration", slug_path(slug)),
+                Some(json!({})),
+                ATTEMPTS,
+                Some(key),
+            )?
+            .0)
     }
 
     /// A listed vintage's sealed bytes, checked against the digest the
@@ -823,7 +965,13 @@ impl Client {
     pub fn read_vintage(&self, v: &Vintage) -> Result<Vec<u8>, Error> {
         let bytes = self.get_blob(&v.url, MAX_VINTAGE_BYTES)?;
         if crate::client::sha256_hex(&bytes) != v.checksum {
-            return Err(crate::fail("checksum_mismatch", format!("the vintage for {} read back does not match its digest — read it again", v.week)));
+            return Err(crate::fail(
+                "checksum_mismatch",
+                format!(
+                    "the vintage for {} read back does not match its digest — read it again",
+                    v.week
+                ),
+            ));
         }
         Ok(bytes)
     }
@@ -831,14 +979,44 @@ impl Client {
     /// The lease holder stores a handoff's bundle for session `session`:
     /// declared under its lease token, put straight to storage and
     /// finalized. Paid workspaces only, a few a minute (R-HAND-3).
-    pub fn put_transport(&self, session: &str, sealed: &[u8], lease_token: &str) -> Result<Transport, Error> {
+    pub fn put_transport(
+        &self,
+        session: &str,
+        sealed: &[u8],
+        lease_token: &str,
+    ) -> Result<Transport, Error> {
         let checksum = crate::client::sha256_hex(sealed);
         let body = json!({ "transport": { "byte_size": sealed.len(), "checksum": checksum, "lease_token": lease_token } });
         let key = crate::client::idempotency_key()?;
-        let declared: Transport = self.call_as_device("POST", &format!("/sessions/{}/transports", slug_path(session)), Some(body), ATTEMPTS, Some(key))?.0;
-        let upload = declared.upload.as_ref().filter(|u| !u.url.is_empty()).ok_or_else(|| crate::fail("no_upload_url", "the registry declared the transport but did not say where to put its bytes"))?;
+        let declared: Transport = self
+            .call_as_device(
+                "POST",
+                &format!("/sessions/{}/transports", slug_path(session)),
+                Some(body),
+                ATTEMPTS,
+                Some(key),
+            )?
+            .0;
+        let upload = declared
+            .upload
+            .as_ref()
+            .filter(|u| !u.url.is_empty())
+            .ok_or_else(|| {
+                crate::fail(
+                    "no_upload_url",
+                    "the registry declared the transport but did not say where to put its bytes",
+                )
+            })?;
         self.put_blob(upload, sealed)?;
-        Ok(self.call_as_device("PUT", &format!("/transports/{}/finalization", slug_path(&declared.slug)), Some(json!({})), ATTEMPTS, None)?.0)
+        Ok(self
+            .call_as_device(
+                "PUT",
+                &format!("/transports/{}/finalization", slug_path(&declared.slug)),
+                Some(json!({})),
+                ATTEMPTS,
+                None,
+            )?
+            .0)
     }
 
     /// A transport's sealed bytes, read once: checked against the digest the
@@ -848,7 +1026,10 @@ impl Client {
         let t: Transport = self.get_as_device(&format!("/transports/{}", slug_path(slug)))?;
         let bytes = self.get_blob(&t.url, MAX_TRANSPORT_BYTES)?;
         if crate::client::sha256_hex(&bytes) != t.checksum {
-            return Err(crate::fail("checksum_mismatch", format!("transport {slug} read back does not match its digest — read it again")));
+            return Err(crate::fail(
+                "checksum_mismatch",
+                format!("transport {slug} read back does not match its digest — read it again"),
+            ));
         }
         Ok(bytes)
     }
@@ -857,7 +1038,15 @@ impl Client {
     /// rather than at the end of its day.
     pub fn spend_transport(&self, slug: &str) -> Result<(), Error> {
         let url = format!("{}/transports/{}", self.base_url, slug_path(slug));
-        self.request_signed("DELETE", &url, None, ATTEMPTS, None, Some(self.device_signer()?)).map(|_| ())
+        self.request_signed(
+            "DELETE",
+            &url,
+            None,
+            ATTEMPTS,
+            None,
+            Some(self.device_signer()?),
+        )
+        .map(|_| ())
     }
 
     /// A page of this person's device list from after `after`. Not signed: a
@@ -872,7 +1061,9 @@ impl Client {
     /// Every device the person's list has named, removed ones too, with its
     /// revocation state: the same read as the list.
     pub fn listed_devices(&self) -> Result<Vec<ListedDevice>, Error> {
-        Ok(self.get::<ListedDevices>(&format!("{}/devices", self.user_path()?))?.devices)
+        Ok(self
+            .get::<ListedDevices>(&format!("{}/devices", self.user_path()?))?
+            .devices)
     }
 
     /// The whole device list, every page, from seq 0.
@@ -881,7 +1072,10 @@ impl Client {
         while let Some(after) = all.next.take() {
             let page = self.device_list(Some(after))?;
             if page.epoch != all.epoch {
-                return Err(crate::fail("device_list_changed", "the device list was started over while it was read — read it again"));
+                return Err(crate::fail(
+                    "device_list_changed",
+                    "the device list was started over while it was read — read it again",
+                ));
             }
             all.entries.extend(page.entries);
             all.head = page.head;
@@ -894,8 +1088,14 @@ impl Client {
     /// init that landed and is sent again is refused as `chain_exists`.
     /// A start-over (`post.start_over`) goes to `…/devices/reset`.
     pub fn init_device_list(&self, post: &ListPost) -> Result<Value, Error> {
-        let path = format!("{}/devices{}", self.user_path()?, if post.start_over { "/reset" } else { "" });
-        Ok(self.call_as_device("POST", &path, Some(post.body()), 1, None)?.0)
+        let path = format!(
+            "{}/devices{}",
+            self.user_path()?,
+            if post.start_over { "/reset" } else { "" }
+        );
+        Ok(self
+            .call_as_device("POST", &path, Some(post.body()), 1, None)?
+            .0)
     }
 
     /// Appends to the device list, signed by the device that signed every
@@ -903,14 +1103,24 @@ impl Client {
     /// sent again is refused as `device_list_stale` — read the list to see
     /// whether it did.
     pub fn append_device_list(&self, post: &ListPost) -> Result<Value, Error> {
-        Ok(self.call_as_device("POST", &format!("{}/devices", self.user_path()?), Some(post.body()), 1, None)?.0)
+        Ok(self
+            .call_as_device(
+                "POST",
+                &format!("{}/devices", self.user_path()?),
+                Some(post.body()),
+                1,
+                None,
+            )?
+            .0)
     }
 
     /// This machine's key claims the device it speaks for, signed by it: the
     /// new machine after `join` or `recover`. Set once; the same device
     /// again is a no-op, so it is retried.
     pub fn claim_key_device(&self) -> Result<Value, Error> {
-        Ok(self.call_as_device("PUT", "/key/device", Some(json!({})), ATTEMPTS, None)?.0)
+        Ok(self
+            .call_as_device("PUT", "/key/device", Some(json!({})), ATTEMPTS, None)?
+            .0)
     }
 
     /// Publishes this device's sealed announcement (R-HOST-3), or refreshes
@@ -919,9 +1129,15 @@ impl Client {
     /// key's own; the registry carries the bytes and never opens them.
     /// Retried: a refresh sent twice leaves the same state.
     pub fn put_presence(&self, sealed: &[u8], ttl_seconds: u64) -> Result<PresencePut, Error> {
-        let body = json!({ "presence": { "sealed": crate::client::hex(sealed), "ttl": ttl_seconds } });
-        let (answer, _): (PresencePutAnswer, u16) = self.call_as_device("PUT", "/key/device/presence", Some(body), ATTEMPTS, None)?;
-        Ok(PresencePut { expires_at: answer.presence.expires_at, commands: answer.commands, pairing_requests: answer.pairing_requests })
+        let body =
+            json!({ "presence": { "sealed": crate::client::hex(sealed), "ttl": ttl_seconds } });
+        let (answer, _): (PresencePutAnswer, u16) =
+            self.call_as_device("PUT", "/key/device/presence", Some(body), ATTEMPTS, None)?;
+        Ok(PresencePut {
+            expires_at: answer.presence.expires_at,
+            commands: answer.commands,
+            pairing_requests: answer.pairing_requests,
+        })
     }
 
     /// Sends `device`, another of the person's devices, a command sealed to
@@ -931,10 +1147,20 @@ impl Client {
     /// under it are `command_id_taken`. Sent once; a retry is the caller's
     /// to make, with the same id. A device not on the person's list, or
     /// revoked, is `no_device`.
-    pub fn send_host_command(&self, device: &str, id: &str, sealed: &[u8]) -> Result<HostCommandState, Error> {
+    pub fn send_host_command(
+        &self,
+        device: &str,
+        id: &str,
+        sealed: &[u8],
+    ) -> Result<HostCommandState, Error> {
         let body = json!({ "command": { "id": id, "sealed": crate::client::hex(sealed) } });
-        let path = format!("{}/devices/{}/commands", self.user_path()?, slug_path(device));
-        let (answer, _): (HostCommandAnswer, u16) = self.call_as_device("POST", &path, Some(body), 1, None)?;
+        let path = format!(
+            "{}/devices/{}/commands",
+            self.user_path()?,
+            slug_path(device)
+        );
+        let (answer, _): (HostCommandAnswer, u16) =
+            self.call_as_device("POST", &path, Some(body), 1, None)?;
         Ok(answer.command)
     }
 
@@ -943,7 +1169,12 @@ impl Client {
     /// alone; anyone else, and a command past the registry's grace, is
     /// `no_command`.
     pub fn host_command(&self, device: &str, id: &str) -> Result<HostCommandState, Error> {
-        let path = format!("{}/devices/{}/commands/{}", self.user_path()?, slug_path(device), slug_path(id));
+        let path = format!(
+            "{}/devices/{}/commands/{}",
+            self.user_path()?,
+            slug_path(device),
+            slug_path(id)
+        );
         Ok(self.get_as_device::<HostCommandAnswer>(&path)?.command)
     }
 
@@ -954,7 +1185,8 @@ impl Client {
     pub fn answer_host_command(&self, id: &str, answer: &[u8]) -> Result<(), Error> {
         let body = json!({ "command": { "answer": crate::client::hex(answer) } });
         let path = format!("/key/device/commands/{}", slug_path(id));
-        self.call_as_device::<Value>("PUT", &path, Some(body), ATTEMPTS, None).map(|_| ())
+        self.call_as_device::<Value>("PUT", &path, Some(body), ATTEMPTS, None)
+            .map(|_| ())
     }
 
     /// This device's answer record for the command `id` it was delivered
@@ -966,7 +1198,8 @@ impl Client {
     pub fn put_answer_record(&self, id: &str, sealed: &[u8]) -> Result<AnswerRecord, Error> {
         let body = json!({ "answer_record": { "sealed": crate::client::hex(sealed) } });
         let path = format!("/key/device/commands/{}/answer_record", slug_path(id));
-        let (answer, _): (AnswerRecordAnswer, u16) = self.call_as_device("PUT", &path, Some(body), ATTEMPTS, None)?;
+        let (answer, _): (AnswerRecordAnswer, u16) =
+            self.call_as_device("PUT", &path, Some(body), ATTEMPTS, None)?;
         Ok(answer.answer_record)
     }
 
@@ -974,7 +1207,12 @@ impl Client {
     /// None when none is written yet, or it expired (`no_answer_record`).
     /// Read by the sender alone; anyone else is `no_command`.
     pub fn answer_record(&self, device: &str, id: &str) -> Result<Option<AnswerRecord>, Error> {
-        let path = format!("{}/devices/{}/commands/{}/answer_record", self.user_path()?, slug_path(device), slug_path(id));
+        let path = format!(
+            "{}/devices/{}/commands/{}/answer_record",
+            self.user_path()?,
+            slug_path(device),
+            slug_path(id)
+        );
         match self.get_as_device::<AnswerRecordAnswer>(&path) {
             Ok(a) => Ok(Some(a.answer_record)),
             Err(e) if e.code() == "no_answer_record" => Ok(None),
@@ -985,7 +1223,8 @@ impl Client {
     /// This device is going away on purpose: its presence is cleared. Ok
     /// also when it had none.
     pub fn delete_presence(&self) -> Result<(), Error> {
-        self.call_as_device::<Value>("DELETE", "/key/device/presence", None, ATTEMPTS, None).map(|_| ())
+        self.call_as_device::<Value>("DELETE", "/key/device/presence", None, ATTEMPTS, None)
+            .map(|_| ())
     }
 
     /// The presences of the person's devices still on the list, expired ones
@@ -1002,7 +1241,13 @@ impl Client {
     /// never opens it. Retried: the same board twice leaves the same state.
     pub fn put_status_board(&self, sealed: &[u8]) -> Result<StatusBoardRecord, Error> {
         let body = json!({ "status_board": { "sealed": crate::client::hex(sealed) } });
-        let (answer, _): (StatusBoardAnswer, u16) = self.call_as_device("PUT", "/key/device/status_board", Some(body), ATTEMPTS, None)?;
+        let (answer, _): (StatusBoardAnswer, u16) = self.call_as_device(
+            "PUT",
+            "/key/device/status_board",
+            Some(body),
+            ATTEMPTS,
+            None,
+        )?;
         Ok(answer.status_board)
     }
 
@@ -1010,7 +1255,11 @@ impl Client {
     /// published none (`no_status_board`). A reader finds the devices
     /// through `list_presences`. Any key of the person reads it, unsigned.
     pub fn status_board(&self, device: &str) -> Result<Option<StatusBoardRecord>, Error> {
-        let path = format!("{}/devices/{}/status_board", self.user_path()?, slug_path(device));
+        let path = format!(
+            "{}/devices/{}/status_board",
+            self.user_path()?,
+            slug_path(device)
+        );
         match self.get::<StatusBoardAnswer>(&path) {
             Ok(a) => Ok(Some(a.status_board)),
             Err(e) if e.code() == "no_status_board" => Ok(None),
@@ -1025,10 +1274,17 @@ impl Client {
     /// in `details.revision`; over 256 KiB is `record_too_large`. Sent once:
     /// a retry after a lost answer would conflict with its own write, so
     /// the caller re-reads instead.
-    pub fn put_person_record(&self, kind: &str, sealed: &[u8], revision: u64, replaces: u64) -> Result<PersonRecord, Error> {
+    pub fn put_person_record(
+        &self,
+        kind: &str,
+        sealed: &[u8],
+        revision: u64,
+        replaces: u64,
+    ) -> Result<PersonRecord, Error> {
         let body = json!({ "record": { "sealed": crate::client::hex(sealed), "revision": revision, "replaces": replaces } });
         let path = format!("{}/records/{}", self.user_path()?, slug_path(kind));
-        let (answer, _): (PersonRecordAnswer, u16) = self.call_as_device("PUT", &path, Some(body), 1, None)?;
+        let (answer, _): (PersonRecordAnswer, u16) =
+            self.call_as_device("PUT", &path, Some(body), 1, None)?;
         Ok(answer.record)
     }
 
@@ -1036,12 +1292,17 @@ impl Client {
     /// `known` (the revision this device has; None for none): then None, a
     /// `204` with no bytes sent. No record is `no_record`. Signed by this
     /// device, its query string with it.
-    pub fn person_record(&self, kind: &str, known: Option<u64>) -> Result<Option<PersonRecord>, Error> {
+    pub fn person_record(
+        &self,
+        kind: &str,
+        known: Option<u64>,
+    ) -> Result<Option<PersonRecord>, Error> {
         let mut path = format!("{}/records/{}", self.user_path()?, slug_path(kind));
         if let Some(n) = known {
             path.push_str(&format!("?known={n}"));
         }
-        let (answer, status): (PersonRecordAnswer, u16) = self.call_as_device("GET", &path, None, ATTEMPTS, None)?;
+        let (answer, status): (PersonRecordAnswer, u16) =
+            self.call_as_device("GET", &path, None, ATTEMPTS, None)?;
         Ok((status != 204).then_some(answer.record))
     }
 
@@ -1051,10 +1312,19 @@ impl Client {
     /// `gruntas_client::status::Counts`, and nothing else is sent. The
     /// registry keeps the latest only. The API key's alone, unsigned, so
     /// the request names no device. Retried.
-    pub fn put_statistics<T: Serialize>(&self, statistics_id: &str, counts: &T) -> Result<(), Error> {
+    pub fn put_statistics<T: Serialize>(
+        &self,
+        statistics_id: &str,
+        counts: &T,
+    ) -> Result<(), Error> {
         let body = json!({ "statistics": counts });
-        let path = format!("{}/statistics/{}", self.user_path()?, slug_path(statistics_id));
-        self.call::<Value>("PUT", &path, Some(body), ATTEMPTS, None).map(|_| ())
+        let path = format!(
+            "{}/statistics/{}",
+            self.user_path()?,
+            slug_path(statistics_id)
+        );
+        self.call::<Value>("PUT", &path, Some(body), ATTEMPTS, None)
+            .map(|_| ())
     }
 
     /// Asks the registry to ring the person (the Telegram spec, D7, D15):
@@ -1065,7 +1335,8 @@ impl Client {
     pub fn ring<T: Serialize>(&self, ring: &T) -> Result<(), Error> {
         let body = json!({ "ring": ring });
         let path = format!("{}/rings", self.user_path()?);
-        self.call::<Value>("POST", &path, Some(body), 1, None).map(|_| ())
+        self.call::<Value>("POST", &path, Some(body), 1, None)
+            .map(|_| ())
     }
 
     /// Asks the registry to send `send` to the person's chat (the chat-first
@@ -1076,7 +1347,8 @@ impl Client {
     pub fn chat_send<T: Serialize>(&self, send: &T) -> Result<(), Error> {
         let body = json!({ "send": send });
         let path = format!("{}/{CHAT_SENDS}", self.user_path()?);
-        self.call::<Value>("POST", &path, Some(body), 1, None).map(|_| ())
+        self.call::<Value>("POST", &path, Some(body), 1, None)
+            .map(|_| ())
     }
 
     /// What the person did in the chat for this machine, as the registry
@@ -1096,7 +1368,8 @@ impl Client {
     /// to no one again.
     pub fn chat_ack(&self, id: &str) -> Result<(), Error> {
         let path = format!("{}/{CHAT_UPDATES}/{}", self.user_path()?, slug_path(id));
-        self.call::<Value>("DELETE", &path, None, ATTEMPTS, None).map(|_| ())
+        self.call::<Value>("DELETE", &path, None, ATTEMPTS, None)
+            .map(|_| ())
     }
 
     /// The designated machine's flag (the chat-first Telegram spec, D17,
@@ -1104,22 +1377,35 @@ impl Client {
     /// itself, in the clear, signed by this device; sent as it is
     /// designated and withdrawn once it is not.
     pub fn put_assistant_flag<T: Serialize>(&self, flag: &T) -> Result<(), Error> {
-        let body = serde_json::to_value(flag).map_err(|e| crate::error::fail("bad_flag", e.to_string()))?;
-        self.call_as_device::<Value>("PUT", ASSISTANT_FLAG, Some(body), ATTEMPTS, None).map(|_| ())
+        let body = serde_json::to_value(flag)
+            .map_err(|e| crate::error::fail("bad_flag", e.to_string()))?;
+        self.call_as_device::<Value>("PUT", ASSISTANT_FLAG, Some(body), ATTEMPTS, None)
+            .map(|_| ())
     }
 
     /// The counts last sent under `statistics_id`, as the registry holds
     /// them: the counts' fields, and `updated_at` by the registry's clock.
     /// `no_statistics` when none were sent.
     pub fn statistics(&self, statistics_id: &str) -> Result<Value, Error> {
-        let path = format!("{}/statistics/{}", self.user_path()?, slug_path(statistics_id));
+        let path = format!(
+            "{}/statistics/{}",
+            self.user_path()?,
+            slug_path(statistics_id)
+        );
         let mut answer: Value = self.get(&path)?;
-        Ok(answer.get_mut("statistics").map(Value::take).unwrap_or(Value::Null))
+        Ok(answer
+            .get_mut("statistics")
+            .map(Value::take)
+            .unwrap_or(Value::Null))
     }
 
     /// The user key's generations, and those wrapped to this device.
     pub fn user_key(&self) -> Result<UserKeyWraps, Error> {
-        let path = format!("{}/devices/{}/key", self.user_path()?, slug_path(&self.device_signer()?.device()));
+        let path = format!(
+            "{}/devices/{}/key",
+            self.user_path()?,
+            slug_path(&self.device_signer()?.device())
+        );
         Ok(self.call_as_device("GET", &path, None, ATTEMPTS, None)?.0)
     }
 
@@ -1136,7 +1422,13 @@ impl Client {
     /// device list is `no_device_list`.
     pub fn request_pairing(&self, name: &str, os: &str) -> Result<PairingRequest, Error> {
         let body = json!({ "pairing_request": { "name": name, "os": os } });
-        let (answer, _): (PairingRequestAnswer, u16) = self.call("POST", &format!("{}/pairing_request", self.user_path()?), Some(body), 1, None)?;
+        let (answer, _): (PairingRequestAnswer, u16) = self.call(
+            "POST",
+            &format!("{}/pairing_request", self.user_path()?),
+            Some(body),
+            1,
+            None,
+        )?;
         Ok(answer.pairing_request)
     }
 
@@ -1144,13 +1436,23 @@ impl Client {
     /// pairing open or expired. Another key's request is not this one's:
     /// none is `no_pairing_request`.
     pub fn pairing_request(&self) -> Result<PairingRequest, Error> {
-        Ok(self.get::<PairingRequestAnswer>(&format!("{}/pairing_request", self.user_path()?))?.pairing_request)
+        Ok(self
+            .get::<PairingRequestAnswer>(&format!("{}/pairing_request", self.user_path()?))?
+            .pairing_request)
     }
 
     /// Opens a pairing from this device. Once: a pairing is one per person,
     /// so an open that landed and is sent again is `pairing_open`.
     pub fn open_pairing(&self) -> Result<Pairing, Error> {
-        Ok(self.call_as_device("POST", &format!("{}/pairing", self.user_path()?), Some(json!({ "pairing": {} })), 1, None)?.0)
+        Ok(self
+            .call_as_device(
+                "POST",
+                &format!("{}/pairing", self.user_path()?),
+                Some(json!({ "pairing": {} })),
+                1,
+                None,
+            )?
+            .0)
     }
 
     /// A's open for `gruntas telegram` (the Telegram spec, D6): the pairing
@@ -1159,7 +1461,17 @@ impl Client {
     /// `taken` names the Telegram devices already listed, so the Mini App
     /// names itself apart from them.
     pub fn open_telegram_pairing(&self, session: &str, taken: &[String]) -> Result<Pairing, Error> {
-        Ok(self.call_as_device("POST", &format!("{}/pairing", self.user_path()?), Some(json!({ "pairing": { "telegram_session": session, "telegram_names": taken } })), 1, None)?.0)
+        Ok(self
+            .call_as_device(
+                "POST",
+                &format!("{}/pairing", self.user_path()?),
+                Some(
+                    json!({ "pairing": { "telegram_session": session, "telegram_names": taken } }),
+                ),
+                1,
+                None,
+            )?
+            .0)
     }
 
     /// The one open pairing of the person this key speaks for, as a new
@@ -1174,7 +1486,10 @@ impl Client {
     pub fn show_pairing(&self, id: &str) -> Result<Pairing, Error> {
         let p: Pairing = self.get(&format!("{}/pairing", self.user_path()?))?;
         if p.id != id {
-            return Err(crate::fail("pairing_gone", format!("{id} has ended — run `gruntas machines add` again for a new code")));
+            return Err(crate::fail(
+                "pairing_gone",
+                format!("{id} has ended — run `gruntas machines add` again for a new code"),
+            ));
         }
         Ok(p)
     }
@@ -1186,7 +1501,12 @@ impl Client {
         let (route, field) = step.route();
         let path = format!("{}/pairing/{route}", self.user_path()?);
         let body = Some(json!({ "pairing": { field: crate::client::hex(message) } }));
-        Ok(if step.signed() { self.call_as_device("PUT", &path, body, 1, None)? } else { self.call("PUT", &path, body, 1, None)? }.0)
+        Ok(if step.signed() {
+            self.call_as_device("PUT", &path, body, 1, None)?
+        } else {
+            self.call("PUT", &path, body, 1, None)?
+        }
+        .0)
     }
 
     /// Ends a pairing for good: a check that failed, a no, a ^C.
@@ -1210,7 +1530,14 @@ impl Client {
     /// session checks them. `sealed_index` None leaves the stored one as it
     /// is; `lease_token` is the holder's, and a write after the first needs
     /// it.
-    pub fn put_sync_session(&self, id: &str, wrapped_key: &str, record: Option<(&str, &str)>, sealed_index: Option<&str>, lease_token: Option<&str>) -> Result<SyncSession, Error> {
+    pub fn put_sync_session(
+        &self,
+        id: &str,
+        wrapped_key: &str,
+        record: Option<(&str, &str)>,
+        sealed_index: Option<&str>,
+        lease_token: Option<&str>,
+    ) -> Result<SyncSession, Error> {
         let mut session = json!({ "wrapped_key": wrapped_key });
         if let Some((signature, signer)) = record {
             session["record_signature"] = json!(signature);
@@ -1222,32 +1549,82 @@ impl Client {
         if let Some(token) = lease_token {
             session["lease_token"] = json!(token);
         }
-        Ok(self.call_as_device("PUT", &format!("/sessions/{}", slug_path(id)), Some(json!({ "session": session })), ATTEMPTS, None)?.0)
+        Ok(self
+            .call_as_device(
+                "PUT",
+                &format!("/sessions/{}", slug_path(id)),
+                Some(json!({ "session": session })),
+                ATTEMPTS,
+                None,
+            )?
+            .0)
     }
 
     /// Takes a lease nobody holds. Once: acquiring moves the fence on, so an
     /// acquire retried after a lost response would be refused as held — by
     /// this device, under the fence it never heard.
     /// `env` is the relay env its host ticket is for (`crate::relay_env`).
-    pub fn acquire_lease(&self, id: &str, device: &str, ttl_seconds: u64, env: &str) -> Result<Lease, Error> {
+    pub fn acquire_lease(
+        &self,
+        id: &str,
+        device: &str,
+        ttl_seconds: u64,
+        env: &str,
+    ) -> Result<Lease, Error> {
         let body = json!({ "lease": { "device": device, "ttl": ttl_seconds, "env": env } });
-        Ok(self.call_as_device("POST", &format!("/sessions/{}/lease", slug_path(id)), Some(body), 1, None)?.0)
+        Ok(self
+            .call_as_device(
+                "POST",
+                &format!("/sessions/{}/lease", slug_path(id)),
+                Some(body),
+                1,
+                None,
+            )?
+            .0)
     }
 
     /// The holder, by its token, keeps the lease (`device` itself) or hands it
     /// to `device`, which mints the next holder's token. Sent once: a
     /// hand-over whose answer was lost has minted a token nobody holds, and a
     /// retry would present the old one and be refused as stale.
-    pub fn renew_lease(&self, id: &str, device: &str, token: &str, ttl_seconds: u64, env: &str) -> Result<Lease, Error> {
+    pub fn renew_lease(
+        &self,
+        id: &str,
+        device: &str,
+        token: &str,
+        ttl_seconds: u64,
+        env: &str,
+    ) -> Result<Lease, Error> {
         let body = json!({ "lease": { "device": device, "token": token, "ttl": ttl_seconds, "env": env } });
-        Ok(self.call_as_device("PUT", &format!("/sessions/{}/lease", slug_path(id)), Some(body), 1, None)?.0)
+        Ok(self
+            .call_as_device(
+                "PUT",
+                &format!("/sessions/{}/lease", slug_path(id)),
+                Some(body),
+                1,
+                None,
+            )?
+            .0)
     }
 
     /// A viewer's relay ticket for `device` on session `id`, in `env`: what
     /// a device joins a relay channel with (relay.md → Tickets). Good for
     /// five minutes; ask again for the next join after that.
     pub fn relay_ticket(&self, id: &str, device: &str, env: &str) -> Result<RelayTicket, Error> {
-        Ok(self.call_as_device("GET", &format!("/sessions/{}/relay_ticket?device={}&env={}", slug_path(id), slug_path(device), slug_path(env)), None, ATTEMPTS, None)?.0)
+        Ok(self
+            .call_as_device(
+                "GET",
+                &format!(
+                    "/sessions/{}/relay_ticket?device={}&env={}",
+                    slug_path(id),
+                    slug_path(device),
+                    slug_path(env)
+                ),
+                None,
+                ATTEMPTS,
+                None,
+            )?
+            .0)
     }
 
     /// The registry's relay ticket public keys (`GET /v1/relay/ticket_keys`),
@@ -1256,12 +1633,23 @@ impl Client {
     /// viewer's ticket with. Keyless, since they are public, tried once and
     /// given five seconds: a host without them goes by the relay.
     pub fn relay_ticket_keys(&self) -> Result<Value, Error> {
-        Ok(self.keyless_within(std::time::Duration::from_secs(5)).call("GET", "/relay/ticket_keys", None, 1, None)?.0)
+        Ok(self
+            .keyless_within(std::time::Duration::from_secs(5))
+            .call("GET", "/relay/ticket_keys", None, 1, None)?
+            .0)
     }
 
     pub fn release_lease(&self, id: &str, token: &str) -> Result<(), Error> {
         let url = format!("{}/sessions/{}/lease", self.base_url, slug_path(id));
-        self.request_signed("DELETE", &url, Some(json!({ "lease": { "token": token } })), ATTEMPTS, None, Some(self.device_signer()?)).map(|_| ())
+        self.request_signed(
+            "DELETE",
+            &url,
+            Some(json!({ "lease": { "token": token } })),
+            ATTEMPTS,
+            None,
+            Some(self.device_signer()?),
+        )
+        .map(|_| ())
     }
 }
 
@@ -1270,37 +1658,119 @@ impl Client {
 /// the plan, its limit and the machines counted against it.
 pub fn machine_limit_fix(details: Option<&Value>) -> String {
     let d = details.and_then(Value::as_object);
-    let plan = d.and_then(|d| d.get("plan")).and_then(Value::as_str).unwrap_or_default();
+    let plan = d
+        .and_then(|d| d.get("plan"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let limit = d.and_then(|d| d.get("limit")).and_then(Value::as_u64);
     // The registry's words, which reach a terminal: no control characters.
-    let names: Vec<String> = d.and_then(|d| d.get("machines")).and_then(Value::as_array).map_or_else(Vec::new, |m| m.iter().filter_map(Value::as_str).map(|n| n.chars().filter(|c| !c.is_control()).collect()).collect());
-    let then = if plan == "free" { "upgrade" } else { "change plan" };
+    let names: Vec<String> = d
+        .and_then(|d| d.get("machines"))
+        .and_then(Value::as_array)
+        .map_or_else(Vec::new, |m| {
+            m.iter()
+                .filter_map(Value::as_str)
+                .map(|n| n.chars().filter(|c| !c.is_control()).collect())
+                .collect()
+        });
+    let then = if plan == "free" {
+        "upgrade"
+    } else {
+        "change plan"
+    };
     let Some(limit) = limit.filter(|_| !plan.is_empty()) else {
-        return format!("This machine is over your plan's limit of machines that run sessions. You can still follow from here, or run gruntas billing to {then}.");
+        return format!(
+            "This machine is over your plan's limit of machines that run sessions. You can still follow from here, or run gruntas billing to {then}."
+        );
     };
     let mut name: Vec<char> = plan.chars().collect();
     name[0] = name[0].to_ascii_uppercase();
     let name: String = name.into_iter().collect();
-    let machines = if limit == 1 { "one machine".to_string() } else { format!("{} machines", number(limit)) };
-    let named = if names.is_empty() { String::new() } else { format!(" ({})", names.join(", ")) };
-    format!("{name} syncs sessions from {machines}, and this would be {}{named}. You can still follow from here, or run gruntas billing to {then}.", ordinal(limit.saturating_add(1)))
+    let machines = if limit == 1 {
+        "one machine".to_string()
+    } else {
+        format!("{} machines", number(limit))
+    };
+    let named = if names.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", names.join(", "))
+    };
+    format!(
+        "{name} syncs sessions from {machines}, and this would be {}{named}. You can still follow from here, or run gruntas billing to {then}.",
+        ordinal(limit.saturating_add(1))
+    )
 }
 
 /// A count in words up to twenty, as the pricing card says them.
 fn number(n: u64) -> String {
-    const WORDS: [&str; 21] = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty"];
-    WORDS.get(usize::try_from(n).unwrap_or(usize::MAX)).map_or_else(|| n.to_string(), |w| (*w).to_string())
+    const WORDS: [&str; 21] = [
+        "zero",
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine",
+        "ten",
+        "eleven",
+        "twelve",
+        "thirteen",
+        "fourteen",
+        "fifteen",
+        "sixteen",
+        "seventeen",
+        "eighteen",
+        "nineteen",
+        "twenty",
+    ];
+    WORDS
+        .get(usize::try_from(n).unwrap_or(usize::MAX))
+        .map_or_else(|| n.to_string(), |w| (*w).to_string())
 }
 
 /// "a third", "an eleventh": the ordinal in words up to twenty, with its
 /// article.
 fn ordinal(n: u64) -> String {
-    const WORDS: [&str; 21] = ["zeroth", "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth", "eleventh", "twelfth", "thirteenth", "fourteenth", "fifteenth", "sixteenth", "seventeenth", "eighteenth", "nineteenth", "twentieth"];
+    const WORDS: [&str; 21] = [
+        "zeroth",
+        "first",
+        "second",
+        "third",
+        "fourth",
+        "fifth",
+        "sixth",
+        "seventh",
+        "eighth",
+        "ninth",
+        "tenth",
+        "eleventh",
+        "twelfth",
+        "thirteenth",
+        "fourteenth",
+        "fifteenth",
+        "sixteenth",
+        "seventeenth",
+        "eighteenth",
+        "nineteenth",
+        "twentieth",
+    ];
     match WORDS.get(usize::try_from(n).unwrap_or(usize::MAX)) {
         Some(w) if w.starts_with('e') => format!("an {w}"),
         Some(w) => format!("a {w}"),
         None if n % 100 / 10 == 1 => format!("a {n}th"),
-        None => format!("a {n}{}", match n % 10 { 1 => "st", 2 => "nd", 3 => "rd", _ => "th" }),
+        None => format!(
+            "a {n}{}",
+            match n % 10 {
+                1 => "st",
+                2 => "nd",
+                3 => "rd",
+                _ => "th",
+            }
+        ),
     }
 }
 
@@ -1312,13 +1782,22 @@ mod machine_limit_tests {
     #[test]
     fn r_sync_17_the_refusal_names_the_plan_its_count_and_the_machines() {
         let free = json!({"plan": "free", "limit": 2, "machines": ["mbp", "desktop"]});
-        assert_eq!(machine_limit_fix(Some(&free)), "Free syncs sessions from two machines, and this would be a third (mbp, desktop). You can still follow from here, or run gruntas billing to upgrade.");
+        assert_eq!(
+            machine_limit_fix(Some(&free)),
+            "Free syncs sessions from two machines, and this would be a third (mbp, desktop). You can still follow from here, or run gruntas billing to upgrade."
+        );
         let pro = json!({"plan": "pro", "limit": 10, "machines": ["a"]});
-        assert_eq!(machine_limit_fix(Some(&pro)), "Pro syncs sessions from ten machines, and this would be an eleventh (a). You can still follow from here, or run gruntas billing to change plan.");
+        assert_eq!(
+            machine_limit_fix(Some(&pro)),
+            "Pro syncs sessions from ten machines, and this would be an eleventh (a). You can still follow from here, or run gruntas billing to change plan."
+        );
         assert!(machine_limit_fix(None).ends_with("or run gruntas billing to change plan."));
         assert_eq!(ordinal(23), "a 23rd");
         assert_eq!(ordinal(112), "a 112th");
         let hostile = json!({"plan": "free", "limit": u64::MAX, "machines": ["a\u{1b}[2Jb\nc"]});
-        assert!(machine_limit_fix(Some(&hostile)).contains("(a[2Jbc)"), "no control characters reach the terminal");
+        assert!(
+            machine_limit_fix(Some(&hostile)).contains("(a[2Jbc)"),
+            "no control characters reach the terminal"
+        );
     }
 }

@@ -15,8 +15,8 @@ mod fake;
 #[path = "common/scratch.rs"]
 mod scratch;
 
-use gruntas_client::e2e::{self, DeviceKey, SessionKey, SessionKeys, SigningKey};
 use gruntas_client::device_chain::{Batch, Chain, Change, Kind, Subject};
+use gruntas_client::e2e::{self, DeviceKey, SessionKey, SessionKeys, SigningKey};
 use gruntas_client::host_command::{self, HostAnswer};
 use gruntas_client::session_record;
 use gruntas_client::user_key::{UserKey, UserKeys};
@@ -29,13 +29,16 @@ use gruntas_harness::daemon::{self, client::Client, server};
 use gruntas_harness::host::HostConfig;
 use gruntas_harness::instances::{InstancesConfig, Registry};
 use gruntas_harness::log;
-use gruntas_harness::protocol::{ApprovalDecision, ApprovalRequest, Command, Item, LiveEvent, LogBody, PermissionMode, StreamLine};
+use gruntas_harness::protocol::{
+    ApprovalDecision, ApprovalRequest, Command, Item, LiveEvent, LogBody, PermissionMode,
+    StreamLine,
+};
 use gruntas_harness::sync::{announce, auto, direct, host, store, viewer};
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
@@ -65,18 +68,30 @@ fn scenario() -> String {
         r#"{"type":"result","subtype":"success","is_error":true,"result":"5-hour limit reached ∙ resets 2pm","session_id":"{{SESSION}}"}"#,
     ]
     .join("\n");
-    let answer = format!("@type 5 0.02 {ANSWER_MARKER}\n{}", fake::result(ANSWER_MARKER));
+    let answer = format!(
+        "@type 5 0.02 {ANSWER_MARKER}\n{}",
+        fake::result(ANSWER_MARKER)
+    );
     [
         format!("@when {LIMITED}\n{limited}"),
         // Fifteen seconds, typed a dozen words at a time: fifty of these at
         // once, a word at a time, would be a thousand `sleep`s a second.
-        format!("@when a very long answer\n{}", fake::typed(750, 0.24, "word", 12)),
+        format!(
+            "@when a very long answer\n{}",
+            fake::typed(750, 0.24, "word", 12)
+        ),
         // Two words a `sleep`: 200 waits each longer than a batch, so 200
         // batches at least however slow a `sleep` is (a macOS runner's
         // can take 150 ms).
-        format!("@when an answer of many batches\n{}", fake::typed(400, 0.02, "word", 2)),
+        format!(
+            "@when an answer of many batches\n{}",
+            fake::typed(400, 0.02, "word", 2)
+        ),
         format!("@when a long answer\n{}", typed(160, "word")),
-        format!("@when make the file\n{}\n@touch approved.txt\n{answer}", fake::asks_bash("toolu_01Touch", "touch approved.txt")),
+        format!(
+            "@when make the file\n{}\n@touch approved.txt\n{answer}",
+            fake::asks_bash("toolu_01Touch", "touch approved.txt")
+        ),
         format!("@when \"type\":\"user\"\n{answer}"),
     ]
     .join("\n---\n")
@@ -163,24 +178,44 @@ struct Device {
 
 impl Device {
     fn new(name: &str) -> Device {
-        Device { key: DeviceKey::generate(), signing: SigningKey::generate(), token: format!("{TOKEN}#{name}") }
+        Device {
+            key: DeviceKey::generate(),
+            signing: SigningKey::generate(),
+            token: format!("{TOKEN}#{name}"),
+        }
     }
 
     fn copy(&self) -> Device {
-        Device { key: DeviceKey::from_secret(&*self.key.secret_bytes()).unwrap(), signing: SigningKey::from_secret(&*self.signing.secret_bytes()).unwrap(), token: self.token.clone() }
+        Device {
+            key: DeviceKey::from_secret(&*self.key.secret_bytes()).unwrap(),
+            signing: SigningKey::from_secret(&*self.signing.secret_bytes()).unwrap(),
+            token: self.token.clone(),
+        }
     }
 }
 
 fn signer(d: &Device) -> Arc<dyn gruntas_api::client::RequestSigner> {
-    e2e::DeviceSigner::new(d.key.id(), SigningKey::from_secret(&*d.signing.secret_bytes()).unwrap()).shared()
+    e2e::DeviceSigner::new(
+        d.key.id(),
+        SigningKey::from_secret(&*d.signing.secret_bytes()).unwrap(),
+    )
+    .shared()
 }
 
 /// A device list post of `b`, as the chain made it.
 fn post(b: &Batch) -> gruntas_api::sync::ListPost {
     gruntas_api::sync::ListPost {
-        entries: b.entries.iter().map(|e| (e2e::hex(&e.bytes), e2e::hex(&e.signatures_bytes()))).collect(),
+        entries: b
+            .entries
+            .iter()
+            .map(|e| (e2e::hex(&e.bytes), e2e::hex(&e.signatures_bytes())))
+            .collect(),
         links: b.links.iter().map(|l| e2e::hex(l)).collect(),
-        wraps: b.wraps.iter().map(|(d, w)| (d.to_string(), e2e::hex(w))).collect(),
+        wraps: b
+            .wraps
+            .iter()
+            .map(|(d, w)| (d.to_string(), e2e::hex(w)))
+            .collect(),
         start_over: false,
     }
 }
@@ -203,10 +238,19 @@ impl World {
     /// next 30 days (R-SYNC-12).
     fn hosted(&self, d: &Device, id: &str) {
         let raw = gruntas_harness::daemon::ws::uuid(id);
-        let wrapped = e2e::seal_session_key(&SessionKey::generate(), &raw, &self.keys(), self.chain().generation()).unwrap();
+        let wrapped = e2e::seal_session_key(
+            &SessionKey::generate(),
+            &raw,
+            &self.keys(),
+            self.chain().generation(),
+        )
+        .unwrap();
         let api = self.as_device(d);
-        api.put_sync_session(id, &e2e::hex(&wrapped), None, None, None).unwrap();
-        let lease = api.acquire_lease(id, &d.key.id().to_string(), 60, "development").unwrap();
+        api.put_sync_session(id, &e2e::hex(&wrapped), None, None, None)
+            .unwrap();
+        let lease = api
+            .acquire_lease(id, &d.key.id().to_string(), 60, "development")
+            .unwrap();
         api.release_lease(id, &lease.token).unwrap();
     }
 
@@ -217,34 +261,98 @@ impl World {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
         let skew = Arc::new(std::sync::atomic::AtomicI64::new(0));
-        let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config { clock: Some(gruntas_devregistry::shifted_clock(skew.clone())), ..Default::default() }).unwrap();
+        let registry = gruntas_devregistry::start(
+            TcpListener::bind("127.0.0.1:0").unwrap(),
+            gruntas_devregistry::Config {
+                clock: Some(gruntas_devregistry::shifted_clock(skew.clone())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let api = format!("{}/v1", registry.url());
         let relay_addr = relay(limits);
         let seen = Arc::new(Mutex::new(Vec::new()));
         let cut = Arc::new(AtomicBool::new(false));
         let (a_mode, a_conns) = (Arc::new(AtomicU8::new(PASS)), Arc::new(AtomicUsize::new(0)));
         let a_live = Arc::new(AtomicUsize::new(0));
-        let relay_a = proxy(relay_addr, seen.clone(), cut.clone(), a_mode.clone(), a_conns.clone(), a_live.clone());
+        let relay_a = proxy(
+            relay_addr,
+            seen.clone(),
+            cut.clone(),
+            a_mode.clone(),
+            a_conns.clone(),
+            a_live.clone(),
+        );
         let (b_mode, b_batches) = (Arc::new(AtomicU8::new(PASS)), Arc::new(AtomicUsize::new(0)));
         let b_drop = Arc::new(AtomicUsize::new(0));
-        let relay_b = viewer_proxy(relay_addr, seen.clone(), b_mode.clone(), b_batches.clone(), b_drop.clone());
+        let relay_b = viewer_proxy(
+            relay_addr,
+            seen.clone(),
+            b_mode.clone(),
+            b_batches.clone(),
+            b_drop.clone(),
+        );
         let reg_mode = Arc::new(AtomicU8::new(PASS));
         let reg_log: RegLog = Arc::default();
         let reg_times: RegTimes = Arc::default();
         let reg_refused = Arc::new(AtomicUsize::new(0));
-        let reg_a = format!("http://{}/v1", registry_proxy(registry.addr(), reg_mode.clone(), reg_log.clone(), reg_times.clone(), reg_refused.clone()));
-        World { root, registry, api, list: Mutex::new(None), first: Mutex::new(None), seen, cut, a_mode, a_conns, a_live, relay_a: format!("ws://{relay_a}"), relay_b: format!("ws://{relay_b}"), reg_a, reg_mode, reg_log, reg_times, skew, reg_refused, late: Arc::default(), b_mode, b_batches, b_drop, token: TOKEN }
+        let reg_a = format!(
+            "http://{}/v1",
+            registry_proxy(
+                registry.addr(),
+                reg_mode.clone(),
+                reg_log.clone(),
+                reg_times.clone(),
+                reg_refused.clone()
+            )
+        );
+        World {
+            root,
+            registry,
+            api,
+            list: Mutex::new(None),
+            first: Mutex::new(None),
+            seen,
+            cut,
+            a_mode,
+            a_conns,
+            a_live,
+            relay_a: format!("ws://{relay_a}"),
+            relay_b: format!("ws://{relay_b}"),
+            reg_a,
+            reg_mode,
+            reg_log,
+            reg_times,
+            skew,
+            reg_refused,
+            late: Arc::default(),
+            b_mode,
+            b_batches,
+            b_drop,
+            token: TOKEN,
+        }
     }
 
     /// A's instances: the fake `claude` playing `scenario`, signed in, as
     /// `claude`.
     fn instances(&self) -> InstancesConfig {
-        InstancesConfig { instances: [("claude".to_string(), fake::claude(&self.root, "claude", Some(&scenario())))].into_iter().collect(), ..Default::default() }
+        InstancesConfig {
+            instances: [(
+                "claude".to_string(),
+                fake::claude(&self.root, "claude", Some(&scenario())),
+            )]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        }
     }
 
     /// The model a prompt names: `claude/sonnet`.
     fn model(&self) -> gruntas_harness::protocol::ModelRef {
-        gruntas_harness::protocol::ModelRef { instance: "claude".into(), model: "sonnet".into() }
+        gruntas_harness::protocol::ModelRef {
+            instance: "claude".into(),
+            model: "sonnet".into(),
+        }
     }
 
     /// What A's fake `claude` logged.
@@ -263,7 +371,10 @@ impl World {
     async fn refused_more(&self, since: usize, n: usize) {
         let deadline = Instant::now() + Duration::from_secs(30);
         while self.reg_refused.load(Ordering::SeqCst) < since + n {
-            assert!(Instant::now() < deadline, "the bridge never tried the cut registry {n} more times");
+            assert!(
+                Instant::now() < deadline,
+                "the bridge never tried the cut registry {n} more times"
+            );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
@@ -283,29 +394,65 @@ impl World {
 
     /// The user keys every device holds: the list's generation 1.
     fn keys(&self) -> UserKeys {
-        UserKeys::new(self.list.lock().unwrap().as_ref().expect("a device first").1.clone(), []).unwrap()
+        UserKeys::new(
+            self.list
+                .lock()
+                .unwrap()
+                .as_ref()
+                .expect("a device first")
+                .1
+                .clone(),
+            [],
+        )
+        .unwrap()
     }
 
     /// The user key every device holds.
     fn user_key(&self) -> UserKey {
-        self.list.lock().unwrap().as_ref().expect("a device first").1.clone()
+        self.list
+            .lock()
+            .unwrap()
+            .as_ref()
+            .expect("a device first")
+            .1
+            .clone()
     }
 
     /// The device list, verified, with every device made so far on it.
     fn chain(&self) -> Chain {
-        self.list.lock().unwrap().as_ref().expect("a device first").0.clone()
+        self.list
+            .lock()
+            .unwrap()
+            .as_ref()
+            .expect("a device first")
+            .0
+            .clone()
     }
 
     /// `d` on the person's device list, here and in the registry: the first
     /// device starts it, which binds its key to it, and each later one is
     /// added by the first and then claims its own key, as `sync join` does.
     fn enlist(&self, d: &Device, name: &str) {
-        let subject = Subject { kind: Kind::Device, name: name.into(), os: "linux".into(), device: d.key.public(), signing: d.signing.public() };
+        let subject = Subject {
+            kind: Kind::Device,
+            name: name.into(),
+            os: "linux".into(),
+            device: d.key.public(),
+            signing: d.signing.public(),
+        };
         let mut list = self.list.lock().unwrap();
         let mut first = self.first.lock().unwrap();
         let next = match (list.take(), first.as_ref()) {
             (Some((chain, user)), Some(f)) => {
-                let (chain, batch) = chain.batch(&user, vec![Change::Add(subject)], f.key.id(), &f.signing, T0 + 1).unwrap();
+                let (chain, batch) = chain
+                    .batch(
+                        &user,
+                        vec![Change::Add(subject)],
+                        f.key.id(),
+                        &f.signing,
+                        T0 + 1,
+                    )
+                    .unwrap();
                 self.as_device(f).append_device_list(&post(&batch)).unwrap();
                 self.as_device(d).claim_key_device().unwrap();
                 (chain, user)
@@ -327,7 +474,10 @@ impl World {
 
     /// A device of the person's, on their list with a key of its own.
     fn device(&self, name: &str) -> Device {
-        let d = Device { token: format!("{}#{name}", self.token), ..Device::new(name) };
+        let d = Device {
+            token: format!("{}#{name}", self.token),
+            ..Device::new(name)
+        };
         self.enlist(&d, name);
         d
     }
@@ -338,7 +488,11 @@ impl World {
 
     /// Another machine's environment: a home and a runtime directory of its
     /// own, so a daemon of its own.
-    fn env_at(&self, home: &str, run: &str) -> impl Fn(&str) -> String + Clone + Send + Sync + 'static {
+    fn env_at(
+        &self,
+        home: &str,
+        run: &str,
+    ) -> impl Fn(&str) -> String + Clone + Send + Sync + 'static {
         let (root, home, run) = (self.root.clone(), home.to_string(), run.to_string());
         let _ = std::fs::create_dir_all(root.join(&home));
         let _ = std::fs::create_dir_all(root.join(&run));
@@ -364,7 +518,12 @@ impl World {
     }
 
     /// `serve_env`, the daemon's instances `instances`.
-    fn serve_with(&self, env: impl Fn(&str) -> String + Clone + Send + Sync + 'static, home: &str, instances: InstancesConfig) {
+    fn serve_with(
+        &self,
+        env: impl Fn(&str) -> String + Clone + Send + Sync + 'static,
+        home: &str,
+        instances: InstancesConfig,
+    ) {
         let _ = self.serve_hooked(env, home, instances, None, None);
     }
 
@@ -373,30 +532,54 @@ impl World {
     /// automatic sync's supervisor rides (ticket 92). Its thread is named
     /// `DAEMON_THREAD`.
     /// `server::run`'s thread, which ends as the daemon does.
-    fn serve_hooked(&self, env: impl Fn(&str) -> String + Clone + Send + Sync + 'static, home: &str, instances: InstancesConfig, turns: Option<mpsc::UnboundedSender<server::TurnEvent>>, bridged: Option<Arc<Mutex<BTreeSet<String>>>>) -> std::thread::JoinHandle<()> {
+    fn serve_hooked(
+        &self,
+        env: impl Fn(&str) -> String + Clone + Send + Sync + 'static,
+        home: &str,
+        instances: InstancesConfig,
+        turns: Option<mpsc::UnboundedSender<server::TurnEvent>>,
+        bridged: Option<Arc<Mutex<BTreeSet<String>>>>,
+    ) -> std::thread::JoinHandle<()> {
         let socket = daemon::socket(&env).unwrap();
         let late = self.late.clone();
         let credentials = self.root.join(home).join(".gruntas/credentials.json");
         let wait = env.clone();
-        let thread = std::thread::Builder::new().name(DAEMON_THREAD.into()).spawn(move || {
-            let factory: server::Factory = Box::new(move |cwd: &Path, answers: bool| {
-                Ok(HostConfig {
-                    sessions_dir: log::sessions_dir(&env).unwrap(),
-                    cwd: cwd.to_path_buf(),
-                    registry: Registry::resolve(&instances, &env),
-                    gruntas_version: "test".into(),
-                    pricer: Arc::new(|_, _, _| None),
-                    catalog: Arc::new(|_, _| None),
-                    credentials: credentials.clone(),
-                    trust: gruntas_harness::trust::allow_all(),
-                    publisher: None,
-                    permissions: gruntas_harness::permissions::Config { approvals: answers, ..Default::default() },
-                    agents: gruntas_harness::agents::AgentsConfig::none(),
-                    session: Default::default(),
-                })
-            });
-            let _ = server::run(server::Options { socket, idle: None, gruntas_version: "test".into(), turns, bridged, lateness: Some(late), ..Default::default() }, factory);
-        }).unwrap();
+        let thread = std::thread::Builder::new()
+            .name(DAEMON_THREAD.into())
+            .spawn(move || {
+                let factory: server::Factory = Box::new(move |cwd: &Path, answers: bool| {
+                    Ok(HostConfig {
+                        sessions_dir: log::sessions_dir(&env).unwrap(),
+                        cwd: cwd.to_path_buf(),
+                        registry: Registry::resolve(&instances, &env),
+                        gruntas_version: "test".into(),
+                        pricer: Arc::new(|_, _, _| None),
+                        catalog: Arc::new(|_, _| None),
+                        credentials: credentials.clone(),
+                        trust: gruntas_harness::trust::allow_all(),
+                        publisher: None,
+                        permissions: gruntas_harness::permissions::Config {
+                            approvals: answers,
+                            ..Default::default()
+                        },
+                        agents: gruntas_harness::agents::AgentsConfig::none(),
+                        session: Default::default(),
+                    })
+                });
+                let _ = server::run(
+                    server::Options {
+                        socket,
+                        idle: None,
+                        gruntas_version: "test".into(),
+                        turns,
+                        bridged,
+                        lateness: Some(late),
+                        ..Default::default()
+                    },
+                    factory,
+                );
+            })
+            .unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         while std::os::unix::net::UnixStream::connect(daemon::socket(&wait).unwrap()).is_err() {
             assert!(Instant::now() < deadline, "the daemon never listened");
@@ -412,19 +595,70 @@ impl World {
     }
 
     async fn daemon(&self) -> Arc<Client> {
-        Arc::new(Client::connect(&daemon::socket(&self.env()).unwrap(), &self.repo(), "test", true).await.ok().expect("the daemon answers"))
+        Arc::new(
+            Client::connect(
+                &daemon::socket(&self.env()).unwrap(),
+                &self.repo(),
+                "test",
+                true,
+            )
+            .await
+            .ok()
+            .expect("the daemon answers"),
+        )
     }
 
     fn prompt(&self, session: Option<&str>, text: &str) -> Command {
-        Command::Prompt { session_id: session.map(String::from), text: text.into(), images: Vec::new(), model: Some(self.model()), permission_mode: PermissionMode::Default, toolset: None, effort: None, rollover: None, budget: None, attendance: None, fenced: false, origin: None }
+        Command::Prompt {
+            session_id: session.map(String::from),
+            text: text.into(),
+            images: Vec::new(),
+            model: Some(self.model()),
+            permission_mode: PermissionMode::Default,
+            toolset: None,
+            effort: None,
+            rollover: None,
+            budget: None,
+            attendance: None,
+            fenced: false,
+            origin: None,
+        }
     }
 
     /// A's bridge for `session`, running until the handle is stopped.
-    fn bridge(&self, a: &Device, session: &str, daemon: Arc<Client>) -> (watch::Sender<bool>, mpsc::UnboundedSender<()>, tokio::task::JoinHandle<Result<(), String>>) {
-        self.bridge_with(a, session, daemon, host::LEASE_TTL, host::KEEP, host::APPROVAL_WAIT)
+    fn bridge(
+        &self,
+        a: &Device,
+        session: &str,
+        daemon: Arc<Client>,
+    ) -> (
+        watch::Sender<bool>,
+        mpsc::UnboundedSender<()>,
+        tokio::task::JoinHandle<Result<(), String>>,
+    ) {
+        self.bridge_with(
+            a,
+            session,
+            daemon,
+            host::LEASE_TTL,
+            host::KEEP,
+            host::APPROVAL_WAIT,
+        )
     }
 
-    fn bridge_with(&self, a: &Device, session: &str, daemon: Arc<Client>, ttl: u64, keep: usize, approval_wait: Duration) -> (watch::Sender<bool>, mpsc::UnboundedSender<()>, tokio::task::JoinHandle<Result<(), String>>) {
+    fn bridge_with(
+        &self,
+        a: &Device,
+        session: &str,
+        daemon: Arc<Client>,
+        ttl: u64,
+        keep: usize,
+        approval_wait: Duration,
+    ) -> (
+        watch::Sender<bool>,
+        mpsc::UnboundedSender<()>,
+        tokio::task::JoinHandle<Result<(), String>>,
+    ) {
         let o = host::Options {
             relay: self.relay_a.clone(),
             env: "development".into(),
@@ -451,25 +685,95 @@ impl World {
 
     /// A's bridge with a direct listener, reading this node from a fake
     /// tailscaled at `ts`; `stop` kills the listener.
-    fn bridge_direct(&self, a: &Device, session: &str, daemon: Arc<Client>, ts: &FakeTailscale, same_user: bool, stop: watch::Receiver<bool>) -> (watch::Sender<bool>, mpsc::UnboundedSender<()>, tokio::task::JoinHandle<Result<(), String>>) {
-        let config = direct::Config { socket: ts.socket.clone().into(), roster: ticket_roster(), same_user, lan: false, lan_at: None, stop: Some(stop), whois_kept: None, lan_check: None };
-        let tailnet = gruntas_harness::sync::tailscale::status(&ts.socket.clone().into()).ok().and_then(|s| s.tailnet());
+    fn bridge_direct(
+        &self,
+        a: &Device,
+        session: &str,
+        daemon: Arc<Client>,
+        ts: &FakeTailscale,
+        same_user: bool,
+        stop: watch::Receiver<bool>,
+    ) -> (
+        watch::Sender<bool>,
+        mpsc::UnboundedSender<()>,
+        tokio::task::JoinHandle<Result<(), String>>,
+    ) {
+        let config = direct::Config {
+            socket: ts.socket.clone().into(),
+            roster: ticket_roster(),
+            same_user,
+            lan: false,
+            lan_at: None,
+            stop: Some(stop),
+            whois_kept: None,
+            lan_check: None,
+        };
+        let tailnet = gruntas_harness::sync::tailscale::status(&ts.socket.clone().into())
+            .ok()
+            .and_then(|s| s.tailnet());
         self.bridge_with_direct(a, session, daemon, config, tailnet)
     }
 
     /// A's bridge offering the LAN at 127.0.0.1 with no Tailscale on the
     /// machine (ticket 27): nothing answers at tailscaled's socket.
-    fn bridge_lan(&self, a: &Device, session: &str, daemon: Arc<Client>, stop: watch::Receiver<bool>) -> (watch::Sender<bool>, mpsc::UnboundedSender<()>, tokio::task::JoinHandle<Result<(), String>>) {
-        self.bridge_lan_at(a, session, daemon, stop, Arc::new(|| vec![std::net::Ipv4Addr::LOCALHOST.into()]))
+    fn bridge_lan(
+        &self,
+        a: &Device,
+        session: &str,
+        daemon: Arc<Client>,
+        stop: watch::Receiver<bool>,
+    ) -> (
+        watch::Sender<bool>,
+        mpsc::UnboundedSender<()>,
+        tokio::task::JoinHandle<Result<(), String>>,
+    ) {
+        self.bridge_lan_at(
+            a,
+            session,
+            daemon,
+            stop,
+            Arc::new(|| vec![std::net::Ipv4Addr::LOCALHOST.into()]),
+        )
     }
 
     /// `bridge_lan`, its LAN addresses read from `at` as they move.
-    fn bridge_lan_at(&self, a: &Device, session: &str, daemon: Arc<Client>, stop: watch::Receiver<bool>, at: direct::LanAt) -> (watch::Sender<bool>, mpsc::UnboundedSender<()>, tokio::task::JoinHandle<Result<(), String>>) {
-        let config = direct::Config { socket: self.root.join("no-tailscaled.sock").into(), roster: ticket_roster(), same_user: false, lan: true, lan_at: Some(at), stop: Some(stop), whois_kept: None, lan_check: Some(Duration::from_millis(200)) };
+    fn bridge_lan_at(
+        &self,
+        a: &Device,
+        session: &str,
+        daemon: Arc<Client>,
+        stop: watch::Receiver<bool>,
+        at: direct::LanAt,
+    ) -> (
+        watch::Sender<bool>,
+        mpsc::UnboundedSender<()>,
+        tokio::task::JoinHandle<Result<(), String>>,
+    ) {
+        let config = direct::Config {
+            socket: self.root.join("no-tailscaled.sock").into(),
+            roster: ticket_roster(),
+            same_user: false,
+            lan: true,
+            lan_at: Some(at),
+            stop: Some(stop),
+            whois_kept: None,
+            lan_check: Some(Duration::from_millis(200)),
+        };
         self.bridge_with_direct(a, session, daemon, config, None)
     }
 
-    fn bridge_with_direct(&self, a: &Device, session: &str, daemon: Arc<Client>, config: direct::Config, tailnet: Option<gruntas_harness::sync::tailscale::Tailnet>) -> (watch::Sender<bool>, mpsc::UnboundedSender<()>, tokio::task::JoinHandle<Result<(), String>>) {
+    fn bridge_with_direct(
+        &self,
+        a: &Device,
+        session: &str,
+        daemon: Arc<Client>,
+        config: direct::Config,
+        tailnet: Option<gruntas_harness::sync::tailscale::Tailnet>,
+    ) -> (
+        watch::Sender<bool>,
+        mpsc::UnboundedSender<()>,
+        tokio::task::JoinHandle<Result<(), String>>,
+    ) {
         let o = host::Options {
             relay: self.relay_a.clone(),
             env: "development".into(),
@@ -494,7 +798,15 @@ impl World {
         self.run_bridge(o, daemon)
     }
 
-    fn run_bridge(&self, o: host::Options, daemon: Arc<Client>) -> (watch::Sender<bool>, mpsc::UnboundedSender<()>, tokio::task::JoinHandle<Result<(), String>>) {
+    fn run_bridge(
+        &self,
+        o: host::Options,
+        daemon: Arc<Client>,
+    ) -> (
+        watch::Sender<bool>,
+        mpsc::UnboundedSender<()>,
+        tokio::task::JoinHandle<Result<(), String>>,
+    ) {
         let (stop, stop_rx) = watch::channel(false);
         let (cp, cp_rx) = mpsc::unbounded_channel();
         // A bridge that ends with an error says it on stderr, which a test
@@ -534,11 +846,23 @@ impl World {
             // What the registry last said, for a failure to name.
             let ready = tokio::task::spawn_blocking(move || -> Result<bool, String> {
                 let s = api.show_sync_session(&id).map_err(|e| e.to_string())?;
-                let key = gruntas_harness::sync::store::open_session_key(&s, &id, &keys, &chain, session_record::Signer::EverHeld)?;
+                let key = gruntas_harness::sync::store::open_session_key(
+                    &s,
+                    &id,
+                    &keys,
+                    &chain,
+                    session_record::Signer::EverHeld,
+                )?;
                 let index = gruntas_harness::sync::store::open_index(&key, &id, &s.sealed_index)?;
-                match (s.lease.is_some(), index.checkpoint.is_some(), index.head.is_some()) {
+                match (
+                    s.lease.is_some(),
+                    index.checkpoint.is_some(),
+                    index.head.is_some(),
+                ) {
                     (true, true, true) => Ok(true),
-                    (lease, checkpoint, head) => Err(format!("lease {lease}, checkpoint {checkpoint}, head {head}")),
+                    (lease, checkpoint, head) => Err(format!(
+                        "lease {lease}, checkpoint {checkpoint}, head {head}"
+                    )),
                 }
             })
             .await
@@ -546,7 +870,10 @@ impl World {
             if ready == Ok(true) {
                 return;
             }
-            assert!(Instant::now() < deadline, "the bridge never synced the session: the registry's last word {ready:?}");
+            assert!(
+                Instant::now() < deadline,
+                "the bridge never synced the session: the registry's last word {ready:?}"
+            );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
@@ -569,13 +896,32 @@ impl Drop for World {
 /// same scenarios hold the Worker to what the bridge and the viewer need.
 fn relay(limits: gruntas_harness::relay::Limits) -> SocketAddr {
     if let Ok(at) = std::env::var("GRUNTAS_SYNC_RELAY") {
-        return at.parse().expect("GRUNTAS_SYNC_RELAY is an address, 127.0.0.1:8787");
+        return at
+            .parse()
+            .expect("GRUNTAS_SYNC_RELAY is an address, 127.0.0.1:8787");
     }
     let relay = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = relay.local_addr().unwrap();
-    let roster = format!(r#"{{"ticketKeys": {{"{}": "{}"}}}}"#, e2e::hex(&gruntas_devregistry::TICKET_KID), e2e::hex(&gruntas_devregistry::ticket_public_key()));
+    let roster = format!(
+        r#"{{"ticketKeys": {{"{}": "{}"}}}}"#,
+        e2e::hex(&gruntas_devregistry::TICKET_KID),
+        e2e::hex(&gruntas_devregistry::ticket_public_key())
+    );
     let roster = gruntas_harness::relay::Roster::parse(&roster).unwrap();
-    std::thread::spawn(move || gruntas_harness::relay::run(relay, gruntas_harness::relay::Config { roster, origin: None, limits, state: None, origins: Vec::new(), whois: None, pin: None }));
+    std::thread::spawn(move || {
+        gruntas_harness::relay::run(
+            relay,
+            gruntas_harness::relay::Config {
+                roster,
+                origin: None,
+                limits,
+                state: None,
+                origins: Vec::new(),
+                whois: None,
+                pin: None,
+            },
+        )
+    });
     addr
 }
 
@@ -585,7 +931,14 @@ fn relay(limits: gruntas_harness::relay::Limits) -> SocketAddr {
 /// under `GHOST` it tells A on the connection open now, as the relay
 /// would, that its link was let go — and then forwards nothing more on it,
 /// the close never coming, while a new connection passes.
-fn proxy(to: SocketAddr, seen: Arc<Mutex<Vec<u8>>>, cut: Arc<AtomicBool>, mode: Arc<AtomicU8>, conns: Arc<AtomicUsize>, live: Arc<AtomicUsize>) -> SocketAddr {
+fn proxy(
+    to: SocketAddr,
+    seen: Arc<Mutex<Vec<u8>>>,
+    cut: Arc<AtomicBool>,
+    mode: Arc<AtomicU8>,
+    conns: Arc<AtomicUsize>,
+    live: Arc<AtomicUsize>,
+) -> SocketAddr {
     // Counts a connection gone as the client's side of it ends.
     struct Live(Arc<AtomicUsize>);
     impl Drop for Live {
@@ -601,18 +954,25 @@ fn proxy(to: SocketAddr, seen: Arc<Mutex<Vec<u8>>>, cut: Arc<AtomicBool>, mode: 
                 drop(c);
                 continue;
             }
-            let Ok(up) = TcpStream::connect(to) else { continue };
+            let Ok(up) = TcpStream::connect(to) else {
+                continue;
+            };
             conns.fetch_add(1, Ordering::SeqCst);
             live.fetch_add(1, Ordering::SeqCst);
             let mut gone = Some(Live(live.clone()));
             // This connection alone, once a ghost: what joins after it passes.
             let ghost = Arc::new(AtomicBool::new(false));
-            for (down, (mut from, mut into)) in [(false, (c.try_clone().unwrap(), up.try_clone().unwrap())), (true, (up, c))] {
-                let (seen, cut, mode, ghost) = (seen.clone(), cut.clone(), mode.clone(), ghost.clone());
+            for (down, (mut from, mut into)) in [
+                (false, (c.try_clone().unwrap(), up.try_clone().unwrap())),
+                (true, (up, c)),
+            ] {
+                let (seen, cut, mode, ghost) =
+                    (seen.clone(), cut.clone(), mode.clone(), ghost.clone());
                 let _gone = if down { None } else { gone.take() };
                 std::thread::spawn(move || {
                     let _gone = _gone;
-                    from.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+                    from.set_read_timeout(Some(Duration::from_millis(100)))
+                        .unwrap();
                     let mut buf = [0u8; 16384];
                     loop {
                         if cut.load(Ordering::SeqCst) {
@@ -633,7 +993,9 @@ fn proxy(to: SocketAddr, seen: Arc<Mutex<Vec<u8>>>, cut: Arc<AtomicBool>, mode: 
                                 // The relay's refusal, as a WebSocket server
                                 // frame: binary, unmasked, its length in two
                                 // bytes past 125.
-                                let e = gruntas_harness::relay::control(&serde_json::json!({"type": "error", "code": "replaced", "message": "another connection of the lease holder took the channel", "fix": "nothing to do if that was this device reconnecting"}));
+                                let e = gruntas_harness::relay::control(
+                                    &serde_json::json!({"type": "error", "code": "replaced", "message": "another connection of the lease holder took the channel", "fix": "nothing to do if that was this device reconnecting"}),
+                                );
                                 let mut f = vec![0x82, 126];
                                 f.extend_from_slice(&(e.len() as u16).to_be_bytes());
                                 f.extend_from_slice(&e);
@@ -655,7 +1017,14 @@ fn proxy(to: SocketAddr, seen: Arc<Mutex<Vec<u8>>>, cut: Arc<AtomicBool>, mode: 
                                     return;
                                 }
                             }
-                            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
+                            Err(e)
+                                if matches!(
+                                    e.kind(),
+                                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                                ) =>
+                            {
+                                continue;
+                            }
                             Err(_) => {
                                 let _ = into.shutdown(std::net::Shutdown::Both);
                                 return;
@@ -682,14 +1051,26 @@ fn fence_in(resp: &[u8]) -> Option<u64> {
     let body = &resp[resp.windows(4).position(|w| w == b"\r\n\r\n")? + 4..];
     let text = String::from_utf8_lossy(body);
     let at = text.find("\"fence\":")? + "\"fence\":".len();
-    text[at..].trim_start().chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok()
+    text[at..]
+        .trim_start()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect::<String>()
+        .parse()
+        .ok()
 }
 
 /// A registry proxy: `CUT` drops every connection, `FAIL_WRITES` answers
 /// every write (a POST or PUT) 503 — a registry failing, not gone —
 /// `HOLD_TICKETS` holds the second relay ticket asked for. Each request it
 /// hands on is kept in `log`.
-fn registry_proxy(to: SocketAddr, mode: Arc<AtomicU8>, log: RegLog, timed: RegTimes, refused: Arc<AtomicUsize>) -> SocketAddr {
+fn registry_proxy(
+    to: SocketAddr,
+    mode: Arc<AtomicU8>,
+    log: RegLog,
+    timed: RegTimes,
+    refused: Arc<AtomicUsize>,
+) -> SocketAddr {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap();
     let tickets = Arc::new(AtomicUsize::new(0));
@@ -700,7 +1081,13 @@ fn registry_proxy(to: SocketAddr, mode: Arc<AtomicU8>, log: RegLog, timed: RegTi
                 drop(c);
                 continue;
             }
-            let (mode, tickets, log, timed, refused) = (mode.clone(), tickets.clone(), log.clone(), timed.clone(), refused.clone());
+            let (mode, tickets, log, timed, refused) = (
+                mode.clone(),
+                tickets.clone(),
+                log.clone(),
+                timed.clone(),
+                refused.clone(),
+            );
             std::thread::spawn(move || {
                 // Each request on the connection is judged as it comes and
                 // sent upstream on a connection of its own; the client may
@@ -712,7 +1099,11 @@ fn registry_proxy(to: SocketAddr, mode: Arc<AtomicU8>, log: RegLog, timed: RegTi
                     let whole = loop {
                         if let Some(end) = req.windows(4).position(|w| w == b"\r\n\r\n") {
                             let head = String::from_utf8_lossy(&req[..end]).to_ascii_lowercase();
-                            let len: usize = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+                            let len: usize = head
+                                .lines()
+                                .find_map(|l| l.strip_prefix("content-length:"))
+                                .and_then(|v| v.trim().parse().ok())
+                                .unwrap_or(0);
                             if req.len() >= end + 4 + len {
                                 break Some((end, end + 4 + len));
                             }
@@ -729,8 +1120,14 @@ fn registry_proxy(to: SocketAddr, mode: Arc<AtomicU8>, log: RegLog, timed: RegTi
                         refused.fetch_add(1, Ordering::SeqCst);
                         return;
                     }
-                    let asked = String::from_utf8_lossy(&one[..one.windows(2).position(|w| w == b"\r\n").unwrap_or(0)]).to_string();
-                    if m == FAIL_ANSWERS && asked.starts_with("PUT ") && asked.contains("/key/device/commands/") {
+                    let asked = String::from_utf8_lossy(
+                        &one[..one.windows(2).position(|w| w == b"\r\n").unwrap_or(0)],
+                    )
+                    .to_string();
+                    if m == FAIL_ANSWERS
+                        && asked.starts_with("PUT ")
+                        && asked.contains("/key/device/commands/")
+                    {
                         log.lock().unwrap().push((format!("FAILED {asked}"), None));
                         let _ = c.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
                         return;
@@ -739,8 +1136,14 @@ fn registry_proxy(to: SocketAddr, mode: Arc<AtomicU8>, log: RegLog, timed: RegTi
                         let _ = c.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
                         return;
                     }
-                    let first = String::from_utf8_lossy(&one[..one.windows(2).position(|w| w == b"\r\n").unwrap_or(0)]).to_string();
-                    if first.starts_with("GET ") && first.contains("/relay_ticket") && tickets.fetch_add(1, Ordering::SeqCst) == 1 {
+                    let first = String::from_utf8_lossy(
+                        &one[..one.windows(2).position(|w| w == b"\r\n").unwrap_or(0)],
+                    )
+                    .to_string();
+                    if first.starts_with("GET ")
+                        && first.contains("/relay_ticket")
+                        && tickets.fetch_add(1, Ordering::SeqCst) == 1
+                    {
                         while mode.load(Ordering::SeqCst) == HOLD_TICKETS {
                             std::thread::sleep(Duration::from_millis(10));
                         }
@@ -748,21 +1151,38 @@ fn registry_proxy(to: SocketAddr, mode: Arc<AtomicU8>, log: RegLog, timed: RegTi
                     // Bytes, not text: a chunk upload's body is ciphertext.
                     let line = one.windows(2).position(|w| w == b"\r\n").unwrap_or(0);
                     let head = String::from_utf8_lossy(&one[..end]).to_ascii_lowercase();
-                    let one = if head.contains("\r\nconnection:") { one } else { [&one[..line + 2], b"Connection: close\r\n", &one[line + 2..]].concat() };
-                    let Ok(mut up) = TcpStream::connect(to) else { return };
+                    let one = if head.contains("\r\nconnection:") {
+                        one
+                    } else {
+                        [&one[..line + 2], b"Connection: close\r\n", &one[line + 2..]].concat()
+                    };
+                    let Ok(mut up) = TcpStream::connect(to) else {
+                        return;
+                    };
                     if up.write_all(&one).is_err() {
                         return;
                     }
                     let mut resp = Vec::new();
                     let _ = up.read_to_end(&mut resp);
                     log.lock().unwrap().push((first.clone(), fence_in(&resp)));
-                    let status = String::from_utf8_lossy(&resp[..resp.len().min(12)]).split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
-                    timed.lock().unwrap().push((Instant::now(), first.clone(), status));
+                    let status = String::from_utf8_lossy(&resp[..resp.len().min(12)])
+                        .split(' ')
+                        .nth(1)
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0);
+                    timed
+                        .lock()
+                        .unwrap()
+                        .push((Instant::now(), first.clone(), status));
                     // The answer closes: the client opens another for its next.
                     if c.write_all(&resp).is_err() {
                         return;
                     }
-                    let rhead = resp.windows(4).position(|w| w == b"\r\n\r\n").map(|e| String::from_utf8_lossy(&resp[..e]).to_ascii_lowercase()).unwrap_or_default();
+                    let rhead = resp
+                        .windows(4)
+                        .position(|w| w == b"\r\n\r\n")
+                        .map(|e| String::from_utf8_lossy(&resp[..e]).to_ascii_lowercase())
+                        .unwrap_or_default();
                     if rhead.contains("connection: close") {
                         return;
                     }
@@ -775,7 +1195,13 @@ fn registry_proxy(to: SocketAddr, mode: Arc<AtomicU8>, log: RegLog, timed: RegTi
 
 /// B's relay proxy: records both ways; what the relay sends B passes, is
 /// cut, is dropped whole, or has its stream batches dropped, by `mode`.
-fn viewer_proxy(to: SocketAddr, seen: Arc<Mutex<Vec<u8>>>, mode: Arc<AtomicU8>, batches: Arc<AtomicUsize>, drop_left: Arc<AtomicUsize>) -> SocketAddr {
+fn viewer_proxy(
+    to: SocketAddr,
+    seen: Arc<Mutex<Vec<u8>>>,
+    mode: Arc<AtomicU8>,
+    batches: Arc<AtomicUsize>,
+    drop_left: Arc<AtomicUsize>,
+) -> SocketAddr {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap();
     std::thread::spawn(move || {
@@ -784,13 +1210,24 @@ fn viewer_proxy(to: SocketAddr, seen: Arc<Mutex<Vec<u8>>>, mode: Arc<AtomicU8>, 
                 drop(c);
                 continue;
             }
-            let Ok(up) = TcpStream::connect(to) else { continue };
-            for (down, (mut from, mut into)) in [(false, (c.try_clone().unwrap(), up.try_clone().unwrap())), (true, (up, c))] {
-                let (seen, mode, batches, drop_left) = (seen.clone(), mode.clone(), batches.clone(), drop_left.clone());
+            let Ok(up) = TcpStream::connect(to) else {
+                continue;
+            };
+            for (down, (mut from, mut into)) in [
+                (false, (c.try_clone().unwrap(), up.try_clone().unwrap())),
+                (true, (up, c)),
+            ] {
+                let (seen, mode, batches, drop_left) = (
+                    seen.clone(),
+                    mode.clone(),
+                    batches.clone(),
+                    drop_left.clone(),
+                );
                 std::thread::spawn(move || {
                     let mut pend: Vec<u8> = Vec::new();
                     let mut shook = false;
-                    from.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+                    from.set_read_timeout(Some(Duration::from_millis(50)))
+                        .unwrap();
                     let mut buf = [0u8; 16384];
                     loop {
                         if mode.load(Ordering::SeqCst) == CUT {
@@ -804,7 +1241,14 @@ fn viewer_proxy(to: SocketAddr, seen: Arc<Mutex<Vec<u8>>>, mode: Arc<AtomicU8>, 
                                 return;
                             }
                             Ok(n) => n,
-                            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
+                            Err(e)
+                                if matches!(
+                                    e.kind(),
+                                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                                ) =>
+                            {
+                                continue;
+                            }
                             Err(_) => {
                                 let _ = into.shutdown(std::net::Shutdown::Both);
                                 return;
@@ -820,7 +1264,9 @@ fn viewer_proxy(to: SocketAddr, seen: Arc<Mutex<Vec<u8>>>, mode: Arc<AtomicU8>, 
                         // Relay to B: whole WebSocket frames (unmasked).
                         pend.extend_from_slice(&buf[..n]);
                         if !shook {
-                            let Some(i) = pend.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                            let Some(i) = pend.windows(4).position(|w| w == b"\r\n\r\n") else {
+                                continue;
+                            };
                             let h: Vec<u8> = pend.drain(..i + 4).collect();
                             if into.write_all(&h).is_err() {
                                 return;
@@ -830,8 +1276,13 @@ fn viewer_proxy(to: SocketAddr, seen: Arc<Mutex<Vec<u8>>>, mode: Arc<AtomicU8>, 
                         while pend.len() >= 2 {
                             let (op, l7) = (pend[0] & 0x0f, (pend[1] & 0x7f) as usize);
                             let (hl, len) = match l7 {
-                                126 if pend.len() >= 4 => (4, u16::from_be_bytes([pend[2], pend[3]]) as usize),
-                                127 if pend.len() >= 10 => (10, u64::from_be_bytes(pend[2..10].try_into().unwrap()) as usize),
+                                126 if pend.len() >= 4 => {
+                                    (4, u16::from_be_bytes([pend[2], pend[3]]) as usize)
+                                }
+                                127 if pend.len() >= 10 => (
+                                    10,
+                                    u64::from_be_bytes(pend[2..10].try_into().unwrap()) as usize,
+                                ),
                                 126 | 127 => break,
                                 l => (2, l),
                             };
@@ -841,12 +1292,20 @@ fn viewer_proxy(to: SocketAddr, seen: Arc<Mutex<Vec<u8>>>, mode: Arc<AtomicU8>, 
                             let f: Vec<u8> = pend.drain(..hl + len).collect();
                             let p = &f[hl..];
                             // A stream batch: kind 1 with a seq (a routed one's is 0).
-                            let batch = op == 2 && p.len() >= 28 && p[1] == 1 && p[20..28] != [0; 8];
+                            let batch =
+                                op == 2 && p.len() >= 28 && p[1] == 1 && p[20..28] != [0; 8];
                             let m = mode.load(Ordering::SeqCst);
                             if m == DROP_ALL {
                                 continue;
                             }
-                            if batch && m == DROP_BATCHES && drop_left.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+                            if batch
+                                && m == DROP_BATCHES
+                                && drop_left
+                                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                                        n.checked_sub(1)
+                                    })
+                                    .is_ok()
+                            {
                                 continue;
                             }
                             if batch {
@@ -867,18 +1326,34 @@ fn viewer_proxy(to: SocketAddr, seen: Arc<Mutex<Vec<u8>>>, mode: Arc<AtomicU8>, 
 
 /// Reads updates until `done` says so, or panics after `wait`. Every frame
 /// handed on is timed, for R-LAG-7.
-async fn until(v: &mut viewer::Viewer, wait: Duration, frames: &mut Vec<Instant>, done: impl FnMut(&viewer::Update) -> bool) -> Vec<viewer::Update> {
+async fn until(
+    v: &mut viewer::Viewer,
+    wait: Duration,
+    frames: &mut Vec<Instant>,
+    done: impl FnMut(&viewer::Update) -> bool,
+) -> Vec<viewer::Update> {
     until_or(v, wait, frames, done, String::new).await
 }
 
 /// As `until`, a timeout saying `why` too: what the run left behind, for
 /// a wait that stalls only now and then.
-async fn until_or(v: &mut viewer::Viewer, wait: Duration, frames: &mut Vec<Instant>, mut done: impl FnMut(&viewer::Update) -> bool, why: impl Fn() -> String) -> Vec<viewer::Update> {
+async fn until_or(
+    v: &mut viewer::Viewer,
+    wait: Duration,
+    frames: &mut Vec<Instant>,
+    mut done: impl FnMut(&viewer::Update) -> bool,
+    why: impl Fn() -> String,
+) -> Vec<viewer::Update> {
     let deadline = Instant::now() + wait;
     let mut all = Vec::new();
     loop {
-        let left = deadline.checked_duration_since(Instant::now()).unwrap_or_else(|| panic!("timed out; saw {all:#?}{}", why()));
-        let batch = tokio::time::timeout(left, v.updates.recv()).await.unwrap_or_else(|_| panic!("timed out; saw {all:#?}{}", why())).expect("the viewer runs");
+        let left = deadline
+            .checked_duration_since(Instant::now())
+            .unwrap_or_else(|| panic!("timed out; saw {all:#?}{}", why()));
+        let batch = tokio::time::timeout(left, v.updates.recv())
+            .await
+            .unwrap_or_else(|_| panic!("timed out; saw {all:#?}{}", why()))
+            .expect("the viewer runs");
         frames.push(Instant::now());
         let hit = batch.iter().any(&mut done);
         all.extend(batch);
@@ -892,7 +1367,14 @@ async fn until_or(v: &mut viewer::Viewer, wait: Duration, frames: &mut Vec<Insta
 /// wait read up to the end of the frame it stopped in. A frame holds all
 /// that arrived within it (R-LAG-7), so under load an ack and the turn's
 /// result can come in one, and a wait begun after it would never see it.
-async fn until_after(got: Vec<viewer::Update>, v: &mut viewer::Viewer, wait: Duration, frames: &mut Vec<Instant>, mut done: impl FnMut(&viewer::Update) -> bool, why: impl Fn() -> String) -> Vec<viewer::Update> {
+async fn until_after(
+    got: Vec<viewer::Update>,
+    v: &mut viewer::Viewer,
+    wait: Duration,
+    frames: &mut Vec<Instant>,
+    mut done: impl FnMut(&viewer::Update) -> bool,
+    why: impl Fn() -> String,
+) -> Vec<viewer::Update> {
     if got.iter().any(&mut done) {
         return got;
     }
@@ -900,13 +1382,19 @@ async fn until_after(got: Vec<viewer::Update>, v: &mut viewer::Viewer, wait: Dur
 }
 
 fn result_of(u: &viewer::Update) -> bool {
-    matches!(u, viewer::Update::Line(StreamLine::Live(LiveEvent::Result(_))))
+    matches!(
+        u,
+        viewer::Update::Line(StreamLine::Live(LiveEvent::Result(_)))
+    )
 }
 
 fn logged(u: &viewer::Update) -> Vec<String> {
     match u {
         viewer::Update::Line(StreamLine::Log(e)) => vec![e.id.clone()],
-        viewer::Update::Attached { events, .. } | viewer::Update::CaughtUp(events) => events.iter().filter_map(|e| e["id"].as_str().map(String::from)).collect(),
+        viewer::Update::Attached { events, .. } | viewer::Update::CaughtUp(events) => events
+            .iter()
+            .filter_map(|e| e["id"].as_str().map(String::from))
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -914,7 +1402,16 @@ fn logged(u: &viewer::Update) -> Vec<String> {
 /// The ids of every event in A's log of `session`.
 fn log_ids(w: &World, session: &str) -> Vec<String> {
     let dir = log::sessions_dir(&w.env()).unwrap().join(session);
-    std::fs::read_to_string(dir.join("events.jsonl")).unwrap().lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["id"].as_str().unwrap().to_string()).collect()
+    std::fs::read_to_string(dir.join("events.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|l| {
+            serde_json::from_str::<serde_json::Value>(l).unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect()
 }
 
 async fn first_turn(w: &World) -> (Arc<Client>, String) {
@@ -922,41 +1419,85 @@ async fn first_turn(w: &World) -> (Arc<Client>, String) {
     let d = w.daemon().await;
     let (tx, mut rx) = mpsc::channel(1024);
     tokio::spawn(async move { while rx.recv().await.is_some() {} });
-    let r = d.execute(w.prompt(None, "say hello"), tx).await.unwrap().unwrap();
+    let r = d
+        .execute(w.prompt(None, "say hello"), tx)
+        .await
+        .unwrap()
+        .unwrap();
     (d, r.session_id)
 }
 
 /// A's daemon with a second Claude Code account, `twin`, which answers
 /// any prompt with the marker, and a first turn on `claude`; B attached to
 /// it through A's bridge.
-async fn two_instances(w: &World) -> (String, viewer::Viewer, Vec<Instant>, (watch::Sender<bool>, mpsc::UnboundedSender<()>, tokio::task::JoinHandle<Result<(), String>>)) {
+async fn two_instances(
+    w: &World,
+) -> (
+    String,
+    viewer::Viewer,
+    Vec<Instant>,
+    (
+        watch::Sender<bool>,
+        mpsc::UnboundedSender<()>,
+        tokio::task::JoinHandle<Result<(), String>>,
+    ),
+) {
     let mut instances = w.instances();
     let twin = format!("@when \"type\":\"user\"\n{}", fake::answer(ANSWER_MARKER));
-    instances.instances.insert("twin".into(), fake::claude(&w.root, "twin", Some(&twin)));
+    instances
+        .instances
+        .insert("twin".into(), fake::claude(&w.root, "twin", Some(&twin)));
     w.serve_with(w.env(), "home", instances);
     let d = w.daemon().await;
     let (tx, mut rx) = mpsc::channel(1024);
     tokio::spawn(async move { while rx.recv().await.is_some() {} });
-    let session = d.execute(w.prompt(None, "say hello"), tx).await.unwrap().unwrap().session_id;
+    let session = d
+        .execute(w.prompt(None, "say hello"), tx)
+        .await
+        .unwrap()
+        .unwrap()
+        .session_id;
     let (a, b) = (w.device("machine-a"), w.device("machine-b"));
     let bridge = w.bridge(&a, &session, d);
     w.synced(&session).await;
     let mut v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
     let mut frames = Vec::new();
-    until(&mut v, Duration::from_secs(10), &mut frames, |u| matches!(u, viewer::Update::Host(true))).await;
+    until(&mut v, Duration::from_secs(10), &mut frames, |u| {
+        matches!(u, viewer::Update::Host(true))
+    })
+    .await;
     (session, v, frames, bridge)
 }
 
 /// A's log of `session`, line by line.
 fn a_log(w: &World, session: &str) -> Vec<serde_json::Value> {
-    let log = std::fs::read_to_string(log::sessions_dir(&w.env()).unwrap().join(session).join("events.jsonl")).unwrap();
-    log.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    let log = std::fs::read_to_string(
+        log::sessions_dir(&w.env())
+            .unwrap()
+            .join(session)
+            .join("events.jsonl"),
+    )
+    .unwrap();
+    log.lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
 }
 
 /// The error of B's ack, once A gives it.
 async fn ack(v: &mut viewer::Viewer, frames: &mut Vec<Instant>) -> Option<String> {
-    let got = until(v, Duration::from_secs(15), frames, |u| matches!(u, viewer::Update::Acked { .. })).await;
-    got.into_iter().find_map(|u| if let viewer::Update::Acked { error, .. } = u { Some(error) } else { None }).unwrap()
+    let got = until(v, Duration::from_secs(15), frames, |u| {
+        matches!(u, viewer::Update::Acked { .. })
+    })
+    .await;
+    got.into_iter()
+        .find_map(|u| {
+            if let viewer::Update::Acked { error, .. } = u {
+                Some(error)
+            } else {
+                None
+            }
+        })
+        .unwrap()
 }
 
 /// R-SWITCH-4, R-SWITCH-1, R-CRED-1: a `switchModel` sent from B reaches
@@ -966,12 +1507,33 @@ async fn ack(v: &mut viewer::Viewer, frames: &mut Vec<Instant>) -> Option<String
 async fn r_switch_4_a_switch_from_b_runs_the_next_turn_on_that_model() {
     let w = World::new("switch-remote");
     let (session, mut v, mut frames, _bridge) = two_instances(&w).await;
-    let to = gruntas_harness::protocol::ModelRef { instance: "twin".into(), model: "haiku".into() };
-    v.commands.send(Command::SwitchModel { session_id: Some(session.clone()), model: to.clone(), origin: None }).unwrap();
+    let to = gruntas_harness::protocol::ModelRef {
+        instance: "twin".into(),
+        model: "haiku".into(),
+    };
+    v.commands
+        .send(Command::SwitchModel {
+            session_id: Some(session.clone()),
+            model: to.clone(),
+            origin: None,
+        })
+        .unwrap();
     assert_eq!(ack(&mut v, &mut frames).await, None);
-    let switched: Vec<_> = a_log(&w, &session).into_iter().filter(|e| e["type"] == "model.switched").collect();
+    let switched: Vec<_> = a_log(&w, &session)
+        .into_iter()
+        .filter(|e| e["type"] == "model.switched")
+        .collect();
     assert_eq!(switched.len(), 1, "{switched:?}");
-    assert_eq!((switched[0]["reason"].as_str(), switched[0]["to"]["instance"].as_str(), switched[0]["to"]["model"].as_str()), (Some("requested"), Some("twin"), Some("haiku")), "{}", switched[0]);
+    assert_eq!(
+        (
+            switched[0]["reason"].as_str(),
+            switched[0]["to"]["instance"].as_str(),
+            switched[0]["to"]["model"].as_str()
+        ),
+        (Some("requested"), Some("twin"), Some("haiku")),
+        "{}",
+        switched[0]
+    );
 
     let mut next = w.prompt(Some(&session), "and now");
     if let Command::Prompt { model, .. } = &mut next {
@@ -979,13 +1541,41 @@ async fn r_switch_4_a_switch_from_b_runs_the_next_turn_on_that_model() {
     }
     v.commands.send(next).unwrap();
     until(&mut v, Duration::from_secs(15), &mut frames, result_of).await;
-    let started = a_log(&w, &session).into_iter().rfind(|e| e["type"] == "turn.started").unwrap();
-    assert_eq!((started["model"]["instance"].as_str(), started["model"]["model"].as_str()), (Some("twin"), Some("haiku")), "{started}");
+    let started = a_log(&w, &session)
+        .into_iter()
+        .rfind(|e| e["type"] == "turn.started")
+        .unwrap();
+    assert_eq!(
+        (
+            started["model"]["instance"].as_str(),
+            started["model"]["model"].as_str()
+        ),
+        (Some("twin"), Some("haiku")),
+        "{started}"
+    );
     let twin = fake::log(&w.root, "twin");
-    assert!(twin.lines().any(|l| l.starts_with("argv -p ") && l.contains("--model haiku")) || twin.contains("set_model haiku"), "the next turn ran on haiku: {twin}");
-    assert!(fake::prompts(&w.root, "twin").last().is_some_and(|p| p.to_string().contains("and now")), "the next turn called the twin: {twin}");
-    let carried = std::fs::read_dir(w.root.join("twin/projects")).unwrap().flatten().flat_map(|d| std::fs::read_dir(d.path()).unwrap().flatten()).map(|f| std::fs::read_to_string(f.path()).unwrap()).collect::<String>();
-    assert!(carried.contains("say hello"), "R-SWITCH-1: the first turn's text rides to the new account: {carried}");
+    assert!(
+        twin.lines()
+            .any(|l| l.starts_with("argv -p ") && l.contains("--model haiku"))
+            || twin.contains("set_model haiku"),
+        "the next turn ran on haiku: {twin}"
+    );
+    assert!(
+        fake::prompts(&w.root, "twin")
+            .last()
+            .is_some_and(|p| p.to_string().contains("and now")),
+        "the next turn called the twin: {twin}"
+    );
+    let carried = std::fs::read_dir(w.root.join("twin/projects"))
+        .unwrap()
+        .flatten()
+        .flat_map(|d| std::fs::read_dir(d.path()).unwrap().flatten())
+        .map(|f| std::fs::read_to_string(f.path()).unwrap())
+        .collect::<String>();
+    assert!(
+        carried.contains("say hello"),
+        "R-SWITCH-1: the first turn's text rides to the new account: {carried}"
+    );
 }
 
 /// R-ALLOC-6, R-ALLOC-14: a bridge whose session is a task's child (a
@@ -1003,31 +1593,85 @@ async fn alloc_06_a_task_childs_bridge_stores_its_result_and_logs_it() {
     std::fs::write(tree.join("job.txt"), "from the job\n").unwrap();
     git(&tree, &["add", "-A"]);
     git(&tree, &["commit", "-q", "-m", "the job's state"]);
-    let snapshot = String::from_utf8(std::process::Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&tree).output().unwrap().stdout).unwrap().trim().to_string();
+    let snapshot = String::from_utf8(
+        std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&tree)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
     std::fs::write(tree.join("child.txt"), "the child's work\n").unwrap();
     let dir = log::sessions_dir(&w.env()).unwrap().join(&session);
     std::fs::write(dir.join("task.json"), serde_json::json!({"snapshot": snapshot, "worktree": tree.display().to_string(), "denied": ["bash: rm -rf build"]}).to_string()).unwrap();
 
-    v.commands.send(w.prompt(Some(&session), "and now")).unwrap();
+    v.commands
+        .send(w.prompt(Some(&session), "and now"))
+        .unwrap();
     let got = until(&mut v, Duration::from_secs(20), &mut frames, |u| matches!(u, viewer::Update::Line(StreamLine::Log(e)) if matches!(e.body, LogBody::TaskResult { .. }))).await;
     let body = got.iter().find_map(|u| match u {
-        viewer::Update::Line(StreamLine::Log(e)) if matches!(e.body, LogBody::TaskResult { .. }) => Some(e.body.clone()),
+        viewer::Update::Line(StreamLine::Log(e))
+            if matches!(e.body, LogBody::TaskResult { .. }) =>
+        {
+            Some(e.body.clone())
+        }
         _ => None,
     });
-    let Some(LogBody::TaskResult { turn_id, transport, key, against, denied, error }) = body else { panic!("the bridge logged task.result") };
+    let Some(LogBody::TaskResult {
+        turn_id,
+        transport,
+        key,
+        against,
+        denied,
+        error,
+    }) = body
+    else {
+        panic!("the bridge logged task.result")
+    };
     assert_eq!(error, None);
-    assert_eq!((against.as_str(), denied.as_slice()), (snapshot.as_str(), ["bash: rm -rf build".to_string()].as_slice()));
-    let completed = a_log(&w, &session).into_iter().rfind(|e| e["type"] == "turn.completed").unwrap();
-    assert_eq!(completed["turnId"].as_str(), Some(turn_id.as_str()), "after the turn it is the result of");
+    assert_eq!(
+        (against.as_str(), denied.as_slice()),
+        (
+            snapshot.as_str(),
+            ["bash: rm -rf build".to_string()].as_slice()
+        )
+    );
+    let completed = a_log(&w, &session)
+        .into_iter()
+        .rfind(|e| e["type"] == "turn.completed")
+        .unwrap();
+    assert_eq!(
+        completed["turnId"].as_str(),
+        Some(turn_id.as_str()),
+        "after the turn it is the result of"
+    );
 
-    let (api, key, id, slug) = (w.client(), gruntas_harness::sync::handoff::key_from_hex(&key.unwrap()).unwrap(), session.clone(), transport.unwrap());
+    let (api, key, id, slug) = (
+        w.client(),
+        gruntas_harness::sync::handoff::key_from_hex(&key.unwrap()).unwrap(),
+        session.clone(),
+        transport.unwrap(),
+    );
     let bundle = tokio::task::spawn_blocking(move || {
-        let plain = e2e::open_transport(&api.read_transport(&slug).unwrap(), &gruntas_harness::daemon::ws::uuid(&id), &key).unwrap();
+        let plain = e2e::open_transport(
+            &api.read_transport(&slug).unwrap(),
+            &gruntas_harness::daemon::ws::uuid(&id),
+            &key,
+        )
+        .unwrap();
         gruntas_harness::sync::handoff::Bundle::decode(&plain, &id).unwrap()
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     let diff = String::from_utf8_lossy(&bundle.diff).to_string();
     assert_eq!(bundle.base, snapshot);
-    assert!(diff.contains("child.txt") && !diff.contains("job.txt"), "the child's work alone: {diff}");
+    assert!(
+        diff.contains("child.txt") && !diff.contains("job.txt"),
+        "the child's work alone: {diff}"
+    );
 }
 
 /// R-ALLOC-6: a result that cannot be packed is still logged, saying why,
@@ -1041,13 +1685,27 @@ async fn alloc_06_a_result_that_cannot_be_packed_is_logged_with_its_reason() {
     init_repo(&tree);
     let dir = log::sessions_dir(&w.env()).unwrap().join(&session);
     std::fs::write(dir.join("task.json"), serde_json::json!({"snapshot": "not-a-commit", "worktree": tree.display().to_string(), "denied": []}).to_string()).unwrap();
-    v.commands.send(w.prompt(Some(&session), "and now")).unwrap();
+    v.commands
+        .send(w.prompt(Some(&session), "and now"))
+        .unwrap();
     let got = until(&mut v, Duration::from_secs(20), &mut frames, |u| matches!(u, viewer::Update::Line(StreamLine::Log(e)) if matches!(e.body, LogBody::TaskResult { .. }))).await;
     let body = got.iter().find_map(|u| match u {
-        viewer::Update::Line(StreamLine::Log(e)) if matches!(e.body, LogBody::TaskResult { .. }) => Some(e.body.clone()),
+        viewer::Update::Line(StreamLine::Log(e))
+            if matches!(e.body, LogBody::TaskResult { .. }) =>
+        {
+            Some(e.body.clone())
+        }
         _ => None,
     });
-    let Some(LogBody::TaskResult { transport, key, error, .. }) = body else { panic!("the bridge logged task.result") };
+    let Some(LogBody::TaskResult {
+        transport,
+        key,
+        error,
+        ..
+    }) = body
+    else {
+        panic!("the bridge logged task.result")
+    };
     assert_eq!((transport, key), (None, None));
     assert!(error.is_some_and(|e| e.contains("not a commit id")));
 }
@@ -1064,20 +1722,49 @@ async fn r_switch_4_a_switch_from_b_during_a_turn_is_kept_for_after_it() {
     }
     v.commands.send(long).unwrap();
     assert_eq!(ack(&mut v, &mut frames).await, None, "the turn started");
-    let to = gruntas_harness::protocol::ModelRef { instance: "twin".into(), model: "haiku".into() };
-    v.commands.send(Command::SwitchModel { session_id: Some(session.clone()), model: to, origin: None }).unwrap();
-    let got = until(&mut v, Duration::from_secs(15), &mut frames, |u| matches!(u, viewer::Update::Acked { .. })).await;
-    assert!(!got.iter().any(result_of), "acked before the turn ended: {got:?}");
-    assert!(got.iter().any(|u| matches!(u, viewer::Update::Acked { error: None, .. })), "{got:?}");
+    let to = gruntas_harness::protocol::ModelRef {
+        instance: "twin".into(),
+        model: "haiku".into(),
+    };
+    v.commands
+        .send(Command::SwitchModel {
+            session_id: Some(session.clone()),
+            model: to,
+            origin: None,
+        })
+        .unwrap();
+    let got = until(&mut v, Duration::from_secs(15), &mut frames, |u| {
+        matches!(u, viewer::Update::Acked { .. })
+    })
+    .await;
+    assert!(
+        !got.iter().any(result_of),
+        "acked before the turn ended: {got:?}"
+    );
+    assert!(
+        got.iter()
+            .any(|u| matches!(u, viewer::Update::Acked { error: None, .. })),
+        "{got:?}"
+    );
     until(&mut v, Duration::from_secs(30), &mut frames, result_of).await;
     let deadline = Instant::now() + Duration::from_secs(15);
-    while !a_log(&w, &session).iter().any(|e| e["type"] == "model.switched") {
+    while !a_log(&w, &session)
+        .iter()
+        .any(|e| e["type"] == "model.switched")
+    {
         assert!(Instant::now() < deadline, "the switch was never logged");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let log = a_log(&w, &session);
-    let long_turn = log.iter().filter(|e| e["type"] == "turn.started").nth(1).unwrap();
-    assert_eq!(long_turn["model"]["instance"], "claude", "the running turn ends on its model: {long_turn}");
+    let long_turn = log
+        .iter()
+        .filter(|e| e["type"] == "turn.started")
+        .nth(1)
+        .unwrap();
+    assert_eq!(
+        long_turn["model"]["instance"], "claude",
+        "the running turn ends on its model: {long_turn}"
+    );
     let switched = log.iter().find(|e| e["type"] == "model.switched").unwrap();
     assert_eq!(switched["to"]["instance"], "twin", "{switched}");
 }
@@ -1091,10 +1778,23 @@ async fn r_switch_4_a_switch_b_asks_for_an_instance_a_lacks_is_refused_and_the_s
     let (session, mut v, mut frames, _bridge) = two_instances(&w).await;
     let before = a_log(&w, &session);
     let was = before.iter().find(|e| e["type"] == "turn.started").unwrap()["model"].clone();
-    let nope = gruntas_harness::protocol::ModelRef { instance: "nope".into(), model: "x".into() };
-    v.commands.send(Command::SwitchModel { session_id: Some(session.clone()), model: nope, origin: None }).unwrap();
+    let nope = gruntas_harness::protocol::ModelRef {
+        instance: "nope".into(),
+        model: "x".into(),
+    };
+    v.commands
+        .send(Command::SwitchModel {
+            session_id: Some(session.clone()),
+            model: nope,
+            origin: None,
+        })
+        .unwrap();
     let error = ack(&mut v, &mut frames).await.expect("refused");
-    let stays = format!("— the session stays on {}/{}", was["instance"].as_str().unwrap(), was["model"].as_str().unwrap());
+    let stays = format!(
+        "— the session stays on {}/{}",
+        was["instance"].as_str().unwrap(),
+        was["model"].as_str().unwrap()
+    );
     assert!(error.ends_with(&stays), "{error}");
     assert_eq!(a_log(&w, &session).len(), before.len(), "nothing is logged");
 
@@ -1104,7 +1804,10 @@ async fn r_switch_4_a_switch_b_asks_for_an_instance_a_lacks_is_refused_and_the_s
     }
     v.commands.send(next).unwrap();
     until(&mut v, Duration::from_secs(15), &mut frames, result_of).await;
-    let started = a_log(&w, &session).into_iter().rfind(|e| e["type"] == "turn.started").unwrap();
+    let started = a_log(&w, &session)
+        .into_iter()
+        .rfind(|e| e["type"] == "turn.started")
+        .unwrap();
     assert_eq!(started["model"], was, "the session stays");
 }
 
@@ -1114,7 +1817,8 @@ async fn r_switch_4_a_switch_b_asks_for_an_instance_a_lacks_is_refused_and_the_s
 /// `switchModel` to the offer's `to` and the prompt again, and A checks the
 /// switch as its own, logs it and runs the prompt there.
 #[tokio::test]
-async fn r_switch_4_a_rate_limit_offer_is_accepted_from_b_and_the_prompt_runs_on_the_offered_instance() {
+async fn r_switch_4_a_rate_limit_offer_is_accepted_from_b_and_the_prompt_runs_on_the_offered_instance()
+ {
     let w = World::new("switch-offer");
     let (session, mut v, mut frames, _bridge) = two_instances(&w).await;
     let mut limited = w.prompt(Some(&session), LIMITED);
@@ -1123,27 +1827,87 @@ async fn r_switch_4_a_rate_limit_offer_is_accepted_from_b_and_the_prompt_runs_on
     }
     v.commands.send(limited.clone()).unwrap();
     let got = until(&mut v, Duration::from_secs(30), &mut frames, result_of).await;
-    let r = got.into_iter().find_map(|u| if let viewer::Update::Line(StreamLine::Live(LiveEvent::Result(r))) = u { Some(r) } else { None }).unwrap();
-    assert_eq!(r.error.as_ref().map(|e| e.code.as_str()), Some("rate_limited"), "{r:?}");
+    let r = got
+        .into_iter()
+        .find_map(|u| {
+            if let viewer::Update::Line(StreamLine::Live(LiveEvent::Result(r))) = u {
+                Some(r)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert_eq!(
+        r.error.as_ref().map(|e| e.code.as_str()),
+        Some("rate_limited"),
+        "{r:?}"
+    );
     let offer = r.switch_offer.expect("B hears the offer");
-    assert_eq!((offer.from.instance.as_str(), offer.to.instance.as_str(), offer.to.model.as_str()), ("claude", "twin", "sonnet"));
-    assert!(!a_log(&w, &session).iter().any(|e| e["type"] == "model.switched"), "offered, never taken by itself");
+    assert_eq!(
+        (
+            offer.from.instance.as_str(),
+            offer.to.instance.as_str(),
+            offer.to.model.as_str()
+        ),
+        ("claude", "twin", "sonnet")
+    );
+    assert!(
+        !a_log(&w, &session)
+            .iter()
+            .any(|e| e["type"] == "model.switched"),
+        "offered, never taken by itself"
+    );
 
     // The yes, from B: the switch, taken, then the prompt again.
-    v.commands.send(Command::SwitchModel { session_id: Some(session.clone()), model: offer.to.clone(), origin: None }).unwrap();
+    v.commands
+        .send(Command::SwitchModel {
+            session_id: Some(session.clone()),
+            model: offer.to.clone(),
+            origin: None,
+        })
+        .unwrap();
     assert_eq!(ack(&mut v, &mut frames).await, None);
     v.commands.send(limited).unwrap();
     let got = until(&mut v, Duration::from_secs(15), &mut frames, result_of).await;
-    let r = got.into_iter().find_map(|u| if let viewer::Update::Line(StreamLine::Live(LiveEvent::Result(r))) = u { Some(r) } else { None }).unwrap();
-    assert_eq!((r.status, r.model.instance.as_str()), (gruntas_harness::protocol::TurnStatus::Completed, "twin"), "{r:?}");
+    let r = got
+        .into_iter()
+        .find_map(|u| {
+            if let viewer::Update::Line(StreamLine::Live(LiveEvent::Result(r))) = u {
+                Some(r)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert_eq!(
+        (r.status, r.model.instance.as_str()),
+        (gruntas_harness::protocol::TurnStatus::Completed, "twin"),
+        "{r:?}"
+    );
     assert!(r.result.contains(ANSWER_MARKER), "{r:?}");
     let log = a_log(&w, &session);
-    let switched: Vec<_> = log.iter().filter(|e| e["type"] == "model.switched").collect();
+    let switched: Vec<_> = log
+        .iter()
+        .filter(|e| e["type"] == "model.switched")
+        .collect();
     assert_eq!(switched.len(), 1, "{switched:?}");
-    assert_eq!((switched[0]["to"]["instance"].as_str(), switched[0]["to"]["model"].as_str()), (Some("twin"), Some("sonnet")), "{}", switched[0]);
+    assert_eq!(
+        (
+            switched[0]["to"]["instance"].as_str(),
+            switched[0]["to"]["model"].as_str()
+        ),
+        (Some("twin"), Some("sonnet")),
+        "{}",
+        switched[0]
+    );
     let started = log.iter().rfind(|e| e["type"] == "turn.started").unwrap();
     assert_eq!(started["model"]["instance"], "twin", "{started}");
-    assert!(fake::prompts(&w.root, "twin").last().is_some_and(|p| p.to_string().contains(LIMITED)), "the prompt ran again on the offered instance");
+    assert!(
+        fake::prompts(&w.root, "twin")
+            .last()
+            .is_some_and(|p| p.to_string().contains(LIMITED)),
+        "the prompt ran again on the offered instance"
+    );
 }
 
 /// R-SWITCH-4, R-CRED-1: a prompt from B naming an instance A lacks is
@@ -1155,13 +1919,26 @@ async fn r_switch_4_a_remote_prompts_model_is_checked_like_a_local_one() {
     let before = a_log(&w, &session);
     let mut p = w.prompt(Some(&session), "on a model A lacks");
     if let Command::Prompt { model, .. } = &mut p {
-        *model = Some(gruntas_harness::protocol::ModelRef { instance: "nope".into(), model: "x".into() });
+        *model = Some(gruntas_harness::protocol::ModelRef {
+            instance: "nope".into(),
+            model: "x".into(),
+        });
     }
     v.commands.send(p).unwrap();
     let error = ack(&mut v, &mut frames).await.expect("refused");
-    assert!(error.contains("nope") && error.contains("— the session stays on"), "the fix names the instance: {error}");
+    assert!(
+        error.contains("nope") && error.contains("— the session stays on"),
+        "the fix names the instance: {error}"
+    );
     let after = a_log(&w, &session);
-    assert_eq!(after.iter().filter(|e| e["type"] == "turn.started").count(), before.iter().filter(|e| e["type"] == "turn.started").count(), "no turn starts: {error}");
+    assert_eq!(
+        after.iter().filter(|e| e["type"] == "turn.started").count(),
+        before
+            .iter()
+            .filter(|e| e["type"] == "turn.started")
+            .count(),
+        "no turn starts: {error}"
+    );
 }
 
 /// R-SYNC-1, R-SYNC-2, R-PERF-6, R-PERM-2, R-LAG-7, R-LAG-8, R-E2E-1: B
@@ -1184,29 +1961,82 @@ async fn d8b_only_a_record_a_listed_device_signed_opens() {
     let publish = |id: &str, title: &str, signer: &Device, signed: bool| {
         let raw = gruntas_harness::daemon::ws::uuid(id);
         let key = SessionKey::generate();
-        let index = gruntas_harness::sync::store::Index { title: title.into(), ..Default::default() };
-        let sealed = e2e::hex(&e2e::seal_session_index(&key, &raw, &serde_json::to_vec(&index).unwrap()));
+        let index = gruntas_harness::sync::store::Index {
+            title: title.into(),
+            ..Default::default()
+        };
+        let sealed = e2e::hex(&e2e::seal_session_index(
+            &key,
+            &raw,
+            &serde_json::to_vec(&index).unwrap(),
+        ));
         let wrapped = e2e::seal_session_key(&key, &raw, &keys, chain.generation()).unwrap();
         let api = w.as_device(&b);
         if signed {
-            let sig = session_record::sign(&raw, &wrapped, session_record::SEAL_USER, keys.newest(), &signer.signing).unwrap();
-            api.put_sync_session(id, &e2e::hex(&wrapped), Some((&e2e::hex(&sig), &signer.key.id().to_string())), Some(&sealed), None).unwrap();
+            let sig = session_record::sign(
+                &raw,
+                &wrapped,
+                session_record::SEAL_USER,
+                keys.newest(),
+                &signer.signing,
+            )
+            .unwrap();
+            api.put_sync_session(
+                id,
+                &e2e::hex(&wrapped),
+                Some((&e2e::hex(&sig), &signer.key.id().to_string())),
+                Some(&sealed),
+                None,
+            )
+            .unwrap();
         } else {
-            api.put_sync_session(id, &e2e::hex(&wrapped), None, Some(&sealed), None).unwrap();
+            api.put_sync_session(id, &e2e::hex(&wrapped), None, Some(&sealed), None)
+                .unwrap();
         }
     };
     let stranger = Device::new("stranger");
-    publish("01a0ec7b-2222-7000-8000-0000000000d1", "signed by b", &b, true);
-    publish("01a0ec7b-2222-7000-8000-0000000000d2", "unsigned", &b, false);
-    publish("01a0ec7b-2222-7000-8000-0000000000d3", "signed by a stranger", &stranger, true);
+    publish(
+        "01a0ec7b-2222-7000-8000-0000000000d1",
+        "signed by b",
+        &b,
+        true,
+    );
+    publish(
+        "01a0ec7b-2222-7000-8000-0000000000d2",
+        "unsigned",
+        &b,
+        false,
+    );
+    publish(
+        "01a0ec7b-2222-7000-8000-0000000000d3",
+        "signed by a stranger",
+        &stranger,
+        true,
+    );
 
     let api = w.client();
-    let (listed, unreadable) = tokio::task::spawn_blocking(move || viewer::list(&api, &keys, &chain)).await.unwrap().unwrap();
-    assert_eq!(listed.iter().map(|l| l.index.title.as_str()).collect::<Vec<_>>(), ["signed by b"]);
+    let (listed, unreadable) =
+        tokio::task::spawn_blocking(move || viewer::list(&api, &keys, &chain))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|l| l.index.title.as_str())
+            .collect::<Vec<_>>(),
+        ["signed by b"]
+    );
     assert_eq!(unreadable, 2);
-    let refused = viewer::attach(w.viewer(&b, "01a0ec7b-2222-7000-8000-0000000000d2")).await.err().expect("an unsigned record does not attach");
+    let refused = viewer::attach(w.viewer(&b, "01a0ec7b-2222-7000-8000-0000000000d2"))
+        .await
+        .err()
+        .expect("an unsigned record does not attach");
     assert!(refused.contains("names no signer"), "{refused}");
-    let refused = viewer::attach(w.viewer(&b, "01a0ec7b-2222-7000-8000-0000000000d3")).await.err().expect("a stranger's record does not attach");
+    let refused = viewer::attach(w.viewer(&b, "01a0ec7b-2222-7000-8000-0000000000d3"))
+        .await
+        .err()
+        .expect("a stranger's record does not attach");
     assert!(refused.contains("never held"), "{refused}");
 }
 
@@ -1225,11 +2055,17 @@ async fn r_sec_4_a_viewers_steering_is_held_to_the_steer_setting() {
     w.synced(&session).await;
     let mut v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
     let mut frames = Vec::new();
-    until(&mut v, Duration::from_secs(10), &mut frames, |u| matches!(u, viewer::Update::Host(true))).await;
+    until(&mut v, Duration::from_secs(10), &mut frames, |u| {
+        matches!(u, viewer::Update::Host(true))
+    })
+    .await;
 
     let sessions = log::sessions_dir(&w.env()).unwrap();
     let config = sessions.parent().unwrap().join("config.json");
-    let (parent, other) = ("01a0ec7b-0000-7000-8000-0000000000b1", "01a0ec7b-0000-7000-8000-0000000000b2");
+    let (parent, other) = (
+        "01a0ec7b-0000-7000-8000-0000000000b1",
+        "01a0ec7b-0000-7000-8000-0000000000b2",
+    );
     // The session was started by `parent`: what its start record says.
     let events = sessions.join(&session).join("events.jsonl");
     let text = std::fs::read_to_string(&events).unwrap();
@@ -1238,34 +2074,104 @@ async fn r_sec_4_a_viewers_steering_is_held_to_the_steer_setting() {
     root["startedBySessionId"] = parent.into();
     std::fs::write(&events, format!("{root}\n{rest}")).unwrap();
 
-    let agent = |session: Option<&str>, attendance: Option<Attendance>| Some(Box::new(Origin { role: None, kind: OriginKind::Agent, session_id: session.map(String::from), device: None, attendance, via: None }));
-    let person = Some(Box::new(Origin { role: None, kind: OriginKind::Person, session_id: None, device: Some("machine-b".into()), attendance: None, via: None }));
+    let agent = |session: Option<&str>, attendance: Option<Attendance>| {
+        Some(Box::new(Origin {
+            role: None,
+            kind: OriginKind::Agent,
+            session_id: session.map(String::from),
+            device: None,
+            attendance,
+            via: None,
+        }))
+    };
+    let person = Some(Box::new(Origin {
+        role: None,
+        kind: OriginKind::Person,
+        session_id: None,
+        device: Some("machine-b".into()),
+        attendance: None,
+        via: None,
+    }));
     // (setting, who, origin, whether it passes the setting)
     let cases = vec![
         (None, "a person", person.clone(), true),
         (None, "an older client's, with no origin", None, true),
-        (None, "the parent", agent(Some(parent), Some(Attendance::Unattended)), true),
+        (
+            None,
+            "the parent",
+            agent(Some(parent), Some(Attendance::Unattended)),
+            true,
+        ),
         (None, "an attended agent", agent(Some(other), None), true),
-        (None, "an unattended agent", agent(Some(other), Some(Attendance::Unattended)), false),
+        (
+            None,
+            "an unattended agent",
+            agent(Some(other), Some(Attendance::Unattended)),
+            false,
+        ),
         (None, "an agent with no session", agent(None, None), false),
         (Some("children"), "a person", person.clone(), true),
-        (Some("children"), "the parent", agent(Some(parent), None), true),
-        (Some("children"), "an attended agent", agent(Some(other), None), false),
-        (Some("any"), "an unattended agent", agent(Some(other), Some(Attendance::Unattended)), true),
-        (Some("any"), "an agent with no session", agent(None, None), true),
+        (
+            Some("children"),
+            "the parent",
+            agent(Some(parent), None),
+            true,
+        ),
+        (
+            Some("children"),
+            "an attended agent",
+            agent(Some(other), None),
+            false,
+        ),
+        (
+            Some("any"),
+            "an unattended agent",
+            agent(Some(other), Some(Attendance::Unattended)),
+            true,
+        ),
+        (
+            Some("any"),
+            "an agent with no session",
+            agent(None, None),
+            true,
+        ),
     ];
     for (setting, who, origin, passes) in cases {
         match setting {
-            Some(s) => std::fs::write(&config, serde_json::json!({ "steer": s }).to_string()).unwrap(),
+            Some(s) => {
+                std::fs::write(&config, serde_json::json!({ "steer": s }).to_string()).unwrap()
+            }
             None => drop(std::fs::remove_file(&config)),
         }
-        v.commands.send(Command::Interrupt { session_id: session.clone(), origin }).unwrap();
-        let got = until(&mut v, Duration::from_secs(5), &mut frames, |u| matches!(u, viewer::Update::Acked { .. })).await;
-        let error = got.iter().find_map(|u| match u { viewer::Update::Acked { error, .. } => error.clone(), _ => None }).unwrap_or_default();
+        v.commands
+            .send(Command::Interrupt {
+                session_id: session.clone(),
+                origin,
+            })
+            .unwrap();
+        let got = until(&mut v, Duration::from_secs(5), &mut frames, |u| {
+            matches!(u, viewer::Update::Acked { .. })
+        })
+        .await;
+        let error = got
+            .iter()
+            .find_map(|u| match u {
+                viewer::Update::Acked { error, .. } => error.clone(),
+                _ => None,
+            })
+            .unwrap_or_default();
         let named = setting.unwrap_or("attended");
         match passes {
-            true => assert!(error.contains("no turn running"), "{who} under {named}: {error}"),
-            false => assert!(error.contains(&format!("steer setting is {named}")) && error.contains("gruntas config set steer") && error.contains("terminal"), "{who} under {named}: {error}"),
+            true => assert!(
+                error.contains("no turn running"),
+                "{who} under {named}: {error}"
+            ),
+            false => assert!(
+                error.contains(&format!("steer setting is {named}"))
+                    && error.contains("gruntas config set steer")
+                    && error.contains("terminal"),
+                "{who} under {named}: {error}"
+            ),
         }
     }
 }
@@ -1279,71 +2185,184 @@ async fn r_sync_2_a_prompt_typed_on_b_runs_on_a_and_b_answers_its_approval() {
     w.synced(&session).await;
 
     let (api, keys, chain) = (w.client(), w.keys(), w.chain());
-    let (listed, unreadable) = tokio::task::spawn_blocking(move || viewer::list(&api, &keys, &chain)).await.unwrap().unwrap();
+    let (listed, unreadable) =
+        tokio::task::spawn_blocking(move || viewer::list(&api, &keys, &chain))
+            .await
+            .unwrap()
+            .unwrap();
     assert_eq!(unreadable, 0);
-    let s = listed.iter().find(|s| s.id == session).expect("B lists A's session");
+    let s = listed
+        .iter()
+        .find(|s| s.id == session)
+        .expect("B lists A's session");
     assert_eq!(s.index.title, "the title is sealed too");
-    assert!(s.index.checkpoint.is_some() && s.index.head.is_some(), "{:?}", s.index);
+    assert!(
+        s.index.checkpoint.is_some() && s.index.head.is_some(),
+        "{:?}",
+        s.index
+    );
 
     let mut v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
     println!("R-PERF-6 remote.attach: {:?}", v.attach_time);
-    assert!(v.attach_time < Duration::from_millis(500), "R-PERF-6: attaching from the checkpoint took {:?}", v.attach_time);
+    assert!(
+        v.attach_time < Duration::from_millis(500),
+        "R-PERF-6: attaching from the checkpoint took {:?}",
+        v.attach_time
+    );
     let mut frames = Vec::new();
-    let got = until(&mut v, Duration::from_secs(10), &mut frames, |u| matches!(u, viewer::Update::Host(true))).await;
-    let viewer::Update::Attached { events, .. } = &got[0] else { panic!("{got:?}") };
-    assert!(events.iter().any(|e| e.to_string().contains("say hello")), "the checkpoint holds the first turn");
+    let got = until(&mut v, Duration::from_secs(10), &mut frames, |u| {
+        matches!(u, viewer::Update::Host(true))
+    })
+    .await;
+    let viewer::Update::Attached { events, .. } = &got[0] else {
+        panic!("{got:?}")
+    };
+    assert!(
+        events.iter().any(|e| e.to_string().contains("say hello")),
+        "the checkpoint holds the first turn"
+    );
 
     // B may ask nothing of another session, nor start one on A.
     for other in [None, Some("01a0ec7b-0000-7000-8000-000000000000")] {
-        v.commands.send(w.prompt(other, "not this session")).unwrap();
-        let got = until(&mut v, Duration::from_secs(5), &mut frames, |u| matches!(u, viewer::Update::Acked { .. })).await;
+        v.commands
+            .send(w.prompt(other, "not this session"))
+            .unwrap();
+        let got = until(&mut v, Duration::from_secs(5), &mut frames, |u| {
+            matches!(u, viewer::Update::Acked { .. })
+        })
+        .await;
         assert!(got.iter().any(|u| matches!(u, viewer::Update::Acked { error: Some(e), .. } if e.contains("nothing else"))), "{got:?}");
     }
 
     // Nor write a rule into A's project (D11): a viewer allows a call once
     // or for the session, and A refuses the rest before looking it up.
-    v.commands.send(Command::Approve { session_id: session.clone(), request_id: "any".into(), decision: ApprovalDecision::AllowProject, answers: Vec::new(), origin: None }).unwrap();
-    let got = until(&mut v, Duration::from_secs(5), &mut frames, |u| matches!(u, viewer::Update::Acked { .. })).await;
+    v.commands
+        .send(Command::Approve {
+            session_id: session.clone(),
+            request_id: "any".into(),
+            decision: ApprovalDecision::AllowProject,
+            answers: Vec::new(),
+            origin: None,
+        })
+        .unwrap();
+    let got = until(&mut v, Duration::from_secs(5), &mut frames, |u| {
+        matches!(u, viewer::Update::Acked { .. })
+    })
+    .await;
     assert!(got.iter().any(|u| matches!(u, viewer::Update::Acked { error: Some(e), .. } if e.contains("made on the host"))), "{got:?}");
 
     // B's prompt runs under the session's settings, whatever it asks for,
     // but on the model it names (R-SWITCH-4): A checks that like its own.
     let mut unhinged = w.prompt(Some(&session), "asking for more than it may");
-    if let Command::Prompt { permission_mode, model, toolset, effort, budget, .. } = &mut unhinged {
+    if let Command::Prompt {
+        permission_mode,
+        model,
+        toolset,
+        effort,
+        budget,
+        ..
+    } = &mut unhinged
+    {
         *permission_mode = PermissionMode::Unhinged;
-        *model = Some(gruntas_harness::protocol::ModelRef { instance: "claude".into(), model: "haiku".into() });
+        *model = Some(gruntas_harness::protocol::ModelRef {
+            instance: "claude".into(),
+            model: "haiku".into(),
+        });
         *toolset = Some("gpt".into());
         *effort = Some(gruntas_harness::protocol::Effort::Max);
-        *budget = Some(gruntas_harness::protocol::BudgetLimits { max_usd: Some(1000.0), max_tokens: None });
+        *budget = Some(gruntas_harness::protocol::BudgetLimits {
+            max_usd: Some(1000.0),
+            max_tokens: None,
+        });
     }
     v.commands.send(unhinged).unwrap();
     until(&mut v, Duration::from_secs(15), &mut frames, result_of).await;
-    let log = std::fs::read_to_string(log::sessions_dir(&w.env()).unwrap().join(&session).join("events.jsonl")).unwrap();
-    let started: Vec<serde_json::Value> = log.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()).filter(|e| e["type"] == "turn.started").collect();
+    let log = std::fs::read_to_string(
+        log::sessions_dir(&w.env())
+            .unwrap()
+            .join(&session)
+            .join("events.jsonl"),
+    )
+    .unwrap();
+    let started: Vec<serde_json::Value> = log
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .filter(|e| e["type"] == "turn.started")
+        .collect();
     let (first, last) = (&started[0], started.last().unwrap());
-    assert_eq!(last["permissionMode"], "default", "never the viewer's unhinged: {last}");
-    assert_eq!(last["model"]["model"], "haiku", "the viewer's model, checked by A: {last}");
+    assert_eq!(
+        last["permissionMode"], "default",
+        "never the viewer's unhinged: {last}"
+    );
+    assert_eq!(
+        last["model"]["model"], "haiku",
+        "the viewer's model, checked by A: {last}"
+    );
     assert_ne!(last["model"], first["model"]);
-    assert_eq!(last.get("effort"), first.get("effort"), "never the viewer's effort: {last}");
+    assert_eq!(
+        last.get("effort"),
+        first.get("effort"),
+        "never the viewer's effort: {last}"
+    );
 
     // B types; A runs it.
-    v.commands.send(w.prompt(Some(&session), &format!("make the file {PROMPT_MARKER}"))).unwrap();
-    let got = until(&mut v, Duration::from_secs(15), &mut frames, |u| matches!(u, viewer::Update::Line(StreamLine::Live(LiveEvent::ApprovalRequested(_))))).await;
-    let sent = got.iter().position(|u| matches!(u, viewer::Update::Sent { queued: false, .. })).expect("R-LAG-8: the prompt is shown at once");
-    let acked = got.iter().position(|u| matches!(u, viewer::Update::Acked { error: None, .. })).expect("and settled by A's ack");
+    v.commands
+        .send(w.prompt(Some(&session), &format!("make the file {PROMPT_MARKER}")))
+        .unwrap();
+    let got = until(&mut v, Duration::from_secs(15), &mut frames, |u| {
+        matches!(
+            u,
+            viewer::Update::Line(StreamLine::Live(LiveEvent::ApprovalRequested(_)))
+        )
+    })
+    .await;
+    let sent = got
+        .iter()
+        .position(|u| matches!(u, viewer::Update::Sent { queued: false, .. }))
+        .expect("R-LAG-8: the prompt is shown at once");
+    let acked = got
+        .iter()
+        .position(|u| matches!(u, viewer::Update::Acked { error: None, .. }))
+        .expect("and settled by A's ack");
     assert!(sent < acked);
-    let req = got.iter().find_map(|u| if let viewer::Update::Line(StreamLine::Live(LiveEvent::ApprovalRequested(r))) = u { Some(r.clone()) } else { None }).unwrap();
+    let req = got
+        .iter()
+        .find_map(|u| {
+            if let viewer::Update::Line(StreamLine::Live(LiveEvent::ApprovalRequested(r))) = u {
+                Some(r.clone())
+            } else {
+                None
+            }
+        })
+        .unwrap();
     assert_eq!(req.tool, "Bash");
-    assert!(!w.repo().join("approved.txt").exists(), "A waits on the approval");
-    v.commands.send(Command::Approve { session_id: req.session_id.clone(), request_id: req.request_id.clone(), decision: ApprovalDecision::Allow, answers: Vec::new(), origin: None }).unwrap();
+    assert!(
+        !w.repo().join("approved.txt").exists(),
+        "A waits on the approval"
+    );
+    v.commands
+        .send(Command::Approve {
+            session_id: req.session_id.clone(),
+            request_id: req.request_id.clone(),
+            decision: ApprovalDecision::Allow,
+            answers: Vec::new(),
+            origin: None,
+        })
+        .unwrap();
     until(&mut v, Duration::from_secs(15), &mut frames, result_of).await;
-    assert!(w.repo().join("approved.txt").exists(), "R-PERM-2: B's answer unblocked A's turn");
+    assert!(
+        w.repo().join("approved.txt").exists(),
+        "R-PERM-2: B's answer unblocked A's turn"
+    );
 
     // The prefix check, live: told of a head past what the registry holds,
     // B refuses the log it is served.
     let mut o = w.viewer(&b, &session);
     let head = s.index.head.unwrap();
-    o.known = Some(gruntas_harness::sync::store::Head { index: head.index + 5, digest: [0; 32] });
+    o.known = Some(gruntas_harness::sync::store::Head {
+        index: head.index + 5,
+        digest: [0; 32],
+    });
     let e = viewer::attach(o).await.err().expect("a prefix is refused");
     assert!(e.contains("prefix"), "{e}");
 
@@ -1351,20 +2370,33 @@ async fn r_sync_2_a_prompt_typed_on_b_runs_on_a_and_b_answers_its_approval() {
     let handed = v.handed.lock().unwrap().clone();
     assert!(handed.len() > 3, "{handed:?}");
     let tightest = handed.windows(2).map(|p| p[1] - p[0]).min().unwrap();
-    assert!(tightest >= Duration::from_millis(12), "two frames {tightest:?} apart");
+    assert!(
+        tightest >= Duration::from_millis(12),
+        "two frames {tightest:?} apart"
+    );
 
     // R-E2E-1: the relay carried the session, and never a word of it.
     let cap = w.captured();
-    assert!(cap.len() > 4096, "the capture saw the traffic ({} bytes)", cap.len());
+    assert!(
+        cap.len() > 4096,
+        "the capture saw the traffic ({} bytes)",
+        cap.len()
+    );
     for marker in [PROMPT_MARKER, ANSWER_MARKER, "say hello", "approved.txt"] {
-        assert!(!cap.windows(marker.len()).any(|x| x == marker.as_bytes()), "{marker} crossed the relay in the clear");
+        assert!(
+            !cap.windows(marker.len()).any(|x| x == marker.as_bytes()),
+            "{marker} crossed the relay in the clear"
+        );
     }
 }
 
 /// An answering client — the terminal — prompts "make the file" in
 /// `session`, with A's bridge on it denying late after a second; returns
 /// the client, its turn (running on the runtime) and the request it saw.
-async fn ask_at_the_terminal(w: &World, session: &str) -> (Arc<Client>, tokio::task::JoinHandle<()>, ApprovalRequest) {
+async fn ask_at_the_terminal(
+    w: &World,
+    session: &str,
+) -> (Arc<Client>, tokio::task::JoinHandle<()>, ApprovalRequest) {
     let t = w.daemon().await;
     let (tx, mut rx) = mpsc::channel(1024);
     let (run, cmd) = (t.clone(), w.prompt(Some(session), "make the file"));
@@ -1386,11 +2418,25 @@ async fn ask_at_the_terminal(w: &World, session: &str) -> (Arc<Client>, tokio::t
 
 /// The tool results logged in A's log of `session`.
 fn tool_results(w: &World, session: &str) -> Vec<(String, bool)> {
-    let events = log::read_events(&log::sessions_dir(&w.env()).unwrap().join(session).join(log::EVENTS_FILE)).unwrap();
-    events.into_iter().filter_map(|e| match e.body {
-        LogBody::ItemCompleted { item: Item::ToolResult { output, is_error, .. }, .. } => Some((output, is_error)),
-        _ => None,
-    }).collect()
+    let events = log::read_events(
+        &log::sessions_dir(&w.env())
+            .unwrap()
+            .join(session)
+            .join(log::EVENTS_FILE),
+    )
+    .unwrap();
+    events
+        .into_iter()
+        .filter_map(|e| match e.body {
+            LogBody::ItemCompleted {
+                item: Item::ToolResult {
+                    output, is_error, ..
+                },
+                ..
+            } => Some((output, is_error)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// R-HOST-1, R-SYNC-3: the terminal that started a turn closes with its
@@ -1404,7 +2450,14 @@ async fn r_host_1_a_terminal_that_leaves_with_a_question_open_is_not_kept_waitin
     let a = w.device("machine-a");
     let (d, session) = first_turn(&w).await;
     let wait = Duration::from_secs(1);
-    let (_stop, _cp, _bridge) = w.bridge_with(&a, &session, w.daemon().await, host::LEASE_TTL, host::KEEP, wait);
+    let (_stop, _cp, _bridge) = w.bridge_with(
+        &a,
+        &session,
+        w.daemon().await,
+        host::LEASE_TTL,
+        host::KEEP,
+        wait,
+    );
     w.synced(&session).await;
     let (t, turn, req) = ask_at_the_terminal(&w, &session).await;
     assert_eq!(req.tool, "Bash");
@@ -1423,27 +2476,68 @@ async fn r_host_1_a_terminal_that_leaves_with_a_question_open_is_not_kept_waitin
     let (results, ended) = loop {
         // Read as the daemon appends: a last line cut off mid-write is
         // read again at the next look.
-        let read = log::read_events(&log::sessions_dir(&w.env()).unwrap().join(&session).join(log::EVENTS_FILE));
+        let read = log::read_events(
+            &log::sessions_dir(&w.env())
+                .unwrap()
+                .join(&session)
+                .join(log::EVENTS_FILE),
+        );
         let events = read.as_deref().unwrap_or_default();
-        if denied.is_none() && events.iter().any(|e| matches!(e.body, LogBody::ItemCompleted { item: Item::ToolResult { is_error: true, .. }, .. })) {
+        if denied.is_none()
+            && events.iter().any(|e| {
+                matches!(
+                    e.body,
+                    LogBody::ItemCompleted {
+                        item: Item::ToolResult { is_error: true, .. },
+                        ..
+                    }
+                )
+            })
+        {
             denied = Some(left.elapsed());
         }
-        if events.iter().filter(|e| matches!(e.body, LogBody::TurnCompleted { .. })).count() >= 2 {
+        if events
+            .iter()
+            .filter(|e| matches!(e.body, LogBody::TurnCompleted { .. }))
+            .count()
+            >= 2
+        {
             break (tool_results(&w, &session), left.elapsed());
         }
-        assert!(Instant::now() < deadline, "the turn still waits on the question (the log read: {:?})", read.err());
+        assert!(
+            Instant::now() < deadline,
+            "the turn still waits on the question (the log read: {:?})",
+            read.err()
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     // The bridge's doing, after its wait: not the daemon's, which would
     // have denied it the moment the terminal went; and no later than its
     // two waits and two sweeps, with a second and a half to spare.
     let denied = denied.expect("the turn ended with its request denied");
-    assert!(denied >= Duration::from_millis(500), "denied {denied:?} after the terminal went");
-    assert!(denied <= wait * 2 + Duration::from_millis(3500), "denied {denied:?} after the terminal went, a sweep or more late");
+    assert!(
+        denied >= Duration::from_millis(500),
+        "denied {denied:?} after the terminal went"
+    );
+    assert!(
+        denied <= wait * 2 + Duration::from_millis(3500),
+        "denied {denied:?} after the terminal went, a sweep or more late"
+    );
     // And the turn goes on at once: the model's short answer to the denial.
-    assert!(ended <= denied + Duration::from_secs(3), "the turn ended {ended:?} after the terminal went, denied at {denied:?}");
-    assert!(matches!(results.as_slice(), [(_, true)]), "bash was denied: {results:?}");
-    assert!(w.fake_log().lines().any(|l| l.starts_with("answer ") && l.contains(r#""behavior":"deny""#)), "claude was told no");
+    assert!(
+        ended <= denied + Duration::from_secs(3),
+        "the turn ended {ended:?} after the terminal went, denied at {denied:?}"
+    );
+    assert!(
+        matches!(results.as_slice(), [(_, true)]),
+        "bash was denied: {results:?}"
+    );
+    assert!(
+        w.fake_log()
+            .lines()
+            .any(|l| l.starts_with("answer ") && l.contains(r#""behavior":"deny""#)),
+        "claude was told no"
+    );
 }
 
 /// R-PERM-2, R-HOST-1: while the terminal that started the turn still
@@ -1455,7 +2549,14 @@ async fn r_perm_2_a_question_the_terminal_still_follows_waits_and_a_viewer_can_a
     let w = World::new("attended");
     let (a, b) = (w.device("machine-a"), w.device("machine-b"));
     let (d, session) = first_turn(&w).await;
-    let (stop, _cp, bridge) = w.bridge_with(&a, &session, w.daemon().await, host::LEASE_TTL, host::KEEP, Duration::from_millis(300));
+    let (stop, _cp, bridge) = w.bridge_with(
+        &a,
+        &session,
+        w.daemon().await,
+        host::LEASE_TTL,
+        host::KEEP,
+        Duration::from_millis(300),
+    );
     w.synced(&session).await;
     // The terminal asking is the one other answering client.
     drop(d);
@@ -1463,15 +2564,38 @@ async fn r_perm_2_a_question_the_terminal_still_follows_waits_and_a_viewer_can_a
     // A status that failed would leave it waiting too: r_host_1's test
     // above is the one that needs it to work and count the bridge alone.
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    assert!(!turn.is_finished() && tool_results(&w, &session).is_empty(), "the question still waits on the terminal");
+    assert!(
+        !turn.is_finished() && tool_results(&w, &session).is_empty(),
+        "the question still waits on the terminal"
+    );
 
     let mut v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
     let mut frames = Vec::new();
-    until(&mut v, Duration::from_secs(10), &mut frames, |u| matches!(u, viewer::Update::Host(true))).await;
-    v.commands.send(Command::Approve { session_id: req.session_id.clone(), request_id: req.request_id.clone(), decision: ApprovalDecision::Allow, answers: Vec::new(), origin: None }).unwrap();
-    tokio::time::timeout(Duration::from_secs(15), turn).await.expect("B's answer ends the turn").unwrap();
-    assert!(matches!(tool_results(&w, &session).as_slice(), [(_, false)]), "bash ran");
-    assert!(w.repo().join("approved.txt").exists(), "B's answer unblocked the terminal's turn");
+    until(&mut v, Duration::from_secs(10), &mut frames, |u| {
+        matches!(u, viewer::Update::Host(true))
+    })
+    .await;
+    v.commands
+        .send(Command::Approve {
+            session_id: req.session_id.clone(),
+            request_id: req.request_id.clone(),
+            decision: ApprovalDecision::Allow,
+            answers: Vec::new(),
+            origin: None,
+        })
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(15), turn)
+        .await
+        .expect("B's answer ends the turn")
+        .unwrap();
+    assert!(
+        matches!(tool_results(&w, &session).as_slice(), [(_, false)]),
+        "bash ran"
+    );
+    assert!(
+        w.repo().join("approved.txt").exists(),
+        "B's answer unblocked the terminal's turn"
+    );
     stop.send(true).unwrap();
     bridge.await.unwrap().unwrap();
 }
@@ -1485,12 +2609,23 @@ async fn r_off_2_sync_resumes_by_itself_after_a_30_second_cut_with_no_event_lost
     let w = World::new("cut");
     let (a, b) = (w.device("machine-a"), w.device("machine-b"));
     let (d, session) = first_turn(&w).await;
-    let (_stop, _cp, _bridge) = w.bridge_with(&a, &session, w.daemon().await, 15, host::KEEP, host::APPROVAL_WAIT);
+    let (_stop, _cp, _bridge) = w.bridge_with(
+        &a,
+        &session,
+        w.daemon().await,
+        15,
+        host::KEEP,
+        host::APPROVAL_WAIT,
+    );
     w.synced(&session).await;
     let mut v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
     let mut frames = Vec::new();
     let mut ids: Vec<String> = Vec::new();
-    for u in until(&mut v, Duration::from_secs(10), &mut frames, |u| matches!(u, viewer::Update::Host(true))).await {
+    for u in until(&mut v, Duration::from_secs(10), &mut frames, |u| {
+        matches!(u, viewer::Update::Host(true))
+    })
+    .await
+    {
         ids.extend(logged(&u));
     }
 
@@ -1498,7 +2633,10 @@ async fn r_off_2_sync_resumes_by_itself_after_a_30_second_cut_with_no_event_lost
     // Work goes on at A.
     let (tx, mut rx) = mpsc::channel(1024);
     tokio::spawn(async move { while rx.recv().await.is_some() {} });
-    d.execute(w.prompt(Some(&session), "while the network is gone"), tx).await.unwrap().unwrap();
+    d.execute(w.prompt(Some(&session), "while the network is gone"), tx)
+        .await
+        .unwrap()
+        .unwrap();
     tokio::time::sleep(Duration::from_secs(11)).await;
     w.cut.store(false, Ordering::SeqCst);
 
@@ -1506,7 +2644,9 @@ async fn r_off_2_sync_resumes_by_itself_after_a_30_second_cut_with_no_event_lost
     let want = log_ids(&w, &session);
     let deadline = Instant::now() + Duration::from_secs(20);
     while want.iter().any(|i| !ids.contains(i)) && Instant::now() < deadline {
-        if let Ok(Some(batch)) = tokio::time::timeout(Duration::from_millis(500), v.updates.recv()).await {
+        if let Ok(Some(batch)) =
+            tokio::time::timeout(Duration::from_millis(500), v.updates.recv()).await
+        {
             ids.extend(batch.iter().flat_map(logged));
         }
     }
@@ -1532,17 +2672,38 @@ async fn r_hand_4_with_a_offline_b_is_read_only_and_its_queued_prompt_runs_when_
 
     let mut v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
     let mut frames = Vec::new();
-    until(&mut v, Duration::from_secs(10), &mut frames, |u| matches!(u, viewer::Update::Host(false))).await;
-    v.commands.send(w.prompt(Some(&session), "queued while A was away")).unwrap();
-    until(&mut v, Duration::from_secs(5), &mut frames, |u| matches!(u, viewer::Update::Sent { queued: true, .. })).await;
+    until(&mut v, Duration::from_secs(10), &mut frames, |u| {
+        matches!(u, viewer::Update::Host(false))
+    })
+    .await;
+    v.commands
+        .send(w.prompt(Some(&session), "queued while A was away"))
+        .unwrap();
+    until(&mut v, Duration::from_secs(5), &mut frames, |u| {
+        matches!(u, viewer::Update::Sent { queued: true, .. })
+    })
+    .await;
     let before = log_ids(&w, &session).len();
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(log_ids(&w, &session).len(), before, "nothing ran while A was away");
+    assert_eq!(
+        log_ids(&w, &session).len(),
+        before,
+        "nothing ran while A was away"
+    );
 
     let (_stop, _cp, _bridge) = w.bridge(&a, &session, w.daemon().await);
     until(&mut v, Duration::from_secs(20), &mut frames, result_of).await;
-    let log = std::fs::read_to_string(log::sessions_dir(&w.env()).unwrap().join(&session).join("events.jsonl")).unwrap();
-    assert!(log.contains("queued while A was away"), "the queued prompt ran on A");
+    let log = std::fs::read_to_string(
+        log::sessions_dir(&w.env())
+            .unwrap()
+            .join(&session)
+            .join("events.jsonl"),
+    )
+    .unwrap();
+    assert!(
+        log.contains("queued while A was away"),
+        "the queued prompt ran on A"
+    );
 }
 
 /// The session's events as the registry holds them, read at rest by a
@@ -1551,7 +2712,13 @@ async fn at_rest(w: &World, session: &str) -> Result<Vec<serde_json::Value>, Str
     let (api, keys, chain, id) = (w.client(), w.keys(), w.chain(), session.to_string());
     tokio::task::spawn_blocking(move || {
         let s = api.show_sync_session(&id).map_err(|e| e.to_string())?;
-        let key = gruntas_harness::sync::store::open_session_key(&s, &id, &keys, &chain, session_record::Signer::EverHeld)?;
+        let key = gruntas_harness::sync::store::open_session_key(
+            &s,
+            &id,
+            &keys,
+            &chain,
+            session_record::Signer::EverHeld,
+        )?;
         let index = gruntas_harness::sync::store::open_index(&key, &id, &s.sealed_index)?;
         Ok(gruntas_harness::sync::store::attach(&api, &key, &id, index, None)?.events)
     })
@@ -1560,7 +2727,11 @@ async fn at_rest(w: &World, session: &str) -> Result<Vec<serde_json::Value>, Str
 }
 
 async fn at_rest_ids(w: &World, session: &str) -> Result<Vec<String>, String> {
-    Ok(at_rest(w, session).await?.iter().filter_map(|e| e["id"].as_str().map(String::from)).collect())
+    Ok(at_rest(w, session)
+        .await?
+        .iter()
+        .filter_map(|e| e["id"].as_str().map(String::from))
+        .collect())
 }
 
 /// Waits until what the registry holds is A's whole log.
@@ -1570,7 +2741,12 @@ async fn stored_whole(w: &World, session: &str, wait: Duration) {
         let want = log_ids(w, session);
         match at_rest_ids(w, session).await {
             Ok(got) if got == want => return,
-            Ok(got) if Instant::now() > deadline => panic!("the registry holds {} of A's {} events: {:?}", got.len(), want.len(), want.iter().filter(|i| !got.contains(i)).collect::<Vec<_>>()),
+            Ok(got) if Instant::now() > deadline => panic!(
+                "the registry holds {} of A's {} events: {:?}",
+                got.len(),
+                want.len(),
+                want.iter().filter(|i| !got.contains(i)).collect::<Vec<_>>()
+            ),
             Err(e) if Instant::now() > deadline => panic!("the log no longer reads: {e}"),
             _ => tokio::time::sleep(Duration::from_millis(250)).await,
         }
@@ -1580,7 +2756,10 @@ async fn stored_whole(w: &World, session: &str, wait: Duration) {
 async fn turn(d: &Client, w: &World, session: &str, text: &str) {
     let (tx, mut rx) = mpsc::channel(4096);
     tokio::spawn(async move { while rx.recv().await.is_some() {} });
-    d.execute(w.prompt(Some(session), text), tx).await.unwrap().unwrap();
+    d.execute(w.prompt(Some(session), text), tx)
+        .await
+        .unwrap()
+        .unwrap();
 }
 
 /// R-OFF-2, R-SYNC-2: A's registry is gone while the bridge tries it
@@ -1621,7 +2800,10 @@ async fn r_off_2_a_registry_gone_or_failing_across_a_turn_end_loses_nothing() {
         r = &mut bridge => panic!("the second bridge ended before it synced: {r:?}"),
     }
     stop.send(true).unwrap();
-    bridge.await.unwrap().expect("a second bridge takes the session up");
+    bridge
+        .await
+        .unwrap()
+        .expect("a second bridge takes the session up");
 }
 
 /// R-OFF-2: the registry gone longer than the lease's TTL, across a turn
@@ -1632,7 +2814,14 @@ async fn r_off_2_a_lease_lapsed_while_the_registry_was_gone_is_taken_again_and_n
     let w = World::new("lapse");
     let a = w.device("machine-a");
     let (d, session) = first_turn(&w).await;
-    let (_stop, _cp, _bridge) = w.bridge_with(&a, &session, w.daemon().await, 10, host::KEEP, host::APPROVAL_WAIT);
+    let (_stop, _cp, _bridge) = w.bridge_with(
+        &a,
+        &session,
+        w.daemon().await,
+        10,
+        host::KEEP,
+        host::APPROVAL_WAIT,
+    );
     w.synced(&session).await;
     w.reg_mode.store(CUT, Ordering::SeqCst);
     let tried = w.reg_refused.load(Ordering::SeqCst);
@@ -1652,15 +2841,31 @@ async fn r_sync_2_a_bridge_whose_lease_another_device_took_stops() {
     let w = World::new("lost");
     let (a, c) = (w.device("machine-a"), w.device("machine-c"));
     let (_d, session) = first_turn(&w).await;
-    let (_stop, _cp, bridge) = w.bridge_with(&a, &session, w.daemon().await, 10, host::KEEP, host::APPROVAL_WAIT);
+    let (_stop, _cp, bridge) = w.bridge_with(
+        &a,
+        &session,
+        w.daemon().await,
+        10,
+        host::KEEP,
+        host::APPROVAL_WAIT,
+    );
     w.synced(&session).await;
     w.reg_mode.store(CUT, Ordering::SeqCst);
     w.advance(Duration::from_secs(11));
     let (api, id, dev) = (w.as_device(&c), session.clone(), c.key.id().to_string());
-    tokio::task::spawn_blocking(move || api.acquire_lease(&id, &dev, 60, "development")).await.unwrap().expect("C takes the lapsed lease");
+    tokio::task::spawn_blocking(move || api.acquire_lease(&id, &dev, 60, "development"))
+        .await
+        .unwrap()
+        .expect("C takes the lapsed lease");
     w.reg_mode.store(PASS, Ordering::SeqCst);
-    let ended = tokio::time::timeout(Duration::from_secs(20), bridge).await.expect("the bridge stops").unwrap();
-    assert!(ended.as_ref().is_err_and(|e| e.contains("lease")), "it says the lease moved: {ended:?}");
+    let ended = tokio::time::timeout(Duration::from_secs(20), bridge)
+        .await
+        .expect("the bridge stops")
+        .unwrap();
+    assert!(
+        ended.as_ref().is_err_and(|e| e.contains("lease")),
+        "it says the lease moved: {ended:?}"
+    );
 }
 
 /// R-LAG-7, R-LAG-4 over the relay: a session of well over 16 batches —
@@ -1675,7 +2880,10 @@ async fn r_lag_7_a_viewer_acks_so_a_long_answer_reaches_it_whole() {
     w.synced(&session).await;
     let mut v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
     let mut frames = Vec::new();
-    until(&mut v, Duration::from_secs(10), &mut frames, |u| matches!(u, viewer::Update::Host(true))).await;
+    until(&mut v, Duration::from_secs(10), &mut frames, |u| {
+        matches!(u, viewer::Update::Host(true))
+    })
+    .await;
     let before = w.b_batches.load(Ordering::SeqCst);
     let dd = d.clone();
     let prompt = w.prompt(Some(&session), "an answer of many batches, please");
@@ -1690,9 +2898,30 @@ async fn r_lag_7_a_viewer_acks_so_a_long_answer_reaches_it_whole() {
     let batches = w.b_batches.load(Ordering::SeqCst) - before;
     eprintln!("{batches} batches");
     assert!(batches > 100, "only {batches} batches");
-    assert!(got.iter().any(|u| matches!(u, viewer::Update::Line(StreamLine::Live(LiveEvent::ItemDelta { .. }))) ), "the typing arrived");
-    let text: String = got.iter().filter_map(|u| if let viewer::Update::Line(StreamLine::Live(LiveEvent::ItemDelta { delta, .. })) = u && let gruntas_harness::protocol::Delta::Text { text } = delta { Some(text.clone()) } else { None }).collect();
-    assert!(text.contains("word0 ") && text.contains("word399 "), "the whole answer: {} chars", text.len());
+    assert!(
+        got.iter().any(|u| matches!(
+            u,
+            viewer::Update::Line(StreamLine::Live(LiveEvent::ItemDelta { .. }))
+        )),
+        "the typing arrived"
+    );
+    let text: String = got
+        .iter()
+        .filter_map(|u| {
+            if let viewer::Update::Line(StreamLine::Live(LiveEvent::ItemDelta { delta, .. })) = u
+                && let gruntas_harness::protocol::Delta::Text { text } = delta
+            {
+                Some(text.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert!(
+        text.contains("word0 ") && text.contains("word399 "),
+        "the whole answer: {} chars",
+        text.len()
+    );
 }
 
 /// R-LAG-8: a prompt whose ack was lost — B's downlink dropped, then cut —
@@ -1706,17 +2935,34 @@ async fn r_lag_8_a_prompt_sent_again_after_a_lost_ack_runs_once() {
     w.synced(&session).await;
     let mut v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
     let mut frames = Vec::new();
-    until(&mut v, Duration::from_secs(10), &mut frames, |u| matches!(u, viewer::Update::Host(true))).await;
+    until(&mut v, Duration::from_secs(10), &mut frames, |u| {
+        matches!(u, viewer::Update::Host(true))
+    })
+    .await;
     w.b_mode.store(DROP_ALL, Ordering::SeqCst);
-    v.commands.send(w.prompt(Some(&session), "run-once-marker-77")).unwrap();
+    v.commands
+        .send(w.prompt(Some(&session), "run-once-marker-77"))
+        .unwrap();
     tokio::time::sleep(Duration::from_secs(4)).await;
     w.b_mode.store(CUT, Ordering::SeqCst);
     tokio::time::sleep(Duration::from_millis(500)).await;
     w.b_mode.store(PASS, Ordering::SeqCst);
-    until(&mut v, Duration::from_secs(15), &mut frames, |u| matches!(u, viewer::Update::Acked { .. })).await;
+    until(&mut v, Duration::from_secs(15), &mut frames, |u| {
+        matches!(u, viewer::Update::Acked { .. })
+    })
+    .await;
     tokio::time::sleep(Duration::from_secs(3)).await;
-    let log = std::fs::read_to_string(log::sessions_dir(&w.env()).unwrap().join(&session).join("events.jsonl")).unwrap();
-    let n = log.lines().filter(|l| l.contains("run-once-marker-77") && l.contains("userText")).count();
+    let log = std::fs::read_to_string(
+        log::sessions_dir(&w.env())
+            .unwrap()
+            .join(&session)
+            .join("events.jsonl"),
+    )
+    .unwrap();
+    let n = log
+        .lines()
+        .filter(|l| l.contains("run-once-marker-77") && l.contains("userText"))
+        .count();
     assert_eq!(n, 1, "the prompt ran {n} times");
 }
 
@@ -1733,19 +2979,43 @@ async fn r_sync_2_a_viewer_on_the_hosts_own_device_leaving_leaves_the_host_on_th
     w.synced(&session).await;
     let mut vb = viewer::attach(w.viewer(&b, &session)).await.unwrap();
     let mut frames = Vec::new();
-    until(&mut vb, Duration::from_secs(10), &mut frames, |u| matches!(u, viewer::Update::Host(true))).await;
+    until(&mut vb, Duration::from_secs(10), &mut frames, |u| {
+        matches!(u, viewer::Update::Host(true))
+    })
+    .await;
     for _ in 0..2 {
         let mut own = viewer::attach(w.viewer(&a, &session)).await.unwrap();
-        until(&mut own, Duration::from_secs(10), &mut frames, |u| matches!(u, viewer::Update::Host(true))).await;
+        until(&mut own, Duration::from_secs(10), &mut frames, |u| {
+            matches!(u, viewer::Update::Host(true))
+        })
+        .await;
         drop(own);
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
-    vb.commands.send(w.prompt(Some(&session), "after A's own viewer left")).unwrap();
+    vb.commands
+        .send(w.prompt(Some(&session), "after A's own viewer left"))
+        .unwrap();
     let got = until(&mut vb, Duration::from_secs(20), &mut frames, result_of).await;
-    assert!(got.iter().any(|u| matches!(u, viewer::Update::Sent { queued: false, .. })), "B still sees the host: {got:?}");
-    assert!(!got.iter().any(|u| matches!(u, viewer::Update::Host(false))), "B was told the host went: {got:?}");
-    let log = std::fs::read_to_string(log::sessions_dir(&w.env()).unwrap().join(&session).join("events.jsonl")).unwrap();
-    assert!(log.contains("after A's own viewer left"), "B's prompt ran on A");
+    assert!(
+        got.iter()
+            .any(|u| matches!(u, viewer::Update::Sent { queued: false, .. })),
+        "B still sees the host: {got:?}"
+    );
+    assert!(
+        !got.iter().any(|u| matches!(u, viewer::Update::Host(false))),
+        "B was told the host went: {got:?}"
+    );
+    let log = std::fs::read_to_string(
+        log::sessions_dir(&w.env())
+            .unwrap()
+            .join(&session)
+            .join("events.jsonl"),
+    )
+    .unwrap();
+    assert!(
+        log.contains("after A's own viewer left"),
+        "B's prompt ran on A"
+    );
 }
 
 /// R-SYNC-2, R-OFF-2: the relay lets A's link go — `replaced`, here — and
@@ -1762,7 +3032,10 @@ async fn r_off_2_a_host_whose_link_the_relay_let_go_joins_again_at_once() {
     w.synced(&session).await;
     let mut v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
     let mut frames = Vec::new();
-    until(&mut v, Duration::from_secs(10), &mut frames, |u| matches!(u, viewer::Update::Host(true))).await;
+    until(&mut v, Duration::from_secs(10), &mut frames, |u| {
+        matches!(u, viewer::Update::Host(true))
+    })
+    .await;
     let joins = w.a_conns.load(Ordering::SeqCst);
     w.a_mode.store(GHOST, Ordering::SeqCst);
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -1770,10 +3043,23 @@ async fn r_off_2_a_host_whose_link_the_relay_let_go_joins_again_at_once() {
         assert!(Instant::now() < deadline, "A never joined the relay again");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    v.commands.send(w.prompt(Some(&session), "after the relay let A go")).unwrap();
+    v.commands
+        .send(w.prompt(Some(&session), "after the relay let A go"))
+        .unwrap();
     until(&mut v, Duration::from_secs(20), &mut frames, result_of).await;
-    let log = std::fs::read_to_string(log::sessions_dir(&w.env()).unwrap().join(&session).join("events.jsonl")).unwrap();
-    assert_eq!(log.lines().filter(|l| l.contains("after the relay let A go") && l.contains("userText")).count(), 1);
+    let log = std::fs::read_to_string(
+        log::sessions_dir(&w.env())
+            .unwrap()
+            .join(&session)
+            .join("events.jsonl"),
+    )
+    .unwrap();
+    assert_eq!(
+        log.lines()
+            .filter(|l| l.contains("after the relay let A go") && l.contains("userText"))
+            .count(),
+        1
+    );
 }
 
 /// R-OFF-2, R-LAG-8: A stops — SIGSTOP, a laptop asleep — past the time a
@@ -1783,7 +3069,10 @@ async fn r_off_2_a_host_whose_link_the_relay_let_go_joins_again_at_once() {
 /// the prompt again, and A runs it, once.
 #[tokio::test]
 async fn r_off_2_a_prompt_sent_to_a_host_that_stopped_runs_once_when_it_is_back() {
-    let limits = gruntas_harness::relay::Limits { heartbeat: Duration::from_millis(600), ..Default::default() };
+    let limits = gruntas_harness::relay::Limits {
+        heartbeat: Duration::from_millis(600),
+        ..Default::default()
+    };
     let w = World::with_relay("frozen", limits);
     let (a, b) = (w.device("machine-a"), w.device("machine-b"));
     let (_d, session) = first_turn(&w).await;
@@ -1791,11 +3080,23 @@ async fn r_off_2_a_prompt_sent_to_a_host_that_stopped_runs_once_when_it_is_back(
     w.synced(&session).await;
     let mut v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
     let mut frames = Vec::new();
-    until(&mut v, Duration::from_secs(10), &mut frames, |u| matches!(u, viewer::Update::Host(true))).await;
+    until(&mut v, Duration::from_secs(10), &mut frames, |u| {
+        matches!(u, viewer::Update::Host(true))
+    })
+    .await;
     w.a_mode.store(FREEZE, Ordering::SeqCst);
-    v.commands.send(w.prompt(Some(&session), "sent-while-a-was-stopped")).unwrap();
-    let got = until(&mut v, Duration::from_secs(5), &mut frames, |u| matches!(u, viewer::Update::Sent { .. })).await;
-    assert!(got.iter().any(|u| matches!(u, viewer::Update::Sent { queued: false, .. })), "B believed the host present: {got:?}");
+    v.commands
+        .send(w.prompt(Some(&session), "sent-while-a-was-stopped"))
+        .unwrap();
+    let got = until(&mut v, Duration::from_secs(5), &mut frames, |u| {
+        matches!(u, viewer::Update::Sent { .. })
+    })
+    .await;
+    assert!(
+        got.iter()
+            .any(|u| matches!(u, viewer::Update::Sent { queued: false, .. })),
+        "B believed the host present: {got:?}"
+    );
     // Past the reference relay's three silent heartbeats; the hosted relay
     // keeps the link, and the relay's copy is lost with it all the same.
     tokio::time::sleep(Duration::from_millis(3000)).await;
@@ -1806,8 +3107,17 @@ async fn r_off_2_a_prompt_sent_to_a_host_that_stopped_runs_once_when_it_is_back(
     w.cut.store(false, Ordering::SeqCst);
     until(&mut v, Duration::from_secs(30), &mut frames, result_of).await;
     tokio::time::sleep(Duration::from_secs(2)).await;
-    let log = std::fs::read_to_string(log::sessions_dir(&w.env()).unwrap().join(&session).join("events.jsonl")).unwrap();
-    let n = log.lines().filter(|l| l.contains("sent-while-a-was-stopped") && l.contains("userText")).count();
+    let log = std::fs::read_to_string(
+        log::sessions_dir(&w.env())
+            .unwrap()
+            .join(&session)
+            .join("events.jsonl"),
+    )
+    .unwrap();
+    let n = log
+        .lines()
+        .filter(|l| l.contains("sent-while-a-was-stopped") && l.contains("userText"))
+        .count();
     assert_eq!(n, 1, "the prompt ran {n} times");
 }
 
@@ -1823,7 +3133,13 @@ async fn r_off_2_batches_the_relay_dropped_show_as_a_gap_and_are_caught_up() {
     w.synced(&session).await;
     let mut v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
     let mut frames = Vec::new();
-    let mut ids: Vec<String> = until(&mut v, Duration::from_secs(10), &mut frames, |u| matches!(u, viewer::Update::Host(true))).await.iter().flat_map(logged).collect();
+    let mut ids: Vec<String> = until(&mut v, Duration::from_secs(10), &mut frames, |u| {
+        matches!(u, viewer::Update::Host(true))
+    })
+    .await
+    .iter()
+    .flat_map(logged)
+    .collect();
     w.b_drop.store(3, Ordering::SeqCst);
     w.b_mode.store(DROP_BATCHES, Ordering::SeqCst);
     turn(&d, &w, &session, "a turn the relay drops some of").await;
@@ -1831,7 +3147,9 @@ async fn r_off_2_batches_the_relay_dropped_show_as_a_gap_and_are_caught_up() {
     let want = log_ids(&w, &session);
     let deadline = Instant::now() + Duration::from_secs(15);
     while want.iter().any(|i| !ids.contains(i)) && Instant::now() < deadline {
-        if let Ok(Some(batch)) = tokio::time::timeout(Duration::from_millis(500), v.updates.recv()).await {
+        if let Ok(Some(batch)) =
+            tokio::time::timeout(Duration::from_millis(500), v.updates.recv()).await
+        {
             gap |= batch.iter().any(|u| matches!(u, viewer::Update::Gap));
             ids.extend(batch.iter().flat_map(logged));
         }
@@ -1849,11 +3167,24 @@ async fn r_off_2_a_new_stream_after_a_long_cut_loses_nothing() {
     let w = World::new("newstream");
     let (a, b) = (w.device("machine-a"), w.device("machine-b"));
     let (d, session) = first_turn(&w).await;
-    let (_stop, _cp, _bridge) = w.bridge_with(&a, &session, w.daemon().await, host::LEASE_TTL, 4, host::APPROVAL_WAIT);
+    let (_stop, _cp, _bridge) = w.bridge_with(
+        &a,
+        &session,
+        w.daemon().await,
+        host::LEASE_TTL,
+        4,
+        host::APPROVAL_WAIT,
+    );
     w.synced(&session).await;
     let mut v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
     let mut frames = Vec::new();
-    let mut ids: Vec<String> = until(&mut v, Duration::from_secs(10), &mut frames, |u| matches!(u, viewer::Update::Host(true))).await.iter().flat_map(logged).collect();
+    let mut ids: Vec<String> = until(&mut v, Duration::from_secs(10), &mut frames, |u| {
+        matches!(u, viewer::Update::Host(true))
+    })
+    .await
+    .iter()
+    .flat_map(logged)
+    .collect();
     // Some batches on the first stream, so the relay holds a count.
     turn(&d, &w, &session, "a turn on the first stream").await;
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -1864,7 +3195,9 @@ async fn r_off_2_a_new_stream_after_a_long_cut_loses_nothing() {
     let want = log_ids(&w, &session);
     let deadline = Instant::now() + Duration::from_secs(20);
     while want.iter().any(|i| !ids.contains(i)) && Instant::now() < deadline {
-        if let Ok(Some(batch)) = tokio::time::timeout(Duration::from_millis(500), v.updates.recv()).await {
+        if let Ok(Some(batch)) =
+            tokio::time::timeout(Duration::from_millis(500), v.updates.recv()).await
+        {
             ids.extend(batch.iter().flat_map(logged));
         }
     }
@@ -1874,7 +3207,12 @@ async fn r_off_2_a_new_stream_after_a_long_cut_loses_nothing() {
 
 /// The stand-in registry's ticket key, as a host's direct listener holds it.
 fn ticket_roster() -> gruntas_harness::relay::Roster {
-    gruntas_harness::relay::Roster::parse(&format!(r#"{{"ticketKeys": {{"{}": "{}"}}}}"#, e2e::hex(&gruntas_devregistry::TICKET_KID), e2e::hex(&gruntas_devregistry::ticket_public_key()))).unwrap()
+    gruntas_harness::relay::Roster::parse(&format!(
+        r#"{{"ticketKeys": {{"{}": "{}"}}}}"#,
+        e2e::hex(&gruntas_devregistry::TICKET_KID),
+        e2e::hex(&gruntas_devregistry::ticket_public_key())
+    ))
+    .unwrap()
 }
 
 /// A stand-in `tailscaled`: its LocalAPI on a unix socket, answering
@@ -1917,10 +3255,17 @@ impl FakeTailscale {
                     let _ = c.write_all(b"HTTP/1.0 404 Not Found\r\n\r\nno such page");
                     continue;
                 };
-                let _ = write!(c, "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{body}");
+                let _ = write!(
+                    c,
+                    "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{body}"
+                );
             }
         });
-        FakeTailscale { socket, whois, asked }
+        FakeTailscale {
+            socket,
+            whois,
+            asked,
+        }
     }
 }
 
@@ -1937,8 +3282,16 @@ async fn ack_rtt(v: &mut viewer::Viewer, session: &str, frames: &mut Vec<Instant
     let mut rtts = Vec::new();
     for _ in 0..15 {
         let t = Instant::now();
-        v.commands.send(Command::Interrupt { session_id: session.into(), origin: None }).unwrap();
-        until(v, Duration::from_secs(5), frames, |u| matches!(u, viewer::Update::Acked { .. })).await;
+        v.commands
+            .send(Command::Interrupt {
+                session_id: session.into(),
+                origin: None,
+            })
+            .unwrap();
+        until(v, Duration::from_secs(5), frames, |u| {
+            matches!(u, viewer::Update::Acked { .. })
+        })
+        .await;
         rtts.push(t.elapsed());
     }
     rtts.sort();
@@ -1965,36 +3318,73 @@ async fn r_net_2_the_session_moves_to_the_direct_path_and_live_frames_leave_the_
     let (api, id, keys, chain) = (w.client(), session.clone(), w.keys(), w.chain());
     let index = tokio::task::spawn_blocking(move || {
         let s = api.show_sync_session(&id).unwrap();
-        let key = gruntas_harness::sync::store::open_session_key(&s, &id, &keys, &chain, session_record::Signer::EverHeld).unwrap();
+        let key = gruntas_harness::sync::store::open_session_key(
+            &s,
+            &id,
+            &keys,
+            &chain,
+            session_record::Signer::EverHeld,
+        )
+        .unwrap();
         gruntas_harness::sync::store::open_index(&key, &id, &s.sealed_index).unwrap()
     })
     .await
     .unwrap();
     let kept = index.host.expect("R-NET-4: the index names its host");
     assert_eq!(kept.device, a.key.id().to_string());
-    assert_eq!(kept.tailnet.map(|t| (t.name, t.dns_name)), Some(("a".to_string(), "localhost".to_string())));
+    assert_eq!(
+        kept.tailnet.map(|t| (t.name, t.dns_name)),
+        Some(("a".to_string(), "localhost".to_string()))
+    );
 
     let mut v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
     let mut frames = Vec::new();
     let got = until(&mut v, Duration::from_secs(15), &mut frames, direct_path).await;
-    let via = got.iter().find_map(|u| if let viewer::Update::Path { via: Some(via), .. } = u { Some(via.clone()) } else { None }).unwrap();
-    assert!(via.starts_with("ws://127.0.0.1:") || via.starts_with("ws://localhost:"), "{via}");
-    assert!(got.iter().any(relay_path), "B came by the relay first: {got:?}");
+    let via = got
+        .iter()
+        .find_map(|u| {
+            if let viewer::Update::Path { via: Some(via), .. } = u {
+                Some(via.clone())
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert!(
+        via.starts_with("ws://127.0.0.1:") || via.starts_with("ws://localhost:"),
+        "{via}"
+    );
+    assert!(
+        got.iter().any(relay_path),
+        "B came by the relay first: {got:?}"
+    );
 
     // A turn, live, with B on the direct path: not a byte of it to B by the relay.
     tokio::time::sleep(Duration::from_millis(300)).await;
     let before = w.b_batches.load(Ordering::SeqCst);
-    v.commands.send(w.prompt(Some(&session), "over the direct path")).unwrap();
+    v.commands
+        .send(w.prompt(Some(&session), "over the direct path"))
+        .unwrap();
     let got = until(&mut v, Duration::from_secs(15), &mut frames, result_of).await;
-    assert!(got.iter().any(|u| matches!(u, viewer::Update::Line(_))), "the turn streamed to B");
+    assert!(
+        got.iter().any(|u| matches!(u, viewer::Update::Line(_))),
+        "the turn streamed to B"
+    );
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(w.b_batches.load(Ordering::SeqCst), before, "live frames still went to B through the relay");
+    assert_eq!(
+        w.b_batches.load(Ordering::SeqCst),
+        before,
+        "live frames still went to B through the relay"
+    );
 
     // R-NET-1: the candidates went sealed.
     let port = via.rsplit(':').next().unwrap().to_string();
     let cap = w.captured();
     let needle = format!("127.0.0.1:{port}");
-    assert!(!cap.windows(needle.len()).any(|x| x == needle.as_bytes()), "the direct address crossed the relay in the clear");
+    assert!(
+        !cap.windows(needle.len()).any(|x| x == needle.as_bytes()),
+        "the direct address crossed the relay in the clear"
+    );
 }
 
 /// R-NET-2: the direct listener killed mid-turn, B falls back to the relay
@@ -2007,7 +3397,8 @@ async fn r_net_2_killing_the_direct_listener_falls_back_to_the_relay_with_no_gap
     let (a, b) = (w.device("machine-a"), w.device("machine-b"));
     let (_d, session) = first_turn(&w).await;
     let (kill, kill_rx) = watch::channel(false);
-    let (_stop, _cp, _bridge) = w.bridge_direct(&a, &session, w.daemon().await, &ts, false, kill_rx);
+    let (_stop, _cp, _bridge) =
+        w.bridge_direct(&a, &session, w.daemon().await, &ts, false, kill_rx);
     w.synced(&session).await;
     let mut v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
     let mut frames = Vec::new();
@@ -2017,8 +3408,13 @@ async fn r_net_2_killing_the_direct_listener_falls_back_to_the_relay_with_no_gap
     }
     let direct_rtt = ack_rtt(&mut v, &session, &mut frames).await;
 
-    v.commands.send(w.prompt(Some(&session), "the direct path goes mid-turn")).unwrap();
-    let mut got = until(&mut v, Duration::from_secs(15), &mut frames, |u| matches!(u, viewer::Update::Line(_))).await;
+    v.commands
+        .send(w.prompt(Some(&session), "the direct path goes mid-turn"))
+        .unwrap();
+    let mut got = until(&mut v, Duration::from_secs(15), &mut frames, |u| {
+        matches!(u, viewer::Update::Line(_))
+    })
+    .await;
     kill.send(true).unwrap();
     got.extend(until(&mut v, Duration::from_secs(15), &mut frames, relay_path).await);
     // The turn may have ended before the relay's welcome, or in its frame.
@@ -2027,12 +3423,16 @@ async fn r_net_2_killing_the_direct_listener_falls_back_to_the_relay_with_no_gap
     }
     ids.extend(got.iter().flat_map(logged));
     let relay_rtt = ack_rtt(&mut v, &session, &mut frames).await;
-    println!("R-NET-2 latency (command round trip, median of 15, loopback): direct {direct_rtt:?}, relay {relay_rtt:?}");
+    println!(
+        "R-NET-2 latency (command round trip, median of 15, loopback): direct {direct_rtt:?}, relay {relay_rtt:?}"
+    );
 
     let want = log_ids(&w, &session);
     let deadline = Instant::now() + Duration::from_secs(10);
     while want.iter().any(|i| !ids.contains(i)) && Instant::now() < deadline {
-        if let Ok(Some(batch)) = tokio::time::timeout(Duration::from_millis(300), v.updates.recv()).await {
+        if let Ok(Some(batch)) =
+            tokio::time::timeout(Duration::from_millis(300), v.updates.recv()).await
+        {
             ids.extend(batch.iter().flat_map(logged));
         }
     }
@@ -2053,13 +3453,15 @@ async fn r_net_2_killing_the_direct_listener_falls_back_to_the_relay_with_no_gap
 /// log reaches B exactly once, and the approval request, which both
 /// welcomes name and the stream carries, is shown once.
 #[tokio::test]
-async fn r_net_2_moving_to_the_direct_path_mid_session_stalls_nothing_and_shows_each_approval_once() {
+async fn r_net_2_moving_to_the_direct_path_mid_session_stalls_nothing_and_shows_each_approval_once()
+{
     let w = World::new("direct-stall");
     let ts = FakeTailscale::start(&w.root);
     let (a, b) = (w.device("machine-a"), w.device("machine-b"));
     let (_d, session) = first_turn(&w).await;
     let (_kill, kill_rx) = watch::channel(false);
-    let (_stop, _cp, _bridge) = w.bridge_direct(&a, &session, w.daemon().await, &ts, false, kill_rx);
+    let (_stop, _cp, _bridge) =
+        w.bridge_direct(&a, &session, w.daemon().await, &ts, false, kill_rx);
     w.synced(&session).await;
     let hold = Arc::new(AtomicU8::new(HOLD_TICKETS));
     // A failing assertion lets the held ticket go too: the runtime waits
@@ -2072,20 +3474,45 @@ async fn r_net_2_moving_to_the_direct_path_mid_session_stalls_nothing_and_shows_
         }
     }
     let _release = Release(hold.clone());
-    let reg_b = format!("http://{}/v1", registry_proxy(w.registry.addr(), hold.clone(), Arc::default(), Arc::default(), Arc::default()));
+    let reg_b = format!(
+        "http://{}/v1",
+        registry_proxy(
+            w.registry.addr(),
+            hold.clone(),
+            Arc::default(),
+            Arc::default(),
+            Arc::default()
+        )
+    );
     let mut o = w.viewer(&b, &session);
     o.api = Arc::new(gruntas_api::Client::new(&reg_b, &b.token).signed_by(signer(&b)));
     let mut v = viewer::attach(o).await.unwrap();
     let mut frames = Vec::new();
-    v.commands.send(w.prompt(Some(&session), "a long answer, queued")).unwrap();
+    v.commands
+        .send(w.prompt(Some(&session), "a long answer, queued"))
+        .unwrap();
     // The long answer streams for about 3.3 seconds, on schedule wherever
     // it runs; the wait is only how long
     // the test gives up after.
     let mut got = until(&mut v, Duration::from_secs(90), &mut frames, result_of).await;
-    assert!(got.iter().any(|u| matches!(u, viewer::Update::Sent { queued: true, .. })), "the prompt waited for the host: {got:?}");
+    assert!(
+        got.iter()
+            .any(|u| matches!(u, viewer::Update::Sent { queued: true, .. })),
+        "the prompt waited for the host: {got:?}"
+    );
     assert!(!got.iter().any(direct_path), "the race waits on its ticket");
-    v.commands.send(w.prompt(Some(&session), "make the file")).unwrap();
-    got.extend(until(&mut v, Duration::from_secs(30), &mut frames, |u| matches!(u, viewer::Update::Line(StreamLine::Live(LiveEvent::ApprovalRequested(_))))).await);
+    v.commands
+        .send(w.prompt(Some(&session), "make the file"))
+        .unwrap();
+    got.extend(
+        until(&mut v, Duration::from_secs(30), &mut frames, |u| {
+            matches!(
+                u,
+                viewer::Update::Line(StreamLine::Live(LiveEvent::ApprovalRequested(_)))
+            )
+        })
+        .await,
+    );
 
     // The race goes on, and B moves with the approval waiting.
     hold.store(PASS, Ordering::SeqCst);
@@ -2094,29 +3521,69 @@ async fn r_net_2_moving_to_the_direct_path_mid_session_stalls_nothing_and_shows_
     while let Ok(batch) = v.updates.try_recv() {
         got.extend(batch);
     }
-    let asked: Vec<_> = got.iter().filter_map(|u| if let viewer::Update::Line(StreamLine::Live(LiveEvent::ApprovalRequested(r))) = u { Some(r.clone()) } else { None }).collect();
-    assert_eq!(asked.len(), 1, "the approval request was shown {} times", asked.len());
+    let asked: Vec<_> = got
+        .iter()
+        .filter_map(|u| {
+            if let viewer::Update::Line(StreamLine::Live(LiveEvent::ApprovalRequested(r))) = u {
+                Some(r.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        asked.len(),
+        1,
+        "the approval request was shown {} times",
+        asked.len()
+    );
     let req = asked[0].clone();
-    v.commands.send(Command::Approve { session_id: req.session_id.clone(), request_id: req.request_id.clone(), decision: ApprovalDecision::Allow, answers: Vec::new(), origin: None }).unwrap();
+    v.commands
+        .send(Command::Approve {
+            session_id: req.session_id.clone(),
+            request_id: req.request_id.clone(),
+            decision: ApprovalDecision::Allow,
+            answers: Vec::new(),
+            origin: None,
+        })
+        .unwrap();
     got.extend(until(&mut v, Duration::from_secs(30), &mut frames, result_of).await);
-    assert!(w.repo().join("approved.txt").exists(), "B's answer unblocked A's turn");
+    assert!(
+        w.repo().join("approved.txt").exists(),
+        "B's answer unblocked A's turn"
+    );
 
     let mut ids: Vec<String> = got.iter().flat_map(logged).collect();
     let want = log_ids(&w, &session);
     let deadline = Instant::now() + Duration::from_secs(10);
     while want.iter().any(|i| !ids.contains(i)) && Instant::now() < deadline {
-        if let Ok(Some(batch)) = tokio::time::timeout(Duration::from_millis(300), v.updates.recv()).await {
+        if let Ok(Some(batch)) =
+            tokio::time::timeout(Duration::from_millis(300), v.updates.recv()).await
+        {
             got.extend(batch.clone());
             ids.extend(batch.iter().flat_map(logged));
         }
     }
     let missing: Vec<_> = want.iter().filter(|i| !ids.contains(i)).collect();
-    assert!(missing.is_empty(), "B never got {} of A's {} events", missing.len(), want.len());
+    assert!(
+        missing.is_empty(),
+        "B never got {} of A's {} events",
+        missing.len(),
+        want.len()
+    );
     let mut dedup = ids.clone();
     dedup.sort();
     dedup.dedup();
     assert_eq!(dedup.len(), ids.len(), "no event arrived twice");
-    let asked = got.iter().filter(|u| matches!(u, viewer::Update::Line(StreamLine::Live(LiveEvent::ApprovalRequested(_))))).count();
+    let asked = got
+        .iter()
+        .filter(|u| {
+            matches!(
+                u,
+                viewer::Update::Line(StreamLine::Live(LiveEvent::ApprovalRequested(_)))
+            )
+        })
+        .count();
     assert_eq!(asked, 1, "the approval request was shown once");
 }
 
@@ -2139,16 +3606,26 @@ async fn r_net_3_with_whois_on_another_tailnet_user_is_refused_and_stays_on_the_
     // Past the listener's asking tailscaled, and its turning B away.
     let asking = Instant::now() + Duration::from_secs(15);
     while ts.asked.load(Ordering::SeqCst) == 0 {
-        assert!(Instant::now() < asking, "the listener never asked tailscaled who B is");
+        assert!(
+            Instant::now() < asking,
+            "the listener never asked tailscaled who B is"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let deadline = Instant::now() + Duration::from_secs(1);
     while Instant::now() < deadline {
-        if let Ok(Some(batch)) = tokio::time::timeout(Duration::from_millis(200), v.updates.recv()).await {
-            assert!(!batch.iter().any(direct_path), "another tailnet user's connection was let in: {batch:?}");
+        if let Ok(Some(batch)) =
+            tokio::time::timeout(Duration::from_millis(200), v.updates.recv()).await
+        {
+            assert!(
+                !batch.iter().any(direct_path),
+                "another tailnet user's connection was let in: {batch:?}"
+            );
         }
     }
-    v.commands.send(w.prompt(Some(&session), "still by the relay")).unwrap();
+    v.commands
+        .send(w.prompt(Some(&session), "still by the relay"))
+        .unwrap();
     until(&mut v, Duration::from_secs(15), &mut frames, result_of).await;
     stop.send(true).unwrap();
     bridge.await.unwrap().unwrap();
@@ -2169,14 +3646,35 @@ async fn r_net_2_a_viewer_whose_addresses_change_races_again_before_reprobe() {
     let (a, b) = (w.device("machine-a"), w.device("machine-b"));
     let (_d, session) = first_turn(&w).await;
     let (_kill, kill_rx) = watch::channel(false);
-    let config = direct::Config { socket: ts.socket.clone().into(), roster: ticket_roster(), same_user: true, lan: false, lan_at: None, stop: Some(kill_rx), whois_kept: Some(Duration::ZERO), lan_check: None };
-    let tailnet = gruntas_harness::sync::tailscale::status(&ts.socket.clone().into()).ok().and_then(|s| s.tailnet());
-    let (_stop, _cp, _bridge) = w.bridge_with_direct(&a, &session, w.daemon().await, config, tailnet);
+    let config = direct::Config {
+        socket: ts.socket.clone().into(),
+        roster: ticket_roster(),
+        same_user: true,
+        lan: false,
+        lan_at: None,
+        stop: Some(kill_rx),
+        whois_kept: Some(Duration::ZERO),
+        lan_check: None,
+    };
+    let tailnet = gruntas_harness::sync::tailscale::status(&ts.socket.clone().into())
+        .ok()
+        .and_then(|s| s.tailnet());
+    let (_stop, _cp, _bridge) =
+        w.bridge_with_direct(&a, &session, w.daemon().await, config, tailnet);
     w.synced(&session).await;
     let moved = Arc::new(AtomicBool::new(false));
     let m = moved.clone();
     let mut o = w.viewer(&b, &session);
-    o.addrs = Some(Arc::new(move || vec![if m.load(Ordering::SeqCst) { [10, 0, 0, 3] } else { [10, 0, 0, 2] }.into()]));
+    o.addrs = Some(Arc::new(move || {
+        vec![
+            if m.load(Ordering::SeqCst) {
+                [10, 0, 0, 3]
+            } else {
+                [10, 0, 0, 2]
+            }
+            .into(),
+        ]
+    }));
     let mut v = viewer::attach(o).await.unwrap();
     let mut frames = Vec::new();
     until(&mut v, Duration::from_secs(15), &mut frames, relay_path).await;
@@ -2185,14 +3683,21 @@ async fn r_net_2_a_viewer_whose_addresses_change_races_again_before_reprobe() {
     // turned B away); the next would be `REPROBE` after it.
     let asking = Instant::now() + Duration::from_secs(15);
     while ts.asked.load(Ordering::SeqCst) == 0 {
-        assert!(Instant::now() < asking, "the listener never asked tailscaled who B is");
+        assert!(
+            Instant::now() < asking,
+            "the listener never asked tailscaled who B is"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
     ts.whois.store(1, Ordering::SeqCst);
     moved.store(true, Ordering::SeqCst);
     until(&mut v, viewer::REPROBE, &mut frames, direct_path).await;
-    assert!(welcomed.elapsed() < viewer::REPROBE, "B moved only at its next race, {:?} after the welcome", welcomed.elapsed());
+    assert!(
+        welcomed.elapsed() < viewer::REPROBE,
+        "B moved only at its next race, {:?} after the welcome",
+        welcomed.elapsed()
+    );
 }
 
 /// R-NET-3: being on the tailnet admits nobody. A connection to the direct
@@ -2210,21 +3715,64 @@ async fn r_net_3_on_the_tailnet_without_the_registrys_ticket_nobody_joins_the_di
     let (_stop, _cp, _bridge) = w.bridge_direct(&a, &session, w.daemon().await, &ts, true, kill_rx);
     w.synced(&session).await;
     let mut v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
-    let got = until(&mut v, Duration::from_secs(15), &mut Vec::new(), direct_path).await;
-    let via = got.iter().find_map(|u| if let viewer::Update::Path { via: Some(via), .. } = u { Some(via.clone()) } else { None }).unwrap();
+    let got = until(
+        &mut v,
+        Duration::from_secs(15),
+        &mut Vec::new(),
+        direct_path,
+    )
+    .await;
+    let via = got
+        .iter()
+        .find_map(|u| {
+            if let viewer::Update::Path { via: Some(via), .. } = u {
+                Some(via.clone())
+            } else {
+                None
+            }
+        })
+        .unwrap();
 
     let (api, id, device) = (w.as_device(&b), session.clone(), b.key.id().to_string());
-    let real = tokio::task::spawn_blocking(move || api.relay_ticket(&id, &device, "development").unwrap().relay_ticket).await.unwrap();
-    let keys = [(gruntas_devregistry::TICKET_KID, gruntas_devregistry::ticket_public_key())];
-    let forged = gruntas_client::relay_ticket::verify(&real, &keys, gruntas_client::relay_ticket::now()).unwrap().sign(&[0x77; 32]);
+    let real = tokio::task::spawn_blocking(move || {
+        api.relay_ticket(&id, &device, "development")
+            .unwrap()
+            .relay_ticket
+    })
+    .await
+    .unwrap();
+    let keys = [(
+        gruntas_devregistry::TICKET_KID,
+        gruntas_devregistry::ticket_public_key(),
+    )];
+    let forged =
+        gruntas_client::relay_ticket::verify(&real, &keys, gruntas_client::relay_ticket::now())
+            .unwrap()
+            .sign(&[0x77; 32]);
     let stranger = SigningKey::from_secret(&[0x42; 32]).unwrap();
-    for (what, ticket, signing, code) in [("no ticket", "", &b.signing, "bad_ticket"), ("a ticket the registry did not sign", &forged, &b.signing, "bad_ticket"), ("B's ticket under another key", &real, &stranger, "bad_signature")] {
+    for (what, ticket, signing, code) in [
+        ("no ticket", "", &b.signing, "bad_ticket"),
+        (
+            "a ticket the registry did not sign",
+            &forged,
+            &b.signing,
+            "bad_ticket",
+        ),
+        (
+            "B's ticket under another key",
+            &real,
+            &stranger,
+            "bad_signature",
+        ),
+    ] {
         match join_direct(&via, &session, &b, ticket, signing).await {
             Ok(()) => panic!("{what}: joined the direct path"),
             Err(e) => assert!(e.contains(code), "{what}: {e}"),
         }
     }
-    join_direct(&via, &session, &b, &real, &b.signing).await.expect("B's own ticket and key join, so each refusal above was the ticket's or the key's");
+    join_direct(&via, &session, &b, &real, &b.signing)
+        .await
+        .expect("B's own ticket and key join, so each refusal above was the ticket's or the key's");
 }
 
 /// R-NET-3, R-LAG-9 (ticket 155): with the same-user check on, two
@@ -2250,15 +3798,34 @@ async fn r_net_3_a_flood_of_connections_to_the_direct_listener_leaves_a_turn_on_
     let mut v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
     let mut frames = Vec::new();
     let got = until(&mut v, Duration::from_secs(15), &mut frames, direct_path).await;
-    let via = got.iter().find_map(|u| if let viewer::Update::Path { via: Some(via), .. } = u { Some(via.clone()) } else { None }).unwrap();
-    let at: std::net::SocketAddr = via.trim_start_matches("ws://").split('/').next().unwrap().parse().unwrap();
+    let via = got
+        .iter()
+        .find_map(|u| {
+            if let viewer::Update::Path { via: Some(via), .. } = u {
+                Some(via.clone())
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    let at: std::net::SocketAddr = via
+        .trim_start_matches("ws://")
+        .split('/')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
 
     let asked = ts.asked.load(Ordering::SeqCst);
     w.lateness();
     let flood = tokio::spawn(async move {
         let mut open = Vec::new();
         for i in 0..FLOOD {
-            let from = if cfg!(target_os = "linux") { std::net::Ipv4Addr::new(127, 1, 0, (i / 4) as u8 + 1) } else { std::net::Ipv4Addr::LOCALHOST };
+            let from = if cfg!(target_os = "linux") {
+                std::net::Ipv4Addr::new(127, 1, 0, (i / 4) as u8 + 1)
+            } else {
+                std::net::Ipv4Addr::LOCALHOST
+            };
             let socket = tokio::net::TcpSocket::new_v4().unwrap();
             socket.bind((from, 0).into()).unwrap();
             if let Ok(c) = socket.connect(at).await {
@@ -2267,23 +3834,41 @@ async fn r_net_3_a_flood_of_connections_to_the_direct_listener_leaves_a_turn_on_
         }
         open
     });
-    v.commands.send(w.prompt(Some(&session), "while the listener is flooded")).unwrap();
+    v.commands
+        .send(w.prompt(Some(&session), "while the listener is flooded"))
+        .unwrap();
     until(&mut v, Duration::from_secs(30), &mut frames, result_of).await;
     let late = w.lateness();
     let open = flood.await.unwrap();
-    assert!(open.len() > FLOOD / 2, "only {} of the flood's connections were made", open.len());
+    assert!(
+        open.len() > FLOOD / 2,
+        "only {} of the flood's connections were made",
+        open.len()
+    );
     // B's own address was looked up already, and is kept.
-    let addresses = if cfg!(target_os = "linux") { FLOOD / 4 } else { 0 };
+    let addresses = if cfg!(target_os = "linux") {
+        FLOOD / 4
+    } else {
+        0
+    };
     let deadline = Instant::now() + Duration::from_secs(10);
     while ts.asked.load(Ordering::SeqCst) - asked < addresses && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let flooded = ts.asked.load(Ordering::SeqCst) - asked;
-    assert_eq!(flooded, addresses, "tailscaled was asked {flooded} times about the flood's {addresses} addresses");
+    assert_eq!(
+        flooded, addresses,
+        "tailscaled was asked {flooded} times about the flood's {addresses} addresses"
+    );
     // Held to the limit in the release build alone, as the doc comment says.
     let timed = !cfg!(debug_assertions);
-    println!("R-LAG-9 the daemon's thread was late by at most {late:?} while {FLOOD} connections flooded the direct listener");
-    assert!(!timed || late < Duration::from_millis(30), "something blocked the daemon's thread {late:?} while the direct listener was flooded");
+    println!(
+        "R-LAG-9 the daemon's thread was late by at most {late:?} while {FLOOD} connections flooded the direct listener"
+    );
+    assert!(
+        !timed || late < Duration::from_millis(30),
+        "something blocked the daemon's thread {late:?} while the direct listener was flooded"
+    );
 }
 
 /// R-NET-2, R-NET-3 (ticket 27): with no Tailscale on A, A offers the LAN
@@ -2293,7 +3878,8 @@ async fn r_net_3_a_flood_of_connections_to_the_direct_listener_leaves_a_turn_on_
 /// did not sign, and B's ticket under another key are each refused there,
 /// and B's own ticket and key join.
 #[tokio::test]
-async fn r_net_2_without_tailscale_the_session_moves_to_the_lan_and_r_net_3_only_a_ticket_joins_there() {
+async fn r_net_2_without_tailscale_the_session_moves_to_the_lan_and_r_net_3_only_a_ticket_joins_there()
+ {
     let w = World::new("lan");
     let (a, b) = (w.device("machine-a"), w.device("machine-b"));
     let (_d, session) = first_turn(&w).await;
@@ -2304,40 +3890,97 @@ async fn r_net_2_without_tailscale_the_session_moves_to_the_lan_and_r_net_3_only
     let mut v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
     let mut frames = Vec::new();
     let got = until(&mut v, Duration::from_secs(15), &mut frames, direct_path).await;
-    let (path, via) = got.iter().find_map(|u| if let viewer::Update::Path { path, via: Some(via) } = u { Some((path.clone(), via.clone())) } else { None }).unwrap();
+    let (path, via) = got
+        .iter()
+        .find_map(|u| {
+            if let viewer::Update::Path {
+                path,
+                via: Some(via),
+            } = u
+            {
+                Some((path.clone(), via.clone()))
+            } else {
+                None
+            }
+        })
+        .unwrap();
     assert_eq!(path, "direct over LAN");
     assert!(via.starts_with("ws://127.0.0.1:"), "{via}");
 
     // The listener is found over mDNS by the session's tag alone.
     let (tx, mut found) = mpsc::unbounded_channel();
     let tag_of = gruntas_harness::daemon::ws::uuid(&session);
-    tokio::task::spawn_blocking(move || gruntas_harness::sync::mdns::browse(tag_of, Duration::from_secs(3), true, tx)).await.unwrap();
+    tokio::task::spawn_blocking(move || {
+        gruntas_harness::sync::mdns::browse(tag_of, Duration::from_secs(3), true, tx)
+    })
+    .await
+    .unwrap();
     let mut advertised = Vec::new();
     while let Ok(c) = found.try_recv() {
         advertised.push(c.url);
     }
-    assert!(advertised.contains(&via), "A's listener {via} was not found over mDNS: {advertised:?}");
+    assert!(
+        advertised.contains(&via),
+        "A's listener {via} was not found over mDNS: {advertised:?}"
+    );
 
     tokio::time::sleep(Duration::from_millis(300)).await;
     let before = w.b_batches.load(Ordering::SeqCst);
-    v.commands.send(w.prompt(Some(&session), "over the LAN")).unwrap();
+    v.commands
+        .send(w.prompt(Some(&session), "over the LAN"))
+        .unwrap();
     let got = until(&mut v, Duration::from_secs(15), &mut frames, result_of).await;
-    assert!(got.iter().any(|u| matches!(u, viewer::Update::Line(_))), "the turn streamed to B");
+    assert!(
+        got.iter().any(|u| matches!(u, viewer::Update::Line(_))),
+        "the turn streamed to B"
+    );
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(w.b_batches.load(Ordering::SeqCst), before, "live frames still went to B through the relay");
+    assert_eq!(
+        w.b_batches.load(Ordering::SeqCst),
+        before,
+        "live frames still went to B through the relay"
+    );
 
     let (api, id, device) = (w.as_device(&b), session.clone(), b.key.id().to_string());
-    let real = tokio::task::spawn_blocking(move || api.relay_ticket(&id, &device, "development").unwrap().relay_ticket).await.unwrap();
-    let keys = [(gruntas_devregistry::TICKET_KID, gruntas_devregistry::ticket_public_key())];
-    let forged = gruntas_client::relay_ticket::verify(&real, &keys, gruntas_client::relay_ticket::now()).unwrap().sign(&[0x77; 32]);
+    let real = tokio::task::spawn_blocking(move || {
+        api.relay_ticket(&id, &device, "development")
+            .unwrap()
+            .relay_ticket
+    })
+    .await
+    .unwrap();
+    let keys = [(
+        gruntas_devregistry::TICKET_KID,
+        gruntas_devregistry::ticket_public_key(),
+    )];
+    let forged =
+        gruntas_client::relay_ticket::verify(&real, &keys, gruntas_client::relay_ticket::now())
+            .unwrap()
+            .sign(&[0x77; 32]);
     let stranger = SigningKey::from_secret(&[0x42; 32]).unwrap();
-    for (what, ticket, signing, code) in [("no ticket", "", &b.signing, "bad_ticket"), ("a ticket the registry did not sign", &forged, &b.signing, "bad_ticket"), ("B's ticket under another key", &real, &stranger, "bad_signature")] {
+    for (what, ticket, signing, code) in [
+        ("no ticket", "", &b.signing, "bad_ticket"),
+        (
+            "a ticket the registry did not sign",
+            &forged,
+            &b.signing,
+            "bad_ticket",
+        ),
+        (
+            "B's ticket under another key",
+            &real,
+            &stranger,
+            "bad_signature",
+        ),
+    ] {
         match join_direct(&via, &session, &b, ticket, signing).await {
             Ok(()) => panic!("{what}: joined the LAN path"),
             Err(e) => assert!(e.contains(code), "{what}: {e}"),
         }
     }
-    join_direct(&via, &session, &b, &real, &b.signing).await.expect("B's own ticket and key join, so each refusal above was the ticket's or the key's");
+    join_direct(&via, &session, &b, &real, &b.signing)
+        .await
+        .expect("B's own ticket and key join, so each refusal above was the ticket's or the key's");
 }
 
 /// R-NET-2 (ticket 27): A's LAN address moves from 127.0.0.2 to 127.0.0.3
@@ -2356,7 +3999,16 @@ async fn r_net_2_a_host_whose_lan_address_moves_listens_offers_and_advertises_th
     let (_d, session) = first_turn(&w).await;
     let moved = Arc::new(AtomicBool::new(false));
     let m = moved.clone();
-    let at: direct::LanAt = Arc::new(move || vec![if m.load(Ordering::SeqCst) { [127, 0, 0, 3] } else { [127, 0, 0, 2] }.into()]);
+    let at: direct::LanAt = Arc::new(move || {
+        vec![
+            if m.load(Ordering::SeqCst) {
+                [127, 0, 0, 3]
+            } else {
+                [127, 0, 0, 2]
+            }
+            .into(),
+        ]
+    });
     let (_kill, kill_rx) = watch::channel(false);
     let (stop, _cp, bridge) = w.bridge_lan_at(&a, &session, w.daemon().await, kill_rx, at);
     w.synced(&session).await;
@@ -2367,20 +4019,50 @@ async fn r_net_2_a_host_whose_lan_address_moves_listens_offers_and_advertises_th
     tokio::time::sleep(Duration::from_secs(1)).await;
 
     let mut v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
-    let got = until(&mut v, Duration::from_secs(30), &mut Vec::new(), direct_path).await;
-    let via = got.iter().find_map(|u| if let viewer::Update::Path { via: Some(via), .. } = u { Some(via.clone()) } else { None }).expect("B went direct");
-    assert!(via.starts_with("ws://127.0.0.3:"), "B moved onto {via}, not the address A moved to");
+    let got = until(
+        &mut v,
+        Duration::from_secs(30),
+        &mut Vec::new(),
+        direct_path,
+    )
+    .await;
+    let via = got
+        .iter()
+        .find_map(|u| {
+            if let viewer::Update::Path { via: Some(via), .. } = u {
+                Some(via.clone())
+            } else {
+                None
+            }
+        })
+        .expect("B went direct");
+    assert!(
+        via.starts_with("ws://127.0.0.3:"),
+        "B moved onto {via}, not the address A moved to"
+    );
     let port = via.rsplit(':').next().unwrap();
-    assert!(std::net::TcpStream::connect(format!("127.0.0.2:{port}")).is_err(), "A still listens on the address it lost");
+    assert!(
+        std::net::TcpStream::connect(format!("127.0.0.2:{port}")).is_err(),
+        "A still listens on the address it lost"
+    );
     let (tx, mut found) = mpsc::unbounded_channel();
     let tag_of = gruntas_harness::daemon::ws::uuid(&session);
-    tokio::task::spawn_blocking(move || gruntas_harness::sync::mdns::browse(tag_of, Duration::from_secs(3), true, tx)).await.unwrap();
+    tokio::task::spawn_blocking(move || {
+        gruntas_harness::sync::mdns::browse(tag_of, Duration::from_secs(3), true, tx)
+    })
+    .await
+    .unwrap();
     let mut advertised = Vec::new();
     while let Ok(c) = found.try_recv() {
         advertised.push(c.url);
     }
-    assert!(advertised.contains(&via) && !advertised.iter().any(|u| u.starts_with("ws://127.0.0.2:")), "mDNS should name the new address alone: {advertised:?}");
-    v.commands.send(w.prompt(Some(&session), "after the move")).unwrap();
+    assert!(
+        advertised.contains(&via) && !advertised.iter().any(|u| u.starts_with("ws://127.0.0.2:")),
+        "mDNS should name the new address alone: {advertised:?}"
+    );
+    v.commands
+        .send(w.prompt(Some(&session), "after the move"))
+        .unwrap();
     until(&mut v, Duration::from_secs(15), &mut Vec::new(), result_of).await;
     stop.send(true).unwrap();
     bridge.await.unwrap().unwrap();
@@ -2388,8 +4070,23 @@ async fn r_net_2_a_host_whose_lan_address_moves_listens_offers_and_advertises_th
 
 /// Joins the direct listener at `via` as `b`'s viewer, with `ticket` and a
 /// challenge signed by `signing`.
-async fn join_direct(via: &str, session: &str, b: &Device, ticket: &str, signing: &SigningKey) -> Result<(), String> {
-    let j = gruntas_harness::sync::Join { relay: via, session, env: "development", ticket, device: b.key.id(), signing, role: e2e::RELAY_ROLE_VIEWER, extra: serde_json::json!({}) };
+async fn join_direct(
+    via: &str,
+    session: &str,
+    b: &Device,
+    ticket: &str,
+    signing: &SigningKey,
+) -> Result<(), String> {
+    let j = gruntas_harness::sync::Join {
+        relay: via,
+        session,
+        env: "development",
+        ticket,
+        device: b.key.id(),
+        signing,
+        role: e2e::RELAY_ROLE_VIEWER,
+        extra: serde_json::json!({}),
+    };
     gruntas_harness::sync::join(j).await.map(|_| ())
 }
 
@@ -2401,7 +4098,11 @@ struct OnDirect {
     session: String,
     via: String,
     real: String,
-    _bridge: (watch::Sender<bool>, mpsc::UnboundedSender<()>, tokio::task::JoinHandle<Result<(), String>>),
+    _bridge: (
+        watch::Sender<bool>,
+        mpsc::UnboundedSender<()>,
+        tokio::task::JoinHandle<Result<(), String>>,
+    ),
     _kill: watch::Sender<bool>,
     _daemon: Arc<Client>,
     _ts: FakeTailscale,
@@ -2417,19 +4118,55 @@ async fn on_direct(name: &str) -> OnDirect {
     let bridge = w.bridge_direct(&a, &session, w.daemon().await, &ts, true, kill_rx);
     w.synced(&session).await;
     let mut v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
-    let got = until(&mut v, Duration::from_secs(15), &mut Vec::new(), direct_path).await;
-    let via = got.iter().find_map(|u| if let viewer::Update::Path { via: Some(via), .. } = u { Some(via.clone()) } else { None }).unwrap();
+    let got = until(
+        &mut v,
+        Duration::from_secs(15),
+        &mut Vec::new(),
+        direct_path,
+    )
+    .await;
+    let via = got
+        .iter()
+        .find_map(|u| {
+            if let viewer::Update::Path { via: Some(via), .. } = u {
+                Some(via.clone())
+            } else {
+                None
+            }
+        })
+        .unwrap();
     let (api, id, device) = (w.as_device(&b), session.clone(), b.key.id().to_string());
-    let real = tokio::task::spawn_blocking(move || api.relay_ticket(&id, &device, "development").unwrap().relay_ticket).await.unwrap();
-    OnDirect { b, session, via, real, _bridge: bridge, _kill: kill, _daemon: d, _ts: ts, _w: w }
+    let real = tokio::task::spawn_blocking(move || {
+        api.relay_ticket(&id, &device, "development")
+            .unwrap()
+            .relay_ticket
+    })
+    .await
+    .unwrap();
+    OnDirect {
+        b,
+        session,
+        via,
+        real,
+        _bridge: bridge,
+        _kill: kill,
+        _daemon: d,
+        _ts: ts,
+        _w: w,
+    }
 }
 
 /// `real` changed by `edit` and signed again with the stand-in registry's
 /// own ticket key: a ticket the registry could have issued, so only the
 /// listener's own checks can turn it away.
 fn reissued(real: &str, edit: impl FnOnce(&mut gruntas_client::relay_ticket::Ticket)) -> String {
-    let keys = [(gruntas_devregistry::TICKET_KID, gruntas_devregistry::ticket_public_key())];
-    let mut t = gruntas_client::relay_ticket::verify(real, &keys, gruntas_client::relay_ticket::now()).unwrap();
+    let keys = [(
+        gruntas_devregistry::TICKET_KID,
+        gruntas_devregistry::ticket_public_key(),
+    )];
+    let mut t =
+        gruntas_client::relay_ticket::verify(real, &keys, gruntas_client::relay_ticket::now())
+            .unwrap();
     edit(&mut t);
     t.sign(&gruntas_devregistry::TICKET_SEED)
 }
@@ -2437,30 +4174,65 @@ fn reissued(real: &str, edit: impl FnOnce(&mut gruntas_client::relay_ticket::Tic
 /// A session id no one hosts here.
 fn another_session() -> String {
     let h = e2e::hex(&e2e::random::<16>());
-    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..]
+    )
 }
 
 /// Joins as `b` the way a client that dialed `dialed` would, its `Host`
 /// and signed origin both `dialed`'s, over a connection to `via`'s
 /// listener.
-async fn join_dialed(via: &str, dialed: &str, session: &str, b: &Device, ticket: &str) -> Result<(), String> {
+async fn join_dialed(
+    via: &str,
+    dialed: &str,
+    session: &str,
+    b: &Device,
+    ticket: &str,
+) -> Result<(), String> {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     let dial = gruntas_client::sync::join::dial(dialed, session, "development", ticket);
     let mut req = dial.url.into_client_request().unwrap();
-    req.headers_mut().insert("x-krowk-ticket", dial.ticket.parse().unwrap());
-    let mut joining = gruntas_client::sync::join::Joining::new(dialed, session, "development", b.key.id(), e2e::RELAY_ROLE_VIEWER, serde_json::json!({}))?;
-    let tcp = tokio::net::TcpStream::connect(via.trim_start_matches("ws://")).await.unwrap();
-    let (mut ws, _) = tokio_tungstenite::client_async(req, tokio_tungstenite::MaybeTlsStream::Plain(tcp)).await.map_err(|e| e.to_string())?;
+    req.headers_mut()
+        .insert("x-krowk-ticket", dial.ticket.parse().unwrap());
+    let mut joining = gruntas_client::sync::join::Joining::new(
+        dialed,
+        session,
+        "development",
+        b.key.id(),
+        e2e::RELAY_ROLE_VIEWER,
+        serde_json::json!({}),
+    )?;
+    let tcp = tokio::net::TcpStream::connect(via.trim_start_matches("ws://"))
+        .await
+        .unwrap();
+    let (mut ws, _) =
+        tokio_tungstenite::client_async(req, tokio_tungstenite::MaybeTlsStream::Plain(tcp))
+            .await
+            .map_err(|e| e.to_string())?;
     loop {
-        let bytes = match tokio::time::timeout(Duration::from_secs(10), gruntas_harness::sync::recv(&mut ws)).await {
+        let bytes = match tokio::time::timeout(
+            Duration::from_secs(10),
+            gruntas_harness::sync::recv(&mut ws),
+        )
+        .await
+        {
             Err(_) => return Err("the listener said nothing for 10 seconds".into()),
             Ok(gruntas_harness::sync::In::Control(v)) => gruntas_client::sync::join::control(&v),
-            Ok(gruntas_harness::sync::In::Closed) => return Err("the listener closed the connection".into()),
+            Ok(gruntas_harness::sync::In::Closed) => {
+                return Err("the listener closed the connection".into());
+            }
             Ok(_) => continue,
         };
         match joining.message(&b.signing, &bytes)? {
             gruntas_client::sync::join::Step::Wait => {}
-            gruntas_client::sync::join::Step::Send(m) => assert!(gruntas_harness::sync::send(&mut ws, m).await),
+            gruntas_client::sync::join::Step::Send(m) => {
+                assert!(gruntas_harness::sync::send(&mut ws, m).await)
+            }
             gruntas_client::sync::join::Step::Joined(_) => return Ok(()),
         }
     }
@@ -2473,14 +4245,29 @@ async fn join_dialed(via: &str, dialed: &str, session: &str, b: &Device, ticket:
 async fn r_net_3_the_direct_listener_refuses_a_ticket_for_another_session() {
     let o = on_direct("other-session").await;
     let other = another_session();
-    let theirs = reissued(&o.real, |t| t.session = gruntas_harness::daemon::ws::uuid(&other));
-    for (what, dialed, want) in [("dialed as the other session", &other, "a session this host's direct listener does not carry"), ("dialed as this session", &o.session, "the ticket is for another session")] {
+    let theirs = reissued(&o.real, |t| {
+        t.session = gruntas_harness::daemon::ws::uuid(&other)
+    });
+    for (what, dialed, want) in [
+        (
+            "dialed as the other session",
+            &other,
+            "a session this host's direct listener does not carry",
+        ),
+        (
+            "dialed as this session",
+            &o.session,
+            "the ticket is for another session",
+        ),
+    ] {
         match join_direct(&o.via, dialed, &o.b, &theirs, &o.b.signing).await {
             Ok(()) => panic!("{what}: a ticket for another session joined the direct path"),
             Err(e) => assert!(e.contains("bad_ticket") && e.contains(want), "{what}: {e}"),
         }
     }
-    join_direct(&o.via, &o.session, &o.b, &o.real, &o.b.signing).await.expect("B's own ticket joins, so each refusal above was the session's");
+    join_direct(&o.via, &o.session, &o.b, &o.real, &o.b.signing)
+        .await
+        .expect("B's own ticket joins, so each refusal above was the session's");
 }
 
 /// R-NET-3: only the device whose listener it is hosts on it. B, holding
@@ -2495,12 +4282,26 @@ async fn r_net_3_the_direct_listener_refuses_hosting_by_another_device() {
         t.fence = fence;
     });
     let extra = serde_json::json!({"fence": fence, "stream": e2e::hex(&e2e::random::<16>())});
-    let j = gruntas_harness::sync::Join { relay: &o.via, session: &o.session, env: "development", ticket: &hosting, device: o.b.key.id(), signing: &o.b.signing, role: e2e::RELAY_ROLE_HOST, extra };
+    let j = gruntas_harness::sync::Join {
+        relay: &o.via,
+        session: &o.session,
+        env: "development",
+        ticket: &hosting,
+        device: o.b.key.id(),
+        signing: &o.b.signing,
+        role: e2e::RELAY_ROLE_HOST,
+        extra,
+    };
     match gruntas_harness::sync::join(j).await {
         Ok(_) => panic!("B hosted on A's direct listener"),
-        Err(e) => assert!(e.contains("bad_ticket") && e.contains("hosting on another device's direct listener"), "{e}"),
+        Err(e) => assert!(
+            e.contains("bad_ticket") && e.contains("hosting on another device's direct listener"),
+            "{e}"
+        ),
     }
-    join_direct(&o.via, &o.session, &o.b, &o.real, &o.b.signing).await.expect("B's own viewer ticket joins, so the refusal above was the hosting");
+    join_direct(&o.via, &o.session, &o.b, &o.real, &o.b.signing)
+        .await
+        .expect("B's own viewer ticket joins, so the refusal above was the hosting");
 }
 
 /// R-NET-3: a direct listener answers only as the addresses it published.
@@ -2511,14 +4312,26 @@ async fn r_net_3_the_direct_listener_refuses_hosting_by_another_device() {
 async fn r_net_3_the_direct_listener_refuses_an_origin_it_did_not_publish() {
     let o = on_direct("other-origin").await;
     let port: u16 = o.via.rsplit(':').next().unwrap().parse().unwrap();
-    for dialed in ["ws://unpublished.example:80".to_string(), format!("ws://127.0.0.1:{}", port.wrapping_add(1))] {
+    for dialed in [
+        "ws://unpublished.example:80".to_string(),
+        format!("ws://127.0.0.1:{}", port.wrapping_add(1)),
+    ] {
         match join_dialed(&o.via, &dialed, &o.session, &o.b, &o.real).await {
             Ok(()) => panic!("{dialed}: joined the direct path as an origin it did not publish"),
-            Err(e) => assert!(e.contains("bad_origin") && e.contains("is not an address this host published"), "{dialed}: {e}"),
+            Err(e) => assert!(
+                e.contains("bad_origin") && e.contains("is not an address this host published"),
+                "{dialed}: {e}"
+            ),
         }
     }
-    join_dialed(&o.via, &o.via, &o.session, &o.b, &o.real).await.expect("dialed as published, the same client joins, so each refusal above was the origin's");
-    join_direct(&o.via, &o.session, &o.b, &o.real, &o.b.signing).await.expect("B's correct join");
+    join_dialed(&o.via, &o.via, &o.session, &o.b, &o.real)
+        .await
+        .expect(
+            "dialed as published, the same client joins, so each refusal above was the origin's",
+        );
+    join_direct(&o.via, &o.session, &o.b, &o.real, &o.b.signing)
+        .await
+        .expect("B's correct join");
 }
 
 /// R-OFF-2: the relay drops every batch of a whole turn to B, and B sees
@@ -2534,7 +4347,13 @@ async fn r_off_2_a_whole_turn_the_relay_dropped_arrives_when_a_later_turn_shows_
     w.synced(&session).await;
     let mut v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
     let mut frames = Vec::new();
-    let mut ids: Vec<String> = until(&mut v, Duration::from_secs(10), &mut frames, |u| matches!(u, viewer::Update::Host(true))).await.iter().flat_map(logged).collect();
+    let mut ids: Vec<String> = until(&mut v, Duration::from_secs(10), &mut frames, |u| {
+        matches!(u, viewer::Update::Host(true))
+    })
+    .await
+    .iter()
+    .flat_map(logged)
+    .collect();
     w.b_drop.store(usize::MAX, Ordering::SeqCst);
     w.b_mode.store(DROP_BATCHES, Ordering::SeqCst);
     turn(&d, &w, &session, "turn-whose-batches-drop").await;
@@ -2544,17 +4363,40 @@ async fn r_off_2_a_whole_turn_the_relay_dropped_arrives_when_a_later_turn_shows_
     let want = log_ids(&w, &session);
     let deadline = Instant::now() + Duration::from_secs(15);
     while want.iter().any(|i| !ids.contains(i)) && Instant::now() < deadline {
-        if let Ok(Some(batch)) = tokio::time::timeout(Duration::from_millis(500), v.updates.recv()).await {
+        if let Ok(Some(batch)) =
+            tokio::time::timeout(Duration::from_millis(500), v.updates.recv()).await
+        {
             ids.extend(batch.iter().flat_map(logged));
         }
     }
     let missing: Vec<_> = want.iter().filter(|i| !ids.contains(i)).collect();
-    assert!(missing.is_empty(), "B never got {} of A's {} events", missing.len(), want.len());
+    assert!(
+        missing.is_empty(),
+        "B never got {} of A's {} events",
+        missing.len(),
+        want.len()
+    );
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let out = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"]).args(args).current_dir(dir).output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    let out = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 /// `repo` made a git repository with one commit, as a session to move needs.
@@ -2570,41 +4412,108 @@ fn init_repo(repo: &Path) {
 /// clone of A's repository, a home and a daemon of its own, the transport
 /// applied, the images the log names fetched, the log restored, and B's bridge
 /// hosting the session from the new worktree.
-async fn take_up(w: &World, b: &Device, session: &str, a_bridge: tokio::task::JoinHandle<Result<(), String>>, frames: &mut Vec<Instant>) -> (gruntas_harness::sync::handoff::Applied, impl Fn(&str) -> String + Clone + Send + Sync + 'static, (watch::Sender<bool>, mpsc::UnboundedSender<()>, tokio::task::JoinHandle<Result<(), String>>)) {
+async fn take_up(
+    w: &World,
+    b: &Device,
+    session: &str,
+    a_bridge: tokio::task::JoinHandle<Result<(), String>>,
+    frames: &mut Vec<Instant>,
+) -> (
+    gruntas_harness::sync::handoff::Applied,
+    impl Fn(&str) -> String + Clone + Send + Sync + 'static,
+    (
+        watch::Sender<bool>,
+        mpsc::UnboundedSender<()>,
+        tokio::task::JoinHandle<Result<(), String>>,
+    ),
+) {
     use gruntas_harness::sync::handoff;
     let repo = w.repo();
     // B: a clone of the repository, a home and a daemon of its own.
     let b_repo = w.root.join("repo-b");
-    git(&w.root, &["clone", "-q", repo.to_str().unwrap(), b_repo.to_str().unwrap()]);
+    git(
+        &w.root,
+        &[
+            "clone",
+            "-q",
+            repo.to_str().unwrap(),
+            b_repo.to_str().unwrap(),
+        ],
+    );
     let b_env = w.env_at("home-b", "run-b");
     w.serve_env(b_env.clone(), "home-b");
 
     let mut bv = viewer::attach(w.viewer(b, session)).await.unwrap();
     bv.handoff.send(()).unwrap();
-    let got = until(&mut bv, Duration::from_secs(30), frames, |u| matches!(u, viewer::Update::Handoff(_))).await;
-    let handed = got.into_iter().find_map(|u| if let viewer::Update::Handoff(r) = u { Some(r) } else { None }).unwrap().expect("A hands the session over");
+    let got = until(&mut bv, Duration::from_secs(30), frames, |u| {
+        matches!(u, viewer::Update::Handoff(_))
+    })
+    .await;
+    let handed = got
+        .into_iter()
+        .find_map(|u| {
+            if let viewer::Update::Handoff(r) = u {
+                Some(r)
+            } else {
+                None
+            }
+        })
+        .unwrap()
+        .expect("A hands the session over");
     drop(bv);
-    let ended = tokio::time::timeout(Duration::from_secs(20), a_bridge).await.expect("A's bridge stops").unwrap();
-    assert!(ended.as_ref().is_err_and(|e| e.starts_with(host::HANDED_OVER)), "{ended:?}");
+    let ended = tokio::time::timeout(Duration::from_secs(20), a_bridge)
+        .await
+        .expect("A's bridge stops")
+        .unwrap();
+    assert!(
+        ended
+            .as_ref()
+            .is_err_and(|e| e.starts_with(host::HANDED_OVER)),
+        "{ended:?}"
+    );
 
     // B takes it up, as `gruntas sync take` does.
-    let (api, keys, chain, id, slug, b_env2, from, me, wt_root, b_repo2) = (w.as_device(b), w.keys(), w.chain(), session.to_string(), handed.transport.clone(), b_env.clone(), handed.from_device.clone(), b.key.id().to_string(), w.root.join("worktrees-b"), b_repo.clone());
+    let (api, keys, chain, id, slug, b_env2, from, me, wt_root, b_repo2) = (
+        w.as_device(b),
+        w.keys(),
+        w.chain(),
+        session.to_string(),
+        handed.transport.clone(),
+        b_env.clone(),
+        handed.from_device.clone(),
+        b.key.id().to_string(),
+        w.root.join("worktrees-b"),
+        b_repo.clone(),
+    );
     let claude_home = w.root.join("claude");
     let key = handoff::key_from_hex(&handed.key).unwrap();
     let applied = tokio::task::spawn_blocking(move || {
         let sealed = api.read_transport(&slug).unwrap();
-        let plain = e2e::open_transport(&sealed, &gruntas_harness::daemon::ws::uuid(&id), &key).unwrap();
+        let plain =
+            e2e::open_transport(&sealed, &gruntas_harness::daemon::ws::uuid(&id), &key).unwrap();
         let bundle = handoff::Bundle::decode(&plain, &id).unwrap();
         let applied = handoff::apply(&bundle, &b_repo2, &wt_root).unwrap();
         // As `gruntas sync take` does: Claude Code's transcript, where B's resumes it.
         handoff::place_transcript(&bundle, &claude_home, &applied.cwd).unwrap();
         api.spend_transport(&slug).unwrap();
         let gone = api.read_transport(&slug).unwrap_err();
-        assert_eq!(gone.status, 404, "R-HAND-2: a transport is read once, and gone when spent");
+        assert_eq!(
+            gone.status, 404,
+            "R-HAND-2: a transport is read once, and gone when spent"
+        );
         let s = api.show_sync_session(&id).unwrap();
-        let k = gruntas_harness::sync::store::open_session_key(&s, &id, &keys, &chain, session_record::Signer::EverHeld).unwrap();
+        let k = gruntas_harness::sync::store::open_session_key(
+            &s,
+            &id,
+            &keys,
+            &chain,
+            session_record::Signer::EverHeld,
+        )
+        .unwrap();
         let index = gruntas_harness::sync::store::open_index(&k, &id, &s.sealed_index).unwrap();
-        let events = gruntas_harness::sync::store::attach(&api, &k, &id, index, None).unwrap().events;
+        let events = gruntas_harness::sync::store::attach(&api, &k, &id, index, None)
+            .unwrap()
+            .events;
         let dir = log::sessions_dir(&b_env2).unwrap();
         handoff::fetch_images(&api, &k, &id, &dir.join(&id), &events).unwrap();
         handoff::restore_log(&dir, &id, &events, &applied.cwd, &me, &from).unwrap();
@@ -2612,7 +4521,12 @@ async fn take_up(w: &World, b: &Device, session: &str, a_bridge: tokio::task::Jo
     })
     .await
     .unwrap();
-    let b_daemon = Arc::new(Client::connect(&daemon::socket(&b_env).unwrap(), &applied.cwd, "test", true).await.ok().expect("B's daemon answers"));
+    let b_daemon = Arc::new(
+        Client::connect(&daemon::socket(&b_env).unwrap(), &applied.cwd, "test", true)
+            .await
+            .ok()
+            .expect("B's daemon answers"),
+    );
     let o = host::Options {
         relay: w.relay_a.clone(),
         env: "development".into(),
@@ -2649,7 +4563,11 @@ async fn take_up(w: &World, b: &Device, session: &str, a_bridge: tokio::task::Jo
 #[tokio::test]
 async fn r_hand_1_a_session_moves_to_b_mid_task_with_its_work_and_c_stays_attached() {
     let w = World::new("handoff");
-    let (a, b, c) = (w.device("machine-a"), w.device("machine-b"), w.device("machine-c"));
+    let (a, b, c) = (
+        w.device("machine-a"),
+        w.device("machine-b"),
+        w.device("machine-c"),
+    );
     let repo = w.repo();
     init_repo(&repo);
     // Untracked before the session started: not the session's to move.
@@ -2660,11 +4578,20 @@ async fn r_hand_1_a_session_moves_to_b_mid_task_with_its_work_and_c_stays_attach
     let d0 = w.daemon().await;
     let (tx, mut rx) = mpsc::channel(1024);
     tokio::spawn(async move { while rx.recv().await.is_some() {} });
-    let png = [&b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01"[..], b"seen on machine a"].concat();
+    let png = [
+        &b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01"[..],
+        b"seen on machine a",
+    ]
+    .concat();
     let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &png);
     let mut first = w.prompt(None, "look at [Image #1]");
     if let Command::Prompt { images, .. } = &mut first {
-        images.push(gruntas_harness::protocol::ImageInput { number: 1, media_type: "image/png".into(), data: data.clone(), sha256: None });
+        images.push(gruntas_harness::protocol::ImageInput {
+            number: 1,
+            media_type: "image/png".into(),
+            data: data.clone(),
+            sha256: None,
+        });
     }
     let session = d0.execute(first, tx).await.unwrap().unwrap().session_id;
     let _d = d0;
@@ -2677,36 +4604,99 @@ async fn r_hand_1_a_session_moves_to_b_mid_task_with_its_work_and_c_stays_attach
 
     let mut cv = viewer::attach(w.viewer(&c, &session)).await.unwrap();
     let mut frames = Vec::new();
-    until(&mut cv, Duration::from_secs(10), &mut frames, |u| matches!(u, viewer::Update::Host(true))).await;
+    until(&mut cv, Duration::from_secs(10), &mut frames, |u| {
+        matches!(u, viewer::Update::Host(true))
+    })
+    .await;
 
     let (applied, b_env, _b_bridge) = take_up(&w, &b, &session, a_bridge, &mut frames).await;
-    assert_eq!(std::fs::read_to_string(applied.cwd.join("tracked.txt")).unwrap(), "one\ntwo\n", "the uncommitted change moved");
-    assert_eq!(std::fs::read_to_string(applied.cwd.join("notes/new.txt")).unwrap(), "made mid-task", "the untracked file the session made moved");
-    assert!(!applied.cwd.join("old.txt").exists(), "an untracked file from before the session did not");
+    assert_eq!(
+        std::fs::read_to_string(applied.cwd.join("tracked.txt")).unwrap(),
+        "one\ntwo\n",
+        "the uncommitted change moved"
+    );
+    assert_eq!(
+        std::fs::read_to_string(applied.cwd.join("notes/new.txt")).unwrap(),
+        "made mid-task",
+        "the untracked file the session made moved"
+    );
+    assert!(
+        !applied.cwd.join("old.txt").exists(),
+        "an untracked file from before the session did not"
+    );
 
     // C never let go: the host went, came back, and runs C's prompt on B.
-    until(&mut cv, Duration::from_secs(30), &mut frames, |u| matches!(u, viewer::Update::Host(false))).await;
-    until(&mut cv, Duration::from_secs(30), &mut frames, |u| matches!(u, viewer::Update::Host(true))).await;
-    cv.commands.send(w.prompt(Some(&session), "make the file")).unwrap();
-    let got = until(&mut cv, Duration::from_secs(20), &mut frames, |u| matches!(u, viewer::Update::Line(StreamLine::Live(LiveEvent::ApprovalRequested(_))))).await;
-    let req = got.iter().find_map(|u| if let viewer::Update::Line(StreamLine::Live(LiveEvent::ApprovalRequested(r))) = u { Some(r.clone()) } else { None }).unwrap();
-    cv.commands.send(Command::Approve { session_id: req.session_id.clone(), request_id: req.request_id.clone(), decision: ApprovalDecision::Allow, answers: Vec::new(), origin: None }).unwrap();
+    until(&mut cv, Duration::from_secs(30), &mut frames, |u| {
+        matches!(u, viewer::Update::Host(false))
+    })
+    .await;
+    until(&mut cv, Duration::from_secs(30), &mut frames, |u| {
+        matches!(u, viewer::Update::Host(true))
+    })
+    .await;
+    cv.commands
+        .send(w.prompt(Some(&session), "make the file"))
+        .unwrap();
+    let got = until(&mut cv, Duration::from_secs(20), &mut frames, |u| {
+        matches!(
+            u,
+            viewer::Update::Line(StreamLine::Live(LiveEvent::ApprovalRequested(_)))
+        )
+    })
+    .await;
+    let req = got
+        .iter()
+        .find_map(|u| {
+            if let viewer::Update::Line(StreamLine::Live(LiveEvent::ApprovalRequested(r))) = u {
+                Some(r.clone())
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    cv.commands
+        .send(Command::Approve {
+            session_id: req.session_id.clone(),
+            request_id: req.request_id.clone(),
+            decision: ApprovalDecision::Allow,
+            answers: Vec::new(),
+            origin: None,
+        })
+        .unwrap();
     until(&mut cv, Duration::from_secs(20), &mut frames, result_of).await;
-    assert!(applied.cwd.join("approved.txt").exists(), "the turn ran on B, in B's worktree");
+    assert!(
+        applied.cwd.join("approved.txt").exists(),
+        "the turn ran on B, in B's worktree"
+    );
     {
         let prompts = fake::prompts(&w.root, "claude");
         let sent = prompts.last().expect("B called the model").to_string();
         assert!(sent.contains("make the file"), "{sent}");
         assert!(!sent.contains("file is gone"), "and does not call it gone");
     }
-    assert!(moved_transcript(&w).contains(&data), "R-IMG-12: the transcript B's claude resumed carries the image A's first turn named");
+    assert!(
+        moved_transcript(&w).contains(&data),
+        "R-IMG-12: the transcript B's claude resumed carries the image A's first turn named"
+    );
     assert!(!repo.join("approved.txt").exists(), "not on A");
-    let b_log = std::fs::read_to_string(log::sessions_dir(&b_env).unwrap().join(&session).join("events.jsonl")).unwrap();
+    let b_log = std::fs::read_to_string(
+        log::sessions_dir(&b_env)
+            .unwrap()
+            .join(&session)
+            .join("events.jsonl"),
+    )
+    .unwrap();
     assert!(b_log.contains("session.moved"), "B logged the move");
 
     // R-HAND-3, R-SYNC-14: a service key stores no transport.
-    let service = gruntas_api::Client::new(&w.api, "krowk_sk_service_000000000000000000").signed_by(signer(&b));
-    let refused = tokio::task::spawn_blocking(move || service.put_transport("01a0ec7b-3333-7000-8000-000000000001", b"x", "t")).await.unwrap().unwrap_err();
+    let service = gruntas_api::Client::new(&w.api, "krowk_sk_service_000000000000000000")
+        .signed_by(signer(&b));
+    let refused = tokio::task::spawn_blocking(move || {
+        service.put_transport("01a0ec7b-3333-7000-8000-000000000001", b"x", "t")
+    })
+    .await
+    .unwrap()
+    .unwrap_err();
     assert_eq!(refused.code(), "sync_requires_paid_plan", "{refused:?}");
 }
 
@@ -2721,28 +4711,64 @@ async fn r_img_wave_three_screenshots_over_4_mib_reach_the_model_the_registry_an
     use base64::Engine as _;
     use gruntas_harness::{images, sync::store};
     let w = World::new("img-wave");
-    let (a, b, c) = (w.device("machine-a"), w.device("machine-b"), w.device("machine-c"));
+    let (a, b, c) = (
+        w.device("machine-a"),
+        w.device("machine-b"),
+        w.device("machine-c"),
+    );
     init_repo(&w.repo());
     let (_d, session) = first_turn(&w).await;
     let (_stop, _cp, a_bridge) = w.bridge(&a, &session, w.daemon().await);
     w.synced(&session).await;
 
     let header = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0";
-    let pngs: Vec<Vec<u8>> = (1u8..=3).map(|n| [&header[..], &vec![n; 1_600_000][..]].concat()).collect();
-    assert!(pngs.iter().map(Vec::len).sum::<usize>() > 4 << 20 && pngs.iter().all(|p| p.len() <= 11 << 18), "past the cap together, each under 2.75 MiB");
+    let pngs: Vec<Vec<u8>> = (1u8..=3)
+        .map(|n| [&header[..], &vec![n; 1_600_000][..]].concat())
+        .collect();
+    assert!(
+        pngs.iter().map(Vec::len).sum::<usize>() > 4 << 20
+            && pngs.iter().all(|p| p.len() <= 11 << 18),
+        "past the cap together, each under 2.75 MiB"
+    );
     let shas: Vec<String> = pngs.iter().map(|p| images::sha256(p)).collect();
 
     // B, over the relay: each image alone, then the prompt naming all three.
     let mut v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
     let mut frames = Vec::new();
-    until(&mut v, Duration::from_secs(10), &mut frames, |u| matches!(u, viewer::Update::Host(true))).await;
+    until(&mut v, Duration::from_secs(10), &mut frames, |u| {
+        matches!(u, viewer::Update::Host(true))
+    })
+    .await;
     for (png, sha) in pngs.iter().zip(&shas) {
-        v.commands.send(Command::PutImage { session_id: Some(session.clone()), sha256: sha.clone(), media_type: "image/png".into(), data: base64::engine::general_purpose::STANDARD.encode(png) }).unwrap();
-        assert_eq!(ack(&mut v, &mut frames).await, None, "the host keeps the image");
+        v.commands
+            .send(Command::PutImage {
+                session_id: Some(session.clone()),
+                sha256: sha.clone(),
+                media_type: "image/png".into(),
+                data: base64::engine::general_purpose::STANDARD.encode(png),
+            })
+            .unwrap();
+        assert_eq!(
+            ack(&mut v, &mut frames).await,
+            None,
+            "the host keeps the image"
+        );
     }
-    let mut ask = w.prompt(Some(&session), "what are [Image #1], [Image #2] and [Image #3]?");
+    let mut ask = w.prompt(
+        Some(&session),
+        "what are [Image #1], [Image #2] and [Image #3]?",
+    );
     if let Command::Prompt { images, .. } = &mut ask {
-        *images = shas.iter().enumerate().map(|(n, sha)| gruntas_harness::protocol::ImageInput { number: n as u32 + 1, media_type: "image/png".into(), data: String::new(), sha256: Some(sha.clone()) }).collect();
+        *images = shas
+            .iter()
+            .enumerate()
+            .map(|(n, sha)| gruntas_harness::protocol::ImageInput {
+                number: n as u32 + 1,
+                media_type: "image/png".into(),
+                data: String::new(),
+                sha256: Some(sha.clone()),
+            })
+            .collect();
     }
     v.commands.send(ask).unwrap();
     // The bound is the fake's, not R-IMG's: bash reads a pipe a byte at a
@@ -2753,34 +4779,79 @@ async fn r_img_wave_three_screenshots_over_4_mib_reach_the_model_the_registry_an
     // The images the model call that carried `text` was sent.
     let sent = |text: &str| -> Vec<String> {
         let prompts = fake::prompts(&w.root, "claude");
-        let call = prompts.iter().rev().find(|p| p.to_string().contains(text)).expect("the model was called");
-        call["message"]["content"].as_array().cloned().unwrap_or_default().into_iter().filter(|b| b["type"] == "image").map(|b| b["source"]["data"].as_str().unwrap().to_string()).collect()
+        let call = prompts
+            .iter()
+            .rev()
+            .find(|p| p.to_string().contains(text))
+            .expect("the model was called");
+        call["message"]["content"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|b| b["type"] == "image")
+            .map(|b| b["source"]["data"].as_str().unwrap().to_string())
+            .collect()
     };
-    assert_eq!(sent("what are [Image #1]"), want, "A's model call carries all three, as sent");
+    assert_eq!(
+        sent("what are [Image #1]"),
+        want,
+        "A's model call carries all three, as sent"
+    );
     drop(v);
 
     // A's writer puts them; C, a third device, fetches each by its keyed name.
-    let refs: Vec<gruntas_harness::protocol::ImageRef> = a_log(&w, &session).iter().flat_map(|e| e["item"]["images"].as_array().cloned().unwrap_or_default()).map(|r| serde_json::from_value(r).unwrap()).collect();
-    assert_eq!(refs.iter().map(|r| r.sha256.clone().unwrap()).collect::<Vec<_>>(), shas, "the log names the three by hash");
-    let (api, keys, chain, id, dir) = (w.as_device(&c), w.keys(), w.chain(), session.clone(), w.root.join("c-images"));
+    let refs: Vec<gruntas_harness::protocol::ImageRef> = a_log(&w, &session)
+        .iter()
+        .flat_map(|e| e["item"]["images"].as_array().cloned().unwrap_or_default())
+        .map(|r| serde_json::from_value(r).unwrap())
+        .collect();
+    assert_eq!(
+        refs.iter()
+            .map(|r| r.sha256.clone().unwrap())
+            .collect::<Vec<_>>(),
+        shas,
+        "the log names the three by hash"
+    );
+    let (api, keys, chain, id, dir) = (
+        w.as_device(&c),
+        w.keys(),
+        w.chain(),
+        session.clone(),
+        w.root.join("c-images"),
+    );
     tokio::task::spawn_blocking(move || {
         let s = api.show_sync_session(&id).unwrap();
-        let k = store::open_session_key(&s, &id, &keys, &chain, session_record::Signer::EverHeld).unwrap();
+        let k = store::open_session_key(&s, &id, &keys, &chain, session_record::Signer::EverHeld)
+            .unwrap();
         let session_keys = k;
         let deadline = Instant::now() + Duration::from_secs(30);
         for (n, r) in refs.iter().enumerate() {
             let sha = r.sha256.as_ref().unwrap();
-            let name = e2e::image_name(&session_keys, &e2e::unhex(sha).unwrap().try_into().unwrap());
+            let name =
+                e2e::image_name(&session_keys, &e2e::unhex(sha).unwrap().try_into().unwrap());
             let sealed = loop {
                 match api.get_image_object(&id, &name) {
                     Ok(o) => break o,
-                    Err(e) => assert!(e.status == 404 && Instant::now() < deadline, "image #{} never reached the registry: {e:?}", n + 1),
+                    Err(e) => assert!(
+                        e.status == 404 && Instant::now() < deadline,
+                        "image #{} never reached the registry: {e:?}",
+                        n + 1
+                    ),
                 }
                 std::thread::sleep(Duration::from_millis(100));
             };
-            assert!(sealed.len() > 1_600_000 + e2e::IMAGE_OVERHEAD, "sealed whole");
+            assert!(
+                sealed.len() > 1_600_000 + e2e::IMAGE_OVERHEAD,
+                "sealed whole"
+            );
             assert!(store::fetch_image(&api, &session_keys, &id, &dir, r).unwrap());
-            assert_eq!(images::sha256(&std::fs::read(images::path(&dir, r).unwrap()).unwrap()), *sha, "image #{} fetched whole", n + 1);
+            assert_eq!(
+                images::sha256(&std::fs::read(images::path(&dir, r).unwrap()).unwrap()),
+                *sha,
+                "image #{} fetched whole",
+                n + 1
+            );
         }
     })
     .await
@@ -2789,19 +4860,43 @@ async fn r_img_wave_three_screenshots_over_4_mib_reach_the_model_the_registry_an
     // The session moves to B; B's next call carries the three.
     let (applied, _b_env, _b_bridge) = take_up(&w, &b, &session, a_bridge, &mut frames).await;
     let mut cv = viewer::attach(w.viewer(&c, &session)).await.unwrap();
-    until(&mut cv, Duration::from_secs(30), &mut frames, |u| matches!(u, viewer::Update::Host(true))).await;
-    cv.commands.send(w.prompt(Some(&session), "and what did you see before the move?")).unwrap();
+    until(&mut cv, Duration::from_secs(30), &mut frames, |u| {
+        matches!(u, viewer::Update::Host(true))
+    })
+    .await;
+    cv.commands
+        .send(w.prompt(Some(&session), "and what did you see before the move?"))
+        .unwrap();
     until(&mut cv, Duration::from_secs(30), &mut frames, result_of).await;
-    assert!(fake::prompts(&w.root, "claude").iter().any(|p| p.to_string().contains("and what did you see before the move?")), "B called the model");
+    assert!(
+        fake::prompts(&w.root, "claude").iter().any(|p| p
+            .to_string()
+            .contains("and what did you see before the move?")),
+        "B called the model"
+    );
     let carried = moved_transcript(&w);
-    assert!(want.iter().all(|d| carried.contains(d.as_str())), "the transcript B's claude resumed carries the earlier three");
+    assert!(
+        want.iter().all(|d| carried.contains(d.as_str())),
+        "the transcript B's claude resumed carries the earlier three"
+    );
     // Both resolved: macOS reaches the temp folder through /var -> /private/var.
-    assert!(applied.cwd.canonicalize().unwrap().starts_with(w.root.join("worktrees-b").canonicalize().unwrap()), "the turn ran in B's worktree");
+    assert!(
+        applied
+            .cwd
+            .canonicalize()
+            .unwrap()
+            .starts_with(w.root.join("worktrees-b").canonicalize().unwrap()),
+        "the turn ran in B's worktree"
+    );
 }
 
 /// The ids of a session's events, `of` alone, in the order they came.
 fn ids_of(events: &[serde_json::Value], of: &str) -> Vec<String> {
-    events.iter().filter(|e| e["sessionId"] == of).filter_map(|e| e["id"].as_str().map(String::from)).collect()
+    events
+        .iter()
+        .filter(|e| e["sessionId"] == of)
+        .filter_map(|e| e["id"].as_str().map(String::from))
+        .collect()
 }
 
 /// Waits until the parent's chunks hold the logs of `sessions` whole, each
@@ -2810,16 +4905,33 @@ fn ids_of(events: &[serde_json::Value], of: &str) -> Vec<String> {
 /// the wait is judged on a read begun after `wait` has passed, never on one
 /// begun before it, so a read the registry is slow to answer is not taken
 /// for chunks missing.
-async fn chunks_hold(w: &World, session: &str, sessions: &[&str], wait: Duration) -> Vec<serde_json::Value> {
+async fn chunks_hold(
+    w: &World,
+    session: &str,
+    sessions: &[&str],
+    wait: Duration,
+) -> Vec<serde_json::Value> {
     let deadline = Instant::now() + wait;
     loop {
         let late = Instant::now() > deadline;
         let rest = at_rest(w, session).await.unwrap_or_default();
-        let short: Vec<_> = sessions.iter().map(|s| (*s, log_ids(w, s))).filter(|(s, ids)| ids_of(&rest, s) != *ids).collect();
+        let short: Vec<_> = sessions
+            .iter()
+            .map(|s| (*s, log_ids(w, s)))
+            .filter(|(s, ids)| ids_of(&rest, s) != *ids)
+            .collect();
         if short.is_empty() {
             return rest;
         }
-        assert!(!late, "the chunks hold, of the logs {:?}, only {:?}", short, short.iter().map(|(s, _)| ids_of(&rest, s)).collect::<Vec<_>>());
+        assert!(
+            !late,
+            "the chunks hold, of the logs {:?}, only {:?}",
+            short,
+            short
+                .iter()
+                .map(|(s, _)| ids_of(&rest, s))
+                .collect::<Vec<_>>()
+        );
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
@@ -2828,9 +4940,22 @@ async fn chunks_hold(w: &World, session: &str, sessions: &[&str], wait: Duration
 /// directory is named after B's `worktrees-b`), as B's claude resumed it.
 fn moved_transcript(w: &World) -> String {
     let projects = w.root.join("claude/projects");
-    let dirs = std::fs::read_dir(&projects).unwrap_or_else(|e| panic!("{}: {e}", projects.display()));
-    let dir = dirs.flatten().find(|d| d.file_name().to_string_lossy().contains("worktrees-b")).unwrap_or_else(|| panic!("no transcript placed for B's worktree under {}", projects.display()));
-    std::fs::read_dir(dir.path()).unwrap().flatten().map(|f| std::fs::read_to_string(f.path()).unwrap()).collect()
+    let dirs =
+        std::fs::read_dir(&projects).unwrap_or_else(|e| panic!("{}: {e}", projects.display()));
+    let dir = dirs
+        .flatten()
+        .find(|d| d.file_name().to_string_lossy().contains("worktrees-b"))
+        .unwrap_or_else(|| {
+            panic!(
+                "no transcript placed for B's worktree under {}",
+                projects.display()
+            )
+        });
+    std::fs::read_dir(dir.path())
+        .unwrap()
+        .flatten()
+        .map(|f| std::fs::read_to_string(f.path()).unwrap())
+        .collect()
 }
 
 /// The fake `claude` beside the Claude Code tests, as an instance whose
@@ -2844,10 +4969,26 @@ fn fake_claude(w: &World, scenario: &Path) -> InstancesConfig {
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(config.join("fake-login"), "").unwrap();
     let mut env = std::collections::BTreeMap::new();
-    env.insert("FAKE_CLAUDE_SCENARIO".to_string(), scenario.display().to_string());
-    env.insert("FAKE_CLAUDE_LOG".to_string(), w.root.join("fake-claude.log").display().to_string());
-    let kind = gruntas_harness::instances::InstanceKind::ClaudeCode { binary: Some(bin.display().to_string()), config_dir: Some(config.display().to_string()), env, args: Vec::new(), api_key_env: None, effort: None };
-    InstancesConfig { instances: [("claude".to_string(), kind)].into_iter().collect(), ..Default::default() }
+    env.insert(
+        "FAKE_CLAUDE_SCENARIO".to_string(),
+        scenario.display().to_string(),
+    );
+    env.insert(
+        "FAKE_CLAUDE_LOG".to_string(),
+        w.root.join("fake-claude.log").display().to_string(),
+    );
+    let kind = gruntas_harness::instances::InstanceKind::ClaudeCode {
+        binary: Some(bin.display().to_string()),
+        config_dir: Some(config.display().to_string()),
+        env,
+        args: Vec::new(),
+        api_key_env: None,
+        effort: None,
+    };
+    InstancesConfig {
+        instances: [("claude".to_string(), kind)].into_iter().collect(),
+        ..Default::default()
+    }
 }
 
 /// R-SUB-12, R-SUB-9: a Claude Code agent's approval is asked under its
@@ -2860,13 +5001,25 @@ fn fake_claude(w: &World, scenario: &Path) -> InstancesConfig {
 async fn r_sub_12_a_viewer_answers_a_claude_agents_approval_and_nothing_elses() {
     let w = World::new("claude-ask");
     let (a, b) = (w.device("machine-a"), w.device("machine-b"));
-    let raw = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude/recorded/agents_parallel.txt")).unwrap();
-    let printed: Vec<serde_json::Value> = raw.lines().filter_map(|l| l.strip_prefix("<< ")).map(|j| serde_json::from_str(j).unwrap()).collect();
+    let raw = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/claude/recorded/agents_parallel.txt"),
+    )
+    .unwrap();
+    let printed: Vec<serde_json::Value> = raw
+        .lines()
+        .filter_map(|l| l.strip_prefix("<< "))
+        .map(|j| serde_json::from_str(j).unwrap())
+        .collect();
     let init = printed.iter().position(|m| m["subtype"] == "init").unwrap();
-    let mut scenario = String::from("{\"type\":\"assistant\",\"message\":{\"model\":\"claude-sonnet-4-6\",\"id\":\"msg_hi\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"hello\"}],\"usage\":{\"input_tokens\":1,\"output_tokens\":1}},\"parent_tool_use_id\":null,\"session_id\":\"{{SESSION}}\"}\n{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"hello\",\"session_id\":\"{{SESSION}}\"}\n---\n");
+    let mut scenario = String::from(
+        "{\"type\":\"assistant\",\"message\":{\"model\":\"claude-sonnet-4-6\",\"id\":\"msg_hi\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"hello\"}],\"usage\":{\"input_tokens\":1,\"output_tokens\":1}},\"parent_tool_use_id\":null,\"session_id\":\"{{SESSION}}\"}\n{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"hello\",\"session_id\":\"{{SESSION}}\"}\n---\n",
+    );
     for m in &printed[init + 1..] {
         match m["type"].as_str() {
-            Some("control_request") if m["request"]["subtype"] == "can_use_tool" => scenario.push_str(&format!("@ask {}\n", m["request"])),
+            Some("control_request") if m["request"]["subtype"] == "can_use_tool" => {
+                scenario.push_str(&format!("@ask {}\n", m["request"]))
+            }
             Some("control_request" | "control_response") => {}
             _ if m["isReplay"] == true => {}
             _ => scenario.push_str(&format!("{m}\n")),
@@ -2876,15 +5029,40 @@ async fn r_sub_12_a_viewer_answers_a_claude_agents_approval_and_nothing_elses() 
     std::fs::write(&path, scenario).unwrap();
     w.serve_with(w.env(), "home", fake_claude(&w, &path));
     let d = w.daemon().await;
-    let claude = gruntas_harness::protocol::ModelRef { instance: "claude".into(), model: "sonnet".into() };
-    let ask = |session: Option<&str>, text: &str| Command::Prompt { session_id: session.map(String::from), text: text.into(), images: Vec::new(), model: Some(claude.clone()), permission_mode: PermissionMode::Default, toolset: None, effort: None, rollover: None, budget: None, attendance: None, fenced: false, origin: None };
+    let claude = gruntas_harness::protocol::ModelRef {
+        instance: "claude".into(),
+        model: "sonnet".into(),
+    };
+    let ask = |session: Option<&str>, text: &str| Command::Prompt {
+        session_id: session.map(String::from),
+        text: text.into(),
+        images: Vec::new(),
+        model: Some(claude.clone()),
+        permission_mode: PermissionMode::Default,
+        toolset: None,
+        effort: None,
+        rollover: None,
+        budget: None,
+        attendance: None,
+        fenced: false,
+        origin: None,
+    };
     let (tx, mut rx) = mpsc::channel(4096);
     tokio::spawn(async move { while rx.recv().await.is_some() {} });
-    let first = d.execute(ask(None, "say hello"), tx).await.unwrap().unwrap();
+    let first = d
+        .execute(ask(None, "say hello"), tx)
+        .await
+        .unwrap()
+        .unwrap();
     let session = first.session_id;
     let (tx, mut rx) = mpsc::channel(4096);
     tokio::spawn(async move { while rx.recv().await.is_some() {} });
-    let other = d.execute(ask(None, "another session"), tx).await.unwrap().unwrap().session_id;
+    let other = d
+        .execute(ask(None, "another session"), tx)
+        .await
+        .unwrap()
+        .unwrap()
+        .session_id;
     let (_stop, _cp, _bridge) = w.bridge(&a, &session, w.daemon().await);
     w.synced(&session).await;
     // B's registry calls through a proxy that times them, as A's are: a
@@ -2893,33 +5071,100 @@ async fn r_sub_12_a_viewer_answers_a_claude_agents_approval_and_nothing_elses() 
     o.api = Arc::new(gruntas_api::Client::new(&w.reg_a, &b.token).signed_by(signer(&b)));
     let mut v = viewer::attach(o).await.unwrap();
     let mut frames = Vec::new();
-    until(&mut v, Duration::from_secs(10), &mut frames, |u| matches!(u, viewer::Update::Host(true))).await;
+    until(&mut v, Duration::from_secs(10), &mut frames, |u| {
+        matches!(u, viewer::Update::Host(true))
+    })
+    .await;
     let started = Instant::now();
     let why = || stalled(&w, &session, started);
 
-    v.commands.send(ask(Some(&session), "run two agents")).unwrap();
-    let asked = |u: &viewer::Update| matches!(u, viewer::Update::Line(StreamLine::Live(LiveEvent::ApprovalRequested(_))));
+    v.commands
+        .send(ask(Some(&session), "run two agents"))
+        .unwrap();
+    let asked = |u: &viewer::Update| {
+        matches!(
+            u,
+            viewer::Update::Line(StreamLine::Live(LiveEvent::ApprovalRequested(_)))
+        )
+    };
     let got = until_or(&mut v, Duration::from_secs(20), &mut frames, asked, why).await;
-    let req = got.iter().find_map(|u| if let viewer::Update::Line(StreamLine::Live(LiveEvent::ApprovalRequested(r))) = u { Some(r.clone()) } else { None }).unwrap();
+    let req = got
+        .iter()
+        .find_map(|u| {
+            if let viewer::Update::Line(StreamLine::Live(LiveEvent::ApprovalRequested(r))) = u {
+                Some(r.clone())
+            } else {
+                None
+            }
+        })
+        .unwrap();
     assert_ne!(req.session_id, session, "the agent's own session asks");
-    let parent = log::read_events(&log::sessions_dir(&w.env()).unwrap().join(&session).join(log::EVENTS_FILE)).unwrap();
+    let parent = log::read_events(
+        &log::sessions_dir(&w.env())
+            .unwrap()
+            .join(&session)
+            .join(log::EVENTS_FILE),
+    )
+    .unwrap();
     assert!(parent.iter().any(|e| matches!(&e.body, gruntas_harness::protocol::LogBody::SubagentStarted { subagent_session_id, .. } if *subagent_session_id == req.session_id)), "one of the session's own children");
 
     let mut ack = async |c: Command| {
         v.commands.send(c).unwrap();
-        until_or(&mut v, Duration::from_secs(5), &mut frames, |u| matches!(u, viewer::Update::Acked { .. }), why).await
+        until_or(
+            &mut v,
+            Duration::from_secs(5),
+            &mut frames,
+            |u| matches!(u, viewer::Update::Acked { .. }),
+            why,
+        )
+        .await
     };
-    let error = |got: &[viewer::Update]| got.iter().find_map(|u| if let viewer::Update::Acked { error, .. } = u { Some(error.clone()) } else { None }).unwrap();
-    let answer = |session_id: &str| Command::Approve { session_id: session_id.into(), request_id: req.request_id.clone(), decision: ApprovalDecision::Allow, answers: Vec::new(), origin: None };
+    let error = |got: &[viewer::Update]| {
+        got.iter()
+            .find_map(|u| {
+                if let viewer::Update::Acked { error, .. } = u {
+                    Some(error.clone())
+                } else {
+                    None
+                }
+            })
+            .unwrap()
+    };
+    let answer = |session_id: &str| Command::Approve {
+        session_id: session_id.into(),
+        request_id: req.request_id.clone(),
+        decision: ApprovalDecision::Allow,
+        answers: Vec::new(),
+        origin: None,
+    };
     for refused in [other.as_str(), "01a0ec7b-0000-7000-8000-00000000beef"] {
         let e = error(&ack(answer(refused)).await);
-        assert!(e.as_deref().is_some_and(|e| e.contains("nothing else")), "{refused}: {e:?}");
+        assert!(
+            e.as_deref().is_some_and(|e| e.contains("nothing else")),
+            "{refused}: {e:?}"
+        );
     }
     let got = ack(answer(&req.session_id)).await;
-    assert_eq!(error(&got), None, "the session's own child's approval is answered");
-    until_after(got, &mut v, Duration::from_secs(20), &mut frames, result_of, why).await;
+    assert_eq!(
+        error(&got),
+        None,
+        "the session's own child's approval is answered"
+    );
+    until_after(
+        got,
+        &mut v,
+        Duration::from_secs(20),
+        &mut frames,
+        result_of,
+        why,
+    )
+    .await;
     let fake = std::fs::read_to_string(w.root.join("fake-claude.log")).unwrap();
-    assert!(fake.lines().any(|l| l.starts_with("answer ") && l.contains(r#""behavior":"allow","updatedInput":{"command":"sleep 30"#)), "Claude Code was answered: {fake}");
+    assert!(
+        fake.lines().any(|l| l.starts_with("answer ")
+            && l.contains(r#""behavior":"allow","updatedInput":{"command":"sleep 30"#)),
+        "Claude Code was answered: {fake}"
+    );
 }
 
 /// What a Claude Code run left behind, for a wait on it that timed out:
@@ -2928,10 +5173,45 @@ async fn r_sub_12_a_viewer_answers_a_claude_agents_approval_and_nothing_elses() 
 /// since `since`, with its answer (one still out is not there yet).
 fn stalled(w: &World, session: &str, since: Instant) -> String {
     let fake = std::fs::read_to_string(w.root.join("fake-claude.log")).unwrap_or_default();
-    let fake: Vec<String> = fake.lines().rev().take(30).map(|l| l.chars().take(200).collect()).collect::<Vec<_>>().into_iter().rev().collect();
-    let log = std::fs::read_to_string(log::sessions_dir(&w.env()).unwrap().join(session).join(log::EVENTS_FILE)).unwrap_or_default();
-    let kinds: Vec<String> = log.lines().rev().take(12).filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).map(|e| e["type"].as_str().unwrap_or("?").to_string()).collect::<Vec<_>>().into_iter().rev().collect();
-    let calls: Vec<String> = w.reg_times.lock().unwrap().iter().filter(|(at, _, _)| *at >= since).map(|(at, line, status)| format!("{:>6} ms {status} {line}", at.duration_since(since).as_millis())).collect();
+    let fake: Vec<String> = fake
+        .lines()
+        .rev()
+        .take(30)
+        .map(|l| l.chars().take(200).collect())
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let log = std::fs::read_to_string(
+        log::sessions_dir(&w.env())
+            .unwrap()
+            .join(session)
+            .join(log::EVENTS_FILE),
+    )
+    .unwrap_or_default();
+    let kinds: Vec<String> = log
+        .lines()
+        .rev()
+        .take(12)
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .map(|e| e["type"].as_str().unwrap_or("?").to_string())
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let calls: Vec<String> = w
+        .reg_times
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(at, _, _)| *at >= since)
+        .map(|(at, line, status)| {
+            format!(
+                "{:>6} ms {status} {line}",
+                at.duration_since(since).as_millis()
+            )
+        })
+        .collect();
     format!(
         "\n{} ms since the prompt; the relay handed B {} batches\nA's log ends {kinds:?}\nregistry calls since the prompt:\n  {}\nthe fake claude's log ends:\n  {}",
         since.elapsed().as_millis(),
@@ -2951,16 +5231,35 @@ fn stalled(w: &World, session: &str, since: Instant) -> String {
 async fn r_sub_12_a_viewer_stops_one_claude_agent() {
     let w = World::new("claude-stop");
     let (a, b) = (w.device("machine-a"), w.device("machine-b"));
-    let raw = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude/recorded/agents_parallel.txt")).unwrap();
-    let printed: Vec<serde_json::Value> = raw.lines().filter_map(|l| l.strip_prefix("<< ")).map(|j| serde_json::from_str(j).unwrap()).collect();
-    let sleeper = printed.iter().find(|m| m["subtype"] == "task_started" && m["description"] == "sleeper").unwrap()["task_id"].as_str().unwrap().to_string();
+    let raw = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/claude/recorded/agents_parallel.txt"),
+    )
+    .unwrap();
+    let printed: Vec<serde_json::Value> = raw
+        .lines()
+        .filter_map(|l| l.strip_prefix("<< "))
+        .map(|j| serde_json::from_str(j).unwrap())
+        .collect();
+    let sleeper = printed
+        .iter()
+        .find(|m| m["subtype"] == "task_started" && m["description"] == "sleeper")
+        .unwrap()["task_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let init = printed.iter().position(|m| m["subtype"] == "init").unwrap();
-    let mut scenario = String::from("{\"type\":\"assistant\",\"message\":{\"model\":\"claude-sonnet-4-6\",\"id\":\"msg_hi\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"hello\"}],\"usage\":{\"input_tokens\":1,\"output_tokens\":1}},\"parent_tool_use_id\":null,\"session_id\":\"{{SESSION}}\"}\n{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"hello\",\"session_id\":\"{{SESSION}}\"}\n---\n");
+    let mut scenario = String::from(
+        "{\"type\":\"assistant\",\"message\":{\"model\":\"claude-sonnet-4-6\",\"id\":\"msg_hi\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"hello\"}],\"usage\":{\"input_tokens\":1,\"output_tokens\":1}},\"parent_tool_use_id\":null,\"session_id\":\"{{SESSION}}\"}\n{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"hello\",\"session_id\":\"{{SESSION}}\"}\n---\n",
+    );
     // Where the recording stopped the sleeper, the fake waits for gruntas to.
     for m in &printed[init + 1..] {
-        let said_stopped = m["task_id"] == sleeper.as_str() && (m["patch"]["status"] == "killed" || m["status"] == "stopped");
+        let said_stopped = m["task_id"] == sleeper.as_str()
+            && (m["patch"]["status"] == "killed" || m["status"] == "stopped");
         match m["type"].as_str() {
-            _ if said_stopped && m["subtype"] == "task_updated" => scenario.push_str("@await-stop\n"),
+            _ if said_stopped && m["subtype"] == "task_updated" => {
+                scenario.push_str("@await-stop\n")
+            }
             _ if said_stopped => {}
             Some("control_request" | "control_response") => {}
             _ if m["isReplay"] == true => {}
@@ -2971,42 +5270,116 @@ async fn r_sub_12_a_viewer_stops_one_claude_agent() {
     std::fs::write(&path, scenario).unwrap();
     w.serve_with(w.env(), "home", fake_claude(&w, &path));
     let d = w.daemon().await;
-    let claude = gruntas_harness::protocol::ModelRef { instance: "claude".into(), model: "sonnet".into() };
-    let ask = |session: Option<&str>, text: &str| Command::Prompt { session_id: session.map(String::from), text: text.into(), images: Vec::new(), model: Some(claude.clone()), permission_mode: PermissionMode::Default, toolset: None, effort: None, rollover: None, budget: None, attendance: None, fenced: false, origin: None };
+    let claude = gruntas_harness::protocol::ModelRef {
+        instance: "claude".into(),
+        model: "sonnet".into(),
+    };
+    let ask = |session: Option<&str>, text: &str| Command::Prompt {
+        session_id: session.map(String::from),
+        text: text.into(),
+        images: Vec::new(),
+        model: Some(claude.clone()),
+        permission_mode: PermissionMode::Default,
+        toolset: None,
+        effort: None,
+        rollover: None,
+        budget: None,
+        attendance: None,
+        fenced: false,
+        origin: None,
+    };
     let (tx, mut rx) = mpsc::channel(4096);
     tokio::spawn(async move { while rx.recv().await.is_some() {} });
-    let session = d.execute(ask(None, "say hello"), tx).await.unwrap().unwrap().session_id;
+    let session = d
+        .execute(ask(None, "say hello"), tx)
+        .await
+        .unwrap()
+        .unwrap()
+        .session_id;
     let (_stop, _cp, _bridge) = w.bridge(&a, &session, w.daemon().await);
     w.synced(&session).await;
     let mut v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
     let mut frames = Vec::new();
-    until(&mut v, Duration::from_secs(10), &mut frames, |u| matches!(u, viewer::Update::Host(true))).await;
+    until(&mut v, Duration::from_secs(10), &mut frames, |u| {
+        matches!(u, viewer::Update::Host(true))
+    })
+    .await;
 
-    v.commands.send(ask(Some(&session), "run two agents")).unwrap();
+    v.commands
+        .send(ask(Some(&session), "run two agents"))
+        .unwrap();
     let started = |u: &viewer::Update| match u {
         viewer::Update::Line(StreamLine::Log(e)) => match &e.body {
-            gruntas_harness::protocol::LogBody::SubagentStarted { subagent_session_id, backend_id: Some(t), .. } if *t == sleeper => Some(subagent_session_id.clone()),
+            gruntas_harness::protocol::LogBody::SubagentStarted {
+                subagent_session_id,
+                backend_id: Some(t),
+                ..
+            } if *t == sleeper => Some(subagent_session_id.clone()),
             _ => None,
         },
         _ => None,
     };
-    let got = until(&mut v, Duration::from_secs(20), &mut frames, |u| started(u).is_some()).await;
+    let got = until(&mut v, Duration::from_secs(20), &mut frames, |u| {
+        started(u).is_some()
+    })
+    .await;
     let child = got.iter().find_map(started).unwrap();
-    v.commands.send(Command::Interrupt { session_id: child.clone(), origin: None }).unwrap();
-    let got = until(&mut v, Duration::from_secs(15), &mut frames, |u| matches!(u, viewer::Update::Acked { .. })).await;
-    let error = got.iter().find_map(|u| if let viewer::Update::Acked { error, .. } = u { Some(error.clone()) } else { None }).unwrap();
+    v.commands
+        .send(Command::Interrupt {
+            session_id: child.clone(),
+            origin: None,
+        })
+        .unwrap();
+    let got = until(&mut v, Duration::from_secs(15), &mut frames, |u| {
+        matches!(u, viewer::Update::Acked { .. })
+    })
+    .await;
+    let error = got
+        .iter()
+        .find_map(|u| {
+            if let viewer::Update::Acked { error, .. } = u {
+                Some(error.clone())
+            } else {
+                None
+            }
+        })
+        .unwrap();
     assert_eq!(error, None, "the session's own Claude Code agent stops");
-    let got = until_after(got, &mut v, Duration::from_secs(20), &mut frames, result_of, String::new).await;
+    let got = until_after(
+        got,
+        &mut v,
+        Duration::from_secs(20),
+        &mut frames,
+        result_of,
+        String::new,
+    )
+    .await;
     let status = got.iter().find_map(|u| match u {
         viewer::Update::Line(StreamLine::Live(LiveEvent::Result(r))) => Some(r.status),
         _ => None,
     });
-    assert_eq!(status, Some(gruntas_harness::protocol::TurnStatus::Completed), "the parent's turn goes on");
+    assert_eq!(
+        status,
+        Some(gruntas_harness::protocol::TurnStatus::Completed),
+        "the parent's turn goes on"
+    );
     let fake = std::fs::read_to_string(w.root.join("fake-claude.log")).unwrap();
-    let stops: Vec<&str> = fake.lines().filter_map(|l| l.strip_prefix("stop_task ")).collect();
+    let stops: Vec<&str> = fake
+        .lines()
+        .filter_map(|l| l.strip_prefix("stop_task "))
+        .collect();
     assert_eq!(stops, [sleeper.as_str()], "that agent alone: {fake}");
-    let child_log = std::fs::read_to_string(log::sessions_dir(&w.env()).unwrap().join(&child).join("events.jsonl")).unwrap();
-    assert!(child_log.contains("\"status\":\"interrupted\""), "the child ended interrupted: {child_log}");
+    let child_log = std::fs::read_to_string(
+        log::sessions_dir(&w.env())
+            .unwrap()
+            .join(&child)
+            .join("events.jsonl"),
+    )
+    .unwrap();
+    assert!(
+        child_log.contains("\"status\":\"interrupted\""),
+        "the child ended interrupted: {child_log}"
+    );
 }
 
 /// R-SUB-6, R-SUB-7: Claude Code's agents, written as child sessions, ride
@@ -3021,52 +5394,134 @@ async fn r_sub_6_claude_codes_agents_ride_the_parents_chunks_as_gruntas_own_chil
     let a = w.device("machine-a");
     // A first turn to sync from, then the recording's turn after `init`,
     // its control lines and replayed prompt left out.
-    let raw = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude/recorded/agents_parallel.txt")).unwrap();
-    let printed: Vec<serde_json::Value> = raw.lines().filter_map(|l| l.strip_prefix("<< ")).map(|j| serde_json::from_str(j).unwrap()).collect();
+    let raw = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/claude/recorded/agents_parallel.txt"),
+    )
+    .unwrap();
+    let printed: Vec<serde_json::Value> = raw
+        .lines()
+        .filter_map(|l| l.strip_prefix("<< "))
+        .map(|j| serde_json::from_str(j).unwrap())
+        .collect();
     let init = printed.iter().position(|m| m["subtype"] == "init").unwrap();
-    let mut scenario = String::from("{\"type\":\"assistant\",\"message\":{\"model\":\"claude-sonnet-4-6\",\"id\":\"msg_hi\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"hello\"}],\"usage\":{\"input_tokens\":1,\"output_tokens\":1}},\"parent_tool_use_id\":null,\"session_id\":\"{{SESSION}}\"}\n{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"hello\",\"session_id\":\"{{SESSION}}\"}\n---\n");
-    for m in printed[init + 1..].iter().filter(|m| !matches!(m["type"].as_str(), Some("control_request" | "control_response")) && m["isReplay"] != true) {
+    let mut scenario = String::from(
+        "{\"type\":\"assistant\",\"message\":{\"model\":\"claude-sonnet-4-6\",\"id\":\"msg_hi\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"hello\"}],\"usage\":{\"input_tokens\":1,\"output_tokens\":1}},\"parent_tool_use_id\":null,\"session_id\":\"{{SESSION}}\"}\n{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"hello\",\"session_id\":\"{{SESSION}}\"}\n---\n",
+    );
+    for m in printed[init + 1..].iter().filter(|m| {
+        !matches!(
+            m["type"].as_str(),
+            Some("control_request" | "control_response")
+        ) && m["isReplay"] != true
+    }) {
         scenario.push_str(&format!("{m}\n"));
     }
     let path = w.root.join("agents.jsonl");
     std::fs::write(&path, scenario).unwrap();
     w.serve_with(w.env(), "home", fake_claude(&w, &path));
     let d = w.daemon().await;
-    let claude = gruntas_harness::protocol::ModelRef { instance: "claude".into(), model: "sonnet".into() };
-    let ask = |session: Option<&str>, text: &str| Command::Prompt { session_id: session.map(String::from), text: text.into(), images: Vec::new(), model: Some(claude.clone()), permission_mode: PermissionMode::Default, toolset: None, effort: None, rollover: None, budget: None, attendance: None, fenced: false, origin: None };
+    let claude = gruntas_harness::protocol::ModelRef {
+        instance: "claude".into(),
+        model: "sonnet".into(),
+    };
+    let ask = |session: Option<&str>, text: &str| Command::Prompt {
+        session_id: session.map(String::from),
+        text: text.into(),
+        images: Vec::new(),
+        model: Some(claude.clone()),
+        permission_mode: PermissionMode::Default,
+        toolset: None,
+        effort: None,
+        rollover: None,
+        budget: None,
+        attendance: None,
+        fenced: false,
+        origin: None,
+    };
     let run = async |c: Command| {
         let (tx, mut rx) = mpsc::channel(4096);
         tokio::spawn(async move { while rx.recv().await.is_some() {} });
         d.execute(c, tx).await.unwrap().unwrap()
     };
     let first = run(ask(None, "say hello")).await;
-    assert_eq!(first.status, gruntas_harness::protocol::TurnStatus::Completed, "{first:?}");
+    assert_eq!(
+        first.status,
+        gruntas_harness::protocol::TurnStatus::Completed,
+        "{first:?}"
+    );
     let session = first.session_id;
     let (_stop, _cp, _bridge) = w.bridge(&a, &session, w.daemon().await);
     w.synced(&session).await;
     let second = run(ask(Some(&session), "run two agents")).await;
-    assert_eq!(second.status, gruntas_harness::protocol::TurnStatus::Completed, "{second:?}");
+    assert_eq!(
+        second.status,
+        gruntas_harness::protocol::TurnStatus::Completed,
+        "{second:?}"
+    );
 
-    let parent = log::read_events(&log::sessions_dir(&w.env()).unwrap().join(&session).join(log::EVENTS_FILE)).unwrap();
-    let kids: Vec<String> = parent.iter().filter_map(|e| match &e.body {
-        gruntas_harness::protocol::LogBody::SubagentStarted { subagent_session_id, ran_by: gruntas_harness::protocol::RanBy::Claude, backend_id: Some(_), .. } => Some(subagent_session_id.clone()),
-        _ => None,
-    }).collect();
+    let parent = log::read_events(
+        &log::sessions_dir(&w.env())
+            .unwrap()
+            .join(&session)
+            .join(log::EVENTS_FILE),
+    )
+    .unwrap();
+    let kids: Vec<String> = parent
+        .iter()
+        .filter_map(|e| match &e.body {
+            gruntas_harness::protocol::LogBody::SubagentStarted {
+                subagent_session_id,
+                ran_by: gruntas_harness::protocol::RanBy::Claude,
+                backend_id: Some(_),
+                ..
+            } => Some(subagent_session_id.clone()),
+            _ => None,
+        })
+        .collect();
     assert_eq!(kids.len(), 2, "two children of Claude Code's");
-    let all: Vec<&str> = std::iter::once(session.as_str()).chain(kids.iter().map(String::as_str)).collect();
+    let all: Vec<&str> = std::iter::once(session.as_str())
+        .chain(kids.iter().map(String::as_str))
+        .collect();
     let rest = chunks_hold(&w, &session, &all, Duration::from_secs(30)).await;
     let parent_ids = log_ids(&w, &session);
-    let events: Vec<gruntas_harness::protocol::LogEvent> = rest.iter().map(|e| serde_json::from_value(e.clone()).unwrap()).collect();
-    let walk = |head: &String| log::branch(&events, head).iter().map(|e| e.id.clone()).collect::<Vec<_>>();
-    assert_eq!(walk(parent_ids.last().unwrap()), parent_ids, "the parent's replay is its own log's, the children's events left out");
+    let events: Vec<gruntas_harness::protocol::LogEvent> = rest
+        .iter()
+        .map(|e| serde_json::from_value(e.clone()).unwrap())
+        .collect();
+    let walk = |head: &String| {
+        log::branch(&events, head)
+            .iter()
+            .map(|e| e.id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        walk(parent_ids.last().unwrap()),
+        parent_ids,
+        "the parent's replay is its own log's, the children's events left out"
+    );
     for k in &kids {
         let ids = log_ids(&w, k);
-        assert_eq!(walk(ids.last().unwrap()), ids, "{k} is rebuilt from the parent's chunks");
-        let first_item = events.iter().filter(|e| e.session_id == *k).find_map(|e| match &e.body {
-            gruntas_harness::protocol::LogBody::ItemCompleted { item, .. } => Some(item.clone()),
-            _ => None,
-        });
-        assert!(matches!(first_item, Some(gruntas_harness::protocol::Item::UserText { .. })), "its prompt first: {first_item:?}");
+        assert_eq!(
+            walk(ids.last().unwrap()),
+            ids,
+            "{k} is rebuilt from the parent's chunks"
+        );
+        let first_item = events
+            .iter()
+            .filter(|e| e.session_id == *k)
+            .find_map(|e| match &e.body {
+                gruntas_harness::protocol::LogBody::ItemCompleted { item, .. } => {
+                    Some(item.clone())
+                }
+                _ => None,
+            });
+        assert!(
+            matches!(
+                first_item,
+                Some(gruntas_harness::protocol::Item::UserText { .. })
+            ),
+            "its prompt first: {first_item:?}"
+        );
     }
 }
 
@@ -3081,14 +5536,33 @@ async fn r_sub_6_claude_codes_agents_ride_the_parents_chunks_as_gruntas_own_chil
 async fn r_sub_6_a_claude_background_agents_lines_between_turns_reach_followers_and_chunks() {
     let w = World::new("claude-bg-kid");
     let a = w.device("machine-a");
-    let fixture = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude/background_agent.jsonl")).unwrap();
+    let fixture = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude/background_agent.jsonl"),
+    )
+    .unwrap();
     let hello = "{\"type\":\"assistant\",\"message\":{\"model\":\"claude-sonnet-4-6\",\"id\":\"msg_hi\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"hello\"}],\"usage\":{\"input_tokens\":1,\"output_tokens\":1}},\"parent_tool_use_id\":null,\"session_id\":\"{{SESSION}}\"}\n{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"hello\",\"session_id\":\"{{SESSION}}\"}\n---\n";
     let path = w.root.join("background.jsonl");
     std::fs::write(&path, format!("{hello}{fixture}")).unwrap();
     w.serve_with(w.env(), "home", fake_claude(&w, &path));
     let d = w.daemon().await;
-    let claude = gruntas_harness::protocol::ModelRef { instance: "claude".into(), model: "sonnet".into() };
-    let ask = |session: Option<&str>, text: &str| Command::Prompt { session_id: session.map(String::from), text: text.into(), images: Vec::new(), model: Some(claude.clone()), permission_mode: PermissionMode::Default, toolset: None, effort: None, rollover: None, budget: None, attendance: None, fenced: false, origin: None };
+    let claude = gruntas_harness::protocol::ModelRef {
+        instance: "claude".into(),
+        model: "sonnet".into(),
+    };
+    let ask = |session: Option<&str>, text: &str| Command::Prompt {
+        session_id: session.map(String::from),
+        text: text.into(),
+        images: Vec::new(),
+        model: Some(claude.clone()),
+        permission_mode: PermissionMode::Default,
+        toolset: None,
+        effort: None,
+        rollover: None,
+        budget: None,
+        attendance: None,
+        fenced: false,
+        origin: None,
+    };
     let run = async |c: Command| {
         let (tx, mut rx) = mpsc::channel(4096);
         tokio::spawn(async move { while rx.recv().await.is_some() {} });
@@ -3100,10 +5574,24 @@ async fn r_sub_6_a_claude_background_agents_lines_between_turns_reach_followers_
     w.synced(&session).await;
     let mut watch = d.watch();
     let second = run(ask(Some(&session), "survey the repo in the background")).await;
-    assert_eq!(second.status, gruntas_harness::protocol::TurnStatus::Completed, "{second:?}");
-    let parent = log::read_events(&log::sessions_dir(&w.env()).unwrap().join(&session).join(log::EVENTS_FILE)).unwrap();
+    assert_eq!(
+        second.status,
+        gruntas_harness::protocol::TurnStatus::Completed,
+        "{second:?}"
+    );
+    let parent = log::read_events(
+        &log::sessions_dir(&w.env())
+            .unwrap()
+            .join(&session)
+            .join(log::EVENTS_FILE),
+    )
+    .unwrap();
     let kid = parent.iter().find_map(|e| match &e.body {
-        gruntas_harness::protocol::LogBody::SubagentStarted { subagent_session_id, backend_id: Some(_), .. } => Some(subagent_session_id.clone()),
+        gruntas_harness::protocol::LogBody::SubagentStarted {
+            subagent_session_id,
+            backend_id: Some(_),
+            ..
+        } => Some(subagent_session_id.clone()),
         _ => None,
     });
     let kid = kid.expect("the background agent is a child");
@@ -3111,14 +5599,30 @@ async fn r_sub_6_a_claude_background_agents_lines_between_turns_reach_followers_
     let ended = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             match watch.recv().await {
-                Ok(StreamLine::Log(e)) if e.session_id == kid && matches!(e.body, gruntas_harness::protocol::LogBody::TurnCompleted { .. }) => return e,
+                Ok(StreamLine::Log(e))
+                    if e.session_id == kid
+                        && matches!(
+                            e.body,
+                            gruntas_harness::protocol::LogBody::TurnCompleted { .. }
+                        ) =>
+                {
+                    return e;
+                }
                 Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                 Err(e) => panic!("{e}"),
             }
         }
     });
-    let ended = ended.await.expect("the parent's follower gets the child's turn.completed");
-    assert!(matches!(ended.body, gruntas_harness::protocol::LogBody::TurnCompleted { status: gruntas_harness::protocol::TurnStatus::Completed, .. }));
+    let ended = ended
+        .await
+        .expect("the parent's follower gets the child's turn.completed");
+    assert!(matches!(
+        ended.body,
+        gruntas_harness::protocol::LogBody::TurnCompleted {
+            status: gruntas_harness::protocol::TurnStatus::Completed,
+            ..
+        }
+    ));
     // The chunks: the child's log whole, its end last.
     assert_eq!(log_ids(&w, &kid).last(), Some(&ended.id));
     chunks_hold(&w, &session, &[&kid], Duration::from_secs(30)).await;
@@ -3158,7 +5662,19 @@ struct AutoOpts {
 
 impl Default for AutoOpts {
     fn default() -> AutoOpts {
-        AutoOpts { panic_first: false, idle: None, on: Arc::new(AtomicBool::new(true)), refuse: None, paid_pause: auto::PAID_PAUSE, parked_recheck: auto::PARKED_RECHECK, announce: false, announce_with: None, at: ("home", "run"), slow_build: Duration::ZERO, lease_held_wait: auto::LEASE_HELD_WAIT }
+        AutoOpts {
+            panic_first: false,
+            idle: None,
+            on: Arc::new(AtomicBool::new(true)),
+            refuse: None,
+            paid_pause: auto::PAID_PAUSE,
+            parked_recheck: auto::PARKED_RECHECK,
+            announce: false,
+            announce_with: None,
+            at: ("home", "run"),
+            slow_build: Duration::ZERO,
+            lease_held_wait: auto::LEASE_HELD_WAIT,
+        }
     }
 }
 
@@ -3178,13 +5694,21 @@ struct Auto {
 
 impl Auto {
     fn built(&self, session: &str) -> Vec<Instant> {
-        self.built.lock().unwrap().iter().filter(|(s, ..)| s == session).map(|(_, at, _)| *at).collect()
+        self.built
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(s, ..)| s == session)
+            .map(|(_, at, _)| *at)
+            .collect()
     }
 
     /// `Handle::stop`, off the runtime: it blocks.
     async fn stop(&mut self, grace: Duration) {
         let h = self.handle.take().expect("running");
-        tokio::task::spawn_blocking(move || h.stop(grace)).await.unwrap();
+        tokio::task::spawn_blocking(move || h.stop(grace))
+            .await
+            .unwrap();
     }
 }
 
@@ -3193,21 +5717,57 @@ impl World {
     /// bridges as `bridge_with` does — panicking the first time it is
     /// called when `panic_first`.
     fn auto(&self, a: &Device, panic_first: bool) -> Auto {
-        self.auto_with(a, AutoOpts { panic_first, ..AutoOpts::default() })
+        self.auto_with(
+            a,
+            AutoOpts {
+                panic_first,
+                ..AutoOpts::default()
+            },
+        )
     }
 
     /// `auto`, as `o` says.
     fn auto_with(&self, a: &Device, o: AutoOpts) -> Auto {
-        let AutoOpts { panic_first, idle, on, refuse, paid_pause, parked_recheck, announce, announce_with, at: (home, run), slow_build, lease_held_wait } = o;
+        let AutoOpts {
+            panic_first,
+            idle,
+            on,
+            refuse,
+            paid_pause,
+            parked_recheck,
+            announce,
+            announce_with,
+            at: (home, run),
+            slow_build,
+            lease_held_wait,
+        } = o;
         let (turns, turns_rx) = mpsc::unbounded_channel();
         let bridged: Arc<Mutex<BTreeSet<String>>> = Arc::default();
-        let daemon = self.serve_hooked(self.env_at(home, run), home, self.instances(), Some(turns.clone()), Some(bridged.clone()));
+        let daemon = self.serve_hooked(
+            self.env_at(home, run),
+            home,
+            self.instances(),
+            Some(turns.clone()),
+            Some(bridged.clone()),
+        );
         let built: Built = Arc::default();
-        let (seen, a2, api, relay, keys, chain, sessions) = (built.clone(), a.copy(), self.a_client(a), self.relay_a.clone(), self.user_key(), self.chain(), log::sessions_dir(&self.env_at(home, run)).unwrap());
+        let (seen, a2, api, relay, keys, chain, sessions) = (
+            built.clone(),
+            a.copy(),
+            self.a_client(a),
+            self.relay_a.clone(),
+            self.user_key(),
+            self.chain(),
+            log::sessions_dir(&self.env_at(home, run)).unwrap(),
+        );
         let announce = announce_with.or_else(|| announce.then(|| self.announcer(a, home, run)));
         let first = AtomicBool::new(panic_first);
         let build: auto::Build = Box::new(move |session: &str, cwd: &Path| {
-            seen.lock().unwrap().push((session.to_string(), Instant::now(), std::thread::current().name().map(String::from)));
+            seen.lock().unwrap().push((
+                session.to_string(),
+                Instant::now(),
+                std::thread::current().name().map(String::from),
+            ));
             if first.swap(false, Ordering::SeqCst) {
                 panic!("the test's build panics, once");
             }
@@ -3253,7 +5813,9 @@ impl World {
                 auto::policy(
                     &|k| match k {
                         "GRUNTAS_SYNC_AUTO" if !on => "0".into(),
-                        "GRUNTAS_SYNC_IDLE" => idle.map(|d| d.as_secs().to_string()).unwrap_or_default(),
+                        "GRUNTAS_SYNC_IDLE" => {
+                            idle.map(|d| d.as_secs().to_string()).unwrap_or_default()
+                        }
                         _ => String::new(),
                     },
                     None,
@@ -3266,7 +5828,14 @@ impl World {
             lease_held_wait,
             announce,
         };
-        Auto { handle: Some(auto::Supervisor::spawn(c, turns_rx)), daemon: Some(daemon), bridged, built, turns, checks }
+        Auto {
+            handle: Some(auto::Supervisor::spawn(c, turns_rx)),
+            daemon: Some(daemon),
+            bridged,
+            built,
+            turns,
+            checks,
+        }
     }
 
     /// What machine `a`, its home `home`, announces itself with: its keys
@@ -3274,24 +5843,39 @@ impl World {
     /// world gives it (`claude`, signed in), a catalog
     /// listing `CATALOG_MODEL`, and the world's repository, trusted.
     fn announcer(&self, a: &Device, home: &str, run: &str) -> announce::Options {
-        let (api, device, user, chain) = (self.as_device(a), a.key.id(), self.user_key(), self.chain());
+        let (api, device, user, chain) =
+            (self.as_device(a), a.key.id(), self.user_key(), self.chain());
         let (env, instances) = (self.env_at(home, run), self.instances());
         let gruntas = self.root.join(home).join(".gruntas");
         // Where `claude auth status` is asked.
         std::fs::create_dir_all(gruntas.join("probe")).unwrap();
-        let trusted = gruntas_harness::trust::Store::new(Some(gruntas.join(gruntas_harness::trust::FILE)), Some(self.root.join(home)));
+        let trusted = gruntas_harness::trust::Store::new(
+            Some(gruntas.join(gruntas_harness::trust::FILE)),
+            Some(self.root.join(home)),
+        );
         trusted.trust(&self.repo().canonicalize().unwrap()).unwrap();
         let catalog = serde_json::json!({"anthropic": {"models": {CATALOG_MODEL: {"family": "claude", "tool_call": true, "release_date": "2026-09-01"}}}});
         announce::Options {
             every: Duration::from_millis(200),
             ttl: 10,
             online_since_ms: 1_790_000_000_000,
-            keys: Box::new(move |_fresh| Ok(announce::Announcer { api: api.clone(), keys: UserKeys::new(user.clone(), []).unwrap(), chain: chain.clone(), device })),
+            keys: Box::new(move |_fresh| {
+                Ok(announce::Announcer {
+                    api: api.clone(),
+                    keys: UserKeys::new(user.clone(), []).unwrap(),
+                    chain: chain.clone(),
+                    device,
+                })
+            }),
             instances: Box::new(move || {
                 let registry = Registry::resolve(&instances, &env);
                 let all: Vec<_> = registry.instances.values().collect();
                 let probe = gruntas_harness::readiness::Probe::at(gruntas.join("probe"));
-                let reports = gruntas_harness::readiness::check_all(&all, &gruntas.join("credentials.json"), &probe);
+                let reports = gruntas_harness::readiness::check_all(
+                    &all,
+                    &gruntas.join("credentials.json"),
+                    &probe,
+                );
                 (registry, reports)
             }),
             catalog: Box::new(move || Some(serde_json::to_vec(&catalog).unwrap())),
@@ -3305,14 +5889,28 @@ impl World {
     }
 
     /// The announcements `b` lists, opened: each device's, or why it did not.
-    async fn announced(&self, b: &Device) -> Result<Vec<(gruntas_api::sync::Presence, Result<gruntas_client::presence::Announcement, String>)>, gruntas_api::Error> {
+    async fn announced(
+        &self,
+        b: &Device,
+    ) -> Result<
+        Vec<(
+            gruntas_api::sync::Presence,
+            Result<gruntas_client::presence::Announcement, String>,
+        )>,
+        gruntas_api::Error,
+    > {
         let (api, keys, chain) = (self.as_device(b), self.keys(), self.chain());
         tokio::task::spawn_blocking(move || {
             let listed = api.list_presences()?;
-            Ok(listed.into_iter().map(|p| {
-                let opened = e2e::DeviceId::parse(&p.device).ok_or_else(|| "no device id".to_string()).and_then(|d| gruntas_client::presence::open(&p.sealed, &d, &keys, &chain));
-                (p, opened)
-            }).collect())
+            Ok(listed
+                .into_iter()
+                .map(|p| {
+                    let opened = e2e::DeviceId::parse(&p.device)
+                        .ok_or_else(|| "no device id".to_string())
+                        .and_then(|d| gruntas_client::presence::open(&p.sealed, &d, &keys, &chain));
+                    (p, opened)
+                })
+                .collect())
         })
         .await
         .unwrap()
@@ -3320,14 +5918,29 @@ impl World {
 
     /// Waits until `b` lists `of`'s announcement and it passes `want`, or
     /// panics at `by`.
-    async fn announced_until(&self, b: &Device, of: &Device, by: Instant, want: impl Fn(&gruntas_api::sync::Presence, &gruntas_client::presence::Announcement) -> bool) -> (gruntas_api::sync::Presence, gruntas_client::presence::Announcement) {
+    async fn announced_until(
+        &self,
+        b: &Device,
+        of: &Device,
+        by: Instant,
+        want: impl Fn(&gruntas_api::sync::Presence, &gruntas_client::presence::Announcement) -> bool,
+    ) -> (
+        gruntas_api::sync::Presence,
+        gruntas_client::presence::Announcement,
+    ) {
         let of = of.key.id().to_string();
         loop {
             let listed = self.announced(b).await;
-            if let Some((p, Ok(a))) = listed.as_ref().ok().and_then(|l| l.iter().find(|(p, a)| p.device == of && a.as_ref().is_ok_and(|a| want(p, a)))) {
+            if let Some((p, Ok(a))) = listed.as_ref().ok().and_then(|l| {
+                l.iter()
+                    .find(|(p, a)| p.device == of && a.as_ref().is_ok_and(|a| want(p, a)))
+            }) {
                 return (p.clone(), a.clone());
             }
-            assert!(Instant::now() < by, "B never saw {of}'s announcement as wanted: {listed:?}");
+            assert!(
+                Instant::now() < by,
+                "B never saw {of}'s announcement as wanted: {listed:?}"
+            );
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
@@ -3336,11 +5949,20 @@ impl World {
     async fn listed_on(&self, b: &Device, session: &str, by: Instant) {
         loop {
             let (api, keys, chain) = (self.as_device(b), self.keys(), self.chain());
-            let listed = tokio::task::spawn_blocking(move || viewer::list(&api, &keys, &chain)).await.unwrap();
-            if listed.as_ref().is_ok_and(|(l, _)| l.iter().any(|s| s.id == session)) {
+            let listed = tokio::task::spawn_blocking(move || viewer::list(&api, &keys, &chain))
+                .await
+                .unwrap();
+            if listed
+                .as_ref()
+                .is_ok_and(|(l, _)| l.iter().any(|s| s.id == session))
+            {
                 return;
             }
-            assert!(Instant::now() < by, "B never listed {session}: {:?}", listed.map(|(l, n)| (l.into_iter().map(|s| s.id).collect::<Vec<_>>(), n)));
+            assert!(
+                Instant::now() < by,
+                "B never listed {session}: {:?}",
+                listed.map(|(l, n)| (l.into_iter().map(|s| s.id).collect::<Vec<_>>(), n))
+            );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
@@ -3350,7 +5972,11 @@ impl World {
 async fn prompted(w: &World, d: &Client, session: Option<&str>, text: &str) -> String {
     let (tx, mut rx) = mpsc::channel(1024);
     tokio::spawn(async move { while rx.recv().await.is_some() {} });
-    d.execute(w.prompt(session, text), tx).await.unwrap().unwrap().session_id
+    d.execute(w.prompt(session, text), tx)
+        .await
+        .unwrap()
+        .unwrap()
+        .session_id
 }
 
 /// R-SYNC-3: a session prompted at A's terminal, with no `gruntas sync`
@@ -3368,18 +5994,33 @@ async fn r_sync_3_a_session_prompted_with_no_sync_command_is_listed_on_b_within_
     let d = w.daemon().await;
     let sent = Instant::now();
     let session = prompted(&w, &d, None, "say hello").await;
-    w.listed_on(&b, &session, sent + Duration::from_secs(5)).await;
+    w.listed_on(&b, &session, sent + Duration::from_secs(5))
+        .await;
     println!("R-SYNC-3 listed on B {:?} after the prompt", sent.elapsed());
     assert_eq!(auto.built(&session).len(), 1, "one bridge for the session");
-    assert!(auto.bridged.lock().unwrap().contains(&session), "the status names it bridged");
+    assert!(
+        auto.bridged.lock().unwrap().contains(&session),
+        "the status names it bridged"
+    );
     let on = auto.built.lock().unwrap()[0].2.clone();
-    assert_ne!(on.as_deref(), Some(DAEMON_THREAD), "R-LAG-9: never on the daemon's thread");
+    assert_ne!(
+        on.as_deref(),
+        Some(DAEMON_THREAD),
+        "R-LAG-9: never on the daemon's thread"
+    );
 
     let mut v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
     let mut frames = Vec::new();
-    until(&mut v, Duration::from_secs(10), &mut frames, |u| matches!(u, viewer::Update::Host(true))).await;
+    until(&mut v, Duration::from_secs(10), &mut frames, |u| {
+        matches!(u, viewer::Update::Host(true))
+    })
+    .await;
     let again = {
-        let (d, w2, s) = (d.clone(), w.prompt(Some(&session), "say it again"), session.clone());
+        let (d, w2, s) = (
+            d.clone(),
+            w.prompt(Some(&session), "say it again"),
+            session.clone(),
+        );
         tokio::spawn(async move {
             let (tx, mut rx) = mpsc::channel(1024);
             tokio::spawn(async move { while rx.recv().await.is_some() {} });
@@ -3388,15 +6029,33 @@ async fn r_sync_3_a_session_prompted_with_no_sync_command_is_listed_on_b_within_
         })
     };
     let got = until(&mut v, Duration::from_secs(15), &mut frames, result_of).await;
-    assert!(got.iter().any(|u| format!("{u:?}").contains("say it again")), "the second turn's own result reached B: {got:?}");
+    assert!(
+        got.iter()
+            .any(|u| format!("{u:?}").contains("say it again")),
+        "the second turn's own result reached B: {got:?}"
+    );
     again.await.unwrap();
-    assert_eq!(auto.built(&session).len(), 1, "a second turn rides the same bridge");
+    assert_eq!(
+        auto.built(&session).len(),
+        1,
+        "a second turn rides the same bridge"
+    );
 
     auto.stop(Duration::from_secs(10)).await;
-    assert!(auto.bridged.lock().unwrap().is_empty(), "nothing bridged after stop");
+    assert!(
+        auto.bridged.lock().unwrap().is_empty(),
+        "nothing bridged after stop"
+    );
     let (api, id) = (w.client(), session.clone());
-    let s = tokio::task::spawn_blocking(move || api.show_sync_session(&id)).await.unwrap().unwrap();
-    assert!(s.lease.is_none(), "the stopped bridge gave its lease back: {:?}", s.lease);
+    let s = tokio::task::spawn_blocking(move || api.show_sync_session(&id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        s.lease.is_none(),
+        "the stopped bridge gave its lease back: {:?}",
+        s.lease
+    );
 }
 
 /// R-SYNC-3: one bridge's panic is its session's alone. The first `build`
@@ -3417,12 +6076,21 @@ async fn r_sync_3_one_bridges_panic_leaves_the_others() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let y = prompted(&w, &d, None, "say hello").await;
-    w.listed_on(&b, &y, Instant::now() + Duration::from_secs(10)).await;
+    w.listed_on(&b, &y, Instant::now() + Duration::from_secs(10))
+        .await;
     let by = Instant::now() + auto::BACKOFF_FIRST + Duration::from_secs(10);
     w.listed_on(&b, &x, by).await;
     let calls = auto.built(&x);
-    assert_eq!(calls.len(), 2, "built once, panicked, and built again: {calls:?}");
-    assert!(calls[1] - calls[0] >= auto::BACKOFF_FIRST - Duration::from_millis(100), "again only after its backoff: {:?}", calls[1] - calls[0]);
+    assert_eq!(
+        calls.len(),
+        2,
+        "built once, panicked, and built again: {calls:?}"
+    );
+    assert!(
+        calls[1] - calls[0] >= auto::BACKOFF_FIRST - Duration::from_millis(100),
+        "again only after its backoff: {:?}",
+        calls[1] - calls[0]
+    );
     assert_eq!(auto.built(&y).len(), 1);
     auto.stop(Duration::from_secs(10)).await;
     assert!(auto.bridged.lock().unwrap().is_empty());
@@ -3441,11 +6109,19 @@ async fn r_sync_3_a_child_session_and_an_opted_out_directory_are_never_built() {
     let private = w.root.join("private");
     std::fs::create_dir_all(private.join(".gruntas")).unwrap();
     std::fs::write(private.join(".gruntas/no-sync"), "").unwrap();
-    let there = Arc::new(Client::connect(&daemon::socket(&w.env()).unwrap(), &private, "test", true).await.ok().expect("the daemon answers"));
+    let there = Arc::new(
+        Client::connect(&daemon::socket(&w.env()).unwrap(), &private, "test", true)
+            .await
+            .ok()
+            .expect("the daemon answers"),
+    );
     let out = prompted(&w, &there, None, "say hello").await;
 
     // A child's turn, as the hook would tell of one: its log names a parent.
-    let (parent, kid) = ("01a0ec7b-0000-7000-8000-0000000000e1", "01a0ec7b-0000-7000-8000-0000000000e2");
+    let (parent, kid) = (
+        "01a0ec7b-0000-7000-8000-0000000000e1",
+        "01a0ec7b-0000-7000-8000-0000000000e2",
+    );
     let dir = log::sessions_dir(&w.env()).unwrap().join(kid);
     std::fs::create_dir_all(&dir).unwrap();
     let started = gruntas_harness::protocol::LogEvent {
@@ -3453,23 +6129,50 @@ async fn r_sync_3_a_child_session_and_an_opted_out_directory_are_never_built() {
         parent_id: None,
         session_id: kid.into(),
         time_ms: 1,
-        body: gruntas_harness::protocol::LogBody::SessionStarted { cwd: w.repo().display().to_string(), gruntas_version: "test".into(), protocol_version: 1, parent_session_id: Some(parent.into()), agent: None, attendance: None, started_by_session_id: None, fenced: false },
+        body: gruntas_harness::protocol::LogBody::SessionStarted {
+            cwd: w.repo().display().to_string(),
+            gruntas_version: "test".into(),
+            protocol_version: 1,
+            parent_session_id: Some(parent.into()),
+            agent: None,
+            attendance: None,
+            started_by_session_id: None,
+            fenced: false,
+        },
     };
-    std::fs::write(dir.join(log::EVENTS_FILE), format!("{}\n", serde_json::to_string(&started).unwrap())).unwrap();
-    auto.turns.send(server::TurnEvent { session: kid.into(), running: true }).unwrap();
+    std::fs::write(
+        dir.join(log::EVENTS_FILE),
+        format!("{}\n", serde_json::to_string(&started).unwrap()),
+    )
+    .unwrap();
+    auto.turns
+        .send(server::TurnEvent {
+            session: kid.into(),
+            running: true,
+        })
+        .unwrap();
 
     // A plain session after both: built.
     let d = w.daemon().await;
     let plain = prompted(&w, &d, None, "say hello").await;
     let deadline = Instant::now() + Duration::from_secs(10);
     while auto.built(&plain).is_empty() || auto.checks.load(Ordering::SeqCst) < 3 {
-        assert!(Instant::now() < deadline, "the plain session was never built, or the others never checked");
+        assert!(
+            Instant::now() < deadline,
+            "the plain session was never built, or the others never checked"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     // Their checks have begun; what is left of them is a log line and a few stats.
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(auto.built(&out).is_empty(), "an opted-out directory's session is never built");
-    assert!(auto.built(kid).is_empty(), "a child's session is never built");
+    assert!(
+        auto.built(&out).is_empty(),
+        "an opted-out directory's session is never built"
+    );
+    assert!(
+        auto.built(kid).is_empty(),
+        "a child's session is never built"
+    );
     assert!(!auto.bridged.lock().unwrap().contains(&out));
     auto.stop(Duration::from_secs(10)).await;
 }
@@ -3478,12 +6181,17 @@ async fn r_sync_3_a_child_session_and_an_opted_out_directory_are_never_built() {
 /// does not answer with the session (404: it never heard of it).
 async fn leased(w: &World, session: &str) -> Result<bool, u16> {
     let (api, id) = (w.client(), session.to_string());
-    tokio::task::spawn_blocking(move || api.show_sync_session(&id)).await.unwrap().map(|s| s.lease.is_some()).map_err(|e| e.status)
+    tokio::task::spawn_blocking(move || api.show_sync_session(&id))
+        .await
+        .unwrap()
+        .map(|s| s.lease.is_some())
+        .map_err(|e| e.status)
 }
 
 /// Waits until `session` is bridged and leased, or panics at `by`.
 async fn taken_up(w: &World, auto: &Auto, session: &str, by: Instant) {
-    while !(auto.bridged.lock().unwrap().contains(session) && leased(w, session).await == Ok(true)) {
+    while !(auto.bridged.lock().unwrap().contains(session) && leased(w, session).await == Ok(true))
+    {
         assert!(Instant::now() < by, "{session} was never taken up");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -3497,7 +6205,11 @@ async fn let_go(w: &World, auto: &Auto, session: &str, by: Instant) -> Instant {
         if lease == Ok(false) && !auto.bridged.lock().unwrap().contains(session) {
             return Instant::now();
         }
-        assert!(Instant::now() < by, "{session} was never let go: lease {lease:?}, bridged {:?}", auto.bridged.lock().unwrap());
+        assert!(
+            Instant::now() < by,
+            "{session} was never let go: lease {lease:?}, bridged {:?}",
+            auto.bridged.lock().unwrap()
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
@@ -3529,10 +6241,24 @@ async fn r_sync_3_an_opted_out_session_reaches_neither_the_registry_nor_the_rela
     prompted(&w, &d, Some(&session), "say it again").await;
     checked(&auto, 2).await;
     assert!(auto.built(&session).is_empty(), "never built");
-    let named: Vec<String> = w.reg_log.lock().unwrap().iter().filter(|(line, _)| line.contains(&session)).map(|(line, _)| line.clone()).collect();
-    assert!(named.is_empty(), "no registry request names the session: {named:?}");
+    let named: Vec<String> = w
+        .reg_log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(line, _)| line.contains(&session))
+        .map(|(line, _)| line.clone())
+        .collect();
+    assert!(
+        named.is_empty(),
+        "no registry request names the session: {named:?}"
+    );
     assert_eq!(w.a_conns.load(Ordering::SeqCst), 0, "no relay connection");
-    assert_eq!(leased(&w, &session).await, Err(404), "the registry never heard of it");
+    assert_eq!(
+        leased(&w, &session).await,
+        Err(404),
+        "the registry never heard of it"
+    );
     auto.stop(Duration::from_secs(10)).await;
 }
 
@@ -3546,13 +6272,23 @@ async fn r_sync_3_an_opted_out_session_reaches_neither_the_registry_nor_the_rela
 async fn r_sync_3_an_idle_bridge_lets_go_and_the_next_prompt_takes_it_up_again() {
     let w = World::new("auto-idle");
     let a = w.device("machine-a");
-    let mut auto = w.auto_with(&a, AutoOpts { idle: Some(Duration::from_secs(2)), ..AutoOpts::default() });
+    let mut auto = w.auto_with(
+        &a,
+        AutoOpts {
+            idle: Some(Duration::from_secs(2)),
+            ..AutoOpts::default()
+        },
+    );
     let d = w.daemon().await;
     let session = prompted(&w, &d, None, "say hello").await;
     let ended = Instant::now();
     w.synced(&session).await;
     let gone = let_go(&w, &auto, &session, ended + Duration::from_secs(5)).await;
-    assert!(gone - ended >= Duration::from_millis(1500), "not before the window: {:?}", gone - ended);
+    assert!(
+        gone - ended >= Duration::from_millis(1500),
+        "not before the window: {:?}",
+        gone - ended
+    );
     println!("R-SYNC-3 let go {:?} after its turn ended", gone - ended);
     assert!(auto.bridged.lock().unwrap().is_empty());
 
@@ -3568,14 +6304,29 @@ async fn r_sync_3_an_idle_bridge_lets_go_and_the_next_prompt_takes_it_up_again()
     let started = Instant::now();
     taken_up(&w, &auto, &session, started + Duration::from_secs(10)).await;
     while !long.is_finished() {
-        assert!(auto.bridged.lock().unwrap().contains(&session), "let go mid-turn, {:?} into it", started.elapsed());
+        assert!(
+            auto.bridged.lock().unwrap().contains(&session),
+            "let go mid-turn, {:?} into it",
+            started.elapsed()
+        );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     long.await.unwrap();
     let ran = started.elapsed();
-    assert!(ran > Duration::from_secs(3), "the turn outlasted the window: {ran:?}");
-    assert_eq!(leased(&w, &session).await, Ok(true), "held as the long turn ended");
-    assert_eq!(auto.built(&session).len(), 2, "taken up once more, by the prompt");
+    assert!(
+        ran > Duration::from_secs(3),
+        "the turn outlasted the window: {ran:?}"
+    );
+    assert_eq!(
+        leased(&w, &session).await,
+        Ok(true),
+        "held as the long turn ended"
+    );
+    assert_eq!(
+        auto.built(&session).len(),
+        2,
+        "taken up once more, by the prompt"
+    );
     let_go(&w, &auto, &session, Instant::now() + Duration::from_secs(5)).await;
     auto.stop(Duration::from_secs(10)).await;
 }
@@ -3600,7 +6351,11 @@ async fn r_sync_3_a_directory_opted_out_while_bridged_stops_and_releases() {
     let checks = auto.checks.load(Ordering::SeqCst);
     prompted(&w, &d, Some(&session), "say it once more").await;
     checked(&auto, checks + 1).await;
-    assert_eq!(auto.built(&session).len(), 1, "not bridged again while the opt-out stands");
+    assert_eq!(
+        auto.built(&session).len(),
+        1,
+        "not bridged again while the opt-out stands"
+    );
     assert_eq!(leased(&w, &session).await, Ok(false));
     auto.stop(Duration::from_secs(10)).await;
 }
@@ -3613,9 +6368,18 @@ async fn r_sync_3_sync_turned_off_while_bridged_stops_every_bridge() {
     let w = World::new("auto-off");
     let a = w.device("machine-a");
     let on = Arc::new(AtomicBool::new(true));
-    let mut auto = w.auto_with(&a, AutoOpts { on: on.clone(), ..AutoOpts::default() });
+    let mut auto = w.auto_with(
+        &a,
+        AutoOpts {
+            on: on.clone(),
+            ..AutoOpts::default()
+        },
+    );
     let d = w.daemon().await;
-    let (x, y) = (prompted(&w, &d, None, "say hello").await, prompted(&w, &d, None, "say hello").await);
+    let (x, y) = (
+        prompted(&w, &d, None, "say hello").await,
+        prompted(&w, &d, None, "say hello").await,
+    );
     w.synced(&x).await;
     w.synced(&y).await;
     on.store(false, Ordering::SeqCst);
@@ -3626,7 +6390,11 @@ async fn r_sync_3_sync_turned_off_while_bridged_stops_every_bridge() {
     let checks = auto.checks.load(Ordering::SeqCst);
     prompted(&w, &d, Some(&y), "say it again").await;
     checked(&auto, checks + 1).await;
-    assert_eq!((auto.built(&x).len(), auto.built(&y).len()), (1, 1), "neither bridged again while off");
+    assert_eq!(
+        (auto.built(&x).len(), auto.built(&y).len()),
+        (1, 1),
+        "neither bridged again while off"
+    );
     assert!(auto.bridged.lock().unwrap().is_empty());
     auto.stop(Duration::from_secs(10)).await;
 }
@@ -3639,20 +6407,39 @@ async fn r_sync_3_sync_turned_off_while_bridged_stops_every_bridge() {
 async fn r_sync_3_a_session_a_device_watches_is_not_let_go_at_its_idle_deadline() {
     let w = World::new("auto-watched");
     let (a, b) = (w.device("machine-a"), w.device("machine-b"));
-    let mut auto = w.auto_with(&a, AutoOpts { idle: Some(Duration::from_secs(1)), ..AutoOpts::default() });
+    let mut auto = w.auto_with(
+        &a,
+        AutoOpts {
+            idle: Some(Duration::from_secs(1)),
+            ..AutoOpts::default()
+        },
+    );
     let d = w.daemon().await;
     let session = prompted(&w, &d, None, "say hello").await;
     w.synced(&session).await;
     let mut v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
     let mut frames = Vec::new();
-    until(&mut v, Duration::from_secs(10), &mut frames, |u| matches!(u, viewer::Update::Host(true))).await;
+    until(&mut v, Duration::from_secs(10), &mut frames, |u| {
+        matches!(u, viewer::Update::Host(true))
+    })
+    .await;
     // Let go before B came, B's coming takes it up again: either way it is
     // held from here.
-    taken_up(&w, &auto, &session, Instant::now() + Duration::from_secs(10)).await;
+    taken_up(
+        &w,
+        &auto,
+        &session,
+        Instant::now() + Duration::from_secs(10),
+    )
+    .await;
     let builds = auto.built(&session).len();
     let watched = Instant::now();
     while watched.elapsed() < Duration::from_secs(4) {
-        assert!(auto.bridged.lock().unwrap().contains(&session), "let go {:?} into B's watch", watched.elapsed());
+        assert!(
+            auto.bridged.lock().unwrap().contains(&session),
+            "let go {:?} into B's watch",
+            watched.elapsed()
+        );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert_eq!(leased(&w, &session).await, Ok(true), "held while B watched");
@@ -3661,15 +6448,27 @@ async fn r_sync_3_a_session_a_device_watches_is_not_let_go_at_its_idle_deadline(
     drop(v);
     let left = Instant::now();
     let gone = let_go(&w, &auto, &session, left + Duration::from_secs(9)).await;
-    assert!(gone - left >= Duration::from_millis(800), "a whole window after B left: {:?}", gone - left);
+    assert!(
+        gone - left >= Duration::from_millis(800),
+        "a whole window after B left: {:?}",
+        gone - left
+    );
     println!("R-SYNC-3 let go {:?} after B left", gone - left);
     auto.stop(Duration::from_secs(10)).await;
 }
 
 /// The turns `session`'s log on A holds.
 fn turns_logged(w: &World, session: &str) -> usize {
-    let log = std::fs::read_to_string(log::sessions_dir(&w.env()).unwrap().join(session).join(log::EVENTS_FILE)).unwrap();
-    log.lines().filter(|l| l.contains("\"turn.started\"")).count()
+    let log = std::fs::read_to_string(
+        log::sessions_dir(&w.env())
+            .unwrap()
+            .join(session)
+            .join(log::EVENTS_FILE),
+    )
+    .unwrap();
+    log.lines()
+        .filter(|l| l.contains("\"turn.started\""))
+        .count()
 }
 
 /// R-HAND-4, R-SYNC-3 (ticket 116): a session let go as idle keeps its
@@ -3684,7 +6483,13 @@ async fn r_hand_4_a_prompt_from_b_takes_a_session_let_go_up_again_and_is_answere
     let (a, b) = (w.device("machine-a"), w.device("machine-b"));
     // The window as long as the bridge woken needs to take the lease up,
     // join the relay and see B's hello, with room to spare.
-    let mut auto = w.auto_with(&a, AutoOpts { idle: Some(Duration::from_secs(3)), ..AutoOpts::default() });
+    let mut auto = w.auto_with(
+        &a,
+        AutoOpts {
+            idle: Some(Duration::from_secs(3)),
+            ..AutoOpts::default()
+        },
+    );
     let d = w.daemon().await;
     let session = prompted(&w, &d, None, "say hello").await;
     let ended = Instant::now();
@@ -3694,20 +6499,40 @@ async fn r_hand_4_a_prompt_from_b_takes_a_session_let_go_up_again_and_is_answere
 
     let mut v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
     let sent = Instant::now();
-    v.commands.send(w.prompt(Some(&session), "asked from B once A had let it go")).unwrap();
+    v.commands
+        .send(w.prompt(Some(&session), "asked from B once A had let it go"))
+        .unwrap();
     let mut frames = Vec::new();
     until(&mut v, Duration::from_secs(20), &mut frames, result_of).await;
-    println!("R-HAND-4 B's prompt answered {:?} after it was sent", sent.elapsed());
+    println!(
+        "R-HAND-4 B's prompt answered {:?} after it was sent",
+        sent.elapsed()
+    );
     assert_eq!(auto.built(&session).len(), 2, "taken up again by B, once");
-    let log = std::fs::read_to_string(log::sessions_dir(&w.env()).unwrap().join(&session).join(log::EVENTS_FILE)).unwrap();
-    assert!(log.contains("asked from B once A had let it go"), "B's prompt ran on A");
+    let log = std::fs::read_to_string(
+        log::sessions_dir(&w.env())
+            .unwrap()
+            .join(&session)
+            .join(log::EVENTS_FILE),
+    )
+    .unwrap();
+    assert!(
+        log.contains("asked from B once A had let it go"),
+        "B's prompt ran on A"
+    );
     assert_eq!(turns_logged(&w, &session), 2, "and once");
     assert_eq!(leased(&w, &session).await, Ok(true));
 
     drop(v);
     let_go(&w, &auto, &session, Instant::now() + Duration::from_secs(9)).await;
     let v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
-    taken_up(&w, &auto, &session, Instant::now() + Duration::from_secs(10)).await;
+    taken_up(
+        &w,
+        &auto,
+        &session,
+        Instant::now() + Duration::from_secs(10),
+    )
+    .await;
     assert_eq!(auto.built(&session).len(), 3);
     drop(v);
     auto.stop(Duration::from_secs(10)).await;
@@ -3722,7 +6547,13 @@ async fn r_hand_4_a_prompt_from_b_takes_a_session_let_go_up_again_and_is_answere
 async fn r_sync_3_a_session_opted_out_once_let_go_is_never_brought_back_by_a_viewer() {
     let w = World::new("auto-wake-out");
     let (a, b) = (w.device("machine-a"), w.device("machine-b"));
-    let mut auto = w.auto_with(&a, AutoOpts { idle: Some(Duration::from_secs(2)), ..AutoOpts::default() });
+    let mut auto = w.auto_with(
+        &a,
+        AutoOpts {
+            idle: Some(Duration::from_secs(2)),
+            ..AutoOpts::default()
+        },
+    );
     let d = w.daemon().await;
     let session = prompted(&w, &d, None, "say hello").await;
     let ended = Instant::now();
@@ -3733,10 +6564,15 @@ async fn r_sync_3_a_session_opted_out_once_let_go_is_never_brought_back_by_a_vie
 
     let checks = auto.checks.load(Ordering::SeqCst);
     let mut v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
-    v.commands.send(w.prompt(Some(&session), "asked of a session opted out")).unwrap();
+    v.commands
+        .send(w.prompt(Some(&session), "asked of a session opted out"))
+        .unwrap();
     checked(&auto, checks + 1).await;
     let mut frames = Vec::new();
-    until(&mut v, Duration::from_secs(10), &mut frames, |u| matches!(u, viewer::Update::Host(false))).await;
+    until(&mut v, Duration::from_secs(10), &mut frames, |u| {
+        matches!(u, viewer::Update::Host(false))
+    })
+    .await;
     assert_eq!(auto.built(&session).len(), 1, "never built again");
     assert!(auto.bridged.lock().unwrap().is_empty());
     assert_eq!(leased(&w, &session).await, Ok(false), "never leased again");
@@ -3756,7 +6592,15 @@ async fn r_sync_3_sync_turned_off_lets_a_parked_session_off_the_relay() {
     let w = World::new("auto-park-off");
     let (a, b) = (w.device("machine-a"), w.device("machine-b"));
     let on = Arc::new(AtomicBool::new(true));
-    let mut auto = w.auto_with(&a, AutoOpts { idle: Some(Duration::from_secs(2)), on: on.clone(), parked_recheck: Duration::from_secs(1), ..AutoOpts::default() });
+    let mut auto = w.auto_with(
+        &a,
+        AutoOpts {
+            idle: Some(Duration::from_secs(2)),
+            on: on.clone(),
+            parked_recheck: Duration::from_secs(1),
+            ..AutoOpts::default()
+        },
+    );
     let d = w.daemon().await;
     let session = prompted(&w, &d, None, "say hello").await;
     let ended = Instant::now();
@@ -3766,23 +6610,36 @@ async fn r_sync_3_sync_turned_off_lets_a_parked_session_off_the_relay() {
     let checks = auto.checks.load(Ordering::SeqCst);
     let deadline = Instant::now() + gruntas_harness::sync::PING + Duration::from_secs(5);
     while auto.checks.load(Ordering::SeqCst) == checks {
-        assert!(Instant::now() < deadline, "the policy was never read again while the session was parked");
+        assert!(
+            Instant::now() < deadline,
+            "the policy was never read again while the session was parked"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     // The parked link let go by that read, with no viewer near: A has no
     // connection to its relay left.
     let deadline = Instant::now() + Duration::from_secs(5);
     while w.a_live.load(Ordering::SeqCst) > 0 {
-        assert!(Instant::now() < deadline, "the parked link stayed on the relay with sync off");
+        assert!(
+            Instant::now() < deadline,
+            "the parked link stayed on the relay with sync off"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let read = auto.checks.load(Ordering::SeqCst);
     let mut v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
     let mut frames = Vec::new();
-    until(&mut v, Duration::from_secs(10), &mut frames, |u| matches!(u, viewer::Update::Host(false))).await;
+    until(&mut v, Duration::from_secs(10), &mut frames, |u| {
+        matches!(u, viewer::Update::Host(false))
+    })
+    .await;
     // A wake's check is asked for after its link has gone: a moment for one.
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(auto.checks.load(Ordering::SeqCst), read, "B woke nothing: the link was let go by the policy read");
+    assert_eq!(
+        auto.checks.load(Ordering::SeqCst),
+        read,
+        "B woke nothing: the link was let go by the policy read"
+    );
     assert_eq!(auto.built(&session).len(), 1, "never built again");
     assert_eq!(leased(&w, &session).await, Ok(false));
     drop(v);
@@ -3798,21 +6655,50 @@ async fn r_sync_3_sync_turned_off_stops_a_session_a_device_watches() {
     let w = World::new("auto-watch-off");
     let (a, b) = (w.device("machine-a"), w.device("machine-b"));
     let on = Arc::new(AtomicBool::new(true));
-    let mut auto = w.auto_with(&a, AutoOpts { idle: Some(Duration::from_secs(3)), on: on.clone(), parked_recheck: Duration::from_secs(1), ..AutoOpts::default() });
+    let mut auto = w.auto_with(
+        &a,
+        AutoOpts {
+            idle: Some(Duration::from_secs(3)),
+            on: on.clone(),
+            parked_recheck: Duration::from_secs(1),
+            ..AutoOpts::default()
+        },
+    );
     let d = w.daemon().await;
     let session = prompted(&w, &d, None, "say hello").await;
     w.synced(&session).await;
     let mut v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
     let mut frames = Vec::new();
-    until(&mut v, Duration::from_secs(10), &mut frames, |u| matches!(u, viewer::Update::Host(true))).await;
-    taken_up(&w, &auto, &session, Instant::now() + Duration::from_secs(10)).await;
+    until(&mut v, Duration::from_secs(10), &mut frames, |u| {
+        matches!(u, viewer::Update::Host(true))
+    })
+    .await;
+    taken_up(
+        &w,
+        &auto,
+        &session,
+        Instant::now() + Duration::from_secs(10),
+    )
+    .await;
     on.store(false, Ordering::SeqCst);
     let off = Instant::now();
-    let_go(&w, &auto, &session, off + gruntas_harness::sync::PING + Duration::from_secs(5)).await;
-    println!("R-SYNC-3 a watched session stopped {:?} after sync was turned off", off.elapsed());
+    let_go(
+        &w,
+        &auto,
+        &session,
+        off + gruntas_harness::sync::PING + Duration::from_secs(5),
+    )
+    .await;
+    println!(
+        "R-SYNC-3 a watched session stopped {:?} after sync was turned off",
+        off.elapsed()
+    );
     let deadline = Instant::now() + Duration::from_secs(5);
     while w.a_live.load(Ordering::SeqCst) > 0 {
-        assert!(Instant::now() < deadline, "its relay link stayed, parked, with sync off");
+        assert!(
+            Instant::now() < deadline,
+            "its relay link stayed, parked, with sync off"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     drop(v);
@@ -3829,7 +6715,13 @@ async fn r_sync_2_a_manual_host_keeps_its_lease_and_auto_sync_stays_off_it() {
     let w = World::new("auto-manual");
     let (a, b) = (w.device("machine-a"), w.device("machine-b"));
     let on = Arc::new(AtomicBool::new(false));
-    let mut auto = w.auto_with(&a, AutoOpts { on: on.clone(), ..AutoOpts::default() });
+    let mut auto = w.auto_with(
+        &a,
+        AutoOpts {
+            on: on.clone(),
+            ..AutoOpts::default()
+        },
+    );
     let d = w.daemon().await;
     // The session made with automatic sync off, then hosted by hand.
     let session = prompted(&w, &d, None, "say hello").await;
@@ -3837,13 +6729,25 @@ async fn r_sync_2_a_manual_host_keeps_its_lease_and_auto_sync_stays_off_it() {
     assert!(auto.built(&session).is_empty());
     let (stop, _cp, manual) = w.bridge(&a, &session, w.daemon().await);
     w.synced(&session).await;
-    let fences = || w.reg_log.lock().unwrap().iter().filter_map(|(_, f)| *f).collect::<Vec<u64>>();
-    let held = *fences().last().expect("the manual bridge's lease named its fence");
+    let fences = || {
+        w.reg_log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(_, f)| *f)
+            .collect::<Vec<u64>>()
+    };
+    let held = *fences()
+        .last()
+        .expect("the manual bridge's lease named its fence");
     on.store(true, Ordering::SeqCst);
 
     let mut v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
     let mut frames = Vec::new();
-    until(&mut v, Duration::from_secs(10), &mut frames, |u| matches!(u, viewer::Update::Host(true))).await;
+    until(&mut v, Duration::from_secs(10), &mut frames, |u| {
+        matches!(u, viewer::Update::Host(true))
+    })
+    .await;
     let t0 = Instant::now();
     for text in ["say it again", "say it once more"] {
         let turn = {
@@ -3865,13 +6769,24 @@ async fn r_sync_2_a_manual_host_keeps_its_lease_and_auto_sync_stays_off_it() {
     // The supervisor's one try has been refused by now.
     let deadline = Instant::now() + Duration::from_secs(10);
     while auto.built(&session).is_empty() || auto.bridged.lock().unwrap().contains(&session) {
-        assert!(Instant::now() < deadline, "the supervisor never tried, or its try never ended");
+        assert!(
+            Instant::now() < deadline,
+            "the supervisor never tried, or its try never ended"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(t0.elapsed() < auto::LEASE_HELD_WAIT);
-    assert_eq!(auto.built(&session).len(), 1, "build called once in a minute");
-    assert!(fences().iter().all(|f| *f == held), "the fence never moved from {held}: {:?}", fences());
+    assert_eq!(
+        auto.built(&session).len(),
+        1,
+        "build called once in a minute"
+    );
+    assert!(
+        fences().iter().all(|f| *f == held),
+        "the fence never moved from {held}: {:?}",
+        fences()
+    );
     assert!(!manual.is_finished(), "the manual bridge still runs");
     assert_eq!(leased(&w, &session).await, Ok(true));
     stop.send(true).unwrap();
@@ -3890,7 +6805,14 @@ async fn r_sync_1_a_free_workspace_stops_auto_sync_for_an_hour() {
     let a = w.device("machine-a");
     let pause = Duration::from_secs(6);
     let refuse = ("sync_requires_paid_plan".to_string(), "syncing sessions between devices needs a paid plan — run `gruntas billing` to choose one for this workspace".to_string());
-    let mut auto = w.auto_with(&a, AutoOpts { refuse: Some(refuse), paid_pause: pause, ..AutoOpts::default() });
+    let mut auto = w.auto_with(
+        &a,
+        AutoOpts {
+            refuse: Some(refuse),
+            paid_pause: pause,
+            ..AutoOpts::default()
+        },
+    );
     let d = w.daemon().await;
     let first = prompted(&w, &d, None, "say hello").await;
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -3905,13 +6827,23 @@ async fn r_sync_1_a_free_workspace_stops_auto_sync_for_an_hour() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(refused.elapsed() < pause, "the test ran past its pause");
     assert_eq!(auto.built.lock().unwrap().len(), 1, "no build while paused");
-    assert_eq!(w.a_conns.load(Ordering::SeqCst), 0, "nothing sent to the relay");
+    assert_eq!(
+        w.a_conns.load(Ordering::SeqCst),
+        0,
+        "nothing sent to the relay"
+    );
 
-    tokio::time::sleep((refused + pause).saturating_duration_since(Instant::now()) + Duration::from_millis(500)).await;
+    tokio::time::sleep(
+        (refused + pause).saturating_duration_since(Instant::now()) + Duration::from_millis(500),
+    )
+    .await;
     prompted(&w, &d, Some(&other), "say it again").await;
     let deadline = Instant::now() + Duration::from_secs(10);
     while auto.built(&other).is_empty() {
-        assert!(Instant::now() < deadline, "the next turn after the pause never asked again");
+        assert!(
+            Instant::now() < deadline,
+            "the next turn after the pause never asked again"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     auto.stop(Duration::from_secs(10)).await;
@@ -3925,7 +6857,11 @@ async fn r_sync_1_a_free_workspace_stops_auto_sync_for_an_hour() {
 #[tokio::test]
 async fn r_sync_17_a_third_free_machine_stays_a_viewer_and_auto_sync_does_not_pause() {
     let w = World::free("auto-limit");
-    let (a, b, c) = (w.device("machine-a"), w.device("machine-b"), w.device("machine-c"));
+    let (a, b, c) = (
+        w.device("machine-a"),
+        w.device("machine-b"),
+        w.device("machine-c"),
+    );
     w.hosted(&a, "01a0ec7b-5555-7000-8000-000000000001");
     w.hosted(&b, "01a0ec7b-5555-7000-8000-000000000002");
     let mut auto = w.auto_with(&c, AutoOpts::default());
@@ -3939,19 +6875,44 @@ async fn r_sync_17_a_third_free_machine_stays_a_viewer_and_auto_sync_does_not_pa
     let other = prompted(&w, &d, None, "say hello").await;
     let deadline = Instant::now() + Duration::from_secs(10);
     while auto.built(&other).is_empty() {
-        assert!(Instant::now() < deadline, "the next session's turn was never built: sync paused");
+        assert!(
+            Instant::now() < deadline,
+            "the next session's turn was never built: sync paused"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!((leased(&w, &first).await, leased(&w, &other).await), (Ok(false), Ok(false)), "machine C hosts neither");
+    assert_eq!(
+        (leased(&w, &first).await, leased(&w, &other).await),
+        (Ok(false), Ok(false)),
+        "machine C hosts neither"
+    );
     assert!(auto.bridged.lock().unwrap().is_empty());
 
     // What the registry says, and C still a viewer of A's session.
     let (api, dev) = (w.as_device(&c), c.key.id().to_string());
-    let (refused, viewer) = tokio::task::spawn_blocking(move || (api.acquire_lease(&first, &dev, 60, "development").unwrap_err(), api.relay_ticket("01a0ec7b-5555-7000-8000-000000000001", &dev, "development"))).await.unwrap();
-    assert_eq!((refused.code().as_str(), refused.status), ("sync_machine_limit", 402), "{refused:?}");
-    assert_eq!(refused.fix(), "Free syncs sessions from two machines, and this would be a third (machine-b, machine-a). You can still follow from here, or run gruntas billing to upgrade.");
-    assert_eq!(refused.body["details"]["machines"], serde_json::json!(["machine-b", "machine-a"]));
+    let (refused, viewer) = tokio::task::spawn_blocking(move || {
+        (
+            api.acquire_lease(&first, &dev, 60, "development")
+                .unwrap_err(),
+            api.relay_ticket("01a0ec7b-5555-7000-8000-000000000001", &dev, "development"),
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        (refused.code().as_str(), refused.status),
+        ("sync_machine_limit", 402),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.fix(),
+        "Free syncs sessions from two machines, and this would be a third (machine-b, machine-a). You can still follow from here, or run gruntas billing to upgrade."
+    );
+    assert_eq!(
+        refused.body["details"]["machines"],
+        serde_json::json!(["machine-b", "machine-a"])
+    );
     assert!(viewer.is_ok(), "C follows A's session: {viewer:?}");
     auto.stop(Duration::from_secs(10)).await;
 }
@@ -3962,7 +6923,11 @@ async fn r_sync_17_a_third_free_machine_stays_a_viewer_and_auto_sync_does_not_pa
 #[tokio::test]
 async fn r_sync_17_a_handoff_to_a_machine_over_the_limit_leaves_the_session_on_its_host() {
     let w = World::free("handoff-limit");
-    let (a, b, c) = (w.device("machine-a"), w.device("machine-b"), w.device("machine-c"));
+    let (a, b, c) = (
+        w.device("machine-a"),
+        w.device("machine-b"),
+        w.device("machine-c"),
+    );
     init_repo(&w.repo());
     w.hosted(&b, "01a0ec7b-5555-7000-8000-000000000003");
     let (_d, session) = first_turn(&w).await;
@@ -3970,15 +6935,51 @@ async fn r_sync_17_a_handoff_to_a_machine_over_the_limit_leaves_the_session_on_i
     w.synced(&session).await;
     let mut frames = Vec::new();
     let mut cv = viewer::attach(w.viewer(&c, &session)).await.unwrap();
-    until(&mut cv, Duration::from_secs(10), &mut frames, |u| matches!(u, viewer::Update::Host(true))).await;
+    until(&mut cv, Duration::from_secs(10), &mut frames, |u| {
+        matches!(u, viewer::Update::Host(true))
+    })
+    .await;
     cv.handoff.send(()).unwrap();
-    let got = until(&mut cv, Duration::from_secs(30), &mut frames, |u| matches!(u, viewer::Update::Handoff(_))).await;
-    let refused = got.into_iter().find_map(|u| if let viewer::Update::Handoff(r) = u { Some(r) } else { None }).unwrap().expect_err("refused");
-    assert!(refused.starts_with(&format!("{}machine-c: Free syncs sessions from two machines, and this would be a third (", host::MOVE_REFUSED)), "{refused}");
-    assert!(refused.contains("machine-a") && refused.contains("machine-b") && refused.ends_with("or run gruntas billing to upgrade."), "{refused}");
+    let got = until(&mut cv, Duration::from_secs(30), &mut frames, |u| {
+        matches!(u, viewer::Update::Handoff(_))
+    })
+    .await;
+    let refused = got
+        .into_iter()
+        .find_map(|u| {
+            if let viewer::Update::Handoff(r) = u {
+                Some(r)
+            } else {
+                None
+            }
+        })
+        .unwrap()
+        .expect_err("refused");
+    assert!(
+        refused.starts_with(&format!(
+            "{}machine-c: Free syncs sessions from two machines, and this would be a third (",
+            host::MOVE_REFUSED
+        )),
+        "{refused}"
+    );
+    assert!(
+        refused.contains("machine-a")
+            && refused.contains("machine-b")
+            && refused.ends_with("or run gruntas billing to upgrade."),
+        "{refused}"
+    );
     let (api, id) = (w.client(), session.clone());
-    let lease = tokio::task::spawn_blocking(move || api.show_sync_session(&id)).await.unwrap().unwrap().lease.expect("leased");
-    assert_eq!(lease.device, a.key.id().to_string(), "the session stays on A");
+    let lease = tokio::task::spawn_blocking(move || api.show_sync_session(&id))
+        .await
+        .unwrap()
+        .unwrap()
+        .lease
+        .expect("leased");
+    assert_eq!(
+        lease.device,
+        a.key.id().to_string(),
+        "the session stays on A"
+    );
     assert!(!bridge.is_finished(), "A's bridge carries on");
 }
 
@@ -3997,13 +6998,39 @@ async fn r_sync_15_a_free_log_whose_start_expired_reads_from_the_first_chunk_hel
     let api = w.as_device(&a);
     let raw = gruntas_harness::daemon::ws::uuid(id);
     let key = SessionKeys::from(SessionKey::generate());
-    let wrapped = e2e::hex(&e2e::seal_session_keys(&key, &raw, &w.keys(), w.chain().generation()).unwrap());
-    let sig = session_record::sign(&raw, &e2e::unhex(&wrapped).unwrap(), session_record::SEAL_USER, w.keys().newest(), &a.signing).unwrap();
-    api.put_sync_session(id, &wrapped, Some((&e2e::hex(&sig), &a.key.id().to_string())), None, None).unwrap();
+    let wrapped =
+        e2e::hex(&e2e::seal_session_keys(&key, &raw, &w.keys(), w.chain().generation()).unwrap());
+    let sig = session_record::sign(
+        &raw,
+        &e2e::unhex(&wrapped).unwrap(),
+        session_record::SEAL_USER,
+        w.keys().newest(),
+        &a.signing,
+    )
+    .unwrap();
+    api.put_sync_session(
+        id,
+        &wrapped,
+        Some((&e2e::hex(&sig), &a.key.id().to_string())),
+        None,
+        None,
+    )
+    .unwrap();
     let write = |events: std::ops::RangeInclusive<u32>, checkpoint: bool| {
-        let lease = api.acquire_lease(id, &a.key.id().to_string(), 60, "development").unwrap();
-        let index = store::open_index(&key, id, &api.show_sync_session(id).unwrap().sealed_index).unwrap();
-        let mut writer = Writer::take_up(api.clone(), key.clone(), id, wrapped.clone(), index, lease.fence).unwrap();
+        let lease = api
+            .acquire_lease(id, &a.key.id().to_string(), 60, "development")
+            .unwrap();
+        let index =
+            store::open_index(&key, id, &api.show_sync_session(id).unwrap().sealed_index).unwrap();
+        let mut writer = Writer::take_up(
+            api.clone(),
+            key.clone(),
+            id,
+            wrapped.clone(),
+            index,
+            lease.fence,
+        )
+        .unwrap();
         if checkpoint {
             writer.checkpoint(None, &lease.token).unwrap();
         }
@@ -4016,7 +7043,8 @@ async fn r_sync_15_a_free_log_whose_start_expired_reads_from_the_first_chunk_hel
     // Eight days ago: a checkpoint (chunk 0) and two chunks of events; six
     // days ago, chunk 3.
     let day = Duration::from_secs(86400);
-    w.skew.fetch_sub((day * 8).as_millis() as i64, Ordering::SeqCst);
+    w.skew
+        .fetch_sub((day * 8).as_millis() as i64, Ordering::SeqCst);
     write(1..=2, true);
     w.advance(day * 2);
     write(3..=3, false);
@@ -4024,42 +7052,99 @@ async fn r_sync_15_a_free_log_whose_start_expired_reads_from_the_first_chunk_hel
     w.advance(day * 6);
     write(4..=4, false);
 
-    let index = store::open_index(&key, id, &api.show_sync_session(id).unwrap().sealed_index).unwrap();
-    assert_eq!(index.checkpoint.map(|m| m.index), Some(0), "the index still names the expired checkpoint");
+    let index =
+        store::open_index(&key, id, &api.show_sync_session(id).unwrap().sealed_index).unwrap();
+    assert_eq!(
+        index.checkpoint.map(|m| m.index),
+        Some(0),
+        "the index still names the expired checkpoint"
+    );
     let page = api.list_chunks(id, None, 100).unwrap();
-    assert_eq!((page.first_chunk_index, page.chunks.first().map(|c| c.index)), (Some(3), Some(3)), "chunks 0 to 2 expired");
-    assert_eq!(api.list_chunks(id, Some(3), 100).unwrap().first_chunk_index, Some(3), "the same on every page");
+    assert_eq!(
+        (page.first_chunk_index, page.chunks.first().map(|c| c.index)),
+        (Some(3), Some(3)),
+        "chunks 0 to 2 expired"
+    );
+    assert_eq!(
+        api.list_chunks(id, Some(3), 100).unwrap().first_chunk_index,
+        Some(3),
+        "the same on every page"
+    );
     let b = w.device("machine-b");
-    let mut at = store::attach(&w.as_device(&b), &key, id, index.clone(), None).expect("attached from the first chunk held");
+    let mut at = store::attach(&w.as_device(&b), &key, id, index.clone(), None)
+        .expect("attached from the first chunk held");
     assert!(at.expired);
-    assert_eq!(at.events.iter().map(|e| e["run"].as_str().unwrap()).collect::<Vec<_>>(), ["c3", "c4"]);
+    assert_eq!(
+        at.events
+            .iter()
+            .map(|e| e["run"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["c3", "c4"]
+    );
     assert_eq!(at.head.map(|h| h.index), Some(4));
 
     // A reading that went on from a place never skips: chunks it has not
     // read since are a gap.
     let api_b = w.as_device(&b);
-    assert!(store::catch_up(&api_b, &key, id, &mut at, None).unwrap().is_empty());
-    let mut behind = store::Attached { next: 1, ..at.clone() };
+    assert!(
+        store::catch_up(&api_b, &key, id, &mut at, None)
+            .unwrap()
+            .is_empty()
+    );
+    let mut behind = store::Attached {
+        next: 1,
+        ..at.clone()
+    };
     let e = store::catch_up(&api_b, &key, id, &mut behind, None).unwrap_err();
     assert!(e.rolled_back, "{e:?}");
     // A place this device read to before the expiry: the log now starts
     // after it, refused as any gap.
-    let kept = store::ReadPlace { next: 2, previous: [7; 32], fence: 0, epoch: 0, head: store::Head { index: 1, digest: [7; 32] } };
+    let kept = store::ReadPlace {
+        next: 2,
+        previous: [7; 32],
+        fence: 0,
+        epoch: 0,
+        head: store::Head {
+            index: 1,
+            digest: [7; 32],
+        },
+    };
     let e = store::resume(&api_b, &key, id, index.clone(), kept, None).unwrap_err();
     assert!(e.rolled_back && e.detail.contains("a gap"), "{e:?}");
 
     // An expiry past the head the host vouched for is refused: the
     // registry would choose where reading starts.
-    let vouched = store::Head { index: 1, digest: [0; 32] };
+    let vouched = store::Head {
+        index: 1,
+        digest: [0; 32],
+    };
     let e = store::attach(&api_b, &key, id, index.clone(), Some(vouched)).unwrap_err();
-    assert!(e.rolled_back && e.detail.contains("expired to chunk 3"), "{e:?}");
+    assert!(
+        e.rolled_back && e.detail.contains("expired to chunk 3"),
+        "{e:?}"
+    );
 
     // Every chunk expired: nothing opens, and a host taking the session up
     // writes nothing over it.
     w.advance(day * 8);
-    assert!(store::attach(&api_b, &key, id, index.clone(), None).unwrap_err().rolled_back);
-    let lease = api.acquire_lease(id, &a.key.id().to_string(), 60, "development").unwrap();
-    let Err(refused) = Writer::take_up(api.clone(), key.clone(), id, wrapped.clone(), index, lease.fence) else { panic!("a host wrote over an expired log") };
+    assert!(
+        store::attach(&api_b, &key, id, index.clone(), None)
+            .unwrap_err()
+            .rolled_back
+    );
+    let lease = api
+        .acquire_lease(id, &a.key.id().to_string(), 60, "development")
+        .unwrap();
+    let Err(refused) = Writer::take_up(
+        api.clone(),
+        key.clone(),
+        id,
+        wrapped.clone(),
+        index,
+        lease.fence,
+    ) else {
+        panic!("a host wrote over an expired log")
+    };
     assert!(refused.contains("holds none of its log"), "{refused}");
 }
 
@@ -4076,28 +7161,74 @@ async fn r_sync_15_an_image_pasted_again_keeps_as_long_as_the_chunk_naming_it() 
     let api = w.as_device(&a);
     let raw = gruntas_harness::daemon::ws::uuid(id);
     let key = SessionKeys::from(SessionKey::generate());
-    let wrapped = e2e::hex(&e2e::seal_session_keys(&key, &raw, &w.keys(), w.chain().generation()).unwrap());
-    let sig = session_record::sign(&raw, &e2e::unhex(&wrapped).unwrap(), session_record::SEAL_USER, w.keys().newest(), &a.signing).unwrap();
-    api.put_sync_session(id, &wrapped, Some((&e2e::hex(&sig), &a.key.id().to_string())), None, None).unwrap();
+    let wrapped =
+        e2e::hex(&e2e::seal_session_keys(&key, &raw, &w.keys(), w.chain().generation()).unwrap());
+    let sig = session_record::sign(
+        &raw,
+        &e2e::unhex(&wrapped).unwrap(),
+        session_record::SEAL_USER,
+        w.keys().newest(),
+        &a.signing,
+    )
+    .unwrap();
+    api.put_sync_session(
+        id,
+        &wrapped,
+        Some((&e2e::hex(&sig), &a.key.id().to_string())),
+        None,
+        None,
+    )
+    .unwrap();
     let dir = w.root.join("repasted-session");
     let png: &[u8] = b"\x89PNG\r\n\x1a\n a pasted image";
-    let image = gruntas_harness::images::save(&dir, &[gruntas_harness::images::Decoded { number: 1, media_type: "image/png", bytes: Arc::from(png) }]).unwrap().remove(0);
-    let sha: [u8; 32] = e2e::unhex(image.sha256.as_deref().unwrap()).unwrap().try_into().unwrap();
+    let image = gruntas_harness::images::save(
+        &dir,
+        &[gruntas_harness::images::Decoded {
+            number: 1,
+            media_type: "image/png",
+            bytes: Arc::from(png),
+        }],
+    )
+    .unwrap()
+    .remove(0);
+    let sha: [u8; 32] = e2e::unhex(image.sha256.as_deref().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
     let name = e2e::image_name(&key, &sha);
     let ev = |n: u32, named: bool| {
-        let images = if named { serde_json::json!([image]) } else { serde_json::json!([]) };
+        let images = if named {
+            serde_json::json!([image])
+        } else {
+            serde_json::json!([])
+        };
         serde_json::json!({"id": format!("01a0ec7b-2222-7000-8000-{n:012}"), "sessionId": id, "timeMs": n, "type": "item.completed", "turnId": "t1", "itemId": format!("i{n}"), "item": {"kind": "userText", "text": "[Image #1]", "images": images}})
     };
     // One host all along, its writer kept across a long session, the lease
     // taken again for each write.
     let day = Duration::from_secs(86400);
-    w.skew.fetch_sub((day * 10).as_millis() as i64, Ordering::SeqCst);
-    let lease = api.acquire_lease(id, &a.key.id().to_string(), 60, "development").unwrap();
-    let index = store::open_index(&key, id, &api.show_sync_session(id).unwrap().sealed_index).unwrap();
-    let mut writer = Writer::take_up(api.clone(), key.clone(), id, wrapped.clone(), index, lease.fence).unwrap().with_images(dir.clone());
+    w.skew
+        .fetch_sub((day * 10).as_millis() as i64, Ordering::SeqCst);
+    let lease = api
+        .acquire_lease(id, &a.key.id().to_string(), 60, "development")
+        .unwrap();
+    let index =
+        store::open_index(&key, id, &api.show_sync_session(id).unwrap().sealed_index).unwrap();
+    let mut writer = Writer::take_up(
+        api.clone(),
+        key.clone(),
+        id,
+        wrapped.clone(),
+        index,
+        lease.fence,
+    )
+    .unwrap()
+    .with_images(dir.clone());
     api.release_lease(id, &lease.token).unwrap();
     let mut write = |n: u32, named: bool| {
-        let lease = api.acquire_lease(id, &a.key.id().to_string(), 60, "development").unwrap();
+        let lease = api
+            .acquire_lease(id, &a.key.id().to_string(), 60, "development")
+            .unwrap();
         writer.refence(lease.fence).unwrap();
         writer.push(ev(n, named));
         writer.flush(&lease.token).unwrap();
@@ -4110,7 +7241,10 @@ async fn r_sync_15_an_image_pasted_again_keeps_as_long_as_the_chunk_naming_it() 
     write(2, true);
     // Today the first paste's 7 days are past; the second's are not.
     w.advance(day * 5);
-    assert!(held().is_ok(), "the second paste's declare restarted the image's 7 days");
+    assert!(
+        held().is_ok(),
+        "the second paste's declare restarted the image's 7 days"
+    );
     write(3, false);
     // Six days on the image has expired, not yet swept; the next chunk
     // naming it stores it anew.
@@ -4135,7 +7269,10 @@ impl Auto {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let served = self.daemon.take().expect("a daemon");
-        tokio::task::spawn_blocking(move || served.join()).await.unwrap().expect("server::run returned");
+        tokio::task::spawn_blocking(move || served.join())
+            .await
+            .unwrap()
+            .expect("server::run returned");
         self.stop(gruntas_harness::host::SHUTDOWN_GRACE).await;
     }
 }
@@ -4147,7 +7284,10 @@ fn streams(w: &World) -> Vec<String> {
     let seen = String::from_utf8_lossy(&w.captured()).into_owned();
     let mut found: Vec<String> = Vec::new();
     for (at, _) in seen.match_indices("\"stream\":\"") {
-        let hex: String = seen[at + "\"stream\":\"".len()..].chars().take(32).collect();
+        let hex: String = seen[at + "\"stream\":\"".len()..]
+            .chars()
+            .take(32)
+            .collect();
         if hex.len() == 32 && hex.chars().all(|c| c.is_ascii_hexdigit()) && !found.contains(&hex) {
             found.push(hex);
         }
@@ -4157,11 +7297,19 @@ fn streams(w: &World) -> Vec<String> {
 
 /// Reads B's updates until every event of A's log of `session` is among
 /// `ids`, or panics after `wait`.
-async fn caught_up_with(w: &World, v: &mut viewer::Viewer, session: &str, ids: &mut Vec<String>, wait: Duration) {
+async fn caught_up_with(
+    w: &World,
+    v: &mut viewer::Viewer,
+    session: &str,
+    ids: &mut Vec<String>,
+    wait: Duration,
+) {
     let want = log_ids(w, session);
     let deadline = Instant::now() + wait;
     while want.iter().any(|i| !ids.contains(i)) && Instant::now() < deadline {
-        if let Ok(Some(batch)) = tokio::time::timeout(Duration::from_millis(500), v.updates.recv()).await {
+        if let Ok(Some(batch)) =
+            tokio::time::timeout(Duration::from_millis(500), v.updates.recv()).await
+        {
             ids.extend(batch.iter().flat_map(logged));
         }
     }
@@ -4187,15 +7335,32 @@ async fn r_off_2_a_restarted_daemon_takes_its_sessions_up_again_on_the_next_prom
     w.synced(&session).await;
     let mut v = viewer::attach(w.viewer(&b, &session)).await.unwrap();
     let mut frames = Vec::new();
-    let mut ids: Vec<String> = until(&mut v, Duration::from_secs(10), &mut frames, |u| matches!(u, viewer::Update::Host(true))).await.iter().flat_map(logged).collect();
+    let mut ids: Vec<String> = until(&mut v, Duration::from_secs(10), &mut frames, |u| {
+        matches!(u, viewer::Update::Host(true))
+    })
+    .await
+    .iter()
+    .flat_map(logged)
+    .collect();
     let before = streams(&w);
     assert!(!before.is_empty(), "the relay named the first stream");
 
     auto.stop_daemon(&w, &d).await;
     drop(d);
     // The final sealed batch: B knows the stream ended, not that it was cut.
-    ids.extend(until(&mut v, Duration::from_secs(10), &mut frames, |u| matches!(u, viewer::Update::Host(false))).await.iter().flat_map(logged));
-    assert_eq!(leased(&w, &session).await, Ok(false), "the stopped daemon's bridge gave its lease back");
+    ids.extend(
+        until(&mut v, Duration::from_secs(10), &mut frames, |u| {
+            matches!(u, viewer::Update::Host(false))
+        })
+        .await
+        .iter()
+        .flat_map(logged),
+    );
+    assert_eq!(
+        leased(&w, &session).await,
+        Ok(false),
+        "the stopped daemon's bridge gave its lease back"
+    );
     assert!(auto.bridged.lock().unwrap().is_empty());
 
     // The next daemon, on the same machine, and a prompt typed at A.
@@ -4203,7 +7368,10 @@ async fn r_off_2_a_restarted_daemon_takes_its_sessions_up_again_on_the_next_prom
     let d = w.daemon().await;
     let sent = Instant::now();
     let turn = {
-        let (d, p) = (d.clone(), w.prompt(Some(&session), "a long answer after the restart"));
+        let (d, p) = (
+            d.clone(),
+            w.prompt(Some(&session), "a long answer after the restart"),
+        );
         tokio::spawn(async move {
             let (tx, mut rx) = mpsc::channel(4096);
             tokio::spawn(async move { while rx.recv().await.is_some() {} });
@@ -4212,10 +7380,31 @@ async fn r_off_2_a_restarted_daemon_takes_its_sessions_up_again_on_the_next_prom
     };
     let got = until(&mut v, Duration::from_secs(30), &mut frames, result_of).await;
     ids.extend(got.iter().flat_map(logged));
-    println!("R-OFF-2 B showed the prompt's result {:?} after it was sent to the new daemon", sent.elapsed());
-    assert!(got.iter().any(|u| matches!(u, viewer::Update::Host(true))), "B joined the new host: {got:?}");
-    let text: String = got.iter().filter_map(|u| if let viewer::Update::Line(StreamLine::Live(LiveEvent::ItemDelta { delta, .. })) = u && let gruntas_harness::protocol::Delta::Text { text } = delta { Some(text.clone()) } else { None }).collect();
-    assert!(text.contains("word159 "), "the new turn's answer reached B live: {} chars", text.len());
+    println!(
+        "R-OFF-2 B showed the prompt's result {:?} after it was sent to the new daemon",
+        sent.elapsed()
+    );
+    assert!(
+        got.iter().any(|u| matches!(u, viewer::Update::Host(true))),
+        "B joined the new host: {got:?}"
+    );
+    let text: String = got
+        .iter()
+        .filter_map(|u| {
+            if let viewer::Update::Line(StreamLine::Live(LiveEvent::ItemDelta { delta, .. })) = u
+                && let gruntas_harness::protocol::Delta::Text { text } = delta
+            {
+                Some(text.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert!(
+        text.contains("word159 "),
+        "the new turn's answer reached B live: {} chars",
+        text.len()
+    );
     turn.await.unwrap();
     caught_up_with(&w, &mut v, &session, &mut ids, Duration::from_secs(20)).await;
     let mut once = ids.clone();
@@ -4225,8 +7414,15 @@ async fn r_off_2_a_restarted_daemon_takes_its_sessions_up_again_on_the_next_prom
 
     let after = streams(&w);
     let new: Vec<&String> = after.iter().filter(|s| !before.contains(s)).collect();
-    assert!(!new.is_empty(), "the new daemon's bridge streams on a stream of its own: before {before:?}, after {after:?}");
-    assert_eq!(again.built(&session).len(), 1, "taken up once, by the prompt");
+    assert!(
+        !new.is_empty(),
+        "the new daemon's bridge streams on a stream of its own: before {before:?}, after {after:?}"
+    );
+    assert_eq!(
+        again.built(&session).len(),
+        1,
+        "taken up once, by the prompt"
+    );
     again.stop(Duration::from_secs(10)).await;
     assert_eq!(leased(&w, &session).await, Ok(false));
 }
@@ -4251,33 +7447,56 @@ async fn r_off_2_a_crashed_daemons_leftover_lease_is_waited_out_and_the_session_
     auto.stop_daemon(&w, &d).await;
     drop(d);
     let (api, id, dev) = (w.as_device(&a), session.clone(), a.key.id().to_string());
-    tokio::task::spawn_blocking(move || api.acquire_lease(&id, &dev, 30, "development")).await.unwrap().expect("the crashed daemon's lease");
+    tokio::task::spawn_blocking(move || api.acquire_lease(&id, &dev, 30, "development"))
+        .await
+        .unwrap()
+        .expect("the crashed daemon's lease");
 
     // The wait is three seconds here, not a minute (its default, kept as is);
     // the lease lapses when the registry's clock moves past it, as the
     // crashed daemon's would by then.
     assert_eq!(auto::LEASE_HELD_WAIT, Duration::from_secs(60));
     let wait = Duration::from_secs(3);
-    let mut again = w.auto_with(&a, AutoOpts { lease_held_wait: wait, ..AutoOpts::default() });
+    let mut again = w.auto_with(
+        &a,
+        AutoOpts {
+            lease_held_wait: wait,
+            ..AutoOpts::default()
+        },
+    );
     let d = w.daemon().await;
     let sent = Instant::now();
     prompted(&w, &d, Some(&session), "say it again").await;
     let refused = Instant::now() + Duration::from_secs(30);
     while again.built(&session).is_empty() {
-        assert!(Instant::now() < refused, "the first prompt never tried the session");
+        assert!(
+            Instant::now() < refused,
+            "the first prompt never tried the session"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     // The refusal follows the build at once; the lapse comes well before the
     // one more try, which must find the lease free.
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(!again.bridged.lock().unwrap().contains(&session), "never taken from its holder");
+    assert!(
+        !again.bridged.lock().unwrap().contains(&session),
+        "never taken from its holder"
+    );
     w.advance(Duration::from_secs(30));
     taken_up(&w, &again, &session, sent + wait + Duration::from_secs(30)).await;
     let took = sent.elapsed();
     println!("R-OFF-2 taken up again {took:?} after the prompt, past a crashed daemon's lease");
     let built = again.built(&session);
-    assert_eq!(built.len(), 2, "refused once at the prompt, and taken up at its one more try: {built:?}");
-    assert!(built[1] - built[0] >= wait - Duration::from_millis(100), "the lease waited out, never taken: {:?}", built[1] - built[0]);
+    assert_eq!(
+        built.len(),
+        2,
+        "refused once at the prompt, and taken up at its one more try: {built:?}"
+    );
+    assert!(
+        built[1] - built[0] >= wait - Duration::from_millis(100),
+        "the lease waited out, never taken: {:?}",
+        built[1] - built[0]
+    );
     w.synced(&session).await;
     again.stop(Duration::from_secs(10)).await;
 }
@@ -4340,17 +7559,31 @@ async fn r_lag_9_fifty_auto_synced_sessions_leave_the_daemons_thread_on_time() {
     // A take-up the registry refused as one write too many is taken up
     // again after its minute (`auto::LIMITED_WAIT`).
     for s in &sessions {
-        taken_up(&w, &auto, s, t0 + auto::LIMITED_WAIT + Duration::from_secs(30)).await;
+        taken_up(
+            &w,
+            &auto,
+            s,
+            t0 + auto::LIMITED_WAIT + Duration::from_secs(30),
+        )
+        .await;
     }
     let all_up = Instant::now();
-    println!("R-SYNC-3 {FIFTY} sessions taken up {:?} after their prompts", t0.elapsed());
+    println!(
+        "R-SYNC-3 {FIFTY} sessions taken up {:?} after their prompts",
+        t0.elapsed()
+    );
 
     // All fifty type at once: the daemon's thread is watched from the
     // moment the last starts until the first ends.
     let (typing, done) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let mut turns = tokio::task::JoinSet::new();
     for s in &sessions {
-        let (d, p, typing, done) = (d.clone(), w.prompt(Some(s), "a very long answer"), typing.clone(), done.clone());
+        let (d, p, typing, done) = (
+            d.clone(),
+            w.prompt(Some(s), "a very long answer"),
+            typing.clone(),
+            done.clone(),
+        );
         turns.spawn(async move {
             let (tx, mut rx) = mpsc::channel(4096);
             let read = tokio::spawn(async move {
@@ -4369,12 +7602,20 @@ async fn r_lag_9_fifty_auto_synced_sessions_leave_the_daemons_thread_on_time() {
     }
     let deadline = Instant::now() + Duration::from_secs(30);
     while typing.load(Ordering::SeqCst) < FIFTY {
-        assert!(Instant::now() < deadline, "only {} of {FIFTY} ever typed", typing.load(Ordering::SeqCst));
+        assert!(
+            Instant::now() < deadline,
+            "only {} of {FIFTY} ever typed",
+            typing.load(Ordering::SeqCst)
+        );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     w.lateness();
     let all_typing = Instant::now();
-    assert_eq!(done.load(Ordering::SeqCst), 0, "a turn ended before the last began: nothing streamed together");
+    assert_eq!(
+        done.load(Ordering::SeqCst),
+        0,
+        "a turn ended before the last began: nothing streamed together"
+    );
     while done.load(Ordering::SeqCst) == 0 {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
@@ -4383,13 +7624,22 @@ async fn r_lag_9_fifty_auto_synced_sessions_leave_the_daemons_thread_on_time() {
     turns.join_all().await;
     // Held to the limit in the release build alone (the doc comment).
     let timed = !cfg!(debug_assertions);
-    println!("R-LAG-9 the daemon's thread was late by at most {late:?} while {FIFTY} sessions streamed together for {together:?}");
-    assert!(together > Duration::from_secs(2), "they streamed together long enough to say: {together:?}");
-    assert!(!timed || late < Duration::from_millis(30), "something blocked the daemon's thread {late:?} while {FIFTY} bridged sessions streamed");
+    println!(
+        "R-LAG-9 the daemon's thread was late by at most {late:?} while {FIFTY} sessions streamed together for {together:?}"
+    );
+    assert!(
+        together > Duration::from_secs(2),
+        "they streamed together long enough to say: {together:?}"
+    );
+    assert!(
+        !timed || late < Duration::from_millis(30),
+        "something blocked the daemon's thread {late:?} while {FIFTY} bridged sessions streamed"
+    );
 
     // Seventy seconds and more of the bridges' lease calls, and long enough
     // after the last take-up for the list to have been read once.
-    let until = (t0 + Duration::from_secs(75)).max(all_up + host::LIST_EVERY + Duration::from_secs(5));
+    let until =
+        (t0 + Duration::from_secs(75)).max(all_up + host::LIST_EVERY + Duration::from_secs(5));
     tokio::time::sleep(until.saturating_duration_since(Instant::now())).await;
     let spanned = t0.elapsed();
     let timed_calls = w.reg_times.lock().unwrap().clone();
@@ -4397,25 +7647,58 @@ async fn r_lag_9_fifty_auto_synced_sessions_leave_the_daemons_thread_on_time() {
     let mut every = Vec::new();
     for (at, line, _) in &timed_calls {
         if (line.starts_with("POST ") || line.starts_with("PUT ")) && line.contains("/lease ") {
-            by_session.entry(session_in(line).unwrap_or_default().to_string()).or_default().push(*at);
+            by_session
+                .entry(session_in(line).unwrap_or_default().to_string())
+                .or_default()
+                .push(*at);
             every.push(*at);
         }
     }
     let total = every.len();
-    let most_one = by_session.values().map(|t| most_in_a_minute(t.clone())).max().unwrap_or(0);
+    let most_one = by_session
+        .values()
+        .map(|t| most_in_a_minute(t.clone()))
+        .max()
+        .unwrap_or(0);
     let most_all = most_in_a_minute(every);
-    let lists = timed_calls.iter().filter(|(_, line, _)| line.starts_with("GET ") && line.contains("/devices")).count();
-    let refused: Vec<&String> = timed_calls.iter().filter(|(_, _, status)| *status == 429).map(|(_, line, _)| line).collect();
-    println!("R-SYNC-2 over {spanned:?}: {total} lease calls, at most {most_all} in a minute in all and {most_one} for one session; the device list read {lists} time(s); {} request(s) refused 429", refused.len());
+    let lists = timed_calls
+        .iter()
+        .filter(|(_, line, _)| line.starts_with("GET ") && line.contains("/devices"))
+        .count();
+    let refused: Vec<&String> = timed_calls
+        .iter()
+        .filter(|(_, _, status)| *status == 429)
+        .map(|(_, line, _)| line)
+        .collect();
+    println!(
+        "R-SYNC-2 over {spanned:?}: {total} lease calls, at most {most_all} in a minute in all and {most_one} for one session; the device list read {lists} time(s); {} request(s) refused 429",
+        refused.len()
+    );
     assert!(spanned >= Duration::from_secs(70));
-    assert_eq!(by_session.len(), FIFTY, "every session's lease was called for");
-    assert!(most_one <= 60, "one session made {most_one} lease calls in a minute");
-    assert!(most_all <= 5000, "{most_all} lease calls in a minute in all");
+    assert_eq!(
+        by_session.len(),
+        FIFTY,
+        "every session's lease was called for"
+    );
+    assert!(
+        most_one <= 60,
+        "one session made {most_one} lease calls in a minute"
+    );
+    assert!(
+        most_all <= 5000,
+        "{most_all} lease calls in a minute in all"
+    );
     let minutes = spanned.as_secs() / 60;
-    assert!(lists >= 1 && lists as u64 <= minutes + 1, "one reader for {FIFTY} bridges reads the list about once a minute, not {FIFTY} times: {lists} reads in {spanned:?}");
+    assert!(
+        lists >= 1 && lists as u64 <= minutes + 1,
+        "one reader for {FIFTY} bridges reads the list about once a minute, not {FIFTY} times: {lists} reads in {spanned:?}"
+    );
     let again = sessions.iter().filter(|s| auto.built(s).len() > 1).count();
     println!("R-SYNC-3 {again} take-up(s) refused and taken up again");
-    assert!(sessions.iter().all(|s| auto.built(s).len() <= 2), "a take-up refused 429 waits its minute rather than backing off into it again");
+    assert!(
+        sessions.iter().all(|s| auto.built(s).len() <= 2),
+        "a take-up refused 429 waits its minute rather than backing off into it again"
+    );
 
     // Past the registry's ceiling on creates, nothing is lost: what it
     // refused is put again once it takes writes (a minute on), and the
@@ -4423,19 +7706,34 @@ async fn r_lag_9_fifty_auto_synced_sessions_leave_the_daemons_thread_on_time() {
     for s in &sessions {
         stored_whole(&w, s, Duration::from_secs(60)).await;
     }
-    println!("R-OFF-2 every session's log stored whole {:?} after the take-ups", t0.elapsed());
+    println!(
+        "R-OFF-2 every session's log stored whole {:?} after the take-ups",
+        t0.elapsed()
+    );
 
     let (api, keys, chain) = (w.as_device(&b), w.keys(), w.chain());
-    let (listed, _) = tokio::task::spawn_blocking(move || viewer::list(&api, &keys, &chain)).await.unwrap().unwrap();
-    let missing: Vec<&String> = sessions.iter().filter(|s| !listed.iter().any(|l| &l.id == *s)).collect();
-    assert!(missing.is_empty(), "B lists every session: missing {missing:?}");
+    let (listed, _) = tokio::task::spawn_blocking(move || viewer::list(&api, &keys, &chain))
+        .await
+        .unwrap()
+        .unwrap();
+    let missing: Vec<&String> = sessions
+        .iter()
+        .filter(|s| !listed.iter().any(|l| &l.id == *s))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "B lists every session: missing {missing:?}"
+    );
 
     // Stopped with fifty bridged, every lease goes back within the grace.
     let stopping = Instant::now();
     auto.stop(gruntas_harness::host::SHUTDOWN_GRACE).await;
     let stopped = stopping.elapsed();
     println!("R-OFF-2 {FIFTY} bridges stopped in {stopped:?}");
-    assert!(stopped < gruntas_harness::host::SHUTDOWN_GRACE, "{FIFTY} bridges took {stopped:?} to stop");
+    assert!(
+        stopped < gruntas_harness::host::SHUTDOWN_GRACE,
+        "{FIFTY} bridges took {stopped:?} to stop"
+    );
     assert!(auto.bridged.lock().unwrap().is_empty());
     for s in &sessions {
         assert_eq!(leased(&w, s).await, Ok(false), "{s}'s lease given back");
@@ -4446,7 +7744,11 @@ async fn r_lag_9_fifty_auto_synced_sessions_leave_the_daemons_thread_on_time() {
 /// response, bytes as hex (`GET /_presences`, stand-in only).
 fn presences_held(w: &World) -> String {
     let mut c = TcpStream::connect(w.registry.addr()).unwrap();
-    write!(c, "GET /_presences HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
+    write!(
+        c,
+        "GET /_presences HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
     let mut out = String::new();
     c.read_to_string(&mut out).unwrap();
     assert!(out.starts_with("HTTP/1.1 200"), "{out}");
@@ -4463,17 +7765,60 @@ fn presences_held(w: &World) -> String {
 async fn r_host_3_a_daemon_with_no_synced_session_announces_itself() {
     let w = World::new("presence-idle");
     let (a, b) = (w.device("presence-host-a"), w.device("presence-b"));
-    let mut auto = w.auto_with(&a, AutoOpts { announce: true, ..AutoOpts::default() });
-    let (p, got) = w.announced_until(&b, &a, Instant::now() + Duration::from_secs(10), |p, _| p.online).await;
-    assert_eq!((got.name.as_str(), got.os.as_str(), got.version.as_str(), got.online_since_ms), ("presence-host-a", "linux", "test", 1_790_000_000_000));
+    let mut auto = w.auto_with(
+        &a,
+        AutoOpts {
+            announce: true,
+            ..AutoOpts::default()
+        },
+    );
+    let (p, got) = w
+        .announced_until(&b, &a, Instant::now() + Duration::from_secs(10), |p, _| {
+            p.online
+        })
+        .await;
+    assert_eq!(
+        (
+            got.name.as_str(),
+            got.os.as_str(),
+            got.version.as_str(),
+            got.online_since_ms
+        ),
+        ("presence-host-a", "linux", "test", 1_790_000_000_000)
+    );
     assert!(!p.updated_at.is_empty());
-    let claude = got.instances.iter().find(|i| i.kind == "claude-code").unwrap_or_else(|| panic!("{got:?}"));
-    assert!(claude.ready && claude.state == "ready" && claude.fix.is_none() && claude.limit.is_none(), "{claude:?}");
-    assert_eq!(claude.models, [gruntas_harness::instances::default_model_of("claude-code").unwrap(), CATALOG_MODEL]);
-    assert!(got.instances.iter().filter(|i| !i.ready).all(|i| i.models.is_empty() && i.fix.is_some()), "{got:?}");
-    assert_eq!(got.directories, [w.repo().canonicalize().unwrap().display().to_string()]);
+    let claude = got
+        .instances
+        .iter()
+        .find(|i| i.kind == "claude-code")
+        .unwrap_or_else(|| panic!("{got:?}"));
+    assert!(
+        claude.ready && claude.state == "ready" && claude.fix.is_none() && claude.limit.is_none(),
+        "{claude:?}"
+    );
+    assert_eq!(
+        claude.models,
+        [
+            gruntas_harness::instances::default_model_of("claude-code").unwrap(),
+            CATALOG_MODEL
+        ]
+    );
+    assert!(
+        got.instances
+            .iter()
+            .filter(|i| !i.ready)
+            .all(|i| i.models.is_empty() && i.fix.is_some()),
+        "{got:?}"
+    );
+    assert_eq!(
+        got.directories,
+        [w.repo().canonicalize().unwrap().display().to_string()]
+    );
     assert!(got.sessions.is_empty(), "no session");
-    assert!(auto.bridged.lock().unwrap().is_empty() && auto.built.lock().unwrap().is_empty(), "nothing was bridged");
+    assert!(
+        auto.bridged.lock().unwrap().is_empty() && auto.built.lock().unwrap().is_empty(),
+        "nothing was bridged"
+    );
     auto.stop(Duration::from_secs(10)).await;
 }
 
@@ -4483,15 +7828,40 @@ async fn r_host_3_a_daemon_with_no_synced_session_announces_itself() {
 #[tokio::test]
 async fn r_host_3_the_registry_holds_no_name_model_or_directory() {
     let w = World::new("presence-blind");
-    let (a, b) = (w.device("presence-name-marker-c41f"), w.device("presence-b"));
-    let mut auto = w.auto_with(&a, AutoOpts { announce: true, ..AutoOpts::default() });
-    w.announced_until(&b, &a, Instant::now() + Duration::from_secs(10), |p, _| p.online).await;
+    let (a, b) = (
+        w.device("presence-name-marker-c41f"),
+        w.device("presence-b"),
+    );
+    let mut auto = w.auto_with(
+        &a,
+        AutoOpts {
+            announce: true,
+            ..AutoOpts::default()
+        },
+    );
+    w.announced_until(&b, &a, Instant::now() + Duration::from_secs(10), |p, _| {
+        p.online
+    })
+    .await;
     let held = presences_held(&w);
-    assert!(held.contains(&a.key.id().to_string()), "A's presence is held: {held}");
+    assert!(
+        held.contains(&a.key.id().to_string()),
+        "A's presence is held: {held}"
+    );
     let directory = w.repo().canonicalize().unwrap().display().to_string();
-    for marker in ["presence-name-marker-c41f", CATALOG_MODEL, directory.as_str()] {
-        assert!(!held.contains(marker), "the registry holds {marker:?} in the clear");
-        assert!(!held.to_lowercase().contains(&e2e::hex(marker.as_bytes())), "the registry holds {marker:?} as hex");
+    for marker in [
+        "presence-name-marker-c41f",
+        CATALOG_MODEL,
+        directory.as_str(),
+    ] {
+        assert!(
+            !held.contains(marker),
+            "the registry holds {marker:?} in the clear"
+        );
+        assert!(
+            !held.to_lowercase().contains(&e2e::hex(marker.as_bytes())),
+            "the registry holds {marker:?} as hex"
+        );
     }
     auto.stop(Duration::from_secs(10)).await;
 }
@@ -4502,24 +7872,53 @@ async fn r_host_3_the_registry_holds_no_name_model_or_directory() {
 /// announcement down at once.
 #[tokio::test]
 async fn r_host_3_a_host_that_stops_answering_is_offline_within_30_seconds() {
-    assert_eq!((announce::EVERY, announce::TTL), (Duration::from_secs(10), 30));
+    assert_eq!(
+        (announce::EVERY, announce::TTL),
+        (Duration::from_secs(10), 30)
+    );
     let w = World::new("presence-gone");
-    let (a, b, c) = (w.device("presence-a"), w.device("presence-b"), w.device("presence-c"));
-    let mut clean = w.auto_with(&a, AutoOpts { announce: true, ..AutoOpts::default() });
-    let crashed = w.auto_with(&c, AutoOpts { announce: true, at: ("home-c", "run-c"), ..AutoOpts::default() });
+    let (a, b, c) = (
+        w.device("presence-a"),
+        w.device("presence-b"),
+        w.device("presence-c"),
+    );
+    let mut clean = w.auto_with(
+        &a,
+        AutoOpts {
+            announce: true,
+            ..AutoOpts::default()
+        },
+    );
+    let crashed = w.auto_with(
+        &c,
+        AutoOpts {
+            announce: true,
+            at: ("home-c", "run-c"),
+            ..AutoOpts::default()
+        },
+    );
     let by = Instant::now() + Duration::from_secs(10);
     w.announced_until(&b, &a, by, |p, _| p.online).await;
     w.announced_until(&b, &c, by, |p, _| p.online).await;
 
     clean.stop(Duration::from_secs(10)).await;
     let listed = w.announced(&b).await.unwrap();
-    assert!(!listed.iter().any(|(p, _)| p.device == a.key.id().to_string()), "A's announcement went with its clean stop: {listed:?}");
+    assert!(
+        !listed
+            .iter()
+            .any(|(p, _)| p.device == a.key.id().to_string()),
+        "A's announcement went with its clean stop: {listed:?}"
+    );
 
     crashed.handle.as_ref().unwrap().crash_presence();
     // The registry's clock moves past the least TTL (10 s) and the
     // announcement lapses there, as it would waited out.
     w.advance(Duration::from_secs(12));
-    let (p, _) = w.announced_until(&b, &c, Instant::now() + Duration::from_secs(5), |p, _| !p.online).await;
+    let (p, _) = w
+        .announced_until(&b, &c, Instant::now() + Duration::from_secs(5), |p, _| {
+            !p.online
+        })
+        .await;
     assert!(!p.updated_at.is_empty(), "last seen");
 }
 
@@ -4529,21 +7928,66 @@ async fn r_host_3_a_host_that_stops_answering_is_offline_within_30_seconds() {
 async fn r_host_3_a_removed_device_neither_sees_hosts_nor_is_listed() {
     let w = World::new("presence-removed");
     let (a, b) = (w.device("presence-a"), w.device("presence-b"));
-    let mut auto = w.auto_with(&a, AutoOpts { announce: true, ..AutoOpts::default() });
+    let mut auto = w.auto_with(
+        &a,
+        AutoOpts {
+            announce: true,
+            ..AutoOpts::default()
+        },
+    );
     let sealed = {
-        let record = gruntas_client::presence::Announcement { device: b.key.id().to_string(), name: "presence-b".into(), os: "linux".into(), version: "test".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new() };
-        gruntas_client::presence::seal(&record, &w.keys(), w.chain().generation(), &b.key.id()).unwrap()
+        let record = gruntas_client::presence::Announcement {
+            device: b.key.id().to_string(),
+            name: "presence-b".into(),
+            os: "linux".into(),
+            version: "test".into(),
+            online_since_ms: 0,
+            instances: Vec::new(),
+            directories: Vec::new(),
+            sessions: Vec::new(),
+            capacity: None,
+            repositories: Vec::new(),
+            accepting: false,
+            steer: None,
+            form: None,
+            not_accepting_reason: None,
+            assistant_record: 0,
+            capabilities: Vec::new(),
+            teammates: None,
+        };
+        gruntas_client::presence::seal(&record, &w.keys(), w.chain().generation(), &b.key.id())
+            .unwrap()
     };
     w.as_device(&b).put_presence(&sealed, 30).unwrap();
-    w.announced_until(&b, &a, Instant::now() + Duration::from_secs(10), |p, _| p.online).await;
-    w.announced_until(&a, &b, Instant::now() + Duration::from_secs(10), |p, _| p.online).await;
+    w.announced_until(&b, &a, Instant::now() + Duration::from_secs(10), |p, _| {
+        p.online
+    })
+    .await;
+    w.announced_until(&a, &b, Instant::now() + Duration::from_secs(10), |p, _| {
+        p.online
+    })
+    .await;
 
     // B removed by A, which started the list.
-    let removed = Subject { kind: Kind::Device, name: "presence-b".into(), os: "linux".into(), device: b.key.public(), signing: b.signing.public() };
+    let removed = Subject {
+        kind: Kind::Device,
+        name: "presence-b".into(),
+        os: "linux".into(),
+        device: b.key.public(),
+        signing: b.signing.public(),
+    };
     {
         let mut list = w.list.lock().unwrap();
         let (chain, user) = list.take().unwrap();
-        let (chain, batch) = chain.batch(&user, vec![Change::Remove(removed)], a.key.id(), &a.signing, T0 + 2).unwrap();
+        let (chain, batch) = chain
+            .batch(
+                &user,
+                vec![Change::Remove(removed)],
+                a.key.id(),
+                &a.signing,
+                T0 + 2,
+            )
+            .unwrap();
         w.as_device(&a).append_device_list(&post(&batch)).unwrap();
         *list = Some((chain, batch.newest));
     }
@@ -4551,10 +7995,19 @@ async fn r_host_3_a_removed_device_neither_sees_hosts_nor_is_listed() {
     // it is refused as a key (401); a key still standing is refused as the
     // device's (403 `device_revoked`).
     let refused = w.announced(&b).await.unwrap_err();
-    assert!(matches!((refused.status, refused.code().as_str()), (401, "unauthorized") | (403, "device_revoked")), "{refused:?}");
+    assert!(
+        matches!(
+            (refused.status, refused.code().as_str()),
+            (401, "unauthorized") | (403, "device_revoked")
+        ),
+        "{refused:?}"
+    );
     let listed = w.announced(&a).await.unwrap();
     let devices: Vec<_> = listed.iter().map(|(p, _)| p.device.clone()).collect();
-    assert!(devices.contains(&a.key.id().to_string()) && !devices.contains(&b.key.id().to_string()), "{devices:?}");
+    assert!(
+        devices.contains(&a.key.id().to_string()) && !devices.contains(&b.key.id().to_string()),
+        "{devices:?}"
+    );
     auto.stop(Duration::from_secs(10)).await;
 }
 
@@ -4570,40 +8023,90 @@ async fn r_host_3_a_removed_device_stops_announcing() {
     let n = asked.clone();
     o.keys = Box::new(move |_| {
         n.fetch_add(1, Ordering::SeqCst);
-        Err(("device_removed".into(), "this device was removed from your device list".into()))
+        Err((
+            "device_removed".into(),
+            "this device was removed from your device list".into(),
+        ))
     });
-    let mut auto = w.auto_with(&a, AutoOpts { announce_with: Some(o), ..AutoOpts::default() });
+    let mut auto = w.auto_with(
+        &a,
+        AutoOpts {
+            announce_with: Some(o),
+            ..AutoOpts::default()
+        },
+    );
     let deadline = Instant::now() + Duration::from_secs(5);
     while asked.load(Ordering::SeqCst) == 0 {
-        assert!(Instant::now() < deadline, "the publisher never asked for its keys");
+        assert!(
+            Instant::now() < deadline,
+            "the publisher never asked for its keys"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(asked.load(Ordering::SeqCst), 1, "asked again after its removal");
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        1,
+        "asked again after its removal"
+    );
     auto.stop(Duration::from_secs(10)).await;
 }
 
 /// A fresh command id: a random UUID, as a sender mints one.
 fn command_id() -> String {
     let h = e2e::hex(&e2e::random::<16>());
-    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..]
+    )
 }
 
 /// `json` sealed by `from` for host `to` as command `id` under `keys` at
 /// `generation`, and sent through the registry as `from`.
-fn send_sealed(w: &World, from: &Device, to: &Device, id: &str, json: &serde_json::Value, keys: &UserKeys, generation: u32) -> gruntas_api::sync::HostCommandState {
+fn send_sealed(
+    w: &World,
+    from: &Device,
+    to: &Device,
+    id: &str,
+    json: &serde_json::Value,
+    keys: &UserKeys,
+    generation: u32,
+) -> gruntas_api::sync::HostCommandState {
     let binding = host_command::binding(id, &from.key.id(), &to.key.id());
-    let sealed = e2e::seal_to_person(keys, generation, e2e::Label::HostCommand, &binding, &serde_json::to_vec(json).unwrap()).unwrap();
-    w.as_device(from).send_host_command(&to.key.id().to_string(), id, &sealed).unwrap()
+    let sealed = e2e::seal_to_person(
+        keys,
+        generation,
+        e2e::Label::HostCommand,
+        &binding,
+        &serde_json::to_vec(json).unwrap(),
+    )
+    .unwrap();
+    w.as_device(from)
+        .send_host_command(&to.key.id().to_string(), id, &sealed)
+        .unwrap()
 }
 
 /// `send_sealed` under the keys every device holds.
-fn send_command(w: &World, from: &Device, to: &Device, id: &str, json: &serde_json::Value) -> gruntas_api::sync::HostCommandState {
+fn send_command(
+    w: &World,
+    from: &Device,
+    to: &Device,
+    id: &str,
+    json: &serde_json::Value,
+) -> gruntas_api::sync::HostCommandState {
     send_sealed(w, from, to, id, json, &w.keys(), w.chain().generation())
 }
 
 /// A start in `cwd` on `model`, as B writes it.
-fn start_json(cwd: &str, model: &gruntas_harness::protocol::ModelRef, prompt: &str) -> serde_json::Value {
+fn start_json(
+    cwd: &str,
+    model: &gruntas_harness::protocol::ModelRef,
+    prompt: &str,
+) -> serde_json::Value {
     serde_json::json!({"type": "start", "cwd": cwd, "model": model, "prompt": prompt})
 }
 
@@ -4616,31 +8119,86 @@ fn offered_dir(w: &World) -> String {
 /// opened; panics at `by`.
 async fn answer_of(w: &World, b: &Device, host: &Device, id: &str, by: Instant) -> HostAnswer {
     loop {
-        let state = w.as_device(b).host_command(&host.key.id().to_string(), id).unwrap();
+        let state = w
+            .as_device(b)
+            .host_command(&host.key.id().to_string(), id)
+            .unwrap();
         if let Some(sealed) = state.answer {
-            return host_command::open_answer(&sealed, id, &host.key.id(), &b.key.id(), &w.keys(), &w.chain()).unwrap();
+            return host_command::open_answer(
+                &sealed,
+                id,
+                &host.key.id(),
+                &b.key.id(),
+                &w.keys(),
+                &w.chain(),
+            )
+            .unwrap();
         }
-        assert!(Instant::now() < by, "{} never answered command {id}", host.key.id());
+        assert!(
+            Instant::now() < by,
+            "{} never answered command {id}",
+            host.key.id()
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
 /// The sessions A's daemon holds.
 async fn daemon_sessions(w: &World) -> Vec<String> {
-    w.daemon().await.status().await.unwrap().sessions.into_iter().map(|s| s.session_id).collect()
+    w.daemon()
+        .await
+        .status()
+        .await
+        .unwrap()
+        .sessions
+        .into_iter()
+        .map(|s| s.session_id)
+        .collect()
 }
 
 /// `session`'s first turn on A, once logged: its directory, model and mode.
-async fn turn_started_on_a(w: &World, session: &str, by: Instant) -> (String, gruntas_harness::protocol::ModelRef, PermissionMode) {
-    let path = log::sessions_dir(&w.env()).unwrap().join(session).join(log::EVENTS_FILE);
+async fn turn_started_on_a(
+    w: &World,
+    session: &str,
+    by: Instant,
+) -> (String, gruntas_harness::protocol::ModelRef, PermissionMode) {
+    let path = log::sessions_dir(&w.env())
+        .unwrap()
+        .join(session)
+        .join(log::EVENTS_FILE);
     loop {
-        let events: Vec<gruntas_harness::protocol::LogEvent> = std::fs::read_to_string(&path).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-        let cwd = events.iter().find_map(|e| if let LogBody::SessionStarted { cwd, .. } = &e.body { Some(cwd.clone()) } else { None });
-        let turn = events.iter().find_map(|e| if let LogBody::TurnStarted { model, permission_mode, .. } = &e.body { Some((model.clone(), *permission_mode)) } else { None });
+        let events: Vec<gruntas_harness::protocol::LogEvent> = std::fs::read_to_string(&path)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect();
+        let cwd = events.iter().find_map(|e| {
+            if let LogBody::SessionStarted { cwd, .. } = &e.body {
+                Some(cwd.clone())
+            } else {
+                None
+            }
+        });
+        let turn = events.iter().find_map(|e| {
+            if let LogBody::TurnStarted {
+                model,
+                permission_mode,
+                ..
+            } = &e.body
+            {
+                Some((model.clone(), *permission_mode))
+            } else {
+                None
+            }
+        });
         if let (Some(cwd), Some((model, mode))) = (cwd, turn) {
             return (cwd, model, mode);
         }
-        assert!(Instant::now() < by, "{session}'s first turn was never logged at {}", path.display());
+        assert!(
+            Instant::now() < by,
+            "{session}'s first turn was never logged at {}",
+            path.display()
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
@@ -4653,13 +8211,24 @@ async fn turn_started_on_a(w: &World, session: &str, by: Instant) -> (String, gr
 async fn r_host_4_a_start_from_b_runs_on_a_in_a_trusted_directory() {
     let w = World::new("start-trusted");
     let (a, b) = (w.device("start-host-a"), w.device("start-b"));
-    let mut auto = w.auto_with(&a, AutoOpts { announce: true, ..AutoOpts::default() });
-    w.announced_until(&b, &a, Instant::now() + Duration::from_secs(10), |p, _| p.online).await;
+    let mut auto = w.auto_with(
+        &a,
+        AutoOpts {
+            announce: true,
+            ..AutoOpts::default()
+        },
+    );
+    w.announced_until(&b, &a, Instant::now() + Duration::from_secs(10), |p, _| {
+        p.online
+    })
+    .await;
     let (id, cwd, model) = (command_id(), offered_dir(&w), w.model());
     let sent = send_command(&w, &b, &a, &id, &start_json(&cwd, &model, "hello from b"));
     assert!(!sent.answered);
     let by = Instant::now() + Duration::from_secs(20);
-    let HostAnswer::Started { session_id } = answer_of(&w, &b, &a, &id, by).await else { panic!("refused") };
+    let HostAnswer::Started { session_id } = answer_of(&w, &b, &a, &id, by).await else {
+        panic!("refused")
+    };
     assert_eq!(daemon_sessions(&w).await, std::slice::from_ref(&session_id));
     let (ran_in, ran_on, _) = turn_started_on_a(&w, &session_id, by).await;
     assert_eq!((ran_in.as_str(), &ran_on), (cwd.as_str(), &model));
@@ -4669,13 +8238,25 @@ async fn r_host_4_a_start_from_b_runs_on_a_in_a_trusted_directory() {
 
 /// `session`'s turns on A, once `n` have completed; panics at `by`.
 async fn turns_completed_on_a(w: &World, session: &str, n: usize, by: Instant) {
-    let path = log::sessions_dir(&w.env()).unwrap().join(session).join(log::EVENTS_FILE);
+    let path = log::sessions_dir(&w.env())
+        .unwrap()
+        .join(session)
+        .join(log::EVENTS_FILE);
     loop {
-        let done = std::fs::read_to_string(&path).unwrap_or_default().lines().filter_map(|l| serde_json::from_str::<gruntas_harness::protocol::LogEvent>(l).ok()).filter(|e| matches!(e.body, LogBody::TurnCompleted { .. })).count();
+        let done = std::fs::read_to_string(&path)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<gruntas_harness::protocol::LogEvent>(l).ok())
+            .filter(|e| matches!(e.body, LogBody::TurnCompleted { .. }))
+            .count();
         if done >= n {
             return;
         }
-        assert!(Instant::now() < by, "{session} never completed {n} turns at {}", path.display());
+        assert!(
+            Instant::now() < by,
+            "{session} never completed {n} turns at {}",
+            path.display()
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
@@ -4690,8 +8271,17 @@ async fn r_cst_18_a_message_to_an_idle_session_arrives_within_2_seconds() {
     let (a, b) = (w.device("feed-host-a"), w.device("feed-b"));
     let mut o = w.announcer(&a, "home", "run");
     o.every = Duration::from_secs(60);
-    let mut auto = w.auto_with(&a, AutoOpts { announce_with: Some(o), ..AutoOpts::default() });
-    w.announced_until(&b, &a, Instant::now() + Duration::from_secs(10), |p, _| p.online).await;
+    let mut auto = w.auto_with(
+        &a,
+        AutoOpts {
+            announce_with: Some(o),
+            ..AutoOpts::default()
+        },
+    );
+    w.announced_until(&b, &a, Instant::now() + Duration::from_secs(10), |p, _| {
+        p.online
+    })
+    .await;
     let by = Instant::now() + Duration::from_secs(20);
     // An agent on B starts a session on A, and steers it once idle.
     let sender = "0190f3c2-0000-7000-8000-0000000000ab";
@@ -4699,17 +8289,31 @@ async fn r_cst_18_a_message_to_an_idle_session_arrives_within_2_seconds() {
     let mut start = start_json(&offered_dir(&w), &w.model(), "hello from b");
     start["sendingSession"] = serde_json::json!(sender);
     send_command(&w, &b, &a, &id, &start);
-    let HostAnswer::Started { session_id } = answer_of(&w, &b, &a, &id, by).await else { panic!("refused") };
+    let HostAnswer::Started { session_id } = answer_of(&w, &b, &a, &id, by).await else {
+        panic!("refused")
+    };
     turns_completed_on_a(&w, &session_id, 1, by).await;
 
     let id = command_id();
     let sent = Instant::now();
-    send_command(&w, &b, &a, &id, &serde_json::json!({"type": "message", "session": session_id, "text": "and now this", "origin": {"kind": "agent", "sessionId": sender, "device": "feed-b"}}));
+    send_command(
+        &w,
+        &b,
+        &a,
+        &id,
+        &serde_json::json!({"type": "message", "session": session_id, "text": "and now this", "origin": {"kind": "agent", "sessionId": sender, "device": "feed-b"}}),
+    );
     let answer = answer_of(&w, &b, &a, &id, sent + Duration::from_secs(10)).await;
     let took = sent.elapsed();
     println!("R-CST-18 the message was answered {took:?} after it was sent");
-    assert!(matches!(answer, HostAnswer::Delivered { ref session } if *session == session_id), "{answer:?}");
-    assert!(took < Duration::from_secs(2), "answered {took:?} after it was sent");
+    assert!(
+        matches!(answer, HostAnswer::Delivered { ref session } if *session == session_id),
+        "{answer:?}"
+    );
+    assert!(
+        took < Duration::from_secs(2),
+        "answered {took:?} after it was sent"
+    );
     turns_completed_on_a(&w, &session_id, 2, by).await;
     auto.stop(Duration::from_secs(10)).await;
 }
@@ -4721,8 +8325,17 @@ async fn r_cst_18_a_message_to_an_idle_session_arrives_within_2_seconds() {
 async fn d20_a_command_delivered_by_the_feed_and_the_refresh_runs_once() {
     let w = World::new("feed-once");
     let (a, b) = (w.device("feed-host-a"), w.device("feed-b"));
-    let mut auto = w.auto_with(&a, AutoOpts { announce: true, ..AutoOpts::default() });
-    w.announced_until(&b, &a, Instant::now() + Duration::from_secs(10), |p, _| p.online).await;
+    let mut auto = w.auto_with(
+        &a,
+        AutoOpts {
+            announce: true,
+            ..AutoOpts::default()
+        },
+    );
+    w.announced_until(&b, &a, Instant::now() + Duration::from_secs(10), |p, _| {
+        p.online
+    })
+    .await;
     let (cwd, model) = (offered_dir(&w), w.model());
     let ids: Vec<String> = (0..3).map(|_| command_id()).collect();
     for id in &ids {
@@ -4731,13 +8344,21 @@ async fn d20_a_command_delivered_by_the_feed_and_the_refresh_runs_once() {
     let by = Instant::now() + Duration::from_secs(30);
     let mut started = BTreeSet::new();
     for id in &ids {
-        let HostAnswer::Started { session_id } = answer_of(&w, &b, &a, id, by).await else { panic!("refused") };
+        let HostAnswer::Started { session_id } = answer_of(&w, &b, &a, id, by).await else {
+            panic!("refused")
+        };
         started.insert(session_id);
     }
     assert_eq!(started.len(), 3);
     // A moment for a second start, were one to come.
     tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(daemon_sessions(&w).await.into_iter().collect::<BTreeSet<_>>(), started);
+    assert_eq!(
+        daemon_sessions(&w)
+            .await
+            .into_iter()
+            .collect::<BTreeSet<_>>(),
+        started
+    );
     auto.stop(Duration::from_secs(10)).await;
 }
 
@@ -4755,30 +8376,79 @@ async fn d20_a_dropped_poll_reconnects_and_its_command_runs_once() {
     o.every = Duration::from_secs(60);
     // A's calls through its own proxy, which the test cuts.
     let (api, device, user, chain) = (w.a_client(&a), a.key.id(), w.user_key(), w.chain());
-    o.keys = Box::new(move |_| Ok(announce::Announcer { api: api.clone(), keys: UserKeys::new(user.clone(), []).unwrap(), chain: chain.clone(), device }));
-    let mut auto = w.auto_with(&a, AutoOpts { announce_with: Some(o), ..AutoOpts::default() });
-    w.announced_until(&b, &a, Instant::now() + Duration::from_secs(10), |p, _| p.online).await;
+    o.keys = Box::new(move |_| {
+        Ok(announce::Announcer {
+            api: api.clone(),
+            keys: UserKeys::new(user.clone(), []).unwrap(),
+            chain: chain.clone(),
+            device,
+        })
+    });
+    let mut auto = w.auto_with(
+        &a,
+        AutoOpts {
+            announce_with: Some(o),
+            ..AutoOpts::default()
+        },
+    );
+    w.announced_until(&b, &a, Instant::now() + Duration::from_secs(10), |p, _| {
+        p.online
+    })
+    .await;
     let (cwd, model) = (offered_dir(&w), w.model());
     let first = command_id();
-    send_command(&w, &b, &a, &first, &start_json(&cwd, &model, "hello from b"));
-    let HostAnswer::Started { session_id: one } = answer_of(&w, &b, &a, &first, Instant::now() + Duration::from_secs(10)).await else { panic!("refused") };
+    send_command(
+        &w,
+        &b,
+        &a,
+        &first,
+        &start_json(&cwd, &model, "hello from b"),
+    );
+    let HostAnswer::Started { session_id: one } =
+        answer_of(&w, &b, &a, &first, Instant::now() + Duration::from_secs(10)).await
+    else {
+        panic!("refused")
+    };
     // A's poll is held from a cursor now. Cut, and a write wakes it: the
     // one after it drops.
     tokio::time::sleep(Duration::from_millis(300)).await;
     let tried = w.reg_refused.load(Ordering::SeqCst);
     w.reg_mode.store(CUT, Ordering::SeqCst);
     let record = "ab".repeat(32);
-    let put = gruntas_api::state::Put { id: &record, kind: gruntas_api::state::Kind::Session, version: 1, replaces: 0, hint: gruntas_api::state::Hint::None, sealed: b"s" };
+    let put = gruntas_api::state::Put {
+        id: &record,
+        kind: gruntas_api::state::Kind::Session,
+        version: 1,
+        replaces: 0,
+        hint: gruntas_api::state::Hint::None,
+        sealed: b"s",
+    };
     w.as_device(&b).put_state_record(&put).unwrap();
     w.refused_more(tried, 1).await;
     let id = command_id();
-    send_command(&w, &b, &a, &id, &start_json(&cwd, &model, "hello again from b"));
+    send_command(
+        &w,
+        &b,
+        &a,
+        &id,
+        &start_json(&cwd, &model, "hello again from b"),
+    );
     w.refused_more(tried, 2).await;
     w.reg_mode.store(PASS, Ordering::SeqCst);
-    let HostAnswer::Started { session_id: two } = answer_of(&w, &b, &a, &id, Instant::now() + Duration::from_secs(20)).await else { panic!("refused") };
+    let HostAnswer::Started { session_id: two } =
+        answer_of(&w, &b, &a, &id, Instant::now() + Duration::from_secs(20)).await
+    else {
+        panic!("refused")
+    };
     // A moment for a second start, were one to come.
     tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(daemon_sessions(&w).await.into_iter().collect::<BTreeSet<_>>(), BTreeSet::from([one, two]));
+    assert_eq!(
+        daemon_sessions(&w)
+            .await
+            .into_iter()
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([one, two])
+    );
     auto.stop(Duration::from_secs(10)).await;
 }
 
@@ -4787,11 +8457,21 @@ async fn d20_a_dropped_poll_reconnects_and_its_command_runs_once() {
 /// its steering parent, never a subagent's `parentSessionId`, so it still
 /// syncs; one that names none has no parent.
 #[tokio::test]
-async fn r_sec_2_a_host_command_start_is_unattended_and_records_its_sending_session_as_its_starter() {
+async fn r_sec_2_a_host_command_start_is_unattended_and_records_its_sending_session_as_its_starter()
+{
     let w = World::new("start-unattended");
     let (a, b) = (w.device("start-host-a"), w.device("start-b"));
-    let mut auto = w.auto_with(&a, AutoOpts { announce: true, ..AutoOpts::default() });
-    w.announced_until(&b, &a, Instant::now() + Duration::from_secs(10), |p, _| p.online).await;
+    let mut auto = w.auto_with(
+        &a,
+        AutoOpts {
+            announce: true,
+            ..AutoOpts::default()
+        },
+    );
+    w.announced_until(&b, &a, Instant::now() + Duration::from_secs(10), |p, _| {
+        p.online
+    })
+    .await;
     let (cwd, model) = (offered_dir(&w), w.model());
     let sender = "0190f3c2-0000-7000-8000-0000000000aa";
     let by = Instant::now() + Duration::from_secs(20);
@@ -4802,13 +8482,42 @@ async fn r_sec_2_a_host_command_start_is_unattended_and_records_its_sending_sess
             json["sendingSession"] = serde_json::json!(s);
         }
         send_command(&w, &b, &a, &id, &json);
-        let HostAnswer::Started { session_id } = answer_of(&w, &b, &a, &id, by).await else { panic!("refused") };
+        let HostAnswer::Started { session_id } = answer_of(&w, &b, &a, &id, by).await else {
+            panic!("refused")
+        };
         turn_started_on_a(&w, &session_id, by).await;
-        let path = log::sessions_dir(&w.env()).unwrap().join(&session_id).join(log::EVENTS_FILE);
-        let root: gruntas_harness::protocol::LogEvent = serde_json::from_str(std::fs::read_to_string(path).unwrap().lines().next().unwrap()).unwrap();
-        let LogBody::SessionStarted { parent_session_id, started_by_session_id, attendance, .. } = root.body else { panic!("not a start record") };
-        assert_eq!((started_by_session_id.as_deref(), attendance), (named, Some(gruntas_harness::protocol::Attendance::Unattended)));
-        assert_eq!(parent_session_id, None, "not a subagent: it is bridged for sync and takes a model switch");
+        let path = log::sessions_dir(&w.env())
+            .unwrap()
+            .join(&session_id)
+            .join(log::EVENTS_FILE);
+        let root: gruntas_harness::protocol::LogEvent = serde_json::from_str(
+            std::fs::read_to_string(path)
+                .unwrap()
+                .lines()
+                .next()
+                .unwrap(),
+        )
+        .unwrap();
+        let LogBody::SessionStarted {
+            parent_session_id,
+            started_by_session_id,
+            attendance,
+            ..
+        } = root.body
+        else {
+            panic!("not a start record")
+        };
+        assert_eq!(
+            (started_by_session_id.as_deref(), attendance),
+            (
+                named,
+                Some(gruntas_harness::protocol::Attendance::Unattended)
+            )
+        );
+        assert_eq!(
+            parent_session_id, None,
+            "not a subagent: it is bridged for sync and takes a model switch"
+        );
     }
     auto.stop(Duration::from_secs(10)).await;
 }
@@ -4820,11 +8529,33 @@ async fn r_sec_2_a_host_command_start_is_unattended_and_records_its_sending_sess
 async fn r_host_4_a_directory_a_did_not_offer_is_refused_and_nothing_starts() {
     let w = World::new("start-offered");
     let (a, b) = (w.device("start-host-a"), w.device("start-b"));
-    let mut auto = w.auto_with(&a, AutoOpts { announce: true, ..AutoOpts::default() });
+    let mut auto = w.auto_with(
+        &a,
+        AutoOpts {
+            announce: true,
+            ..AutoOpts::default()
+        },
+    );
     let id = command_id();
-    let elsewhere = w.root.join("home").canonicalize().unwrap().display().to_string();
-    send_command(&w, &b, &a, &id, &start_json(&elsewhere, &w.model(), "hello"));
-    let HostAnswer::Refused { code, message } = answer_of(&w, &b, &a, &id, Instant::now() + Duration::from_secs(20)).await else { panic!("started") };
+    let elsewhere = w
+        .root
+        .join("home")
+        .canonicalize()
+        .unwrap()
+        .display()
+        .to_string();
+    send_command(
+        &w,
+        &b,
+        &a,
+        &id,
+        &start_json(&elsewhere, &w.model(), "hello"),
+    );
+    let HostAnswer::Refused { code, message } =
+        answer_of(&w, &b, &a, &id, Instant::now() + Duration::from_secs(20)).await
+    else {
+        panic!("started")
+    };
     assert_eq!(code, "directory_not_offered");
     assert!(message.starts_with(&format!("start-host-a does not offer {elsewhere}: run `gruntas trust {elsewhere}` on start-host-a")) && message.ends_with(&offered_dir(&w)), "{message}");
     assert!(daemon_sessions(&w).await.is_empty(), "nothing started");
@@ -4838,17 +8569,46 @@ async fn r_host_4_a_directory_a_did_not_offer_is_refused_and_nothing_starts() {
 async fn r_switch_4_a_model_a_cannot_run_is_refused_with_the_fix_and_nothing_starts() {
     let w = World::new("start-model");
     let (a, b) = (w.device("start-host-a"), w.device("start-b"));
-    let mut auto = w.auto_with(&a, AutoOpts { announce: true, ..AutoOpts::default() });
+    let mut auto = w.auto_with(
+        &a,
+        AutoOpts {
+            announce: true,
+            ..AutoOpts::default()
+        },
+    );
     let id = command_id();
-    let nope = gruntas_harness::protocol::ModelRef { instance: "nope".into(), model: "x".into() };
-    send_command(&w, &b, &a, &id, &start_json(&offered_dir(&w), &nope, "hello"));
-    let HostAnswer::Refused { code, message } = answer_of(&w, &b, &a, &id, Instant::now() + Duration::from_secs(20)).await else { panic!("started") };
+    let nope = gruntas_harness::protocol::ModelRef {
+        instance: "nope".into(),
+        model: "x".into(),
+    };
+    send_command(
+        &w,
+        &b,
+        &a,
+        &id,
+        &start_json(&offered_dir(&w), &nope, "hello"),
+    );
+    let HostAnswer::Refused { code, message } =
+        answer_of(&w, &b, &a, &id, Instant::now() + Duration::from_secs(20)).await
+    else {
+        panic!("started")
+    };
     assert_eq!(code, "no_instance");
     assert!(message.contains("nope"), "{message}");
     // And what the daemon refuses of the prompt itself is its own refusal.
     let id = command_id();
-    send_command(&w, &b, &a, &id, &start_json(&offered_dir(&w), &w.model(), "   "));
-    let HostAnswer::Refused { code, .. } = answer_of(&w, &b, &a, &id, Instant::now() + Duration::from_secs(20)).await else { panic!("started") };
+    send_command(
+        &w,
+        &b,
+        &a,
+        &id,
+        &start_json(&offered_dir(&w), &w.model(), "   "),
+    );
+    let HostAnswer::Refused { code, .. } =
+        answer_of(&w, &b, &a, &id, Instant::now() + Duration::from_secs(20)).await
+    else {
+        panic!("started")
+    };
     assert_eq!(code, "empty_prompt");
     assert!(daemon_sessions(&w).await.is_empty(), "nothing started");
     auto.stop(Duration::from_secs(10)).await;
@@ -4868,18 +8628,30 @@ async fn r_host_4_the_session_runs_in_the_hosts_default_mode_whatever_the_comman
     let mut o = w.announcer(&a, "home", "run");
     let said = hosts.clone();
     o.mode_for = Box::new(move |_| Ok(*said.lock().unwrap()));
-    let mut auto = w.auto_with(&a, AutoOpts { announce_with: Some(o), ..AutoOpts::default() });
+    let mut auto = w.auto_with(
+        &a,
+        AutoOpts {
+            announce_with: Some(o),
+            ..AutoOpts::default()
+        },
+    );
     let mut json = start_json(&offered_dir(&w), &w.model(), "hello");
     json["permissionMode"] = "unhinged".into();
     json["toolset"] = "grok".into();
     json["effort"] = "max".into();
     json["budget"] = serde_json::json!({"maxUsd": 1000});
     let by = Instant::now() + Duration::from_secs(30);
-    for (default, ran) in [(PermissionMode::Default, PermissionMode::Default), (PermissionMode::Plan, PermissionMode::Plan), (PermissionMode::Unhinged, PermissionMode::Default)] {
+    for (default, ran) in [
+        (PermissionMode::Default, PermissionMode::Default),
+        (PermissionMode::Plan, PermissionMode::Plan),
+        (PermissionMode::Unhinged, PermissionMode::Default),
+    ] {
         *hosts.lock().unwrap() = default;
         let id = command_id();
         send_command(&w, &b, &a, &id, &json);
-        let HostAnswer::Started { session_id } = answer_of(&w, &b, &a, &id, by).await else { panic!("refused") };
+        let HostAnswer::Started { session_id } = answer_of(&w, &b, &a, &id, by).await else {
+            panic!("refused")
+        };
         let (_, _, mode) = turn_started_on_a(&w, &session_id, by).await;
         assert_eq!(mode, ran, "A's default {default:?}");
     }
@@ -4894,11 +8666,26 @@ async fn r_host_4_the_session_runs_in_the_hosts_default_mode_whatever_the_comman
 async fn r_host_4_a_started_sessions_first_approval_waits_for_its_bridge() {
     let w = World::new("start-approval");
     let (a, b) = (w.device("start-host-a"), w.device("start-b"));
-    let mut auto = w.auto_with(&a, AutoOpts { announce: true, slow_build: Duration::from_secs(1), ..AutoOpts::default() });
+    let mut auto = w.auto_with(
+        &a,
+        AutoOpts {
+            announce: true,
+            slow_build: Duration::from_secs(1),
+            ..AutoOpts::default()
+        },
+    );
     let id = command_id();
-    send_command(&w, &b, &a, &id, &start_json(&offered_dir(&w), &w.model(), "make the file"));
+    send_command(
+        &w,
+        &b,
+        &a,
+        &id,
+        &start_json(&offered_dir(&w), &w.model(), "make the file"),
+    );
     let by = Instant::now() + Duration::from_secs(20);
-    let HostAnswer::Started { session_id } = answer_of(&w, &b, &a, &id, by).await else { panic!("refused") };
+    let HostAnswer::Started { session_id } = answer_of(&w, &b, &a, &id, by).await else {
+        panic!("refused")
+    };
     // The test's own status client follows nothing.
     let followed = |clients: u32, answering: u32| {
         let w = &w;
@@ -4906,10 +8693,15 @@ async fn r_host_4_a_started_sessions_first_approval_waits_for_its_bridge() {
         async move {
             loop {
                 let status = w.daemon().await.status().await.unwrap();
-                if let Some(s) = status.sessions.into_iter().find(|s| s.session_id == session_id && s.clients == clients && s.answering == answering) {
+                if let Some(s) = status.sessions.into_iter().find(|s| {
+                    s.session_id == session_id && s.clients == clients && s.answering == answering
+                }) {
                     return s;
                 }
-                assert!(Instant::now() < by, "{session_id} was never followed by {clients} clients, {answering} answering");
+                assert!(
+                    Instant::now() < by,
+                    "{session_id} was never followed by {clients} clients, {answering} answering"
+                );
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         }
@@ -4921,15 +8713,33 @@ async fn r_host_4_a_started_sessions_first_approval_waits_for_its_bridge() {
     // at most), which a status poll under load can miss. Had the start's
     // client gone before the bridge came, the approval was denied then.
     while w.a_conns.load(Ordering::SeqCst) == 0 {
-        assert!(Instant::now() < by, "{session_id}'s bridge never joined the relay");
+        assert!(
+            Instant::now() < by,
+            "{session_id}'s bridge never joined the relay"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let held = followed(1, 1).await;
     assert!(held.running, "the turn ended: its approval was denied");
     // Nor denied a moment before, its turn not over yet: a denied call's
     // result is logged as the model is told.
-    let logged = log::read_events(&log::sessions_dir(&w.env()).unwrap().join(&session_id).join(log::EVENTS_FILE)).unwrap();
-    assert!(!logged.iter().any(|e| matches!(&e.body, LogBody::ItemCompleted { item: Item::ToolResult { .. }, .. })), "its approval was denied: {logged:?}");
+    let logged = log::read_events(
+        &log::sessions_dir(&w.env())
+            .unwrap()
+            .join(&session_id)
+            .join(log::EVENTS_FILE),
+    )
+    .unwrap();
+    assert!(
+        !logged.iter().any(|e| matches!(
+            &e.body,
+            LogBody::ItemCompleted {
+                item: Item::ToolResult { .. },
+                ..
+            }
+        )),
+        "its approval was denied: {logged:?}"
+    );
     assert!(!w.repo().join("approved.txt").exists());
     auto.stop(Duration::from_secs(10)).await;
 }
@@ -4945,21 +8755,60 @@ async fn r_sync_2_the_same_start_sent_twice_starts_one_session() {
     // A's publisher talks to the registry through A's proxy.
     let mut o = w.announcer(&a, "home", "run");
     let (api, user, chain, device) = (w.a_client(&a), w.user_key(), w.chain(), a.key.id());
-    o.keys = Box::new(move |_| Ok(announce::Announcer { api: api.clone(), keys: UserKeys::new(user.clone(), []).unwrap(), chain: chain.clone(), device }));
-    let mut auto = w.auto_with(&a, AutoOpts { announce_with: Some(o), ..AutoOpts::default() });
+    o.keys = Box::new(move |_| {
+        Ok(announce::Announcer {
+            api: api.clone(),
+            keys: UserKeys::new(user.clone(), []).unwrap(),
+            chain: chain.clone(),
+            device,
+        })
+    });
+    let mut auto = w.auto_with(
+        &a,
+        AutoOpts {
+            announce_with: Some(o),
+            ..AutoOpts::default()
+        },
+    );
     w.reg_mode.store(FAIL_ANSWERS, Ordering::SeqCst);
-    let (id, json) = (command_id(), start_json(&offered_dir(&w), &w.model(), "hello once"));
-    let sealed = e2e::seal_to_person(&w.keys(), 1, e2e::Label::HostCommand, &host_command::binding(&id, &b.key.id(), &a.key.id()), &serde_json::to_vec(&json).unwrap()).unwrap();
+    let (id, json) = (
+        command_id(),
+        start_json(&offered_dir(&w), &w.model(), "hello once"),
+    );
+    let sealed = e2e::seal_to_person(
+        &w.keys(),
+        1,
+        e2e::Label::HostCommand,
+        &host_command::binding(&id, &b.key.id(), &a.key.id()),
+        &serde_json::to_vec(&json).unwrap(),
+    )
+    .unwrap();
     let to = a.key.id().to_string();
     // Sent twice, as a sender's retry sends it: the registry's 200 with
     // what it stored the second time.
-    let first = w.as_device(&b).send_host_command(&to, &id, &sealed).unwrap();
-    let again = w.as_device(&b).send_host_command(&to, &id, &sealed).unwrap();
-    assert_eq!((first.id.as_str(), again.id.as_str()), (id.as_str(), id.as_str()));
+    let first = w
+        .as_device(&b)
+        .send_host_command(&to, &id, &sealed)
+        .unwrap();
+    let again = w
+        .as_device(&b)
+        .send_host_command(&to, &id, &sealed)
+        .unwrap();
+    assert_eq!(
+        (first.id.as_str(), again.id.as_str()),
+        (id.as_str(), id.as_str())
+    );
     // More failed answers than one call's attempts: delivered again, and
     // answered again.
     let by = Instant::now() + Duration::from_secs(20);
-    let failed = || w.reg_log.lock().unwrap().iter().filter(|(l, _)| l.starts_with("FAILED ")).count();
+    let failed = || {
+        w.reg_log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(l, _)| l.starts_with("FAILED "))
+            .count()
+    };
     while failed() <= 3 {
         assert!(Instant::now() < by, "A answered {} times", failed());
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -4967,7 +8816,9 @@ async fn r_sync_2_the_same_start_sent_twice_starts_one_session() {
     let started = daemon_sessions(&w).await;
     assert_eq!(started.len(), 1, "{started:?}");
     w.reg_mode.store(PASS, Ordering::SeqCst);
-    let HostAnswer::Started { session_id } = answer_of(&w, &b, &a, &id, by).await else { panic!("refused") };
+    let HostAnswer::Started { session_id } = answer_of(&w, &b, &a, &id, by).await else {
+        panic!("refused")
+    };
     assert_eq!(started, std::slice::from_ref(&session_id));
     turn_started_on_a(&w, &session_id, by).await;
     assert_eq!(turns_logged(&w, &session_id), 1);
@@ -4982,43 +8833,113 @@ async fn r_sync_2_the_same_start_sent_twice_starts_one_session() {
 #[tokio::test]
 async fn r_host_4_a_command_from_a_device_removed_from_as_list_does_not_open_and_starts_nothing() {
     let w = World::new("start-removed");
-    let (a, b, c) = (w.device("start-host-a"), w.device("start-b"), w.device("start-c"));
+    let (a, b, c) = (
+        w.device("start-host-a"),
+        w.device("start-b"),
+        w.device("start-c"),
+    );
     // A has removed B; the registry has not been told.
-    let removed = Subject { kind: Kind::Device, name: "start-b".into(), os: "linux".into(), device: b.key.public(), signing: b.signing.public() };
-    let (chain, batch) = w.chain().batch(&w.user_key(), vec![Change::Remove(removed)], a.key.id(), &a.signing, T0 + 2).unwrap();
+    let removed = Subject {
+        kind: Kind::Device,
+        name: "start-b".into(),
+        os: "linux".into(),
+        device: b.key.public(),
+        signing: b.signing.public(),
+    };
+    let (chain, batch) = w
+        .chain()
+        .batch(
+            &w.user_key(),
+            vec![Change::Remove(removed)],
+            a.key.id(),
+            &a.signing,
+            T0 + 2,
+        )
+        .unwrap();
     let user = batch.newest;
     let mut o = w.announcer(&a, "home", "run");
     let (api, keys, list, device) = (w.as_device(&a), user.clone(), chain.clone(), a.key.id());
-    o.keys = Box::new(move |_| Ok(announce::Announcer { api: api.clone(), keys: UserKeys::new(keys.clone(), []).unwrap(), chain: list.clone(), device }));
-    let mut auto = w.auto_with(&a, AutoOpts { announce_with: Some(o), ..AutoOpts::default() });
+    o.keys = Box::new(move |_| {
+        Ok(announce::Announcer {
+            api: api.clone(),
+            keys: UserKeys::new(keys.clone(), []).unwrap(),
+            chain: list.clone(),
+            device,
+        })
+    });
+    let mut auto = w.auto_with(
+        &a,
+        AutoOpts {
+            announce_with: Some(o),
+            ..AutoOpts::default()
+        },
+    );
     let (from_b, from_c) = (command_id(), command_id());
     // B, removed, still holds generation 1, and seals under it.
-    send_command(&w, &b, &a, &from_b, &start_json(&offered_dir(&w), &w.model(), "from b"));
-    send_sealed(&w, &c, &a, &from_c, &start_json(&offered_dir(&w), &w.model(), "from c"), &UserKeys::new(user.clone(), []).unwrap(), chain.generation());
+    send_command(
+        &w,
+        &b,
+        &a,
+        &from_b,
+        &start_json(&offered_dir(&w), &w.model(), "from b"),
+    );
+    send_sealed(
+        &w,
+        &c,
+        &a,
+        &from_c,
+        &start_json(&offered_dir(&w), &w.model(), "from c"),
+        &UserKeys::new(user.clone(), []).unwrap(),
+        chain.generation(),
+    );
     let by = Instant::now() + Duration::from_secs(20);
     let answered = loop {
-        let state = w.as_device(&c).host_command(&a.key.id().to_string(), &from_c).unwrap();
+        let state = w
+            .as_device(&c)
+            .host_command(&a.key.id().to_string(), &from_c)
+            .unwrap();
         if let Some(sealed) = state.answer {
-            break host_command::open_answer(&sealed, &from_c, &a.key.id(), &c.key.id(), &UserKeys::new(user.clone(), []).unwrap(), &chain).unwrap();
+            break host_command::open_answer(
+                &sealed,
+                &from_c,
+                &a.key.id(),
+                &c.key.id(),
+                &UserKeys::new(user.clone(), []).unwrap(),
+                &chain,
+            )
+            .unwrap();
         }
         assert!(Instant::now() < by, "C's command was never answered");
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
-    let HostAnswer::Started { session_id } = answered else { panic!("{answered:?}") };
+    let HostAnswer::Started { session_id } = answered else {
+        panic!("{answered:?}")
+    };
     let refreshed = |n: usize| {
         let api = w.as_device(&c);
         let me = a.key.id().to_string();
         let mut seen = BTreeSet::new();
         while seen.len() <= n {
-            let p = api.list_presences().unwrap().into_iter().find(|p| p.device == me).expect("A is listed");
+            let p = api
+                .list_presences()
+                .unwrap()
+                .into_iter()
+                .find(|p| p.device == me)
+                .expect("A is listed");
             seen.insert(p.updated_at);
             assert!(Instant::now() < by, "A stopped refreshing");
             std::thread::sleep(Duration::from_millis(20));
         }
     };
     refreshed(3);
-    let b_state = w.as_device(&b).host_command(&a.key.id().to_string(), &from_b).unwrap();
-    assert!(!b_state.answered && b_state.answer.is_none(), "B's command was answered: {b_state:?}");
+    let b_state = w
+        .as_device(&b)
+        .host_command(&a.key.id().to_string(), &from_b)
+        .unwrap();
+    assert!(
+        !b_state.answered && b_state.answer.is_none(),
+        "B's command was answered: {b_state:?}"
+    );
     assert_eq!(daemon_sessions(&w).await, [session_id], "C's alone started");
     auto.stop(Duration::from_secs(10)).await;
 }

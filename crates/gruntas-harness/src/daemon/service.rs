@@ -36,7 +36,11 @@ pub enum Platform {
 
 impl Platform {
     pub fn here() -> Platform {
-        if cfg!(target_os = "macos") { Platform::Launchd } else { Platform::Systemd }
+        if cfg!(target_os = "macos") {
+            Platform::Launchd
+        } else {
+            Platform::Systemd
+        }
     }
 }
 
@@ -50,10 +54,16 @@ pub fn path(platform: Platform, env: &dyn Fn(&str) -> String) -> Result<PathBuf,
     Ok(match platform {
         Platform::Systemd => {
             let config = env("XDG_CONFIG_HOME");
-            let base = if !config.is_empty() && Path::new(&config).is_absolute() { PathBuf::from(config) } else { Path::new(&home).join(".config") };
+            let base = if !config.is_empty() && Path::new(&config).is_absolute() {
+                PathBuf::from(config)
+            } else {
+                Path::new(&home).join(".config")
+            };
             base.join("systemd/user").join(UNIT)
         }
-        Platform::Launchd => Path::new(&home).join("Library/LaunchAgents").join(format!("{LABEL}.plist")),
+        Platform::Launchd => Path::new(&home)
+            .join("Library/LaunchAgents")
+            .join(format!("{LABEL}.plist")),
     })
 }
 
@@ -61,7 +71,10 @@ pub fn path(platform: Platform, env: &dyn Fn(&str) -> String) -> Result<PathBuf,
 /// the service started it (`SERVICE_MARK`), gruntas's home when it is not
 /// the default, and the installing shell's `PATH`.
 fn environment(env: &dyn Fn(&str) -> String) -> Vec<(&'static str, String)> {
-    let mut vars = vec![("GRUNTAS_HOST_IDLE", "0".to_string()), (SERVICE_MARK, "1".to_string())];
+    let mut vars = vec![
+        ("GRUNTAS_HOST_IDLE", "0".to_string()),
+        (SERVICE_MARK, "1".to_string()),
+    ];
     let home = env("GRUNTAS_HOME");
     if !home.is_empty() {
         vars.push(("GRUNTAS_HOME", home));
@@ -79,7 +92,10 @@ fn environment(env: &dyn Fn(&str) -> String) -> Vec<(&'static str, String)> {
 /// character would break the service file's line.
 fn absolute_path(path: &str) -> String {
     let mut kept: Vec<&str> = Vec::new();
-    for p in path.split(':').filter(|p| Path::new(p).is_absolute() && !p.chars().any(char::is_control)) {
+    for p in path
+        .split(':')
+        .filter(|p| Path::new(p).is_absolute() && !p.chars().any(char::is_control))
+    {
         if !kept.contains(&p) {
             kept.push(p);
         }
@@ -90,7 +106,13 @@ fn absolute_path(path: &str) -> String {
 /// The service file's text. `login`: installed with `--login`, which the
 /// unit says in its first line (`for_login` reads it back), so `status`
 /// knows linger is none of its business.
-pub fn render(platform: Platform, exe: &Path, log: &Path, env: &dyn Fn(&str) -> String, login: bool) -> String {
+pub fn render(
+    platform: Platform,
+    exe: &Path,
+    log: &Path,
+    env: &dyn Fn(&str) -> String,
+    login: bool,
+) -> String {
     match platform {
         Platform::Systemd => systemd(exe, log, env, login),
         Platform::Launchd => launchd(exe, log, env),
@@ -108,15 +130,27 @@ pub fn for_login(text: &str) -> bool {
 /// A systemd word, quoted: `\` and `"` escaped, and `%` doubled, which
 /// systemd would read as a specifier.
 fn quote(s: &str) -> String {
-    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%"))
+    format!(
+        "\"{}\"",
+        s.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('%', "%%")
+    )
 }
 
 /// The unit. Its output is appended to `host.log`, where the launchd agent
 /// and a daemon started on demand write theirs; `append:` takes the rest of
 /// the line as the path, so only its `%` is doubled.
 fn systemd(exe: &Path, log: &Path, env: &dyn Fn(&str) -> String, login: bool) -> String {
-    let vars: String = environment(env).iter().map(|(k, v)| format!("Environment={}\n", quote(&format!("{k}={v}")))).collect();
-    let written = if login { format!("# Written by {LOGIN_MARK}: it starts at login") } else { "# Written by `gruntas server install`: it starts at boot, with linger".to_string() };
+    let vars: String = environment(env)
+        .iter()
+        .map(|(k, v)| format!("Environment={}\n", quote(&format!("{k}={v}"))))
+        .collect();
+    let written = if login {
+        format!("# Written by {LOGIN_MARK}: it starts at login")
+    } else {
+        "# Written by `gruntas server install`: it starts at boot, with linger".to_string()
+    };
     let log = log.display().to_string().replace('%', "%%");
     format!(
         "{written}. `gruntas server uninstall` removes it.\n\
@@ -139,12 +173,27 @@ fn systemd(exe: &Path, log: &Path, env: &dyn Fn(&str) -> String, login: bool) ->
 }
 
 fn xml(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 fn launchd(exe: &Path, log: &Path, env: &dyn Fn(&str) -> String) -> String {
-    let vars: String = environment(env).iter().map(|(k, v)| format!("\t\t<key>{}</key>\n\t\t<string>{}</string>\n", xml(k), xml(v))).collect();
-    let (exe, log) = (xml(&exe.display().to_string()), xml(&log.display().to_string()));
+    let vars: String = environment(env)
+        .iter()
+        .map(|(k, v)| {
+            format!(
+                "\t\t<key>{}</key>\n\t\t<string>{}</string>\n",
+                xml(k),
+                xml(v)
+            )
+        })
+        .collect();
+    let (exe, log) = (
+        xml(&exe.display().to_string()),
+        xml(&log.display().to_string()),
+    );
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
@@ -188,7 +237,12 @@ fn words(v: &[&str]) -> Vec<String> {
 pub fn uninstall(platform: Platform, file: &Path, uid: u32) -> Vec<Vec<String>> {
     match platform {
         Platform::Systemd => vec![words(&["systemctl", "--user", "disable", "--now", UNIT])],
-        Platform::Launchd => vec![words(&["launchctl", "bootout", &format!("gui/{uid}"), &file.display().to_string()])],
+        Platform::Launchd => vec![words(&[
+            "launchctl",
+            "bootout",
+            &format!("gui/{uid}"),
+            &file.display().to_string(),
+        ])],
     }
 }
 
@@ -233,7 +287,9 @@ pub struct Plan {
 /// Only the marker line moved (`--login`, or a file an older gruntas
 /// wrote), the service has not changed.
 fn body(text: &str) -> Vec<&str> {
-    text.lines().filter(|l| !l.starts_with('#') && !l.starts_with("<!--")).collect()
+    text.lines()
+        .filter(|l| !l.starts_with('#') && !l.starts_with("<!--"))
+        .collect()
 }
 
 /// A service file's body without its `PATH`: what decides whether a loaded
@@ -262,10 +318,21 @@ fn program(text: &str) -> Vec<&str> {
 /// running daemon's turns go on and the new unit applies at its next start.
 /// Neither is a daemon gruntas started that runs a turn (`Found::held`):
 /// the unit is only enabled, and a launchd agent left to load at login.
-pub fn install(platform: Platform, file: &Path, uid: u32, user: &str, login: bool, text: &str, found: &Found) -> Plan {
+pub fn install(
+    platform: Platform,
+    file: &Path,
+    uid: u32,
+    user: &str,
+    login: bool,
+    text: &str,
+    found: &Found,
+) -> Plan {
     let write = found.text.as_deref() != Some(text);
     let changed = found.text.as_deref().is_none_or(|t| body(t) != body(text));
-    let step = |v: &[&str], needed| Step { argv: words(v), needed };
+    let step = |v: &[&str], needed| Step {
+        argv: words(v),
+        needed,
+    };
     let mut steps = Vec::new();
     let starts = match platform {
         Platform::Systemd => {
@@ -275,13 +342,19 @@ pub fn install(platform: Platform, file: &Path, uid: u32, user: &str, login: boo
             if found.held && !found.enabled {
                 steps.push(step(&["systemctl", "--user", "enable", UNIT], true));
             } else if !found.held && (!found.enabled || !found.active) {
-                steps.push(step(&["systemctl", "--user", "enable", "--now", UNIT], true));
+                steps.push(step(
+                    &["systemctl", "--user", "enable", "--now", UNIT],
+                    true,
+                ));
             }
             // `--no-ask-password`: where linger needs root, it is refused at
             // once rather than asking for a password nobody may be there to
             // give.
             if !login && found.linger != Some(true) {
-                steps.push(step(&["loginctl", "--no-ask-password", "enable-linger", user], false));
+                steps.push(step(
+                    &["loginctl", "--no-ask-password", "enable-linger", user],
+                    false,
+                ));
             }
             !found.active && !found.held
         }
@@ -291,7 +364,10 @@ pub fn install(platform: Platform, file: &Path, uid: u32, user: &str, login: boo
             // A loaded agent is booted out before it is bootstrapped again,
             // since a second `bootstrap` of a loaded agent fails; one whose
             // file differs only in its `PATH` is left running.
-            let reload = found.text.as_deref().is_none_or(|t| program(t) != program(text));
+            let reload = found
+                .text
+                .as_deref()
+                .is_none_or(|t| program(t) != program(text));
             if found.active && reload {
                 steps.push(step(&["launchctl", "bootout", &domain, &file], false));
             }
@@ -302,7 +378,11 @@ pub fn install(platform: Platform, file: &Path, uid: u32, user: &str, login: boo
             starts
         }
     };
-    Plan { write, steps, starts }
+    Plan {
+        write,
+        steps,
+        starts,
+    }
 }
 
 /// The command a daemon that handed over runs to start the service, once
@@ -311,7 +391,12 @@ pub fn install(platform: Platform, file: &Path, uid: u32, user: &str, login: boo
 pub fn handover_start(platform: Platform, file: &Path, uid: u32) -> Vec<String> {
     match platform {
         Platform::Systemd => words(&["systemctl", "--user", "start", UNIT]),
-        Platform::Launchd => words(&["launchctl", "bootstrap", &format!("gui/{uid}"), &file.display().to_string()]),
+        Platform::Launchd => words(&[
+            "launchctl",
+            "bootstrap",
+            &format!("gui/{uid}"),
+            &file.display().to_string(),
+        ]),
     }
 }
 
@@ -342,8 +427,17 @@ pub fn linger(stdout: &str) -> Option<bool> {
 /// is not restarted by either manager, so it is started by name.
 pub fn start(platform: Platform, uid: u32) -> Vec<String> {
     match platform {
-        Platform::Systemd => vec!["systemctl".into(), "--user".into(), "start".into(), UNIT.into()],
-        Platform::Launchd => vec!["launchctl".into(), "kickstart".into(), format!("gui/{uid}/{LABEL}")],
+        Platform::Systemd => vec![
+            "systemctl".into(),
+            "--user".into(),
+            "start".into(),
+            UNIT.into(),
+        ],
+        Platform::Launchd => vec![
+            "launchctl".into(),
+            "kickstart".into(),
+            format!("gui/{uid}/{LABEL}"),
+        ],
     }
 }
 
@@ -352,8 +446,17 @@ pub fn start(platform: Platform, uid: u32) -> Vec<String> {
 /// that fails a moment later.
 pub fn active(platform: Platform, uid: u32) -> Vec<String> {
     match platform {
-        Platform::Systemd => vec!["systemctl".into(), "--user".into(), "is-active".into(), UNIT.into()],
-        Platform::Launchd => vec!["launchctl".into(), "print".into(), format!("gui/{uid}/{LABEL}")],
+        Platform::Systemd => vec![
+            "systemctl".into(),
+            "--user".into(),
+            "is-active".into(),
+            UNIT.into(),
+        ],
+        Platform::Launchd => vec![
+            "launchctl".into(),
+            "print".into(),
+            format!("gui/{uid}/{LABEL}"),
+        ],
     }
 }
 
@@ -372,66 +475,191 @@ mod tests {
 
     #[test]
     fn r_host_2_a_systemd_user_unit_runs_the_daemon_with_no_idle_exit() {
-        assert_eq!(path(Platform::Systemd, &env).unwrap(), Path::new("/home/ada/.config/systemd/user/gruntas-host.service"));
-        let unit = render(Platform::Systemd, Path::new("/opt/my gruntas/gruntas"), Path::new("/srv/gruntas 100%/host.log"), &env, false);
-        assert!(unit.contains("\nExecStart=\"/opt/my gruntas/gruntas\" server run\n"), "{unit}");
-        assert!(unit.contains("\nEnvironment=\"GRUNTAS_HOST_IDLE=0\"\n"), "{unit}");
-        assert!(unit.contains("\nEnvironment=\"GRUNTAS_HOST_SERVICE=1\"\n"), "{unit}");
+        assert_eq!(
+            path(Platform::Systemd, &env).unwrap(),
+            Path::new("/home/ada/.config/systemd/user/gruntas-host.service")
+        );
+        let unit = render(
+            Platform::Systemd,
+            Path::new("/opt/my gruntas/gruntas"),
+            Path::new("/srv/gruntas 100%/host.log"),
+            &env,
+            false,
+        );
+        assert!(
+            unit.contains("\nExecStart=\"/opt/my gruntas/gruntas\" server run\n"),
+            "{unit}"
+        );
+        assert!(
+            unit.contains("\nEnvironment=\"GRUNTAS_HOST_IDLE=0\"\n"),
+            "{unit}"
+        );
+        assert!(
+            unit.contains("\nEnvironment=\"GRUNTAS_HOST_SERVICE=1\"\n"),
+            "{unit}"
+        );
         // A `%` is a specifier to systemd: doubled, it is a `%`.
-        assert!(unit.contains("\nEnvironment=\"GRUNTAS_HOME=/srv/gruntas 100%%\"\n"), "{unit}");
+        assert!(
+            unit.contains("\nEnvironment=\"GRUNTAS_HOME=/srv/gruntas 100%%\"\n"),
+            "{unit}"
+        );
         // The installing shell's PATH, so the agents' CLIs are found at boot.
-        assert!(unit.contains("\nEnvironment=\"PATH=/home/ada/.local/bin:/usr/bin\"\n"), "{unit}");
+        assert!(
+            unit.contains("\nEnvironment=\"PATH=/home/ada/.local/bin:/usr/bin\"\n"),
+            "{unit}"
+        );
         let bare = |k: &str| if k == "PATH" { String::new() } else { env(k) };
-        assert!(!render(Platform::Systemd, Path::new("/usr/bin/gruntas"), Path::new("/x.log"), &bare, false).contains("PATH="));
+        assert!(
+            !render(
+                Platform::Systemd,
+                Path::new("/usr/bin/gruntas"),
+                Path::new("/x.log"),
+                &bare,
+                false
+            )
+            .contains("PATH=")
+        );
         assert!(unit.contains("\nWantedBy=default.target\n"), "{unit}");
-        assert_eq!(start(Platform::Systemd, 501), ["systemctl", "--user", "start", "gruntas-host.service"]);
-        let xdg = |k: &str| if k == "XDG_CONFIG_HOME" { "/cfg".into() } else { env(k) };
-        assert_eq!(path(Platform::Systemd, &xdg).unwrap(), Path::new("/cfg/systemd/user/gruntas-host.service"));
+        assert_eq!(
+            start(Platform::Systemd, 501),
+            ["systemctl", "--user", "start", "gruntas-host.service"]
+        );
+        let xdg = |k: &str| {
+            if k == "XDG_CONFIG_HOME" {
+                "/cfg".into()
+            } else {
+                env(k)
+            }
+        };
+        assert_eq!(
+            path(Platform::Systemd, &xdg).unwrap(),
+            Path::new("/cfg/systemd/user/gruntas-host.service")
+        );
     }
 
     /// R-SRV-3, R-SRV-7: the unit says how it was installed, and appends
     /// the daemon's output to the `host.log` the launchd agent writes.
     #[test]
     fn r_srv_3_the_unit_with_linger_and_with_login() {
-        let boot = render(Platform::Systemd, Path::new("/usr/bin/gruntas"), Path::new("/srv/gruntas 100%/host.log"), &env, false);
+        let boot = render(
+            Platform::Systemd,
+            Path::new("/usr/bin/gruntas"),
+            Path::new("/srv/gruntas 100%/host.log"),
+            &env,
+            false,
+        );
         assert!(boot.starts_with("# Written by `gruntas server install`: it starts at boot, with linger. `gruntas server uninstall` removes it.\n[Unit]\n"), "{boot}");
         assert!(boot.contains("\nStandardOutput=append:/srv/gruntas 100%%/host.log\nStandardError=append:/srv/gruntas 100%%/host.log\n"), "{boot}");
         assert!(!for_login(&boot));
-        let login = render(Platform::Systemd, Path::new("/usr/bin/gruntas"), Path::new("/srv/gruntas 100%/host.log"), &env, true);
+        let login = render(
+            Platform::Systemd,
+            Path::new("/usr/bin/gruntas"),
+            Path::new("/srv/gruntas 100%/host.log"),
+            &env,
+            true,
+        );
         assert!(login.starts_with("# Written by `gruntas server install --login`: it starts at login. `gruntas server uninstall` removes it.\n[Unit]\n"), "{login}");
         assert!(for_login(&login));
         // The rest is the same unit: what differs is linger, not the file.
-        assert_eq!(boot.lines().skip(1).collect::<Vec<_>>(), login.lines().skip(1).collect::<Vec<_>>());
+        assert_eq!(
+            boot.lines().skip(1).collect::<Vec<_>>(),
+            login.lines().skip(1).collect::<Vec<_>>()
+        );
     }
 
     #[test]
     fn r_host_2_a_launchd_agent_runs_the_daemon_with_no_idle_exit() {
         let file = path(Platform::Launchd, &env).unwrap();
-        assert_eq!(file, Path::new("/home/ada/Library/LaunchAgents/com.gruntas.host.plist"));
-        let plist = render(Platform::Launchd, Path::new("/opt/k&k/gruntas"), Path::new("/home/ada/.gruntas/host.log"), &env, false);
+        assert_eq!(
+            file,
+            Path::new("/home/ada/Library/LaunchAgents/com.gruntas.host.plist")
+        );
+        let plist = render(
+            Platform::Launchd,
+            Path::new("/opt/k&k/gruntas"),
+            Path::new("/home/ada/.gruntas/host.log"),
+            &env,
+            false,
+        );
         assert!(plist.contains("\n<!-- Written by `gruntas server install`: it starts at login. `gruntas server uninstall` removes it. -->\n"), "{plist}");
-        assert!(plist.contains("<string>com.gruntas.host</string>"), "{plist}");
+        assert!(
+            plist.contains("<string>com.gruntas.host</string>"),
+            "{plist}"
+        );
         assert!(plist.contains("<string>/opt/k&amp;k/gruntas</string>\n\t\t<string>server</string>\n\t\t<string>run</string>"), "{plist}");
-        assert!(plist.contains("<key>GRUNTAS_HOST_IDLE</key>\n\t\t<string>0</string>"), "{plist}");
-        assert!(plist.contains("<key>GRUNTAS_HOST_SERVICE</key>\n\t\t<string>1</string>"), "{plist}");
+        assert!(
+            plist.contains("<key>GRUNTAS_HOST_IDLE</key>\n\t\t<string>0</string>"),
+            "{plist}"
+        );
+        assert!(
+            plist.contains("<key>GRUNTAS_HOST_SERVICE</key>\n\t\t<string>1</string>"),
+            "{plist}"
+        );
         // launchd's own PATH is /usr/bin:/bin:/usr/sbin:/sbin: the shell's is carried.
-        assert!(plist.contains("<key>PATH</key>\n\t\t<string>/home/ada/.local/bin:/usr/bin</string>"), "{plist}");
-        assert!(plist.contains("<key>StandardErrorPath</key>\n\t<string>/home/ada/.gruntas/host.log</string>"), "{plist}");
+        assert!(
+            plist.contains("<key>PATH</key>\n\t\t<string>/home/ada/.local/bin:/usr/bin</string>"),
+            "{plist}"
+        );
+        assert!(
+            plist.contains(
+                "<key>StandardErrorPath</key>\n\t<string>/home/ada/.gruntas/host.log</string>"
+            ),
+            "{plist}"
+        );
         // A Mac's agent starts at login either way.
-        assert_eq!(plist, render(Platform::Launchd, Path::new("/opt/k&k/gruntas"), Path::new("/home/ada/.gruntas/host.log"), &env, true));
-        assert_eq!(uninstall(Platform::Launchd, &file, 501), [["launchctl", "bootout", "gui/501", file.to_str().unwrap()]]);
-        assert_eq!(uninstall(Platform::Systemd, &file, 501), [["systemctl", "--user", "disable", "--now", "gruntas-host.service"]]);
-        assert_eq!(active(Platform::Launchd, 501), ["launchctl", "print", "gui/501/com.gruntas.host"]);
-        assert_eq!(start(Platform::Launchd, 501), ["launchctl", "kickstart", "gui/501/com.gruntas.host"]);
-        assert_eq!(active(Platform::Systemd, 501), ["systemctl", "--user", "is-active", "gruntas-host.service"]);
-        assert_eq!(enabled(Platform::Systemd, 501), ["systemctl", "--user", "is-enabled", "gruntas-host.service"]);
+        assert_eq!(
+            plist,
+            render(
+                Platform::Launchd,
+                Path::new("/opt/k&k/gruntas"),
+                Path::new("/home/ada/.gruntas/host.log"),
+                &env,
+                true
+            )
+        );
+        assert_eq!(
+            uninstall(Platform::Launchd, &file, 501),
+            [["launchctl", "bootout", "gui/501", file.to_str().unwrap()]]
+        );
+        assert_eq!(
+            uninstall(Platform::Systemd, &file, 501),
+            [[
+                "systemctl",
+                "--user",
+                "disable",
+                "--now",
+                "gruntas-host.service"
+            ]]
+        );
+        assert_eq!(
+            active(Platform::Launchd, 501),
+            ["launchctl", "print", "gui/501/com.gruntas.host"]
+        );
+        assert_eq!(
+            start(Platform::Launchd, 501),
+            ["launchctl", "kickstart", "gui/501/com.gruntas.host"]
+        );
+        assert_eq!(
+            active(Platform::Systemd, 501),
+            ["systemctl", "--user", "is-active", "gruntas-host.service"]
+        );
+        assert_eq!(
+            enabled(Platform::Systemd, 501),
+            ["systemctl", "--user", "is-enabled", "gruntas-host.service"]
+        );
     }
 
     fn argv(steps: &[Step]) -> Vec<String> {
         steps.iter().map(|s| s.argv.join(" ")).collect()
     }
 
-    const NOTHING: Found = Found { text: None, enabled: false, active: false, linger: Some(false), held: false };
+    const NOTHING: Found = Found {
+        text: None,
+        enabled: false,
+        active: false,
+        linger: Some(false),
+        held: false,
+    };
 
     /// R-SRV-3: the commands in order, from nothing in place; then each
     /// missing piece alone; then nothing at all.
@@ -441,22 +669,90 @@ mod tests {
         let unit = "# Written at boot\nthe unit";
         let plan = install(Platform::Systemd, file, 1000, "ada", false, unit, &NOTHING);
         assert!(plan.write && plan.starts);
-        assert_eq!(argv(&plan.steps), ["systemctl --user daemon-reload", "systemctl --user enable --now gruntas-host.service", "loginctl --no-ask-password enable-linger ada"]);
+        assert_eq!(
+            argv(&plan.steps),
+            [
+                "systemctl --user daemon-reload",
+                "systemctl --user enable --now gruntas-host.service",
+                "loginctl --no-ask-password enable-linger ada"
+            ]
+        );
         // Linger refused is the record's to say, not a failure.
-        assert_eq!(plan.steps.iter().map(|s| s.needed).collect::<Vec<_>>(), [true, true, false]);
-        let in_place = Found { text: Some(unit.into()), enabled: true, active: true, linger: Some(true), held: false };
-        let nothing = Plan { write: false, steps: vec![], starts: false };
-        assert_eq!(install(Platform::Systemd, file, 1000, "ada", false, unit, &in_place), nothing);
+        assert_eq!(
+            plan.steps.iter().map(|s| s.needed).collect::<Vec<_>>(),
+            [true, true, false]
+        );
+        let in_place = Found {
+            text: Some(unit.into()),
+            enabled: true,
+            active: true,
+            linger: Some(true),
+            held: false,
+        };
+        let nothing = Plan {
+            write: false,
+            steps: vec![],
+            starts: false,
+        };
+        assert_eq!(
+            install(Platform::Systemd, file, 1000, "ada", false, unit, &in_place),
+            nothing
+        );
         // `--login` leaves linger alone, off or on.
-        assert_eq!(install(Platform::Systemd, file, 1000, "ada", true, unit, &Found { linger: Some(false), ..in_place.clone() }), nothing);
+        assert_eq!(
+            install(
+                Platform::Systemd,
+                file,
+                1000,
+                "ada",
+                true,
+                unit,
+                &Found {
+                    linger: Some(false),
+                    ..in_place.clone()
+                }
+            ),
+            nothing
+        );
         let login = install(Platform::Systemd, file, 1000, "ada", true, unit, &NOTHING);
-        assert!(!argv(&login.steps).iter().any(|c| c.starts_with("loginctl")), "{login:?}");
-        let only = |found: Found| install(Platform::Systemd, file, 1000, "ada", false, unit, &found);
-        assert_eq!(argv(&only(Found { linger: Some(false), ..in_place.clone() }).steps), ["loginctl --no-ask-password enable-linger ada"]);
-        let disabled = only(Found { enabled: false, ..in_place.clone() });
-        assert_eq!((argv(&disabled.steps), disabled.starts), (vec!["systemctl --user enable --now gruntas-host.service".to_string()], false));
-        let stopped = only(Found { active: false, ..in_place.clone() });
-        assert_eq!((argv(&stopped.steps), stopped.starts), (vec!["systemctl --user enable --now gruntas-host.service".to_string()], true));
+        assert!(
+            !argv(&login.steps).iter().any(|c| c.starts_with("loginctl")),
+            "{login:?}"
+        );
+        let only =
+            |found: Found| install(Platform::Systemd, file, 1000, "ada", false, unit, &found);
+        assert_eq!(
+            argv(
+                &only(Found {
+                    linger: Some(false),
+                    ..in_place.clone()
+                })
+                .steps
+            ),
+            ["loginctl --no-ask-password enable-linger ada"]
+        );
+        let disabled = only(Found {
+            enabled: false,
+            ..in_place.clone()
+        });
+        assert_eq!(
+            (argv(&disabled.steps), disabled.starts),
+            (
+                vec!["systemctl --user enable --now gruntas-host.service".to_string()],
+                false
+            )
+        );
+        let stopped = only(Found {
+            active: false,
+            ..in_place.clone()
+        });
+        assert_eq!(
+            (argv(&stopped.steps), stopped.starts),
+            (
+                vec!["systemctl --user enable --now gruntas-host.service".to_string()],
+                true
+            )
+        );
     }
 
     /// A running service is never restarted by `install`: a restart would
@@ -467,38 +763,177 @@ mod tests {
     fn r_srv_3_install_never_restarts_a_running_unit() {
         let file = Path::new("/home/ada/.config/systemd/user/gruntas-host.service");
         let unit = "# Written at boot\nExecStart=/usr/bin/gruntas host serve";
-        let running = Found { text: Some("# Written by an older gruntas\nExecStart=/opt/gruntas host serve".into()), enabled: true, active: true, linger: Some(true), held: false };
+        let running = Found {
+            text: Some("# Written by an older gruntas\nExecStart=/opt/gruntas host serve".into()),
+            enabled: true,
+            active: true,
+            linger: Some(true),
+            held: false,
+        };
         let moved = install(Platform::Systemd, file, 1000, "ada", false, unit, &running);
-        assert_eq!((moved.write, argv(&moved.steps), moved.starts), (true, vec!["systemctl --user daemon-reload".to_string()], false));
-        assert!(!argv(&moved.steps).iter().any(|c| c.contains("restart") || c.contains(" start ") || c.contains("stop")), "{moved:?}");
+        assert_eq!(
+            (moved.write, argv(&moved.steps), moved.starts),
+            (
+                true,
+                vec!["systemctl --user daemon-reload".to_string()],
+                false
+            )
+        );
+        assert!(
+            !argv(&moved.steps)
+                .iter()
+                .any(|c| c.contains("restart") || c.contains(" start ") || c.contains("stop")),
+            "{moved:?}"
+        );
         // Off, the new unit is read, then started.
-        let off = install(Platform::Systemd, file, 1000, "ada", false, unit, &Found { active: false, ..running.clone() });
-        assert_eq!((argv(&off.steps), off.starts), (vec!["systemctl --user daemon-reload".to_string(), "systemctl --user enable --now gruntas-host.service".to_string()], true));
+        let off = install(
+            Platform::Systemd,
+            file,
+            1000,
+            "ada",
+            false,
+            unit,
+            &Found {
+                active: false,
+                ..running.clone()
+            },
+        );
+        assert_eq!(
+            (argv(&off.steps), off.starts),
+            (
+                vec![
+                    "systemctl --user daemon-reload".to_string(),
+                    "systemctl --user enable --now gruntas-host.service".to_string()
+                ],
+                true
+            )
+        );
         let marker = Found { text: Some("# Written by `gruntas machines always-on on`\nExecStart=/usr/bin/gruntas host serve".into()), ..running };
-        assert_eq!(install(Platform::Systemd, file, 1000, "ada", false, unit, &marker), Plan { write: true, steps: vec![], starts: false });
+        assert_eq!(
+            install(Platform::Systemd, file, 1000, "ada", false, unit, &marker),
+            Plan {
+                write: true,
+                steps: vec![],
+                starts: false
+            }
+        );
     }
 
     #[test]
     fn r_srv_3_install_bootstraps_a_launchd_agent_once() {
         let file = Path::new("/Users/ada/Library/LaunchAgents/com.gruntas.host.plist");
-        let none = Found { linger: None, ..NOTHING };
-        let plan = install(Platform::Launchd, file, 501, "ada", false, "the plist", &none);
+        let none = Found {
+            linger: None,
+            ..NOTHING
+        };
+        let plan = install(
+            Platform::Launchd,
+            file,
+            501,
+            "ada",
+            false,
+            "the plist",
+            &none,
+        );
         assert!(plan.write && plan.starts);
-        assert_eq!(argv(&plan.steps), ["launchctl bootstrap gui/501 /Users/ada/Library/LaunchAgents/com.gruntas.host.plist"]);
-        let loaded = Found { text: Some("<!-- old -->\nthe plist".into()), enabled: true, active: true, linger: None, held: false };
-        assert_eq!(install(Platform::Launchd, file, 501, "ada", false, "<!-- old -->\nthe plist", &loaded), Plan { write: false, steps: vec![], starts: false });
+        assert_eq!(
+            argv(&plan.steps),
+            ["launchctl bootstrap gui/501 /Users/ada/Library/LaunchAgents/com.gruntas.host.plist"]
+        );
+        let loaded = Found {
+            text: Some("<!-- old -->\nthe plist".into()),
+            enabled: true,
+            active: true,
+            linger: None,
+            held: false,
+        };
+        assert_eq!(
+            install(
+                Platform::Launchd,
+                file,
+                501,
+                "ada",
+                false,
+                "<!-- old -->\nthe plist",
+                &loaded
+            ),
+            Plan {
+                write: false,
+                steps: vec![],
+                starts: false
+            }
+        );
         // Its comment alone moved: written, not reloaded.
-        assert_eq!(install(Platform::Launchd, file, 501, "ada", false, "<!-- new -->\nthe plist", &loaded), Plan { write: true, steps: vec![], starts: false });
-        let moved = install(Platform::Launchd, file, 501, "ada", false, "<!-- old -->\nthe new plist", &loaded);
-        assert_eq!(argv(&moved.steps), ["launchctl bootout gui/501 /Users/ada/Library/LaunchAgents/com.gruntas.host.plist", "launchctl bootstrap gui/501 /Users/ada/Library/LaunchAgents/com.gruntas.host.plist"]);
+        assert_eq!(
+            install(
+                Platform::Launchd,
+                file,
+                501,
+                "ada",
+                false,
+                "<!-- new -->\nthe plist",
+                &loaded
+            ),
+            Plan {
+                write: true,
+                steps: vec![],
+                starts: false
+            }
+        );
+        let moved = install(
+            Platform::Launchd,
+            file,
+            501,
+            "ada",
+            false,
+            "<!-- old -->\nthe new plist",
+            &loaded,
+        );
+        assert_eq!(
+            argv(&moved.steps),
+            [
+                "launchctl bootout gui/501 /Users/ada/Library/LaunchAgents/com.gruntas.host.plist",
+                "launchctl bootstrap gui/501 /Users/ada/Library/LaunchAgents/com.gruntas.host.plist"
+            ]
+        );
         assert!(!moved.steps[0].needed && moved.starts);
         // Its PATH alone differs (another shell): written, not reloaded, so a
         // running turn goes on; the new PATH applies when the agent next loads.
-        let env_of = |path: &'static str| move |k: &str| if k == "PATH" { path.to_string() } else { String::new() };
-        let old = render(Platform::Launchd, Path::new("/opt/gruntas"), Path::new("/h/host.log"), &env_of("/usr/bin"), false);
-        let new = render(Platform::Launchd, Path::new("/opt/gruntas"), Path::new("/h/host.log"), &env_of("/venv/bin:/usr/bin"), false);
-        let running = Found { text: Some(old), ..loaded.clone() };
-        assert_eq!(install(Platform::Launchd, file, 501, "ada", false, &new, &running), Plan { write: true, steps: vec![], starts: false });
+        let env_of = |path: &'static str| {
+            move |k: &str| {
+                if k == "PATH" {
+                    path.to_string()
+                } else {
+                    String::new()
+                }
+            }
+        };
+        let old = render(
+            Platform::Launchd,
+            Path::new("/opt/gruntas"),
+            Path::new("/h/host.log"),
+            &env_of("/usr/bin"),
+            false,
+        );
+        let new = render(
+            Platform::Launchd,
+            Path::new("/opt/gruntas"),
+            Path::new("/h/host.log"),
+            &env_of("/venv/bin:/usr/bin"),
+            false,
+        );
+        let running = Found {
+            text: Some(old),
+            ..loaded.clone()
+        };
+        assert_eq!(
+            install(Platform::Launchd, file, 501, "ada", false, &new, &running),
+            Plan {
+                write: true,
+                steps: vec![],
+                starts: false
+            }
+        );
     }
 
     /// The PATH carried is its absolute entries, each once: an empty or a
@@ -508,8 +943,23 @@ mod tests {
         assert_eq!(absolute_path(":.:/a::b:/c:/a:"), "/a:/c");
         assert_eq!(absolute_path(".:bin"), "");
         assert_eq!(absolute_path("/a\n/b:/c"), "/c");
-        let relative = |k: &str| if k == "PATH" { ".:bin".to_string() } else { String::new() };
-        assert!(!render(Platform::Systemd, Path::new("/usr/bin/gruntas"), Path::new("/x.log"), &relative, false).contains("PATH="));
+        let relative = |k: &str| {
+            if k == "PATH" {
+                ".:bin".to_string()
+            } else {
+                String::new()
+            }
+        };
+        assert!(
+            !render(
+                Platform::Systemd,
+                Path::new("/usr/bin/gruntas"),
+                Path::new("/x.log"),
+                &relative,
+                false
+            )
+            .contains("PATH=")
+        );
     }
 
     /// R-SRV-6: a daemon gruntas started that runs a turn holds the socket:
@@ -518,23 +968,92 @@ mod tests {
     #[test]
     fn r_srv_6_install_enables_without_starting_while_a_turn_holds_the_socket() {
         let file = Path::new("/home/ada/.config/systemd/user/gruntas-host.service");
-        let held = Found { held: true, ..NOTHING };
-        let plan = install(Platform::Systemd, file, 1000, "ada", false, "the unit", &held);
+        let held = Found {
+            held: true,
+            ..NOTHING
+        };
+        let plan = install(
+            Platform::Systemd,
+            file,
+            1000,
+            "ada",
+            false,
+            "the unit",
+            &held,
+        );
         assert_eq!((plan.write, plan.starts), (true, false));
-        assert_eq!(argv(&plan.steps), ["systemctl --user daemon-reload", "systemctl --user enable gruntas-host.service", "loginctl --no-ask-password enable-linger ada"]);
+        assert_eq!(
+            argv(&plan.steps),
+            [
+                "systemctl --user daemon-reload",
+                "systemctl --user enable gruntas-host.service",
+                "loginctl --no-ask-password enable-linger ada"
+            ]
+        );
         // Enabled already: nothing more to run.
-        let enabled = install(Platform::Systemd, file, 1000, "ada", false, "the unit", &Found { text: Some("the unit".into()), enabled: true, linger: Some(true), ..held.clone() });
-        assert_eq!(enabled, Plan { write: false, steps: vec![], starts: false });
-        assert_eq!(handover_start(Platform::Systemd, file, 1000), ["systemctl", "--user", "start", "gruntas-host.service"]);
+        let enabled = install(
+            Platform::Systemd,
+            file,
+            1000,
+            "ada",
+            false,
+            "the unit",
+            &Found {
+                text: Some("the unit".into()),
+                enabled: true,
+                linger: Some(true),
+                ..held.clone()
+            },
+        );
+        assert_eq!(
+            enabled,
+            Plan {
+                write: false,
+                steps: vec![],
+                starts: false
+            }
+        );
+        assert_eq!(
+            handover_start(Platform::Systemd, file, 1000),
+            ["systemctl", "--user", "start", "gruntas-host.service"]
+        );
         let plist = Path::new("/Users/ada/Library/LaunchAgents/com.gruntas.host.plist");
-        let agent = install(Platform::Launchd, plist, 501, "ada", false, "the plist", &Found { linger: None, ..held });
-        assert_eq!((agent.write, agent.steps.len(), agent.starts), (true, 0, false));
-        assert_eq!(handover_start(Platform::Launchd, plist, 501), ["launchctl", "bootstrap", "gui/501", "/Users/ada/Library/LaunchAgents/com.gruntas.host.plist"]);
+        let agent = install(
+            Platform::Launchd,
+            plist,
+            501,
+            "ada",
+            false,
+            "the plist",
+            &Found {
+                linger: None,
+                ..held
+            },
+        );
+        assert_eq!(
+            (agent.write, agent.steps.len(), agent.starts),
+            (true, 0, false)
+        );
+        assert_eq!(
+            handover_start(Platform::Launchd, plist, 501),
+            [
+                "launchctl",
+                "bootstrap",
+                "gui/501",
+                "/Users/ada/Library/LaunchAgents/com.gruntas.host.plist"
+            ]
+        );
     }
 
     #[test]
     fn r_srv_4_linger_is_read_from_loginctl() {
-        assert_eq!(linger_query("ada"), ["loginctl", "show-user", "ada", "--property=Linger"]);
-        assert_eq!([linger("Linger=yes\n"), linger("Linger=no\n"), linger("")], [Some(true), Some(false), None]);
+        assert_eq!(
+            linger_query("ada"),
+            ["loginctl", "show-user", "ada", "--property=Linger"]
+        );
+        assert_eq!(
+            [linger("Linger=yes\n"), linger("Linger=no\n"), linger("")],
+            [Some(true), Some(false), None]
+        );
     }
 }

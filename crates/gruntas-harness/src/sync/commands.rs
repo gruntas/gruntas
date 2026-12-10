@@ -76,17 +76,21 @@
 //! The child's turn runs in the daemon; this host follows it, holding the
 //! slot, and denies each approval it asks, keeping them in `task.json`.
 
-use super::announce::{Announcer, Options, FRESH_EVERY};
+use super::announce::{Announcer, FRESH_EVERY, Options};
 use super::auto::Config;
-use crate::daemon::client::Client as Daemon;
 use super::handoff;
-use crate::protocol::{ApprovalDecision, Attendance, Command, LiveEvent, LogBody, PermissionMode, StreamLine};
-use serde::{Deserialize, Serialize};
+use crate::daemon::client::Client as Daemon;
+use crate::protocol::{
+    ApprovalDecision, Attendance, Command, LiveEvent, LogBody, PermissionMode, StreamLine,
+};
 use gruntas_api::sync::DeliveredCommand;
 use gruntas_client::e2e::DeviceId;
-use gruntas_client::host_command::{self, HostAnswer, HostCommand, RunRefusal, RunTask, SessionPing};
-use gruntas_client::status::Health;
+use gruntas_client::host_command::{
+    self, HostAnswer, HostCommand, RunRefusal, RunTask, SessionPing,
+};
 use gruntas_client::presence::{AnnouncedInstance, AnnouncedRepository};
+use gruntas_client::status::Health;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -174,7 +178,11 @@ impl State {
 
     fn not_opened(&mut self, id: &str) {
         if self.unopened.len() >= UNOPENED
-            && let Some(oldest) = self.unopened.iter().min_by_key(|(_, at)| **at).map(|(id, _)| id.clone())
+            && let Some(oldest) = self
+                .unopened
+                .iter()
+                .min_by_key(|(_, at)| **at)
+                .map(|(id, _)| id.clone())
         {
             self.unopened.remove(&oldest);
         }
@@ -185,22 +193,60 @@ impl State {
     fn sealed(&mut self, id: &str, a: &Announcer) -> Option<Sealed> {
         let sealed = match self.kept.get(id)? {
             Kept::Sealed(b) => return Some(b.clone()),
-            Kept::Answer { from, answer } => match host_command::seal_answer_or_record(answer, id, &a.device, from, &a.keys, a.chain.generation()) {
+            Kept::Answer { from, answer } => match host_command::seal_answer_or_record(
+                answer,
+                id,
+                &a.device,
+                from,
+                &a.keys,
+                a.chain.generation(),
+            ) {
                 Ok((answer, None)) => (answer, None),
                 Ok((answer, Some(record))) => {
-                    let refused = HostAnswer::refused("host_failed", "the answer was too big for the answer and its record could not be stored — see host.log there");
-                    let failed = host_command::seal_answer(&refused, id, &a.device, from, &a.keys, a.chain.generation()).ok()?;
-                    (answer, Some(Record { sealed: record, failed }))
+                    let refused = HostAnswer::refused(
+                        "host_failed",
+                        "the answer was too big for the answer and its record could not be stored — see host.log there",
+                    );
+                    let failed = host_command::seal_answer(
+                        &refused,
+                        id,
+                        &a.device,
+                        from,
+                        &a.keys,
+                        a.chain.generation(),
+                    )
+                    .ok()?;
+                    (
+                        answer,
+                        Some(Record {
+                            sealed: record,
+                            failed,
+                        }),
+                    )
                 }
                 // Too big even for an answer record: sealing it again won't
                 // help, so the asker is told, in a refusal, which fits.
-                Err(e) => match host_command::seal_answer(&HostAnswer::refused("host_failed", format!("the answer could not be sent: {e}")), id, &a.device, from, &a.keys, a.chain.generation()) {
+                Err(e) => match host_command::seal_answer(
+                    &HostAnswer::refused(
+                        "host_failed",
+                        format!("the answer could not be sent: {e}"),
+                    ),
+                    id,
+                    &a.device,
+                    from,
+                    &a.keys,
+                    a.chain.generation(),
+                ) {
                     Ok(b) => {
-                        eprintln!("gruntas: the answer to command {id} could not be sealed: {e}; it is answered host_failed");
+                        eprintln!(
+                            "gruntas: the answer to command {id} could not be sealed: {e}; it is answered host_failed"
+                        );
                         (b, None)
                     }
                     Err(e) => {
-                        eprintln!("gruntas: the answer to command {id} could not be sealed: {e}; it is tried again at the next refresh");
+                        eprintln!(
+                            "gruntas: the answer to command {id} could not be sealed: {e}; it is tried again at the next refresh"
+                        );
                         return None;
                     }
                 },
@@ -228,7 +274,13 @@ impl Commands {
     /// started on a thread of its own. `host` is this device's name on the
     /// list, named in a refusal. Nothing here waits on the network: an
     /// answer goes from a thread of its own.
-    pub(crate) fn take(me: &Arc<Commands>, c: &Arc<Config>, a: &Announcer, host: &str, delivered: Vec<DeliveredCommand>) {
+    pub(crate) fn take(
+        me: &Arc<Commands>,
+        c: &Arc<Config>,
+        a: &Announcer,
+        host: &str,
+        delivered: Vec<DeliveredCommand>,
+    ) {
         // One at a time: the same command delivered by both paths at once
         // is checked against what the first did, never started twice.
         let _one = me.1.lock().unwrap_or_else(|e| e.into_inner());
@@ -238,7 +290,11 @@ impl Commands {
             let shown = id.escape_debug().to_string();
             {
                 let mut s = me.lock();
-                if s.working.contains(&id) || s.unopened.get(&id).is_some_and(|at| at.elapsed() < FRESH_EVERY) {
+                if s.working.contains(&id)
+                    || s.unopened
+                        .get(&id)
+                        .is_some_and(|at| at.elapsed() < FRESH_EVERY)
+                {
                     continue;
                 }
                 if s.kept.contains_key(&id) {
@@ -250,18 +306,41 @@ impl Commands {
                     continue;
                 }
             }
-            let opened = DeviceId::parse(&d.from).ok_or_else(|| format!("the registry names its sender {:?}, which is no device id", d.from)).and_then(|from| host_command::open_command(&d.sealed, &id, &from, &a.device, &a.keys, &a.chain, super::remote::level(&c.sessions)).map(|o| (from, o)));
+            let opened = DeviceId::parse(&d.from)
+                .ok_or_else(|| {
+                    format!(
+                        "the registry names its sender {:?}, which is no device id",
+                        d.from
+                    )
+                })
+                .and_then(|from| {
+                    host_command::open_command(
+                        &d.sealed,
+                        &id,
+                        &from,
+                        &a.device,
+                        &a.keys,
+                        &a.chain,
+                        super::remote::level(&c.sessions),
+                    )
+                    .map(|o| (from, o))
+                });
             match opened {
                 Err(e) => {
                     let mut s = me.lock();
                     if !s.unopened.contains_key(&id) {
-                        eprintln!("gruntas: a command delivered to this machine ({shown}) did not open, and is not answered: {e}");
+                        eprintln!(
+                            "gruntas: a command delivered to this machine ({shown}) did not open, and is not answered: {e}"
+                        );
                     }
                     s.not_opened(&id);
                 }
                 Ok((from, Ok(HostCommand::Ping { session }))) => {
                     // Answered here and now: nothing to run (D5).
-                    let answer = HostAnswer::Pong { session: session.map(|s| ping_session(&c.socket, &s)), remote: Some(super::remote::level(&c.sessions).name().into()) };
+                    let answer = HostAnswer::Pong {
+                        session: session.map(|s| ping_session(&c.socket, &s)),
+                        remote: Some(super::remote::level(&c.sessions).name().into()),
+                    };
                     let sealed = {
                         let mut s = me.lock();
                         s.keep(&id, Kept::Answer { from, answer });
@@ -284,7 +363,8 @@ impl Commands {
                 Ok((from, Ok(command))) => {
                     me.lock().working.insert(id.clone());
                     let sent = sent_at(&d.created_at);
-                    let (me2, c2, id2, host) = (me.clone(), c.clone(), id.clone(), host.to_string());
+                    let (me2, c2, id2, host) =
+                        (me.clone(), c.clone(), id.clone(), host.to_string());
                     let spawned = std::thread::Builder::new().name("gruntas-host-command".into()).spawn(move || {
                         let told = std::cell::Cell::new(false);
                         let tell = |answer: HostAnswer| {
@@ -313,11 +393,18 @@ impl Commands {
 /// is not registered here; with the time now, by this machine's clock.
 fn ping_session(socket: &Path, session: &str) -> SessionPing {
     let dir = socket.parent().unwrap_or(Path::new("/"));
-    let task = crate::daemon::registry::Registry::load(dir).board_tasks().into_iter().find(|t| t.id == session);
+    let task = crate::daemon::registry::Registry::load(dir)
+        .board_tasks()
+        .into_iter()
+        .find(|t| t.id == session);
     let g = task.as_ref().map(|t| &t.metadata.gruntas);
     SessionPing {
-        health: g.and_then(|g| g.health.as_ref()).map_or(Health::Unknown, |h| h.value),
-        last_activity: g.and_then(|g| g.last_activity.as_ref()).map(|l| l.value.clone()),
+        health: g
+            .and_then(|g| g.health.as_ref())
+            .map_or(Health::Unknown, |h| h.value),
+        last_activity: g
+            .and_then(|g| g.last_activity.as_ref())
+            .map(|l| l.value.clone()),
         at: jiff::Timestamp::now().to_string(),
     }
 }
@@ -326,13 +413,39 @@ fn ping_session(socket: &Path, session: &str) -> SessionPing {
 /// that cannot be is sent from the next refresh.
 fn finish(me: &Arc<Commands>, c: &Config, id: &str, from: DeviceId, answer: HostAnswer) {
     match &answer {
-        HostAnswer::Started { session_id } => eprintln!("gruntas: device {from} started session {session_id} on this machine"),
-        HostAnswer::Taken { session_id } => eprintln!("gruntas: device {from} moved session {session_id} to this machine"),
-        HostAnswer::Refused { code, message } => eprintln!("gruntas: device {from} asked something of this machine, refused: {} ({})", message.escape_debug(), code.escape_debug()),
-        HostAnswer::Delivered { session } => eprintln!("gruntas: device {from} steered session {session} on this machine"),
-        HostAnswer::Decided(d) => eprintln!("gruntas: device {from} answered decision {} on this machine", d.id),
-        HostAnswer::Lowered { setting, value } => eprintln!("gruntas: device {from} lowered {} to {} on this machine", setting.name(), value.escape_debug()),
-        HostAnswer::Pong { .. } | HostAnswer::Recorded | HostAnswer::Page(_) | HostAnswer::Changes(_) | HostAnswer::Lists(_) | HostAnswer::Repository(_) | HostAnswer::Ledger(_) | HostAnswer::Reply(_) | HostAnswer::Ring(_) | HostAnswer::Shown { .. } => {}
+        HostAnswer::Started { session_id } => {
+            eprintln!("gruntas: device {from} started session {session_id} on this machine")
+        }
+        HostAnswer::Taken { session_id } => {
+            eprintln!("gruntas: device {from} moved session {session_id} to this machine")
+        }
+        HostAnswer::Refused { code, message } => eprintln!(
+            "gruntas: device {from} asked something of this machine, refused: {} ({})",
+            message.escape_debug(),
+            code.escape_debug()
+        ),
+        HostAnswer::Delivered { session } => {
+            eprintln!("gruntas: device {from} steered session {session} on this machine")
+        }
+        HostAnswer::Decided(d) => eprintln!(
+            "gruntas: device {from} answered decision {} on this machine",
+            d.id
+        ),
+        HostAnswer::Lowered { setting, value } => eprintln!(
+            "gruntas: device {from} lowered {} to {} on this machine",
+            setting.name(),
+            value.escape_debug()
+        ),
+        HostAnswer::Pong { .. }
+        | HostAnswer::Recorded
+        | HostAnswer::Page(_)
+        | HostAnswer::Changes(_)
+        | HostAnswer::Lists(_)
+        | HostAnswer::Repository(_)
+        | HostAnswer::Ledger(_)
+        | HostAnswer::Reply(_)
+        | HostAnswer::Ring(_)
+        | HostAnswer::Shown { .. } => {}
     }
     let a = c.announce.as_ref().and_then(|o| (o.keys)(false).ok());
     let sealed = {
@@ -352,10 +465,12 @@ fn finish(me: &Arc<Commands>, c: &Config, id: &str, from: DeviceId, answer: Host
 fn send(me: &Arc<Commands>, id: &str, sealed: Sealed, api: Arc<gruntas_api::Client>) {
     me.lock().working.insert(id.to_string());
     let (me2, id2) = (me.clone(), id.to_string());
-    let spawned = std::thread::Builder::new().name("gruntas-host-answer".into()).spawn(move || {
-        deliver(&me2, &api, &id2, &sealed);
-        me2.lock().working.remove(&id2);
-    });
+    let spawned = std::thread::Builder::new()
+        .name("gruntas-host-answer".into())
+        .spawn(move || {
+            deliver(&me2, &api, &id2, &sealed);
+            me2.lock().working.remove(&id2);
+        });
     if spawned.is_err() {
         me.lock().working.remove(id);
     }
@@ -374,7 +489,16 @@ fn deliver(me: &Commands, api: &gruntas_api::Client, id: &str, (answer, record):
         && e.code() != "answer_record_written"
     {
         let again = e.status == 0 || e.status == 429 || e.status >= 500;
-        eprintln!("gruntas: the answer record for command {} did not land: {}; {}", id.escape_debug(), e.code(), if again { "it is sent again at the next delivery" } else { "it is answered host_failed" });
+        eprintln!(
+            "gruntas: the answer record for command {} did not land: {}; {}",
+            id.escape_debug(),
+            e.code(),
+            if again {
+                "it is sent again at the next delivery"
+            } else {
+                "it is answered host_failed"
+            }
+        );
         if again {
             return;
         }
@@ -389,7 +513,15 @@ fn deliver(me: &Commands, api: &gruntas_api::Client, id: &str, (answer, record):
 /// those the policy opts out.
 pub(crate) fn offered(c: &Config, o: &Options, policy: &super::auto::Policy) -> Vec<String> {
     let worktrees = gruntas_api::home::worktrees_root(&gruntas_api::home::process_env);
-    o.trusted.directories().into_iter().filter(|d| not_gruntas_own(d, worktrees.as_deref()) && policy.opted_out(d, c.gruntas_home.as_deref()).is_none()).map(|d| d.display().to_string()).collect()
+    o.trusted
+        .directories()
+        .into_iter()
+        .filter(|d| {
+            not_gruntas_own(d, worktrees.as_deref())
+                && policy.opted_out(d, c.gruntas_home.as_deref()).is_none()
+        })
+        .map(|d| d.display().to_string())
+        .collect()
 }
 
 /// The directories as repositories: each one's `origin` remote, normalised
@@ -399,9 +531,19 @@ fn repositories(directories: &[String]) -> Vec<AnnouncedRepository> {
     directories
         .iter()
         .filter_map(|d| {
-            let out = gruntas_api::git::command(Path::new(d)).ok()?.args(["config", "--get", "remote.origin.url"]).output().ok().filter(|o| o.status.success())?;
-            let origin = gruntas_client::presence::normalise_origin(String::from_utf8_lossy(&out.stdout).trim())?;
-            Some(AnnouncedRepository { directory: d.clone(), origin })
+            let out = gruntas_api::git::command(Path::new(d))
+                .ok()?
+                .args(["config", "--get", "remote.origin.url"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())?;
+            let origin = gruntas_client::presence::normalise_origin(
+                String::from_utf8_lossy(&out.stdout).trim(),
+            )?;
+            Some(AnnouncedRepository {
+                directory: d.clone(),
+                origin,
+            })
         })
         .collect()
 }
@@ -424,9 +566,15 @@ const HELD: Duration = Duration::from_secs(10 * 60);
 /// registry drops a command 10 minutes after it was sent; what answers late
 /// (`super::assistant`'s requests) times itself by this.
 fn sent_at(created_at: &str) -> Instant {
-    let age = created_at.parse::<jiff::Timestamp>().ok().map_or(0, |at| jiff::Timestamp::now().duration_since(at).as_secs().clamp(0, HELD.as_secs() as i64));
+    let age = created_at.parse::<jiff::Timestamp>().ok().map_or(0, |at| {
+        jiff::Timestamp::now()
+            .duration_since(at)
+            .as_secs()
+            .clamp(0, HELD.as_secs() as i64)
+    });
     let now = Instant::now();
-    now.checked_sub(Duration::from_secs(age as u64)).unwrap_or(now)
+    now.checked_sub(Duration::from_secs(age as u64))
+        .unwrap_or(now)
 }
 
 /// A command, run: a start's answer told to `tell` once known, then held
@@ -434,60 +582,172 @@ fn sent_at(created_at: &str) -> Instant {
 /// `from` is the device that sent it, as the command opened: never what
 /// the command says; `sent`, when it was sent (`sent_at`).
 #[allow(clippy::too_many_arguments)]
-fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, sent: Instant, command: HostCommand, tell: &dyn Fn(HostAnswer)) {
-    let Some(o) = c.announce.as_ref() else { return tell(HostAnswer::refused("host_failed", "this host takes no commands")) };
+fn run(
+    me: &Arc<Commands>,
+    c: &Config,
+    host: &str,
+    id: &str,
+    from: &DeviceId,
+    sent: Instant,
+    command: HostCommand,
+    tell: &dyn Fn(HostAnswer),
+) {
+    let Some(o) = c.announce.as_ref() else {
+        return tell(HostAnswer::refused(
+            "host_failed",
+            "this host takes no commands",
+        ));
+    };
     // Gruntas's acts on the chat's word (the chat-first Telegram spec, D14).
     if super::acts::is_chat_act(&command) {
         return tell(super::acts::answer(c, host, id, from, command));
     }
     let cwd = match command {
         HostCommand::Run(task) => return run_task(c, o, host, task, tell),
-        HostCommand::Ping { session } => return tell(HostAnswer::Pong { session: session.map(|s| ping_session(&c.socket, &s)), remote: Some(super::remote::level(&c.sessions).name().into()) }),
-        HostCommand::Read { .. } | HostCommand::Changes { .. } | HostCommand::Message { .. } | HostCommand::Interrupt { .. } => return tell(super::god::answer(c, id, command)),
+        HostCommand::Ping { session } => {
+            return tell(HostAnswer::Pong {
+                session: session.map(|s| ping_session(&c.socket, &s)),
+                remote: Some(super::remote::level(&c.sessions).name().into()),
+            });
+        }
+        HostCommand::Read { .. }
+        | HostCommand::Changes { .. }
+        | HostCommand::Message { .. }
+        | HostCommand::Interrupt { .. } => return tell(super::god::answer(c, id, command)),
         HostCommand::Lists(query) => return tell(super::lists::lists(c, &query)),
         HostCommand::Decide(request) => return tell(super::lists::decide(c, host, from, request)),
         // What a ring's nonce names (the Telegram spec, D7): a hint for the
         // Mini App, never authority.
-        HostCommand::Ring(q) => return tell(super::rings::resolve(c.socket.parent().unwrap_or(Path::new("/")), &q.nonce, jiff::Timestamp::now(), super::remote::level(&c.sessions))),
-        HostCommand::ShowDecision { decision } => return tell(super::rings::show_answer(c.socket.parent().unwrap_or(Path::new("/")), &decision, jiff::Timestamp::now())),
+        HostCommand::Ring(q) => {
+            return tell(super::rings::resolve(
+                c.socket.parent().unwrap_or(Path::new("/")),
+                &q.nonce,
+                jiff::Timestamp::now(),
+                super::remote::level(&c.sessions),
+            ));
+        }
+        HostCommand::ShowDecision { decision } => {
+            return tell(super::rings::show_answer(
+                c.socket.parent().unwrap_or(Path::new("/")),
+                &decision,
+                jiff::Timestamp::now(),
+            ));
+        }
         HostCommand::PlanStep(request) => return plan_step(c, o, host, id, from, request, tell),
-        HostCommand::Lower { setting, value } => return tell(super::remote::lower(&c.sessions, host, setting, &value)),
-        HostCommand::RepoRead(_) | HostCommand::Ledger(_) | HostCommand::RuleAnswer(_) | HostCommand::AssistantRequest(_) => return tell(super::assistant::answer(c, from, sent, command)),
-        HostCommand::Start { ref cwd, .. } | HostCommand::Take { ref cwd, from_log: None, .. } => cwd.clone(),
+        HostCommand::Lower { setting, value } => {
+            return tell(super::remote::lower(&c.sessions, host, setting, &value));
+        }
+        HostCommand::RepoRead(_)
+        | HostCommand::Ledger(_)
+        | HostCommand::RuleAnswer(_)
+        | HostCommand::AssistantRequest(_) => {
+            return tell(super::assistant::answer(c, from, sent, command));
+        }
+        HostCommand::Start { ref cwd, .. }
+        | HostCommand::Take {
+            ref cwd,
+            from_log: None,
+            ..
+        } => cwd.clone(),
         // A continue names the repository: the host's own clone of it is
         // where the session goes (central state D18).
-        HostCommand::Take { from_log: Some(ref project), .. } => {
+        HostCommand::Take {
+            from_log: Some(ref project),
+            ..
+        } => {
             let policy = match (c.policy)() {
                 Ok(p) if p.on => p,
-                _ => return tell(HostAnswer::refused("sync_off", format!("automatic sync is off on {host} — turn it on there to continue sessions from your other devices"))),
+                _ => {
+                    return tell(HostAnswer::refused(
+                        "sync_off",
+                        format!(
+                            "automatic sync is off on {host} — turn it on there to continue sessions from your other devices"
+                        ),
+                    ));
+                }
             };
-            match repositories(&offered(c, o, &policy)).into_iter().find(|r| r.origin == *project) {
+            match repositories(&offered(c, o, &policy))
+                .into_iter()
+                .find(|r| r.origin == *project)
+            {
                 Some(r) => r.directory,
-                None => return tell(HostAnswer::refused("no_clone", format!("{host} offers no clone of {project}: clone it there and run `gruntas trust` in it, or pick another machine"))),
+                None => {
+                    return tell(HostAnswer::refused(
+                        "no_clone",
+                        format!(
+                            "{host} offers no clone of {project}: clone it there and run `gruntas trust` in it, or pick another machine"
+                        ),
+                    ));
+                }
             }
         }
     };
     let policy = match (c.policy)() {
         Ok(p) if p.on => p,
-        Ok(_) => return tell(HostAnswer::refused("sync_off", format!("automatic sync is off on {host} — turn it on there to start or move sessions from your other devices"))),
-        Err(e) => return tell(HostAnswer::refused("sync_off", format!("{host} cannot read its sync settings: {e}"))),
+        Ok(_) => {
+            return tell(HostAnswer::refused(
+                "sync_off",
+                format!(
+                    "automatic sync is off on {host} — turn it on there to start or move sessions from your other devices"
+                ),
+            ));
+        }
+        Err(e) => {
+            return tell(HostAnswer::refused(
+                "sync_off",
+                format!("{host} cannot read its sync settings: {e}"),
+            ));
+        }
     };
     let offered = offered(c, o, &policy);
     if !offered.contains(&cwd) {
-        let pick = if offered.is_empty() { "it offers none yet".to_string() } else { format!("pick one of: {}", offered.join(", ")) };
-        return tell(HostAnswer::refused("directory_not_offered", format!("{host} does not offer {cwd}: run `gruntas trust {}` on {host}, or {pick}", crate::worktree::manage::quote(Path::new(&cwd)))));
+        let pick = if offered.is_empty() {
+            "it offers none yet".to_string()
+        } else {
+            format!("pick one of: {}", offered.join(", "))
+        };
+        return tell(HostAnswer::refused(
+            "directory_not_offered",
+            format!(
+                "{host} does not offer {cwd}: run `gruntas trust {}` on {host}, or {pick}",
+                crate::worktree::manage::quote(Path::new(&cwd))
+            ),
+        ));
     }
     let (model, prompt, sending_session) = match command {
-        HostCommand::Start { model, prompt, sending_session, .. } => (model, prompt, sending_session),
-        HostCommand::Take { session_id, origin, from_log, .. } if crate::log::valid_id(&session_id) => {
+        HostCommand::Start {
+            model,
+            prompt,
+            sending_session,
+            ..
+        } => (model, prompt, sending_session),
+        HostCommand::Take {
+            session_id,
+            origin,
+            from_log,
+            ..
+        } if crate::log::valid_id(&session_id) => {
             // The signature said whose command it is; the `steer` setting
             // says whether its origin may move this session (D4, R-SEC-4).
-            if let Err(why) = crate::steer::allow(crate::steer::read(&c.sessions), origin.as_ref(), &session_id, &c.sessions) {
+            if let Err(why) = crate::steer::allow(
+                crate::steer::read(&c.sessions),
+                origin.as_ref(),
+                &session_id,
+                &c.sessions,
+            ) {
                 return tell(HostAnswer::refused("steer_refused", why));
             }
             return take(me, c, o, host, &session_id, &cwd, from_log.is_some(), tell);
         }
-        HostCommand::Take { session_id, .. } => return tell(HostAnswer::refused("bad_command", format!("{:?} is not a session id", session_id.escape_debug().to_string()))),
+        HostCommand::Take { session_id, .. } => {
+            return tell(HostAnswer::refused(
+                "bad_command",
+                format!(
+                    "{:?} is not a session id",
+                    session_id.escape_debug().to_string()
+                ),
+            ));
+        }
         _ => unreachable!("only a start or a take gets here"),
     };
     // The host's own default for the directory, never what the command
@@ -497,8 +757,14 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, se
         Ok(m) => m,
         Err((code, message)) => return tell(HostAnswer::refused(&code, message)),
     };
-    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
-        return tell(HostAnswer::refused("host_failed", format!("{host} has no async runtime for the start — try again")));
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return tell(HostAnswer::refused(
+            "host_failed",
+            format!("{host} has no async runtime for the start — try again"),
+        ));
     };
     rt.block_on(start(c, &cwd, model, prompt, sending_session, mode, tell));
 }
@@ -510,69 +776,185 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, se
 /// session takes; a delegation starts as a `start` does, held to the same
 /// conditions: sync on, the directory offered here and a clone of the
 /// step's repository, the account here, ready, of the step's harness.
-fn plan_step(c: &Config, o: &Options, host: &str, id: &str, from: &DeviceId, request: gruntas_client::host_command::PlanStepRequest, tell: &dyn Fn(HostAnswer)) {
+fn plan_step(
+    c: &Config,
+    o: &Options,
+    host: &str,
+    id: &str,
+    from: &DeviceId,
+    request: gruntas_client::host_command::PlanStepRequest,
+    tell: &dyn Fn(HostAnswer),
+) {
     use gruntas_client::assistant::Step;
     let (record, me, _) = match super::assistant::followed(c) {
         Ok(held) => held,
         Err(refused) => return tell(refused),
     };
-    let target = super::assistant::target(Some(&record), me, super::assistant::setting(&c.sessions), jiff::Timestamp::now());
+    let target = super::assistant::target(
+        Some(&record),
+        me,
+        super::assistant::setting(&c.sessions),
+        jiff::Timestamp::now(),
+    );
     let mut ready = None;
     // Each step's own conditions here, before it is used up: a session
     // this machine holds and can steer, or what a start needs.
     let mut fit = |s: &Step| -> Result<(), HostAnswer> {
         match s {
-            Step::Message { session, .. } | Step::Interrupt { session, .. } => super::god::run::target(c, session).map(|_| ()),
+            Step::Message { session, .. } | Step::Interrupt { session, .. } => {
+                super::god::run::target(c, session).map(|_| ())
+            }
             Step::Delegate { .. } => delegation(c, o, host, s).map(|d| ready = Some(d)),
         }
     };
-    if let Err(refused) = super::plans::judge(&target, from, &request, &super::plans::dir(&c.sessions), &mut fit) {
+    if let Err(refused) = super::plans::judge(
+        &target,
+        from,
+        &request,
+        &super::plans::dir(&c.sessions),
+        &mut fit,
+    ) {
         return tell(refused);
     }
     let at = jiff::Timestamp::now().to_string();
     let origin = request.origin;
     match (request.step, ready) {
-        (Step::Message { session, text, .. }, _) => tell(super::god::deliver(c, &session, &super::god::inbox::Steer::Message { id: id.to_string(), text, origin, at })),
-        (Step::Interrupt { session, .. }, _) => tell(super::god::deliver(c, &session, &super::god::inbox::Steer::Interrupt { id: id.to_string(), origin, at })),
+        (Step::Message { session, text, .. }, _) => tell(super::god::deliver(
+            c,
+            &session,
+            &super::god::inbox::Steer::Message {
+                id: id.to_string(),
+                text,
+                origin,
+                at,
+            },
+        )),
+        (Step::Interrupt { session, .. }, _) => tell(super::god::deliver(
+            c,
+            &session,
+            &super::god::inbox::Steer::Interrupt {
+                id: id.to_string(),
+                origin,
+                at,
+            },
+        )),
         (Step::Delegate { text, .. }, Some((cwd, model, mode))) => {
-            let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
-                return tell(HostAnswer::refused("host_failed", format!("{host} has no async runtime for the start — try again")));
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return tell(HostAnswer::refused(
+                    "host_failed",
+                    format!("{host} has no async runtime for the start — try again"),
+                ));
             };
             rt.block_on(start(c, &cwd, model, text, None, mode, tell));
         }
-        (Step::Delegate { .. }, None) => tell(HostAnswer::refused("host_failed", "the delegation was judged without its conditions")),
+        (Step::Delegate { .. }, None) => tell(HostAnswer::refused(
+            "host_failed",
+            "the delegation was judged without its conditions",
+        )),
     }
 }
 
 /// A delegation's conditions on this machine, as a `start`'s: what it
 /// starts in, on and how.
-fn delegation(c: &Config, o: &Options, host: &str, s: &gruntas_client::assistant::Step) -> Result<(String, crate::protocol::ModelRef, PermissionMode), HostAnswer> {
-    let gruntas_client::assistant::Step::Delegate { repository, directory, harness, account, model, .. } = s else { return Err(HostAnswer::refused("bad_command", "not a delegation")) };
+fn delegation(
+    c: &Config,
+    o: &Options,
+    host: &str,
+    s: &gruntas_client::assistant::Step,
+) -> Result<(String, crate::protocol::ModelRef, PermissionMode), HostAnswer> {
+    let gruntas_client::assistant::Step::Delegate {
+        repository,
+        directory,
+        harness,
+        account,
+        model,
+        ..
+    } = s
+    else {
+        return Err(HostAnswer::refused("bad_command", "not a delegation"));
+    };
     let policy = match (c.policy)() {
         Ok(p) if p.on => p,
-        Ok(_) => return Err(HostAnswer::refused("sync_off", format!("automatic sync is off on {host} — turn it on there to start sessions from your other devices"))),
-        Err(e) => return Err(HostAnswer::refused("sync_off", format!("{host} cannot read its sync settings: {e}"))),
+        Ok(_) => {
+            return Err(HostAnswer::refused(
+                "sync_off",
+                format!(
+                    "automatic sync is off on {host} — turn it on there to start sessions from your other devices"
+                ),
+            ));
+        }
+        Err(e) => {
+            return Err(HostAnswer::refused(
+                "sync_off",
+                format!("{host} cannot read its sync settings: {e}"),
+            ));
+        }
     };
     let offered = offered(c, o, &policy);
     if !offered.contains(directory) {
-        return Err(HostAnswer::refused("directory_not_offered", format!("{host} does not offer {directory}: run `gruntas trust {}` on {host}", crate::worktree::manage::quote(Path::new(directory)))));
+        return Err(HostAnswer::refused(
+            "directory_not_offered",
+            format!(
+                "{host} does not offer {directory}: run `gruntas trust {}` on {host}",
+                crate::worktree::manage::quote(Path::new(directory))
+            ),
+        ));
     }
-    if !repositories(std::slice::from_ref(directory)).iter().any(|r| r.origin == *repository) {
-        return Err(HostAnswer::refused("no_clone", format!("{directory} on {host} is not a clone of {repository}")));
+    if !repositories(std::slice::from_ref(directory))
+        .iter()
+        .any(|r| r.origin == *repository)
+    {
+        return Err(HostAnswer::refused(
+            "no_clone",
+            format!("{directory} on {host} is not a clone of {repository}"),
+        ));
     }
     let (registry, reports) = (o.instances)();
-    match super::announce::instances(&registry, &reports, None).iter().find(|i| i.name == *account) {
-        Some(i) if i.kind != *harness => return Err(HostAnswer::refused("no_model", format!("the {account} account on {host} is a {} account, not {harness}", i.kind))),
-        Some(i) if !i.ready => return Err(HostAnswer::refused("no_model", i.fix.clone().unwrap_or_else(|| format!("the {account} account is not ready on {host} ({})", i.state)))),
+    match super::announce::instances(&registry, &reports, None)
+        .iter()
+        .find(|i| i.name == *account)
+    {
+        Some(i) if i.kind != *harness => {
+            return Err(HostAnswer::refused(
+                "no_model",
+                format!(
+                    "the {account} account on {host} is a {} account, not {harness}",
+                    i.kind
+                ),
+            ));
+        }
+        Some(i) if !i.ready => {
+            return Err(HostAnswer::refused(
+                "no_model",
+                i.fix.clone().unwrap_or_else(|| {
+                    format!("the {account} account is not ready on {host} ({})", i.state)
+                }),
+            ));
+        }
         Some(_) => {}
-        None => return Err(HostAnswer::refused("no_model", format!("{host} has no {account} account"))),
+        None => {
+            return Err(HostAnswer::refused(
+                "no_model",
+                format!("{host} has no {account} account"),
+            ));
+        }
     }
     let mode = match (o.mode_for)(Path::new(directory)) {
         Ok(m) if m.asks_nothing() => PermissionMode::Default,
         Ok(m) => m,
         Err((code, message)) => return Err(HostAnswer::refused(&code, message)),
     };
-    Ok((directory.clone(), crate::protocol::ModelRef { instance: account.clone(), model: model.clone() }, mode))
+    Ok((
+        directory.clone(),
+        crate::protocol::ModelRef {
+            instance: account.clone(),
+            model: model.clone(),
+        },
+        mode,
+    ))
 }
 
 /// What a host holds a `run` to before it answers (R-ALLOC-5): what it
@@ -611,20 +993,58 @@ pub fn admit(task: &RunTask, here: &Admission<'_>) -> Result<Admitted, (RunRefus
         return Err((RunRefusal::NotAccepting, "this machine does not take tasks from your other machines — gruntas server accept on, there, turns that on".into()));
     }
     if here.on_battery {
-        return Err((RunRefusal::OnBattery, "this machine is on battery — it takes work again on mains power".into()));
+        return Err((
+            RunRefusal::OnBattery,
+            "this machine is on battery — it takes work again on mains power".into(),
+        ));
     }
     let Some(repository) = here.repositories.iter().find(|r| r.origin == task.origin) else {
-        return Err((RunRefusal::NoClone, format!("this machine has no trusted clone of {}", task.origin)));
+        return Err((
+            RunRefusal::NoClone,
+            format!("this machine has no trusted clone of {}", task.origin),
+        ));
     };
-    match here.instances.iter().find(|i| i.name == task.model.instance) {
+    match here
+        .instances
+        .iter()
+        .find(|i| i.name == task.model.instance)
+    {
         Some(i) if i.ready => {}
-        Some(i) => return Err((RunRefusal::NoModel, i.fix.clone().unwrap_or_else(|| format!("the {} account is not ready on this machine ({})", i.name, i.state)))),
-        None => return Err((RunRefusal::NoModel, format!("this machine has no {} account", task.model.instance))),
+        Some(i) => {
+            return Err((
+                RunRefusal::NoModel,
+                i.fix.clone().unwrap_or_else(|| {
+                    format!(
+                        "the {} account is not ready on this machine ({})",
+                        i.name, i.state
+                    )
+                }),
+            ));
+        }
+        None => {
+            return Err((
+                RunRefusal::NoModel,
+                format!("this machine has no {} account", task.model.instance),
+            ));
+        }
     }
     match here.agents.try_take() {
-        Ok(Some(slot)) => Ok(Admitted { directory: std::path::PathBuf::from(&repository.directory), model: task.model.clone(), slot }),
-        Ok(None) => Err((RunRefusal::NoSlot, format!("all {} of this machine's agent slots are in use", here.agents.size()))),
-        Err(e) => Err((RunRefusal::NoSlot, format!("this machine's agent slots could not be read: {e}"))),
+        Ok(Some(slot)) => Ok(Admitted {
+            directory: std::path::PathBuf::from(&repository.directory),
+            model: task.model.clone(),
+            slot,
+        }),
+        Ok(None) => Err((
+            RunRefusal::NoSlot,
+            format!(
+                "all {} of this machine's agent slots are in use",
+                here.agents.size()
+            ),
+        )),
+        Err(e) => Err((
+            RunRefusal::NoSlot,
+            format!("this machine's agent slots could not be read: {e}"),
+        )),
     }
 }
 
@@ -656,10 +1076,13 @@ pub fn read_task(sessions: &Path, session: &str) -> Option<TaskRun> {
 /// `t` written in `sessions/<session>`, all at once.
 fn write_task(sessions: &Path, session: &str, t: &TaskRun) -> Result<(), String> {
     let dir = sessions.join(session);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{} could not be made: {e}", dir.display()))?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("{} could not be made: {e}", dir.display()))?;
     let (tmp, to) = (dir.join(format!("{TASK_FILE}.tmp")), dir.join(TASK_FILE));
     let bytes = serde_json::to_vec(t).map_err(|e| e.to_string())?;
-    std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &to)).map_err(|e| format!("{} could not be written: {e}", to.display()))
+    std::fs::write(&tmp, bytes)
+        .and_then(|()| std::fs::rename(&tmp, &to))
+        .map_err(|e| format!("{} could not be written: {e}", to.display()))
 }
 
 /// How long a child waits to learn its lease: its bridge takes it up at the
@@ -678,20 +1101,33 @@ const LEASE_EVERY: Duration = Duration::from_millis(200);
 /// host's own for the directory, as a remote start runs in it (never one
 /// that asks nobody), or the supervisor's when that is stricter.
 fn child_mode(host: PermissionMode, asked: Option<PermissionMode>) -> PermissionMode {
-    let host = if host.asks_nothing() { PermissionMode::Default } else { host };
+    let host = if host.asks_nothing() {
+        PermissionMode::Default
+    } else {
+        host
+    };
     asked.map_or(host, |a| host_command::stricter(host, a))
 }
 
 fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// The job read from the registry and opened (never spent: a fallback
 /// machine may read it too).
-fn read_job(api: &gruntas_api::Client, job: &host_command::JobRef) -> Result<handoff::Bundle, String> {
+fn read_job(
+    api: &gruntas_api::Client,
+    job: &host_command::JobRef,
+) -> Result<handoff::Bundle, String> {
     let key = handoff::key_from_hex(&job.key).ok_or("the job's key is not 64 hex digits")?;
-    let sealed = api.read_transport(&job.transport).map_err(|e| format!("the job could not be read from the registry: {}", e.fix()))?;
-    let plain = gruntas_client::e2e::open_transport(&sealed, &crate::daemon::ws::uuid(&job.session), &key).map_err(|e| e.to_string())?;
+    let sealed = api
+        .read_transport(&job.transport)
+        .map_err(|e| format!("the job could not be read from the registry: {}", e.fix()))?;
+    let plain =
+        gruntas_client::e2e::open_transport(&sealed, &crate::daemon::ws::uuid(&job.session), &key)
+            .map_err(|e| e.to_string())?;
     handoff::Bundle::decode(&plain, &job.session)
 }
 
@@ -706,13 +1142,33 @@ fn run_task(c: &Config, o: &Options, host: &str, task: RunTask, tell: &dyn Fn(Ho
     // Read now, never from the announcement, which is trimmed to fit.
     let (accepting, repositories) = match (c.policy)() {
         Ok(p) => (p.on && p.accepting, repositories(&offered(c, o, &p))),
-        Err(e) => return tell(RunRefusal::NotAccepting.answer(format!("{host} cannot read its sync settings: {e}"))),
+        Err(e) => {
+            return tell(
+                RunRefusal::NotAccepting
+                    .answer(format!("{host} cannot read its sync settings: {e}")),
+            );
+        }
     };
     let (registry, reports) = (o.instances)();
-    let Some(agents) = registry.agents.as_ref() else { return tell(RunRefusal::NoSlot.answer(format!("{host} has no agent slots to run a task in"))) };
+    let Some(agents) = registry.agents.as_ref() else {
+        return tell(
+            RunRefusal::NoSlot.answer(format!("{host} has no agent slots to run a task in")),
+        );
+    };
     let instances = super::announce::instances(&registry, &reports, None);
-    let here = Admission { now_ms: now_ms(), accepting, on_battery: (o.on_battery)(), repositories: &repositories, instances: &instances, agents };
-    let Admitted { directory, model, slot } = match admit(&task, &here) {
+    let here = Admission {
+        now_ms: now_ms(),
+        accepting,
+        on_battery: (o.on_battery)(),
+        repositories: &repositories,
+        instances: &instances,
+        agents,
+    };
+    let Admitted {
+        directory,
+        model,
+        slot,
+    } = match admit(&task, &here) {
         Ok(a) => a,
         Err((refusal, message)) => return tell(refusal.answer(message)),
     };
@@ -731,21 +1187,47 @@ fn run_task(c: &Config, o: &Options, host: &str, task: RunTask, tell: &dyn Fn(Ho
         Ok(b) => b,
         Err(e) => return bad(e),
     };
-    let Some(worktrees) = gruntas_api::home::worktrees_root(&gruntas_api::home::process_env) else { return tell(HostAnswer::refused("host_failed", format!("{host} found no home directory to make worktrees under"))) };
-    let handoff::JobApplied { applied: handoff::Applied { worktree, held, cwd }, snapshot } = match handoff::apply_job(&bundle, &directory, &worktrees) {
+    let Some(worktrees) = gruntas_api::home::worktrees_root(&gruntas_api::home::process_env) else {
+        return tell(HostAnswer::refused(
+            "host_failed",
+            format!("{host} found no home directory to make worktrees under"),
+        ));
+    };
+    let handoff::JobApplied {
+        applied:
+            handoff::Applied {
+                worktree,
+                held,
+                cwd,
+            },
+        snapshot,
+    } = match handoff::apply_job(&bundle, &directory, &worktrees) {
         Ok(j) => j,
         Err(e) => return bad(e),
     };
     // The worktree is the trusted repository's, which a backend may run in.
     let _ = o.trusted.trust(&crate::trust::root(&cwd));
-    let child = Child { cwd, worktree: worktree.path.display().to_string(), snapshot, model, mode, prompt: bundle.prompt };
+    let child = Child {
+        cwd,
+        worktree: worktree.path.display().to_string(),
+        snapshot,
+        model,
+        mode,
+        prompt: bundle.prompt,
+    };
     // Removed however this ends, a panic included, unless the child ran.
     let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut fresh = Fresh(Some(worktree), ran.clone());
-    let kept = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+    let kept = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
         Ok(rt) => rt.block_on(follow(c, &a, &task, &child, &ran, tell)),
         Err(_) => {
-            tell(HostAnswer::refused("host_failed", format!("{host} has no async runtime for the task — try again")));
+            tell(HostAnswer::refused(
+                "host_failed",
+                format!("{host} has no async runtime for the task — try again"),
+            ));
             false
         }
     };
@@ -762,11 +1244,18 @@ fn run_task(c: &Config, o: &Options, host: &str, task: RunTask, tell: &dyn Fn(Ho
 
 /// A worktree made for a task, removed when dropped, unless its child's
 /// turn was started (the flag): one that may still be running keeps it.
-struct Fresh(Option<crate::worktree::Worktree>, Arc<std::sync::atomic::AtomicBool>);
+struct Fresh(
+    Option<crate::worktree::Worktree>,
+    Arc<std::sync::atomic::AtomicBool>,
+);
 
 impl Drop for Fresh {
     fn drop(&mut self) {
-        if let Some(w) = self.0.take().filter(|_| !self.1.load(std::sync::atomic::Ordering::SeqCst)) {
+        if let Some(w) = self
+            .0
+            .take()
+            .filter(|_| !self.1.load(std::sync::atomic::Ordering::SeqCst))
+        {
             let _ = crate::worktree::discard(&w);
         }
     }
@@ -800,8 +1289,18 @@ struct Following<'a> {
 
 impl Following<'_> {
     fn record(&self) -> Result<(), String> {
-        let Some(s) = &self.session else { return Ok(()) };
-        write_task(&self.c.sessions, s, &TaskRun { snapshot: self.child.snapshot.clone(), worktree: self.child.worktree.clone(), denied: self.denied.clone() })
+        let Some(s) = &self.session else {
+            return Ok(());
+        };
+        write_task(
+            &self.c.sessions,
+            s,
+            &TaskRun {
+                snapshot: self.child.snapshot.clone(),
+                worktree: self.child.worktree.clone(),
+                denied: self.denied.clone(),
+            },
+        )
     }
 
     async fn stop_child(&mut self, d: &Daemon, answer: Option<HostAnswer>) {
@@ -811,7 +1310,15 @@ impl Following<'_> {
         self.stopping = Some(answer);
         if let Some(s) = &self.session {
             let (tx, _rx) = tokio::sync::mpsc::channel(1);
-            let _ = d.execute(Command::Interrupt { session_id: s.clone(), origin: None }, tx).await;
+            let _ = d
+                .execute(
+                    Command::Interrupt {
+                        session_id: s.clone(),
+                        origin: None,
+                    },
+                    tx,
+                )
+                .await;
         }
     }
 
@@ -820,21 +1327,42 @@ impl Following<'_> {
     /// is denied, and kept (D13, R-ALLOC-14).
     async fn line(&mut self, d: &Daemon, l: StreamLine) {
         match l {
-            StreamLine::Log(ev) if self.session.is_none() && matches!(ev.body, LogBody::TurnStarted { .. }) => {
+            StreamLine::Log(ev)
+                if self.session.is_none() && matches!(ev.body, LogBody::TurnStarted { .. }) =>
+            {
                 self.session = Some(ev.session_id.clone());
                 if let Err(e) = self.record() {
-                    return self.stop_child(d, Some(HostAnswer::refused("host_failed", e))).await;
+                    return self
+                        .stop_child(d, Some(HostAnswer::refused("host_failed", e)))
+                        .await;
                 }
                 let (tx, rx) = std::sync::mpsc::channel();
                 self.lease = Some(rx);
-                watch_lease(self.a.api.clone(), ev.session_id, self.a.device.to_string(), self.stop.clone(), tx);
+                watch_lease(
+                    self.a.api.clone(),
+                    ev.session_id,
+                    self.a.device.to_string(),
+                    self.stop.clone(),
+                    tx,
+                );
             }
             StreamLine::Live(LiveEvent::ApprovalRequested(r)) => {
                 deny(&mut self.denied, &r.summary);
                 // Kept before it is answered, so the result never misses it.
                 let _ = self.record();
                 let (tx, _rx) = tokio::sync::mpsc::channel(1);
-                let _ = d.execute(Command::Approve { session_id: r.session_id, request_id: r.request_id, decision: ApprovalDecision::Deny, answers: Vec::new(), origin: None }, tx).await;
+                let _ = d
+                    .execute(
+                        Command::Approve {
+                            session_id: r.session_id,
+                            request_id: r.request_id,
+                            decision: ApprovalDecision::Deny,
+                            answers: Vec::new(),
+                            origin: None,
+                        },
+                        tx,
+                    )
+                    .await;
             }
             _ => {}
         }
@@ -850,7 +1378,10 @@ impl Following<'_> {
         let known = match rx.try_recv() {
             Ok(r) => r,
             Err(std::sync::mpsc::TryRecvError::Empty) => return,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(HostAnswer::refused("host_failed", "the child's lease could not be watched")),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(HostAnswer::refused(
+                "host_failed",
+                "the child's lease could not be watched",
+            )),
         };
         match known {
             // Past it, by this clock: the supervisor has moved on.
@@ -874,8 +1405,15 @@ fn deny(denied: &mut Vec<String>, summary: &str) {
     match denied.len().cmp(&MAX_DENIED) {
         std::cmp::Ordering::Less => {
             let line = summary.lines().next().unwrap_or_default();
-            let cut = line.char_indices().nth(DENIED_CHARS).map_or(line.len(), |(i, _)| i);
-            denied.push(if cut < line.len() { format!("{}…", &line[..cut]) } else { line.to_string() });
+            let cut = line
+                .char_indices()
+                .nth(DENIED_CHARS)
+                .map_or(line.len(), |(i, _)| i);
+            denied.push(if cut < line.len() {
+                format!("{}…", &line[..cut])
+            } else {
+                line.to_string()
+            });
         }
         std::cmp::Ordering::Equal => denied.push("and more it asked after these".into()),
         std::cmp::Ordering::Greater => {}
@@ -894,7 +1432,13 @@ impl Drop for Watch {
 /// Asks the registry until `session`'s lease is `me`'s, or the bridge was
 /// refused over the machine limit, or `LEASE_WAIT` has passed, and says
 /// which.
-fn watch_lease(api: Arc<gruntas_api::Client>, session: String, me: String, stop: Arc<std::sync::atomic::AtomicBool>, tx: std::sync::mpsc::Sender<Result<(), HostAnswer>>) {
+fn watch_lease(
+    api: Arc<gruntas_api::Client>,
+    session: String,
+    me: String,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    tx: std::sync::mpsc::Sender<Result<(), HostAnswer>>,
+) {
     let _ = std::thread::Builder::new().name("gruntas-task-lease".into()).spawn(move || {
         let until = Instant::now() + LEASE_WAIT;
         let said = loop {
@@ -920,7 +1464,14 @@ fn watch_lease(api: Arc<gruntas_api::Client>, session: String, me: String, stop:
 /// answer told as `lease_known` says, its approvals denied. Answers whether
 /// its worktree is kept: a child stopped before it was told started, or
 /// that never started, leaves nothing.
-async fn follow(c: &Config, a: &Announcer, task: &RunTask, child: &Child, ran: &std::sync::atomic::AtomicBool, tell: &dyn Fn(HostAnswer)) -> bool {
+async fn follow(
+    c: &Config,
+    a: &Announcer,
+    task: &RunTask,
+    child: &Child,
+    ran: &std::sync::atomic::AtomicBool,
+    tell: &dyn Fn(HostAnswer),
+) -> bool {
     let refused = |e: crate::engine::EngineError| HostAnswer::refused(&e.code, e.message);
     // Background, answering approvals as a bridge's client does, so none
     // the turn asks waits for a person: it is denied here.
@@ -929,25 +1480,62 @@ async fn follow(c: &Config, a: &Announcer, task: &RunTask, child: &Child, ran: &
         Err(e) => {
             tell(match e {
                 crate::daemon::client::ConnectError::Failed(e) => refused(e),
-                crate::daemon::client::ConnectError::Absent => HostAnswer::refused("host_unavailable", "the host daemon is not running — it starts again with the next gruntas there"),
+                crate::daemon::client::ConnectError::Absent => HostAnswer::refused(
+                    "host_unavailable",
+                    "the host daemon is not running — it starts again with the next gruntas there",
+                ),
             });
             return false;
         }
     };
     let (tx, _rx) = tokio::sync::mpsc::channel(1);
-    if let Err(e) = d.execute(Command::SwitchModel { session_id: None, model: child.model.clone(), origin: None }, tx).await {
+    if let Err(e) = d
+        .execute(
+            Command::SwitchModel {
+                session_id: None,
+                model: child.model.clone(),
+                origin: None,
+            },
+            tx,
+        )
+        .await
+    {
         tell(refused(e));
         return false;
     }
     let (tx, mut rx) = tokio::sync::mpsc::channel(256);
     let budget = (!task.budget.is_empty()).then_some(task.budget);
-    let prompt = Command::Prompt { session_id: None, text: child.prompt.clone(), images: Vec::new(), model: Some(child.model.clone()), permission_mode: child.mode, toolset: None, effort: None, rollover: None, budget, attendance: Some(Attendance::Unattended), fenced: false, origin: sent_by(task.sending_session.as_deref()) };
+    let prompt = Command::Prompt {
+        session_id: None,
+        text: child.prompt.clone(),
+        images: Vec::new(),
+        model: Some(child.model.clone()),
+        permission_mode: child.mode,
+        toolset: None,
+        effort: None,
+        rollover: None,
+        budget,
+        attendance: Some(Attendance::Unattended),
+        fenced: false,
+        origin: sent_by(task.sending_session.as_deref()),
+    };
     ran.store(true, std::sync::atomic::Ordering::SeqCst);
     let run = d.execute(prompt, tx);
     tokio::pin!(run);
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let _watch = Watch(stop.clone());
-    let mut f = Following { c, a, task, child, session: None, denied: Vec::new(), lease: None, told: false, stopping: None, stop };
+    let mut f = Following {
+        c,
+        a,
+        task,
+        child,
+        session: None,
+        denied: Vec::new(),
+        lease: None,
+        told: false,
+        stopping: None,
+        stop,
+    };
     let (mut ended, mut closed, mut failed) = (false, false, None);
     loop {
         let tick = tokio::time::sleep(LEASE_EVERY);
@@ -994,7 +1582,10 @@ async fn follow(c: &Config, a: &Announcer, task: &RunTask, child: &Child, ran: &
         None => {
             tell(match failed {
                 Some(e) => refused(e),
-                None => HostAnswer::refused("not_started", "the task's prompt ended before a turn started — send it again"),
+                None => HostAnswer::refused(
+                    "not_started",
+                    "the task's prompt ended before a turn started — send it again",
+                ),
             });
             false
         }
@@ -1007,28 +1598,75 @@ async fn follow(c: &Config, a: &Announcer, task: &RunTask, child: &Child, ran: &
 /// that is no session id is dropped, as a command from another device is
 /// not trusted to name what the log then records.
 fn sent_by(session: Option<&str>) -> Option<Box<crate::protocol::Origin>> {
-    session.filter(|s| crate::log::valid_id(s)).map(|s| Box::new(crate::protocol::Origin { role: None, kind: crate::protocol::OriginKind::Agent, session_id: Some(s.to_string()), device: None, attendance: None, via: None }))
+    session.filter(|s| crate::log::valid_id(s)).map(|s| {
+        Box::new(crate::protocol::Origin {
+            role: None,
+            kind: crate::protocol::OriginKind::Agent,
+            session_id: Some(s.to_string()),
+            device: None,
+            attendance: None,
+            via: None,
+        })
+    })
 }
 
-async fn start(c: &Config, cwd: &str, model: crate::protocol::ModelRef, prompt: String, sending_session: Option<String>, mode: PermissionMode, tell: &dyn Fn(HostAnswer)) {
+async fn start(
+    c: &Config,
+    cwd: &str,
+    model: crate::protocol::ModelRef,
+    prompt: String,
+    sending_session: Option<String>,
+    mode: PermissionMode,
+    tell: &dyn Fn(HostAnswer),
+) {
     let refused = |e: crate::engine::EngineError| HostAnswer::refused(&e.code, e.message);
     // Background, so it never keeps the daemon up; answering approvals, as
     // a bridge's client does, so the turn's are asked of its followers.
     let d = match Daemon::connect_as(&c.socket, Path::new(cwd), &c.version, true, true).await {
         Ok(d) => d,
         Err(crate::daemon::client::ConnectError::Failed(e)) => return tell(refused(e)),
-        Err(crate::daemon::client::ConnectError::Absent) => return tell(HostAnswer::refused("host_unavailable", "the host daemon is not running — it starts again with the next gruntas there")),
+        Err(crate::daemon::client::ConnectError::Absent) => {
+            return tell(HostAnswer::refused(
+                "host_unavailable",
+                "the host daemon is not running — it starts again with the next gruntas there",
+            ));
+        }
     };
     let (tx, _rx) = tokio::sync::mpsc::channel(1);
-    if let Err(e) = d.execute(Command::SwitchModel { session_id: None, model: model.clone(), origin: None }, tx).await {
+    if let Err(e) = d
+        .execute(
+            Command::SwitchModel {
+                session_id: None,
+                model: model.clone(),
+                origin: None,
+            },
+            tx,
+        )
+        .await
+    {
         return tell(refused(e));
     }
     let (tx, mut rx) = tokio::sync::mpsc::channel(256);
-    let prompt = Command::Prompt { session_id: None, text: prompt, images: Vec::new(), model: Some(model), permission_mode: mode, toolset: None, effort: None, rollover: None, budget: None, attendance: Some(Attendance::Unattended), fenced: false, origin: sent_by(sending_session.as_deref()) };
+    let prompt = Command::Prompt {
+        session_id: None,
+        text: prompt,
+        images: Vec::new(),
+        model: Some(model),
+        permission_mode: mode,
+        toolset: None,
+        effort: None,
+        rollover: None,
+        budget: None,
+        attendance: Some(Attendance::Unattended),
+        fenced: false,
+        origin: sent_by(sending_session.as_deref()),
+    };
     let run = d.execute(prompt, tx);
     tokio::pin!(run);
     let started = |l: &StreamLine| match l {
-        StreamLine::Log(ev) if matches!(ev.body, LogBody::TurnStarted { .. }) => Some(ev.session_id.clone()),
+        StreamLine::Log(ev) if matches!(ev.body, LogBody::TurnStarted { .. }) => {
+            Some(ev.session_id.clone())
+        }
         _ => None,
     };
     // No deadline of its own: a refusal said while a turn may yet start
@@ -1058,7 +1696,9 @@ async fn start(c: &Config, cwd: &str, model: crate::protocol::ModelRef, prompt: 
     // Told, and so sent, while this client still answers the turn's
     // approvals: sending blocks this thread's runtime, and the daemon
     // queues this client's lines meanwhile.
-    tell(HostAnswer::Started { session_id: session.clone() });
+    tell(HostAnswer::Started {
+        session_id: session.clone(),
+    });
     hold(&d, &session, &mut rx, run).await;
 }
 
@@ -1071,10 +1711,29 @@ async fn start(c: &Config, cwd: &str, model: crate::protocol::ModelRef, prompt: 
 /// `from_log`: continued from the session's synced log and pushed commits
 /// (`gruntas sync take --from-log`), its host asleep (central state D18).
 #[allow(clippy::too_many_arguments)]
-fn take(me: &Arc<Commands>, c: &Config, o: &Options, host: &str, session: &str, cwd: &str, from_log: bool, tell: &dyn Fn(HostAnswer)) {
-    let Some(up) = &o.take else { return tell(HostAnswer::refused("take_unavailable", format!("{host} doesn't take sessions up from your other devices — upgrade gruntas there"))) };
+fn take(
+    me: &Arc<Commands>,
+    c: &Config,
+    o: &Options,
+    host: &str,
+    session: &str,
+    cwd: &str,
+    from_log: bool,
+    tell: &dyn Fn(HostAnswer),
+) {
+    let Some(up) = &o.take else {
+        return tell(HostAnswer::refused(
+            "take_unavailable",
+            format!(
+                "{host} doesn't take sessions up from your other devices — upgrade gruntas there"
+            ),
+        ));
+    };
     if std::mem::replace(&mut me.lock().taking, true) {
-        return tell(HostAnswer::refused("busy", format!("{host} is taking another session up — try again once it has")));
+        return tell(HostAnswer::refused(
+            "busy",
+            format!("{host} is taking another session up — try again once it has"),
+        ));
     }
     // Cleared however this ends, unless handed to the thread that waits
     // for a take still running.
@@ -1087,17 +1746,32 @@ fn take(me: &Arc<Commands>, c: &Config, o: &Options, host: &str, session: &str, 
         }
     }
     let mut taking = Taking(Some(me.clone()));
-    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
-        return tell(HostAnswer::refused("host_failed", format!("{host} has no async runtime for the take — try again")));
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return tell(HostAnswer::refused(
+            "host_failed",
+            format!("{host} has no async runtime for the take — try again"),
+        ));
     };
     let (mut child, log) = match up(session, Path::new(cwd), from_log) {
         Ok(started) => started,
-        Err(e) => return tell(HostAnswer::refused("host_failed", format!("{host} couldn't run gruntas sync take: {e}"))),
+        Err(e) => {
+            return tell(HostAnswer::refused(
+                "host_failed",
+                format!("{host} couldn't run gruntas sync take: {e}"),
+            ));
+        }
     };
     let moved = moved_line(session);
     let read = {
         let log = log.clone();
-        move || std::fs::read(&log).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+        move || {
+            std::fs::read(&log)
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default()
+        }
     };
     let has_moved = {
         let moved = moved.clone();
@@ -1134,19 +1808,25 @@ fn take(me: &Arc<Commands>, c: &Config, o: &Options, host: &str, session: &str, 
     let answer = answer.unwrap_or_else(|| {
         HostAnswer::refused("take_unfinished", format!("gruntas sync take on {host} hasn't finished after {} minutes; it goes on, and the session may yet move — see {} there", TAKE_WAIT.as_secs() / 60, log.display()))
     });
-    let unfinished = matches!(answer, HostAnswer::Refused { ref code, .. } if code == "take_unfinished");
+    let unfinished =
+        matches!(answer, HostAnswer::Refused { ref code, .. } if code == "take_unfinished");
     if !matches!(answer, HostAnswer::Refused { ref code, .. } if code == "take_refused") {
         // Hosting the session now, or still taking it: left to run, and
         // reaped once it ends. One still taking it stays the take under way
         // — another is `busy` — until it moves the session or ends.
         let still = Taking(if unfinished { taking.0.take() } else { None });
-        let _ = std::thread::Builder::new().name("gruntas-take".into()).spawn(move || {
-            while still.0.is_some() && !has_moved(&read()) && matches!(child.try_wait(), Ok(None)) {
-                std::thread::sleep(TAKE_EVERY);
-            }
-            drop(still);
-            let _ = child.wait();
-        });
+        let _ = std::thread::Builder::new()
+            .name("gruntas-take".into())
+            .spawn(move || {
+                while still.0.is_some()
+                    && !has_moved(&read())
+                    && matches!(child.try_wait(), Ok(None))
+                {
+                    std::thread::sleep(TAKE_EVERY);
+                }
+                drop(still);
+                let _ = child.wait();
+            });
     }
     drop(taking);
     tell(answer);
@@ -1157,17 +1837,41 @@ fn take(me: &Arc<Commands>, c: &Config, o: &Options, host: &str, session: &str, 
 /// wrote last, as JSON (`{"ok": false, "error": {"error": …, "fix": …}}`,
 /// as `--format json` writes one); else its last line, with no code.
 fn refusal(out: &str) -> Option<(String, String)> {
-    let error = out.match_indices('{').map(|(i, _)| i).rfind(|i| *i == 0 || out[..*i].ends_with('\n')).and_then(|i| {
-        let v: serde_json::Value = serde_json::from_str(out[i..].trim()).ok()?;
-        let fix = v["error"]["fix"].as_str().or_else(|| v["error"]["message"].as_str())?;
-        Some((v["error"]["error"].as_str().unwrap_or_default().to_string(), fix.to_string()))
-    });
-    error.or_else(|| out.lines().map(str::trim).rfind(|l| !l.is_empty()).map(|l| (String::new(), l.strip_prefix("gruntas: ").unwrap_or(l).to_string())))
+    let error = out
+        .match_indices('{')
+        .map(|(i, _)| i)
+        .rfind(|i| *i == 0 || out[..*i].ends_with('\n'))
+        .and_then(|i| {
+            let v: serde_json::Value = serde_json::from_str(out[i..].trim()).ok()?;
+            let fix = v["error"]["fix"]
+                .as_str()
+                .or_else(|| v["error"]["message"].as_str())?;
+            Some((
+                v["error"]["error"].as_str().unwrap_or_default().to_string(),
+                fix.to_string(),
+            ))
+        });
+    error.or_else(|| {
+        out.lines()
+            .map(str::trim)
+            .rfind(|l| !l.is_empty())
+            .map(|l| {
+                (
+                    String::new(),
+                    l.strip_prefix("gruntas: ").unwrap_or(l).to_string(),
+                )
+            })
+    })
 }
 
 /// Stays, following the session, until another client answers its
 /// approvals — its bridge — or the turn is over, or `HOLD` has passed.
-async fn hold<F: std::future::Future>(d: &Daemon, session: &str, rx: &mut tokio::sync::mpsc::Receiver<StreamLine>, run: std::pin::Pin<&mut F>) {
+async fn hold<F: std::future::Future>(
+    d: &Daemon,
+    session: &str,
+    rx: &mut tokio::sync::mpsc::Receiver<StreamLine>,
+    run: std::pin::Pin<&mut F>,
+) {
     let until = Instant::now() + HOLD;
     let mut run = run;
     let (mut ended, mut closed) = (false, false);
@@ -1182,7 +1886,9 @@ async fn hold<F: std::future::Future>(d: &Daemon, session: &str, rx: &mut tokio:
                 () = &mut tick => break,
             }
         }
-        let Ok(Ok(status)) = tokio::time::timeout(HOLD_EVERY * 5, d.status()).await else { return };
+        let Ok(Ok(status)) = tokio::time::timeout(HOLD_EVERY * 5, d.status()).await else {
+            return;
+        };
         match status.sessions.iter().find(|s| s.session_id == session) {
             Some(s) if s.running && s.answering < 2 => {}
             _ => return,
@@ -1203,38 +1909,152 @@ mod tests {
         let runtime = std::env::temp_dir().join(format!("gruntas-admit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&runtime);
         let agents = crate::slots::Pool::new(runtime.clone(), crate::children::AGENT_SLOTS, 1);
-        let repositories = [AnnouncedRepository { directory: "/home/ann/app".into(), origin: "github.com/acme/app".into() }];
-        let instances = [AnnouncedInstance { name: "anthropic".into(), kind: "anthropic".into(), ready: true, state: "ready".into(), fix: None, models: vec!["claude-opus-5-5".into()], limit: None }];
-        let here = Admission { now_ms: 1_000, accepting: true, on_battery: false, repositories: &repositories, instances: &instances, agents: &agents };
+        let repositories = [AnnouncedRepository {
+            directory: "/home/ann/app".into(),
+            origin: "github.com/acme/app".into(),
+        }];
+        let instances = [AnnouncedInstance {
+            name: "anthropic".into(),
+            kind: "anthropic".into(),
+            ready: true,
+            state: "ready".into(),
+            fix: None,
+            models: vec!["claude-opus-5-5".into()],
+            limit: None,
+        }];
+        let here = Admission {
+            now_ms: 1_000,
+            accepting: true,
+            on_battery: false,
+            repositories: &repositories,
+            instances: &instances,
+            agents: &agents,
+        };
         let task = RunTask {
             origin: "github.com/acme/app".into(),
-            model: crate::protocol::ModelRef { instance: "anthropic".into(), model: "claude-opus-5-5".into() },
-            job: JobRef { session: "0190f3c2-0000-7000-8000-000000000001".into(), transport: "art_1".into(), key: "ab".repeat(32) },
+            model: crate::protocol::ModelRef {
+                instance: "anthropic".into(),
+                model: "claude-opus-5-5".into(),
+            },
+            job: JobRef {
+                session: "0190f3c2-0000-7000-8000-000000000001".into(),
+                transport: "art_1".into(),
+                key: "ab".repeat(32),
+            },
             budget: BudgetLimits::default(),
             requested_by: "00".repeat(16),
             permission_mode: None,
-            not_after_ms: 31_000, sending_session: None,
+            not_after_ms: 31_000,
+            sending_session: None,
         };
         let refused = |t: &RunTask, h: &Admission<'_>| admit(t, h).map(|_| ()).unwrap_err().0;
-        assert_eq!(refused(&task, &Admission { now_ms: 31_001, ..here }), RunRefusal::BadJob, "past its deadline: the supervisor has moved on");
-        assert_eq!(refused(&task, &Admission { accepting: false, ..here }), RunRefusal::NotAccepting);
-        assert_eq!(refused(&task, &Admission { accepting: false, on_battery: true, ..here }), RunRefusal::NotAccepting, "accept off says so first");
-        assert_eq!(refused(&RunTask { origin: "github.com/acme/other".into(), ..task.clone() }, &here), RunRefusal::NoClone);
-        assert_eq!(refused(&RunTask { model: crate::protocol::ModelRef { instance: "codex".into(), model: "gpt-5.5".into() }, ..task.clone() }, &here), RunRefusal::NoModel);
+        assert_eq!(
+            refused(
+                &task,
+                &Admission {
+                    now_ms: 31_001,
+                    ..here
+                }
+            ),
+            RunRefusal::BadJob,
+            "past its deadline: the supervisor has moved on"
+        );
+        assert_eq!(
+            refused(
+                &task,
+                &Admission {
+                    accepting: false,
+                    ..here
+                }
+            ),
+            RunRefusal::NotAccepting
+        );
+        assert_eq!(
+            refused(
+                &task,
+                &Admission {
+                    accepting: false,
+                    on_battery: true,
+                    ..here
+                }
+            ),
+            RunRefusal::NotAccepting,
+            "accept off says so first"
+        );
+        assert_eq!(
+            refused(
+                &RunTask {
+                    origin: "github.com/acme/other".into(),
+                    ..task.clone()
+                },
+                &here
+            ),
+            RunRefusal::NoClone
+        );
+        assert_eq!(
+            refused(
+                &RunTask {
+                    model: crate::protocol::ModelRef {
+                        instance: "codex".into(),
+                        model: "gpt-5.5".into()
+                    },
+                    ..task.clone()
+                },
+                &here
+            ),
+            RunRefusal::NoModel
+        );
         // R-SRV-8: on battery, refused before its one agent slot is claimed.
-        let (refusal, fix) = admit(&task, &Admission { on_battery: true, ..here }).unwrap_err();
-        assert_eq!((refusal, refusal.code()), (RunRefusal::OnBattery, "on_battery"));
-        assert!(fix.contains("mains power") && !fix.contains("accept on"), "{fix}");
+        let (refusal, fix) = admit(
+            &task,
+            &Admission {
+                on_battery: true,
+                ..here
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            (refusal, refusal.code()),
+            (RunRefusal::OnBattery, "on_battery")
+        );
+        assert!(
+            fix.contains("mains power") && !fix.contains("accept on"),
+            "{fix}"
+        );
         let admitted = admit(&task, &here).unwrap();
-        assert_eq!(admitted.directory, std::path::PathBuf::from("/home/ann/app"));
+        assert_eq!(
+            admitted.directory,
+            std::path::PathBuf::from("/home/ann/app")
+        );
         assert_eq!(admitted.model.instance, "anthropic");
-        assert_eq!(refused(&task, &here), RunRefusal::NoSlot, "its one agent slot is held by the first");
+        assert_eq!(
+            refused(&task, &here),
+            RunRefusal::NoSlot,
+            "its one agent slot is held by the first"
+        );
         // On battery with the slot held, a new `run` is refused with
         // `on_battery`, and the refusal leaves the held slot as it was.
-        assert_eq!(refused(&task, &Admission { on_battery: true, ..here }), RunRefusal::OnBattery, "a new run on battery is refused");
-        assert_eq!(refused(&task, &here), RunRefusal::NoSlot, "the held slot is untouched by the refusal");
+        assert_eq!(
+            refused(
+                &task,
+                &Admission {
+                    on_battery: true,
+                    ..here
+                }
+            ),
+            RunRefusal::OnBattery,
+            "a new run on battery is refused"
+        );
+        assert_eq!(
+            refused(&task, &here),
+            RunRefusal::NoSlot,
+            "the held slot is untouched by the refusal"
+        );
         drop(admitted);
-        assert!(admit(&task, &here).is_ok(), "let go as the child's turn completes");
+        assert!(
+            admit(&task, &here).is_ok(),
+            "let go as the child's turn completes"
+        );
         let _ = std::fs::remove_dir_all(&runtime);
     }
 
@@ -1244,12 +2064,24 @@ mod tests {
     fn a_tasks_child_runs_in_the_hosts_mode_or_a_stricter_one() {
         use PermissionMode::*;
         assert_eq!(child_mode(AcceptEdits, None), AcceptEdits);
-        assert_eq!(child_mode(AcceptEdits, Some(Default)), Default, "stricter asked");
+        assert_eq!(
+            child_mode(AcceptEdits, Some(Default)),
+            Default,
+            "stricter asked"
+        );
         assert_eq!(child_mode(AcceptEdits, Some(Plan)), Plan);
-        assert_eq!(child_mode(Default, Some(AcceptEdits)), Default, "never looser");
+        assert_eq!(
+            child_mode(Default, Some(AcceptEdits)),
+            Default,
+            "never looser"
+        );
         assert_eq!(child_mode(Default, Some(Unhinged)), Default);
         assert_eq!(child_mode(Plan, Some(Default)), Plan);
-        assert_eq!(child_mode(Unhinged, None), Default, "a host that asks nobody still has a remote child ask");
+        assert_eq!(
+            child_mode(Unhinged, None),
+            Default,
+            "a host that asks nobody still has a remote child ask"
+        );
         assert_eq!(child_mode(BypassPermissions, Some(Plan)), Plan);
     }
 
@@ -1260,7 +2092,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("gruntas-task-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(read_task(&dir, "s1"), None);
-        let mut t = TaskRun { snapshot: "abc".into(), worktree: "/w/x".into(), denied: Vec::new() };
+        let mut t = TaskRun {
+            snapshot: "abc".into(),
+            worktree: "/w/x".into(),
+            denied: Vec::new(),
+        };
         write_task(&dir, "s1", &t).unwrap();
         assert_eq!(read_task(&dir, "s1"), Some(t.clone()));
         t.denied.push("Bash `rm -rf build`".into());
@@ -1274,8 +2110,14 @@ mod tests {
     #[test]
     fn a_session_refused_over_the_machine_limit_is_found() {
         assert_eq!(super::super::auto::limited("limited-session"), None);
-        super::super::auto::limit_refused("limited-session", "Free syncs sessions from two machines");
-        assert_eq!(super::super::auto::limited("limited-session").as_deref(), Some("Free syncs sessions from two machines"));
+        super::super::auto::limit_refused(
+            "limited-session",
+            "Free syncs sessions from two machines",
+        );
+        assert_eq!(
+            super::super::auto::limited("limited-session").as_deref(),
+            Some("Free syncs sessions from two machines")
+        );
     }
 
     /// A worktree gruntas made, trusted for its backend, is not offered as a
@@ -1308,12 +2150,21 @@ mod tests {
         // lines on stderr, then the error as JSON.
         let out = "gruntas: asking the session's host to hand it over…\n{\n  \"ok\": false,\n  \"error\": {\n    \"error\": \"instance_missing\",\n    \"fix\": \"session s runs on the work-claude instance, which this machine does not have — the session stays where it is\",\n    \"retryable\": false\n  }\n}\n";
         assert_eq!(refusal(out), Some(("instance_missing".into(), "session s runs on the work-claude instance, which this machine does not have — the session stays where it is".into())));
-        assert_eq!(refusal("gruntas: something went wrong\n\n"), Some((String::new(), "something went wrong".into())));
+        assert_eq!(
+            refusal("gruntas: something went wrong\n\n"),
+            Some((String::new(), "something went wrong".into()))
+        );
         assert_eq!(refusal(""), None);
     }
 
     #[test]
     fn r_hand_4_the_moved_line_names_the_session() {
-        assert!(format!("{}, working in /w (branch b); hosting it until interrupted", moved_line("s1")).starts_with("gruntas: session s1 moved here"));
+        assert!(
+            format!(
+                "{}, working in /w (branch b); hosting it until interrupted",
+                moved_line("s1")
+            )
+            .starts_with("gruntas: session s1 moved here")
+        );
     }
 }

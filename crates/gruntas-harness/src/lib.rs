@@ -99,9 +99,6 @@ pub mod hook;
 pub mod host;
 pub mod http;
 pub mod images;
-pub mod pasted;
-pub mod upload;
-pub mod usage;
 pub mod instances;
 pub mod keys;
 pub mod ladder;
@@ -110,11 +107,14 @@ pub mod log;
 pub mod mcp;
 pub mod mcp_oauth;
 pub mod neutral;
-pub mod redact;
 pub mod oauth;
 pub mod paste_guard;
+pub mod pasted;
 pub mod permissions;
 pub mod project;
+pub mod redact;
+pub mod upload;
+pub mod usage;
 /// Declared in `gruntas-client`, which every client links without the
 /// engine (R-CLIENT-1); re-exported so `crate::protocol` paths hold.
 pub use gruntas_client::protocol;
@@ -124,10 +124,10 @@ pub mod relay;
 pub mod sandbox;
 pub mod schema;
 pub mod slots;
+pub mod sse;
 pub mod steer;
 #[cfg(unix)]
 pub mod sync;
-pub mod sse;
 pub mod tooling_guard;
 pub mod toolset;
 pub mod trust;

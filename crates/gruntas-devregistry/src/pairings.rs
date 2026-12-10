@@ -122,7 +122,13 @@ fn serialize(p: &Pairing) -> Json {
     Json::map([
         ("id", Json::str(&p.slug)),
         ("state", Json::str(p.state.name())),
-        ("initiator_device", Json::map([("id", Json::str(&p.initiator)), ("name", Json::str(&p.initiator_name))])),
+        (
+            "initiator_device",
+            Json::map([
+                ("id", Json::str(&p.initiator)),
+                ("name", Json::str(&p.initiator_name)),
+            ]),
+        ),
         ("initiator_message", blob(&p.initiator_message)),
         ("joiner_message", blob(&p.joiner_message)),
         ("joiner_confirmation", blob(&p.joiner_confirmation)),
@@ -135,25 +141,47 @@ fn serialize(p: &Pairing) -> Json {
 }
 
 fn gone(slug: &str) -> Resp {
-    error(410, "pairing_gone", &format!("{slug} has ended — run `gruntas machines add` again for a new code"), None)
+    error(
+        410,
+        "pairing_gone",
+        &format!("{slug} has ended — run `gruntas machines add` again for a new code"),
+        None,
+    )
 }
 
 fn out_of_turn(slug: &str) -> Resp {
-    error(409, "pairing_out_of_turn", &format!("that step came out of turn, so {slug} has ended — run `gruntas machines add` again"), None)
+    error(
+        409,
+        "pairing_out_of_turn",
+        &format!(
+            "that step came out of turn, so {slug} has ended — run `gruntas machines add` again"
+        ),
+        None,
+    )
 }
 
 fn read_body(req: &mut Req) -> Result<Vec<u8>, Resp> {
-    req.read_body(1 << 20).map_err(|_| error(400, "bad_request", "the body could not be read", None))
+    req.read_body(1 << 20)
+        .map_err(|_| error(400, "bad_request", "the body could not be read", None))
 }
 
 /// `pairing[field]`, hex, within its cap.
 fn blob(body: &[u8], field: &str, max: usize) -> Result<Vec<u8>, Resp> {
     let v = crate::json::parse(body).ok_or_else(crate::errors::bad_request)?;
-    let pairing = v.get("pairing").map(|m| &m.value).filter(|v| matches!(v, Value::Obj(_))).ok_or_else(|| parameter_missing("pairing"))?;
-    let Some(Value::Str(s)) = pairing.get(field).map(|m| &m.value) else { return Err(parameter_missing(field)) };
+    let pairing = v
+        .get("pairing")
+        .map(|m| &m.value)
+        .filter(|v| matches!(v, Value::Obj(_)))
+        .ok_or_else(|| parameter_missing("pairing"))?;
+    let Some(Value::Str(s)) = pairing.get(field).map(|m| &m.value) else {
+        return Err(parameter_missing(field));
+    };
     let b = unhex(s).ok_or_else(|| crate::errors::invalid(field, "must be hex"))?;
     if b.len() > max {
-        return Err(crate::errors::invalid(field, &format!("must be at most {max} bytes")));
+        return Err(crate::errors::invalid(
+            field,
+            &format!("must be at most {max} bytes"),
+        ));
     }
     Ok(b)
 }
@@ -171,20 +199,52 @@ pub fn open(app: &App, req: &mut Req) -> Resp {
         burst(&mut s.sync, &caller(req), "pairings", now)?;
         key_device(&s.sync, &who)?;
         let device = signed_device(&mut s.sync, req, &who, &body)?;
-        let listed = s.sync.people[&who.person].device(&device).cloned().expect("a signed device is listed");
+        let listed = s.sync.people[&who.person]
+            .device(&device)
+            .cloned()
+            .expect("a signed device is listed");
         if listed.kind == "recovery" {
-            return Err(error(403, "device_mismatch", "a pairing is opened by one of your devices, not the recovery kit", None));
+            return Err(error(
+                403,
+                "device_mismatch",
+                "a pairing is opened by one of your devices, not the recovery kit",
+                None,
+            ));
         }
         s.sync.pairings.retain(|_, p| p.expires_at + GRACE > now);
-        for p in s.sync.pairings.values_mut().filter(|p| p.person == who.person && p.live() && p.expires_at <= now) {
+        for p in s
+            .sync
+            .pairings
+            .values_mut()
+            .filter(|p| p.person == who.person && p.live() && p.expires_at <= now)
+        {
             p.state = State::Dead;
         }
         // A session's id routes one pairing, ever: a second open under it is refused.
-        if telegram_session.is_some() && s.sync.pairings.values().any(|p| p.telegram_session == telegram_session) {
-            return Err(error(409, "pairing_session_taken", "that pairing session's id is taken — run `gruntas telegram` again", None));
+        if telegram_session.is_some()
+            && s.sync
+                .pairings
+                .values()
+                .any(|p| p.telegram_session == telegram_session)
+        {
+            return Err(error(
+                409,
+                "pairing_session_taken",
+                "that pairing session's id is taken — run `gruntas telegram` again",
+                None,
+            ));
         }
-        if s.sync.pairings.values().any(|p| p.person == who.person && p.live()) {
-            return Err(error(409, "pairing_open", "a pairing is already open for your account — finish it, or run `gruntas machines add` again after it lapses (10 minutes)", None));
+        if s.sync
+            .pairings
+            .values()
+            .any(|p| p.person == who.person && p.live())
+        {
+            return Err(error(
+                409,
+                "pairing_open",
+                "a pairing is already open for your account — finish it, or run `gruntas machines add` again after it lapses (10 minutes)",
+                None,
+            ));
         }
         let p = Pairing {
             slug: generate_slug("pai"),
@@ -218,7 +278,13 @@ pub fn open(app: &App, req: &mut Req) -> Resp {
 pub fn latest(app: &App, req: &Req) -> String {
     let person = crate::store::person_for(&crate::auth::token(req).unwrap_or_default());
     let s = app.lock();
-    s.sync.pairings.values().filter(|p| p.person == person).max_by_key(|p| p.order).map(|p| p.slug.clone()).unwrap_or_default()
+    s.sync
+        .pairings
+        .values()
+        .filter(|p| p.person == person)
+        .max_by_key(|p| p.order)
+        .map(|p| p.slug.clone())
+        .unwrap_or_default()
 }
 
 /// GET /v1/users/:user_id/pairing: to either party, their pairing as
@@ -228,9 +294,16 @@ pub fn read(app: &App, req: &Req) -> Resp {
     let slug = latest(app, req);
     let is_party = {
         let s = app.lock();
-        caller_of(&s.sync, req).ok().zip(s.sync.pairings.get(&slug)).is_some_and(|(who, p)| party(&s.sync, &who, p))
+        caller_of(&s.sync, req)
+            .ok()
+            .zip(s.sync.pairings.get(&slug))
+            .is_some_and(|(who, p)| party(&s.sync, &who, p))
     };
-    if is_party { show(app, req, &slug) } else { find_open(app, req) }
+    if is_party {
+        show(app, req, &slug)
+    } else {
+        find_open(app, req)
+    }
 }
 
 /// B's way in, the one open pairing of the person
@@ -242,7 +315,12 @@ fn find_open(app: &App, req: &Req) -> Resp {
         let s = app.lock();
         let now = s.now();
         let who = caller_of(&s.sync, req)?;
-        let found = s.sync.pairings.values().find(|p| p.person == who.person && p.state == State::Open && p.joiner_message.is_none() && p.expires_at > now);
+        let found = s.sync.pairings.values().find(|p| {
+            p.person == who.person
+                && p.state == State::Open
+                && p.joiner_message.is_none()
+                && p.expires_at > now
+        });
         found.map(|p| Resp::json(200, &serialize(p))).ok_or_else(|| {
             error(404, "no_pairing", "none of your devices has a pairing open — run `gruntas machines add` on one of them first", None)
         })
@@ -251,8 +329,15 @@ fn find_open(app: &App, req: &Req) -> Resp {
 }
 
 /// The person's own pairing by id: another person's reads as not existing.
-fn find<'a>(s: &'a mut crate::sync::SyncStore, who: &Caller, slug: &str) -> Result<&'a mut Pairing, Resp> {
-    s.pairings.get_mut(slug).filter(|p| p.person == who.person).ok_or_else(not_found)
+fn find<'a>(
+    s: &'a mut crate::sync::SyncStore,
+    who: &Caller,
+    slug: &str,
+) -> Result<&'a mut Pairing, Resp> {
+    s.pairings
+        .get_mut(slug)
+        .filter(|p| p.person == who.person)
+        .ok_or_else(not_found)
 }
 
 /// A pairing is its two parties' and nobody else's, even among the
@@ -260,11 +345,20 @@ fn find<'a>(s: &'a mut crate::sync::SyncStore, who: &Caller, slug: &str) -> Resu
 /// joined with. Any other reads as not existing (PairingCalls#
 /// pairing_of_a_party).
 fn party(s: &crate::sync::SyncStore, who: &Caller, p: &Pairing) -> bool {
-    s.bindings.get(&who.key) == Some(&p.initiator) || p.joiner_key.as_deref() == Some(who.key.as_str())
+    s.bindings.get(&who.key) == Some(&p.initiator)
+        || p.joiner_key.as_deref() == Some(who.key.as_str())
 }
 
-fn find_as_party<'a>(s: &'a mut crate::sync::SyncStore, who: &Caller, slug: &str) -> Result<&'a mut Pairing, Resp> {
-    let found = s.pairings.get(slug).filter(|p| p.person == who.person).ok_or_else(not_found)?;
+fn find_as_party<'a>(
+    s: &'a mut crate::sync::SyncStore,
+    who: &Caller,
+    slug: &str,
+) -> Result<&'a mut Pairing, Resp> {
+    let found = s
+        .pairings
+        .get(slug)
+        .filter(|p| p.person == who.person)
+        .ok_or_else(not_found)?;
     if !party(s, who, found) {
         return Err(not_found());
     }
@@ -339,10 +433,16 @@ pub fn step(app: &App, req: &mut Req, slug: &str, side: Side, field: &'static st
             None
         };
         let bytes = blob(&body, field, max)?;
-        let p = if field == "joiner_message" { find(&mut s.sync, &who, slug)? } else { find_as_party(&mut s.sync, &who, slug)? };
+        let p = if field == "joiner_message" {
+            find(&mut s.sync, &who, slug)?
+        } else {
+            find_as_party(&mut s.sync, &who, slug)?
+        };
         let from_side = match side {
             Side::Initiator => signer.as_deref() == Some(p.initiator.as_str()),
-            Side::Joiner => field == "joiner_message" || p.joiner_key.as_deref() == Some(who.key.as_str()),
+            Side::Joiner => {
+                field == "joiner_message" || p.joiner_key.as_deref() == Some(who.key.as_str())
+            }
         };
         advance(p, now, from_side, field, bytes, &who.key)
     };
@@ -352,7 +452,14 @@ pub fn step(app: &App, req: &mut Req, slug: &str, side: Side, field: &'static st
 /// A step from its side, written once: the pairing not ended, the step in
 /// turn — else the pairing is dead. `joiner` is what B's later steps must
 /// come from: the key it joined with, or the Mini App's pairing session.
-fn advance(p: &mut Pairing, now: Timestamp, from_side: bool, field: &'static str, bytes: Vec<u8>, joiner: &str) -> Result<Resp, Resp> {
+fn advance(
+    p: &mut Pairing,
+    now: Timestamp,
+    from_side: bool,
+    field: &'static str,
+    bytes: Vec<u8>,
+    joiner: &str,
+) -> Result<Resp, Resp> {
     let slug = p.slug.clone();
     let slug = slug.as_str();
     // The approval key alone comes after the acknowledgement.
@@ -364,11 +471,27 @@ fn advance(p: &mut Pairing, now: Timestamp, from_side: bool, field: &'static str
         let in_turn = from_side
             && match field {
                 "joiner_message" => p.state == State::Open && p.joiner_message.is_none(),
-                "initiator_message" => p.state == State::Open && p.joiner_message.is_some() && p.initiator_message.is_none(),
-                "joiner_confirmation" => p.state == State::Open && p.initiator_message.is_some() && p.joiner_confirmation.is_none(),
+                "initiator_message" => {
+                    p.state == State::Open
+                        && p.joiner_message.is_some()
+                        && p.initiator_message.is_none()
+                }
+                "joiner_confirmation" => {
+                    p.state == State::Open
+                        && p.initiator_message.is_some()
+                        && p.joiner_confirmation.is_none()
+                }
                 "sealed_reply" => p.state == State::Confirmed && p.sealed_reply.is_none(),
-                "approval_key" => p.state == State::Done && p.telegram_session.is_some() && p.approval_key.is_none(),
-                _ => p.state == State::Confirmed && p.sealed_reply.is_some() && p.joiner_ack.is_none(),
+                "approval_key" => {
+                    p.state == State::Done
+                        && p.telegram_session.is_some()
+                        && p.approval_key.is_none()
+                }
+                _ => {
+                    p.state == State::Confirmed
+                        && p.sealed_reply.is_some()
+                        && p.joiner_ack.is_none()
+                }
             };
         if !in_turn {
             p.state = State::Dead;
@@ -402,12 +525,23 @@ fn advance(p: &mut Pairing, now: Timestamp, from_side: bool, field: &'static str
 /// `pairing[telegram_names]`, at most 16 names of at most 64 bytes.
 fn session_of(body: &[u8]) -> Result<(Option<String>, Vec<String>), Resp> {
     let v = crate::json::parse(body).ok_or_else(crate::errors::bad_request)?;
-    let Some(Value::Obj(_)) = v.get("pairing").map(|m| &m.value) else { return Ok((None, Vec::new())) };
-    let field = |name: &str| v.get("pairing").and_then(|p| p.value.get(name)).map(|m| &m.value);
+    let Some(Value::Obj(_)) = v.get("pairing").map(|m| &m.value) else {
+        return Ok((None, Vec::new()));
+    };
+    let field = |name: &str| {
+        v.get("pairing")
+            .and_then(|p| p.value.get(name))
+            .map(|m| &m.value)
+    };
     let session = match field("telegram_session") {
         None | Some(Value::Null) => None,
         Some(Value::Str(s)) if session_shaped(s) => Some(s.clone()),
-        Some(_) => return Err(crate::errors::invalid("telegram_session", "must be 32 lowercase hex digits")),
+        Some(_) => {
+            return Err(crate::errors::invalid(
+                "telegram_session",
+                "must be 32 lowercase hex digits",
+            ));
+        }
     };
     let names = match field("telegram_names") {
         None | Some(Value::Null) => Vec::new(),
@@ -415,23 +549,35 @@ fn session_of(body: &[u8]) -> Result<(Option<String>, Vec<String>), Resp> {
             .iter()
             .map(|n| match n {
                 Value::Str(s) if s.len() <= 64 => Ok(s.clone()),
-                _ => Err(crate::errors::invalid("telegram_names", "must be names of at most 64 bytes")),
+                _ => Err(crate::errors::invalid(
+                    "telegram_names",
+                    "must be names of at most 64 bytes",
+                )),
             })
             .collect::<Result<_, _>>()?,
-        Some(_) => return Err(crate::errors::invalid("telegram_names", "must be at most 16 names")),
+        Some(_) => {
+            return Err(crate::errors::invalid(
+                "telegram_names",
+                "must be at most 16 names",
+            ));
+        }
     };
     Ok((session, names))
 }
 
 fn session_shaped(s: &str) -> bool {
-    s.len() == 32 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    s.len() == 32
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// The key origin a browser's request comes from, when it is one: the only
 /// origin these routes answer across origins.
 fn key_origin(req: &Req) -> Option<String> {
     let o = req.header("Origin")?;
-    let host = o.strip_prefix("https://").or_else(|| o.strip_prefix("http://"))?;
+    let host = o
+        .strip_prefix("https://")
+        .or_else(|| o.strip_prefix("http://"))?;
     let name = host.split(':').next().unwrap_or("");
     (name == "keys.gruntas.com" || name == "keys.gruntas.localhost").then(|| o.to_string())
 }
@@ -458,17 +604,25 @@ pub fn telegram_route(app: &App, req: &mut Req, method: &str, rest: &[&str]) -> 
 /// The preflight of a Mini App request that is not a simple one.
 pub fn telegram_preflight(req: &Req) -> Resp {
     let mut r = cors(req, Resp::empty(204));
-    r.headers.push(("Access-Control-Allow-Methods", "GET, POST, PUT".to_owned()));
-    r.headers.push(("Access-Control-Allow-Headers", "Content-Type".to_owned()));
+    r.headers
+        .push(("Access-Control-Allow-Methods", "GET, POST, PUT".to_owned()));
+    r.headers
+        .push(("Access-Control-Allow-Headers", "Content-Type".to_owned()));
     r
 }
 
 /// The live pairing opened under `session`: single use, ten minutes.
-fn by_session<'a>(s: &'a mut crate::sync::SyncStore, session: &str) -> Result<&'a mut Pairing, Resp> {
+fn by_session<'a>(
+    s: &'a mut crate::sync::SyncStore,
+    session: &str,
+) -> Result<&'a mut Pairing, Resp> {
     if !session_shaped(session) {
         return Err(not_found());
     }
-    s.pairings.values_mut().find(|p| p.telegram_session.as_deref() == Some(session)).ok_or_else(not_found)
+    s.pairings
+        .values_mut()
+        .find(|p| p.telegram_session.as_deref() == Some(session))
+        .ok_or_else(not_found)
 }
 
 /// GET /v1/telegram/pairing/:session: the pairing, and the person it is
@@ -482,9 +636,14 @@ pub fn telegram_show(app: &App, req: &Req, session: &str) -> Resp {
             p.state = State::Dead;
             return Err(gone(&p.slug));
         }
-        let Json::Obj(mut fields) = serialize(p) else { unreachable!("a pairing serializes to an object") };
+        let Json::Obj(mut fields) = serialize(p) else {
+            unreachable!("a pairing serializes to an object")
+        };
         fields.push(("user_id".into(), Json::str(&p.person)));
-        fields.push(("names_taken".into(), Json::Arr(p.telegram_names.iter().map(Json::str).collect())));
+        fields.push((
+            "names_taken".into(),
+            Json::Arr(p.telegram_names.iter().map(Json::str).collect()),
+        ));
         Ok(Resp::json(200, &Json::Obj(fields)))
     };
     cors(req, run().unwrap_or_else(|r| r))
@@ -518,7 +677,8 @@ pub fn telegram_step(app: &App, req: &mut Req, session: &str, step: &str) -> Res
         let now = s.now();
         let joiner = format!("telegram:{session}");
         let p = by_session(&mut s.sync, session)?;
-        let from_side = field == "joiner_message" || p.joiner_key.as_deref() == Some(joiner.as_str());
+        let from_side =
+            field == "joiner_message" || p.joiner_key.as_deref() == Some(joiner.as_str());
         advance(p, now, from_side, field, bytes, &joiner)
     };
     let r = run().unwrap_or_else(|r| r);

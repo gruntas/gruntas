@@ -116,7 +116,9 @@ impl std::fmt::Display for Unavailable {
         f.write_str(match self {
             Unavailable::NotBtrfs => "the worktrees directory is not on btrfs",
             Unavailable::NoBtrfs => "there is no btrfs program on PATH",
-            Unavailable::OtherFilesystem => "the worktrees directory is not on the repository's file system",
+            Unavailable::OtherFilesystem => {
+                "the worktrees directory is not on the repository's file system"
+            }
         })
     }
 }
@@ -134,17 +136,41 @@ pub enum Ensured {
 /// it holds `sha` already (see the module docs). `_held` is the
 /// repository's lock, which the caller holds. An error leaves no template.
 /// Blocking: off the async runtime.
-pub fn ensure_template(_held: &RepoLock, repo_dir: &Path, common: &Path, main: &Path, sha: &str, config: &WorktreesConfig) -> Result<Ensured, Error> {
-    ensure(std::env::var_os("PATH").as_deref(), repo_dir, common, main, sha, config)
+pub fn ensure_template(
+    _held: &RepoLock,
+    repo_dir: &Path,
+    common: &Path,
+    main: &Path,
+    sha: &str,
+    config: &WorktreesConfig,
+) -> Result<Ensured, Error> {
+    ensure(
+        std::env::var_os("PATH").as_deref(),
+        repo_dir,
+        common,
+        main,
+        sha,
+        config,
+    )
 }
 
 /// `ensure_template`, `btrfs` looked for on `path`.
-fn ensure(path: Option<&OsStr>, repo_dir: &Path, common: &Path, main: &Path, sha: &str, config: &WorktreesConfig) -> Result<Ensured, Error> {
-    std::fs::create_dir_all(repo_dir).map_err(|e| Error::Failed(format!("create {}: {e}", repo_dir.display())))?;
+fn ensure(
+    path: Option<&OsStr>,
+    repo_dir: &Path,
+    common: &Path,
+    main: &Path,
+    sha: &str,
+    config: &WorktreesConfig,
+) -> Result<Ensured, Error> {
+    std::fs::create_dir_all(repo_dir)
+        .map_err(|e| Error::Failed(format!("create {}: {e}", repo_dir.display())))?;
     if !on_btrfs(repo_dir) {
         return Ok(Ensured::Unavailable(Unavailable::NotBtrfs));
     }
-    let Some(btrfs) = on_path("btrfs", path) else { return Ok(Ensured::Unavailable(Unavailable::NoBtrfs)) };
+    let Some(btrfs) = on_path("btrfs", path) else {
+        return Ok(Ensured::Unavailable(Unavailable::NoBtrfs));
+    };
     if !seed::cow(repo_dir, common) {
         return Ok(Ensured::Unavailable(Unavailable::OtherFilesystem));
     }
@@ -152,9 +178,15 @@ fn ensure(path: Option<&OsStr>, repo_dir: &Path, common: &Path, main: &Path, sha
     // A reseed cut short left the template with what it was cloning: no
     // commit vouches for it.
     let cut = t.seeding.symlink_metadata().is_ok();
-    let held = std::fs::read_to_string(&t.sha).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && !cut);
+    let held = std::fs::read_to_string(&t.sha)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && !cut);
     let there = t.dir.symlink_metadata().is_ok_and(|m| m.is_dir()) && t.index.is_file();
-    let ready = Template { path: t.dir.clone(), sha: sha.to_string() };
+    let ready = Template {
+        path: t.dir.clone(),
+        sha: sha.to_string(),
+    };
     if there && held.as_deref() == Some(sha) {
         return Ok(Ensured::Ready(ready));
     }
@@ -165,8 +197,13 @@ fn ensure(path: Option<&OsStr>, repo_dir: &Path, common: &Path, main: &Path, sha
             // Gone before the first change: a refresh cut short leaves a
             // template no record vouches for.
             remove(&t.sha)?;
-            if t.git(common)?.args(["read-tree", "--no-sparse-checkout", "-m", "-u", &old, sha]).output().is_ok_and(|o| o.status.success()) {
-                return finish(&t, common, main, sha, config, false).map(|()| Ensured::Ready(ready));
+            if t.git(common)?
+                .args(["read-tree", "--no-sparse-checkout", "-m", "-u", &old, sha])
+                .output()
+                .is_ok_and(|o| o.status.success())
+            {
+                return finish(&t, common, main, sha, config, false)
+                    .map(|()| Ensured::Ready(ready));
             }
             // A file in the way (one the main checkout's build put where
             // the new commit has a tracked one), or a template changed
@@ -175,7 +212,8 @@ fn ensure(path: Option<&OsStr>, repo_dir: &Path, common: &Path, main: &Path, sha
         _ => {}
     }
     discard(&t);
-    let made = create(&t, &btrfs, common, sha).and_then(|()| finish(&t, common, main, sha, config, true));
+    let made =
+        create(&t, &btrfs, common, sha).and_then(|()| finish(&t, common, main, sha, config, true));
     if made.is_err() {
         discard(&t);
     }
@@ -193,14 +231,29 @@ struct Paths {
 impl Paths {
     fn new(repo_dir: &Path) -> Paths {
         let abs = std::path::absolute(repo_dir).unwrap_or_else(|_| repo_dir.to_path_buf());
-        Paths { dir: abs.join(TEMPLATE_DIR), index: abs.join(INDEX_FILE), sha: abs.join(SHA_FILE), seeding: abs.join(SEEDING_FILE) }
+        Paths {
+            dir: abs.join(TEMPLATE_DIR),
+            index: abs.join(INDEX_FILE),
+            sha: abs.join(SHA_FILE),
+            seeding: abs.join(SEEDING_FILE),
+        }
     }
 
     /// `template.lock`, held `shared` or whole until dropped, waited for.
     fn lock(&self, shared: bool) -> Result<std::fs::File, Error> {
         let at = self.dir.with_file_name(LOCK_FILE);
-        let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&at).map_err(|e| Error::Failed(format!("open {}: {e}", at.display())))?;
-        if shared { file.lock_shared() } else { file.lock() }.map_err(|e| Error::Failed(format!("lock {}: {e}", at.display())))?;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&at)
+            .map_err(|e| Error::Failed(format!("open {}: {e}", at.display())))?;
+        if shared {
+            file.lock_shared()
+        } else {
+            file.lock()
+        }
+        .map_err(|e| Error::Failed(format!("lock {}: {e}", at.display())))?;
         Ok(file)
     }
 
@@ -210,26 +263,53 @@ impl Paths {
     /// would leave files out.
     fn git(&self, common: &Path) -> Result<Command, Error> {
         let mut c = super::git(&self.dir)?;
-        c.env("GIT_DIR", common).env("GIT_WORK_TREE", &self.dir).env("GIT_INDEX_FILE", &self.index).args(["-c", "core.splitIndex=false"]);
+        c.env("GIT_DIR", common)
+            .env("GIT_WORK_TREE", &self.dir)
+            .env("GIT_INDEX_FILE", &self.index)
+            .args(["-c", "core.splitIndex=false"]);
         Ok(c)
     }
 }
 
 /// A new subvolume, filled with `sha`'s files.
 fn create(t: &Paths, btrfs: &Path, common: &Path, sha: &str) -> Result<(), Error> {
-    let out = Command::new(btrfs).args(["subvolume", "create"]).arg(&t.dir).stdin(Stdio::null()).output().map_err(|e| Error::Failed(format!("btrfs subvolume create: {e}")))?;
+    let out = Command::new(btrfs)
+        .args(["subvolume", "create"])
+        .arg(&t.dir)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| Error::Failed(format!("btrfs subvolume create: {e}")))?;
     if !out.status.success() {
-        return Err(Error::Failed(format!("btrfs subvolume create: {}", last_lines(&String::from_utf8_lossy(&out.stderr)))));
+        return Err(Error::Failed(format!(
+            "btrfs subvolume create: {}",
+            last_lines(&String::from_utf8_lossy(&out.stderr))
+        )));
     }
-    read(t.git(common)?.args(["read-tree", "--no-sparse-checkout", "-m", "-u", sha]), "read-tree").map(drop)
+    read(
+        t.git(common)?
+            .args(["read-tree", "--no-sparse-checkout", "-m", "-u", sha]),
+        "read-tree",
+    )
+    .map(drop)
 }
 
 /// After the files are `sha`'s: the heavy directories brought up to date,
 /// the mtimes matched when `target` was cloned in, the index refreshed
 /// when every file was just written (`made`) or its mtimes were, then
 /// `sha` recorded, whole or not at all.
-fn finish(t: &Paths, common: &Path, main: &Path, sha: &str, config: &WorktreesConfig, made: bool) -> Result<(), Error> {
-    let names: Vec<String> = config.seed().into_iter().filter(|n| seed::top_level_name(n)).collect();
+fn finish(
+    t: &Paths,
+    common: &Path,
+    main: &Path,
+    sha: &str,
+    config: &WorktreesConfig,
+    made: bool,
+) -> Result<(), Error> {
+    let names: Vec<String> = config
+        .seed()
+        .into_iter()
+        .filter(|n| seed::top_level_name(n))
+        .collect();
     let mut target = false;
     // No marker, no clone: a crash mid-clone must be found.
     if !names.is_empty() && std::fs::write(&t.seeding, b"").is_ok() {
@@ -244,10 +324,16 @@ fn finish(t: &Paths, common: &Path, main: &Path, sha: &str, config: &WorktreesCo
     if made || target {
         // Only spares each snapshot's refresh the hashing.
         std::thread::sleep(TICK);
-        let _ = read(t.git(common)?.args(["update-index", "-q", "--refresh"]), "update-index");
+        let _ = read(
+            t.git(common)?.args(["update-index", "-q", "--refresh"]),
+            "update-index",
+        );
     }
-    let part = t.sha.with_file_name(format!(".{SHA_FILE}.{}", random_hex()));
-    let written = std::fs::write(&part, format!("{sha}\n")).and_then(|()| std::fs::rename(&part, &t.sha));
+    let part = t
+        .sha
+        .with_file_name(format!(".{SHA_FILE}.{}", random_hex()));
+    let written =
+        std::fs::write(&part, format!("{sha}\n")).and_then(|()| std::fs::rename(&part, &t.sha));
     written.map_err(|e| {
         let _ = std::fs::remove_file(&part);
         Error::Failed(format!("write {}: {e}", t.sha.display()))
@@ -262,12 +348,20 @@ fn finish(t: &Paths, common: &Path, main: &Path, sha: &str, config: &WorktreesCo
 /// Whether it was cloned.
 fn reseed(t: &Paths, common: &Path, main: &Path, name: &str) -> bool {
     let (from, to) = (main.join(name), t.dir.join(name));
-    let Some(theirs) = newest(&from) else { return false };
+    let Some(theirs) = newest(&from) else {
+        return false;
+    };
     let ours = to.symlink_metadata().ok();
-    if ours.as_ref().is_some_and(|m| !m.is_dir()) || (ours.is_some() && newest(&to).is_some_and(|n| n >= theirs)) {
+    if ours.as_ref().is_some_and(|m| !m.is_dir())
+        || (ours.is_some() && newest(&to).is_some_and(|n| n >= theirs))
+    {
         return false;
     }
-    let ignored = t.git(common).is_ok_and(|mut c| c.args(["check-ignore", "-q", "--", &format!("{name}/")]).output().is_ok_and(|o| o.status.success()));
+    let ignored = t.git(common).is_ok_and(|mut c| {
+        c.args(["check-ignore", "-q", "--", &format!("{name}/")])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    });
     if !ignored {
         return false;
     }
@@ -346,17 +440,28 @@ pub(super) struct Taken {
 /// where there is no template, and nothing made. An error has taken back
 /// everything it made: the snapshot, git's record of the worktree, its
 /// branch. Only the lock not taken again is the outer error. Blocking.
-pub(super) fn snapshot(held: RepoLock, wt: &Worktree, config: &WorktreesConfig) -> Result<(RepoLock, Result<Option<Taken>, Error>), Error> {
+pub(super) fn snapshot(
+    held: RepoLock,
+    wt: &Worktree,
+    config: &WorktreesConfig,
+) -> Result<(RepoLock, Result<Option<Taken>, Error>), Error> {
     let dir = wt.repo_dir();
     let template = match ensure_template(&held, dir, &wt.common, &wt.main, &wt.base, config) {
         Ok(Ensured::Ready(t)) => t,
         Ok(Ensured::Unavailable(_)) => return Ok((held, Ok(None))),
         Err(e) => return Ok((held, Err(e))),
     };
-    let Some(btrfs) = on_path("btrfs", std::env::var_os("PATH").as_deref()) else { return Ok((held, Ok(None))) };
+    let Some(btrfs) = on_path("btrfs", std::env::var_os("PATH").as_deref()) else {
+        return Ok((held, Ok(None)));
+    };
     let scratch = match std::path::absolute(dir.join(SCRATCH_DIR).join(&wt.hex)) {
         Ok(s) => s,
-        Err(e) => return Ok((held, Err(Error::Failed(format!("the scratch directory: {e}"))))),
+        Err(e) => {
+            return Ok((
+                held,
+                Err(Error::Failed(format!("the scratch directory: {e}"))),
+            ));
+        }
     };
     let mut held = Some(held);
     let mut hold = None;
@@ -369,32 +474,79 @@ pub(super) fn snapshot(held: RepoLock, wt: &Worktree, config: &WorktreesConfig) 
         drop(hold.take());
         super::manage::forget(dir, &wt.hex);
     }
-    let seeded = config.seed().iter().any(|n| seed::top_level_name(n) && wt.path.join(n).symlink_metadata().is_ok_and(|m| m.is_dir()));
-    Ok((relocked?, made.map(|(index, copied)| Some(Taken { seeded, scratch, index, copied, hold }))))
+    let seeded = config.seed().iter().any(|n| {
+        seed::top_level_name(n) && wt.path.join(n).symlink_metadata().is_ok_and(|m| m.is_dir())
+    });
+    Ok((
+        relocked?,
+        made.map(|(index, copied)| {
+            Some(Taken {
+                seeded,
+                scratch,
+                index,
+                copied,
+                hold,
+            })
+        }),
+    ))
 }
 
 /// The steps of `snapshot`, in order; the first that fails stops them.
 /// `held` is let go for the snapshot, and is taken again when they
 /// succeed; `hold` is the worktree held live from before it is let go.
 /// The worktree's index, and the template's copied beside it.
-fn snapshot_steps(held: &mut Option<RepoLock>, hold: &mut Option<super::manage::Held>, wt: &Worktree, template: &Template, btrfs: &Path, scratch: &Path) -> Result<(PathBuf, Option<PathBuf>), Error> {
-    std::fs::create_dir_all(scratch.parent().unwrap_or(scratch)).map_err(|e| Error::Failed(format!("create {}: {e}", scratch.display())))?;
+fn snapshot_steps(
+    held: &mut Option<RepoLock>,
+    hold: &mut Option<super::manage::Held>,
+    wt: &Worktree,
+    template: &Template,
+    btrfs: &Path,
+    scratch: &Path,
+) -> Result<(PathBuf, Option<PathBuf>), Error> {
+    std::fs::create_dir_all(scratch.parent().unwrap_or(scratch))
+        .map_err(|e| Error::Failed(format!("create {}: {e}", scratch.display())))?;
     let t = Paths::new(wt.repo_dir());
     // Taken while the repository's lock is held: no ensure comes between
     // the one that made the template ready and the snapshot.
     let shared = t.lock(true)?;
     // `worktree add` takes an empty directory only, and names git's record
     // of it after its name: the worktree's own.
-    read(super::git(&wt.main)?.args(["worktree", "add", "--quiet", "--no-checkout", "--no-track", "-b"]).arg(wt.branch()).arg(scratch).arg(&wt.base), "worktree add")?;
+    read(
+        super::git(&wt.main)?
+            .args([
+                "worktree",
+                "add",
+                "--quiet",
+                "--no-checkout",
+                "--no-track",
+                "-b",
+            ])
+            .arg(wt.branch())
+            .arg(scratch)
+            .arg(&wt.base),
+        "worktree add",
+    )?;
     // Until the lock is taken again, git knows the worktree only at
     // `scratch`, and its directory is a snapshot no record names: a prune
     // would take it for an orphan, unless it is held live.
     *hold = Some(super::manage::hold(wt)?);
     *held = None;
-    let index = PathBuf::from(read(query(scratch)?.args(["rev-parse", "--path-format=absolute", "--git-path", "index"]), "rev-parse")?);
-    let out = Command::new(btrfs).args(["subvolume", "snapshot"]).arg(&template.path).arg(&wt.path).stdin(Stdio::null()).output().map_err(|e| Error::Failed(format!("btrfs subvolume snapshot: {e}")))?;
+    let index = PathBuf::from(read(
+        query(scratch)?.args(["rev-parse", "--path-format=absolute", "--git-path", "index"]),
+        "rev-parse",
+    )?);
+    let out = Command::new(btrfs)
+        .args(["subvolume", "snapshot"])
+        .arg(&template.path)
+        .arg(&wt.path)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| Error::Failed(format!("btrfs subvolume snapshot: {e}")))?;
     if !out.status.success() {
-        return Err(Error::Failed(format!("btrfs subvolume snapshot: {}", last_lines(&String::from_utf8_lossy(&out.stderr)))));
+        return Err(Error::Failed(format!(
+            "btrfs subvolume snapshot: {}",
+            last_lines(&String::from_utf8_lossy(&out.stderr))
+        )));
     }
     #[cfg(test)]
     if fails(FailAt::Snapshot) {
@@ -413,11 +565,17 @@ fn snapshot_steps(held: &mut Option<RepoLock>, hold: &mut Option<super::manage::
     *held = Some(lock(&wt.common)?);
     // Moved, as `mv` moves across subvolumes, which `rename` cannot: it is
     // the one-line file naming the worktree's admin directory.
-    std::fs::copy(scratch.join(".git"), wt.path.join(".git")).and_then(|_| std::fs::remove_file(scratch.join(".git"))).map_err(|e| Error::Failed(format!("move the worktree's .git: {e}")))?;
-    std::fs::remove_dir(scratch).map_err(|e| Error::Failed(format!("remove {}: {e}", scratch.display())))?;
+    std::fs::copy(scratch.join(".git"), wt.path.join(".git"))
+        .and_then(|_| std::fs::remove_file(scratch.join(".git")))
+        .map_err(|e| Error::Failed(format!("move the worktree's .git: {e}")))?;
+    std::fs::remove_dir(scratch)
+        .map_err(|e| Error::Failed(format!("remove {}: {e}", scratch.display())))?;
     // It writes any worktree's `.git` file it finds wrong: under the lock,
     // so never one another creation is moving.
-    read(super::git(&wt.path)?.args(["worktree", "repair"]), "worktree repair")?;
+    read(
+        super::git(&wt.path)?.args(["worktree", "repair"]),
+        "worktree repair",
+    )?;
     Ok((index, copied))
 }
 
@@ -433,16 +591,37 @@ pub(super) fn settle(wt: &Worktree, taken: &Taken) -> Result<(), Error> {
         let _ = std::fs::remove_file(part);
         moved.is_ok()
     });
-    let tree = read(query(&wt.path)?.args(["rev-parse", &format!("{}^{{tree}}", wt.base)]), "rev-parse")?;
-    if !copied || read(super::git(&wt.path)?.arg("write-tree"), "write-tree").ok().as_deref() != Some(tree.as_str()) {
-        read(super::git(&wt.path)?.args(["read-tree", &wt.base]), "read-tree")?;
+    let tree = read(
+        query(&wt.path)?.args(["rev-parse", &format!("{}^{{tree}}", wt.base)]),
+        "rev-parse",
+    )?;
+    if !copied
+        || read(super::git(&wt.path)?.arg("write-tree"), "write-tree")
+            .ok()
+            .as_deref()
+            != Some(tree.as_str())
+    {
+        read(
+            super::git(&wt.path)?.args(["read-tree", &wt.base]),
+            "read-tree",
+        )?;
     }
-    let _ = read(super::git(&wt.path)?.args(["update-index", "-q", "--refresh"]), "update-index");
+    let _ = read(
+        super::git(&wt.path)?.args(["update-index", "-q", "--refresh"]),
+        "update-index",
+    );
     // A template a stray file got into would make the worktree look
     // changed, and keep it.
-    let status = read(query(&wt.path)?.args(["status", "--porcelain", "--untracked-files=normal"]), "status")?;
+    let status = read(
+        query(&wt.path)?.args(["status", "--porcelain", "--untracked-files=normal"]),
+        "status",
+    )?;
     if !status.is_empty() {
-        return Err(Error::Failed(format!("the snapshot differs from {}: {}", wt.base, last_lines(&status))));
+        return Err(Error::Failed(format!(
+            "the snapshot differs from {}: {}",
+            wt.base,
+            last_lines(&status)
+        )));
     }
     #[cfg(test)]
     if fails(FailAt::Settle) {
@@ -456,8 +635,13 @@ pub(super) fn settle(wt: &Worktree, taken: &Taken) -> Result<(), Error> {
 /// its branch. Under the repository's lock.
 pub(super) fn take_back(wt: &Worktree, scratch: &Path) {
     for at in [wt.path.as_path(), scratch] {
-        if at.join(".git").symlink_metadata().is_ok() && let Ok(mut c) = super::git(&wt.main) {
-            let _ = read(c.args(["worktree", "remove", "--force", "--force"]).arg(at), "worktree remove");
+        if at.join(".git").symlink_metadata().is_ok()
+            && let Ok(mut c) = super::git(&wt.main)
+        {
+            let _ = read(
+                c.args(["worktree", "remove", "--force", "--force"]).arg(at),
+                "worktree remove",
+            );
         }
     }
     for at in [wt.path.as_path(), scratch] {
@@ -469,7 +653,10 @@ pub(super) fn take_back(wt: &Worktree, scratch: &Path) {
         }
     }
     if let Ok(mut c) = super::git(&wt.main) {
-        let _ = read(c.args(["branch", "--quiet", "-D"]).arg(wt.branch()), "branch -D");
+        let _ = read(
+            c.args(["branch", "--quiet", "-D"]).arg(wt.branch()),
+            "branch -D",
+        );
     }
 }
 
@@ -481,7 +668,9 @@ pub(super) fn take_back(wt: &Worktree, scratch: &Path) {
 /// original changes.
 fn newest(dir: &Path) -> Option<SystemTime> {
     fn walk(dir: &Path, depth: usize, best: &mut SystemTime) {
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
         for e in entries.flatten() {
             let Ok(m) = e.metadata() else { continue };
             if let Ok(t) = m.modified() {
@@ -511,7 +700,9 @@ fn discard(t: &Paths) {
 /// `path` gone, or never there.
 fn remove(path: &Path) -> Result<(), Error> {
     match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Error::Failed(format!("remove {}: {e}", path.display()))),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(Error::Failed(format!("remove {}: {e}", path.display())))
+        }
         _ => Ok(()),
     }
 }
@@ -520,7 +711,9 @@ fn remove(path: &Path) -> Result<(), Error> {
 #[cfg(target_os = "linux")]
 fn on_btrfs(dir: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
-    let Ok(c) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else { return false };
+    let Ok(c) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else {
+        return false;
+    };
     // SAFETY: statfs writes the struct it is given, zeroed here, and reads
     // a NUL-terminated path.
     let s = unsafe {
@@ -541,7 +734,10 @@ fn on_btrfs(_: &Path) -> bool {
 
 /// The executable `name` in the PATH `path`, as a shell would find it.
 fn on_path(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
-    std::env::split_paths(path?).filter(|d| d.is_absolute()).map(|d| d.join(name)).find(|p| executable(p))
+    std::env::split_paths(path?)
+        .filter(|d| d.is_absolute())
+        .map(|d| d.join(name))
+        .find(|p| executable(p))
 }
 
 #[cfg(unix)]
@@ -605,7 +801,12 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         fn walk(top: &Path, dir: &Path, skip: &[&str], out: &mut BTreeMap<String, String>) {
             for e in std::fs::read_dir(dir).unwrap().flatten() {
-                let rel = e.path().strip_prefix(top).unwrap().to_string_lossy().into_owned();
+                let rel = e
+                    .path()
+                    .strip_prefix(top)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
                 if skip.contains(&rel.as_str()) {
                     continue;
                 }
@@ -616,7 +817,11 @@ mod tests {
                     walk(top, &e.path(), skip, out);
                     "dir".into()
                 } else {
-                    format!("file {:o} {}", m.permissions().mode() & 0o111, String::from_utf8_lossy(&std::fs::read(e.path()).unwrap()))
+                    format!(
+                        "file {:o} {}",
+                        m.permissions().mode() & 0o111,
+                        String::from_utf8_lossy(&std::fs::read(e.path()).unwrap())
+                    )
                 };
                 out.insert(rel, what);
             }
@@ -633,7 +838,16 @@ mod tests {
         let mut todo = vec![dir.to_path_buf()];
         while let Some(d) = todo.pop() {
             let m = d.symlink_metadata().unwrap();
-            out.insert(d.clone(), (m.ino(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()));
+            out.insert(
+                d.clone(),
+                (
+                    m.ino(),
+                    m.mtime(),
+                    m.mtime_nsec(),
+                    m.ctime(),
+                    m.ctime_nsec(),
+                ),
+            );
             if m.is_dir() {
                 todo.extend(std::fs::read_dir(&d).unwrap().flatten().map(|e| e.path()));
             }
@@ -646,7 +860,9 @@ mod tests {
     /// with the main checkout's `target` beside it.
     #[test]
     fn wt10_a_refreshed_template_is_the_new_commit() {
-        let Some((base, main, common, dir)) = fixture("wt10-refresh", None) else { return };
+        let Some((base, main, common, dir)) = fixture("wt10-refresh", None) else {
+            return;
+        };
         std::fs::create_dir_all(main.join("dir/deep")).unwrap();
         std::fs::write(main.join("dir/deep/gone.txt"), "gone\n").unwrap();
         std::fs::write(main.join("keep.txt"), "one\n").unwrap();
@@ -660,15 +876,32 @@ mod tests {
             return;
         };
         assert_eq!(t.path, dir.join(TEMPLATE_DIR));
-        assert_eq!(std::fs::read_to_string(t.path.join("keep.txt")).unwrap(), "one\n");
-        assert_eq!(std::fs::read_to_string(t.path.join("target/debug/deps/out")).unwrap(), "built\n", "target seeded");
-        assert_eq!(std::fs::read_to_string(dir.join(SHA_FILE)).unwrap().trim(), a);
+        assert_eq!(
+            std::fs::read_to_string(t.path.join("keep.txt")).unwrap(),
+            "one\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(t.path.join("target/debug/deps/out")).unwrap(),
+            "built\n",
+            "target seeded"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join(SHA_FILE)).unwrap().trim(),
+            a
+        );
         // A subvolume: its root's inode is btrfs's first.
-        assert_eq!(std::os::unix::fs::MetadataExt::ino(&t.path.metadata().unwrap()), 256);
+        assert_eq!(
+            std::os::unix::fs::MetadataExt::ino(&t.path.metadata().unwrap()),
+            256
+        );
 
         std::fs::remove_dir_all(main.join("dir")).unwrap();
         std::fs::write(main.join("keep.txt"), "two\n").unwrap();
-        std::fs::set_permissions(main.join("run.sh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(
+            main.join("run.sh"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
         std::fs::create_dir_all(main.join("new")).unwrap();
         std::fs::write(main.join("new/added.txt"), "added\n").unwrap();
         git_ok(&main, &["add", "-A"]);
@@ -680,10 +913,25 @@ mod tests {
         std::fs::create_dir_all(&expected).unwrap();
         let tar = base.join("b.tar");
         git_ok(&main, &["archive", "-o", tar.to_str().unwrap(), &b]);
-        assert!(Command::new("tar").arg("-xf").arg(&tar).arg("-C").arg(&expected).status().unwrap().success());
-        assert_eq!(tree(&t.path, &["target", "node_modules"]), tree(&expected, &[]));
+        assert!(
+            Command::new("tar")
+                .arg("-xf")
+                .arg(&tar)
+                .arg("-C")
+                .arg(&expected)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert_eq!(
+            tree(&t.path, &["target", "node_modules"]),
+            tree(&expected, &[])
+        );
         assert!(!t.path.join("dir").exists() && !t.path.join(".git").exists());
-        assert_eq!(std::fs::read_to_string(dir.join(SHA_FILE)).unwrap().trim(), b);
+        assert_eq!(
+            std::fs::read_to_string(dir.join(SHA_FILE)).unwrap().trim(),
+            b
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -691,16 +939,29 @@ mod tests {
     /// is: not a file, its index or its record touched.
     #[test]
     fn wt10_the_same_commit_touches_nothing() {
-        let Some((base, main, common, dir)) = fixture("wt10-same", None) else { return };
+        let Some((base, main, common, dir)) = fixture("wt10-same", None) else {
+            return;
+        };
         let head = git_ok(&main, &["rev-parse", "HEAD"]);
         let Some(t) = ready(&dir, &common, &main, &head) else {
             let _ = std::fs::remove_dir_all(&base);
             return;
         };
-        let before = (stamps(&t.path), stamps(&dir.join(INDEX_FILE)), stamps(&dir.join(SHA_FILE)));
+        let before = (
+            stamps(&t.path),
+            stamps(&dir.join(INDEX_FILE)),
+            stamps(&dir.join(SHA_FILE)),
+        );
         std::thread::sleep(std::time::Duration::from_millis(20));
         assert_eq!(ready(&dir, &common, &main, &head).unwrap(), t);
-        assert_eq!((stamps(&t.path), stamps(&dir.join(INDEX_FILE)), stamps(&dir.join(SHA_FILE))), before);
+        assert_eq!(
+            (
+                stamps(&t.path),
+                stamps(&dir.join(INDEX_FILE)),
+                stamps(&dir.join(SHA_FILE))
+            ),
+            before
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -709,7 +970,9 @@ mod tests {
     /// unchanged one is not.
     #[test]
     fn wt10_an_unknown_template_is_remade_and_a_newer_build_reseeded() {
-        let Some((base, main, common, dir)) = fixture("wt10-remake", None) else { return };
+        let Some((base, main, common, dir)) = fixture("wt10-remake", None) else {
+            return;
+        };
         let head = git_ok(&main, &["rev-parse", "HEAD"]);
         let Some(t) = ready(&dir, &common, &main, &head) else {
             let _ = std::fs::remove_dir_all(&base);
@@ -719,7 +982,10 @@ mod tests {
         std::fs::remove_file(dir.join(SHA_FILE)).unwrap();
         let t = ready(&dir, &common, &main, &head).unwrap();
         assert!(!t.path.join("stray").exists(), "made again");
-        assert_eq!(std::fs::read_to_string(dir.join(SHA_FILE)).unwrap().trim(), head);
+        assert_eq!(
+            std::fs::read_to_string(dir.join(SHA_FILE)).unwrap().trim(),
+            head
+        );
 
         // A refresh that cannot apply (an index that is not git's) is made
         // again from nothing too.
@@ -740,20 +1006,36 @@ mod tests {
         git_ok(&main, &["commit", "-q", "-m", "c"]);
         let c = git_ok(&main, &["rev-parse", "HEAD"]);
         let t = ready(&dir, &common, &main, &c).unwrap();
-        assert_eq!(stamps(&t.path.join("target")), kept, "an unchanged build is not cloned again");
+        assert_eq!(
+            stamps(&t.path.join("target")),
+            kept,
+            "an unchanged build is not cloned again"
+        );
         std::thread::sleep(std::time::Duration::from_millis(20));
         std::fs::write(main.join("target/debug/deps/next"), "rebuilt\n").unwrap();
         git_ok(&main, &["commit", "-q", "--allow-empty", "-m", "d"]);
         let d = git_ok(&main, &["rev-parse", "HEAD"]);
         let t = ready(&dir, &common, &main, &d).unwrap();
-        assert_eq!(std::fs::read_to_string(t.path.join("target/debug/deps/next")).unwrap(), "rebuilt\n");
-        assert!(std::fs::read_dir(&t.path).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with(".gruntas-old")));
+        assert_eq!(
+            std::fs::read_to_string(t.path.join("target/debug/deps/next")).unwrap(),
+            "rebuilt\n"
+        );
+        assert!(std::fs::read_dir(&t.path).unwrap().all(|e| {
+            !e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".gruntas-old")
+        }));
         let _ = std::fs::remove_dir_all(&base);
     }
 
     /// A worktree made the fastest way; None (and a note) where that is
     /// not a snapshot here.
-    fn snapshot_of(main: &Path, root: &Path, owner: &str) -> Option<(Worktree, super::super::manage::Held, bool)> {
+    fn snapshot_of(
+        main: &Path,
+        root: &Path,
+        owner: &str,
+    ) -> Option<(Worktree, super::super::manage::Held, bool)> {
         match create_fastest(main, root, owner, &WorktreesConfig::default()).unwrap() {
             (w, held, Made::Snapshot { seeded }) => Some((w, held, seeded)),
             (w, _, Made::Checkout) => {
@@ -769,11 +1051,22 @@ mod tests {
     /// `gruntas/` branches.
     fn leftovers(dir: &Path, common: &Path, main: &Path) -> (Vec<String>, Vec<String>, String) {
         let names = |d: &Path| -> Vec<String> {
-            let mut v: Vec<String> = std::fs::read_dir(d).map(|r| r.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+            let mut v: Vec<String> = std::fs::read_dir(d)
+                .map(|r| {
+                    r.flatten()
+                        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                        .map(|e| e.file_name().to_string_lossy().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
             v.sort();
             v
         };
-        (names(dir), names(&common.join("worktrees")), git_ok(main, &["branch", "--list", "gruntas/*"]))
+        (
+            names(dir),
+            names(&common.join("worktrees")),
+            git_ok(main, &["branch", "--list", "gruntas/*"]),
+        )
     }
 
     /// (btrfs) A worktree made from the template: clean, at its base, with
@@ -783,7 +1076,9 @@ mod tests {
     /// moves to.
     #[test]
     fn wt11_a_snapshot_is_a_worktree_like_any_other() {
-        let Some((base, main, common, dir)) = fixture("wt11-snap", None) else { return };
+        let Some((base, main, common, dir)) = fixture("wt11-snap", None) else {
+            return;
+        };
         let root = dir.parent().unwrap().to_path_buf();
         let head = git_ok(&main, &["rev-parse", "HEAD"]);
         let Some((w, held, seeded)) = snapshot_of(&main, &root, "s1") else {
@@ -791,27 +1086,74 @@ mod tests {
             return;
         };
         assert!(seeded, "the template carried target");
-        let probe: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join(seed::PROBE_FILE)).unwrap()).unwrap();
+        let probe: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join(seed::PROBE_FILE)).unwrap()).unwrap();
         assert_eq!(probe["method"], "snapshot", "chosen once, and remembered");
-        assert_eq!(std::os::unix::fs::MetadataExt::ino(&w.path.metadata().unwrap()), 256, "a subvolume");
-        assert_eq!(git_ok(&w.path, &["status", "--porcelain", "--untracked-files=normal"]), "");
-        assert_eq!((git_ok(&w.path, &["rev-parse", "HEAD"]), w.base.clone()), (head.clone(), head.clone()));
-        assert_eq!(git_ok(&w.path, &["rev-parse", "--abbrev-ref", "HEAD"]), w.branch());
-        assert_eq!(std::fs::read_to_string(w.path.join("target/debug/deps/out")).unwrap(), "built\n");
-        assert_eq!(std::fs::read_dir(dir.join(SCRATCH_DIR)).unwrap().count(), 0, "scratch is empty");
-        assert!(git_ok(&main, &["worktree", "list", "--porcelain"]).contains(&format!("worktree {}\nHEAD {head}\nbranch refs/heads/{}\nlocked gruntas:s1", w.path.display(), w.branch())));
+        assert_eq!(
+            std::os::unix::fs::MetadataExt::ino(&w.path.metadata().unwrap()),
+            256,
+            "a subvolume"
+        );
+        assert_eq!(
+            git_ok(
+                &w.path,
+                &["status", "--porcelain", "--untracked-files=normal"]
+            ),
+            ""
+        );
+        assert_eq!(
+            (git_ok(&w.path, &["rev-parse", "HEAD"]), w.base.clone()),
+            (head.clone(), head.clone())
+        );
+        assert_eq!(
+            git_ok(&w.path, &["rev-parse", "--abbrev-ref", "HEAD"]),
+            w.branch()
+        );
+        assert_eq!(
+            std::fs::read_to_string(w.path.join("target/debug/deps/out")).unwrap(),
+            "built\n"
+        );
+        assert_eq!(
+            std::fs::read_dir(dir.join(SCRATCH_DIR)).unwrap().count(),
+            0,
+            "scratch is empty"
+        );
+        assert!(
+            git_ok(&main, &["worktree", "list", "--porcelain"]).contains(&format!(
+                "worktree {}\nHEAD {head}\nbranch refs/heads/{}\nlocked gruntas:s1",
+                w.path.display(),
+                w.branch()
+            ))
+        );
 
         std::fs::write(w.path.join("a.txt"), "changed\n").unwrap();
         git_ok(&w.path, &["commit", "-q", "-am", "in the worktree"]);
         let made = git_ok(&w.path, &["rev-parse", "HEAD"]);
-        assert_eq!(git_ok(&main, &["rev-parse", &w.branch()]), made, "seen from the main checkout");
-        assert_eq!(git_ok(&main, &["show", &format!("{made}:a.txt")]), "changed");
+        assert_eq!(
+            git_ok(&main, &["rev-parse", &w.branch()]),
+            made,
+            "seen from the main checkout"
+        );
+        assert_eq!(
+            git_ok(&main, &["show", &format!("{made}:a.txt")]),
+            "changed"
+        );
         git_ok(&w.path, &["reset", "-q", "--hard", &head]);
         drop(held);
         assert_eq!(finish(&w).unwrap(), Finished::Removed);
         assert!(!w.path.exists());
-        assert_eq!(leftovers(&dir, &common, &main), (vec![SCRATCH_DIR.to_string(), TEMPLATE_DIR.to_string()], vec![], String::new()));
-        assert!(!dir.join(format!("{}.json", w.hex)).exists() && !dir.join(format!("{}.live", w.hex)).exists());
+        assert_eq!(
+            leftovers(&dir, &common, &main),
+            (
+                vec![SCRATCH_DIR.to_string(), TEMPLATE_DIR.to_string()],
+                vec![],
+                String::new()
+            )
+        );
+        assert!(
+            !dir.join(format!("{}.json", w.hex)).exists()
+                && !dir.join(format!("{}.live", w.hex)).exists()
+        );
 
         // Uncommitted changes: the base is their commit, and so is the
         // template.
@@ -819,9 +1161,21 @@ mod tests {
         std::fs::write(main.join("new.txt"), "new\n").unwrap();
         let (w, _held, _) = snapshot_of(&main, &root, "s2").unwrap();
         assert_ne!(w.base, head);
-        assert_eq!(std::fs::read_to_string(dir.join(SHA_FILE)).unwrap().trim(), w.base);
-        assert_eq!(git_ok(&w.path, &["status", "--porcelain", "--untracked-files=normal"]), "");
-        assert_eq!(std::fs::read_to_string(w.path.join("new.txt")).unwrap(), "new\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join(SHA_FILE)).unwrap().trim(),
+            w.base
+        );
+        assert_eq!(
+            git_ok(
+                &w.path,
+                &["status", "--porcelain", "--untracked-files=normal"]
+            ),
+            ""
+        );
+        assert_eq!(
+            std::fs::read_to_string(w.path.join("new.txt")).unwrap(),
+            "new\n"
+        );
         assert_eq!(finish(&w).unwrap(), Finished::Removed);
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -847,7 +1201,10 @@ mod tests {
             }
         }
         let exe = std::env::current_exe().unwrap();
-        let beside = exe.parent().and_then(Path::parent).map_or_else(std::env::temp_dir, |d| d.join("tmp"));
+        let beside = exe
+            .parent()
+            .and_then(Path::parent)
+            .map_or_else(std::env::temp_dir, |d| d.join("tmp"));
         let base = beside.join(format!("gruntas-worktree-wt11-this-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
@@ -855,7 +1212,15 @@ mod tests {
         let main = base.join("main");
         // No `--local`: with it, git dies where it cannot hard-link (another
         // file system) rather than copy.
-        git_ok(&base, &["clone", "-q", this.to_str().unwrap(), main.to_str().unwrap()]);
+        git_ok(
+            &base,
+            &[
+                "clone",
+                "-q",
+                this.to_str().unwrap(),
+                main.to_str().unwrap(),
+            ],
+        );
         let root = base.join("worktrees");
         // The CPU time of this process and of the programs it ran and
         // waited for: what a creation costs, which a loaded machine's
@@ -869,7 +1234,9 @@ mod tests {
                     assert_eq!(libc::getrusage(who, &mut r), 0);
                     r
                 };
-                let t = |v: libc::timeval| std::time::Duration::new(v.tv_sec as u64, v.tv_usec as u32 * 1000);
+                let t = |v: libc::timeval| {
+                    std::time::Duration::new(v.tv_sec as u64, v.tv_usec as u32 * 1000)
+                };
                 t(r.ru_utime) + t(r.ru_stime)
             };
             used(libc::RUSAGE_SELF) + used(libc::RUSAGE_CHILDREN)
@@ -903,7 +1270,9 @@ mod tests {
         let mut times = Vec::new();
         for i in 0..3 {
             let ((w, _h, how), took, used) = timed(&format!("s{}", i + 2));
-            eprintln!("a snapshot worktree of this repository ({how:?}): {took:?}, {used:?} of CPU");
+            eprintln!(
+                "a snapshot worktree of this repository ({how:?}): {took:?}, {used:?} of CPU"
+            );
             assert!(matches!(how, Made::Snapshot { .. }));
             assert_eq!(git_ok(&w.path, &["status", "--porcelain"]), "");
             times.push((took, used));
@@ -938,7 +1307,9 @@ mod tests {
     }
 
     fn falls_back(name: &str, at: FailAt) {
-        let Some((base, main, common, dir)) = fixture(name, None) else { return };
+        let Some((base, main, common, dir)) = fixture(name, None) else {
+            return;
+        };
         let root = dir.parent().unwrap().to_path_buf();
         // The template made, and seen to work, first.
         let Some((w, held, _)) = snapshot_of(&main, &root, "s0") else {
@@ -948,20 +1319,62 @@ mod tests {
         drop(held);
         assert_eq!(finish(&w).unwrap(), Finished::Removed);
         FAIL_AT.with(|f| f.set(at));
-        let (w, held, how) = create_fastest(&main, &root, "s1", &WorktreesConfig::default()).unwrap();
+        let (w, held, how) =
+            create_fastest(&main, &root, "s1", &WorktreesConfig::default()).unwrap();
         assert_eq!(FAIL_AT.with(|f| f.get()), FailAt::Nowhere, "the hook fired");
         assert_eq!(how, Made::Checkout);
-        assert_ne!(std::os::unix::fs::MetadataExt::ino(&w.path.metadata().unwrap()), 256, "a directory, not the snapshot");
-        assert!(!w.path.join("target").exists(), "checked out, not yet seeded");
-        assert_eq!(git_ok(&w.path, &["status", "--porcelain", "--untracked-files=normal"]), "");
-        assert_eq!(leftovers(&dir, &common, &main), (vec![w.hex.clone(), SCRATCH_DIR.to_string(), TEMPLATE_DIR.to_string()], vec![w.hex.clone()], format!("+ {}", w.branch())));
+        assert_ne!(
+            std::os::unix::fs::MetadataExt::ino(&w.path.metadata().unwrap()),
+            256,
+            "a directory, not the snapshot"
+        );
+        assert!(
+            !w.path.join("target").exists(),
+            "checked out, not yet seeded"
+        );
+        assert_eq!(
+            git_ok(
+                &w.path,
+                &["status", "--porcelain", "--untracked-files=normal"]
+            ),
+            ""
+        );
+        assert_eq!(
+            leftovers(&dir, &common, &main),
+            (
+                vec![
+                    w.hex.clone(),
+                    SCRATCH_DIR.to_string(),
+                    TEMPLATE_DIR.to_string()
+                ],
+                vec![w.hex.clone()],
+                format!("+ {}", w.branch())
+            )
+        );
         assert_eq!(std::fs::read_dir(dir.join(SCRATCH_DIR)).unwrap().count(), 0);
-        assert!(git_ok(&main, &["worktree", "list", "--porcelain"]).contains(&format!("locked {}s1", super::super::LOCK_REASON)), "locked for the checkout's owner");
+        assert!(
+            git_ok(&main, &["worktree", "list", "--porcelain"])
+                .contains(&format!("locked {}s1", super::super::LOCK_REASON)),
+            "locked for the checkout's owner"
+        );
         let log = std::fs::read_to_string(dir.join(seed::LOG_FILE)).unwrap();
-        assert!(log.contains(&format!("{} not made as a snapshot of the template, so checked out: failed by the test", w.hex)), "{log}");
+        assert!(
+            log.contains(&format!(
+                "{} not made as a snapshot of the template, so checked out: failed by the test",
+                w.hex
+            )),
+            "{log}"
+        );
         drop(held);
         assert_eq!(finish(&w).unwrap(), Finished::Removed);
-        assert_eq!(leftovers(&dir, &common, &main), (vec![SCRATCH_DIR.to_string(), TEMPLATE_DIR.to_string()], vec![], String::new()));
+        assert_eq!(
+            leftovers(&dir, &common, &main),
+            (
+                vec![SCRATCH_DIR.to_string(), TEMPLATE_DIR.to_string()],
+                vec![],
+                String::new()
+            )
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -971,7 +1384,9 @@ mod tests {
     /// whose directory is gone (WT16.1).
     #[test]
     fn wt16_a_prune_while_a_snapshot_is_made_leaves_it() {
-        let Some((base, main, common, dir)) = fixture("wt16-prune", None) else { return };
+        let Some((base, main, common, dir)) = fixture("wt16-prune", None) else {
+            return;
+        };
         let root = dir.parent().unwrap().to_path_buf();
         let Some((w, held, _)) = snapshot_of(&main, &root, "s0") else {
             let _ = std::fs::remove_dir_all(&base);
@@ -981,15 +1396,37 @@ mod tests {
         assert_eq!(finish(&w).unwrap(), Finished::Removed);
         fn prune_now(wt: &Worktree) {
             assert!(wt.path.is_dir(), "the snapshot is there");
-            let done = super::super::manage::prune(wt.repo_dir().parent().unwrap(), SystemTime::now());
-            assert!(done.dirs.is_empty() && done.registrations.is_empty(), "{done:?}");
+            let done =
+                super::super::manage::prune(wt.repo_dir().parent().unwrap(), SystemTime::now());
+            assert!(
+                done.dirs.is_empty() && done.registrations.is_empty(),
+                "{done:?}"
+            );
         }
         MEANWHILE.with(|m| m.set(Some(prune_now)));
-        let (w, held, how) = create_fastest(&main, &root, "s1", &WorktreesConfig::default()).unwrap();
+        let (w, held, how) =
+            create_fastest(&main, &root, "s1", &WorktreesConfig::default()).unwrap();
         assert!(MEANWHILE.with(|m| m.get()).is_none(), "the hook ran");
         assert!(matches!(how, Made::Snapshot { .. }), "{how:?}");
-        assert_eq!(git_ok(&w.path, &["status", "--porcelain", "--untracked-files=normal"]), "");
-        assert_eq!(leftovers(&dir, &common, &main), (vec![w.hex.clone(), SCRATCH_DIR.to_string(), TEMPLATE_DIR.to_string()], vec![w.hex.clone()], format!("+ {}", w.branch())));
+        assert_eq!(
+            git_ok(
+                &w.path,
+                &["status", "--porcelain", "--untracked-files=normal"]
+            ),
+            ""
+        );
+        assert_eq!(
+            leftovers(&dir, &common, &main),
+            (
+                vec![
+                    w.hex.clone(),
+                    SCRATCH_DIR.to_string(),
+                    TEMPLATE_DIR.to_string()
+                ],
+                vec![w.hex.clone()],
+                format!("+ {}", w.branch())
+            )
+        );
         drop(held);
         assert_eq!(finish(&w).unwrap(), Finished::Removed);
         let _ = std::fs::remove_dir_all(&base);
@@ -1000,7 +1437,9 @@ mod tests {
     /// it, and then brings the template to its commit (WT16.1).
     #[test]
     fn wt16_a_template_is_not_changed_while_a_snapshot_is_taken() {
-        let Some((base, main, common, dir)) = fixture("wt16-hold", None) else { return };
+        let Some((base, main, common, dir)) = fixture("wt16-hold", None) else {
+            return;
+        };
         let first = git_ok(&main, &["rev-parse", "HEAD"]);
         if ready(&dir, &common, &main, &first).is_none() {
             let _ = std::fs::remove_dir_all(&base);
@@ -1018,13 +1457,25 @@ mod tests {
                 t
             });
             std::thread::sleep(std::time::Duration::from_millis(300));
-            assert!(!done.load(std::sync::atomic::Ordering::SeqCst), "the template changed under a snapshot");
-            assert_eq!(std::fs::read_to_string(dir.join(SHA_FILE)).unwrap().trim(), first);
+            assert!(
+                !done.load(std::sync::atomic::Ordering::SeqCst),
+                "the template changed under a snapshot"
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.join(SHA_FILE)).unwrap().trim(),
+                first
+            );
             drop(shared);
             assert!(ensuring.join().unwrap().is_some());
         });
-        assert_eq!(std::fs::read_to_string(dir.join(SHA_FILE)).unwrap().trim(), next);
-        assert_eq!(std::fs::read_to_string(dir.join(TEMPLATE_DIR).join("a.txt")).unwrap(), "changed\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join(SHA_FILE)).unwrap().trim(),
+            next
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join(TEMPLATE_DIR).join("a.txt")).unwrap(),
+            "changed\n"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1033,23 +1484,38 @@ mod tests {
     /// the same commit, makes the template again, clean.
     #[test]
     fn wt10_a_reseed_cut_short_is_remade() {
-        let Some((base, main, common, dir)) = fixture("wt10-cut", None) else { return };
+        let Some((base, main, common, dir)) = fixture("wt10-cut", None) else {
+            return;
+        };
         let head = git_ok(&main, &["rev-parse", "HEAD"]);
         let Some(t) = ready(&dir, &common, &main, &head) else {
             let _ = std::fs::remove_dir_all(&base);
             return;
         };
         assert!(!dir.join(SEEDING_FILE).exists(), "gone once seeded");
-        std::fs::rename(t.path.join("target"), t.path.join(".gruntas-old-target-0badf00d")).unwrap();
+        std::fs::rename(
+            t.path.join("target"),
+            t.path.join(".gruntas-old-target-0badf00d"),
+        )
+        .unwrap();
         std::fs::create_dir_all(t.path.join("target/debug")).unwrap();
         std::fs::write(dir.join(SEEDING_FILE), "").unwrap();
         let t = ready(&dir, &common, &main, &head).unwrap();
-        let mut names: Vec<String> = std::fs::read_dir(&t.path).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        let mut names: Vec<String> = std::fs::read_dir(&t.path)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
         names.sort();
         assert_eq!(names, [".gitignore", "a.txt", "target"]);
-        assert_eq!(std::fs::read_to_string(t.path.join("target/debug/deps/out")).unwrap(), "built\n");
+        assert_eq!(
+            std::fs::read_to_string(t.path.join("target/debug/deps/out")).unwrap(),
+            "built\n"
+        );
         assert!(!dir.join(SEEDING_FILE).exists());
-        assert_eq!(std::fs::read_to_string(dir.join(SHA_FILE)).unwrap().trim(), head);
+        assert_eq!(
+            std::fs::read_to_string(dir.join(SHA_FILE)).unwrap().trim(),
+            head
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1058,15 +1524,30 @@ mod tests {
     #[test]
     fn wt10_without_btrfs_it_is_unavailable() {
         let shm = Path::new("/dev/shm");
-        if shm.is_dir() && let Some((base, main, common, dir)) = fixture("wt10-tmpfs", Some(shm)) {
+        if shm.is_dir()
+            && let Some((base, main, common, dir)) = fixture("wt10-tmpfs", Some(shm))
+        {
             let head = git_ok(&main, &["rev-parse", "HEAD"]);
-            assert_eq!(ensured(&dir, &common, &main, &head), Ensured::Unavailable(Unavailable::NotBtrfs));
+            assert_eq!(
+                ensured(&dir, &common, &main, &head),
+                Ensured::Unavailable(Unavailable::NotBtrfs)
+            );
             assert!(!dir.join(TEMPLATE_DIR).exists() && !dir.join(SHA_FILE).exists());
             let _ = std::fs::remove_dir_all(&base);
         }
-        let Some((base, main, common, dir)) = fixture("wt10-nobin", None) else { return };
+        let Some((base, main, common, dir)) = fixture("wt10-nobin", None) else {
+            return;
+        };
         let head = git_ok(&main, &["rev-parse", "HEAD"]);
-        let none = ensure(Some(OsStr::new("/nonexistent:relative/bin")), &dir, &common, &main, &head, &WorktreesConfig::default()).unwrap();
+        let none = ensure(
+            Some(OsStr::new("/nonexistent:relative/bin")),
+            &dir,
+            &common,
+            &main,
+            &head,
+            &WorktreesConfig::default(),
+        )
+        .unwrap();
         if on_btrfs(&dir) {
             assert_eq!(none, Ensured::Unavailable(Unavailable::NoBtrfs));
         } else {

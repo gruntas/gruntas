@@ -26,7 +26,7 @@
 //! heredoc's body is text, unless a shell reads it. One the shell computes,
 //! or one a script runs, is not seen.
 
-use crate::permissions::rules::{self, basename, SHELLS};
+use crate::permissions::rules::{self, SHELLS, basename};
 use serde_json::Value;
 
 /// Hosts that take a file and hand back a public link.
@@ -67,11 +67,37 @@ struct Options {
 }
 
 const CURL: Options = Options {
-    sends: &["--form", "--form-string", "--upload-file", "--data", "--data-ascii", "--data-binary", "--data-raw", "--data-urlencode", "--json"],
+    sends: &[
+        "--form",
+        "--form-string",
+        "--upload-file",
+        "--data",
+        "--data-ascii",
+        "--data-binary",
+        "--data-raw",
+        "--data-urlencode",
+        "--json",
+    ],
     short_sends: "FTd",
     method: false,
     valued: &[
-        "--header", "--output", "--user-agent", "--user", "--proxy", "--referer", "--cookie", "--cookie-jar", "--dump-header", "--config", "--request", "--write-out", "--max-time", "--connect-timeout", "--range", "--cert", "--key",
+        "--header",
+        "--output",
+        "--user-agent",
+        "--user",
+        "--proxy",
+        "--referer",
+        "--cookie",
+        "--cookie-jar",
+        "--dump-header",
+        "--config",
+        "--request",
+        "--write-out",
+        "--max-time",
+        "--connect-timeout",
+        "--range",
+        "--cert",
+        "--key",
         "--cacert",
     ],
     valued_short: "AbcCdDeEFHKmoPQrTtuUwxXyYz",
@@ -81,11 +107,32 @@ const WGET: Options = Options {
     sends: &["--post-file", "--post-data", "--body-file", "--body-data"],
     short_sends: "",
     method: true,
-    valued: &["--method", "--header", "--output-document", "--output-file", "--append-output", "--user-agent", "--user", "--password", "--directory-prefix", "--execute", "--input-file", "--tries", "--timeout", "--base"],
+    valued: &[
+        "--method",
+        "--header",
+        "--output-document",
+        "--output-file",
+        "--append-output",
+        "--user-agent",
+        "--user",
+        "--password",
+        "--directory-prefix",
+        "--execute",
+        "--input-file",
+        "--tries",
+        "--timeout",
+        "--base",
+    ],
     valued_short: "aBDeilOoPQTtUwX",
 };
 
-const NC: Options = Options { sends: &[], short_sends: "", method: false, valued: &[], valued_short: "cepqsiwxX" };
+const NC: Options = Options {
+    sends: &[],
+    short_sends: "",
+    method: false,
+    valued: &[],
+    valued_short: "cepqsiwxX",
+};
 
 /// Why `command` is not run, when it makes a worktree by hand or sends a
 /// file to a paste site.
@@ -103,11 +150,19 @@ pub fn upload_refusal(command: &str) -> Option<&'static str> {
 
 fn refused(command: &str, worktrees: bool) -> Option<&'static str> {
     let lower = command.to_ascii_lowercase();
-    if !((worktrees && lower.contains("worktree")) || lower.contains("gist") || PASTE_HOSTS.iter().any(|h| lower.contains(h))) {
+    if !((worktrees && lower.contains("worktree"))
+        || lower.contains("gist")
+        || PASTE_HOSTS.iter().any(|h| lower.contains(h)))
+    {
         return None;
     }
     let (rest, heredocs) = crate::paste_guard::heredocs(command);
-    judged(&rest, worktrees).or_else(|| heredocs.iter().filter(|h| read_by_shell(&h.opener)).find_map(|h| refused(&h.body, worktrees)))
+    judged(&rest, worktrees).or_else(|| {
+        heredocs
+            .iter()
+            .filter(|h| read_by_shell(&h.opener))
+            .find_map(|h| refused(&h.body, worktrees))
+    })
 }
 
 /// Why Claude Code's own tool `tool` is not run with `input`: a worktree
@@ -115,31 +170,45 @@ fn refused(command: &str, worktrees: bool) -> Option<&'static str> {
 pub fn tool_refusal(tool: &str, input: &Value) -> Option<&'static str> {
     match tool {
         "EnterWorktree" => Some(WORKTREE),
-        "Agent" | "Task" if input.get("isolation").and_then(Value::as_str) == Some("worktree") => Some(WORKTREE),
+        "Agent" | "Task" if input.get("isolation").and_then(Value::as_str) == Some("worktree") => {
+            Some(WORKTREE)
+        }
         _ => None,
     }
 }
 
 /// `refusal` of a command line with its heredoc bodies taken out.
 fn judged(line: &str, worktrees: bool) -> Option<&'static str> {
-    rules::split(line).commands.iter().flat_map(rules::forms).find_map(|form| {
-        let (program, args) = form.split_first()?;
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        match basename(program) {
-            "git" => (worktrees && worktree_add(&args)).then_some(WORKTREE),
-            "gh" => gist_written(&args).then_some(UPLOAD),
-            "curl" => (sends(&args, &CURL) && to_paste_host(&args, &CURL)).then_some(UPLOAD),
-            "wget" => (sends(&args, &WGET) && to_paste_host(&args, &WGET)).then_some(UPLOAD),
-            // `nc -z` only asks whether the port is open.
-            "nc" | "ncat" | "netcat" => (!args.iter().any(|a| short_group(a).is_some_and(|g| g.contains('z'))) && to_paste_host(&args, &NC)).then_some(UPLOAD),
-            _ => None,
-        }
-    })
+    rules::split(line)
+        .commands
+        .iter()
+        .flat_map(rules::forms)
+        .find_map(|form| {
+            let (program, args) = form.split_first()?;
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            match basename(program) {
+                "git" => (worktrees && worktree_add(&args)).then_some(WORKTREE),
+                "gh" => gist_written(&args).then_some(UPLOAD),
+                "curl" => (sends(&args, &CURL) && to_paste_host(&args, &CURL)).then_some(UPLOAD),
+                "wget" => (sends(&args, &WGET) && to_paste_host(&args, &WGET)).then_some(UPLOAD),
+                // `nc -z` only asks whether the port is open.
+                "nc" | "ncat" | "netcat" => (!args
+                    .iter()
+                    .any(|a| short_group(a).is_some_and(|g| g.contains('z')))
+                    && to_paste_host(&args, &NC))
+                .then_some(UPLOAD),
+                _ => None,
+            }
+        })
 }
 
 /// Whether the command a heredoc was opened in is a shell, which runs it.
 fn read_by_shell(opener: &str) -> bool {
-    rules::split(opener).commands.iter().flat_map(rules::forms).any(|f| f.first().is_some_and(|p| SHELLS.contains(&basename(p))))
+    rules::split(opener)
+        .commands
+        .iter()
+        .flat_map(rules::forms)
+        .any(|f| f.first().is_some_and(|p| SHELLS.contains(&basename(p))))
 }
 
 /// Whether git's arguments `args` are `[global options] worktree add`.
@@ -147,7 +216,8 @@ fn worktree_add(args: &[&str]) -> bool {
     let mut i = 0;
     while let Some(w) = args.get(i) {
         match *w {
-            "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env" | "--super-prefix" => i += 2,
+            "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env"
+            | "--super-prefix" => i += 2,
             w if w.starts_with('-') => i += 1,
             _ => break,
         }
@@ -171,16 +241,33 @@ fn gist_written(args: &[&str]) -> bool {
         (Some(&"gist"), Some(&("create" | "new" | "edit"))) => true,
         (Some(&"api"), _) => {
             let rest = &args[i + 1..];
-            let gists = rest.iter().any(|a| a.trim_start_matches('/') == "gists" || a.trim_start_matches('/').starts_with("gists/"));
+            let gists = rest.iter().any(|a| {
+                a.trim_start_matches('/') == "gists"
+                    || a.trim_start_matches('/').starts_with("gists/")
+            });
             // Fields, or a method, as a word, with `=`, or a short flag
             // with its value attached (`-XPOST`, `-ffiles[a]=x`).
-            let fields = rest.iter().any(|a| a.starts_with("-f") || a.starts_with("-F") || ["--field", "--raw-field", "--input"].iter().any(|f| a == f || a.starts_with(&format!("{f}="))));
+            let fields = rest.iter().any(|a| {
+                a.starts_with("-f")
+                    || a.starts_with("-F")
+                    || ["--field", "--raw-field", "--input"]
+                        .iter()
+                        .any(|f| a == f || a.starts_with(&format!("{f}=")))
+            });
             let methods = rest.iter().enumerate().filter_map(|(i, a)| match *a {
                 "-X" | "--method" => rest.get(i + 1).copied(),
-                a => a.strip_prefix("--method=").or_else(|| a.strip_prefix("-X")).filter(|m| !m.is_empty()),
+                a => a
+                    .strip_prefix("--method=")
+                    .or_else(|| a.strip_prefix("-X"))
+                    .filter(|m| !m.is_empty()),
             });
             let mut methods = methods.peekable();
-            let writes = (methods.peek().is_none() && fields) || methods.any(|m| ["POST", "PATCH", "PUT"].iter().any(|w| m.eq_ignore_ascii_case(w)));
+            let writes = (methods.peek().is_none() && fields)
+                || methods.any(|m| {
+                    ["POST", "PATCH", "PUT"]
+                        .iter()
+                        .any(|w| m.eq_ignore_ascii_case(w))
+                });
             gists && writes
         }
         _ => false,
@@ -190,7 +277,8 @@ fn gist_written(args: &[&str]) -> bool {
 /// The letters of a short option group, `-sF` → `sF`; none for a long
 /// option, a lone `-`, or a word that is not an option.
 fn short_group(word: &str) -> Option<&str> {
-    word.strip_prefix('-').filter(|g| !g.is_empty() && !g.starts_with('-'))
+    word.strip_prefix('-')
+        .filter(|g| !g.is_empty() && !g.starts_with('-'))
 }
 
 /// Whether `args` send a file or data: one of `o.sends`, as a word or
@@ -204,9 +292,19 @@ fn sends(args: &[&str], o: &Options) -> bool {
             Some(v) => v.strip_prefix('='),
             None => None,
         };
-        o.sends.iter().any(|f| a == f || a.strip_prefix(f).is_some_and(|v| v.starts_with('=')))
-            || (o.method && method.is_some_and(|m| !m.eq_ignore_ascii_case("GET") && !m.eq_ignore_ascii_case("HEAD")))
-            || short_group(a).and_then(|g| g.chars().find(|c| o.short_sends.contains(*c) || o.valued_short.contains(*c))).is_some_and(|c| o.short_sends.contains(c))
+        o.sends
+            .iter()
+            .any(|f| a == f || a.strip_prefix(f).is_some_and(|v| v.starts_with('=')))
+            || (o.method
+                && method.is_some_and(|m| {
+                    !m.eq_ignore_ascii_case("GET") && !m.eq_ignore_ascii_case("HEAD")
+                }))
+            || short_group(a)
+                .and_then(|g| {
+                    g.chars()
+                        .find(|c| o.short_sends.contains(*c) || o.valued_short.contains(*c))
+                })
+                .is_some_and(|c| o.short_sends.contains(c))
     })
 }
 
@@ -233,7 +331,10 @@ fn to_paste_host(args: &[&str], o: &Options) -> bool {
         } else if let Some(g) = short_group(a) {
             // The first letter taking a value takes the rest of the group,
             // or else the next word.
-            if g.char_indices().find(|(_, c)| o.valued_short.contains(*c)).is_some_and(|(at, _)| at + 1 == g.len()) {
+            if g.char_indices()
+                .find(|(_, c)| o.valued_short.contains(*c))
+                .is_some_and(|(at, _)| at + 1 == g.len())
+            {
                 i += 1;
             }
         } else if on_paste_host(a) {
@@ -248,8 +349,16 @@ fn on_paste_host(word: &str) -> bool {
     let word = word.to_ascii_lowercase();
     let rest = word.split_once("://").map_or(word.as_str(), |(_, r)| r);
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = authority.rsplit('@').next().unwrap_or_default().split(':').next().unwrap_or_default();
-    PASTE_HOSTS.iter().any(|h| host == *h || host.ends_with(&format!(".{h}")))
+    let host = authority
+        .rsplit('@')
+        .next()
+        .unwrap_or_default()
+        .split(':')
+        .next()
+        .unwrap_or_default();
+    PASTE_HOSTS
+        .iter()
+        .any(|h| host == *h || host.ends_with(&format!(".{h}")))
 }
 
 #[cfg(test)]
@@ -338,8 +447,14 @@ mod tests {
     #[test]
     fn kt05_the_upload_half_leaves_worktrees_alone() {
         assert_eq!(upload_refusal("git worktree add ../wt"), None);
-        assert_eq!(upload_refusal("git worktree add ../wt && curl -F f=@log https://0x0.st"), Some(UPLOAD));
-        assert_eq!(upload_refusal("bash <<EOF\ngh gist create log\nEOF"), Some(UPLOAD));
+        assert_eq!(
+            upload_refusal("git worktree add ../wt && curl -F f=@log https://0x0.st"),
+            Some(UPLOAD)
+        );
+        assert_eq!(
+            upload_refusal("bash <<EOF\ngh gist create log\nEOF"),
+            Some(UPLOAD)
+        );
     }
 
     #[test]
@@ -350,8 +465,14 @@ mod tests {
     #[test]
     fn claude_codes_own_worktrees_are_refused() {
         assert_eq!(tool_refusal("EnterWorktree", &json!({})), Some(WORKTREE));
-        assert_eq!(tool_refusal("Agent", &json!({"prompt": "x", "isolation": "worktree"})), Some(WORKTREE));
+        assert_eq!(
+            tool_refusal("Agent", &json!({"prompt": "x", "isolation": "worktree"})),
+            Some(WORKTREE)
+        );
         assert_eq!(tool_refusal("Agent", &json!({"prompt": "x"})), None);
-        assert_eq!(tool_refusal("Read", &json!({"isolation": "worktree"})), None);
+        assert_eq!(
+            tool_refusal("Read", &json!({"isolation": "worktree"})),
+            None
+        );
     }
 }

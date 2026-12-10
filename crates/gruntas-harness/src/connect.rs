@@ -63,7 +63,8 @@ use std::process::ExitStatus;
 
 /// What a way in gruntas no longer runs — SuperGrok, or any instance that is
 /// not a Claude Code or Codex account — is refused with (D4).
-pub const NO_DIRECT_MODELS: &str = "gruntas no longer runs models directly; connect a Claude Code or Codex account.";
+pub const NO_DIRECT_MODELS: &str =
+    "gruntas no longer runs models directly; connect a Claude Code or Codex account.";
 
 pub fn no_direct_models() -> EngineError {
     EngineError::new("removed_provider", NO_DIRECT_MODELS)
@@ -80,7 +81,13 @@ pub enum Vendor {
 }
 
 impl Vendor {
-    pub const ALL: [Vendor; 5] = [Vendor::Anthropic, Vendor::Openai, Vendor::Xai, Vendor::Openrouter, Vendor::OpenaiCompatible];
+    pub const ALL: [Vendor; 5] = [
+        Vendor::Anthropic,
+        Vendor::Openai,
+        Vendor::Xai,
+        Vendor::Openrouter,
+        Vendor::OpenaiCompatible,
+    ];
 
     /// As `gruntas connect` takes it.
     pub fn id(self) -> &'static str {
@@ -100,7 +107,9 @@ impl Vendor {
             Vendor::Openai => "OpenAI — ChatGPT, GPT",
             Vendor::Xai => "xAI — Grok",
             Vendor::Openrouter => "OpenRouter",
-            Vendor::OpenaiCompatible => "A server that speaks OpenAI's API — a local model, a gateway",
+            Vendor::OpenaiCompatible => {
+                "A server that speaks OpenAI's API — a local model, a gateway"
+            }
         }
     }
 
@@ -161,29 +170,117 @@ pub struct MethodInfo {
     pub terminal: bool,
 }
 
-const fn way(vendor: Vendor, method: Method, provider: &'static str, kind: &'static str, label: &'static str, terminal: bool) -> MethodInfo {
-    MethodInfo { vendor, method, provider, kind, label, terminal }
+const fn way(
+    vendor: Vendor,
+    method: Method,
+    provider: &'static str,
+    kind: &'static str,
+    label: &'static str,
+    terminal: bool,
+) -> MethodInfo {
+    MethodInfo {
+        vendor,
+        method,
+        provider,
+        kind,
+        label,
+        terminal,
+    }
 }
 
 /// Every vendor's ways in.
 pub const METHODS: &[MethodInfo] = &[
-    way(Vendor::Anthropic, Method::Subscription, "claude", "claude-code", "Claude subscription (Pro, Max, Team) — Claude Code's own login", true),
-    way(Vendor::Anthropic, Method::ApiKey, "anthropic", "anthropic-api", "Anthropic API key", false),
-    way(Vendor::Openai, Method::Subscription, "codex", "codex-app-server", "ChatGPT subscription — Codex's own login", true),
-    way(Vendor::Openai, Method::Device, "codex", "codex-app-server", "ChatGPT subscription, with a code typed into any browser — Codex's own login", true),
-    way(Vendor::Openai, Method::ApiKey, "openai", "openai-api", "OpenAI API key", false),
-    way(Vendor::Xai, Method::Subscription, "supergrok", "xai-oauth", "SuperGrok or X Premium subscription", false),
-    way(Vendor::Xai, Method::Device, "supergrok", "xai-oauth", "SuperGrok or X Premium, with a code typed into any browser", false),
-    way(Vendor::Xai, Method::ApiKey, "xai", "xai-api", "xAI API key", false),
-    way(Vendor::Openrouter, Method::ApiKey, "openrouter", "openrouter-api", "OpenRouter API key", false),
-    way(Vendor::OpenaiCompatible, Method::ApiKey, "openai-compatible", "openai-compatible", "Its base URL, and the variable its key is in if it takes one", false),
+    way(
+        Vendor::Anthropic,
+        Method::Subscription,
+        "claude",
+        "claude-code",
+        "Claude subscription (Pro, Max, Team) — Claude Code's own login",
+        true,
+    ),
+    way(
+        Vendor::Anthropic,
+        Method::ApiKey,
+        "anthropic",
+        "anthropic-api",
+        "Anthropic API key",
+        false,
+    ),
+    way(
+        Vendor::Openai,
+        Method::Subscription,
+        "codex",
+        "codex-app-server",
+        "ChatGPT subscription — Codex's own login",
+        true,
+    ),
+    way(
+        Vendor::Openai,
+        Method::Device,
+        "codex",
+        "codex-app-server",
+        "ChatGPT subscription, with a code typed into any browser — Codex's own login",
+        true,
+    ),
+    way(
+        Vendor::Openai,
+        Method::ApiKey,
+        "openai",
+        "openai-api",
+        "OpenAI API key",
+        false,
+    ),
+    way(
+        Vendor::Xai,
+        Method::Subscription,
+        "supergrok",
+        "xai-oauth",
+        "SuperGrok or X Premium subscription",
+        false,
+    ),
+    way(
+        Vendor::Xai,
+        Method::Device,
+        "supergrok",
+        "xai-oauth",
+        "SuperGrok or X Premium, with a code typed into any browser",
+        false,
+    ),
+    way(
+        Vendor::Xai,
+        Method::ApiKey,
+        "xai",
+        "xai-api",
+        "xAI API key",
+        false,
+    ),
+    way(
+        Vendor::Openrouter,
+        Method::ApiKey,
+        "openrouter",
+        "openrouter-api",
+        "OpenRouter API key",
+        false,
+    ),
+    way(
+        Vendor::OpenaiCompatible,
+        Method::ApiKey,
+        "openai-compatible",
+        "openai-compatible",
+        "Its base URL, and the variable its key is in if it takes one",
+        false,
+    ),
 ];
 
 /// `gruntas providers add <provider>`'s provider as a way in: `--device`
 /// picks the device variant where there is one.
 pub fn by_provider(provider: &str, device: bool) -> Option<&'static MethodInfo> {
     let of = |m: &&MethodInfo| m.provider == provider;
-    METHODS.iter().filter(of).find(|m| (m.method == Method::Device) == device).or_else(|| METHODS.iter().find(of))
+    METHODS
+        .iter()
+        .filter(of)
+        .find(|m| (m.method == Method::Device) == device)
+        .or_else(|| METHODS.iter().find(of))
 }
 
 /// The way an existing definition was connected.
@@ -195,7 +292,11 @@ fn by_kind(kind: &str) -> Option<&'static MethodInfo> {
 /// Anthropic key, Codex for the rest. None for a subscription, which is one
 /// already, and SuperGrok.
 fn harness_of(way: &MethodInfo) -> Option<&'static str> {
-    (way.method == Method::ApiKey).then_some(if way.vendor == Vendor::Anthropic { "claude-code" } else { "codex-app-server" })
+    (way.method == Method::ApiKey).then_some(if way.vendor == Vendor::Anthropic {
+        "claude-code"
+    } else {
+        "codex-app-server"
+    })
 }
 
 /// What the id of a Codex model provider made from a key starts with
@@ -208,7 +309,12 @@ pub const PROVIDER_PREFIX: &str = "krowk-";
 /// (`model_provider="krowk-xai"`): one made from a key.
 fn codex_provider(args: &[String]) -> Option<Vendor> {
     // The last one: the one Codex applies.
-    args.iter().rev().find_map(|a| a.strip_prefix("model_provider="))?.trim_matches('"').strip_prefix(PROVIDER_PREFIX).and_then(Vendor::parse)
+    args.iter()
+        .rev()
+        .find_map(|a| a.strip_prefix("model_provider="))?
+        .trim_matches('"')
+        .strip_prefix(PROVIDER_PREFIX)
+        .and_then(Vendor::parse)
 }
 
 /// The way an instance was connected: an Anthropic key's Claude Code
@@ -217,8 +323,15 @@ fn codex_provider(args: &[String]) -> Option<Vendor> {
 fn way_of(r: &Resolved) -> Option<&'static MethodInfo> {
     let by_key = |v: Vendor| v.methods().into_iter().find(|m| m.method == Method::ApiKey);
     let keyed = r.backend.as_ref().is_some_and(|b| b.key.is_some());
-    match (r.kind, r.backend.as_ref().and_then(|b| codex_provider(&b.args))) {
-        ("claude-code", _) if keyed && (r.name == "anthropic" || r.name.starts_with("anthropic:")) => by_key(Vendor::Anthropic),
+    match (
+        r.kind,
+        r.backend.as_ref().and_then(|b| codex_provider(&b.args)),
+    ) {
+        ("claude-code", _)
+            if keyed && (r.name == "anthropic" || r.name.starts_with("anthropic:")) =>
+        {
+            by_key(Vendor::Anthropic)
+        }
         ("codex-app-server", Some(v)) => by_key(v),
         (k, _) => by_kind(k),
     }
@@ -243,7 +356,12 @@ pub(crate) fn key_account(r: &Resolved) -> bool {
 /// `ANTHROPIC_API_KEY`), so its key goes on going there and nowhere else.
 /// No key is written: the definition names the variable, and the key stays
 /// in it or in the credentials file.
-fn to_harness(native: &InstanceKind, r: &Resolved, dir: String, stores: bool) -> Option<InstanceKind> {
+fn to_harness(
+    native: &InstanceKind,
+    r: &Resolved,
+    dir: String,
+    stores: bool,
+) -> Option<InstanceKind> {
     let var = match r.api_key_env.trim() {
         "" if r.stored == crate::keys::Stored::No && !stores => None,
         "" => Some(format!("GRUNTAS_{}_API_KEY", env_part(&r.name))),
@@ -251,21 +369,37 @@ fn to_harness(native: &InstanceKind, r: &Resolved, dir: String, stores: bool) ->
     };
     let (vendor, label, effort) = match native {
         InstanceKind::AnthropicApi { effort, .. } => {
-            let gateway = Some(r.base_url.clone()).filter(|u| !u.is_empty() && u != instances::ANTHROPIC_API_URL);
-            let env = gateway.map(|u| [("ANTHROPIC_BASE_URL".to_string(), u)].into()).unwrap_or_default();
-            return Some(InstanceKind::ClaudeCode { binary: None, config_dir: Some(dir), env, args: Vec::new(), api_key_env: var, effort: *effort });
+            let gateway = Some(r.base_url.clone())
+                .filter(|u| !u.is_empty() && u != instances::ANTHROPIC_API_URL);
+            let env = gateway
+                .map(|u| [("ANTHROPIC_BASE_URL".to_string(), u)].into())
+                .unwrap_or_default();
+            return Some(InstanceKind::ClaudeCode {
+                binary: None,
+                config_dir: Some(dir),
+                env,
+                args: Vec::new(),
+                api_key_env: var,
+                effort: *effort,
+            });
         }
         InstanceKind::OpenaiApi { effort, .. } => (Vendor::Openai, "OpenAI", effort),
         InstanceKind::XaiApi { effort, .. } => (Vendor::Xai, "xAI", effort),
         InstanceKind::OpenrouterApi { effort, .. } => (Vendor::Openrouter, "OpenRouter", effort),
-        InstanceKind::OpenaiCompatible { effort, .. } => (Vendor::OpenaiCompatible, r.name.as_str(), effort),
+        InstanceKind::OpenaiCompatible { effort, .. } => {
+            (Vendor::OpenaiCompatible, r.name.as_str(), effort)
+        }
         _ => return None,
     };
     let id = format!("{PROVIDER_PREFIX}{}", vendor.id());
     let q = |s: &str| serde_json::to_string(s).expect("a string serializes");
     // D3 as amended: the Responses API for every vendor — Codex refuses
     // `wire_api = "chat"`.
-    let mut set = vec![format!("model_providers.{id}.name={}", q(label)), format!("model_providers.{id}.base_url={}", q(&r.base_url)), format!("model_providers.{id}.wire_api={}", q("responses"))];
+    let mut set = vec![
+        format!("model_providers.{id}.name={}", q(label)),
+        format!("model_providers.{id}.base_url={}", q(&r.base_url)),
+        format!("model_providers.{id}.wire_api={}", q("responses")),
+    ];
     if let Some(v) = &var {
         set.push(format!("model_providers.{id}.env_key={}", q(v)));
     }
@@ -273,17 +407,35 @@ fn to_harness(native: &InstanceKind, r: &Resolved, dir: String, stores: bool) ->
     if let Some(m) = default_model(native.tag()) {
         set.push(format!("model={}", q(m)));
     }
-    let args = set.into_iter().flat_map(|s| ["-c".to_string(), s]).collect();
-    Some(InstanceKind::CodexAppServer { binary: None, codex_home: Some(dir), env: Default::default(), args, api_key_env: var, effort: *effort })
+    let args = set
+        .into_iter()
+        .flat_map(|s| ["-c".to_string(), s])
+        .collect();
+    Some(InstanceKind::CodexAppServer {
+        binary: None,
+        codex_home: Some(dir),
+        env: Default::default(),
+        args,
+        api_key_env: var,
+        effort: *effort,
+    })
 }
 
 /// A key's Codex account written on the chat wire API, which Codex
 /// refuses, on the Responses API instead (D3 as amended); `None` for any
 /// other definition.
 fn on_responses(def: &InstanceKind) -> Option<InstanceKind> {
-    let InstanceKind::CodexAppServer { args, .. } = def else { return None };
-    let at = format!("model_providers.{PROVIDER_PREFIX}{}.wire_api=", codex_provider(args)?.id());
-    let chat = |a: &String| a.strip_prefix(at.as_str()).is_some_and(|w| w.trim_matches('"') == "chat");
+    let InstanceKind::CodexAppServer { args, .. } = def else {
+        return None;
+    };
+    let at = format!(
+        "model_providers.{PROVIDER_PREFIX}{}.wire_api=",
+        codex_provider(args)?.id()
+    );
+    let chat = |a: &String| {
+        a.strip_prefix(at.as_str())
+            .is_some_and(|w| w.trim_matches('"') == "chat")
+    };
     if !args.iter().any(chat) {
         return None;
     }
@@ -302,22 +454,64 @@ fn on_responses(def: &InstanceKind) -> Option<InstanceKind> {
 fn native_of(def: &InstanceKind) -> Option<InstanceKind> {
     use crate::protocol::WireApi;
     match def {
-        InstanceKind::ClaudeCode { env, api_key_env, effort, .. } => {
-            Some(InstanceKind::AnthropicApi { api_key_env: api_key_env.clone(), base_url: env.get("ANTHROPIC_BASE_URL").cloned(), thinking: None, max_tokens: None, effort: *effort })
-        }
-        InstanceKind::CodexAppServer { args, api_key_env, effort, .. } => {
+        InstanceKind::ClaudeCode {
+            env,
+            api_key_env,
+            effort,
+            ..
+        } => Some(InstanceKind::AnthropicApi {
+            api_key_env: api_key_env.clone(),
+            base_url: env.get("ANTHROPIC_BASE_URL").cloned(),
+            thinking: None,
+            max_tokens: None,
+            effort: *effort,
+        }),
+        InstanceKind::CodexAppServer {
+            args,
+            api_key_env,
+            effort,
+            ..
+        } => {
             let v = codex_provider(args)?;
             let field = |f: &str| {
                 let at = format!("model_providers.{PROVIDER_PREFIX}{}.{f}=", v.id());
-                args.iter().rev().find_map(|a| a.strip_prefix(at.as_str())).and_then(|s| serde_json::from_str::<String>(s).ok())
+                args.iter()
+                    .rev()
+                    .find_map(|a| a.strip_prefix(at.as_str()))
+                    .and_then(|s| serde_json::from_str::<String>(s).ok())
             };
             let (api_key_env, base_url, effort) = (api_key_env.clone(), field("base_url"), *effort);
-            let wire_api = field("wire_api").map(|w| if w == "responses" { WireApi::OpenaiResponses } else { WireApi::ChatCompletions });
+            let wire_api = field("wire_api").map(|w| {
+                if w == "responses" {
+                    WireApi::OpenaiResponses
+                } else {
+                    WireApi::ChatCompletions
+                }
+            });
             Some(match v {
-                Vendor::Openai => InstanceKind::OpenaiApi { api_key_env, base_url, wire_api, effort },
-                Vendor::Xai => InstanceKind::XaiApi { api_key_env, base_url, effort },
-                Vendor::Openrouter => InstanceKind::OpenrouterApi { api_key_env, base_url, effort },
-                Vendor::OpenaiCompatible => InstanceKind::OpenaiCompatible { base_url: base_url.unwrap_or_default(), api_key_env, provider: None, wire_api, effort },
+                Vendor::Openai => InstanceKind::OpenaiApi {
+                    api_key_env,
+                    base_url,
+                    wire_api,
+                    effort,
+                },
+                Vendor::Xai => InstanceKind::XaiApi {
+                    api_key_env,
+                    base_url,
+                    effort,
+                },
+                Vendor::Openrouter => InstanceKind::OpenrouterApi {
+                    api_key_env,
+                    base_url,
+                    effort,
+                },
+                Vendor::OpenaiCompatible => InstanceKind::OpenaiCompatible {
+                    base_url: base_url.unwrap_or_default(),
+                    api_key_env,
+                    provider: None,
+                    wire_api,
+                    effort,
+                },
                 Vendor::Anthropic => return None,
             })
         }
@@ -349,12 +543,23 @@ fn dir_of(def: &InstanceKind) -> Option<String> {
 /// `gruntas connect <instance>` for one whose name no `--name` spells (a
 /// hand-written `grok:team`).
 pub fn connect_command(instance: &str, kind: &str) -> String {
-    let (Some(m), Some((vendor, method))) = (by_kind(kind), instances::kind_connect(kind)) else { return format!("gruntas connect {instance}") };
-    let method = if m.vendor.methods().len() > 1 { format!(" --method {method}") } else { String::new() };
-    let name = match instance.strip_prefix(m.provider).and_then(|r| r.strip_prefix(':')) {
+    let (Some(m), Some((vendor, method))) = (by_kind(kind), instances::kind_connect(kind)) else {
+        return format!("gruntas connect {instance}");
+    };
+    let method = if m.vendor.methods().len() > 1 {
+        format!(" --method {method}")
+    } else {
+        String::new()
+    };
+    let name = match instance
+        .strip_prefix(m.provider)
+        .and_then(|r| r.strip_prefix(':'))
+    {
         _ if instance == m.provider => String::new(),
         Some(n) if !n.contains(':') => format!(" --name {n}"),
-        _ if m.provider == "openai-compatible" && !instance.contains(':') => format!(" --name {instance}"),
+        _ if m.provider == "openai-compatible" && !instance.contains(':') => {
+            format!(" --name {instance}")
+        }
         _ => return format!("gruntas connect {instance}"),
     };
     format!("gruntas connect {vendor}{method}{name}")
@@ -371,13 +576,27 @@ fn new_instance(provider: &str, name: &str) -> Result<String, EngineError> {
     let rest = match name.split_once(':') {
         None => name,
         Some((pre, rest)) if pre == provider && provider != "openai-compatible" => rest,
-        Some(_) if provider == "openai-compatible" => return Err(bad_flag(format!("{name:?} cannot name a server: its name is the whole instance name, so no `:`"))),
-        Some(_) => return Err(bad_flag(format!("{name:?} is not a {provider} name — give --name the part after `{provider}:`, e.g. --name work"))),
+        Some(_) if provider == "openai-compatible" => {
+            return Err(bad_flag(format!(
+                "{name:?} cannot name a server: its name is the whole instance name, so no `:`"
+            )));
+        }
+        Some(_) => {
+            return Err(bad_flag(format!(
+                "{name:?} is not a {provider} name — give --name the part after `{provider}:`, e.g. --name work"
+            )));
+        }
     };
     if rest.is_empty() || rest.contains(':') {
-        return Err(bad_flag(format!("{name:?} cannot name an account: the part after `{provider}:` holds no `:`")));
+        return Err(bad_flag(format!(
+            "{name:?} cannot name an account: the part after `{provider}:` holds no `:`"
+        )));
     }
-    Ok(if provider == "openai-compatible" { rest.to_string() } else { format!("{provider}:{rest}") })
+    Ok(if provider == "openai-compatible" {
+        rest.to_string()
+    } else {
+        format!("{provider}:{rest}")
+    })
 }
 
 /// The model a new instance of this kind is set up to run when it becomes
@@ -405,11 +624,19 @@ pub enum MakeDefault {
 pub enum Prompt<'a> {
     /// A line of text, starting as `initial`. `flag` is what answers it
     /// without a prompt.
-    Text { message: &'a str, flag: &'a str, initial: &'a str },
+    Text {
+        message: &'a str,
+        flag: &'a str,
+        initial: &'a str,
+    },
     /// A secret: never echoed, never logged.
     Secret { message: &'a str, flag: &'a str },
     /// One of `options`, by index.
-    Select { message: &'a str, options: &'a [&'a str], flag: &'a str },
+    Select {
+        message: &'a str,
+        options: &'a [&'a str],
+        flag: &'a str,
+    },
 }
 
 pub enum Answer {
@@ -421,9 +648,16 @@ pub enum Answer {
 pub enum Notice<'a> {
     Info(&'a str),
     /// A page to sign in on: opened for the person where that can be done.
-    AuthUrl { url: &'a str, message: &'a str },
+    AuthUrl {
+        url: &'a str,
+        message: &'a str,
+    },
     /// A code to enter at `url`, on any device.
-    DeviceCode { url: &'a str, code: &'a str, message: &'a str },
+    DeviceCode {
+        url: &'a str,
+        code: &'a str,
+        message: &'a str,
+    },
     Progress(&'a str),
 }
 
@@ -440,7 +674,10 @@ pub trait AuthInteraction {
     /// Runs a vendor's own login, which reads and draws on the real
     /// terminal: a front end that owns the screen gives it up for `run`
     /// and takes it back after. The CLI's terminal is already the real one.
-    fn terminal(&mut self, run: &mut dyn FnMut() -> Result<ExitStatus, String>) -> Result<ExitStatus, String> {
+    fn terminal(
+        &mut self,
+        run: &mut dyn FnMut() -> Result<ExitStatus, String>,
+    ) -> Result<ExitStatus, String> {
         run()
     }
 }
@@ -449,20 +686,42 @@ fn wrong_answer() -> EngineError {
     EngineError::new("bad_argument", "the answer did not fit the question")
 }
 
-fn ask_text(ui: &mut dyn AuthInteraction, message: &str, flag: &str) -> Result<String, EngineError> {
+fn ask_text(
+    ui: &mut dyn AuthInteraction,
+    message: &str,
+    flag: &str,
+) -> Result<String, EngineError> {
     ask_text_from(ui, message, flag, "")
 }
 
 /// `ask_text`, the answer starting as `initial`: typed after it, or over it.
-fn ask_text_from(ui: &mut dyn AuthInteraction, message: &str, flag: &str, initial: &str) -> Result<String, EngineError> {
-    match ui.prompt(Prompt::Text { message, flag, initial })? {
+fn ask_text_from(
+    ui: &mut dyn AuthInteraction,
+    message: &str,
+    flag: &str,
+    initial: &str,
+) -> Result<String, EngineError> {
+    match ui.prompt(Prompt::Text {
+        message,
+        flag,
+        initial,
+    })? {
         Answer::Text(t) => Ok(t.trim().to_string()),
         Answer::Choice(_) => Err(wrong_answer()),
     }
 }
 
-fn choose(ui: &mut dyn AuthInteraction, message: &str, options: &[&str], flag: &str) -> Result<usize, EngineError> {
-    match ui.prompt(Prompt::Select { message, options, flag })? {
+fn choose(
+    ui: &mut dyn AuthInteraction,
+    message: &str,
+    options: &[&str],
+    flag: &str,
+) -> Result<usize, EngineError> {
+    match ui.prompt(Prompt::Select {
+        message,
+        options,
+        flag,
+    })? {
         Answer::Choice(i) if i < options.len() => Ok(i),
         _ => Err(wrong_answer()),
     }
@@ -501,7 +760,10 @@ pub enum Chosen {
 enum Picked {
     /// The account to connect or renew; none for the default-named one.
     Account(Option<String>),
-    Rename { from: String, to: String },
+    Rename {
+        from: String,
+        to: String,
+    },
 }
 
 /// What a vendor CLI said of an account, less anything personal.
@@ -557,11 +819,16 @@ impl Connected {
     /// Never the key: where it is kept, or the variable it is read from.
     pub fn summary(&self, added: bool) -> Summary {
         let r = &self.resolved;
-        let key_env = (r.auth == Auth::ApiKey || !r.api_key_env.is_empty()).then(|| r.api_key_env.clone());
+        let key_env =
+            (r.auth == Auth::ApiKey || !r.api_key_env.is_empty()).then(|| r.api_key_env.clone());
         let unset = key_env.is_some() && r.api_key.is_empty();
         let codex = self.definition.tag() == "codex-app-server";
         let what = match harness_of(self.way) {
-            Some(_) => format!("{} on {}", if codex { "Codex" } else { "Claude Code" }, instances::kind_label(self.way.kind)),
+            Some(_) => format!(
+                "{} on {}",
+                if codex { "Codex" } else { "Claude Code" },
+                instances::kind_label(self.way.kind)
+            ),
             None => instances::kind_label(self.definition.tag()).to_string(),
         };
         let mut facts: Vec<String> = vec![what];
@@ -569,13 +836,21 @@ impl Connected {
         match &key_env {
             // A stored key, and where: never the key.
             _ if r.stored.source().is_some() => {
-                let already = if self.stored_key.is_some() { "" } else { "was already " };
+                let already = if self.stored_key.is_some() {
+                    ""
+                } else {
+                    "was already "
+                };
                 facts.push(format!("key {already}{} in gruntas's credentials file (0600), used before any variable", r.stored.source().unwrap_or_default()));
                 if let (crate::keys::Stored::Env(v), true) = (&r.stored, r.api_key.is_empty()) {
-                    notes.push(format!("${v} is not set here — export it before running a prompt"));
+                    notes.push(format!(
+                        "${v} is not set here — export it before running a prompt"
+                    ));
                 }
             }
-            Some(k) if unset => notes.push(format!("${k} is not set here — export it before running a prompt")),
+            Some(k) if unset => notes.push(format!(
+                "${k} is not set here — export it before running a prompt"
+            )),
             Some(k) => facts.push(format!("key from ${k}")),
             None => {}
         }
@@ -598,7 +873,11 @@ impl Connected {
         if self.default_model.is_some() {
             facts.push("your default model now".into());
         }
-        Summary { facts, notes, signed_in_already }
+        Summary {
+            facts,
+            notes,
+            signed_in_already,
+        }
     }
 }
 
@@ -608,7 +887,10 @@ pub enum SignedOut {
     /// gruntas's own OAuth tokens, deleted; `had` whether there were any.
     Tokens { had: bool },
     /// The vendor's own sign-out ran for the account's directory.
-    Vendor { command: &'static str, home: Option<PathBuf> },
+    Vendor {
+        command: &'static str,
+        home: Option<PathBuf>,
+    },
     /// A key gruntas only reads from `var`: unsetting it is the person's.
     Key { var: String },
     /// A stored key, deleted from the credentials file; `var` the variable
@@ -662,7 +944,10 @@ impl Renamed {
         if let Some(m) = &self.default_model {
             notes.push(format!("the default model is {m} now"));
         }
-        notes.push(format!("sessions that ran on {} resume on {}", self.from, self.to));
+        notes.push(format!(
+            "sessions that ran on {} resume on {}",
+            self.from, self.to
+        ));
         if let Some(v) = &self.key_env {
             notes.push(format!("! it still reads its key from ${v}"));
         }
@@ -687,20 +972,38 @@ fn backend_failed(m: impl Into<String>) -> EngineError {
 }
 
 fn clean(s: &Option<String>) -> Option<String> {
-    s.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(String::from)
+    s.as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
 }
 
 /// `NAME` in `OPENAI_NAME_API_KEY`: upper case, anything else an underscore.
 fn env_part(s: &str) -> String {
-    s.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' }).collect()
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 /// An instance's name is the part of `--model` before the model id, and a
 /// named account's directory is made from it, so it cannot hold a `/`, a
 /// `\`, a space or a control character, nor be `.` or `..`.
 fn check_name(name: &str) -> Result<(), EngineError> {
-    if name.is_empty() || name.chars().any(|c| c == '/' || c == '\\' || c.is_whitespace() || c.is_control()) || matches!(name, "." | "..") {
-        return Err(bad_flag(format!("{name:?} cannot name an instance: it is the part of --model before the model id, so no `/`, `\\` or space")));
+    if name.is_empty()
+        || name
+            .chars()
+            .any(|c| c == '/' || c == '\\' || c.is_whitespace() || c.is_control())
+        || matches!(name, "." | "..")
+    {
+        return Err(bad_flag(format!(
+            "{name:?} cannot name an instance: it is the part of --model before the model id, so no `/`, `\\` or space"
+        )));
     }
     Ok(())
 }
@@ -709,7 +1012,10 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
     }
     #[cfg(not(unix))]
     std::fs::create_dir_all(dir)
@@ -731,7 +1037,10 @@ impl ProviderAuth<'_> {
 
     /// The instances config.json defines.
     pub fn definitions(&self) -> Result<InstancesConfig, EngineError> {
-        let mut cfg = instances::from_config_json(&Value::Object(self.raw_config()?)).map_err(|e| EngineError::new("bad_config", format!("{}: {e}", self.config.display())))?;
+        let mut cfg =
+            instances::from_config_json(&Value::Object(self.raw_config()?)).map_err(|e| {
+                EngineError::new("bad_config", format!("{}: {e}", self.config.display()))
+            })?;
         cfg.keys_from = Some(self.credentials.clone());
         Ok(cfg)
     }
@@ -740,14 +1049,19 @@ impl ProviderAuth<'_> {
     /// config.json as it was; replaced by rename, never in place.
     fn write(&self, instance: &str, def: Option<&InstanceKind>) -> Result<(), EngineError> {
         self.edit(|raw| {
-            let all = raw.entry("instances").or_insert_with(|| Value::Object(Map::new()));
+            let all = raw
+                .entry("instances")
+                .or_insert_with(|| Value::Object(Map::new()));
             if !all.is_object() {
                 *all = Value::Object(Map::new());
             }
             let all = all.as_object_mut().expect("an object");
             match def {
                 Some(d) => {
-                    all.insert(instance.into(), serde_json::to_value(d).expect("a definition serializes"));
+                    all.insert(
+                        instance.into(),
+                        serde_json::to_value(d).expect("a definition serializes"),
+                    );
                 }
                 None => {
                     all.remove(instance);
@@ -769,7 +1083,12 @@ impl ProviderAuth<'_> {
     /// module is in the lean build, which links no harness); a change to one
     /// is a change to the other.
     fn edit(&self, edit: impl FnOnce(&mut Map<String, Value>)) -> Result<(), EngineError> {
-        let unwritable = |e: String| EngineError::new("config_unwritable", format!("{}: {e}", self.config.display()));
+        let unwritable = |e: String| {
+            EngineError::new(
+                "config_unwritable",
+                format!("{}: {e}", self.config.display()),
+            )
+        };
         let mut raw = self.raw_config()?;
         edit(&mut raw);
         write_config(&self.config, &raw).map_err(|e| unwritable(e.to_string()))
@@ -782,13 +1101,21 @@ impl ProviderAuth<'_> {
     /// Where a vendor is asked: gruntas's own directory, as `gruntas providers list --check`
     /// asks, never the one gruntas runs in.
     fn probe(&self) -> Result<Probe, EngineError> {
-        readiness::neutral_dir(&self.home()?).map(Probe::at).map_err(|e| EngineError::new("data_dir_unwritable", e))
+        readiness::neutral_dir(&self.home()?)
+            .map(Probe::at)
+            .map_err(|e| EngineError::new("data_dir_unwritable", e))
     }
 
     fn resolve(&self, instance: &str, kind: &InstanceKind) -> Result<Resolved, EngineError> {
-        let cfg = InstancesConfig { instances: [(instance.to_string(), kind.clone())].into(), keys_from: Some(self.credentials.clone()), ..Default::default() };
+        let cfg = InstancesConfig {
+            instances: [(instance.to_string(), kind.clone())].into(),
+            keys_from: Some(self.credentials.clone()),
+            ..Default::default()
+        };
         let reg = Registry::resolve(&cfg, self.env);
-        reg.get(instance).cloned().map_err(|e| EngineError::new("bad_config", e))
+        reg.get(instance)
+            .cloned()
+            .map_err(|e| EngineError::new("bad_config", e))
     }
 
     /// The person's own vendor login this instance runs on, when it does:
@@ -800,18 +1127,33 @@ impl ProviderAuth<'_> {
     /// else `~/.claude` in words when there is no HOME to find it in.
     pub fn own_home(&self, r: &Resolved) -> Option<PathBuf> {
         let b = r.backend.as_ref().filter(|b| b.key.is_none())?;
-        let (var, dot) = if r.kind == "codex-app-server" { ("CODEX_HOME", ".codex") } else { ("CLAUDE_CONFIG_DIR", ".claude") };
+        let (var, dot) = if r.kind == "codex-app-server" {
+            ("CODEX_HOME", ".codex")
+        } else {
+            ("CLAUDE_CONFIG_DIR", ".claude")
+        };
         // The vendor's own directory: the one its variable names, and the
         // one in the home directory, which is still the person's own login
         // for every tool started without that variable.
-        let from_var = Some(self.env(var)).filter(|d| !d.trim().is_empty()).map(PathBuf::from);
-        let in_home = Some(self.env("HOME")).filter(|h| !h.trim().is_empty()).map(|h| PathBuf::from(h).join(dot));
-        let named = if r.kind == "codex-app-server" { "~/.codex" } else { "~/.claude" };
+        let from_var = Some(self.env(var))
+            .filter(|d| !d.trim().is_empty())
+            .map(PathBuf::from);
+        let in_home = Some(self.env("HOME"))
+            .filter(|h| !h.trim().is_empty())
+            .map(|h| PathBuf::from(h).join(dot));
+        let named = if r.kind == "codex-app-server" {
+            "~/.codex"
+        } else {
+            "~/.claude"
+        };
         match &b.config_dir {
             // No directory of its own is always the person's own: with no
             // HOME to name it, the vendor finds it anyway.
             None => Some(from_var.or(in_home).unwrap_or_else(|| PathBuf::from(named))),
-            Some(d) => [from_var, in_home].into_iter().flatten().find(|own| same_dir(d, own)),
+            Some(d) => [from_var, in_home]
+                .into_iter()
+                .flatten()
+                .find(|own| same_dir(d, own)),
         }
     }
 
@@ -819,8 +1161,13 @@ impl ProviderAuth<'_> {
     /// it is the person's own login where it is.
     fn label(&self, r: &Resolved) -> String {
         match (self.own_home(r), r.kind) {
-            (Some(_), "codex-app-server") => format!("{}, your own Codex login", instances::kind_label(r.kind)),
-            (Some(_), _) => format!("{}, your own Claude Code login", instances::kind_label(r.kind)),
+            (Some(_), "codex-app-server") => {
+                format!("{}, your own Codex login", instances::kind_label(r.kind))
+            }
+            (Some(_), _) => format!(
+                "{}, your own Claude Code login",
+                instances::kind_label(r.kind)
+            ),
             (None, _) => instances::account_label(r).to_string(),
         }
     }
@@ -828,7 +1175,9 @@ impl ProviderAuth<'_> {
     /// Whether an instance can run a turn here — the readiness check.
     pub fn status(&self, instance: &str) -> Result<Report, EngineError> {
         let reg = Registry::resolve(&self.definitions()?, self.env);
-        let r = reg.get(instance).map_err(|e| EngineError::new("no_instance", e))?;
+        let r = reg
+            .get(instance)
+            .map_err(|e| EngineError::new("no_instance", e))?;
         Ok(readiness::check(r, &self.credentials, &self.probe()?))
     }
 
@@ -836,7 +1185,13 @@ impl ProviderAuth<'_> {
     /// asked; an instance that exists — defined or built in — renewed the
     /// way it was connected; or `<provider>:<name>`, a new one. With no
     /// target, the vendor is asked too.
-    pub fn request(&self, target: Option<&str>, method: Option<Method>, options: Options, ui: &mut dyn AuthInteraction) -> Result<Request, EngineError> {
+    pub fn request(
+        &self,
+        target: Option<&str>,
+        method: Option<Method>,
+        options: Options,
+        ui: &mut dyn AuthInteraction,
+    ) -> Result<Request, EngineError> {
         match self.choice(target, method, options, false, ui)? {
             Chosen::Connect(req) => Ok(req),
             Chosen::Rename { .. } => unreachable!("renaming is offered only when asked for"),
@@ -845,16 +1200,34 @@ impl ProviderAuth<'_> {
 
     /// `request`, as `gruntas connect` asks it: beside the accounts of the way in
     /// picked is renaming one of them, when one has a name of its own.
-    pub fn request_or_rename(&self, target: Option<&str>, ui: &mut dyn AuthInteraction) -> Result<Chosen, EngineError> {
+    pub fn request_or_rename(
+        &self,
+        target: Option<&str>,
+        ui: &mut dyn AuthInteraction,
+    ) -> Result<Chosen, EngineError> {
         self.choice(target, None, Options::default(), true, ui)
     }
 
-    fn choice(&self, target: Option<&str>, method: Option<Method>, options: Options, offer_rename: bool, ui: &mut dyn AuthInteraction) -> Result<Chosen, EngineError> {
+    fn choice(
+        &self,
+        target: Option<&str>,
+        method: Option<Method>,
+        options: Options,
+        offer_rename: bool,
+        ui: &mut dyn AuthInteraction,
+    ) -> Result<Chosen, EngineError> {
         let target = target.map(str::trim).filter(|t| !t.is_empty());
         let vendor = match target {
             None => {
                 let labels: Vec<&str> = Vendor::ALL.iter().map(|v| v.label()).collect();
-                Some(Vendor::ALL[choose(ui, "Connect which provider?", &labels, "a vendor: `gruntas connect anthropic --method subscription` (or openai, xai, openrouter, openai-compatible)")?])
+                Some(
+                    Vendor::ALL[choose(
+                        ui,
+                        "Connect which provider?",
+                        &labels,
+                        "a vendor: `gruntas connect anthropic --method subscription` (or openai, xai, openrouter, openai-compatible)",
+                    )?],
+                )
             }
             Some(t) => Vendor::parse(t),
         };
@@ -870,22 +1243,37 @@ impl ProviderAuth<'_> {
                 },
                 false => None,
             };
-            return Ok(Chosen::Connect(Request { method: way, instance, options, default: MakeDefault::IfUnset }));
+            return Ok(Chosen::Connect(Request {
+                method: way,
+                instance,
+                options,
+                default: MakeDefault::IfUnset,
+            }));
         }
         let t = target.expect("a target when no vendor was picked");
         let known = Registry::resolve(&self.definitions()?, self.env);
         let found = match known.instances.get(t) {
             Some(r) => way_of(r).map(|m| (m, t.to_string())),
-            None => t.split_once(':').and_then(|(p, _)| by_provider(p, false)).map(|m| (m, t.to_string())),
+            None => t
+                .split_once(':')
+                .and_then(|(p, _)| by_provider(p, false))
+                .map(|m| (m, t.to_string())),
         };
         let Some((way, instance)) = found else {
             return Err(EngineError::new(
                 "bad_argument",
-                format!("{t:?} is not a provider or an instance — connect one of {}, or an instance `gruntas providers list --check` lists", Vendor::ALL.map(Vendor::id).join(", ")),
+                format!(
+                    "{t:?} is not a provider or an instance — connect one of {}, or an instance `gruntas providers list --check` lists",
+                    Vendor::ALL.map(Vendor::id).join(", ")
+                ),
             ));
         };
         if options.name.is_some() {
-            return Err(bad_flag(format!("{instance} is already the instance's whole name — drop --name, or add an account: `gruntas connect {} --method {} --name <new>`", way.vendor.id(), way.method.id())));
+            return Err(bad_flag(format!(
+                "{instance} is already the instance's whole name — drop --name, or add an account: `gruntas connect {} --method {} --name <new>`",
+                way.vendor.id(),
+                way.method.id()
+            )));
         }
         // The device code is the one other way into the same account.
         let way = match method {
@@ -895,7 +1283,12 @@ impl ProviderAuth<'_> {
                 bad_flag(format!("{instance} connects by {} — --method {} would be another instance: `gruntas connect {} --method {}`", way.method.id(), m.id(), way.vendor.id(), m.id()))
             })?,
         };
-        Ok(Chosen::Connect(Request { method: way, instance: Some(instance), options, default: MakeDefault::IfUnset }))
+        Ok(Chosen::Connect(Request {
+            method: way,
+            instance: Some(instance),
+            options,
+            default: MakeDefault::IfUnset,
+        }))
     }
 
     /// The accounts of this way in there are — defined or built in — each
@@ -903,10 +1296,19 @@ impl ProviderAuth<'_> {
     /// `offer_rename`, renaming one too, when one has a name of its own (a
     /// built-in keeps its name). None when there are none yet: the
     /// default-named one is made.
-    fn pick_account(&self, way: &'static MethodInfo, offer_rename: bool, ui: &mut dyn AuthInteraction) -> Result<Picked, EngineError> {
+    fn pick_account(
+        &self,
+        way: &'static MethodInfo,
+        offer_rename: bool,
+        ui: &mut dyn AuthInteraction,
+    ) -> Result<Picked, EngineError> {
         let defs = self.definitions()?;
         let reg = Registry::resolve(&defs, self.env);
-        let mine: Vec<&Resolved> = reg.instances.values().filter(|r| way_of(r).is_some_and(|w| w.provider == way.provider)).collect();
+        let mine: Vec<&Resolved> = reg
+            .instances
+            .values()
+            .filter(|r| way_of(r).is_some_and(|w| w.provider == way.provider))
+            .collect();
         if mine.is_empty() {
             return Ok(Picked::Account(None));
         }
@@ -915,7 +1317,18 @@ impl ProviderAuth<'_> {
             false => Vec::new(),
         };
         let reports = readiness::check_all(&mine, &self.credentials, &self.probe()?);
-        let mut labels: Vec<String> = reports.iter().zip(&mine).map(|(r, i)| format!("{} ({}) — {}, reconnect", r.instance, self.label(i), r.readiness.label())).collect();
+        let mut labels: Vec<String> = reports
+            .iter()
+            .zip(&mine)
+            .map(|(r, i)| {
+                format!(
+                    "{} ({}) — {}, reconnect",
+                    r.instance,
+                    self.label(i),
+                    r.readiness.label()
+                )
+            })
+            .collect();
         labels.push("+ Add account…".into());
         if !renamable.is_empty() {
             labels.push("  Rename an account…".into());
@@ -931,30 +1344,63 @@ impl ProviderAuth<'_> {
                 _ => self.pick_to_rename(&renamable, "Rename which account?", ui)?,
             };
             let to = ask_new_name(ui, &from.name, from.kind)?;
-            return Ok(Picked::Rename { from: from.name.clone(), to });
+            return Ok(Picked::Rename {
+                from: from.name.clone(),
+                to,
+            });
         }
-        let name = ask_text(ui, "Name the new account, e.g. work", "--name, e.g. --name work")?;
+        let name = ask_text(
+            ui,
+            "Name the new account, e.g. work",
+            "--name, e.g. --name work",
+        )?;
         let instance = new_instance(way.provider, &name)?;
-        if let Some(k) = reg.instances.keys().find(|k| k.to_lowercase() == instance.to_lowercase()) {
-            return Err(bad_flag(format!("{k} is connected already — pick it to reconnect it, or give the new account another name")));
+        if let Some(k) = reg
+            .instances
+            .keys()
+            .find(|k| k.to_lowercase() == instance.to_lowercase())
+        {
+            return Err(bad_flag(format!(
+                "{k} is connected already — pick it to reconnect it, or give the new account another name"
+            )));
         }
         Ok(Picked::Account(Some(instance)))
     }
 
     /// The instance `gruntas disconnect` signs out: the one named, else one
     /// picked. Never a guess: with nobody to ask, the instances are listed.
-    pub fn disconnect_target(&self, target: Option<&str>, ui: &mut dyn AuthInteraction) -> Result<String, EngineError> {
+    pub fn disconnect_target(
+        &self,
+        target: Option<&str>,
+        ui: &mut dyn AuthInteraction,
+    ) -> Result<String, EngineError> {
         if let Some(t) = target.map(str::trim).filter(|t| !t.is_empty()) {
             return Ok(t.to_string());
         }
         let reg = Registry::resolve(&self.definitions()?, self.env);
         let names: Vec<&str> = reg.instances.keys().map(String::as_str).collect();
         if !ui.interactive() {
-            return Err(EngineError::new("bad_argument", format!("nobody is at a terminal to pick which instance to disconnect, and this host has {} — name one: `gruntas disconnect <instance>`", names.join(", "))));
+            return Err(EngineError::new(
+                "bad_argument",
+                format!(
+                    "nobody is at a terminal to pick which instance to disconnect, and this host has {} — name one: `gruntas disconnect <instance>`",
+                    names.join(", ")
+                ),
+            ));
         }
-        let labels: Vec<String> = reg.instances.values().map(|r| format!("{} ({})", r.name, self.label(r))).collect();
+        let labels: Vec<String> = reg
+            .instances
+            .values()
+            .map(|r| format!("{} ({})", r.name, self.label(r)))
+            .collect();
         let options: Vec<&str> = labels.iter().map(String::as_str).collect();
-        Ok(names[choose(ui, "Disconnect which instance?", &options, "the instance, e.g. `gruntas disconnect claude:work`")?].to_string())
+        Ok(names[choose(
+            ui,
+            "Disconnect which instance?",
+            &options,
+            "the instance, e.g. `gruntas disconnect claude:work`",
+        )?]
+        .to_string())
     }
 
     /// Whether `from` can be renamed: the instances as they are, and its
@@ -963,12 +1409,23 @@ impl ProviderAuth<'_> {
         let defs = self.definitions()?;
         let known = Registry::resolve(&defs, self.env);
         if built_in(from) {
-            return Err(EngineError::new("built_in", format!("{from} is built in and keeps its name — connect another account by name instead, e.g. `{}`", connect_command(&format!("{from}:<name>"), known.instances.get(from).map_or("", |r| r.kind)))));
+            return Err(EngineError::new(
+                "built_in",
+                format!(
+                    "{from} is built in and keeps its name — connect another account by name instead, e.g. `{}`",
+                    connect_command(
+                        &format!("{from}:<name>"),
+                        known.instances.get(from).map_or("", |r| r.kind)
+                    )
+                ),
+            ));
         }
         let Some(def) = defs.instances.get(from).cloned() else {
             let why = match old_name_of(&known, from, "") {
                 Some(now) => format!("{from} was renamed to {now} already"),
-                None => format!("no instance named {from} is defined — `gruntas providers list` shows them"),
+                None => format!(
+                    "no instance named {from} is defined — `gruntas providers list` shows them"
+                ),
             };
             return Err(EngineError::new("no_instance", why));
         };
@@ -978,7 +1435,12 @@ impl ProviderAuth<'_> {
     /// The instance `rename` renames and the name it gets: each the one
     /// given, else asked — the instance picked from those that can be
     /// renamed. Never a guess: with nobody to ask, they are listed.
-    pub fn rename_target(&self, target: Option<&str>, new: Option<&str>, ui: &mut dyn AuthInteraction) -> Result<(String, String), EngineError> {
+    pub fn rename_target(
+        &self,
+        target: Option<&str>,
+        new: Option<&str>,
+        ui: &mut dyn AuthInteraction,
+    ) -> Result<(String, String), EngineError> {
         let from = match clean(&target.map(String::from)) {
             // One that cannot be renamed is said before its new name is asked.
             Some(t) => {
@@ -990,13 +1452,24 @@ impl ProviderAuth<'_> {
                 let reg = Registry::resolve(&defs, self.env);
                 let mine = renamable_in(&defs, &reg.instances.values().collect::<Vec<_>>());
                 if mine.is_empty() {
-                    return Err(EngineError::new("no_instance", "no account here has a name of its own to change — a built-in one (claude, codex, anthropic…) keeps its name; `gruntas connect <vendor> --name <name>` adds a named one"));
+                    return Err(EngineError::new(
+                        "no_instance",
+                        "no account here has a name of its own to change — a built-in one (claude, codex, anthropic…) keeps its name; `gruntas connect <vendor> --name <name>` adds a named one",
+                    ));
                 }
                 let names: Vec<&str> = mine.iter().map(|r| r.name.as_str()).collect();
                 if !ui.interactive() {
-                    return Err(EngineError::new("bad_argument", format!("nobody is at a terminal to pick which instance to rename — name one of {}: `gruntas providers rename <instance> <new-name>`", names.join(", "))));
+                    return Err(EngineError::new(
+                        "bad_argument",
+                        format!(
+                            "nobody is at a terminal to pick which instance to rename — name one of {}: `gruntas providers rename <instance> <new-name>`",
+                            names.join(", ")
+                        ),
+                    ));
                 }
-                self.pick_to_rename(&mine, "Rename which instance?", ui)?.name.clone()
+                self.pick_to_rename(&mine, "Rename which instance?", ui)?
+                    .name
+                    .clone()
             }
         };
         let new = match clean(&new.map(String::from)) {
@@ -1007,10 +1480,23 @@ impl ProviderAuth<'_> {
     }
 
     /// One of `among` picked to rename, each with its kind in plain words.
-    fn pick_to_rename<'r>(&self, among: &[&'r Resolved], message: &str, ui: &mut dyn AuthInteraction) -> Result<&'r Resolved, EngineError> {
-        let labels: Vec<String> = among.iter().map(|r| format!("{} ({})", r.name, self.label(r))).collect();
+    fn pick_to_rename<'r>(
+        &self,
+        among: &[&'r Resolved],
+        message: &str,
+        ui: &mut dyn AuthInteraction,
+    ) -> Result<&'r Resolved, EngineError> {
+        let labels: Vec<String> = among
+            .iter()
+            .map(|r| format!("{} ({})", r.name, self.label(r)))
+            .collect();
         let options: Vec<&str> = labels.iter().map(String::as_str).collect();
-        Ok(among[choose(ui, message, &options, "the instance, e.g. `gruntas providers rename claude:work claude:personal`")?])
+        Ok(among[choose(
+            ui,
+            message,
+            &options,
+            "the instance, e.g. `gruntas providers rename claude:work claude:personal`",
+        )?])
     }
 
     /// Renames an instance: its definition, its login and stored key in the
@@ -1028,33 +1514,69 @@ impl ProviderAuth<'_> {
     pub fn rename(&self, from: &str, new: &str) -> Result<Renamed, EngineError> {
         let (known, def) = self.renamable(from)?;
         let kind = def.tag();
-        let provider = known.instances.get(from).and_then(way_of).map(|w| w.provider);
+        let provider = known
+            .instances
+            .get(from)
+            .and_then(way_of)
+            .map(|w| w.provider);
         let to = new.trim().to_string();
         check_name(&to)?;
         match provider.filter(|p| *p != "openai-compatible") {
-            Some(p) if to.split_once(':').is_none_or(|(pre, rest)| pre != p || rest.is_empty() || rest.contains(':')) => {
-                let rest = to.rsplit(':').next().filter(|r| !r.is_empty()).unwrap_or("personal");
-                return Err(bad_flag(format!("{to:?} is not a {p} name — give the whole new name, which starts with `{p}:`, e.g. {p}:{rest}")));
+            Some(p)
+                if to.split_once(':').is_none_or(|(pre, rest)| {
+                    pre != p || rest.is_empty() || rest.contains(':')
+                }) =>
+            {
+                let rest = to
+                    .rsplit(':')
+                    .next()
+                    .filter(|r| !r.is_empty())
+                    .unwrap_or("personal");
+                return Err(bad_flag(format!(
+                    "{to:?} is not a {p} name — give the whole new name, which starts with `{p}:`, e.g. {p}:{rest}"
+                )));
             }
-            None if to.contains(':') => return Err(bad_flag(format!("{to:?} cannot name a server: its name is the whole instance name, so no `:`"))),
+            None if to.contains(':') => {
+                return Err(bad_flag(format!(
+                    "{to:?} cannot name a server: its name is the whole instance name, so no `:`"
+                )));
+            }
             _ => {}
         }
         if to == from {
             return Err(bad_flag(format!("{from} is its name already")));
         }
-        if let Some(k) = known.instances.keys().find(|k| *k != from && k.to_lowercase() == to.to_lowercase()) {
-            let why = if *k == to { format!("{to} is connected already") } else { format!("{to} differs from {k}, which is there already, only in case") };
-            return Err(EngineError::new("instance_exists", format!("{why} — give {from} another name")));
+        if let Some(k) = known
+            .instances
+            .keys()
+            .find(|k| *k != from && k.to_lowercase() == to.to_lowercase())
+        {
+            let why = if *k == to {
+                format!("{to} is connected already")
+            } else {
+                format!("{to} differs from {k}, which is there already, only in case")
+            };
+            return Err(EngineError::new(
+                "instance_exists",
+                format!("{why} — give {from} another name"),
+            ));
         }
         // An old name of another instance still leads there: its sessions
         // are that account's. One of this instance's own is its to take back.
         if let Some(other) = old_name_of(&known, &to, from) {
-            return Err(EngineError::new("instance_exists", format!("{to} was {other}'s name, and sessions that ran on it resume there — give {from} another name")));
+            return Err(EngineError::new(
+                "instance_exists",
+                format!(
+                    "{to} was {other}'s name, and sessions that ran on it resume there — give {from} another name"
+                ),
+            ));
         }
         // The login and key first, under the credentials file's lock; moved
         // back if config.json cannot be written, so the two never disagree.
         let store = Store::new(self.credentials.clone());
-        let login = store.rename(from, &to).map_err(|e| EngineError::new("credentials_unwritable", e.message))?;
+        let login = store
+            .rename(from, &to)
+            .map_err(|e| EngineError::new("credentials_unwritable", e.message))?;
         let mut default_model = None;
         let moved = self.edit(|raw| {
             let to = to.as_str();
@@ -1071,7 +1593,11 @@ impl ProviderAuth<'_> {
             {
                 all.insert(to.into(), d);
             }
-            if let Some(m) = raw.get("defaultModel").and_then(Value::as_str).and_then(|m| swap(m, false)) {
+            if let Some(m) = raw
+                .get("defaultModel")
+                .and_then(Value::as_str)
+                .and_then(|m| swap(m, false))
+            {
                 raw.insert("defaultModel".into(), Value::String(m.clone()));
                 default_model = Some(m);
             }
@@ -1083,13 +1609,18 @@ impl ProviderAuth<'_> {
                 }
             }
             if let Some(Value::Object(sub)) = raw.get_mut("subagents")
-                && let Some(s) = sub.get("model").and_then(Value::as_str).and_then(|m| swap(m, false))
+                && let Some(s) = sub
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .and_then(|m| swap(m, false))
             {
                 sub.insert("model".into(), Value::String(s));
             }
             // Every older name of this instance now leads to the new one; a
             // name an instance has is never an old one.
-            let renamed = raw.entry("renamed").or_insert_with(|| Value::Object(Map::new()));
+            let renamed = raw
+                .entry("renamed")
+                .or_insert_with(|| Value::Object(Map::new()));
             if !renamed.is_object() {
                 *renamed = Value::Object(Map::new());
             }
@@ -1117,9 +1648,23 @@ impl ProviderAuth<'_> {
         }
         crate::keys::forget();
         // A variable made from the old name, which it still reads.
-        let var = known.instances.get(from).map(|r| r.api_key_env.clone()).unwrap_or_default();
-        let key_env = provider.and_then(|p| from.strip_prefix(p)?.strip_prefix(':')).filter(|n| var == derived_key_env(provider.unwrap_or_default(), n)).map(|_| var);
-        Ok(Renamed { from: from.into(), to, kind, login, default_model, key_env })
+        let var = known
+            .instances
+            .get(from)
+            .map(|r| r.api_key_env.clone())
+            .unwrap_or_default();
+        let key_env = provider
+            .and_then(|p| from.strip_prefix(p)?.strip_prefix(':'))
+            .filter(|n| var == derived_key_env(provider.unwrap_or_default(), n))
+            .map(|_| var);
+        Ok(Renamed {
+            from: from.into(),
+            to,
+            kind,
+            login,
+            default_model,
+            key_env,
+        })
     }
 
     /// D3: the Claude Code or Codex account a key's native definition is,
@@ -1127,22 +1672,46 @@ impl ProviderAuth<'_> {
     /// Any other definition (no `harness`) as it is.
     /// One there already keeps what gruntas does not make of a key: a
     /// `binary`, more `env`, `-c` args of its own.
-    fn as_account(&self, instance: &str, native: InstanceKind, harness: Option<&str>, had: Option<&InstanceKind>, stores: bool) -> Result<InstanceKind, EngineError> {
+    fn as_account(
+        &self,
+        instance: &str,
+        native: InstanceKind,
+        harness: Option<&str>,
+        had: Option<&InstanceKind>,
+        stores: bool,
+    ) -> Result<InstanceKind, EngineError> {
         if harness.is_none() {
             return Ok(native);
         }
         let had = had.filter(|d| harness == Some(d.tag()));
         let dir = match had.and_then(dir_of) {
             Some(d) => d,
-            None => self.home()?.join(gruntas_api::home::ACCOUNTS).join(instance.replace(':', "-")).display().to_string(),
+            None => self
+                .home()?
+                .join(gruntas_api::home::ACCOUNTS)
+                .join(instance.replace(':', "-"))
+                .display()
+                .to_string(),
         };
-        let made = to_harness(&native, &self.resolve(instance, &native)?, dir, stores).expect("a way in by key is a native kind");
+        let made = to_harness(&native, &self.resolve(instance, &native)?, dir, stores)
+            .expect("a way in by key is a native kind");
         let Some(had) = had else { return Ok(made) };
         let mut merged = serde_json::to_value(had).expect("a definition serializes");
-        let (Some(m), Value::Object(new)) = (merged.as_object_mut(), serde_json::to_value(&made).expect("a definition serializes")) else { return Ok(made) };
+        let (Some(m), Value::Object(new)) = (
+            merged.as_object_mut(),
+            serde_json::to_value(&made).expect("a definition serializes"),
+        ) else {
+            return Ok(made);
+        };
         // gruntas's own `-c` pairs and gateway are made again; the person's
         // args, in their order, and other variables are kept.
-        let own = |a: &Value| a.as_str().is_some_and(|a| a.starts_with("model_providers.krowk-") || a.starts_with("model_provider=") || a.starts_with("model="));
+        let own = |a: &Value| {
+            a.as_str().is_some_and(|a| {
+                a.starts_with("model_providers.krowk-")
+                    || a.starts_with("model_provider=")
+                    || a.starts_with("model=")
+            })
+        };
         let mut kept: Vec<Value> = Vec::new();
         if let Some(Value::Array(a)) = m.remove("args") {
             let mut at = a.into_iter().peekable();
@@ -1175,12 +1744,17 @@ impl ProviderAuth<'_> {
         if !kept.is_empty() && !m.contains_key("args") {
             m.insert("args".into(), Value::Array(kept));
         }
-        serde_json::from_value(merged).map_err(|e| EngineError::new("bad_config", format!("{instance}: {e}")))
+        serde_json::from_value(merged)
+            .map_err(|e| EngineError::new("bad_config", format!("{instance}: {e}")))
     }
 
     /// Connects: writes the definition — after the sign-in, which must
     /// succeed first — or renews the login of the one there is.
-    pub fn connect(&self, req: &Request, ui: &mut dyn AuthInteraction) -> Result<Connected, EngineError> {
+    pub fn connect(
+        &self,
+        req: &Request,
+        ui: &mut dyn AuthInteraction,
+    ) -> Result<Connected, EngineError> {
         let way = req.method;
         if way.kind == "xai-oauth" {
             return Err(no_direct_models());
@@ -1192,7 +1766,14 @@ impl ProviderAuth<'_> {
         let instance = match (&req.instance, &name, provider) {
             (Some(i), _, _) => i.clone(),
             (None, Some(n), p) => new_instance(p, n)?,
-            (None, None, "openai-compatible") => new_instance(provider, &ask_text(ui, "Name this server's instance (the part of --model before the model id), e.g. local", "--name, e.g. --name local")?)?,
+            (None, None, "openai-compatible") => new_instance(
+                provider,
+                &ask_text(
+                    ui,
+                    "Name this server's instance (the part of --model before the model id), e.g. local",
+                    "--name, e.g. --name local",
+                )?,
+            )?,
             (None, None, p) => p.to_string(),
         };
         check_name(&instance)?;
@@ -1205,21 +1786,34 @@ impl ProviderAuth<'_> {
         let home = self.env("HOME");
         let config_dir = match clean(&o.config_dir).map(|d| match d.strip_prefix('~') {
             Some(rest) if rest.is_empty() || rest.starts_with('/') => match home.trim() {
-                "" => Err(bad_flag(format!("--config-dir {d}: HOME is not set, so `~` names nothing — give the whole path"))),
+                "" => Err(bad_flag(format!(
+                    "--config-dir {d}: HOME is not set, so `~` names nothing — give the whole path"
+                ))),
                 h => Ok(match h.trim_end_matches('/') {
                     "" => format!("/{}", rest.trim_start_matches('/')),
                     h => format!("{h}{rest}"),
                 }),
             },
             // `~user` and the like are the shell's to expand, not gruntas's.
-            Some(_) => Err(bad_flag(format!("--config-dir {d}: gruntas expands only a leading `~/` — give the whole path"))),
+            Some(_) => Err(bad_flag(format!(
+                "--config-dir {d}: gruntas expands only a leading `~/` — give the whole path"
+            ))),
             None => Ok(d),
         }) {
-            Some(d) => Some(normalised(&std::path::absolute(&d?).map_err(|e| bad_flag(format!("--config-dir: {e}")))?).display().to_string()),
+            Some(d) => Some(
+                normalised(
+                    &std::path::absolute(&d?)
+                        .map_err(|e| bad_flag(format!("--config-dir: {e}")))?,
+                )
+                .display()
+                .to_string(),
+            ),
             None => None,
         };
         if !backend && (o.binary.is_some() || o.config_dir.is_some()) {
-            return Err(bad_flag("`--binary` and `--config-dir` describe a Claude Code or Codex account — `gruntas connect anthropic --method subscription --name work --config-dir …`, or openai"));
+            return Err(bad_flag(
+                "`--binary` and `--config-dir` describe a Claude Code or Codex account — `gruntas connect anthropic --method subscription --name work --config-dir …`, or openai",
+            ));
         }
         let existing = self.definitions()?;
         let renewed = existing.instances.contains_key(&instance);
@@ -1230,28 +1824,53 @@ impl ProviderAuth<'_> {
         let known = Registry::resolve(&existing, self.env);
         match known.instances.get(&instance) {
             Some(r) if way_of(r).is_none_or(|w| w.provider != provider) => {
-                return Err(EngineError::new("instance_exists", format!("{instance} is already {} ({}) — give this one another --name", r.kind, instances::account_label(r))));
+                return Err(EngineError::new(
+                    "instance_exists",
+                    format!(
+                        "{instance} is already {} ({}) — give this one another --name",
+                        r.kind,
+                        instances::account_label(r)
+                    ),
+                ));
             }
             Some(_) => {}
             None => {
                 if req.instance.is_some() {
                     // `gruntas connect claude:work` of one not made yet.
-                    let rest = instance.strip_prefix(provider).and_then(|r| r.strip_prefix(':')).unwrap_or(&instance);
+                    let rest = instance
+                        .strip_prefix(provider)
+                        .and_then(|r| r.strip_prefix(':'))
+                        .unwrap_or(&instance);
                     new_instance(provider, rest)?;
                 }
-                if let Some(k) = known.instances.keys().find(|k| k.to_lowercase() == instance.to_lowercase()) {
-                    return Err(bad_flag(format!("{instance} differs from {k}, which is there already, only in case — reconnect {k}, or give this one another --name")));
+                if let Some(k) = known
+                    .instances
+                    .keys()
+                    .find(|k| k.to_lowercase() == instance.to_lowercase())
+                {
+                    return Err(bad_flag(format!(
+                        "{instance} differs from {k}, which is there already, only in case — reconnect {k}, or give this one another --name"
+                    )));
                 }
                 // A name an instance was renamed from leads to it still:
                 // sessions that ran on it are that account's.
                 if let Some(other) = old_name_of(&known, &instance, "") {
-                    return Err(EngineError::new("instance_exists", format!("{instance} was renamed to {other}, and sessions that ran on it resume there — reconnect {other}, or give this one another --name")));
+                    return Err(EngineError::new(
+                        "instance_exists",
+                        format!(
+                            "{instance} was renamed to {other}, and sessions that ran on it resume there — reconnect {other}, or give this one another --name"
+                        ),
+                    ));
                 }
             }
         }
         // The name after the provider: what a new profile's variable and
         // directory are made from.
-        let named = instance.strip_prefix(provider).and_then(|r| r.strip_prefix(':')).map(String::from).or_else(|| (instance != provider).then(|| instance.clone()));
+        let named = instance
+            .strip_prefix(provider)
+            .and_then(|r| r.strip_prefix(':'))
+            .map(String::from)
+            .or_else(|| (instance != provider).then(|| instance.clone()));
         // A new named profile of a provider reads its own variable, so two
         // never share a key by accident; one that exists keeps its own.
         let key_env = clean(&o.api_key_env).or_else(|| match (&named, provider) {
@@ -1264,25 +1883,64 @@ impl ProviderAuth<'_> {
         // `MY_WORK`: two instances would share a key by accident.
         if clean(&o.api_key_env).is_none()
             && let Some(var) = &key_env
-            && let Some(other) = known.instances.values().find(|r| r.name != instance && (r.api_key_env == *var || r.stored == crate::keys::Stored::Env(var.clone())))
+            && let Some(other) = known.instances.values().find(|r| {
+                r.name != instance
+                    && (r.api_key_env == *var || r.stored == crate::keys::Stored::Env(var.clone()))
+            })
         {
-            return Err(bad_flag(format!("{instance} would read its key from ${var}, which {} reads already — name another with --api-key-env", other.name)));
+            return Err(bad_flag(format!(
+                "{instance} would read its key from ${var}, which {} reads already — name another with --api-key-env",
+                other.name
+            )));
         }
         let base_url = clean(&o.base_url);
         let base_url = match (provider, base_url) {
-            ("openai-compatible", None) if !existing.instances.contains_key(&instance) => Some(ask_text(ui, "The server's base URL, e.g. http://127.0.0.1:11434/v1", "--base-url, e.g. --base-url http://127.0.0.1:11434/v1")?).filter(|u| !u.is_empty()),
+            ("openai-compatible", None) if !existing.instances.contains_key(&instance) => {
+                Some(ask_text(
+                    ui,
+                    "The server's base URL, e.g. http://127.0.0.1:11434/v1",
+                    "--base-url, e.g. --base-url http://127.0.0.1:11434/v1",
+                )?)
+                .filter(|u| !u.is_empty())
+            }
             (_, b) => b,
         };
         let base_given = base_url.is_some();
         let kind = match provider {
-            "anthropic" => InstanceKind::AnthropicApi { api_key_env: key_env, base_url, thinking: None, max_tokens: None, effort: None },
-            "openai" => InstanceKind::OpenaiApi { api_key_env: key_env, base_url, wire_api: None, effort: None },
-            "xai" => InstanceKind::XaiApi { api_key_env: key_env, base_url, effort: None },
-            "openrouter" => InstanceKind::OpenrouterApi { api_key_env: key_env, base_url, effort: None },
+            "anthropic" => InstanceKind::AnthropicApi {
+                api_key_env: key_env,
+                base_url,
+                thinking: None,
+                max_tokens: None,
+                effort: None,
+            },
+            "openai" => InstanceKind::OpenaiApi {
+                api_key_env: key_env,
+                base_url,
+                wire_api: None,
+                effort: None,
+            },
+            "xai" => InstanceKind::XaiApi {
+                api_key_env: key_env,
+                base_url,
+                effort: None,
+            },
+            "openrouter" => InstanceKind::OpenrouterApi {
+                api_key_env: key_env,
+                base_url,
+                effort: None,
+            },
             // An existing server keeps its base URL: a placeholder here is
             // replaced by the merge below.
             "openai-compatible" => InstanceKind::OpenaiCompatible {
-                base_url: base_url.clone().or_else(|| renewed.then(String::new)).ok_or_else(|| bad_flag("openai-compatible needs --base-url, e.g. http://127.0.0.1:11434/v1"))?,
+                base_url: base_url
+                    .clone()
+                    .or_else(|| renewed.then(String::new))
+                    .ok_or_else(|| {
+                        bad_flag(
+                            "openai-compatible needs --base-url, e.g. http://127.0.0.1:11434/v1",
+                        )
+                    })?,
                 api_key_env: key_env,
                 provider: None,
                 wire_api: None,
@@ -1297,7 +1955,10 @@ impl ProviderAuth<'_> {
             "claude" => InstanceKind::ClaudeCode {
                 binary: clean(&o.binary),
                 config_dir: config_dir.clone(),
-                env: base_url.clone().map(|u| [("ANTHROPIC_BASE_URL".to_string(), u)].into()).unwrap_or_default(),
+                env: base_url
+                    .clone()
+                    .map(|u| [("ANTHROPIC_BASE_URL".to_string(), u)].into())
+                    .unwrap_or_default(),
                 args: Vec::new(),
                 api_key_env: key_env,
                 effort: None,
@@ -1309,7 +1970,10 @@ impl ProviderAuth<'_> {
             "codex" => InstanceKind::CodexAppServer {
                 binary: clean(&o.binary),
                 codex_home: config_dir.clone(),
-                env: base_url.clone().map(|u| [("OPENAI_BASE_URL".to_string(), u)].into()).unwrap_or_default(),
+                env: base_url
+                    .clone()
+                    .map(|u| [("OPENAI_BASE_URL".to_string(), u)].into())
+                    .unwrap_or_default(),
                 args: Vec::new(),
                 api_key_env: key_env,
                 effort: None,
@@ -1323,7 +1987,13 @@ impl ProviderAuth<'_> {
         // the rest — an issuer, a pinned wire API — are kept.
         let kind = match old.as_ref() {
             Some(old) if old.tag() != kind.tag() => {
-                return Err(EngineError::new("instance_exists", format!("{instance} is already defined as {} — disconnect it first with `gruntas disconnect {instance} --remove`", old.tag())));
+                return Err(EngineError::new(
+                    "instance_exists",
+                    format!(
+                        "{instance} is already defined as {} — disconnect it first with `gruntas disconnect {instance} --remove`",
+                        old.tag()
+                    ),
+                ));
             }
             Some(old) => {
                 let mut merged = serde_json::to_value(old).expect("a definition serializes");
@@ -1336,21 +2006,30 @@ impl ProviderAuth<'_> {
                         // `env` is merged by key: a base URL given does not
                         // take the definition's other variables with it.
                         match (m.get_mut(&k), v) {
-                            (Some(Value::Object(old)), Value::Object(v)) if k == "env" => old.extend(v),
+                            (Some(Value::Object(old)), Value::Object(v)) if k == "env" => {
+                                old.extend(v)
+                            }
                             (_, v) => {
                                 m.insert(k, v);
                             }
                         }
                     }
                 }
-                serde_json::from_value(merged).map_err(|e| EngineError::new("bad_config", format!("{instance}: {e}")))?
+                serde_json::from_value(merged)
+                    .map_err(|e| EngineError::new("bad_config", format!("{instance}: {e}")))?
             }
             None => kind,
         };
 
         let stored_key = self.key_to_store(&instance, &kind, provider, o, ui)?;
 
-        let kind = self.as_account(&instance, kind, harness, existing.instances.get(&instance), stored_key.is_some())?;
+        let kind = self.as_account(
+            &instance,
+            kind,
+            harness,
+            existing.instances.get(&instance),
+            stored_key.is_some(),
+        )?;
 
         // A new named account gets a directory of its own in gruntas's home,
         // `accounts/<name>`; the unnamed one is the vendor as the person
@@ -1358,33 +2037,78 @@ impl ProviderAuth<'_> {
         let account = || -> Result<Option<String>, EngineError> {
             Ok(match renewed || named.is_none() {
                 true => None,
-                false => Some(self.home()?.join(gruntas_api::home::ACCOUNTS).join(instance.replace(':', "-")).display().to_string()),
+                false => Some(
+                    self.home()?
+                        .join(gruntas_api::home::ACCOUNTS)
+                        .join(instance.replace(':', "-"))
+                        .display()
+                        .to_string(),
+                ),
             })
         };
         let mut vendor = None;
         let kind = match kind {
-            InstanceKind::ClaudeCode { binary, config_dir, env, args, api_key_env, effort } => {
+            InstanceKind::ClaudeCode {
+                binary,
+                config_dir,
+                env,
+                args,
+                api_key_env,
+                effort,
+            } => {
                 let config_dir = match config_dir {
                     Some(d) => Some(d),
                     None => account()?,
                 };
                 if !renewed || o.config_dir.is_some() {
-                    self.dir_free(&instance, config_dir.as_deref(), &known, ("CLAUDE_CONFIG_DIR", ".claude"))?;
+                    self.dir_free(
+                        &instance,
+                        config_dir.as_deref(),
+                        &known,
+                        ("CLAUDE_CONFIG_DIR", ".claude"),
+                    )?;
                 }
-                let kind = InstanceKind::ClaudeCode { binary, config_dir, env, args, api_key_env, effort };
+                let kind = InstanceKind::ClaudeCode {
+                    binary,
+                    config_dir,
+                    env,
+                    args,
+                    api_key_env,
+                    effort,
+                };
                 vendor = Some(self.sign_in_claude(&instance, &kind, ui)?);
                 kind
             }
-            InstanceKind::CodexAppServer { binary, codex_home, env, args, api_key_env, effort } => {
+            InstanceKind::CodexAppServer {
+                binary,
+                codex_home,
+                env,
+                args,
+                api_key_env,
+                effort,
+            } => {
                 let codex_home = match codex_home {
                     Some(d) => Some(d),
                     None => account()?,
                 };
                 if !renewed || o.config_dir.is_some() {
-                    self.dir_free(&instance, codex_home.as_deref(), &known, ("CODEX_HOME", ".codex"))?;
+                    self.dir_free(
+                        &instance,
+                        codex_home.as_deref(),
+                        &known,
+                        ("CODEX_HOME", ".codex"),
+                    )?;
                 }
-                let kind = InstanceKind::CodexAppServer { binary, codex_home, env, args, api_key_env, effort };
-                vendor = Some(self.sign_in_codex(&instance, &kind, way.method == Method::Device, ui)?);
+                let kind = InstanceKind::CodexAppServer {
+                    binary,
+                    codex_home,
+                    env,
+                    args,
+                    api_key_env,
+                    effort,
+                };
+                vendor =
+                    Some(self.sign_in_codex(&instance, &kind, way.method == Method::Device, ui)?);
                 kind
             }
             k => k,
@@ -1394,7 +2118,9 @@ impl ProviderAuth<'_> {
         // taken away again if the definition cannot be written.
         let store = Store::new(self.credentials.clone());
         if let Some(k) = &stored_key {
-            store.save_key(&instance, k).map_err(|e| EngineError::new("credentials_unwritable", e.message))?;
+            store
+                .save_key(&instance, k)
+                .map_err(|e| EngineError::new("credentials_unwritable", e.message))?;
         }
         if let Err(e) = self.write(&instance, Some(&kind)) {
             if stored_key.is_some() {
@@ -1405,9 +2131,16 @@ impl ProviderAuth<'_> {
         readiness::forget(&instance);
         // The first connection is the default: `defaultModel` is set when
         // config.json has none, and replaced only when asked.
-        let unset = !self.raw_config()?.get("defaultModel").and_then(Value::as_str).is_some_and(|m| !m.trim().is_empty());
-        let wanted = req.default == MakeDefault::Always || (req.default == MakeDefault::IfUnset && unset);
-        let default_model = default_model(way.kind).filter(|_| wanted).map(|m| format!("{instance}/{m}"));
+        let unset = !self
+            .raw_config()?
+            .get("defaultModel")
+            .and_then(Value::as_str)
+            .is_some_and(|m| !m.trim().is_empty());
+        let wanted =
+            req.default == MakeDefault::Always || (req.default == MakeDefault::IfUnset && unset);
+        let default_model = default_model(way.kind)
+            .filter(|_| wanted)
+            .map(|m| format!("{instance}/{m}"));
         if let Some(m) = &default_model {
             self.edit(|raw| {
                 raw.insert("defaultModel".into(), Value::String(m.clone()));
@@ -1415,7 +2148,16 @@ impl ProviderAuth<'_> {
         }
         let resolved = self.resolve(&instance, &kind)?;
         let stored_key = stored_key.map(|k| k.source());
-        Ok(Connected { instance, definition: kind, resolved, renewed, vendor, default_model, stored_key, way })
+        Ok(Connected {
+            instance,
+            definition: kind,
+            resolved,
+            renewed,
+            vendor,
+            default_model,
+            stored_key,
+            way,
+        })
     }
 
     /// The key a way in by API key stores, if any: the one given, else —
@@ -1423,22 +2165,51 @@ impl ProviderAuth<'_> {
     /// referenced at the prompt; Enter alone stores none, and the key is
     /// read from the environment as before. A command is run now, and one
     /// that fails stores nothing.
-    fn key_to_store(&self, instance: &str, kind: &InstanceKind, provider: &str, o: &Options, ui: &mut dyn AuthInteraction) -> Result<Option<crate::keys::KeyRef>, EngineError> {
-        let api = matches!(provider, "anthropic" | "openai" | "xai" | "openrouter" | "openai-compatible");
+    fn key_to_store(
+        &self,
+        instance: &str,
+        kind: &InstanceKind,
+        provider: &str,
+        o: &Options,
+        ui: &mut dyn AuthInteraction,
+    ) -> Result<Option<crate::keys::KeyRef>, EngineError> {
+        let api = matches!(
+            provider,
+            "anthropic" | "openai" | "xai" | "openrouter" | "openai-compatible"
+        );
         // A stored key is used before any variable: naming one while it is
         // there would print success and change nothing.
-        if api && o.key.is_none() && o.api_key_env.is_some() && self.resolve(instance, kind)?.stored != crate::keys::Stored::No {
-            return Err(bad_flag(format!("{instance} has a stored key, which is used before any variable — `gruntas disconnect {instance}` first, then connect it with --api-key-env")));
+        if api
+            && o.key.is_none()
+            && o.api_key_env.is_some()
+            && self.resolve(instance, kind)?.stored != crate::keys::Stored::No
+        {
+            return Err(bad_flag(format!(
+                "{instance} has a stored key, which is used before any variable — `gruntas disconnect {instance}` first, then connect it with --api-key-env"
+            )));
         }
         let key = match &o.key {
-            Some(_) if !api => return Err(bad_flag("--key-stdin and --key-ref store an API key — a subscription signs in by its own login")),
+            Some(_) if !api => {
+                return Err(bad_flag(
+                    "--key-stdin and --key-ref store an API key — a subscription signs in by its own login",
+                ));
+            }
             Some(k) => k.clone(),
             None if !api || o.api_key_env.is_some() || !ui.interactive() => return Ok(None),
             None => {
                 let var = self.resolve(instance, kind)?.api_key_env;
-                let otherwise = if var.is_empty() { "none is sent".to_string() } else { format!("it is read from ${var}") };
-                let message = format!("Paste a key, or reference one ($VAR or !command) — Enter alone and {otherwise}");
-                let said = match ui.prompt(Prompt::Secret { message: &message, flag: "--key-stdin, or --key-ref '$VAR' or '!command'" })? {
+                let otherwise = if var.is_empty() {
+                    "none is sent".to_string()
+                } else {
+                    format!("it is read from ${var}")
+                };
+                let message = format!(
+                    "Paste a key, or reference one ($VAR or !command) — Enter alone and {otherwise}"
+                );
+                let said = match ui.prompt(Prompt::Secret {
+                    message: &message,
+                    flag: "--key-stdin, or --key-ref '$VAR' or '!command'",
+                })? {
                     Answer::Text(t) => t,
                     Answer::Choice(_) => return Err(wrong_answer()),
                 };
@@ -1458,7 +2229,15 @@ impl ProviderAuth<'_> {
             // this process's answer from then on.
             crate::keys::forget();
             let at = if ui.interactive() { Some(ui) } else { None };
-            crate::keys::run(instance, c, dir, at).map_err(|why| undo(&made, EngineError::new("not_authenticated", format!("{why}, so {instance} was not connected and nothing was written"))))?;
+            crate::keys::run(instance, c, dir, at).map_err(|why| {
+                undo(
+                    &made,
+                    EngineError::new(
+                        "not_authenticated",
+                        format!("{why}, so {instance} was not connected and nothing was written"),
+                    ),
+                )
+            })?;
         }
         Ok(Some(key))
     }
@@ -1473,20 +2252,46 @@ impl ProviderAuth<'_> {
     /// The vendor's own directories — the one its variable names and the one
     /// in the home directory (`own`) — are the person's own login whichever
     /// the built-in runs on, so neither is ever a new account's.
-    fn dir_free(&self, instance: &str, dir: Option<&str>, known: &Registry, own: (&str, &str)) -> Result<(), EngineError> {
+    fn dir_free(
+        &self,
+        instance: &str,
+        dir: Option<&str>,
+        known: &Registry,
+        own: (&str, &str),
+    ) -> Result<(), EngineError> {
         let Some(dir) = dir else { return Ok(()) };
-        let taken = known.instances.values().find(|r| r.name != instance && r.backend.as_ref().and_then(|b| b.home.as_deref()).is_some_and(|h| same_dir(h, Path::new(dir))));
+        let taken = known.instances.values().find(|r| {
+            r.name != instance
+                && r.backend
+                    .as_ref()
+                    .and_then(|b| b.home.as_deref())
+                    .is_some_and(|h| same_dir(h, Path::new(dir)))
+        });
         if let Some(other) = taken {
-            return Err(bad_flag(format!("{dir} is {}'s directory already — one login cannot be two accounts; give this one another --name or --config-dir", other.name)));
+            return Err(bad_flag(format!(
+                "{dir} is {}'s directory already — one login cannot be two accounts; give this one another --name or --config-dir",
+                other.name
+            )));
         }
         let (var, dot) = own;
-        let from_var = Some(self.env(var)).filter(|d| !d.trim().is_empty()).map(PathBuf::from);
-        let in_home = Some(self.env("HOME")).filter(|h| !h.trim().is_empty()).map(|h| PathBuf::from(h).join(dot));
+        let from_var = Some(self.env(var))
+            .filter(|d| !d.trim().is_empty())
+            .map(PathBuf::from);
+        let in_home = Some(self.env("HOME"))
+            .filter(|h| !h.trim().is_empty())
+            .map(|h| PathBuf::from(h).join(dot));
         // Only the built-in itself runs on it; a defined account renewed onto
         // it would be one login, two accounts, as a new one would.
         let built_in = instances::implicit().iter().any(|(n, _)| *n == instance);
-        if !built_in && [from_var, in_home].into_iter().flatten().any(|o| same_dir(&o, Path::new(dir))) {
-            return Err(bad_flag(format!("{dir} is your own login's directory — one login cannot be two accounts; give this one another --config-dir")));
+        if !built_in
+            && [from_var, in_home]
+                .into_iter()
+                .flatten()
+                .any(|o| same_dir(&o, Path::new(dir)))
+        {
+            return Err(bad_flag(format!(
+                "{dir} is your own login's directory — one login cannot be two accounts; give this one another --config-dir"
+            )));
         }
         Ok(())
     }
@@ -1498,26 +2303,62 @@ impl ProviderAuth<'_> {
     /// instance — a router (a base URL in its env) or a Console key — runs
     /// on that key, which gruntas reads and hands the process, so no login is
     /// run for it. A failure removes a directory this made.
-    fn sign_in_claude(&self, instance: &str, kind: &InstanceKind, ui: &mut dyn AuthInteraction) -> Result<VendorLogin, EngineError> {
-        let backend = self.resolve(instance, kind)?.backend.expect("a claude-code instance has a backend");
+    fn sign_in_claude(
+        &self,
+        instance: &str,
+        kind: &InstanceKind,
+        ui: &mut dyn AuthInteraction,
+    ) -> Result<VendorLogin, EngineError> {
+        let backend = self
+            .resolve(instance, kind)?
+            .backend
+            .expect("a claude-code instance has a backend");
         if backend.path.is_none() {
-            return Err(EngineError::new("backend_not_found", format!("{} was not found — install Claude Code (https://claude.com/claude-code), or name the binary with --binary", backend.binary)));
+            return Err(EngineError::new(
+                "backend_not_found",
+                format!(
+                    "{} was not found — install Claude Code (https://claude.com/claude-code), or name the binary with --binary",
+                    backend.binary
+                ),
+            ));
         }
         absolute_home(instance, &backend)?;
         let probe = self.probe()?;
         let made = made_dir(backend.config_dir.as_deref())?;
         let undo = |e: EngineError| undo(&made, e);
         let status = claude_auth::status(&backend, &probe).map_err(|e| undo(backend_failed(e)))?;
-        if status.logged_in || backend.env.contains_key("ANTHROPIC_BASE_URL") || backend.key.is_some() {
-            return Ok(VendorLogin { logged_in: status.logged_in, describe: status.describe(), ran: false, shared: Vec::new() });
+        if status.logged_in
+            || backend.env.contains_key("ANTHROPIC_BASE_URL")
+            || backend.key.is_some()
+        {
+            return Ok(VendorLogin {
+                logged_in: status.logged_in,
+                describe: status.describe(),
+                ran: false,
+                shared: Vec::new(),
+            });
         }
-        ui.notify(Notice::Info(&format!("Signing in to Claude Code as {instance} — Claude's own login follows.")));
-        let exit = ui.terminal(&mut || claude_auth::login(&backend, &probe.dir)).map_err(|e| undo(backend_failed(e)))?;
+        ui.notify(Notice::Info(&format!(
+            "Signing in to Claude Code as {instance} — Claude's own login follows."
+        )));
+        let exit = ui
+            .terminal(&mut || claude_auth::login(&backend, &probe.dir))
+            .map_err(|e| undo(backend_failed(e)))?;
         let status = claude_auth::status(&backend, &probe).map_err(|e| undo(backend_failed(e)))?;
         if !status.logged_in {
-            return Err(undo(not_signed_in("claude auth login", exit, instance, kind)));
+            return Err(undo(not_signed_in(
+                "claude auth login",
+                exit,
+                instance,
+                kind,
+            )));
         }
-        Ok(VendorLogin { logged_in: true, describe: status.describe(), ran: true, shared: Vec::new() })
+        Ok(VendorLogin {
+            logged_in: true,
+            describe: status.describe(),
+            ran: true,
+            shared: Vec::new(),
+        })
     }
 
     /// R-INST-2, with `codex login`: a Codex account is signed in by Codex.
@@ -1528,10 +2369,25 @@ impl ProviderAuth<'_> {
     /// — `--device-auth` for the device code; then status is asked again. A
     /// keyed instance — a router — runs on its key, so no login is run for
     /// it. A failure removes a home this made.
-    fn sign_in_codex(&self, instance: &str, kind: &InstanceKind, device: bool, ui: &mut dyn AuthInteraction) -> Result<VendorLogin, EngineError> {
-        let backend = self.resolve(instance, kind)?.backend.expect("a codex instance has a backend");
+    fn sign_in_codex(
+        &self,
+        instance: &str,
+        kind: &InstanceKind,
+        device: bool,
+        ui: &mut dyn AuthInteraction,
+    ) -> Result<VendorLogin, EngineError> {
+        let backend = self
+            .resolve(instance, kind)?
+            .backend
+            .expect("a codex instance has a backend");
         if backend.path.is_none() {
-            return Err(EngineError::new("backend_not_found", format!("{} was not found — install Codex (https://developers.openai.com/codex), or name the binary with --binary", backend.binary)));
+            return Err(EngineError::new(
+                "backend_not_found",
+                format!(
+                    "{} was not found — install Codex (https://developers.openai.com/codex), or name the binary with --binary",
+                    backend.binary
+                ),
+            ));
         }
         absolute_home(instance, &backend)?;
         let probe = self.probe()?;
@@ -1539,7 +2395,11 @@ impl ProviderAuth<'_> {
         // A home that was there is linked like any other — Codex is asked
         // with the person's own config, as a turn and `gruntas providers list --check` ask it —
         // and a failed sign-in takes away the links it added, and only those.
-        let before = backend.config_dir.as_deref().filter(|_| made.is_none()).map(entries);
+        let before = backend
+            .config_dir
+            .as_deref()
+            .filter(|_| made.is_none())
+            .map(entries);
         let undo = |e: EngineError| {
             if let (Some(dir), Some(before)) = (backend.config_dir.as_deref(), &before) {
                 unlink_new(dir, before);
@@ -1547,22 +2407,50 @@ impl ProviderAuth<'_> {
             undo(&made, e)
         };
         // The person's own Codex home: what a new account's home shares.
-        let own = Some(self.env("CODEX_HOME")).filter(|d| !d.trim().is_empty()).map(PathBuf::from).or_else(|| Some(self.env("HOME")).filter(|h| !h.trim().is_empty()).map(|h| PathBuf::from(h).join(".codex")));
+        let own = Some(self.env("CODEX_HOME"))
+            .filter(|d| !d.trim().is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                Some(self.env("HOME"))
+                    .filter(|h| !h.trim().is_empty())
+                    .map(|h| PathBuf::from(h).join(".codex"))
+            });
         let shared = match (&backend.config_dir, &own) {
-            (Some(dir), Some(own)) => codex::share(dir, own).map_err(|e| undo(EngineError::new("config_unwritable", format!("link {} into {}: {e}", own.display(), dir.display()))))?,
+            (Some(dir), Some(own)) => codex::share(dir, own).map_err(|e| {
+                undo(EngineError::new(
+                    "config_unwritable",
+                    format!("link {} into {}: {e}", own.display(), dir.display()),
+                ))
+            })?,
             _ => Vec::new(),
         };
-        let status = codex_auth::signed_in(&backend, &probe).map_err(|e| undo(backend_failed(e)))?;
+        let status =
+            codex_auth::signed_in(&backend, &probe).map_err(|e| undo(backend_failed(e)))?;
         if status.logged_in || backend.key.is_some() || codex_provider(&backend.args).is_some() {
-            return Ok(VendorLogin { logged_in: status.logged_in, describe: status.describe(), ran: false, shared });
+            return Ok(VendorLogin {
+                logged_in: status.logged_in,
+                describe: status.describe(),
+                ran: false,
+                shared,
+            });
         }
-        ui.notify(Notice::Info(&format!("Signing in to Codex as {instance} — Codex's own login follows.")));
-        let exit = ui.terminal(&mut || codex_auth::login(&backend, device, &probe.dir)).map_err(|e| undo(backend_failed(e)))?;
-        let status = codex_auth::signed_in(&backend, &probe).map_err(|e| undo(backend_failed(e)))?;
+        ui.notify(Notice::Info(&format!(
+            "Signing in to Codex as {instance} — Codex's own login follows."
+        )));
+        let exit = ui
+            .terminal(&mut || codex_auth::login(&backend, device, &probe.dir))
+            .map_err(|e| undo(backend_failed(e)))?;
+        let status =
+            codex_auth::signed_in(&backend, &probe).map_err(|e| undo(backend_failed(e)))?;
         if !status.logged_in {
             return Err(undo(not_signed_in("codex login", exit, instance, kind)));
         }
-        Ok(VendorLogin { logged_in: true, describe: status.describe(), ran: true, shared })
+        Ok(VendorLogin {
+            logged_in: true,
+            describe: status.describe(),
+            ran: true,
+            shared,
+        })
     }
 
     /// Signs an instance out, the way its kind is signed in: SuperGrok's
@@ -1580,49 +2468,116 @@ impl ProviderAuth<'_> {
     /// out everywhere. So it is said plainly and asked at a terminal, and
     /// without one refused unless `own_login` (`--sign-out-vendor`) says
     /// that is what is wanted.
-    pub fn disconnect(&self, instance: &str, remove: bool, own_login: bool, ui: &mut dyn AuthInteraction) -> Result<Disconnected, EngineError> {
+    pub fn disconnect(
+        &self,
+        instance: &str,
+        remove: bool,
+        own_login: bool,
+        ui: &mut dyn AuthInteraction,
+    ) -> Result<Disconnected, EngineError> {
         let defs = self.definitions()?;
         let reg = Registry::resolve(&defs, self.env);
-        let r = reg.instances.get(instance).ok_or_else(|| EngineError::new("no_instance", format!("no instance named {instance} — `gruntas providers list --check` lists them")))?;
+        let r = reg.instances.get(instance).ok_or_else(|| {
+            EngineError::new(
+                "no_instance",
+                format!(
+                    "no instance named {instance} — `gruntas providers list --check` lists them"
+                ),
+            )
+        })?;
         let signed_out = match (&r.auth, &r.backend) {
-            (Auth::OAuth { .. }, _) => SignedOut::Tokens { had: Store::new(self.credentials.clone()).remove(instance).map_err(|e| EngineError::new("credentials_unwritable", e.message))? },
+            (Auth::OAuth { .. }, _) => SignedOut::Tokens {
+                had: Store::new(self.credentials.clone())
+                    .remove(instance)
+                    .map_err(|e| EngineError::new("credentials_unwritable", e.message))?,
+            },
             // A stored key is deleted — a key's Claude Code or Codex
             // account's too; the variable the definition names is what the
             // instance reads after.
             (Auth::ApiKey | Auth::Vendor, _) if r.stored != crate::keys::Stored::No => {
-                Store::new(self.credentials.clone()).remove(instance).map_err(|e| EngineError::new("credentials_unwritable", e.message))?;
+                Store::new(self.credentials.clone())
+                    .remove(instance)
+                    .map_err(|e| EngineError::new("credentials_unwritable", e.message))?;
                 let var = Some(r.api_key_env.clone()).filter(|v| !v.is_empty());
-                SignedOut::StoredKey { set: var.as_ref().is_some_and(|v| !self.env(v).trim().is_empty()), var }
+                SignedOut::StoredKey {
+                    set: var.as_ref().is_some_and(|v| !self.env(v).trim().is_empty()),
+                    var,
+                }
             }
-            (Auth::Vendor, Some(b)) if b.key.is_some() => SignedOut::Key { var: r.api_key_env.clone() },
+            (Auth::Vendor, Some(b)) if b.key.is_some() => SignedOut::Key {
+                var: r.api_key_env.clone(),
+            },
             (Auth::Vendor, Some(b)) => {
                 let codex = r.kind == "codex-app-server";
-                let (command, var) = if codex { ("codex logout", "CODEX_HOME") } else { ("claude auth logout", "CLAUDE_CONFIG_DIR") };
+                let (command, var) = if codex {
+                    ("codex logout", "CODEX_HOME")
+                } else {
+                    ("claude auth logout", "CLAUDE_CONFIG_DIR")
+                };
                 if b.path.is_none() {
-                    return Err(EngineError::new("backend_not_found", format!("{} was not found, so `{command}` cannot run for {instance}", b.binary)));
+                    return Err(EngineError::new(
+                        "backend_not_found",
+                        format!(
+                            "{} was not found, so `{command}` cannot run for {instance}",
+                            b.binary
+                        ),
+                    ));
                 }
                 // Refused before anyone is asked to agree to it.
                 absolute_home(instance, b)?;
                 if let Some(home) = self.own_home(r).filter(|_| !own_login) {
                     let who = if codex { "Codex" } else { "Claude Code" };
-                    let warning = format!("disconnecting {instance} signs you out of {who} itself, in {}, for every tool that uses it", home.display());
+                    let warning = format!(
+                        "disconnecting {instance} signs you out of {who} itself, in {}, for every tool that uses it",
+                        home.display()
+                    );
                     if !ui.interactive() {
-                        return Err(EngineError::new("confirmation_required", format!("{warning} — to do that, run `gruntas disconnect {instance} --sign-out-vendor`")));
+                        return Err(EngineError::new(
+                            "confirmation_required",
+                            format!(
+                                "{warning} — to do that, run `gruntas disconnect {instance} --sign-out-vendor`"
+                            ),
+                        ));
                     }
                     let options = ["No — keep that login", "Yes — sign me out of it"];
-                    if choose(ui, &format!("{}. Go on?", capitalised(&warning)), &options, "--sign-out-vendor")? != 1 {
-                        return Err(EngineError::new("selection_cancelled", format!("nothing was signed out — {instance} is as it was")));
+                    if choose(
+                        ui,
+                        &format!("{}. Go on?", capitalised(&warning)),
+                        &options,
+                        "--sign-out-vendor",
+                    )? != 1
+                    {
+                        return Err(EngineError::new(
+                            "selection_cancelled",
+                            format!("nothing was signed out — {instance} is as it was"),
+                        ));
                     }
                 }
                 let probe = self.probe()?;
-                let exit = if codex { codex_auth::logout(b, &probe) } else { claude_auth::logout(b, &probe) }.map_err(backend_failed)?;
-                if !exit.success() {
-                    let at = b.home.as_ref().map(|h| format!("{var}={} ", h.display())).unwrap_or_default();
-                    return Err(backend_failed(format!("`{command}` stopped ({exit}) for {instance} — run `{at}{command}` to see why")));
+                let exit = if codex {
+                    codex_auth::logout(b, &probe)
+                } else {
+                    claude_auth::logout(b, &probe)
                 }
-                SignedOut::Vendor { command, home: b.home.clone() }
+                .map_err(backend_failed)?;
+                if !exit.success() {
+                    let at = b
+                        .home
+                        .as_ref()
+                        .map(|h| format!("{var}={} ", h.display()))
+                        .unwrap_or_default();
+                    return Err(backend_failed(format!(
+                        "`{command}` stopped ({exit}) for {instance} — run `{at}{command}` to see why"
+                    )));
+                }
+                SignedOut::Vendor {
+                    command,
+                    home: b.home.clone(),
+                }
             }
-            (Auth::ApiKey, _) => SignedOut::Key { var: r.api_key_env.clone() },
+            (Auth::ApiKey, _) => SignedOut::Key {
+                var: r.api_key_env.clone(),
+            },
             _ => SignedOut::Keyless,
         };
         readiness::forget(instance);
@@ -1632,17 +2587,29 @@ impl ProviderAuth<'_> {
         if removed_definition {
             self.write(instance, None)?;
             // A default that ran on it would name an instance that is gone.
-            let default = self.raw_config()?.get("defaultModel").and_then(Value::as_str).map(String::from);
+            let default = self
+                .raw_config()?
+                .get("defaultModel")
+                .and_then(Value::as_str)
+                .map(String::from);
             // A built-in's name still resolves once its definition is gone.
             let built_in = instances::implicit().iter().any(|(n, _)| *n == instance);
-            if let Some(m) = default.filter(|m| !built_in && m.split_once('/').is_some_and(|(i, _)| i == instance)) {
+            if let Some(m) = default
+                .filter(|m| !built_in && m.split_once('/').is_some_and(|(i, _)| i == instance))
+            {
                 self.edit(|raw| {
                     raw.remove("defaultModel");
                 })?;
                 cleared_default = Some(m);
             }
         }
-        Ok(Disconnected { instance: instance.into(), kind: r.kind, signed_out, removed_definition, cleared_default })
+        Ok(Disconnected {
+            instance: instance.into(),
+            kind: r.kind,
+            signed_out,
+            removed_definition,
+            cleared_default,
+        })
     }
 
     /// Takes a definition, and gruntas's own login for it, away — `gruntas
@@ -1655,9 +2622,17 @@ impl ProviderAuth<'_> {
         if definition {
             self.write(instance, None)?;
         }
-        let login = Store::new(self.credentials.clone()).remove(instance).map_err(|e| EngineError::new("credentials_unwritable", e.message))?;
+        let login = Store::new(self.credentials.clone())
+            .remove(instance)
+            .map_err(|e| EngineError::new("credentials_unwritable", e.message))?;
         if !definition && !login {
-            let why = if built_in(instance) { format!("{instance} is built in and has no definition or login to remove") } else { format!("no instance named {instance} is defined — `gruntas providers list` shows them") };
+            let why = if built_in(instance) {
+                format!("{instance} is built in and has no definition or login to remove")
+            } else {
+                format!(
+                    "no instance named {instance} is defined — `gruntas providers list` shows them"
+                )
+            };
             return Err(EngineError::new("no_instance", why));
         }
         readiness::forget(instance);
@@ -1665,11 +2640,21 @@ impl ProviderAuth<'_> {
             let _ = crate::usage::Usage::in_home(&home).forget(instance);
         }
         let kept = match defs.instances.get(instance) {
-            Some(InstanceKind::ClaudeCode { config_dir: Some(dir), .. }) => Some((dir.clone(), false)),
-            Some(InstanceKind::CodexAppServer { codex_home: Some(dir), .. }) => Some((dir.clone(), true)),
+            Some(InstanceKind::ClaudeCode {
+                config_dir: Some(dir),
+                ..
+            }) => Some((dir.clone(), false)),
+            Some(InstanceKind::CodexAppServer {
+                codex_home: Some(dir),
+                ..
+            }) => Some((dir.clone(), true)),
             _ => None,
         };
-        Ok(Removed { definition, login, kept })
+        Ok(Removed {
+            definition,
+            login,
+            kept,
+        })
     }
 
     /// R-NAT-2: every API key and gateway config.json defines for gruntas to
@@ -1684,27 +2669,53 @@ impl ProviderAuth<'_> {
     /// A key's Codex account written on the chat wire API, which Codex
     /// refuses, is moved to the Responses API the same way, with a line.
     pub fn convert_native(&self) -> Vec<String> {
-        let Ok(defs) = self.definitions() else { return Vec::new() };
-        let Ok(accounts) = self.home().map(|h| h.join(gruntas_api::home::ACCOUNTS)) else { return Vec::new() };
+        let Ok(defs) = self.definitions() else {
+            return Vec::new();
+        };
+        let Ok(accounts) = self.home().map(|h| h.join(gruntas_api::home::ACCOUNTS)) else {
+            return Vec::new();
+        };
         let known = Registry::resolve(&defs, self.env);
         let mut said = Vec::new();
         let mut made: Vec<(String, InstanceKind, Option<Made>)> = Vec::new();
         // A key's Codex account on the chat wire API, rewritten too.
-        let rewired: Vec<(String, InstanceKind)> = defs.instances.iter().filter_map(|(n, d)| Some((n.clone(), on_responses(d)?))).collect();
+        let rewired: Vec<(String, InstanceKind)> = defs
+            .instances
+            .iter()
+            .filter_map(|(n, d)| Some((n.clone(), on_responses(d)?)))
+            .collect();
         for (name, def) in &defs.instances {
-            let Some(harness) = by_kind(def.tag()).and_then(harness_of) else { continue };
+            let Some(harness) = by_kind(def.tag()).and_then(harness_of) else {
+                continue;
+            };
             let Ok(r) = known.get(name) else { continue };
             let dir = accounts.join(name.replace(':', "-"));
-            let homes = known.instances.values().filter(|o| o.name != *name).filter_map(|o| o.backend.as_ref()?.home.clone());
-            let taken = homes.chain(made.iter().filter_map(|(_, k, _)| dir_of(k).map(PathBuf::from))).any(|h| same_dir(&h, &dir));
+            let homes = known
+                .instances
+                .values()
+                .filter(|o| o.name != *name)
+                .filter_map(|o| o.backend.as_ref()?.home.clone());
+            let taken = homes
+                .chain(
+                    made.iter()
+                        .filter_map(|(_, k, _)| dir_of(k).map(PathBuf::from)),
+                )
+                .any(|h| same_dir(&h, &dir));
             let ready = match taken {
-                true => Err(format!("{} is another account's directory already", dir.display())),
+                true => Err(format!(
+                    "{} is another account's directory already",
+                    dir.display()
+                )),
                 false => made_dir(Some(&dir)).map_err(|e| e.message),
             };
             match (ready, to_harness(def, r, dir.display().to_string(), false)) {
                 (Ok(m), Some(kind)) => made.push((name.clone(), kind, m)),
                 (Err(why), _) => {
-                    let harness = if harness == "codex-app-server" { "Codex" } else { "Claude Code" };
+                    let harness = if harness == "codex-app-server" {
+                        "Codex"
+                    } else {
+                        "Claude Code"
+                    };
                     said.push(format!("{name} could not become a {harness} account ({why}) — gruntas refuses it until it is connected again with `gruntas connect`"));
                 }
                 (Ok(m), None) => {
@@ -1716,10 +2727,19 @@ impl ProviderAuth<'_> {
             return said;
         }
         let written = self.edit(|raw| {
-            let all = raw.entry("instances").or_insert_with(|| Value::Object(Map::new()));
+            let all = raw
+                .entry("instances")
+                .or_insert_with(|| Value::Object(Map::new()));
             if let Some(all) = all.as_object_mut() {
-                for (name, kind) in made.iter().map(|(n, k, _)| (n, k)).chain(rewired.iter().map(|(n, k)| (n, k))) {
-                    all.insert(name.clone(), serde_json::to_value(kind).expect("a definition serializes"));
+                for (name, kind) in made
+                    .iter()
+                    .map(|(n, k, _)| (n, k))
+                    .chain(rewired.iter().map(|(n, k)| (n, k)))
+                {
+                    all.insert(
+                        name.clone(),
+                        serde_json::to_value(kind).expect("a definition serializes"),
+                    );
                 }
             }
         });
@@ -1766,7 +2786,12 @@ impl ProviderAuth<'_> {
 /// instance asking, may take back a name of its own.
 fn old_name_of(known: &Registry, name: &str, except: &str) -> Option<String> {
     let lower = name.to_lowercase();
-    known.renamed.keys().filter(|old| old.to_lowercase() == lower).map(|old| known.current(old)).find(|now| now != name && now != except && known.instances.contains_key(now))
+    known
+        .renamed
+        .keys()
+        .filter(|old| old.to_lowercase() == lower)
+        .map(|old| known.current(old))
+        .find(|now| now != name && now != except && known.instances.contains_key(now))
 }
 
 /// The variable a new named API-key instance reads its key from:
@@ -1778,20 +2803,35 @@ fn derived_key_env(provider: &str, name: &str) -> String {
 /// The prefix a named instance of `kind` has (`claude` of `claude:work`):
 /// none for a server, whose name is its own.
 fn prefix_of(kind: &str) -> Option<&'static str> {
-    by_kind(kind).map(|w| w.provider).filter(|p| *p != "openai-compatible")
+    by_kind(kind)
+        .map(|w| w.provider)
+        .filter(|p| *p != "openai-compatible")
 }
 
 /// Those of `among` a rename can take: defined in config.json, and not
 /// built in — a built-in keeps its name.
 fn renamable_in<'r>(defs: &InstancesConfig, among: &[&'r Resolved]) -> Vec<&'r Resolved> {
-    among.iter().copied().filter(|r| defs.instances.contains_key(&r.name) && !built_in(&r.name)).collect()
+    among
+        .iter()
+        .copied()
+        .filter(|r| defs.instances.contains_key(&r.name) && !built_in(&r.name))
+        .collect()
 }
 
 /// An instance's whole new name, asked with the provider's prefix there
 /// already: what is typed after it is the rest of the name, as shown.
-fn ask_new_name(ui: &mut dyn AuthInteraction, from: &str, kind: &str) -> Result<String, EngineError> {
+fn ask_new_name(
+    ui: &mut dyn AuthInteraction,
+    from: &str,
+    kind: &str,
+) -> Result<String, EngineError> {
     let prefix = prefix_of(kind).map(|p| format!("{p}:")).unwrap_or_default();
-    ask_text_from(ui, &format!("New name for {from}"), "the whole new name, e.g. `gruntas providers rename claude:work claude:personal`", &prefix)
+    ask_text_from(
+        ui,
+        &format!("New name for {from}"),
+        "the whole new name, e.g. `gruntas providers rename claude:work claude:personal`",
+        &prefix,
+    )
 }
 
 /// One of the instances every host has (`instances::implicit`).
@@ -1801,26 +2841,56 @@ fn built_in(name: &str) -> bool {
 
 fn capitalised(s: &str) -> String {
     let mut c = s.chars();
-    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+    c.next()
+        .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+        .unwrap_or_default()
 }
 
 /// The way in, given or asked: a vendor with one way in takes it.
-fn pick(vendor: Vendor, method: Option<Method>, ui: &mut dyn AuthInteraction) -> Result<&'static MethodInfo, EngineError> {
+fn pick(
+    vendor: Vendor,
+    method: Option<Method>,
+    ui: &mut dyn AuthInteraction,
+) -> Result<&'static MethodInfo, EngineError> {
     // SuperGrok is never offered, and refused when asked for.
-    let offered: Vec<_> = vendor.methods().into_iter().filter(|m| m.kind != "xai-oauth").collect();
+    let offered: Vec<_> = vendor
+        .methods()
+        .into_iter()
+        .filter(|m| m.kind != "xai-oauth")
+        .collect();
     let ids = offered.iter().map(|m| m.method.id()).collect::<Vec<_>>();
     if let Some(m) = method {
-        if vendor.methods().iter().any(|o| o.method == m && o.kind == "xai-oauth") {
+        if vendor
+            .methods()
+            .iter()
+            .any(|o| o.method == m && o.kind == "xai-oauth")
+        {
             return Err(no_direct_models());
         }
-        return offered.iter().find(|o| o.method == m).copied().ok_or_else(|| bad_flag(format!("{} connects by {} — not {}", vendor.id(), ids.join(" or "), m.id())));
+        return offered
+            .iter()
+            .find(|o| o.method == m)
+            .copied()
+            .ok_or_else(|| {
+                bad_flag(format!(
+                    "{} connects by {} — not {}",
+                    vendor.id(),
+                    ids.join(" or "),
+                    m.id()
+                ))
+            });
     }
     if let [only] = offered.as_slice() {
         return Ok(only);
     }
     let labels = offered.iter().map(|m| m.label).collect::<Vec<_>>();
     let flag = format!("--method {}", ids.join("|"));
-    Ok(offered[choose(ui, &format!("How do you connect {}?", vendor.id()), &labels, &flag)?])
+    Ok(offered[choose(
+        ui,
+        &format!("How do you connect {}?", vendor.id()),
+        &labels,
+        &flag,
+    )?])
 }
 
 /// What a sign-in made: the account's directory, and the outermost of its
@@ -1833,18 +2903,33 @@ struct Made {
 /// What a Codex home holds where `codex::share` links: its own entries and
 /// those of its `skills`.
 fn entries(dir: &Path) -> std::collections::HashSet<PathBuf> {
-    let list = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
-    list(dir).into_iter().chain(list(&dir.join("skills"))).collect()
+    let list = |d: &Path| {
+        std::fs::read_dir(d)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .collect::<Vec<_>>()
+    };
+    list(dir)
+        .into_iter()
+        .chain(list(&dir.join("skills")))
+        .collect()
 }
 
 /// Takes away the links a failed sign-in added to a home that was there:
 /// every symlink not in `before`, and a `skills` directory it made, once
 /// empty. Nothing else — a file Codex wrote is Codex's.
 fn unlink_new(dir: &Path, before: &std::collections::HashSet<PathBuf>) {
-    let mut now: Vec<PathBuf> = entries(dir).into_iter().filter(|p| !before.contains(p)).collect();
+    let mut now: Vec<PathBuf> = entries(dir)
+        .into_iter()
+        .filter(|p| !before.contains(p))
+        .collect();
     now.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
     for p in now {
-        if p.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+        if p.symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
             let _ = std::fs::remove_file(&p);
         } else if p == dir.join("skills") {
             let _ = std::fs::remove_dir(&p);
@@ -1857,7 +2942,13 @@ fn unlink_new(dir: &Path, before: &std::collections::HashSet<PathBuf>) {
 /// use: refused, with what to write instead.
 fn absolute_home(instance: &str, b: &instances::Backend) -> Result<(), EngineError> {
     match &b.config_dir {
-        Some(d) if !d.is_absolute() => Err(EngineError::new("bad_config", format!("{instance}'s config directory {} is relative — write it as an absolute path in config.json, then run this again", d.display()))),
+        Some(d) if !d.is_absolute() => Err(EngineError::new(
+            "bad_config",
+            format!(
+                "{instance}'s config directory {} is relative — write it as an absolute path in config.json, then run this again",
+                d.display()
+            ),
+        )),
         _ => Ok(()),
     }
 }
@@ -1867,9 +2958,20 @@ fn absolute_home(instance: &str, b: &instances::Backend) -> Result<(), EngineErr
 /// here — what `connect` writes, `--config-dir` included; a hand-written
 /// `..` one is left for the vendor to make, from the path it is given.
 fn made_dir(dir: Option<&Path>) -> Result<Option<Made>, EngineError> {
-    let Some(d) = dir.filter(|d| d.is_absolute() && normalised(d) == *d && d.symlink_metadata().is_err()) else { return Ok(None) };
-    let top = d.ancestors().take_while(|a| a.symlink_metadata().is_err()).last().unwrap_or(d).to_path_buf();
-    let failed = |e: std::io::Error| EngineError::new("config_unwritable", format!("create {}: {e}", d.display()));
+    let Some(d) =
+        dir.filter(|d| d.is_absolute() && normalised(d) == *d && d.symlink_metadata().is_err())
+    else {
+        return Ok(None);
+    };
+    let top = d
+        .ancestors()
+        .take_while(|a| a.symlink_metadata().is_err())
+        .last()
+        .unwrap_or(d)
+        .to_path_buf();
+    let failed = |e: std::io::Error| {
+        EngineError::new("config_unwritable", format!("create {}: {e}", d.display()))
+    };
     if let Some(parent) = d.parent() {
         private_dir(parent).map_err(failed)?;
     }
@@ -1884,7 +2986,10 @@ fn made_dir(dir: Option<&Path>) -> Result<Option<Made>, EngineError> {
     #[cfg(not(unix))]
     let leaf = std::fs::create_dir(d);
     match leaf {
-        Ok(()) => Ok(Some(Made { leaf: d.to_path_buf(), top })),
+        Ok(()) => Ok(Some(Made {
+            leaf: d.to_path_buf(),
+            top,
+        })),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
         Err(e) => Err(failed(e)),
     }
@@ -1893,7 +2998,8 @@ fn made_dir(dir: Option<&Path>) -> Result<Option<Made>, EngineError> {
 /// config.json as a JSON object; none yet is an empty one.
 pub fn read_config(path: &Path) -> Result<Map<String, Value>, String> {
     match std::fs::read(path) {
-        Ok(raw) => serde_json::from_slice(&raw).map_err(|e| format!("{} is not valid JSON: {e}", path.display())),
+        Ok(raw) => serde_json::from_slice(&raw)
+            .map_err(|e| format!("{} is not valid JSON: {e}", path.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Map::new()),
         Err(e) => Err(format!("reading {}: {e}", path.display())),
     }
@@ -2007,9 +3113,24 @@ fn undo(made: &Option<Made>, e: EngineError) -> EngineError {
     e
 }
 
-fn not_signed_in(command: &str, exit: ExitStatus, instance: &str, kind: &InstanceKind) -> EngineError {
-    let how = if exit.success() { "finished without signing in".to_string() } else { format!("stopped ({exit})") };
-    EngineError::new("not_authenticated", format!("`{command}` {how}, so {instance} was not connected and nothing was written — run `{}` to try again", connect_command(instance, kind.tag())))
+fn not_signed_in(
+    command: &str,
+    exit: ExitStatus,
+    instance: &str,
+    kind: &InstanceKind,
+) -> EngineError {
+    let how = if exit.success() {
+        "finished without signing in".to_string()
+    } else {
+        format!("stopped ({exit})")
+    };
+    EngineError::new(
+        "not_authenticated",
+        format!(
+            "`{command}` {how}, so {instance} was not connected and nothing was written — run `{}` to try again",
+            connect_command(instance, kind.tag())
+        ),
+    )
 }
 
 #[cfg(test)]
@@ -2022,14 +3143,38 @@ mod tests {
     #[test]
     fn a_fix_line_connects_the_instance_it_names() {
         for (instance, kind, want) in [
-            ("claude", "claude-code", "gruntas connect anthropic --method subscription"),
-            ("claude:work", "claude-code", "gruntas connect anthropic --method subscription --name work"),
-            ("codex:team", "codex-app-server", "gruntas connect openai --method subscription --name team"),
-            ("supergrok", "xai-oauth", "gruntas connect xai --method subscription"),
+            (
+                "claude",
+                "claude-code",
+                "gruntas connect anthropic --method subscription",
+            ),
+            (
+                "claude:work",
+                "claude-code",
+                "gruntas connect anthropic --method subscription --name work",
+            ),
+            (
+                "codex:team",
+                "codex-app-server",
+                "gruntas connect openai --method subscription --name team",
+            ),
+            (
+                "supergrok",
+                "xai-oauth",
+                "gruntas connect xai --method subscription",
+            ),
             ("grok:team", "xai-oauth", "gruntas connect grok:team"),
-            ("anthropic:work", "anthropic-api", "gruntas connect anthropic --method api-key --name work"),
+            (
+                "anthropic:work",
+                "anthropic-api",
+                "gruntas connect anthropic --method api-key --name work",
+            ),
             ("openrouter", "openrouter-api", "gruntas connect openrouter"),
-            ("local", "openai-compatible", "gruntas connect openai-compatible --name local"),
+            (
+                "local",
+                "openai-compatible",
+                "gruntas connect openai-compatible --name local",
+            ),
             ("mywork", "claude-code", "gruntas connect mywork"),
         ] {
             assert_eq!(connect_command(instance, kind), want, "{instance}");
@@ -2057,17 +3202,34 @@ mod tests {
     #[test]
     fn every_way_in_is_the_vendor_and_method_its_kind_names() {
         for m in METHODS.iter().filter(|m| m.method != Method::Device) {
-            assert_eq!(instances::kind_connect(m.kind), Some((m.vendor.id(), m.method.id())), "{}", m.kind);
+            assert_eq!(
+                instances::kind_connect(m.kind),
+                Some((m.vendor.id(), m.method.id())),
+                "{}",
+                m.kind
+            );
         }
     }
 
     #[test]
     fn a_new_name_keeps_its_method_prefix_and_no_colon_of_its_own() {
-        assert_eq!(normalised(Path::new("/a/new/../Other/./x")), Path::new("/a/Other/x"));
+        assert_eq!(
+            normalised(Path::new("/a/new/../Other/./x")),
+            Path::new("/a/Other/x")
+        );
         assert_eq!(new_instance("claude", "work").unwrap(), "claude:work");
-        assert_eq!(new_instance("claude", "claude:work").unwrap(), "claude:work");
+        assert_eq!(
+            new_instance("claude", "claude:work").unwrap(),
+            "claude:work"
+        );
         assert_eq!(new_instance("openai-compatible", "local").unwrap(), "local");
-        for (p, n) in [("claude", "claude:a:b"), ("anthropic", "codex:x"), ("openai-compatible", "claude:x"), ("claude", "a/b"), ("claude", "..")] {
+        for (p, n) in [
+            ("claude", "claude:a:b"),
+            ("anthropic", "codex:x"),
+            ("openai-compatible", "claude:x"),
+            ("claude", "a/b"),
+            ("claude", ".."),
+        ] {
             assert!(new_instance(p, n).is_err(), "{p} {n}");
         }
     }

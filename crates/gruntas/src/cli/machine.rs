@@ -14,15 +14,27 @@ pub(super) fn name(ctx: &Ctx) -> String {
     let given = ctx.f.name.clone();
     #[cfg(not(feature = "harness"))]
     let given = String::new();
-    let chosen = if given.is_empty() { ctx.env("GRUNTAS_DEVICE_NAME") } else { given };
-    let name = if chosen.trim().is_empty() { host_name() } else { chosen };
+    let chosen = if given.is_empty() {
+        ctx.env("GRUNTAS_DEVICE_NAME")
+    } else {
+        given
+    };
+    let name = if chosen.trim().is_empty() {
+        host_name()
+    } else {
+        chosen
+    };
     printable(&name)
 }
 
 /// `s` without control characters: what a registry sends back is printed
 /// here, and an escape sequence in a name must not reach the terminal.
 pub(super) fn printable(s: &str) -> String {
-    s.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_string()
+    s.chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 fn host_name() -> String {

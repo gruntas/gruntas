@@ -1,7 +1,7 @@
 //! Reading threads back: the listing, one session in full, and the id a
 //! caller's reference resolves to.
 
-use crate::{other, StoreError};
+use crate::{StoreError, other};
 use rusqlite::{Connection, OptionalExtension, Row};
 use std::collections::HashMap;
 
@@ -14,13 +14,19 @@ const RENAMED: &[(&str, &str)] = &[("gruntas", "krowk")];
 /// The name rows written before the rename hold for `name`: its old name,
 /// or `name` itself when it never had another.
 pub fn former_name(name: &str) -> &str {
-    RENAMED.iter().find(|(now, _)| *now == name).map_or(name, |(_, was)| was)
+    RENAMED
+        .iter()
+        .find(|(now, _)| *now == name)
+        .map_or(name, |(_, was)| was)
 }
 
 /// The name a stored harness or provider reads as: its new name when it is
 /// an old one, else itself.
 pub fn current_name(name: &str) -> &str {
-    RENAMED.iter().find(|(_, was)| *was == name).map_or(name, |(now, _)| now)
+    RENAMED
+        .iter()
+        .find(|(_, was)| *was == name)
+        .map_or(name, |(now, _)| now)
 }
 
 const SESSION_LIST: &str = "WITH page AS (SELECT s.id AS pid FROM session s LEFT JOIN worktree w ON w.id = s.worktree_id LEFT JOIN (SELECT session_id, MIN(id) AS id FROM session_binding GROUP BY session_id) one ON one.session_id = s.id LEFT JOIN session_binding b ON b.id = one.id WHERE (?1 = '' OR COALESCE(b.harness, s.harness) IN (?1, ?4)) AND (?2 = '' OR w.path = ?2) ORDER BY s.time_updated DESC LIMIT ?3) SELECT s.id, s.title, s.model, s.provider, s.harness, s.directory, s.time_created, s.time_updated, w.path, b.harness, b.provider, b.foreign_session_id, COALESCE(t.n, 0), COALESCE(t.sum_in, 0), COALESCE(t.sum_out, 0), COALESCE(t.sum_total, 0), COALESCE(t.sum_cread, 0), COALESCE(t.sum_cwrite, 0), COALESCE(t.sum_reason, 0) FROM session s JOIN page ON page.pid = s.id LEFT JOIN worktree w ON w.id = s.worktree_id LEFT JOIN (SELECT session_id, MIN(id) AS id FROM session_binding GROUP BY session_id) one ON one.session_id = s.id LEFT JOIN session_binding b ON b.id = one.id LEFT JOIN (SELECT session_id, COUNT(*) AS n, SUM(cost_input_tokens) AS sum_in, SUM(cost_output_tokens) AS sum_out, SUM(cost_total_tokens) AS sum_total, SUM(cost_cache_read_tokens) AS sum_cread, SUM(cost_cache_write_tokens) AS sum_cwrite, SUM(cost_reasoning_tokens) AS sum_reason FROM turn WHERE session_id IN (SELECT pid FROM page) GROUP BY session_id) t ON t.session_id = s.id ORDER BY s.time_updated DESC";
@@ -57,7 +63,10 @@ pub struct CostGroup {
 
 /// Cost groups for the given sessions, keyed by session id. With no ids,
 /// every session in the store.
-pub fn cost_groups(conn: &Connection, session_ids: &[String]) -> Result<HashMap<String, Vec<CostGroup>>, StoreError> {
+pub fn cost_groups(
+    conn: &Connection,
+    session_ids: &[String],
+) -> Result<HashMap<String, Vec<CostGroup>>, StoreError> {
     let base = format!(
         "SELECT t.session_id, COALESCE((SELECT m.provider {TURN_MODEL_FROM}), s.provider), COALESCE((SELECT m.model {TURN_MODEL_FROM}), s.model), \
          COALESCE(t.cost_usd_micros, 0) > 0, COUNT(*), SUM(t.cost_input_tokens), SUM(t.cost_output_tokens), SUM(t.cost_cache_read_tokens), \
@@ -101,11 +110,13 @@ pub fn cost_groups(conn: &Connection, session_ids: &[String]) -> Result<HashMap<
     // Chunked under SQLite's bound-parameter limit.
     for chunk in session_ids.chunks(500) {
         let marks = vec!["?"; chunk.len()].join(", ");
-        run(&format!("{base} AND t.session_id IN ({marks}){GROUP_BY}"), chunk)?;
+        run(
+            &format!("{base} AND t.session_id IN ({marks}){GROUP_BY}"),
+            chunk,
+        )?;
     }
     Ok(out)
 }
-
 
 /// One row of the listing: the session, its first binding, and its turns summed.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -137,7 +148,12 @@ fn string(r: &Row, i: usize) -> rusqlite::Result<String> {
 }
 
 /// Newest first. `limit` 0 is the default page, -1 is everything.
-pub fn list_sessions(conn: &Connection, harness: &str, worktree: &str, limit: i64) -> Result<Vec<SessionRow>, StoreError> {
+pub fn list_sessions(
+    conn: &Connection,
+    harness: &str,
+    worktree: &str,
+    limit: i64,
+) -> Result<Vec<SessionRow>, StoreError> {
     let limit = match limit {
         0 => DEFAULT_SESSION_PAGE,
         -1 => -1,
@@ -145,52 +161,69 @@ pub fn list_sessions(conn: &Connection, harness: &str, worktree: &str, limit: i6
         n => {
             return Err(StoreError::Other(format!(
                 "store: list sessions: bad limit {n} (want -1 for all, 0 for the default page, or a positive page)"
-            )))
+            )));
         }
     };
-    let mut stmt = conn.prepare(SESSION_LIST).map_err(|e| other("list sessions", e))?;
-    let rows = stmt
-        .query_map(rusqlite::params![current_name(harness), worktree, limit, former_name(current_name(harness))], |r| {
-            let mut row = SessionRow {
-                id: r.get(0)?,
-                title: r.get(1)?,
-                model: r.get(2)?,
-                provider: r.get(3)?,
-                harness: r.get(4)?,
-                directory: r.get(5)?,
-                time_created: r.get(6)?,
-                time_updated: r.get(7)?,
-                worktree_path: string(r, 8)?,
-                binding_harness: string(r, 9)?,
-                binding_provider: string(r, 10)?,
-                foreign_session_id: string(r, 11)?,
-                turn_count: r.get(12)?,
-                sum_input: r.get(13)?,
-                sum_output: r.get(14)?,
-                sum_total: r.get(15)?,
-                sum_cache_read: r.get(16)?,
-                sum_cache_write: r.get(17)?,
-                sum_reasoning: r.get(18)?,
-            };
-            if !row.binding_harness.is_empty() {
-                row.harness = row.binding_harness.clone();
-            }
-            row.harness = current_name(&row.harness).to_string();
-            row.binding_provider = current_name(&row.binding_provider).to_string();
-            Ok(row)
-        })
+    let mut stmt = conn
+        .prepare(SESSION_LIST)
         .map_err(|e| other("list sessions", e))?;
-    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| other("scan session row", e))
+    let rows = stmt
+        .query_map(
+            rusqlite::params![
+                current_name(harness),
+                worktree,
+                limit,
+                former_name(current_name(harness))
+            ],
+            |r| {
+                let mut row = SessionRow {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    model: r.get(2)?,
+                    provider: r.get(3)?,
+                    harness: r.get(4)?,
+                    directory: r.get(5)?,
+                    time_created: r.get(6)?,
+                    time_updated: r.get(7)?,
+                    worktree_path: string(r, 8)?,
+                    binding_harness: string(r, 9)?,
+                    binding_provider: string(r, 10)?,
+                    foreign_session_id: string(r, 11)?,
+                    turn_count: r.get(12)?,
+                    sum_input: r.get(13)?,
+                    sum_output: r.get(14)?,
+                    sum_total: r.get(15)?,
+                    sum_cache_read: r.get(16)?,
+                    sum_cache_write: r.get(17)?,
+                    sum_reasoning: r.get(18)?,
+                };
+                if !row.binding_harness.is_empty() {
+                    row.harness = row.binding_harness.clone();
+                }
+                row.harness = current_name(&row.harness).to_string();
+                row.binding_provider = current_name(&row.binding_provider).to_string();
+                Ok(row)
+            },
+        )
+        .map_err(|e| other("list sessions", e))?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| other("scan session row", e))
 }
 
 fn escape_like(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
+    s.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
 }
 
 /// The foreign id `provider` knows the session `session_id` by, if it has
 /// a binding there: for a native session stored before its row took its
 /// log's id, the log id `gruntas sync host` and `--resume` need.
-pub fn foreign_session_id(conn: &Connection, session_id: &str, provider: &str) -> Result<Option<String>, StoreError> {
+pub fn foreign_session_id(
+    conn: &Connection,
+    session_id: &str,
+    provider: &str,
+) -> Result<Option<String>, StoreError> {
     conn.query_row(
         "SELECT foreign_session_id FROM session_binding WHERE session_id = ? AND provider IN (?, ?) ORDER BY id LIMIT 1",
         [session_id, provider, former_name(provider)],
@@ -206,9 +239,17 @@ pub fn foreign_session_id(conn: &Connection, session_id: &str, provider: &str) -
 pub fn resolve_session_id(conn: &Connection, reference: &str) -> Result<String, StoreError> {
     let r = reference.trim();
     if r.is_empty() {
-        return Err(StoreError::NotFound("store: pass a session id: `gruntas sessions show <id>`".into()));
+        return Err(StoreError::NotFound(
+            "store: pass a session id: `gruntas sessions show <id>`".into(),
+        ));
     }
-    if let Some(id) = conn.query_row("SELECT id FROM session WHERE id = ?", [r], |row| row.get::<_, String>(0)).optional().map_err(|e| other("resolve session", e))? {
+    if let Some(id) = conn
+        .query_row("SELECT id FROM session WHERE id = ?", [r], |row| {
+            row.get::<_, String>(0)
+        })
+        .optional()
+        .map_err(|e| other("resolve session", e))?
+    {
         return Ok(id);
     }
     let bindings: Vec<(String, String)> = conn
@@ -229,7 +270,10 @@ pub fn resolve_session_id(conn: &Connection, reference: &str) -> Result<String, 
             for (sid, provider) in &unique {
                 msg += &format!("\n  {sid}  {provider}");
             }
-            return Err(StoreError::Ambiguous { message: msg, ids: unique.into_iter().map(|(s, _)| s).collect() });
+            return Err(StoreError::Ambiguous {
+                message: msg,
+                ids: unique.into_iter().map(|(s, _)| s).collect(),
+            });
         }
     }
     if r.chars().count() < 8 {
@@ -239,23 +283,42 @@ pub fn resolve_session_id(conn: &Connection, reference: &str) -> Result<String, 
     }
     let candidates: Vec<(String, String)> = conn
         .prepare("SELECT id, title FROM session WHERE id LIKE ? ESCAPE '\\' ORDER BY id LIMIT 11")
-        .and_then(|mut s| s.query_map([format!("{}%", escape_like(r))], |row| Ok((row.get(0)?, row.get(1)?)))?.collect())
+        .and_then(|mut s| {
+            s.query_map([format!("{}%", escape_like(r))], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect()
+        })
         .map_err(|e| other("resolve session", e))?;
     match candidates.len() {
-        0 => Err(StoreError::NotFound(format!("store: {r:?} matches no session"))),
+        0 => Err(StoreError::NotFound(format!(
+            "store: {r:?} matches no session"
+        ))),
         1 => Ok(candidates[0].0.clone()),
         n => {
             let mut msg = if n > 10 {
-                format!("store: {r:?} is ambiguous (more than 10 sessions, showing first 10 — refine the prefix):")
+                format!(
+                    "store: {r:?} is ambiguous (more than 10 sessions, showing first 10 — refine the prefix):"
+                )
             } else {
                 format!("store: {r:?} is ambiguous ({n} sessions):")
             };
             let shown: Vec<&(String, String)> = candidates.iter().take(10).collect();
             for (id, title) in &shown {
                 let title = cell(title);
-                msg += &format!("\n  {id}  {}", if title.is_empty() { "(untitled)" } else { &title });
+                msg += &format!(
+                    "\n  {id}  {}",
+                    if title.is_empty() {
+                        "(untitled)"
+                    } else {
+                        &title
+                    }
+                );
             }
-            Err(StoreError::Ambiguous { message: msg, ids: shown.into_iter().map(|(id, _)| id.clone()).collect() })
+            Err(StoreError::Ambiguous {
+                message: msg,
+                ids: shown.into_iter().map(|(id, _)| id.clone()).collect(),
+            })
         }
     }
 }
@@ -268,7 +331,9 @@ fn cell(s: &str) -> String {
     for c in s.trim().chars() {
         if c.is_whitespace() {
             space = true;
-        } else if c.is_control() || matches!(c, '\u{feff}' | '\u{200b}'..='\u{200c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+        } else if c.is_control()
+            || matches!(c, '\u{feff}' | '\u{200b}'..='\u{200c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        {
         } else {
             if space && !out.is_empty() {
                 out.push(' ');
@@ -330,8 +395,13 @@ pub struct SessionDetail {
 }
 
 /// One session in full, read in one transaction so it is one moment's view.
-pub fn load_session_detail(conn: &Connection, session_id: &str) -> Result<SessionDetail, StoreError> {
-    let tx = conn.unchecked_transaction().map_err(|e| other("load session", e))?;
+pub fn load_session_detail(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<SessionDetail, StoreError> {
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| other("load session", e))?;
     let mut session = tx
         .query_row(
             "SELECT s.id, s.title, s.model, s.provider, s.harness, s.directory, s.time_created, s.time_updated, w.path, \
@@ -463,7 +533,10 @@ pub fn load_session_detail(conn: &Connection, session_id: &str) -> Result<Sessio
     let mut by_message: HashMap<String, Vec<PartDetail>> = HashMap::new();
     for (message_id, mut p) in parts {
         if p.kind == "tool_result" {
-            match tool_names.get(&p.tool_call_id).filter(|_| !p.tool_call_id.is_empty()) {
+            match tool_names
+                .get(&p.tool_call_id)
+                .filter(|_| !p.tool_call_id.is_empty())
+            {
                 Some(name) => (p.tool_name, p.linked) = (name.clone(), true),
                 None => (p.tool_name, p.linked) = ("unknown tool".into(), false),
             }
@@ -477,11 +550,18 @@ pub fn load_session_detail(conn: &Connection, session_id: &str) -> Result<Sessio
             m
         })
         .collect();
-    Ok(SessionDetail { session, turns, messages })
+    Ok(SessionDetail {
+        session,
+        turns,
+        messages,
+    })
 }
 
 /// Every session spawned under this one — subagents, and theirs. Their spend is part of what the parent spent.
-pub fn descendant_session_ids(conn: &Connection, session_id: &str) -> Result<Vec<String>, StoreError> {
+pub fn descendant_session_ids(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<Vec<String>, StoreError> {
     conn.prepare(
         // UNION on the id alone: each session once, and a parent loop in
         // the data ends instead of recursing.
@@ -495,7 +575,10 @@ pub fn descendant_session_ids(conn: &Connection, session_id: &str) -> Result<Vec
 
 /// The `name` a tool call's data carries.
 pub fn tool_name_of(data: &str) -> String {
-    serde_json::from_str::<serde_json::Value>(data).ok().and_then(|v| v.get("name")?.as_str().map(String::from)).unwrap_or_default()
+    serde_json::from_str::<serde_json::Value>(data)
+        .ok()
+        .and_then(|v| v.get("name")?.as_str().map(String::from))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -506,10 +589,31 @@ mod tests {
 
     fn thread(foreign: &str, provider: &str) -> Thread {
         Thread {
-            worktree: Worktree { path: "/repo".into(), ..Worktree::default() },
-            session: Session { title: format!("t {foreign}"), harness: "claude".into(), ..Session::default() },
-            binding: Binding { provider: provider.into(), harness: "claude".into(), foreign_session_id: foreign.into(), ..Binding::default() },
-            turns: vec![Turn { cost_input: 2, ..Turn::default() }, Turn { cost_input: 3, ..Turn::default() }],
+            worktree: Worktree {
+                path: "/repo".into(),
+                ..Worktree::default()
+            },
+            session: Session {
+                title: format!("t {foreign}"),
+                harness: "claude".into(),
+                ..Session::default()
+            },
+            binding: Binding {
+                provider: provider.into(),
+                harness: "claude".into(),
+                foreign_session_id: foreign.into(),
+                ..Binding::default()
+            },
+            turns: vec![
+                Turn {
+                    cost_input: 2,
+                    ..Turn::default()
+                },
+                Turn {
+                    cost_input: 3,
+                    ..Turn::default()
+                },
+            ],
             messages: vec![Message {
                 role: Role::Assistant,
                 provider: provider.into(),
@@ -519,9 +623,22 @@ mod tests {
                 raw_json: None,
                 turn_seq: None,
                 parts: vec![
-                    Part { kind: "tool_call".into(), tool_call_id: "c1".into(), data: r#"{"name":"Bash"}"#.into(), ..Part::default() },
-                    Part { kind: "tool_result".into(), tool_call_id: "c1".into(), ..Part::default() },
-                    Part { kind: "tool_result".into(), tool_call_id: "c9".into(), ..Part::default() },
+                    Part {
+                        kind: "tool_call".into(),
+                        tool_call_id: "c1".into(),
+                        data: r#"{"name":"Bash"}"#.into(),
+                        ..Part::default()
+                    },
+                    Part {
+                        kind: "tool_result".into(),
+                        tool_call_id: "c1".into(),
+                        ..Part::default()
+                    },
+                    Part {
+                        kind: "tool_result".into(),
+                        tool_call_id: "c9".into(),
+                        ..Part::default()
+                    },
                 ],
             }],
             ..Thread::default()
@@ -533,8 +650,12 @@ mod tests {
         let home = Home::new("query");
         let env = home.env();
         let conn = open(&env).unwrap();
-        Writer::new(&conn).ingest(&thread("s1", "anthropic")).unwrap();
-        Writer::new(&conn).ingest(&thread("s2", "anthropic")).unwrap();
+        Writer::new(&conn)
+            .ingest(&thread("s1", "anthropic"))
+            .unwrap();
+        Writer::new(&conn)
+            .ingest(&thread("s2", "anthropic"))
+            .unwrap();
         let rows = list_sessions(&conn, "", "", 0).unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!((rows[0].turn_count, rows[0].sum_input), (2, 5));
@@ -544,13 +665,29 @@ mod tests {
 
         let id = resolve_session_id(&conn, "s1").unwrap();
         assert_eq!(resolve_session_id(&conn, &id).unwrap(), id);
-        assert_eq!(resolve_session_id(&conn, &id[..id.len() - 1]).unwrap(), id, "a unique prefix resolves");
-        assert!(matches!(resolve_session_id(&conn, "short"), Err(StoreError::NotFound(_))));
+        assert_eq!(
+            resolve_session_id(&conn, &id[..id.len() - 1]).unwrap(),
+            id,
+            "a unique prefix resolves"
+        );
+        assert!(matches!(
+            resolve_session_id(&conn, "short"),
+            Err(StoreError::NotFound(_))
+        ));
         let d = load_session_detail(&conn, &id).unwrap();
         let parts = &d.messages[0].parts;
-        assert_eq!((parts[1].tool_name.as_str(), parts[1].linked), ("Bash", true));
-        assert_eq!((parts[2].tool_name.as_str(), parts[2].linked), ("unknown tool", false));
-        assert!(matches!(load_session_detail(&conn, "nope"), Err(StoreError::NotFound(_))));
+        assert_eq!(
+            (parts[1].tool_name.as_str(), parts[1].linked),
+            ("Bash", true)
+        );
+        assert_eq!(
+            (parts[2].tool_name.as_str(), parts[2].linked),
+            ("unknown tool", false)
+        );
+        assert!(matches!(
+            load_session_detail(&conn, "nope"),
+            Err(StoreError::NotFound(_))
+        ));
     }
 
     #[test]
@@ -558,8 +695,12 @@ mod tests {
         let home = Home::new("ambiguous");
         let env = home.env();
         let conn = open(&env).unwrap();
-        Writer::new(&conn).ingest(&thread("same", "anthropic")).unwrap();
-        Writer::new(&conn).ingest(&thread("same", "openai")).unwrap();
+        Writer::new(&conn)
+            .ingest(&thread("same", "anthropic"))
+            .unwrap();
+        Writer::new(&conn)
+            .ingest(&thread("same", "openai"))
+            .unwrap();
         match resolve_session_id(&conn, "same") {
             Err(StoreError::Ambiguous { ids, .. }) => assert_eq!(ids.len(), 2),
             other => panic!("{other:?}"),
@@ -582,26 +723,83 @@ mod tests {
             parts: Vec::new(),
         };
         let th = Thread {
-            worktree: Worktree { path: "/repo".into(), ..Worktree::default() },
-            session: Session { title: "hop".into(), harness: "claude".into(), provider: "anthropic".into(), model: "fable".into(), ..Session::default() },
-            binding: Binding { provider: "claude".into(), harness: "claude".into(), foreign_session_id: "s".into(), ..Binding::default() },
-            turns: vec![Turn { cost_input: 1, ..Turn::default() }, Turn { cost_input: 2, ..Turn::default() }, Turn { cost_input: 4, cost_usd_micros: Some(9), ..Turn::default() }],
-            messages: vec![msg("opus", 0, "a"), msg("sonnet", 1, "b"), msg("<synthetic>", 1, "c")],
+            worktree: Worktree {
+                path: "/repo".into(),
+                ..Worktree::default()
+            },
+            session: Session {
+                title: "hop".into(),
+                harness: "claude".into(),
+                provider: "anthropic".into(),
+                model: "fable".into(),
+                ..Session::default()
+            },
+            binding: Binding {
+                provider: "claude".into(),
+                harness: "claude".into(),
+                foreign_session_id: "s".into(),
+                ..Binding::default()
+            },
+            turns: vec![
+                Turn {
+                    cost_input: 1,
+                    ..Turn::default()
+                },
+                Turn {
+                    cost_input: 2,
+                    ..Turn::default()
+                },
+                Turn {
+                    cost_input: 4,
+                    cost_usd_micros: Some(9),
+                    ..Turn::default()
+                },
+            ],
+            messages: vec![
+                msg("opus", 0, "a"),
+                msg("sonnet", 1, "b"),
+                msg("<synthetic>", 1, "c"),
+            ],
             ..Thread::default()
         };
         Writer::new(&conn).ingest(&th).unwrap();
         let id = resolve_session_id(&conn, "s").unwrap();
         let groups = &cost_groups(&conn, std::slice::from_ref(&id)).unwrap()[&id];
-        let got: Vec<(&str, bool, i64, i64)> = groups.iter().map(|g| (g.model.as_str(), g.reported, g.input, g.usd_micros)).collect();
-        assert_eq!(got, vec![("fable", true, 4, 9), ("opus", false, 1, 0), ("sonnet", false, 2, 0)], "no message: the session's model");
-        assert_eq!(cost_groups(&conn, &[]).unwrap()[&id], *groups, "no ids is every session");
+        let got: Vec<(&str, bool, i64, i64)> = groups
+            .iter()
+            .map(|g| (g.model.as_str(), g.reported, g.input, g.usd_micros))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("fable", true, 4, 9),
+                ("opus", false, 1, 0),
+                ("sonnet", false, 2, 0)
+            ],
+            "no message: the session's model"
+        );
+        assert_eq!(
+            cost_groups(&conn, &[]).unwrap()[&id],
+            *groups,
+            "no ids is every session"
+        );
         let d = load_session_detail(&conn, &id).unwrap();
-        assert_eq!(d.turns.iter().map(|t| t.model.as_str()).collect::<Vec<_>>(), vec!["opus", "sonnet", "fable"]);
+        assert_eq!(
+            d.turns.iter().map(|t| t.model.as_str()).collect::<Vec<_>>(),
+            vec!["opus", "sonnet", "fable"]
+        );
 
         // A store from before the link: a re-import links what it skips.
-        conn.execute("UPDATE message SET turn_id = NULL", []).unwrap();
-        assert_eq!(load_session_detail(&conn, &id).unwrap().turns[0].model, "fable");
+        conn.execute("UPDATE message SET turn_id = NULL", [])
+            .unwrap();
+        assert_eq!(
+            load_session_detail(&conn, &id).unwrap().turns[0].model,
+            "fable"
+        );
         Writer::new(&conn).ingest(&th).unwrap();
-        assert_eq!(load_session_detail(&conn, &id).unwrap().turns[0].model, "opus");
+        assert_eq!(
+            load_session_detail(&conn, &id).unwrap().turns[0].model,
+            "opus"
+        );
     }
 }

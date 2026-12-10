@@ -37,13 +37,22 @@ pub const PROVIDER_LEDGER: &str = "ledger";
 /// the rule the Claude importer applies, for sources that record a cwd.
 pub fn worktree_for(dir: &str) -> gruntas_store::Worktree {
     let (path, vcs) = claude::worktree_of(dir);
-    gruntas_store::Worktree { name: claude::base_name(&path), path, vcs: vcs.into() }
+    gruntas_store::Worktree {
+        name: claude::base_name(&path),
+        path,
+        vcs: vcs.into(),
+    }
 }
 
 /// Every source, in the order `--from all` reads them: the transcripts,
 /// then the provider ledgers they are reconciled against.
 pub fn sources() -> Vec<Box<dyn Source>> {
-    vec![Box::new(claude::Claude), Box::new(cursor::Cursor), Box::new(opencode::Opencode), Box::new(ledger::Ledger)]
+    vec![
+        Box::new(claude::Claude),
+        Box::new(cursor::Cursor),
+        Box::new(opencode::Opencode),
+        Box::new(ledger::Ledger),
+    ]
 }
 
 /// One harness's transcripts.
@@ -53,7 +62,12 @@ pub trait Source {
     fn discover(&self, env: Env) -> Result<Vec<Ref>, ImportError>;
     /// One transcript, from `cursor` on (empty is the start). Returns the
     /// thread, the cursor to resume from next time, and what was seen.
-    fn read(&self, env: Env, r: &Ref, cursor: &str) -> Result<(Thread, String, ReadResult), ImportError>;
+    fn read(
+        &self,
+        env: Env,
+        r: &Ref,
+        cursor: &str,
+    ) -> Result<(Thread, String, ReadResult), ImportError>;
     /// Whether `cursor` says nothing moved since it was taken, so a sync can
     /// leave the transcript unread.
     fn unchanged(&self, env: Env, r: &Ref, cursor: &str) -> bool;
@@ -77,7 +91,15 @@ pub struct Ref {
 impl Ref {
     /// The import_state key: provider and id, or the path when there is no id.
     pub fn key(&self) -> String {
-        format!("{}:{}", self.provider, if self.id.is_empty() { &self.path } else { &self.id })
+        format!(
+            "{}:{}",
+            self.provider,
+            if self.id.is_empty() {
+                &self.path
+            } else {
+                &self.id
+            }
+        )
     }
 }
 
@@ -131,7 +153,9 @@ impl From<gruntas_store::StoreError> for ImportError {
 /// Importing runs on macOS and Linux; Windows builds keep `sessions` off.
 pub fn check_os() -> Result<(), ImportError> {
     if cfg!(windows) {
-        return Err(ImportError::UnsupportedOs("importer: importing is not supported on this operating system".into()));
+        return Err(ImportError::UnsupportedOs(
+            "importer: importing is not supported on this operating system".into(),
+        ));
     }
     Ok(())
 }
@@ -174,7 +198,11 @@ impl ReadResult {
             }
             format!("{}…", &reason[..cut])
         };
-        self.skipped.push(SkippedLine { line, offset, reason });
+        self.skipped.push(SkippedLine {
+            line,
+            offset,
+            reason,
+        });
     }
 
     pub fn classify(&mut self, kind: &str) {
@@ -201,7 +229,11 @@ impl ReadResult {
 
     /// A part as its source typed it, counted as unknown when its type is
     /// not one gruntas knows.
-    pub fn normalize_part(&mut self, raw_type: &str, raw: Option<&serde_json::Value>) -> gruntas_store::Part {
+    pub fn normalize_part(
+        &mut self,
+        raw_type: &str,
+        raw: Option<&serde_json::Value>,
+    ) -> gruntas_store::Part {
         let (part, known) = normalize_part(raw_type, raw);
         if !known {
             self.unknown += 1;
@@ -241,8 +273,12 @@ pub fn decode_jsonl_cursor(s: &str) -> Result<JsonlCursor, ImportError> {
         #[serde(default)]
         size: i64,
     }
-    let raw: Raw = serde_json::from_str(s).map_err(|e| ImportError::Other(format!("decode jsonl cursor: {e}")))?;
-    Ok(JsonlCursor { offset: raw.offset.max(0) as u64, size: raw.size.max(0) as u64 })
+    let raw: Raw = serde_json::from_str(s)
+        .map_err(|e| ImportError::Other(format!("decode jsonl cursor: {e}")))?;
+    Ok(JsonlCursor {
+        offset: raw.offset.max(0) as u64,
+        size: raw.size.max(0) as u64,
+    })
 }
 
 pub fn decode_sqlite_cursor(s: &str) -> Result<SqliteCursor, ImportError> {
@@ -254,6 +290,9 @@ pub fn decode_sqlite_cursor(s: &str) -> Result<SqliteCursor, ImportError> {
         #[serde(default)]
         time_updated: i64,
     }
-    let raw: Raw = serde_json::from_str(s).map_err(|e| ImportError::Other(format!("decode sqlite cursor: {e}")))?;
-    Ok(SqliteCursor { time_updated: raw.time_updated.max(0) })
+    let raw: Raw = serde_json::from_str(s)
+        .map_err(|e| ImportError::Other(format!("decode sqlite cursor: {e}")))?;
+    Ok(SqliteCursor {
+        time_updated: raw.time_updated.max(0),
+    })
 }

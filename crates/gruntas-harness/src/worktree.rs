@@ -160,9 +160,12 @@ impl Finished {
     pub fn note(&self, wt: &Worktree) -> Option<String> {
         match self {
             Finished::Removed => None,
-            Finished::Kept { commits, dirty } => {
-                Some(format!("Worktree: {} (branch {}, {commits} commits, uncommitted changes: {})", wt.path.display(), wt.branch(), if *dirty { "yes" } else { "no" }))
-            }
+            Finished::Kept { commits, dirty } => Some(format!(
+                "Worktree: {} (branch {}, {commits} commits, uncommitted changes: {})",
+                wt.path.display(),
+                wt.branch(),
+                if *dirty { "yes" } else { "no" }
+            )),
         }
     }
 }
@@ -204,7 +207,18 @@ impl<'a> Prepare<'a> {
     /// The steps' inputs for `worktree` with `config` alone: an untrusted
     /// repository, no sandbox, no port slot, no build slots.
     pub fn new(worktree: &'a Worktree, config: &'a WorktreesConfig) -> Prepare<'a> {
-        Prepare { worktree, config, project: None, trusted: false, sandbox: None, port_base: None, builds: None, cancel: None, seeded: false, foreign: false }
+        Prepare {
+            worktree,
+            config,
+            project: None,
+            trusted: false,
+            sandbox: None,
+            port_base: None,
+            builds: None,
+            cancel: None,
+            seeded: false,
+            foreign: false,
+        }
     }
 }
 
@@ -217,7 +231,12 @@ pub type Step = fn(&Prepare<'_>) -> Option<String>;
 
 /// The prepare steps, run in this order after `create` and before the
 /// agent's first turn: submodules, seed, include, setup.
-pub const STEPS: &[(&str, Step)] = &[("submodules", submodules), ("seed", seed::seed), ("include", include::include), ("setup", setup::setup)];
+pub const STEPS: &[(&str, Step)] = &[
+    ("submodules", submodules),
+    ("seed", seed::seed),
+    ("include", include::include),
+    ("setup", setup::setup),
+];
 
 /// Runs `STEPS`, in order: their notes, in the same order. Blocking: off
 /// the async runtime.
@@ -229,7 +248,10 @@ pub fn prepare(p: &Prepare<'_>) -> Vec<String> {
 /// or while it runs: then the worktree, never worked in, is removed with
 /// its branch whatever the steps left in it, and `Error::Interrupted`.
 pub fn prepare_or_discard(p: &Prepare<'_>) -> Result<Vec<String>, Error> {
-    let cancelled = || p.cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed));
+    let cancelled = || {
+        p.cancel
+            .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+    };
     let notes = if cancelled() { Vec::new() } else { prepare(p) };
     if !cancelled() {
         return Ok(notes);
@@ -241,7 +263,10 @@ pub fn prepare_or_discard(p: &Prepare<'_>) -> Result<Vec<String>, Error> {
 /// A worktree no agent worked in, removed with its branch, under the lock.
 pub fn discard(wt: &Worktree) -> Result<(), Error> {
     let _held = lock(&wt.common)?;
-    let _ = read(git(&wt.main)?.args(["worktree", "unlock"]).arg(&wt.path), "worktree unlock");
+    let _ = read(
+        git(&wt.main)?.args(["worktree", "unlock"]).arg(&wt.path),
+        "worktree unlock",
+    );
     remove(wt, true)
 }
 
@@ -277,19 +302,43 @@ pub struct InUse {
 impl InUse {
     /// `worktree`, held, with the lowest free port slot of `runtime`'s
     /// pool: and the note saying why it has none, when it has none.
-    pub fn new(worktree: Worktree, held: manage::Held, runtime: PathBuf) -> (InUse, Option<String>) {
+    pub fn new(
+        worktree: Worktree,
+        held: manage::Held,
+        runtime: PathBuf,
+    ) -> (InUse, Option<String>) {
         let (port, missing) = match setup::port_slot(runtime) {
             Ok(Some(slot)) => (Some(slot), None),
-            Ok(None) => (None, Some("every port slot is held, so GRUNTAS_PORT_BASE is not set here".to_string())),
-            Err(e) => (None, Some(format!("no port slot could be taken ({e}), so GRUNTAS_PORT_BASE is not set here"))),
+            Ok(None) => (
+                None,
+                Some("every port slot is held, so GRUNTAS_PORT_BASE is not set here".to_string()),
+            ),
+            Err(e) => (
+                None,
+                Some(format!(
+                    "no port slot could be taken ({e}), so GRUNTAS_PORT_BASE is not set here"
+                )),
+            ),
         };
         let port_base = port.as_ref().map(setup::port_base);
-        (InUse { worktree, port, port_base, held, agent: None }, missing)
+        (
+            InUse {
+                worktree,
+                port,
+                port_base,
+                held,
+                agent: None,
+            },
+            missing,
+        )
     }
 
     /// What the agent's commands get in their environment: its port base.
     pub fn env(&self) -> Vec<(String, String)> {
-        self.port_base.map(|b| ("GRUNTAS_PORT_BASE".to_string(), b.to_string())).into_iter().collect()
+        self.port_base
+            .map(|b| ("GRUNTAS_PORT_BASE".to_string(), b.to_string()))
+            .into_iter()
+            .collect()
     }
 
     /// `finish`, then its port slot and its hold let go. Blocking.
@@ -324,14 +373,25 @@ pub struct Readying<'a> {
 /// fastest way (`create_fastest`), with a port slot, readied by the
 /// prepare steps (`prepare_or_discard`): it, in use, and the notes for its
 /// agent's first prompt (`first_prompt`). Blocking: off the async runtime.
-pub fn open(cwd: &Path, root: &Path, owner: &str, r: &Readying<'_>) -> Result<(InUse, Vec<String>), Error> {
+pub fn open(
+    cwd: &Path,
+    root: &Path,
+    owner: &str,
+    r: &Readying<'_>,
+) -> Result<(InUse, Vec<String>), Error> {
     let (w, held, made) = create_fastest(cwd, root, owner, r.config)?;
     ready(w, held, made, false, r)
 }
 
 /// `open` at `commit`, which the repository must have, rather than at its
 /// working state. Always a checkout: a template is of the working state.
-pub fn open_at(cwd: &Path, root: &Path, owner: &str, commit: &str, r: &Readying<'_>) -> Result<(InUse, Vec<String>), Error> {
+pub fn open_at(
+    cwd: &Path,
+    root: &Path,
+    owner: &str,
+    commit: &str,
+    r: &Readying<'_>,
+) -> Result<(InUse, Vec<String>), Error> {
     let (w, held) = create_at(cwd, root, owner, commit)?;
     let foreign = !known_history(cwd, &w.base);
     ready(w, held, Made::Checkout, foreign, r)
@@ -341,11 +401,23 @@ pub fn open_at(cwd: &Path, root: &Path, owner: &str, commit: &str, r: &Readying<
 /// whichever of `origin/HEAD`, `origin/main` and `origin/master` that is: a
 /// stale `origin/HEAD` after a rename would otherwise hide the new one.
 fn known_history(cwd: &Path, commit: &str) -> bool {
-    ["HEAD"].into_iter().chain(DEFAULT_TIPS).any(|tip| query(cwd).is_ok_and(|mut c| c.args(["merge-base", "--is-ancestor", commit, tip]).output().is_ok_and(|o| o.status.success())))
+    ["HEAD"].into_iter().chain(DEFAULT_TIPS).any(|tip| {
+        query(cwd).is_ok_and(|mut c| {
+            c.args(["merge-base", "--is-ancestor", commit, tip])
+                .output()
+                .is_ok_and(|o| o.status.success())
+        })
+    })
 }
 
 /// A worktree just made, with a port slot, readied by the prepare steps.
-fn ready(w: Worktree, held: manage::Held, made: Made, foreign: bool, r: &Readying<'_>) -> Result<(InUse, Vec<String>), Error> {
+fn ready(
+    w: Worktree,
+    held: manage::Held,
+    made: Made,
+    foreign: bool,
+    r: &Readying<'_>,
+) -> Result<(InUse, Vec<String>), Error> {
     if let Some(f) = r.made {
         f();
     }
@@ -372,7 +444,12 @@ fn ready(w: Worktree, held: manage::Held, made: Made, foreign: bool, r: &Readyin
 /// where it is, and the command that applies its changes to the
 /// repository's main checkout (WT13).
 pub fn kept_line(wt: &Worktree) -> String {
-    format!("Worktree kept: {} (branch {}) — `gruntas worktrees apply {}` brings its changes into your checkout", wt.path.display(), wt.branch(), wt.hex)
+    format!(
+        "Worktree kept: {} (branch {}) — `gruntas worktrees apply {}` brings its changes into your checkout",
+        wt.path.display(),
+        wt.branch(),
+        wt.hex
+    )
 }
 
 /// `wt` as a result names it when `finished` kept it (WT6); none when it
@@ -380,7 +457,12 @@ pub fn kept_line(wt: &Worktree) -> String {
 pub fn kept(wt: &Worktree, finished: Finished) -> Option<crate::protocol::KeptWorktree> {
     match finished {
         Finished::Removed => None,
-        Finished::Kept { commits, dirty } => Some(crate::protocol::KeptWorktree { path: wt.path.display().to_string(), branch: wt.branch(), commits, uncommitted_changes: dirty }),
+        Finished::Kept { commits, dirty } => Some(crate::protocol::KeptWorktree {
+            path: wt.path.display().to_string(),
+            branch: wt.branch(),
+            commits,
+            uncommitted_changes: dirty,
+        }),
     }
 }
 
@@ -440,11 +522,18 @@ fn submodules(p: &Prepare<'_>) -> Option<String> {
 /// each entry cut to `MAX_NOTE_LINE`.
 fn failure_note(failed: &[String]) -> String {
     let more = failed.len().saturating_sub(MAX_NOTED);
-    let mut lines: Vec<String> = failed.iter().take(MAX_NOTED).map(|l| bounded(l, MAX_NOTE_LINE)).collect();
+    let mut lines: Vec<String> = failed
+        .iter()
+        .take(MAX_NOTED)
+        .map(|l| bounded(l, MAX_NOTE_LINE))
+        .collect();
     if more > 0 {
         lines.push(format!("- and {more} more"));
     }
-    format!("these submodules could not be initialised and are empty directories here:\n{}", lines.join("\n"))
+    format!(
+        "these submodules could not be initialised and are empty directories here:\n{}",
+        lines.join("\n")
+    )
 }
 
 /// How many failed submodules a note names, and how long each one's
@@ -472,21 +561,38 @@ fn bounded(text: &str, max: usize) -> String {
 /// that could not be, `prefix` being `dir`'s path from the worktree's top.
 fn init_submodules(dir: &Path, main: &Path, prefix: &str, depth: usize, failed: &mut Vec<String>) {
     // No `.gitmodules`, no git run.
-    if !dir.join(".gitmodules").symlink_metadata().is_ok_and(|m| m.is_file()) {
+    if !dir
+        .join(".gitmodules")
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file())
+    {
         return;
     }
     if depth >= SUBMODULE_DEPTH {
-        failed.push(format!("- {prefix}: submodules nested more than {SUBMODULE_DEPTH} deep are not initialised"));
+        failed.push(format!(
+            "- {prefix}: submodules nested more than {SUBMODULE_DEPTH} deep are not initialised"
+        ));
         return;
     }
     let listed = match listed_submodules(dir) {
         Ok(l) => l,
-        Err(e) => return failed.push(format!("- {prefix}.gitmodules: {}", last_lines(&e.to_string()))),
+        Err(e) => {
+            return failed.push(format!(
+                "- {prefix}.gitmodules: {}",
+                last_lines(&e.to_string())
+            ));
+        }
     };
     for (name, path) in listed {
         let shown = format!("{prefix}{path}");
         match init_submodule(dir, &main.join(&path), &name, &path, depth == 0) {
-            Ok(()) => init_submodules(&dir.join(&path), &main.join(&path), &format!("{shown}/"), depth + 1, failed),
+            Ok(()) => init_submodules(
+                &dir.join(&path),
+                &main.join(&path),
+                &format!("{shown}/"),
+                depth + 1,
+                failed,
+            ),
             Err(e) => failed.push(format!("- {shown}: {}", last_lines(&e.to_string()))),
         }
     }
@@ -496,7 +602,10 @@ fn init_submodules(dir: &Path, main: &Path, prefix: &str, depth: usize, failed: 
 /// its index, as (name, path), by path. Read as a file with no includes:
 /// it is the repository's content.
 fn listed_submodules(dir: &Path) -> Result<Vec<(String, String)>, Error> {
-    let links = gitlinks(&read(query(dir)?.args(["ls-files", "--stage", "-z"]), "ls-files")?);
+    let links = gitlinks(&read(
+        query(dir)?.args(["ls-files", "--stage", "-z"]),
+        "ls-files",
+    )?);
     let out = query(dir)?
         .args(["config", "--no-includes", "-z", "--file"])
         .arg(dir.join(".gitmodules"))
@@ -505,12 +614,22 @@ fn listed_submodules(dir: &Path) -> Result<Vec<(String, String)>, Error> {
         .map_err(|e| Error::Failed(format!("git config: {e}")))?;
     // 1: no submodule has a path.
     if !out.status.success() && out.status.code() != Some(1) {
-        return Err(Error::Failed(format!("git config: {}", String::from_utf8_lossy(&out.stderr).trim())));
+        return Err(Error::Failed(format!(
+            "git config: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
     }
     let mut listed: Vec<(String, String)> = String::from_utf8_lossy(&out.stdout)
         .split('\0')
         .filter_map(|e| e.split_once('\n'))
-        .filter_map(|(key, path)| Some((key.strip_prefix("submodule.")?.strip_suffix(".path")?.to_string(), path.to_string())))
+        .filter_map(|(key, path)| {
+            Some((
+                key.strip_prefix("submodule.")?
+                    .strip_suffix(".path")?
+                    .to_string(),
+                path.to_string(),
+            ))
+        })
         .filter(|(_, path)| links.contains(path))
         .collect();
     listed.sort_by(|a, b| a.1.cmp(&b.1));
@@ -528,22 +647,50 @@ fn init_submodule(dir: &Path, main: &Path, name: &str, path: &str, top: bool) ->
     let url = if top {
         top_url(dir, name)?
     } else {
-        read(git(dir)?.args(["submodule", "init", "--quiet", "--", path]), "submodule init")?;
+        read(
+            git(dir)?.args(["submodule", "init", "--quiet", "--", path]),
+            "submodule init",
+        )?;
         read(query(dir)?.args(["config", "--get", &url_key]), "config")?
     };
     let active = (format!("submodule.{name}.active"), "true");
     if let Some(local) = own_git_dir(main) {
-        let cloned = update(dir, path, &[(&url_key, local.as_os_str()), (&active.0, active.1.as_ref()), ("protocol.file.allow", "always".as_ref())], false);
+        let cloned = update(
+            dir,
+            path,
+            &[
+                (&url_key, local.as_os_str()),
+                (&active.0, active.1.as_ref()),
+                ("protocol.file.allow", "always".as_ref()),
+            ],
+            false,
+        );
         // Only a repository of its own: an empty directory would be the
         // worktree's, and its config the person's.
         if let Some(own) = own_git_dir(&dir.join(path)) {
-            read(git(dir)?.arg("config").arg("--file").arg(own.join("config")).args(["remote.origin.url", &url]), "config")?;
+            read(
+                git(dir)?
+                    .arg("config")
+                    .arg("--file")
+                    .arg(own.join("config"))
+                    .args(["remote.origin.url", &url]),
+                "config",
+            )?;
         }
         if cloned.is_ok() {
             return Ok(());
         }
     }
-    update(dir, path, &[(&url_key, url.as_ref()), (&active.0, active.1.as_ref()), ("protocol.file.allow", "user".as_ref())], true)
+    update(
+        dir,
+        path,
+        &[
+            (&url_key, url.as_ref()),
+            (&active.0, active.1.as_ref()),
+            ("protocol.file.allow", "user".as_ref()),
+        ],
+        true,
+    )
 }
 
 /// The URL of the worktree's own submodule `name`, as `submodule init`
@@ -554,13 +701,23 @@ fn top_url(dir: &Path, name: &str) -> Result<String, Error> {
     if let Ok(url) = read(query(dir)?.args(["config", "--get", &key]), "config") {
         return Ok(url);
     }
-    let listed = read(query(dir)?.args(["config", "--no-includes", "--file"]).arg(dir.join(".gitmodules")).args(["--get", &key]), "config")?;
+    let listed = read(
+        query(dir)?
+            .args(["config", "--no-includes", "--file"])
+            .arg(dir.join(".gitmodules"))
+            .args(["--get", &key]),
+        "config",
+    )?;
     if !listed.starts_with("./") && !listed.starts_with("../") {
         return Ok(listed);
     }
     // No origin: relative to the superproject's own directory, as git
     // does.
-    let base = read(query(dir)?.args(["config", "--get", "remote.origin.url"]), "config").unwrap_or_else(|_| dir.to_string_lossy().into_owned());
+    let base = read(
+        query(dir)?.args(["config", "--get", "remote.origin.url"]),
+        "config",
+    )
+    .unwrap_or_else(|_| dir.to_string_lossy().into_owned());
     Ok(resolve_url(&base, &listed))
 }
 
@@ -595,22 +752,41 @@ fn resolve_url(base: &str, url: &str) -> String {
 /// name needs no quoting. No credential prompt: nobody is at the terminal
 /// for it, and it would draw over gruntas's. `remote` for one that may reach
 /// the network: with no terminal, and stopped after `SUBMODULE_TIMEOUT`.
-fn update(dir: &Path, path: &str, config: &[(&str, &std::ffi::OsStr)], remote: bool) -> Result<(), Error> {
+fn update(
+    dir: &Path,
+    path: &str,
+    config: &[(&str, &std::ffi::OsStr)],
+    remote: bool,
+) -> Result<(), Error> {
     let mut c = git(dir)?;
-    let config: Vec<(&str, &std::ffi::OsStr)> = std::iter::once(("protocol.ext.allow", "never".as_ref())).chain(config.iter().copied()).collect();
+    let config: Vec<(&str, &std::ffi::OsStr)> =
+        std::iter::once(("protocol.ext.allow", "never".as_ref()))
+            .chain(config.iter().copied())
+            .collect();
     for (i, (key, value)) in config.iter().enumerate() {
-        c.env(format!("GIT_CONFIG_KEY_{i}"), key).env(format!("GIT_CONFIG_VALUE_{i}"), value);
+        c.env(format!("GIT_CONFIG_KEY_{i}"), key)
+            .env(format!("GIT_CONFIG_VALUE_{i}"), value);
     }
-    c.env("GIT_CONFIG_COUNT", config.len().to_string()).env("GIT_TERMINAL_PROMPT", "0");
+    c.env("GIT_CONFIG_COUNT", config.len().to_string())
+        .env("GIT_TERMINAL_PROMPT", "0");
     c.args(["submodule", "update", "--quiet", "--checkout", "--", path]);
     if !remote {
         return read(&mut c, "submodule update").map(drop);
     }
-    let within = crate::readiness::Probe { dir: dir.to_path_buf(), within: SUBMODULE_TIMEOUT };
+    let within = crate::readiness::Probe {
+        dir: dir.to_path_buf(),
+        within: SUBMODULE_TIMEOUT,
+    };
     match crate::readiness::output_detached(&mut c, &within) {
         Ok(Some(out)) if out.status.success() => Ok(()),
-        Ok(Some(out)) => Err(Error::Failed(format!("git submodule update: {}", String::from_utf8_lossy(&out.stderr).trim()))),
-        Ok(None) => Err(Error::Failed(format!("git submodule update: stopped after {} s", SUBMODULE_TIMEOUT.as_secs()))),
+        Ok(Some(out)) => Err(Error::Failed(format!(
+            "git submodule update: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))),
+        Ok(None) => Err(Error::Failed(format!(
+            "git submodule update: stopped after {} s",
+            SUBMODULE_TIMEOUT.as_secs()
+        ))),
         Err(e) => Err(Error::Failed(format!("git submodule update: {e}"))),
     }
 }
@@ -619,7 +795,13 @@ fn update(dir: &Path, path: &str, config: &[(&str, &std::ffi::OsStr)], remote: b
 /// is missing, or is not a repository's top (an uninitialised submodule's
 /// empty directory is its superproject's).
 fn own_git_dir(dir: &Path) -> Option<PathBuf> {
-    let out = read(query(dir).ok()?.args(["rev-parse", "--show-toplevel", "--absolute-git-dir"]), "rev-parse").ok()?;
+    let out = read(
+        query(dir)
+            .ok()?
+            .args(["rev-parse", "--show-toplevel", "--absolute-git-dir"]),
+        "rev-parse",
+    )
+    .ok()?;
     let (top, git_dir) = out.split_once('\n')?;
     let same = Path::new(top).canonicalize().ok()? == dir.canonicalize().ok()?;
     same.then(|| PathBuf::from(git_dir))
@@ -643,14 +825,23 @@ pub fn create(cwd: &Path, root: &Path, owner: &str) -> Result<Worktree, Error> {
 /// repository's lock is let go, so no `gruntas worktrees remove` finds it
 /// unheld in between; recorded (`manage::Record`) for listing it later.
 /// Always a checkout: `create_fastest` may make a snapshot.
-pub fn create_held(cwd: &Path, root: &Path, owner: &str) -> Result<(Worktree, manage::Held), Error> {
+pub fn create_held(
+    cwd: &Path,
+    root: &Path,
+    owner: &str,
+) -> Result<(Worktree, manage::Held), Error> {
     create_as(cwd, root, owner, None, None).map(|(wt, held, _)| (wt, held))
 }
 
 /// `create_held` at `commit`, which the repository must have, rather than
 /// at its working state: where a session handed over from another machine
 /// goes on (R-HAND-1), its uncommitted work then applied on top.
-pub fn create_at(cwd: &Path, root: &Path, owner: &str, commit: &str) -> Result<(Worktree, manage::Held), Error> {
+pub fn create_at(
+    cwd: &Path,
+    root: &Path,
+    owner: &str,
+    commit: &str,
+) -> Result<(Worktree, manage::Held), Error> {
     create_as(cwd, root, owner, None, Some(commit)).map(|(wt, held, _)| (wt, held))
 }
 
@@ -669,51 +860,106 @@ pub enum Made {
 /// or else a checkout. A snapshot that fails is taken back whole
 /// (`template::snapshot`), noted in `seed.log`, and this creation is a
 /// checkout. Blocking: off the async runtime.
-pub fn create_fastest(cwd: &Path, root: &Path, owner: &str, config: &WorktreesConfig) -> Result<(Worktree, manage::Held, Made), Error> {
+pub fn create_fastest(
+    cwd: &Path,
+    root: &Path,
+    owner: &str,
+    config: &WorktreesConfig,
+) -> Result<(Worktree, manage::Held, Made), Error> {
     create_as(cwd, root, owner, Some(config), None)
 }
 
 /// `create_fastest`, or with no `config` `create_held`; at `commit`, as a
 /// checkout, when one is given.
-fn create_as(cwd: &Path, root: &Path, owner: &str, config: Option<&WorktreesConfig>, commit: Option<&str>) -> Result<(Worktree, manage::Held, Made), Error> {
-    let common = match read(query(cwd)?.args(["rev-parse", "--path-format=absolute", "--git-common-dir"]), "rev-parse") {
-        Ok(c) if !c.is_empty() => PathBuf::from(c).canonicalize().map_err(|e| Error::Failed(format!("the repository's git directory: {e}")))?,
+fn create_as(
+    cwd: &Path,
+    root: &Path,
+    owner: &str,
+    config: Option<&WorktreesConfig>,
+    commit: Option<&str>,
+) -> Result<(Worktree, manage::Held, Made), Error> {
+    let common = match read(
+        query(cwd)?.args(["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+        "rev-parse",
+    ) {
+        Ok(c) if !c.is_empty() => PathBuf::from(c)
+            .canonicalize()
+            .map_err(|e| Error::Failed(format!("the repository's git directory: {e}")))?,
         _ => return Err(Error::NotARepository),
     };
     let head = match commit {
-        Some(c) => read(query(cwd)?.args(["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{c}^{{commit}}")]), "rev-parse")
-            .ok()
-            .filter(|b| !b.is_empty())
-            .ok_or_else(|| Error::Failed(format!("the repository has no commit {c}")))?,
-        None => read(query(cwd)?.args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]), "rev-parse HEAD")
-            .ok()
-            .filter(|b| !b.is_empty())
-            .ok_or_else(|| Error::Failed("the repository has no commit yet to start a worktree from".into()))?,
+        Some(c) => read(
+            query(cwd)?.args([
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "--end-of-options",
+                &format!("{c}^{{commit}}"),
+            ]),
+            "rev-parse",
+        )
+        .ok()
+        .filter(|b| !b.is_empty())
+        .ok_or_else(|| Error::Failed(format!("the repository has no commit {c}")))?,
+        None => read(
+            query(cwd)?.args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]),
+            "rev-parse HEAD",
+        )
+        .ok()
+        .filter(|b| !b.is_empty())
+        .ok_or_else(|| {
+            Error::Failed("the repository has no commit yet to start a worktree from".into())
+        })?,
     };
     let main = main_checkout(cwd, &common)?;
     let repo_id = repo_id(&common);
     let dir = root.join(&repo_id);
     // Room for it first (WT12): a creation refused makes nothing.
     disk::admit(cwd, &head, &dir)?;
-    std::fs::create_dir_all(&dir).map_err(|e| Error::Failed(format!("create {}: {e}", dir.display())))?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| Error::Failed(format!("create {}: {e}", dir.display())))?;
     manage::note_common(&dir, &common);
     // Hashing the files is the slow part: done before the lock, so
     // creations at once in one repository do not queue behind it.
-    let tree = if commit.is_some() { None } else { working_state(cwd, &head, &dir)? };
+    let tree = if commit.is_some() {
+        None
+    } else {
+        working_state(cwd, &head, &dir)?
+    };
     let repo_lock = lock(&common)?;
-    let (hex, path) = std::iter::repeat_with(random_hex).map(|h| (h.clone(), dir.join(h))).take(16).find(|(_, p)| !p.exists()).ok_or_else(|| Error::Failed(format!("no free name for a worktree in {}", dir.display())))?;
+    let (hex, path) = std::iter::repeat_with(random_hex)
+        .map(|h| (h.clone(), dir.join(h)))
+        .take(16)
+        .find(|(_, p)| !p.exists())
+        .ok_or_else(|| {
+            Error::Failed(format!("no free name for a worktree in {}", dir.display()))
+        })?;
     let base = match tree {
         Some(tree) => commit_state(cwd, &tree, &head, &hex)?,
         None => head,
     };
-    let wt = Worktree { path, hex, base, common, main, repo_id };
+    let wt = Worktree {
+        path,
+        hex,
+        base,
+        common,
+        main,
+        repo_id,
+    };
     let (mut repo_lock, taken) = match config.filter(|_| commit.is_none()) {
         Some(config) if seed::method(&dir, &wt.common) == seed::Method::Snapshot => {
             let (held, taken) = template::snapshot(repo_lock, &wt, config)?;
-            (held, taken.unwrap_or_else(|e| {
-                seed::log(&dir, &wt.hex, &format!("not made as a snapshot of the template, so checked out: {e}"));
-                None
-            }))
+            (
+                held,
+                taken.unwrap_or_else(|e| {
+                    seed::log(
+                        &dir,
+                        &wt.hex,
+                        &format!("not made as a snapshot of the template, so checked out: {e}"),
+                    );
+                    None
+                }),
+            )
         }
         _ => (repo_lock, None),
     };
@@ -726,10 +972,20 @@ fn create_as(cwd: &Path, root: &Path, owner: &str, config: Option<&WorktreesConf
         match settled {
             Ok(()) => {
                 disk::record(cwd, &wt.base, &dir);
-                return Ok((wt, held, Made::Snapshot { seeded: taken.seeded }));
+                return Ok((
+                    wt,
+                    held,
+                    Made::Snapshot {
+                        seeded: taken.seeded,
+                    },
+                ));
             }
             Err(e) => {
-                seed::log(&dir, &wt.hex, &format!("not made as a snapshot of the template, so checked out: {e}"));
+                seed::log(
+                    &dir,
+                    &wt.hex,
+                    &format!("not made as a snapshot of the template, so checked out: {e}"),
+                );
                 drop(held);
                 // With no lock (it could not be taken) as well as can be:
                 // no registered, locked worktree is left that nobody holds.
@@ -740,7 +996,14 @@ fn create_as(cwd: &Path, root: &Path, owner: &str, config: Option<&WorktreesConf
             }
         }
     }
-    read(git(cwd)?.args(["worktree", "add", "--quiet", "--no-track", "-b"]).arg(wt.branch()).arg(&wt.path).arg(&wt.base), "worktree add")?;
+    read(
+        git(cwd)?
+            .args(["worktree", "add", "--quiet", "--no-track", "-b"])
+            .arg(wt.branch())
+            .arg(&wt.path)
+            .arg(&wt.base),
+        "worktree add",
+    )?;
     let held = register(&wt, owner, None)?;
     drop(repo_lock);
     disk::record(cwd, &wt.base, &dir);
@@ -752,10 +1015,19 @@ fn create_as(cwd: &Path, root: &Path, owner: &str, config: Option<&WorktreesConf
 /// unheld once the lock is let go: `held` when it is held already. An
 /// error has removed it.
 fn register(wt: &Worktree, owner: &str, held: Option<manage::Held>) -> Result<manage::Held, Error> {
-    let locked = read(git(&wt.main)?.args(["worktree", "lock", "--reason"]).arg(format!("{LOCK_REASON}{owner}")).arg(&wt.path), "worktree lock");
-    locked.and_then(|_| manage::write_record(wt, owner)).and_then(|()| held.map_or_else(|| manage::hold(wt), Ok)).inspect_err(|_| {
-        let _ = remove(wt, true);
-    })
+    let locked = read(
+        git(&wt.main)?
+            .args(["worktree", "lock", "--reason"])
+            .arg(format!("{LOCK_REASON}{owner}"))
+            .arg(&wt.path),
+        "worktree lock",
+    );
+    locked
+        .and_then(|_| manage::write_record(wt, owner))
+        .and_then(|()| held.map_or_else(|| manage::hold(wt), Ok))
+        .inspect_err(|_| {
+            let _ = remove(wt, true);
+        })
 }
 
 /// The tree of `cwd`'s working state when it differs from `head`'s: none
@@ -775,36 +1047,78 @@ fn register(wt: &Worktree, owner: &str, held: Option<manage::Held>) -> Result<ma
 /// (`vendor/foo/` with its own `.git`) is not carried: `add --all` would
 /// record it as a commit the worktree cannot check out, an empty directory.
 fn working_state(cwd: &Path, head: &str, scratch: &Path) -> Result<Option<String>, Error> {
-    let top = match read(query(cwd)?.args(["rev-parse", "--show-toplevel"]), "rev-parse") {
+    let top = match read(
+        query(cwd)?.args(["rev-parse", "--show-toplevel"]),
+        "rev-parse",
+    ) {
         Ok(t) if !t.is_empty() => PathBuf::from(t),
         _ => return Ok(None),
     };
-    let status = read(query(&top)?.args(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]), "status")?;
+    let status = read(
+        query(&top)?.args([
+            "status",
+            "--porcelain",
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
+        ]),
+        "status",
+    )?;
     if status.is_empty() {
         return Ok(None);
     }
-    let index = Scratch(std::path::absolute(scratch.join(format!(".index-{}", random_hex()))).map_err(|e| Error::Failed(format!("the index for the working state: {e}")))?);
+    let index = Scratch(
+        std::path::absolute(scratch.join(format!(".index-{}", random_hex())))
+            .map_err(|e| Error::Failed(format!("the index for the working state: {e}")))?,
+    );
     // Split or not, the scratch index is written whole: no shared index
     // file of gruntas's is left in the repository's git directory.
-    let staged = || git(&top).map(|mut c| {
-        c.env("GIT_INDEX_FILE", &index.0).args(["-c", "core.splitIndex=false"]);
-        c
-    });
-    let own = PathBuf::from(read(query(&top)?.args(["rev-parse", "--path-format=absolute", "--git-path", "index"]), "rev-parse")?);
+    let staged = || {
+        git(&top).map(|mut c| {
+            c.env("GIT_INDEX_FILE", &index.0)
+                .args(["-c", "core.splitIndex=false"]);
+            c
+        })
+    };
+    let own = PathBuf::from(read(
+        query(&top)?.args(["rev-parse", "--path-format=absolute", "--git-path", "index"]),
+        "rev-parse",
+    )?);
     match copy_index(&own, &index.0) {
         Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => drop(read(staged()?.args(["read-tree", head]), "read-tree")?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            drop(read(staged()?.args(["read-tree", head]), "read-tree")?)
+        }
         Err(e) => return Err(Error::Failed(format!("copy {}: {e}", own.display()))),
     }
-    let mut known = gitlinks(&read(staged()?.args(["ls-files", "--stage", "-z"]), "ls-files")?);
-    known.extend(gitlinks(&read(query(&top)?.args(["ls-tree", "-r", "-z", "--full-tree", head]), "ls-tree")?));
+    let mut known = gitlinks(&read(
+        staged()?.args(["ls-files", "--stage", "-z"]),
+        "ls-files",
+    )?);
+    known.extend(gitlinks(&read(
+        query(&top)?.args(["ls-tree", "-r", "-z", "--full-tree", head]),
+        "ls-tree",
+    )?));
     read(staged()?.args(["add", "--all", "--", ":/"]), "add")?;
-    let nested: Vec<String> = gitlinks(&read(staged()?.args(["ls-files", "--stage", "-z"]), "ls-files")?).into_iter().filter(|p| !known.contains(p)).collect();
+    let nested: Vec<String> = gitlinks(&read(
+        staged()?.args(["ls-files", "--stage", "-z"]),
+        "ls-files",
+    )?)
+    .into_iter()
+    .filter(|p| !known.contains(p))
+    .collect();
     if !nested.is_empty() {
-        read(staged()?.args(["update-index", "--force-remove", "--"]).args(&nested), "update-index")?;
+        read(
+            staged()?
+                .args(["update-index", "--force-remove", "--"])
+                .args(&nested),
+            "update-index",
+        )?;
     }
     let tree = read(staged()?.arg("write-tree"), "write-tree")?;
-    let head_tree = read(query(&top)?.args(["rev-parse", &format!("{head}^{{tree}}")]), "rev-parse")?;
+    let head_tree = read(
+        query(&top)?.args(["rev-parse", &format!("{head}^{{tree}}")]),
+        "rev-parse",
+    )?;
     Ok((tree != head_tree).then_some(tree))
 }
 
@@ -812,7 +1126,10 @@ fn working_state(cwd: &Path, head: &str, scratch: &Path) -> Result<Option<String
 fn copy_index(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut src = std::fs::File::open(from)?;
     let modified = src.metadata()?.modified()?;
-    let mut dst = std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+    let mut dst = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)?;
     std::io::copy(&mut src, &mut dst)?;
     dst.set_modified(modified)
 }
@@ -820,7 +1137,12 @@ fn copy_index(from: &Path, to: &Path) -> std::io::Result<()> {
 /// The paths of the gitlinks (mode 160000) in `ls-files --stage -z` or
 /// `ls-tree -r -z` output: both start an entry with its mode.
 fn gitlinks(listing: &str) -> std::collections::HashSet<String> {
-    listing.split('\0').filter_map(|e| e.split_once('\t')).filter(|(meta, _)| meta.starts_with("160000 ")).map(|(_, p)| p.to_string()).collect()
+    listing
+        .split('\0')
+        .filter_map(|e| e.split_once('\t'))
+        .filter(|(meta, _)| meta.starts_with("160000 "))
+        .map(|(_, p)| p.to_string())
+        .collect()
 }
 
 /// The commit of the working state `tree` on top of `head`, for the
@@ -829,8 +1151,22 @@ fn gitlinks(listing: &str) -> std::collections::HashSet<String> {
 /// must still get a worktree.
 fn commit_state(cwd: &Path, tree: &str, head: &str, hex: &str) -> Result<String, Error> {
     let message = format!("gruntas: working state for {hex}");
-    let commit = |identity: &[&str]| read(git(cwd)?.args(identity).args(["commit-tree", tree, "-p", head, "-m", &message]), "commit-tree");
-    commit(&[]).or_else(|_| commit(&["-c", "user.name=gruntas", "-c", "user.email=gruntas@localhost"]))
+    let commit = |identity: &[&str]| {
+        read(
+            git(cwd)?
+                .args(identity)
+                .args(["commit-tree", tree, "-p", head, "-m", &message]),
+            "commit-tree",
+        )
+    };
+    commit(&[]).or_else(|_| {
+        commit(&[
+            "-c",
+            "user.name=gruntas",
+            "-c",
+            "user.email=gruntas@localhost",
+        ])
+    })
 }
 
 /// A scratch index file, gone with its lock file when dropped.
@@ -855,14 +1191,20 @@ pub fn finish(wt: &Worktree) -> Result<Finished, Error> {
     let _held = lock(&wt.common)?;
     let judged = changes(wt);
     // One that was never locked is not a reason to stop.
-    let _ = read(git(&wt.main)?.args(["worktree", "unlock"]).arg(&wt.path), "worktree unlock");
+    let _ = read(
+        git(&wt.main)?.args(["worktree", "unlock"]).arg(&wt.path),
+        "worktree unlock",
+    );
     let (head, status) = judged?;
     if head == wt.base && status.is_empty() {
         remove(wt, false)?;
         return Ok(Finished::Removed);
     }
     let commits = ahead(&wt.path, &wt.base, &head)?;
-    Ok(Finished::Kept { commits, dirty: !status.is_empty() })
+    Ok(Finished::Kept {
+        commits,
+        dirty: !status.is_empty(),
+    })
 }
 
 /// The commits `head` has that are not saved (WT17): neither in `base`
@@ -873,7 +1215,14 @@ pub fn finish(wt: &Worktree) -> Result<Finished, Error> {
 /// With no such tip, the commits in `base..head`. Read from local refs:
 /// nothing is fetched, not even a partial clone's missing blobs.
 pub(crate) fn ahead(dir: &Path, base: &str, head: &str) -> Result<usize, Error> {
-    let count = |not: &[&str]| -> Result<usize, Error> { Ok(read(query(dir)?.args(["rev-list", "--count", head]).args(not), "rev-list")?.parse().unwrap_or(0)) };
+    let count = |not: &[&str]| -> Result<usize, Error> {
+        Ok(read(
+            query(dir)?.args(["rev-list", "--count", head]).args(not),
+            "rev-list",
+        )?
+        .parse()
+        .unwrap_or(0))
+    };
     let Some(tip) = default_tip(dir) else {
         return count(&[&format!("^{base}")]);
     };
@@ -882,18 +1231,36 @@ pub(crate) fn ahead(dir: &Path, base: &str, head: &str) -> Result<usize, Error> 
     if count(&[&format!("^{base}"), &format!("^{tip}")])? == 0 {
         return Ok(0);
     }
-    let cherry = read(query(dir)?.env("GIT_NO_LAZY_FETCH", "1").args(["cherry", &tip, head, base]), "cherry")?;
+    let cherry = read(
+        query(dir)?
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .args(["cherry", &tip, head, base]),
+        "cherry",
+    )?;
     Ok(cherry.lines().filter(|l| l.starts_with('+')).count())
 }
 
 /// The first of `origin/HEAD`, `origin/main` and `origin/master` that
 /// names a commit.
-const DEFAULT_TIPS: [&str; 3] = ["refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master"];
+const DEFAULT_TIPS: [&str; 3] = [
+    "refs/remotes/origin/HEAD",
+    "refs/remotes/origin/main",
+    "refs/remotes/origin/master",
+];
 
 fn default_tip(dir: &Path) -> Option<String> {
     DEFAULT_TIPS.into_iter().find_map(|r| {
         let mut c = query(dir).ok()?;
-        read(c.args(["rev-parse", "--verify", "--quiet", &format!("{r}^{{commit}}")]), "rev-parse").ok()
+        read(
+            c.args([
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{r}^{{commit}}"),
+            ]),
+            "rev-parse",
+        )
+        .ok()
     })
 }
 
@@ -905,7 +1272,10 @@ fn default_tip(dir: &Path) -> Option<String> {
 pub fn finish_into(wt: &Worktree, to: &Path) -> Result<Option<apply::Applied>, Error> {
     let _held = lock(&wt.common)?;
     let judged = changes(wt);
-    let _ = read(git(&wt.main)?.args(["worktree", "unlock"]).arg(&wt.path), "worktree unlock");
+    let _ = read(
+        git(&wt.main)?.args(["worktree", "unlock"]).arg(&wt.path),
+        "worktree unlock",
+    );
     let (head, status) = judged?;
     if head == wt.base && status.is_empty() {
         remove(wt, false)?;
@@ -920,8 +1290,19 @@ pub fn finish_into(wt: &Worktree, to: &Path) -> Result<Option<apply::Applied>, E
 /// removal would take it). With submodules, each checked-out one's own
 /// status too, at any depth (`submodule_changes`).
 fn changes(wt: &Worktree) -> Result<(String, String), Error> {
-    let head = read(query(&wt.path)?.args(["rev-parse", "HEAD"]), "rev-parse HEAD")?;
-    let mut status = read(query(&wt.path)?.args(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]), "status")?;
+    let head = read(
+        query(&wt.path)?.args(["rev-parse", "HEAD"]),
+        "rev-parse HEAD",
+    )?;
+    let mut status = read(
+        query(&wt.path)?.args([
+            "status",
+            "--porcelain",
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
+        ]),
+        "status",
+    )?;
     if has_submodules(&wt.path) {
         status.push_str(&submodule_changes(&wt.path, "", 0)?);
     }
@@ -945,9 +1326,16 @@ fn has_submodules(path: &Path) -> bool {
 /// so the worktree is kept.
 fn submodule_changes(dir: &Path, prefix: &str, depth: usize) -> Result<String, Error> {
     if depth > SUBMODULE_DEPTH {
-        return Err(Error::Failed(format!("{prefix}: submodules nested more than {SUBMODULE_DEPTH} deep")));
+        return Err(Error::Failed(format!(
+            "{prefix}: submodules nested more than {SUBMODULE_DEPTH} deep"
+        )));
     }
-    let mut links: Vec<String> = gitlinks(&read(query(dir)?.args(["ls-files", "--stage", "-z"]), "ls-files")?).into_iter().collect();
+    let mut links: Vec<String> = gitlinks(&read(
+        query(dir)?.args(["ls-files", "--stage", "-z"]),
+        "ls-files",
+    )?)
+    .into_iter()
+    .collect();
     links.sort();
     let mut out = String::new();
     for path in links {
@@ -956,7 +1344,15 @@ fn submodule_changes(dir: &Path, prefix: &str, depth: usize) -> Result<String, E
             continue;
         }
         let shown = format!("{prefix}{path}/");
-        let status = read(query(&sub)?.args(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]), "status")?;
+        let status = read(
+            query(&sub)?.args([
+                "status",
+                "--porcelain",
+                "--untracked-files=normal",
+                "--ignore-submodules=none",
+            ]),
+            "status",
+        )?;
         for line in status.lines() {
             out.push_str(&format!("{shown}: {line}\n"));
         }
@@ -971,7 +1367,12 @@ fn remove(wt: &Worktree, force: bool) -> Result<(), Error> {
     let mut c = git(&wt.main)?;
     // `worktree remove` judges "clean" by the same status config: held
     // to every untracked file, as `changes` is.
-    c.args(["-c", "status.showUntrackedFiles=normal", "worktree", "remove"]);
+    c.args([
+        "-c",
+        "status.showUntrackedFiles=normal",
+        "worktree",
+        "remove",
+    ]);
     if force {
         c.args(["--force", "--force"]);
     } else if has_submodules(&wt.path) {
@@ -983,7 +1384,13 @@ fn remove(wt: &Worktree, force: bool) -> Result<(), Error> {
     }
     read(c.arg(&wt.path), "worktree remove")?;
     manage::forget(wt.repo_dir(), &wt.hex);
-    read(git(&wt.main)?.args(["branch", "--quiet", "-D"]).arg(wt.branch()), "branch -D").map(drop)
+    read(
+        git(&wt.main)?
+            .args(["branch", "--quiet", "-D"])
+            .arg(wt.branch()),
+        "branch -D",
+    )
+    .map(drop)
 }
 
 /// The first 16 hex digits of the sha256 of `common`, the canonical common
@@ -999,15 +1406,24 @@ fn random_hex() -> String {
     // The system's RNG does not fail where gruntas runs; the clock is a
     // fallback that only makes a name less unlikely to be taken.
     if ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut b).is_err() {
-        b = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos()).to_le_bytes();
+        b = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos())
+            .to_le_bytes();
     }
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 /// The repository's main checkout: the first worktree git lists.
 fn main_checkout(cwd: &Path, common: &Path) -> Result<PathBuf, Error> {
-    let list = read(query(cwd)?.args(["worktree", "list", "--porcelain"]), "worktree list")?;
-    let first = list.lines().find_map(|l| l.strip_prefix("worktree ")).map(PathBuf::from);
+    let list = read(
+        query(cwd)?.args(["worktree", "list", "--porcelain"]),
+        "worktree list",
+    )?;
+    let first = list
+        .lines()
+        .find_map(|l| l.strip_prefix("worktree "))
+        .map(PathBuf::from);
     Ok(first.unwrap_or_else(|| common.to_path_buf()))
 }
 
@@ -1048,9 +1464,18 @@ pub fn lock(common: &Path) -> Result<RepoLock, Error> {
         Busy(common.to_path_buf())
     };
     let at = common.join(LOCK_FILE);
-    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&at).map_err(|e| Error::Failed(format!("open {}: {e}", at.display())))?;
-    file.lock().map_err(|e| Error::Failed(format!("lock {}: {e}", at.display())))?;
-    Ok(RepoLock { _file: file, _key: key })
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&at)
+        .map_err(|e| Error::Failed(format!("open {}: {e}", at.display())))?;
+    file.lock()
+        .map_err(|e| Error::Failed(format!("lock {}: {e}", at.display())))?;
+    Ok(RepoLock {
+        _file: file,
+        _key: key,
+    })
 }
 
 /// git that changes something in `dir`, through `gruntas_api::git`, with no
@@ -1070,16 +1495,28 @@ fn query(dir: &Path) -> Result<Command, Error> {
 }
 
 fn clean(c: &mut Command) {
-    for k in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_PREFIX"] {
+    for k in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_PREFIX",
+    ] {
         c.env_remove(k);
     }
 }
 
 /// What git printed, trimmed, or what it said when it failed.
 fn read(c: &mut Command, what: &str) -> Result<String, Error> {
-    let out = c.output().map_err(|e| Error::Failed(format!("git {what}: {e}")))?;
+    let out = c
+        .output()
+        .map_err(|e| Error::Failed(format!("git {what}: {e}")))?;
     if !out.status.success() {
-        return Err(Error::Failed(format!("git {what}: {}", String::from_utf8_lossy(&out.stderr).trim())));
+        return Err(Error::Failed(format!(
+            "git {what}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
@@ -1108,13 +1545,28 @@ mod tests {
 
     /// git in a test repository with none of this machine's config.
     pub(super) fn git_ok(dir: &Path, args: &[&str]) -> String {
-        let o = gruntas_api::git::command(dir).unwrap().args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
-        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        let o = gruntas_api::git::command(dir)
+            .unwrap()
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
         String::from_utf8_lossy(&o.stdout).trim().to_string()
     }
 
     pub(super) fn has_git() -> bool {
-        gruntas_api::git::query(Path::new(".")).is_ok_and(|mut c| c.arg("--version").output().is_ok_and(|o| o.status.success()))
+        gruntas_api::git::query(Path::new(".")).is_ok_and(|mut c| {
+            c.arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+        })
     }
 
     /// Eight at once, as a response of eight subagents starts them: each its
@@ -1128,13 +1580,18 @@ mod tests {
         }
         let (base, main, root) = repo("eight");
         let made: Vec<Result<Worktree, Error>> = std::thread::scope(|s| {
-            let handles: Vec<_> = (0..8).map(|i| {
-                let (main, root) = (&main, &root);
-                s.spawn(move || create(main, root, &format!("owner-{i}")))
-            }).collect();
+            let handles: Vec<_> = (0..8)
+                .map(|i| {
+                    let (main, root) = (&main, &root);
+                    s.spawn(move || create(main, root, &format!("owner-{i}")))
+                })
+                .collect();
             handles.into_iter().map(|h| h.join().unwrap()).collect()
         });
-        let made: Vec<Worktree> = made.into_iter().map(|r| r.expect("every creation succeeds")).collect();
+        let made: Vec<Worktree> = made
+            .into_iter()
+            .map(|r| r.expect("every creation succeeds"))
+            .collect();
         let mut dirs: Vec<&Path> = made.iter().map(|w| w.path.as_path()).collect();
         dirs.sort();
         dirs.dedup();
@@ -1142,21 +1599,47 @@ mod tests {
         let head = git_ok(&main, &["rev-parse", "HEAD"]);
         let common = main.join(".git").canonicalize().unwrap();
         let list = git_ok(&main, &["worktree", "list", "--porcelain"]);
-        assert_eq!(list.matches(&format!("locked {LOCK_REASON}owner-")).count(), 8, "each locked for its owner: {list}");
-        assert!(list.contains("locked gruntas:owner-") && common.join("gruntas-worktree.lock").is_file(), "gruntas names its lock: {list}");
+        assert_eq!(
+            list.matches(&format!("locked {LOCK_REASON}owner-")).count(),
+            8,
+            "each locked for its owner: {list}"
+        );
+        assert!(
+            list.contains("locked gruntas:owner-")
+                && common.join("gruntas-worktree.lock").is_file(),
+            "gruntas names its lock: {list}"
+        );
         for w in &made {
-            assert_eq!((w.base.as_str(), &w.common, w.main.canonicalize().unwrap(), w.repo_id.len()), (head.as_str(), &common, main.canonicalize().unwrap(), 16));
+            assert_eq!(
+                (
+                    w.base.as_str(),
+                    &w.common,
+                    w.main.canonicalize().unwrap(),
+                    w.repo_id.len()
+                ),
+                (head.as_str(), &common, main.canonicalize().unwrap(), 16)
+            );
             assert_eq!(w.path, root.join(&w.repo_id).join(&w.hex));
             assert!(w.path.join("a.txt").is_file());
-            assert_eq!(git_ok(&w.path, &["rev-parse", "--abbrev-ref", "HEAD"]), w.branch());
+            assert_eq!(
+                git_ok(&w.path, &["rev-parse", "--abbrev-ref", "HEAD"]),
+                w.branch()
+            );
             assert_eq!(w.branch(), format!("gruntas/{}", w.hex));
-            let managed = crate::sandbox::managed_worktree(&w.path, &root).expect("the sandbox's gruntas worktree");
+            let managed = crate::sandbox::managed_worktree(&w.path, &root)
+                .expect("the sandbox's gruntas worktree");
             assert_eq!(managed.hex, w.hex);
         }
         for w in &made {
             assert_eq!(finish(w).unwrap(), Finished::Removed);
         }
-        assert_eq!(git_ok(&main, &["worktree", "list", "--porcelain"]).lines().filter(|l| l.starts_with("worktree ")).count(), 1);
+        assert_eq!(
+            git_ok(&main, &["worktree", "list", "--porcelain"])
+                .lines()
+                .filter(|l| l.starts_with("worktree "))
+                .count(),
+            1
+        );
         assert_eq!(git_ok(&main, &["branch", "--list", "gruntas/*"]), "");
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -1182,19 +1665,47 @@ mod tests {
         let w = create(&main, &root, "s2").unwrap();
         std::fs::write(w.path.join("a.txt"), "changed\n").unwrap();
         let kept = finish(&w).unwrap();
-        assert_eq!(kept, Finished::Kept { commits: 0, dirty: true });
-        assert_eq!(kept.note(&w).unwrap(), format!("Worktree: {} (branch gruntas/{}, 0 commits, uncommitted changes: yes)", w.path.display(), w.hex));
+        assert_eq!(
+            kept,
+            Finished::Kept {
+                commits: 0,
+                dirty: true
+            }
+        );
+        assert_eq!(
+            kept.note(&w).unwrap(),
+            format!(
+                "Worktree: {} (branch gruntas/{}, 0 commits, uncommitted changes: yes)",
+                w.path.display(),
+                w.hex
+            )
+        );
         assert!(w.path.join("a.txt").is_file());
-        assert_eq!(git_ok(&main, &["branch", "--list", "--format=%(refname:short)", &w.branch()]), w.branch());
+        assert_eq!(
+            git_ok(
+                &main,
+                &["branch", "--list", "--format=%(refname:short)", &w.branch()]
+            ),
+            w.branch()
+        );
         let list = git_ok(&main, &["worktree", "list", "--porcelain"]);
-        assert!(list.contains(&w.hex) && !list.contains("locked"), "unlocked: {list}");
+        assert!(
+            list.contains(&w.hex) && !list.contains("locked"),
+            "unlocked: {list}"
+        );
 
         // A repository whose config hides untracked files: a new file is
         // still a change, and is kept.
         git_ok(&main, &["config", "status.showUntrackedFiles", "no"]);
         let w = create(&main, &root, "s4").unwrap();
         std::fs::write(w.path.join("only-new.txt"), "new\n").unwrap();
-        assert_eq!(finish(&w).unwrap(), Finished::Kept { commits: 0, dirty: true });
+        assert_eq!(
+            finish(&w).unwrap(),
+            Finished::Kept {
+                commits: 0,
+                dirty: true
+            }
+        );
         assert!(w.path.join("only-new.txt").is_file());
         git_ok(&main, &["config", "--unset", "status.showUntrackedFiles"]);
 
@@ -1202,13 +1713,23 @@ mod tests {
         std::fs::write(w.path.join("b.txt"), "b\n").unwrap();
         git_ok(&w.path, &["add", "b.txt"]);
         git_ok(&w.path, &["commit", "-q", "-m", "two"]);
-        assert_eq!(finish(&w).unwrap(), Finished::Kept { commits: 1, dirty: false });
+        assert_eq!(
+            finish(&w).unwrap(),
+            Finished::Kept {
+                commits: 1,
+                dirty: false
+            }
+        );
         // A finish that cannot judge it still unlocks it.
         let w = create(&main, &root, "s5").unwrap();
         std::fs::rename(&w.path, w.path.with_extension("moved")).unwrap();
         assert!(finish(&w).is_err());
         std::fs::rename(w.path.with_extension("moved"), &w.path).unwrap();
-        assert!(!git_ok(&main, &["worktree", "list", "--porcelain"]).contains(&format!("locked {LOCK_REASON}s5")), "unlocked though its status could not be read");
+        assert!(
+            !git_ok(&main, &["worktree", "list", "--porcelain"])
+                .contains(&format!("locked {LOCK_REASON}s5")),
+            "unlocked though its status could not be read"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1247,37 +1768,115 @@ mod tests {
         std::fs::write(main.join("vendor/foo/x.txt"), "x\n").unwrap();
         git_ok(&main.join("vendor/foo"), &["add", "x.txt"]);
         git_ok(&main.join("vendor/foo"), &["commit", "-q", "-m", "x"]);
-        let parent = |main: &Path| ["diff", "diff --cached", "rev-parse HEAD", "ls-files --others --exclude-standard"].map(|a| git_ok(main, &a.split(' ').collect::<Vec<_>>()));
+        let parent = |main: &Path| {
+            [
+                "diff",
+                "diff --cached",
+                "rev-parse HEAD",
+                "ls-files --others --exclude-standard",
+            ]
+            .map(|a| git_ok(main, &a.split(' ').collect::<Vec<_>>()))
+        };
         let before = parent(&main);
         let index = std::fs::read(main.join(".git/index")).unwrap();
-        let index_mtime = std::fs::metadata(main.join(".git/index")).unwrap().modified().unwrap();
+        let index_mtime = std::fs::metadata(main.join(".git/index"))
+            .unwrap()
+            .modified()
+            .unwrap();
 
         let w = create(&main.join("sub"), &root, "s1").unwrap();
-        assert_eq!(std::fs::read(main.join(".git/index")).unwrap(), index, "the parent's index is not rewritten");
-        assert_eq!(std::fs::metadata(main.join(".git/index")).unwrap().modified().unwrap(), index_mtime);
-        assert_eq!(parent(&main), before, "the parent's diffs, HEAD and untracked files are as they were");
-        assert_eq!(std::fs::read_to_string(w.path.join("a.txt")).unwrap(), "modified\n");
-        assert_eq!(std::fs::read_to_string(w.path.join("b.txt")).unwrap(), "staged\n");
-        assert_eq!(std::fs::read_to_string(w.path.join("new.txt")).unwrap(), "new\n");
+        assert_eq!(
+            std::fs::read(main.join(".git/index")).unwrap(),
+            index,
+            "the parent's index is not rewritten"
+        );
+        assert_eq!(
+            std::fs::metadata(main.join(".git/index"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            index_mtime
+        );
+        assert_eq!(
+            parent(&main),
+            before,
+            "the parent's diffs, HEAD and untracked files are as they were"
+        );
+        assert_eq!(
+            std::fs::read_to_string(w.path.join("a.txt")).unwrap(),
+            "modified\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(w.path.join("b.txt")).unwrap(),
+            "staged\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(w.path.join("new.txt")).unwrap(),
+            "new\n"
+        );
         assert!(w.path.join("sub/d.txt").is_file());
-        assert!(!w.path.join("c.txt").exists(), "a deleted file is deleted there too");
-        assert!(!w.path.join("build.log").exists(), "an ignored file is not carried");
-        assert_eq!(std::fs::read_to_string(w.path.join("forced.log")).unwrap(), "forced\n", "a force-added one is");
-        assert_eq!(git_ok(&main, &["ls-tree", "-r", &w.base, "vendor"]), "", "a nested repository is no gitlink");
-        assert_eq!(git_ok(&w.path, &["status", "--porcelain", "--untracked-files=normal"]), "");
+        assert!(
+            !w.path.join("c.txt").exists(),
+            "a deleted file is deleted there too"
+        );
+        assert!(
+            !w.path.join("build.log").exists(),
+            "an ignored file is not carried"
+        );
+        assert_eq!(
+            std::fs::read_to_string(w.path.join("forced.log")).unwrap(),
+            "forced\n",
+            "a force-added one is"
+        );
+        assert_eq!(
+            git_ok(&main, &["ls-tree", "-r", &w.base, "vendor"]),
+            "",
+            "a nested repository is no gitlink"
+        );
+        assert_eq!(
+            git_ok(
+                &w.path,
+                &["status", "--porcelain", "--untracked-files=normal"]
+            ),
+            ""
+        );
         let head = &before[2];
         assert_ne!(&w.base, head);
-        assert_eq!(&git_ok(&main, &["rev-parse", &format!("{}^", w.base)]), head, "one commit on top of HEAD");
-        assert_eq!(git_ok(&main, &["log", "-1", "--format=%s", &w.base]), format!("gruntas: working state for {}", w.hex));
+        assert_eq!(
+            &git_ok(&main, &["rev-parse", &format!("{}^", w.base)]),
+            head,
+            "one commit on top of HEAD"
+        );
+        assert_eq!(
+            git_ok(&main, &["log", "-1", "--format=%s", &w.base]),
+            format!("gruntas: working state for {}", w.hex)
+        );
         assert_eq!(git_ok(&w.path, &["rev-parse", "HEAD"]), w.base);
-        assert!(std::fs::read_dir(root.join(&w.repo_id)).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with(".index")), "the scratch index is gone");
-        assert_eq!(finish(&w).unwrap(), Finished::Removed, "unchanged from the working state");
+        assert!(
+            std::fs::read_dir(root.join(&w.repo_id)).unwrap().all(|e| !e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".index")),
+            "the scratch index is gone"
+        );
+        assert_eq!(
+            finish(&w).unwrap(),
+            Finished::Removed,
+            "unchanged from the working state"
+        );
         assert!(!w.path.exists());
 
         // An edit is counted from the working state, not from HEAD.
         let w = create(&main, &root, "s2").unwrap();
         std::fs::write(w.path.join("a.txt"), "the child's\n").unwrap();
-        assert_eq!(finish(&w).unwrap(), Finished::Kept { commits: 0, dirty: true });
+        assert_eq!(
+            finish(&w).unwrap(),
+            Finished::Kept {
+                commits: 0,
+                dirty: true
+            }
+        );
         assert_eq!(parent(&main), before);
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -1306,7 +1905,10 @@ mod tests {
         std::fs::remove_file(main.join(".git/index")).unwrap();
         let w = create(&main, &root, "s3").unwrap();
         assert_eq!(w.base, head);
-        assert!(!main.join(".git/index").exists(), "no index made for the parent");
+        assert!(
+            !main.join(".git/index").exists(),
+            "no index made for the parent"
+        );
         assert_eq!(finish(&w).unwrap(), Finished::Removed);
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -1318,13 +1920,19 @@ mod tests {
             eprintln!("git is not installed: skipping");
             return;
         }
-        let base = std::env::temp_dir().join(format!("gruntas-worktree-none-{}", std::process::id()));
+        let base =
+            std::env::temp_dir().join(format!("gruntas-worktree-none-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("plain")).unwrap();
         // GIT_CEILING_DIRECTORIES is not ours to set: a temp dir inside a
         // repository would make this one, so only judge when it is not.
         let r = create(&base.join("plain"), &base.join("worktrees"), "s");
-        if gruntas_api::git::query(&base).unwrap().args(["rev-parse", "--git-dir"]).output().is_ok_and(|o| !o.status.success()) {
+        if gruntas_api::git::query(&base)
+            .unwrap()
+            .args(["rev-parse", "--git-dir"])
+            .output()
+            .is_ok_and(|o| !o.status.success())
+        {
             assert_eq!(r, Err(Error::NotARepository));
             assert!(!base.join("worktrees").exists());
         }
@@ -1347,16 +1955,47 @@ mod tests {
         };
         let (inner, mid) = (source("inner"), source("mid"));
         let add = |dir: &Path, from: &Path, path: &str| {
-            git_ok(dir, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", from.to_str().unwrap(), path]);
+            git_ok(
+                dir,
+                &[
+                    "-c",
+                    "protocol.file.allow=always",
+                    "submodule",
+                    "add",
+                    "-q",
+                    from.to_str().unwrap(),
+                    path,
+                ],
+            );
             git_ok(dir, &["commit", "-q", "-m", path]);
         };
         add(&mid, &inner, "inner");
         // Hides `inner` from `mid`'s own status: a change in it must still
         // keep the worktree.
-        git_ok(&mid, &["config", "--file", ".gitmodules", "submodule.inner.ignore", "all"]);
+        git_ok(
+            &mid,
+            &[
+                "config",
+                "--file",
+                ".gitmodules",
+                "submodule.inner.ignore",
+                "all",
+            ],
+        );
         git_ok(&mid, &["commit", "-q", "-am", "ignore inner"]);
         add(&main, &mid, "mid");
-        git_ok(&main, &["-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive", "-q"]);
+        git_ok(
+            &main,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "update",
+                "--init",
+                "--recursive",
+                "-q",
+            ],
+        );
         (base, main, root)
     }
 
@@ -1376,26 +2015,92 @@ mod tests {
         std::fs::rename(base.join("inner"), base.join("inner-gone")).unwrap();
         let config = std::fs::read(main.join(".git/config")).unwrap();
         let w = create(&main, &root, "s1").unwrap();
-        assert!(std::fs::read_dir(w.path.join("mid")).unwrap().next().is_none(), "git worktree add leaves it empty");
-        assert_eq!(prepare(&Prepare::new(&w, &WorktreesConfig::default())), Vec::<String>::new());
-        assert_eq!(std::fs::read(main.join(".git/config")).unwrap(), config, "the shared config is not written");
-        assert_eq!(std::fs::read_to_string(w.path.join("mid/f")).unwrap(), "mid\n");
-        assert_eq!(std::fs::read_to_string(w.path.join("mid/inner/f")).unwrap(), "inner\n");
+        assert!(
+            std::fs::read_dir(w.path.join("mid"))
+                .unwrap()
+                .next()
+                .is_none(),
+            "git worktree add leaves it empty"
+        );
+        assert_eq!(
+            prepare(&Prepare::new(&w, &WorktreesConfig::default())),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            std::fs::read(main.join(".git/config")).unwrap(),
+            config,
+            "the shared config is not written"
+        );
+        assert_eq!(
+            std::fs::read_to_string(w.path.join("mid/f")).unwrap(),
+            "mid\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(w.path.join("mid/inner/f")).unwrap(),
+            "inner\n"
+        );
         let status = git_ok(&w.path, &["submodule", "status", "--recursive"]);
         assert_eq!(status.lines().count(), 2, "{status}");
-        assert!(!status.lines().any(|l| l.starts_with(['-', '+', 'U'])), "both at the recorded commits: {status}");
-        assert_eq!(status, git_ok(&main, &["submodule", "status", "--recursive"]));
-        assert_eq!(git_ok(&w.path.join("mid"), &["config", "--get", "remote.origin.url"]), url, "origin is the submodule's own URL");
+        assert!(
+            !status.lines().any(|l| l.starts_with(['-', '+', 'U'])),
+            "both at the recorded commits: {status}"
+        );
+        assert_eq!(
+            status,
+            git_ok(&main, &["submodule", "status", "--recursive"])
+        );
+        assert_eq!(
+            git_ok(
+                &w.path.join("mid"),
+                &["config", "--get", "remote.origin.url"]
+            ),
+            url,
+            "origin is the submodule's own URL"
+        );
         let admin = PathBuf::from(git_ok(&w.path, &["rev-parse", "--absolute-git-dir"]));
-        assert_eq!(PathBuf::from(git_ok(&w.path.join("mid/inner"), &["rev-parse", "--absolute-git-dir"])), admin.join("modules/mid/modules/inner"), "in the worktree's admin dir");
-        assert_eq!(git_ok(&w.path, &["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]), "");
+        assert_eq!(
+            PathBuf::from(git_ok(
+                &w.path.join("mid/inner"),
+                &["rev-parse", "--absolute-git-dir"]
+            )),
+            admin.join("modules/mid/modules/inner"),
+            "in the worktree's admin dir"
+        );
+        assert_eq!(
+            git_ok(
+                &w.path,
+                &[
+                    "status",
+                    "--porcelain",
+                    "--untracked-files=normal",
+                    "--ignore-submodules=none"
+                ]
+            ),
+            ""
+        );
 
         assert_eq!(finish(&w).unwrap(), Finished::Removed);
         assert!(!w.path.exists() && !admin.exists());
-        assert!(!w.common.join("worktrees").exists() || std::fs::read_dir(w.common.join("worktrees")).unwrap().next().is_none(), "no admin dir left");
-        let modules: Vec<_> = std::fs::read_dir(w.common.join("modules")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert!(
+            !w.common.join("worktrees").exists()
+                || std::fs::read_dir(w.common.join("worktrees"))
+                    .unwrap()
+                    .next()
+                    .is_none(),
+            "no admin dir left"
+        );
+        let modules: Vec<_> = std::fs::read_dir(w.common.join("modules"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
         assert_eq!(modules, ["mid"], "the main checkout's own, nothing more");
-        assert_eq!(git_ok(&main, &["worktree", "list", "--porcelain"]).lines().filter(|l| l.starts_with("worktree ")).count(), 1);
+        assert_eq!(
+            git_ok(&main, &["worktree", "list", "--porcelain"])
+                .lines()
+                .filter(|l| l.starts_with("worktree "))
+                .count(),
+            1
+        );
         assert_eq!(git_ok(&main, &["branch", "--list", "gruntas/*"]), "");
 
         assert_eq!(std::fs::read(main.join(".git/config")).unwrap(), config);
@@ -1405,14 +2110,32 @@ mod tests {
         let w = create(&main, &root, "s2").unwrap();
         prepare(&Prepare::new(&w, &WorktreesConfig::default()));
         std::fs::write(w.path.join("mid/inner/f"), "changed\n").unwrap();
-        assert_eq!(finish(&w).unwrap(), Finished::Kept { commits: 0, dirty: true });
-        assert_eq!(std::fs::read_to_string(w.path.join("mid/inner/f")).unwrap(), "changed\n");
+        assert_eq!(
+            finish(&w).unwrap(),
+            Finished::Kept {
+                commits: 0,
+                dirty: true
+            }
+        );
+        assert_eq!(
+            std::fs::read_to_string(w.path.join("mid/inner/f")).unwrap(),
+            "changed\n"
+        );
         // So is a new file in `mid`, whose own config hides untracked files.
         let w = create(&main, &root, "s3").unwrap();
         prepare(&Prepare::new(&w, &WorktreesConfig::default()));
-        git_ok(&w.path.join("mid"), &["config", "status.showUntrackedFiles", "no"]);
+        git_ok(
+            &w.path.join("mid"),
+            &["config", "status.showUntrackedFiles", "no"],
+        );
         std::fs::write(w.path.join("mid/new.txt"), "new\n").unwrap();
-        assert_eq!(finish(&w).unwrap(), Finished::Kept { commits: 0, dirty: true });
+        assert_eq!(
+            finish(&w).unwrap(),
+            Finished::Kept {
+                commits: 0,
+                dirty: true
+            }
+        );
         assert!(w.path.join("mid/new.txt").is_file());
         assert_eq!(std::fs::read(main.join(".git/config")).unwrap(), config);
         let _ = std::fs::remove_dir_all(&base);
@@ -1428,10 +2151,21 @@ mod tests {
         }
         let (base, main, root) = repo("no-gitmodules");
         let head = git_ok(&main, &["rev-parse", "HEAD"]);
-        git_ok(&main, &["update-index", "--add", "--cacheinfo", &format!("160000,{head},lib")]);
+        git_ok(
+            &main,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{head},lib"),
+            ],
+        );
         git_ok(&main, &["commit", "-q", "-m", "a gitlink"]);
         let w = create(&main, &root, "s1").unwrap();
-        assert_eq!(prepare(&Prepare::new(&w, &WorktreesConfig::default())), Vec::<String>::new());
+        assert_eq!(
+            prepare(&Prepare::new(&w, &WorktreesConfig::default())),
+            Vec::<String>::new()
+        );
         let mut failed = Vec::new();
         init_submodules(&w.path, Path::new("/nonexistent"), "", 0, &mut failed);
         assert!(failed.is_empty());
@@ -1457,9 +2191,35 @@ mod tests {
         // Its empty directory, as a checkout leaves it: missing, it would be
         // a deletion in the parent's working state.
         std::fs::create_dir(main.join("evil")).unwrap();
-        git_ok(&main, &["update-index", "--add", "--cacheinfo", &format!("160000,{head},evil")]);
-        git_ok(&main, &["config", "--file", ".gitmodules", "submodule.evil.path", "evil"]);
-        git_ok(&main, &["config", "--file", ".gitmodules", "submodule.evil.url", &format!("ext::sh -c touch% {}", marker.display())]);
+        git_ok(
+            &main,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{head},evil"),
+            ],
+        );
+        git_ok(
+            &main,
+            &[
+                "config",
+                "--file",
+                ".gitmodules",
+                "submodule.evil.path",
+                "evil",
+            ],
+        );
+        git_ok(
+            &main,
+            &[
+                "config",
+                "--file",
+                ".gitmodules",
+                "submodule.evil.url",
+                &format!("ext::sh -c touch% {}", marker.display()),
+            ],
+        );
         git_ok(&main, &["add", ".gitmodules"]);
         git_ok(&main, &["commit", "-q", "-m", "evil"]);
         // `mid` not initialised in the main checkout, its source a local
@@ -1468,11 +2228,23 @@ mod tests {
         let config = std::fs::read(main.join(".git/config")).unwrap();
         let w = create(&main, &root, "s1").unwrap();
         let notes = prepare(&Prepare::new(&w, &WorktreesConfig::default()));
-        assert_eq!(std::fs::read(main.join(".git/config")).unwrap(), config, "the deinitialised submodule is not brought back");
+        assert_eq!(
+            std::fs::read(main.join(".git/config")).unwrap(),
+            config,
+            "the deinitialised submodule is not brought back"
+        );
         assert_eq!(notes.len(), 1, "{notes:?}");
         let note = &notes[0];
-        assert!(note.contains("- evil: git submodule update:") && note.contains("transport 'ext' not allowed"), "{note}");
-        assert!(note.contains("- mid: git submodule update:") && note.contains("transport 'file' not allowed"), "{note}");
+        assert!(
+            note.contains("- evil: git submodule update:")
+                && note.contains("transport 'ext' not allowed"),
+            "{note}"
+        );
+        assert!(
+            note.contains("- mid: git submodule update:")
+                && note.contains("transport 'file' not allowed"),
+            "{note}"
+        );
         assert!(!marker.exists(), "the ext:: command did not run");
         assert!(!w.path.join("mid/f").exists());
         let prompt = first_prompt(&notes, "Fix the build.");
@@ -1486,21 +2258,39 @@ mod tests {
     /// A note names at most twenty submodules, each in at most 300 bytes.
     #[test]
     fn wt15_the_note_is_bounded() {
-        let failed: Vec<String> = (0..25).map(|i| format!("- s{i}: {}", "é".repeat(400))).collect();
+        let failed: Vec<String> = (0..25)
+            .map(|i| format!("- s{i}: {}", "é".repeat(400)))
+            .collect();
         let note = failure_note(&failed);
         let lines: Vec<&str> = note.lines().collect();
         assert_eq!(lines.len(), 1 + 20 + 1, "{note}");
-        assert!(lines[1..21].iter().all(|l| l.len() <= MAX_NOTE_LINE + "…".len() && l.ends_with('…')));
+        assert!(
+            lines[1..21]
+                .iter()
+                .all(|l| l.len() <= MAX_NOTE_LINE + "…".len() && l.ends_with('…'))
+        );
         assert_eq!(lines[21], "- and 5 more");
-        assert_eq!(failure_note(&["- a: no".into()]), "these submodules could not be initialised and are empty directories here:\n- a: no");
+        assert_eq!(
+            failure_note(&["- a: no".into()]),
+            "these submodules could not be initialised and are empty directories here:\n- a: no"
+        );
     }
 
     /// Relative submodule URLs, as `git submodule init` resolves them.
     #[test]
     fn wt15_a_relative_url_is_resolved_against_origin() {
-        assert_eq!(resolve_url("https://h/org/repo.git", "../lib.git"), "https://h/org/lib.git");
-        assert_eq!(resolve_url("https://h/org/repo/", "./lib"), "https://h/org/repo/lib");
-        assert_eq!(resolve_url("git@h:org/repo", "../../other/lib"), "git@h:other/lib");
+        assert_eq!(
+            resolve_url("https://h/org/repo.git", "../lib.git"),
+            "https://h/org/lib.git"
+        );
+        assert_eq!(
+            resolve_url("https://h/org/repo/", "./lib"),
+            "https://h/org/repo/lib"
+        );
+        assert_eq!(
+            resolve_url("git@h:org/repo", "../../other/lib"),
+            "git@h:other/lib"
+        );
         assert_eq!(resolve_url("git@h:org/repo", "../lib"), "git@h:org/lib");
     }
 
@@ -1508,9 +2298,18 @@ mod tests {
     fn wt3_the_repo_id_is_16_hex_digits_of_the_common_dirs_sha256() {
         let id = repo_id(Path::new("/r/.git"));
         assert_eq!(id.len(), 16);
-        assert!(id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+        assert!(
+            id.bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        );
         assert_ne!(id, repo_id(Path::new("/s/.git")));
         let hex = random_hex();
-        assert!(hex.len() == 8 && hex.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()), "{hex}");
+        assert!(
+            hex.len() == 8
+                && hex
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+            "{hex}"
+        );
     }
 }

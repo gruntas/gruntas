@@ -36,7 +36,10 @@
 //!   not applied, and is kept, so nothing of it is lost on the way.
 
 use super::manage::SNAPSHOTS;
-use super::{copy_index, git, has_submodules, query, random_hex, read, remove, submodule_changes, Error, Scratch, Worktree};
+use super::{
+    Error, Scratch, Worktree, copy_index, git, has_submodules, query, random_hex, read, remove,
+    submodule_changes,
+};
 use std::path::{Path, PathBuf};
 
 /// How many files a note names before "and N more".
@@ -81,7 +84,10 @@ impl Applied {
         let kept = || format!("Worktree: {}, branch {}", wt.path.display(), wt.branch());
         match self {
             Applied::Applied(files) if files.is_empty() => None,
-            Applied::Applied(files) => Some(format!("Changes applied to your working tree: {}", named(files))),
+            Applied::Applied(files) => Some(format!(
+                "Changes applied to your working tree: {}",
+                named(files)
+            )),
             Applied::AppliedLeft(files, why) => Some(format!(
                 "Changes applied to your working tree: {}. The worktree {} could not be removed afterwards ({why}); `gruntas worktrees remove {} --force` removes it — do not apply it again",
                 named(files),
@@ -94,15 +100,28 @@ impl Applied {
                 kept(),
                 wt.hex
             )),
-            Applied::Conflicts(files) => Some(format!("Changes not applied (conflicts in {}). {}", named(files), kept())),
-            Applied::Submodules(paths) => Some(format!("Changes not applied (they change submodules, which gruntas does not apply: {}). {}", named(paths), kept())),
+            Applied::Conflicts(files) => Some(format!(
+                "Changes not applied (conflicts in {}). {}",
+                named(files),
+                kept()
+            )),
+            Applied::Submodules(paths) => Some(format!(
+                "Changes not applied (they change submodules, which gruntas does not apply: {}). {}",
+                named(paths),
+                kept()
+            )),
         }
     }
 }
 
 /// `files`, at most `MAX_NAMED` of them, then "and N more".
 pub fn named(files: &[String]) -> String {
-    let mut out = files.iter().take(MAX_NAMED).cloned().collect::<Vec<_>>().join(", ");
+    let mut out = files
+        .iter()
+        .take(MAX_NAMED)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
     if files.len() > MAX_NAMED {
         out.push_str(&format!(" and {} more", files.len() - MAX_NAMED));
     }
@@ -115,16 +134,31 @@ pub fn named(files: &[String]) -> String {
 /// when they do not. Under the caller's `super::lock`. Blocking.
 pub(super) fn apply(wt: &Worktree, to: &Path, by: Approval) -> Result<Applied, Error> {
     let top = top_level(to)?;
-    let common = read(query(&top)?.args(["rev-parse", "--path-format=absolute", "--git-common-dir"]), "rev-parse")?;
+    let common = read(
+        query(&top)?.args(["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+        "rev-parse",
+    )?;
     if PathBuf::from(&common).canonicalize().ok().as_ref() != Some(&wt.common) {
-        return Err(Error::OtherRepository(format!("{} is a checkout of another repository than {}'s ({}), which its changes are made against", top.display(), wt.path.display(), wt.main.display())));
+        return Err(Error::OtherRepository(format!(
+            "{} is a checkout of another repository than {}'s ({}), which its changes are made against",
+            top.display(),
+            wt.path.display(),
+            wt.main.display()
+        )));
     }
     if wt.path.canonicalize().is_ok_and(|p| p == top) {
-        return Err(Error::Failed(format!("{} is the worktree itself: name the checkout its changes go to", to.display())));
+        return Err(Error::Failed(format!(
+            "{} is the worktree itself: name the checkout its changes go to",
+            to.display()
+        )));
     }
     // Edits inside a submodule are in no commit of the worktree's.
     if has_submodules(&wt.path) {
-        let mut inside: Vec<String> = submodule_changes(&wt.path, "", 0)?.lines().filter_map(|l| l.split_once(": ")).map(|(sub, _)| sub.trim_end_matches('/').to_string()).collect();
+        let mut inside: Vec<String> = submodule_changes(&wt.path, "", 0)?
+            .lines()
+            .filter_map(|l| l.split_once(": "))
+            .map(|(sub, _)| sub.trim_end_matches('/').to_string())
+            .collect();
         inside.dedup();
         if !inside.is_empty() {
             return Ok(Applied::Submodules(inside));
@@ -135,29 +169,50 @@ pub(super) fn apply(wt: &Worktree, to: &Path, by: Approval) -> Result<Applied, E
     if !links.is_empty() {
         return Ok(Applied::Submodules(links));
     }
-    let fenced: Vec<String> = files.iter().filter(|f| crate::permissions::scope::fenced_dir(Path::new(f.as_str())).is_some()).cloned().collect();
+    let fenced: Vec<String> = files
+        .iter()
+        .filter(|f| crate::permissions::scope::fenced_dir(Path::new(f.as_str())).is_some())
+        .cloned()
+        .collect();
     if by == Approval::Agent && !fenced.is_empty() {
         return Ok(Applied::Protected(fenced));
     }
     if !files.is_empty() {
-        let patch = Scratch(std::path::absolute(wt.repo_dir().join(format!(".patch-{}", random_hex()))).map_err(|e| Error::Failed(format!("the patch: {e}")))?);
+        let patch = Scratch(
+            std::path::absolute(wt.repo_dir().join(format!(".patch-{}", random_hex())))
+                .map_err(|e| Error::Failed(format!("the patch: {e}")))?,
+        );
         diff(wt, &snapshot, &patch.0)?;
         if !git_apply(&top, &patch.0, &["--check"])? {
             // Asked file by file, so the files are named whatever language
             // git speaks.
             let mut conflicts = Vec::new();
             for f in &files {
-                if !git_apply(&top, &patch.0, &["--check", &format!("--include={}", glob_escape(f))])? {
+                if !git_apply(
+                    &top,
+                    &patch.0,
+                    &["--check", &format!("--include={}", glob_escape(f))],
+                )? {
                     conflicts.push(f.clone());
                 }
             }
-            return Ok(Applied::Conflicts(if conflicts.is_empty() { files } else { conflicts }));
+            return Ok(Applied::Conflicts(if conflicts.is_empty() {
+                files
+            } else {
+                conflicts
+            }));
         }
         if !git_apply(&top, &patch.0, &[])? {
-            return Err(Error::Failed(format!("git apply in {} failed after its check passed; nothing was removed", top.display())));
+            return Err(Error::Failed(format!(
+                "git apply in {} failed after its check passed; nothing was removed",
+                top.display()
+            )));
         }
     }
-    let _ = read(git(&wt.main)?.args(["worktree", "unlock"]).arg(&wt.path), "worktree unlock");
+    let _ = read(
+        git(&wt.main)?.args(["worktree", "unlock"]).arg(&wt.path),
+        "worktree unlock",
+    );
     // Applied already: a failure here must not read as nothing applied.
     match remove(wt, true) {
         Ok(()) => Ok(Applied::Applied(files)),
@@ -167,11 +222,25 @@ pub(super) fn apply(wt: &Worktree, to: &Path, by: Approval) -> Result<Applied, E
 
 /// The top level of the working tree `dir` is in, canonical.
 fn top_level(dir: &Path) -> Result<PathBuf, Error> {
-    let top = read(query(dir)?.args(["rev-parse", "--show-toplevel"]), "rev-parse").map_err(|_| Error::Failed(format!("{} is in no git checkout to apply the changes to", dir.display())))?;
+    let top = read(
+        query(dir)?.args(["rev-parse", "--show-toplevel"]),
+        "rev-parse",
+    )
+    .map_err(|_| {
+        Error::Failed(format!(
+            "{} is in no git checkout to apply the changes to",
+            dir.display()
+        ))
+    })?;
     if top.is_empty() {
-        return Err(Error::Failed(format!("{} is in no git checkout to apply the changes to", dir.display())));
+        return Err(Error::Failed(format!(
+            "{} is in no git checkout to apply the changes to",
+            dir.display()
+        )));
     }
-    PathBuf::from(&top).canonicalize().map_err(|e| Error::Failed(format!("{top}: {e}")))
+    PathBuf::from(&top)
+        .canonicalize()
+        .map_err(|e| Error::Failed(format!("{top}: {e}")))
 }
 
 /// The final state of `wt` as a commit on top of its HEAD, kept as
@@ -179,38 +248,91 @@ fn top_level(dir: &Path) -> Result<PathBuf, Error> {
 /// repository's directory, a copy of its own (which is not touched), as
 /// `super::working_state` builds a parent's.
 fn snapshot(wt: &Worktree) -> Result<String, Error> {
-    let index = Scratch(std::path::absolute(wt.repo_dir().join(format!(".index-{}", random_hex()))).map_err(|e| Error::Failed(format!("the snapshot's index: {e}")))?);
-    let staged = || git(&wt.path).map(|mut c| {
-        c.env("GIT_INDEX_FILE", &index.0).args(["-c", "core.splitIndex=false"]);
-        c
-    });
-    let own = PathBuf::from(read(query(&wt.path)?.args(["rev-parse", "--path-format=absolute", "--git-path", "index"]), "rev-parse")?);
+    let index = Scratch(
+        std::path::absolute(wt.repo_dir().join(format!(".index-{}", random_hex())))
+            .map_err(|e| Error::Failed(format!("the snapshot's index: {e}")))?,
+    );
+    let staged = || {
+        git(&wt.path).map(|mut c| {
+            c.env("GIT_INDEX_FILE", &index.0)
+                .args(["-c", "core.splitIndex=false"]);
+            c
+        })
+    };
+    let own = PathBuf::from(read(
+        query(&wt.path)?.args(["rev-parse", "--path-format=absolute", "--git-path", "index"]),
+        "rev-parse",
+    )?);
     match copy_index(&own, &index.0) {
         Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => drop(read(staged()?.args(["read-tree", "HEAD"]), "read-tree")?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            drop(read(staged()?.args(["read-tree", "HEAD"]), "read-tree")?)
+        }
         Err(e) => return Err(Error::Failed(format!("copy {}: {e}", own.display()))),
     }
     read(staged()?.args(["add", "--all", "--", ":/"]), "add")?;
     let tree = read(staged()?.arg("write-tree"), "write-tree")?;
-    let head = read(query(&wt.path)?.args(["rev-parse", "HEAD"]), "rev-parse HEAD")?;
+    let head = read(
+        query(&wt.path)?.args(["rev-parse", "HEAD"]),
+        "rev-parse HEAD",
+    )?;
     let message = format!("gruntas: final state of worktree {}", wt.hex);
     // The person's identity when git has one, gruntas's when it has none.
-    let commit = |identity: &[&str]| read(git(&wt.path)?.args(identity).args(["commit-tree", &tree, "-p", &head, "-m", &message]), "commit-tree");
-    let commit = commit(&[]).or_else(|_| commit(&["-c", "user.name=gruntas", "-c", "user.email=gruntas@localhost"]))?;
-    read(git(&wt.path)?.args(["update-ref", "-m", &message, &format!("{SNAPSHOTS}{}", wt.hex), &commit]), "update-ref")?;
+    let commit = |identity: &[&str]| {
+        read(
+            git(&wt.path)?
+                .args(identity)
+                .args(["commit-tree", &tree, "-p", &head, "-m", &message]),
+            "commit-tree",
+        )
+    };
+    let commit = commit(&[]).or_else(|_| {
+        commit(&[
+            "-c",
+            "user.name=gruntas",
+            "-c",
+            "user.email=gruntas@localhost",
+        ])
+    })?;
+    read(
+        git(&wt.path)?.args([
+            "update-ref",
+            "-m",
+            &message,
+            &format!("{SNAPSHOTS}{}", wt.hex),
+            &commit,
+        ]),
+        "update-ref",
+    )?;
     Ok(commit)
 }
 
 /// The paths that differ from `wt`'s base to `snapshot`, by path: the
 /// files, and the gitlinks (submodules, or repositories added inside it).
 fn changed(wt: &Worktree, snapshot: &str) -> Result<(Vec<String>, Vec<String>), Error> {
-    let raw = read(query(&wt.path)?.args(["diff-tree", "-r", "-z", "--raw", "--no-renames", "--ignore-submodules=none", &wt.base, snapshot]), "diff-tree")?;
+    let raw = read(
+        query(&wt.path)?.args([
+            "diff-tree",
+            "-r",
+            "-z",
+            "--raw",
+            "--no-renames",
+            "--ignore-submodules=none",
+            &wt.base,
+            snapshot,
+        ]),
+        "diff-tree",
+    )?;
     let (mut files, mut links) = (Vec::new(), Vec::new());
     let mut fields = raw.split('\0');
     while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
         let mut modes = meta.trim_start_matches(':').split(' ');
         let gitlink = modes.next() == Some("160000") || modes.next() == Some("160000");
-        if gitlink { links.push(path.to_string()) } else { files.push(path.to_string()) }
+        if gitlink {
+            links.push(path.to_string())
+        } else {
+            files.push(path.to_string())
+        }
     }
     Ok((files, links))
 }
@@ -219,14 +341,32 @@ fn changed(wt: &Worktree, snapshot: &str) -> Result<(Vec<String>, Vec<String>), 
 /// it (a file's bytes need not be UTF-8): plumbing, so no config of the
 /// person's changes its shape, and the prefixes `git apply -p1` expects.
 fn diff(wt: &Worktree, snapshot: &str, to: &Path) -> Result<(), Error> {
-    let file = std::fs::File::create(to).map_err(|e| Error::Failed(format!("create {}: {e}", to.display())))?;
+    let file = std::fs::File::create(to)
+        .map_err(|e| Error::Failed(format!("create {}: {e}", to.display())))?;
     let out = query(&wt.path)?
-        .args(["diff-tree", "-r", "-p", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", &wt.base, snapshot])
+        .args([
+            "diff-tree",
+            "-r",
+            "-p",
+            "--binary",
+            "--full-index",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            &wt.base,
+            snapshot,
+        ])
         .stdout(file)
         .output()
         .map_err(|e| Error::Failed(format!("git diff-tree: {e}")))?;
     if !out.status.success() {
-        return Err(Error::Failed(format!("git diff-tree: {}", String::from_utf8_lossy(&out.stderr).trim())));
+        return Err(Error::Failed(format!(
+            "git diff-tree: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
     }
     Ok(())
 }
@@ -234,7 +374,12 @@ fn diff(wt: &Worktree, snapshot: &str, to: &Path) -> Result<(), Error> {
 /// `git apply` of `patch` at `top` with `extra`: whether it applied (or,
 /// with `--check`, would).
 fn git_apply(top: &Path, patch: &Path, extra: &[&str]) -> Result<bool, Error> {
-    let out = git(top)?.args(["apply", "--whitespace=nowarn"]).args(extra).arg(patch).output().map_err(|e| Error::Failed(format!("git apply: {e}")))?;
+    let out = git(top)?
+        .args(["apply", "--whitespace=nowarn"])
+        .args(extra)
+        .arg(patch)
+        .output()
+        .map_err(|e| Error::Failed(format!("git apply: {e}")))?;
     Ok(out.status.success())
 }
 
@@ -254,7 +399,7 @@ fn glob_escape(path: &str) -> String {
 mod tests {
     use super::super::manage;
     use super::super::tests::{git_ok, has_git, repo, with_submodules};
-    use super::super::{create, finish_into, prepare, Prepare};
+    use super::super::{Prepare, create, finish_into, prepare};
     use super::*;
     use crate::instances::WorktreesConfig;
 
@@ -280,17 +425,47 @@ mod tests {
         let index = std::fs::read(main.join(".git/index")).unwrap();
 
         let applied = finish_into(&w, &main).unwrap().expect("changed");
-        assert_eq!(applied, Applied::Applied(vec!["a.txt".into(), "new.txt".into()]));
-        assert_eq!(applied.note(&w).as_deref(), Some("Changes applied to your working tree: a.txt, new.txt"));
-        assert_eq!(std::fs::read_to_string(main.join("a.txt")).unwrap(), "committed\n");
-        assert_eq!(std::fs::read_to_string(main.join("new.txt")).unwrap(), "uncommitted\n");
-        assert_eq!((git_ok(&main, &["rev-parse", "HEAD"]), git_ok(&main, &["diff", "--cached"])), (head, cached), "HEAD and the index as they were");
-        assert_eq!(std::fs::read(main.join(".git/index")).unwrap(), index, "the index file untouched");
-        assert_eq!(git_ok(&main, &["status", "--porcelain"]), "M a.txt\nA  staged.txt\n?? new.txt", "a.txt modified, unstaged (the output trimmed)");
+        assert_eq!(
+            applied,
+            Applied::Applied(vec!["a.txt".into(), "new.txt".into()])
+        );
+        assert_eq!(
+            applied.note(&w).as_deref(),
+            Some("Changes applied to your working tree: a.txt, new.txt")
+        );
+        assert_eq!(
+            std::fs::read_to_string(main.join("a.txt")).unwrap(),
+            "committed\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(main.join("new.txt")).unwrap(),
+            "uncommitted\n"
+        );
+        assert_eq!(
+            (
+                git_ok(&main, &["rev-parse", "HEAD"]),
+                git_ok(&main, &["diff", "--cached"])
+            ),
+            (head, cached),
+            "HEAD and the index as they were"
+        );
+        assert_eq!(
+            std::fs::read(main.join(".git/index")).unwrap(),
+            index,
+            "the index file untouched"
+        );
+        assert_eq!(
+            git_ok(&main, &["status", "--porcelain"]),
+            "M a.txt\nA  staged.txt\n?? new.txt",
+            "a.txt modified, unstaged (the output trimmed)"
+        );
         assert!(!w.path.exists());
         assert_eq!(git_ok(&main, &["branch", "--list", "gruntas/*"]), "");
         let snapshot = format!("{SNAPSHOTS}{}", w.hex);
-        assert_eq!(git_ok(&main, &["show", &format!("{snapshot}:new.txt")]), "uncommitted");
+        assert_eq!(
+            git_ok(&main, &["show", &format!("{snapshot}:new.txt")]),
+            "uncommitted"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -304,26 +479,64 @@ mod tests {
             return;
         }
         let (base, main, root) = repo("wt13-siblings");
-        let children: Vec<_> = (0..4).map(|i| create(&main, &root, &format!("s{i}")).unwrap()).collect();
+        let children: Vec<_> = (0..4)
+            .map(|i| create(&main, &root, &format!("s{i}")).unwrap())
+            .collect();
         std::fs::write(children[0].path.join("one.txt"), "one\n").unwrap();
         std::fs::write(children[1].path.join("two.txt"), "two\n").unwrap();
         std::fs::write(children[2].path.join("a.txt"), "first\n").unwrap();
         std::fs::write(children[3].path.join("a.txt"), "second\n").unwrap();
         // Finished at once, as a response's subagents are.
         let results: Vec<Applied> = std::thread::scope(|s| {
-            let handles: Vec<_> = children[..2].iter().map(|w| s.spawn(|| finish_into(w, &main).unwrap().unwrap())).collect();
+            let handles: Vec<_> = children[..2]
+                .iter()
+                .map(|w| s.spawn(|| finish_into(w, &main).unwrap().unwrap()))
+                .collect();
             handles.into_iter().map(|h| h.join().unwrap()).collect()
         });
-        assert_eq!(results, [Applied::Applied(vec!["one.txt".into()]), Applied::Applied(vec!["two.txt".into()])]);
-        assert_eq!(finish_into(&children[2], &main).unwrap(), Some(Applied::Applied(vec!["a.txt".into()])));
+        assert_eq!(
+            results,
+            [
+                Applied::Applied(vec!["one.txt".into()]),
+                Applied::Applied(vec!["two.txt".into()])
+            ]
+        );
+        assert_eq!(
+            finish_into(&children[2], &main).unwrap(),
+            Some(Applied::Applied(vec!["a.txt".into()]))
+        );
         let kept = finish_into(&children[3], &main).unwrap().unwrap();
         assert_eq!(kept, Applied::Conflicts(vec!["a.txt".into()]));
         let w = &children[3];
-        assert_eq!(kept.note(w).unwrap(), format!("Changes not applied (conflicts in a.txt). Worktree: {}, branch {}", w.path.display(), w.branch()));
-        assert_eq!(std::fs::read_to_string(main.join("a.txt")).unwrap(), "first\n");
-        assert_eq!(std::fs::read_to_string(main.join("one.txt")).unwrap() + &std::fs::read_to_string(main.join("two.txt")).unwrap(), "one\ntwo\n");
-        assert_eq!(std::fs::read_to_string(w.path.join("a.txt")).unwrap(), "second\n");
-        assert_eq!(git_ok(&main, &["branch", "--list", "--format=%(refname:short)", "gruntas/*"]), w.branch(), "only the conflicting one's branch is left");
+        assert_eq!(
+            kept.note(w).unwrap(),
+            format!(
+                "Changes not applied (conflicts in a.txt). Worktree: {}, branch {}",
+                w.path.display(),
+                w.branch()
+            )
+        );
+        assert_eq!(
+            std::fs::read_to_string(main.join("a.txt")).unwrap(),
+            "first\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(main.join("one.txt")).unwrap()
+                + &std::fs::read_to_string(main.join("two.txt")).unwrap(),
+            "one\ntwo\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(w.path.join("a.txt")).unwrap(),
+            "second\n"
+        );
+        assert_eq!(
+            git_ok(
+                &main,
+                &["branch", "--list", "--format=%(refname:short)", "gruntas/*"]
+            ),
+            w.branch(),
+            "only the conflicting one's branch is left"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -335,7 +548,12 @@ mod tests {
             return;
         }
         let (base, main, root) = repo("wt13-binary");
-        let bytes = |seed: u8| (0..=255u8).map(|b| b.wrapping_mul(seed) ^ 0x80).chain([0, 0xff, 0]).collect::<Vec<u8>>();
+        let bytes = |seed: u8| {
+            (0..=255u8)
+                .map(|b| b.wrapping_mul(seed) ^ 0x80)
+                .chain([0, 0xff, 0])
+                .collect::<Vec<u8>>()
+        };
         std::fs::write(main.join("blob.bin"), bytes(3)).unwrap();
         std::fs::write(main.join("gone.txt"), "gone\n").unwrap();
         git_ok(&main, &["add", "blob.bin", "gone.txt"]);
@@ -344,7 +562,14 @@ mod tests {
         std::fs::write(w.path.join("blob.bin"), bytes(7)).unwrap();
         std::fs::write(w.path.join("new.bin"), bytes(11)).unwrap();
         git_ok(&w.path, &["rm", "-q", "gone.txt"]);
-        assert_eq!(finish_into(&w, &main).unwrap(), Some(Applied::Applied(vec!["blob.bin".into(), "gone.txt".into(), "new.bin".into()])));
+        assert_eq!(
+            finish_into(&w, &main).unwrap(),
+            Some(Applied::Applied(vec![
+                "blob.bin".into(),
+                "gone.txt".into(),
+                "new.bin".into()
+            ]))
+        );
         assert_eq!(std::fs::read(main.join("blob.bin")).unwrap(), bytes(7));
         assert_eq!(std::fs::read(main.join("new.bin")).unwrap(), bytes(11));
         assert!(!main.join("gone.txt").exists());
@@ -371,8 +596,15 @@ mod tests {
         let kept = finish_into(&w, &main).unwrap().unwrap();
         assert_eq!(kept, Applied::Submodules(vec!["mid".into()]));
         assert!(kept.note(&w).unwrap().starts_with("Changes not applied (they change submodules, which gruntas does not apply: mid). Worktree: "));
-        assert_eq!(std::fs::read_to_string(main.join("a.txt")).unwrap(), "a\n", "nothing applied");
-        assert_eq!(std::fs::read_to_string(w.path.join("mid/f")).unwrap(), "changed\n");
+        assert_eq!(
+            std::fs::read_to_string(main.join("a.txt")).unwrap(),
+            "a\n",
+            "nothing applied"
+        );
+        assert_eq!(
+            std::fs::read_to_string(w.path.join("mid/f")).unwrap(),
+            "changed\n"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -394,16 +626,41 @@ mod tests {
         std::fs::write(w.path.join("sub/.Claude/settings.json"), "{}\n").unwrap();
         std::fs::write(w.path.join("a.txt"), "child\n").unwrap();
         let kept = finish_into(&w, &main).unwrap().unwrap();
-        assert_eq!(kept, Applied::Protected(vec![".gruntas/config.json".into(), "sub/.Claude/settings.json".into()]));
+        assert_eq!(
+            kept,
+            Applied::Protected(vec![
+                ".gruntas/config.json".into(),
+                "sub/.Claude/settings.json".into()
+            ])
+        );
         assert_eq!(
             kept.note(&w).unwrap(),
-            format!("Changes not applied (they touch protected files: .gruntas/config.json, sub/.Claude/settings.json). Worktree: {}, branch {} — a person can apply them with `gruntas worktrees apply {}`", w.path.display(), w.branch(), w.hex)
+            format!(
+                "Changes not applied (they touch protected files: .gruntas/config.json, sub/.Claude/settings.json). Worktree: {}, branch {} — a person can apply them with `gruntas worktrees apply {}`",
+                w.path.display(),
+                w.branch(),
+                w.hex
+            )
         );
-        assert_eq!(std::fs::read_to_string(main.join("a.txt")).unwrap(), "a\n", "nothing applied");
+        assert_eq!(
+            std::fs::read_to_string(main.join("a.txt")).unwrap(),
+            "a\n",
+            "nothing applied"
+        );
         assert!(!main.join(".gruntas").exists() && w.path.is_dir());
         let (_, applied) = manage::apply(&root, &w.hex, None).unwrap();
-        assert_eq!(applied, Applied::Applied(vec![".gruntas/config.json".into(), "a.txt".into(), "sub/.Claude/settings.json".into()]));
-        assert_eq!(std::fs::read_to_string(main.join(".gruntas/config.json")).unwrap(), "{}\n");
+        assert_eq!(
+            applied,
+            Applied::Applied(vec![
+                ".gruntas/config.json".into(),
+                "a.txt".into(),
+                "sub/.Claude/settings.json".into()
+            ])
+        );
+        assert_eq!(
+            std::fs::read_to_string(main.join(".gruntas/config.json")).unwrap(),
+            "{}\n"
+        );
         assert!(!w.path.exists());
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -419,7 +676,9 @@ mod tests {
         let (other_base, other, _) = repo("wt13-elsewhere-other");
         let w = create(&main, &root, "s1").unwrap();
         std::fs::write(w.path.join("a.txt"), "child\n").unwrap();
-        assert!(matches!(finish_into(&w, &other), Err(Error::OtherRepository(why)) if why.contains("another repository")));
+        assert!(
+            matches!(finish_into(&w, &other), Err(Error::OtherRepository(why)) if why.contains("another repository"))
+        );
         assert_eq!(std::fs::read_to_string(other.join("a.txt")).unwrap(), "a\n");
         assert!(w.path.is_dir());
         let _ = std::fs::remove_dir_all(&base);
@@ -430,10 +689,25 @@ mod tests {
     fn wt13_a_note_names_twenty_files_then_how_many_more() {
         let files: Vec<String> = (0..23).map(|i| format!("f{i}")).collect();
         let n = named(&files);
-        assert!(n.starts_with("f0, f1, ") && n.ends_with(", f19 and 3 more"), "{n}");
+        assert!(
+            n.starts_with("f0, f1, ") && n.ends_with(", f19 and 3 more"),
+            "{n}"
+        );
         assert_eq!(glob_escape("a[1]*?.txt"), r"a\[1\]\*\?.txt");
-        let w = Worktree { path: PathBuf::from("/w/0badf00d"), hex: "0badf00d".into(), base: String::new(), common: PathBuf::new(), main: PathBuf::new(), repo_id: String::new() };
-        let left = Applied::AppliedLeft(vec!["a.txt".into()], "busy".into()).note(&w).unwrap();
-        assert_eq!(left, "Changes applied to your working tree: a.txt. The worktree /w/0badf00d could not be removed afterwards (busy); `gruntas worktrees remove 0badf00d --force` removes it — do not apply it again");
+        let w = Worktree {
+            path: PathBuf::from("/w/0badf00d"),
+            hex: "0badf00d".into(),
+            base: String::new(),
+            common: PathBuf::new(),
+            main: PathBuf::new(),
+            repo_id: String::new(),
+        };
+        let left = Applied::AppliedLeft(vec!["a.txt".into()], "busy".into())
+            .note(&w)
+            .unwrap();
+        assert_eq!(
+            left,
+            "Changes applied to your working tree: a.txt. The worktree /w/0badf00d could not be removed afterwards (busy); `gruntas worktrees remove 0badf00d --force` removes it — do not apply it again"
+        );
     }
 }

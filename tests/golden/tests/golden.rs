@@ -83,25 +83,48 @@ const GOLDEN_VERSION: &str = "0.0.0-golden";
 const STORE_EPOCH_MS: i64 = 1_767_225_600_000;
 
 fn workspace_path(rel: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(rel)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(rel)
 }
 
 fn bin_from(var: &str, default: &str) -> PathBuf {
-    let path = std::env::var_os(var).map(PathBuf::from).unwrap_or_else(|| workspace_path(default));
-    let path = if path.is_relative() { workspace_path(&path.to_string_lossy()) } else { path };
-    assert!(path.exists(), "no binary at {} — run `make golden` or set {var}", path.display());
+    let path = std::env::var_os(var)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| workspace_path(default));
+    let path = if path.is_relative() {
+        workspace_path(&path.to_string_lossy())
+    } else {
+        path
+    };
+    assert!(
+        path.exists(),
+        "no binary at {} — run `make golden` or set {var}",
+        path.display()
+    );
     path
 }
 
 #[test]
 fn golden() {
     let gruntas = bin_from("GRUNTAS_BIN", "target/release/gruntas");
-    let mcp = std::env::var_os("GRUNTAS_MCP_BIN").map(PathBuf::from).unwrap_or_else(|| workspace_path("target/release/gruntas-mcp"));
-    let mcp = if mcp.is_relative() { workspace_path(&mcp.to_string_lossy()) } else { mcp };
+    let mcp = std::env::var_os("GRUNTAS_MCP_BIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| workspace_path("target/release/gruntas-mcp"));
+    let mcp = if mcp.is_relative() {
+        workspace_path(&mcp.to_string_lossy())
+    } else {
+        mcp
+    };
     // The version is compared like any other output, so a binary stamped with
     // anything else fails most cases with diffs that never mention why.
     for bin in [&gruntas, &mcp] {
-        let stamp = Command::new(bin).arg("--version").env_clear().output().unwrap().stdout;
+        let stamp = Command::new(bin)
+            .arg("--version")
+            .env_clear()
+            .output()
+            .unwrap()
+            .stdout;
         assert_eq!(
             String::from_utf8_lossy(&stamp).trim(),
             GOLDEN_VERSION,
@@ -113,9 +136,16 @@ fn golden() {
     let update = std::env::var_os("GOLDEN_UPDATE").is_some();
     let only = std::env::var("GOLDEN_CASE").unwrap_or_default();
 
-    let dir = std::env::var("GOLDEN_CASES").ok().filter(|d| !d.is_empty()).unwrap_or_else(|| "cases".into());
+    let dir = std::env::var("GOLDEN_CASES")
+        .ok()
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| "cases".into());
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(dir);
-    let mut cases: Vec<PathBuf> = fs::read_dir(&root).unwrap().map(|e| e.unwrap().path()).filter(|p| p.join("cmd").exists()).collect();
+    let mut cases: Vec<PathBuf> = fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.join("cmd").exists())
+        .collect();
     cases.sort();
     assert!(!cases.is_empty(), "no cases under {}", root.display());
 
@@ -124,7 +154,15 @@ fn golden() {
     for case in cases.iter().filter(|c| c.to_string_lossy().contains(&only)) {
         ran += 1;
         let name = case.file_name().unwrap().to_string_lossy().into_owned();
-        let got = run_case(case, ran, &Bins { gruntas: &gruntas, mcp: &mcp, registry: &registry });
+        let got = run_case(
+            case,
+            ran,
+            &Bins {
+                gruntas: &gruntas,
+                mcp: &mcp,
+                registry: &registry,
+            },
+        );
         let path = case.join("expected");
         if update {
             fs::write(&path, &got).unwrap();
@@ -148,10 +186,27 @@ fn golden() {
 
 fn first_difference(want: &str, got: &str) -> String {
     let (w, g): (Vec<_>, Vec<_>) = (want.lines().collect(), got.lines().collect());
-    let at = w.iter().zip(&g).position(|(a, b)| a != b).unwrap_or(w.len().min(g.len()));
+    let at = w
+        .iter()
+        .zip(&g)
+        .position(|(a, b)| a != b)
+        .unwrap_or(w.len().min(g.len()));
     let from = at.saturating_sub(3);
-    let show = |lines: &[&str]| lines.iter().skip(from).take(at - from + 6).map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n");
-    format!("first difference at line {}\nwant:\n{}\ngot:\n{}", at + 1, show(&w), show(&g))
+    let show = |lines: &[&str]| {
+        lines
+            .iter()
+            .skip(from)
+            .take(at - from + 6)
+            .map(|l| format!("  {l}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    format!(
+        "first difference at line {}\nwant:\n{}\ngot:\n{}",
+        at + 1,
+        show(&w),
+        show(&g)
+    )
 }
 
 struct Registry(Child);
@@ -166,7 +221,11 @@ impl Drop for Registry {
 fn start_registry(bin: &Path) -> (Registry, String) {
     // ponytail: bind-then-release port pick; a race with another process is
     // possible but has not happened, retry on bind failure if it ever does.
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
     let mut child = Command::new(bin)
         .args(["--addr", &format!("127.0.0.1:{port}")])
         .env_clear()
@@ -178,8 +237,13 @@ fn start_registry(bin: &Path) -> (Registry, String) {
     // The stand-in binds before it prints its banner, so one line of stdout
     // means it is listening.
     let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
-    assert!(line.contains("listening"), "stand-in registry did not start: {line:?}");
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert!(
+        line.contains("listening"),
+        "stand-in registry did not start: {line:?}"
+    );
     (Registry(child), format!("http://127.0.0.1:{port}"))
 }
 
@@ -199,14 +263,24 @@ fn run_case(case: &Path, n: usize, bins: &Bins) -> String {
     // /var -> /private/var link) still masks.
     fs::create_dir_all(&scratch).unwrap();
     let scratch = scratch.canonicalize().unwrap();
-    let (home, work, tmp) = (scratch.join("home"), scratch.join("work"), scratch.join("tmp"));
+    let (home, work, tmp) = (
+        scratch.join("home"),
+        scratch.join("work"),
+        scratch.join("tmp"),
+    );
     for dir in [&home, &work, &tmp] {
         fs::create_dir_all(dir).unwrap();
     }
     let tokens = [
         ("{{HOME}}", home.display().to_string()),
         ("{{WORK}}", work.display().to_string()),
-        ("{{WORK_SLUG}}", work.display().to_string().trim_start_matches('/').replace('/', "-")),
+        (
+            "{{WORK_SLUG}}",
+            work.display()
+                .to_string()
+                .trim_start_matches('/')
+                .replace('/', "-"),
+        ),
     ];
     copy_tree(&case.join("home"), &home, &tokens);
     copy_tree(&case.join("work"), &work, &tokens);
@@ -233,10 +307,16 @@ fn run_case(case: &Path, n: usize, bins: &Bins) -> String {
     let mut last_stdout = String::new();
 
     let script = fs::read_to_string(case.join("cmd")).unwrap();
-    for line in script.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+    for line in script
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
         let url = registry.as_ref().map(|r| r.1.clone()).unwrap_or_default();
         let expand = |s: &str| {
-            let s = vars.iter().fold(s.to_string(), |s, (k, v)| s.replace(&format!("{{{k}}}"), v));
+            let s = vars
+                .iter()
+                .fold(s.to_string(), |s, (k, v)| s.replace(&format!("{{{k}}}"), v));
             s.replace("{home}", &home.display().to_string())
                 .replace("{work}", &work.display().to_string())
                 .replace("{registry}", &url)
@@ -256,9 +336,16 @@ fn run_case(case: &Path, n: usize, bins: &Bins) -> String {
             "@unenv" => env.retain(|(k, _)| k != rest),
             "@let" => {
                 let (name, path) = rest.split_once(' ').expect("@let NAME .path");
-                let json: serde_json::Value = serde_json::from_str(&last_stdout)
-                    .unwrap_or_else(|e| panic!("{}: @let {rest}: previous stdout is not JSON: {e}", case.display()));
-                let value = json_path(&json, path).unwrap_or_else(|| panic!("{}: @let {rest}: no value at {path}", case.display()));
+                let json: serde_json::Value =
+                    serde_json::from_str(&last_stdout).unwrap_or_else(|e| {
+                        panic!(
+                            "{}: @let {rest}: previous stdout is not JSON: {e}",
+                            case.display()
+                        )
+                    });
+                let value = json_path(&json, path).unwrap_or_else(|| {
+                    panic!("{}: @let {rest}: no value at {path}", case.display())
+                });
                 vars.push((name.to_string(), value));
             }
             "@file" => {
@@ -270,16 +357,27 @@ fn run_case(case: &Path, n: usize, bins: &Bins) -> String {
             "@stdin" => stdin = Some(unescape(rest)),
             "@cat" => {
                 let path = PathBuf::from(expand(rest));
-                let body = fs::read(&path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_else(|e| format!("<{e}>"));
+                let body = fs::read(&path)
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .unwrap_or_else(|e| format!("<{e}>"));
                 out.push_str(&format!("@cat {rest}\n{}\n", ensure_newline(&body)));
             }
             "@ls" => {
                 let mut entries = Vec::new();
                 list_tree(&PathBuf::from(expand(rest)), Path::new(""), &mut entries);
-                out.push_str(&format!("@ls {rest}\n{}\n", entries.iter().map(|e| e.clone() + "\n").collect::<String>()));
+                out.push_str(&format!(
+                    "@ls {rest}\n{}\n",
+                    entries.iter().map(|e| e.clone() + "\n").collect::<String>()
+                ));
             }
             "@fixture" => {
-                let dir = case.parent().unwrap().parent().unwrap().join("fixtures").join(rest);
+                let dir = case
+                    .parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .join("fixtures")
+                    .join(rest);
                 assert!(dir.is_dir(), "{}: no fixture {rest}", case.display());
                 copy_tree(&dir.join("home"), &home, &tokens);
                 copy_tree(&dir.join("work"), &work, &tokens);
@@ -292,7 +390,11 @@ fn run_case(case: &Path, n: usize, bins: &Bins) -> String {
                         .env("FIXTURE", &dir)
                         .output()
                         .unwrap();
-                    assert!(result.status.success(), "fixture {rest} setup failed:\n{}", String::from_utf8_lossy(&result.stderr));
+                    assert!(
+                        result.status.success(),
+                        "fixture {rest} setup failed:\n{}",
+                        String::from_utf8_lossy(&result.stderr)
+                    );
                 }
             }
             "@sh" => {
@@ -303,32 +405,61 @@ fn run_case(case: &Path, n: usize, bins: &Bins) -> String {
                     .envs(env.iter().map(|(k, v)| (k, v)))
                     .output()
                     .unwrap();
-                assert!(result.status.success(), "{}: @sh {rest} failed:\n{}", case.display(), String::from_utf8_lossy(&result.stderr));
+                assert!(
+                    result.status.success(),
+                    "{}: @sh {rest} failed:\n{}",
+                    case.display(),
+                    String::from_utf8_lossy(&result.stderr)
+                );
             }
             "@tty" => {
                 let (word, rest) = rest.split_once(' ').unwrap_or((rest, ""));
-                assert_eq!(word, "gruntas", "{}: @tty runs gruntas only", case.display());
-                let args: Vec<String> = shlex::split(rest).expect("unbalanced quotes").iter().map(|a| expand(a)).collect();
+                assert_eq!(
+                    word,
+                    "gruntas",
+                    "{}: @tty runs gruntas only",
+                    case.display()
+                );
+                let args: Vec<String> = shlex::split(rest)
+                    .expect("unbalanced quotes")
+                    .iter()
+                    .map(|a| expand(a))
+                    .collect();
                 step_clock(&mut env, &mut commands);
                 let (screen, code) = run_on_tty(bins.gruntas, &args, &work, &env, case, line);
                 // What a terminal shows is not JSON to capture; a @let after
                 // this line must fail rather than read the command before it.
                 last_stdout.clear();
-                out.push_str(&format!("$ {line}\ntty:\n{}exit: {code}\n\n", ensure_newline(&visible(&screen))));
+                out.push_str(&format!(
+                    "$ {line}\ntty:\n{}exit: {code}\n\n",
+                    ensure_newline(&visible(&screen))
+                ));
             }
             "gruntas" | "gruntas-mcp" => {
                 step_clock(&mut env, &mut commands);
-                let args: Vec<String> = shlex::split(rest).expect("unbalanced quotes").iter().map(|a| expand(a)).collect();
-                let mut child = Command::new(if word == "gruntas" { bins.gruntas } else { bins.mcp })
-                    .args(&args)
-                    .current_dir(&work)
-                    .env_clear()
-                    .envs(env.iter().map(|(k, v)| (k, v)))
-                    .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                    .unwrap();
+                let args: Vec<String> = shlex::split(rest)
+                    .expect("unbalanced quotes")
+                    .iter()
+                    .map(|a| expand(a))
+                    .collect();
+                let mut child = Command::new(if word == "gruntas" {
+                    bins.gruntas
+                } else {
+                    bins.mcp
+                })
+                .args(&args)
+                .current_dir(&work)
+                .env_clear()
+                .envs(env.iter().map(|(k, v)| (k, v)))
+                .stdin(if stdin.is_some() {
+                    Stdio::piped()
+                } else {
+                    Stdio::null()
+                })
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
                 // Fed from its own thread, so a child that writes more than a
                 // pipe holds before reading its input cannot deadlock the case.
                 if let Some(bytes) = stdin.take() {
@@ -350,12 +481,24 @@ fn run_case(case: &Path, n: usize, bins: &Bins) -> String {
                 };
                 out.push_str(&format!("$ {line}\n"));
                 if !result.stdout.is_empty() {
-                    out.push_str(&format!("stdout:\n{}", ensure_newline(&String::from_utf8_lossy(&result.stdout))));
+                    out.push_str(&format!(
+                        "stdout:\n{}",
+                        ensure_newline(&String::from_utf8_lossy(&result.stdout))
+                    ));
                 }
                 if !result.stderr.is_empty() {
-                    out.push_str(&format!("stderr:\n{}", ensure_newline(&String::from_utf8_lossy(&result.stderr))));
+                    out.push_str(&format!(
+                        "stderr:\n{}",
+                        ensure_newline(&String::from_utf8_lossy(&result.stderr))
+                    ));
                 }
-                out.push_str(&format!("exit: {}\n\n", result.status.code().map_or("signal".into(), |c| c.to_string())));
+                out.push_str(&format!(
+                    "exit: {}\n\n",
+                    result
+                        .status
+                        .code()
+                        .map_or("signal".into(), |c| c.to_string())
+                ));
                 last_stdout = String::from_utf8_lossy(&result.stdout).into_owned();
             }
             other => panic!("{}: unknown directive {other:?}", case.display()),
@@ -372,13 +515,33 @@ fn run_case(case: &Path, n: usize, bins: &Bins) -> String {
 /// everything drawn on it. A pty rather than a pipe is the only way to see
 /// what a person sees: colour, the human format by default, the spinner.
 #[cfg(unix)]
-fn run_on_tty(bin: &Path, args: &[String], work: &Path, env: &[(String, String)], case: &Path, line: &str) -> (String, String) {
+fn run_on_tty(
+    bin: &Path,
+    args: &[String],
+    work: &Path,
+    env: &[(String, String)],
+    case: &Path,
+    line: &str,
+) -> (String, String) {
     use std::os::fd::FromRawFd;
     let (mut master, mut slave) = (0, 0);
-    let mut size = libc::winsize { ws_row: 40, ws_col: 120, ws_xpixel: 0, ws_ypixel: 0 };
+    let mut size = libc::winsize {
+        ws_row: 40,
+        ws_col: 120,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
     // macOS declares the winsize mutable and Linux const; `&mut` fits both.
     #[allow(clippy::unnecessary_mut_passed)]
-    let ok = unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) };
+    let ok = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut size,
+        )
+    };
     assert_eq!(ok, 0, "openpty failed");
     // No \n to \r\n on the way out: `visible` would undo it anyway, and
     // macOS's pty doubles the \r when a large write fills its buffer
@@ -409,7 +572,10 @@ fn run_on_tty(bin: &Path, args: &[String], work: &Path, env: &[(String, String)]
         let _ = std::io::Read::read_to_end(&mut master, &mut screen);
         let _ = tx.send(screen);
     });
-    let (pid, deadline) = (child.id(), std::time::Instant::now() + std::time::Duration::from_secs(20));
+    let (pid, deadline) = (
+        child.id(),
+        std::time::Instant::now() + std::time::Duration::from_secs(20),
+    );
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
@@ -424,22 +590,37 @@ fn run_on_tty(bin: &Path, args: &[String], work: &Path, env: &[(String, String)]
     // inherited it — a daemon, a browser opener — would hold it open forever.
     let screen = rx
         .recv_timeout(std::time::Duration::from_secs(5))
-        .unwrap_or_else(|_| panic!("{}: `{line}` exited but something it started still holds the terminal", case.display()));
+        .unwrap_or_else(|_| {
+            panic!(
+                "{}: `{line}` exited but something it started still holds the terminal",
+                case.display()
+            )
+        });
     let screen = String::from_utf8_lossy(&screen).into_owned();
-    (screen, status.code().map_or("signal".into(), |c| c.to_string()))
+    (
+        screen,
+        status.code().map_or("signal".into(), |c| c.to_string()),
+    )
 }
 
 // A terminal turns \n into \r\n on the way out, which says nothing about the
 // binary; what does is every other control character, spelled out.
 fn visible(screen: &str) -> String {
-    screen.replace("\r\n", "\n").replace('\x1b', "\\e").replace('\r', "\\r")
+    screen
+        .replace("\r\n", "\n")
+        .replace('\x1b', "\\e")
+        .replace('\r', "\\r")
 }
 
 /// `.data.artifacts[0].slug`: object keys and array indices, nothing more.
 /// A string is its contents, anything else its JSON.
 fn json_path(value: &serde_json::Value, path: &str) -> Option<String> {
     let mut at = value;
-    for part in path.trim_start_matches('.').split('.').filter(|p| !p.is_empty()) {
+    for part in path
+        .trim_start_matches('.')
+        .split('.')
+        .filter(|p| !p.is_empty())
+    {
         let (key, indices) = part.split_once('[').map_or((part, ""), |(k, i)| (k, i));
         if !key.is_empty() {
             at = at.get(key)?;
@@ -457,7 +638,11 @@ fn json_path(value: &serde_json::Value, path: &str) -> Option<String> {
 /// earlier than the import did, which is the one thing a real clock never
 /// does. A minute is more reads than any command makes.
 fn step_clock(env: &mut Vec<(String, String)>, commands: &mut i64) {
-    set(env, "GRUNTAS_TEST_NOW_MS", &(STORE_EPOCH_MS + *commands * 60_000).to_string());
+    set(
+        env,
+        "GRUNTAS_TEST_NOW_MS",
+        &(STORE_EPOCH_MS + *commands * 60_000).to_string(),
+    );
     *commands += 1;
 }
 
@@ -467,7 +652,11 @@ fn set(env: &mut Vec<(String, String)>, key: &str, value: &str) {
 }
 
 fn ensure_newline(s: &str) -> String {
-    if s.ends_with('\n') { s.to_string() } else { format!("{s}\n[no newline at end]\n") }
+    if s.ends_with('\n') {
+        s.to_string()
+    } else {
+        format!("{s}\n[no newline at end]\n")
+    }
 }
 
 fn unescape(s: &str) -> Vec<u8> {
@@ -475,28 +664,47 @@ fn unescape(s: &str) -> Vec<u8> {
     let mut i = 0;
     while i < bytes.len() {
         match (bytes[i], bytes.get(i + 1)) {
-            (b'\\', Some(b'n')) => { out.push(b'\n'); i += 2 }
-            (b'\\', Some(b't')) => { out.push(b'\t'); i += 2 }
-            (b'\\', Some(b'\\')) => { out.push(b'\\'); i += 2 }
+            (b'\\', Some(b'n')) => {
+                out.push(b'\n');
+                i += 2
+            }
+            (b'\\', Some(b't')) => {
+                out.push(b'\t');
+                i += 2
+            }
+            (b'\\', Some(b'\\')) => {
+                out.push(b'\\');
+                i += 2
+            }
             (b'\\', Some(b'x')) => {
                 out.push(u8::from_str_radix(&s[i + 2..i + 4], 16).expect("\\xNN"));
                 i += 4
             }
-            (b, _) => { out.push(b); i += 1 }
+            (b, _) => {
+                out.push(b);
+                i += 1
+            }
         }
     }
     out
 }
 
 fn fill(s: &str, tokens: &[(&str, String)]) -> String {
-    tokens.iter().fold(s.to_string(), |s, (k, v)| s.replace(k, v))
+    tokens
+        .iter()
+        .fold(s.to_string(), |s, (k, v)| s.replace(k, v))
 }
 
 fn copy_tree(from: &Path, to: &Path, tokens: &[(&str, String)]) {
-    let Ok(entries) = fs::read_dir(from) else { return };
+    let Ok(entries) = fs::read_dir(from) else {
+        return;
+    };
     for entry in entries.map(Result::unwrap) {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let name = name.strip_prefix("dot-").map(|n| format!(".{n}")).unwrap_or(name);
+        let name = name
+            .strip_prefix("dot-")
+            .map(|n| format!(".{n}"))
+            .unwrap_or(name);
         let dest = to.join(fill(&name, tokens));
         if entry.file_type().unwrap().is_dir() {
             fs::create_dir_all(&dest).unwrap();
@@ -527,7 +735,10 @@ fn list_tree(dir: &Path, rel: &Path, out: &mut Vec<String>) {
             list_tree(&entry.path(), &rel, out);
         } else {
             #[cfg(unix)]
-            let mode = format!(" {:o}", std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777);
+            let mode = format!(
+                " {:o}",
+                std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777
+            );
             #[cfg(not(unix))]
             let mode = String::new();
             out.push(format!("{}{mode}", rel.display()));
@@ -541,7 +752,10 @@ static NUMBERED: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
         (r"krowk_claim_[0-9a-f]{64}", "claim"),
         (r"krowk_sk_[a-z0-9]{32}", "sk"),
         (r"\b(art|run|aut|key|ws)_[a-z0-9]{8,}\b", ""),
-        (r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", "uuid"),
+        (
+            r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
+            "uuid",
+        ),
     ]
     .into_iter()
     .map(|(re, kind)| (Regex::new(re).unwrap(), kind))
@@ -550,11 +764,20 @@ static NUMBERED: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
 
 static PLAIN: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
     [
-        (r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})", "<time>"),
+        (
+            r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})",
+            "<time>",
+        ),
         // Only the dates gruntas computes from the clock: a date inside a
         // transcript is fixture input and stays.
-        (r"\bexpires (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}(, \d{4})?\b", "expires <date>"),
-        (r"\b\d+ ?(s|m|h|d|w|mo|y|seconds?|minutes?|hours?|days?|weeks?|months?|years?) ago\b", "<ago>"),
+        (
+            r"\bexpires (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}(, \d{4})?\b",
+            "expires <date>",
+        ),
+        (
+            r"\b\d+ ?(s|m|h|d|w|mo|y|seconds?|minutes?|hours?|days?|weeks?|months?|years?) ago\b",
+            "<ago>",
+        ),
         // A private artifact's byte key is region then a bare 24-character
         // secret, with no prefix for the numbered masks to key on.
         (r"/weur/[a-z0-9]{24}/", "/weur/<secret>/"),
@@ -565,11 +788,17 @@ static PLAIN: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
         (r"(?m)^Runtime +\S.*$", "Runtime         <runtime>"),
         // A transport failure's wording is the HTTP library's, not gruntas's:
         // the error code beside it is the behavior, the detail is not.
-        (r#"(Get|Post|Put|Patch|Delete|Head) \\?"http[^"\\]*\\?": [^"\n]*"#, "<transport error>"),
+        (
+            r#"(Get|Post|Put|Patch|Delete|Head) \\?"http[^"\\]*\\?": [^"\n]*"#,
+            "<transport error>",
+        ),
         // How many spinner frames draw is how long the command took.
         // A frame is erase-line, dim, glyph, message, reset; a run of them —
         // with the erase that clears the last — is one token.
-        (r"(?:(?:\\r\\e\[K)?(?:\\e\[2m)?[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] [^\\\n]*(?:\\e\[0m)?)+(?:\\r\\e\[K)?", "<spinner>"),
+        (
+            r"(?:(?:\\r\\e\[K)?(?:\\e\[2m)?[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] [^\\\n]*(?:\\e\[0m)?)+(?:\\r\\e\[K)?",
+            "<spinner>",
+        ),
     ]
     .into_iter()
     .map(|(re, to)| (Regex::new(re).unwrap(), to))
@@ -583,7 +812,9 @@ fn normalize(text: &str, scratch: &Path, registry: Option<&str>, bins: &Bins) ->
     }
     if let Some(url) = registry {
         let port = url.rsplit(':').next().unwrap();
-        text = text.replace(&format!("127.0.0.1:{port}"), "<registry>").replace(&format!("localhost:{port}"), "<registry>");
+        text = text
+            .replace(&format!("127.0.0.1:{port}"), "<registry>")
+            .replace(&format!("localhost:{port}"), "<registry>");
     }
     for (re, to) in PLAIN.iter() {
         text = re.replace_all(&text, *to).into_owned();
@@ -591,13 +822,18 @@ fn normalize(text: &str, scratch: &Path, registry: Option<&str>, bins: &Bins) ->
     // What a jq library says about a failed expression is its own wording; the
     // error code and gruntas's sentence around it are the behavior. A message
     // carrying a credential is left alone, so a leak still shows as a diff.
-    static JQ: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"--jq: ((?:[^"\\]|\\.)*?)(\. The command itself succeeded|")"#).unwrap());
+    static JQ: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"--jq: ((?:[^"\\]|\\.)*?)(\. The command itself succeeded|")"#).unwrap()
+    });
     text = JQ
         .replace_all(&text, |c: &Captures| {
             let secret = c[1].contains("krowk_sk_") || c[1].contains("krowk_claim_");
             let unsupported = c[1].starts_with("halt and halt_error");
-            if secret || unsupported { c[0].to_string() } else { format!("--jq: <jq error>{}", &c[2]) }
+            if secret || unsupported {
+                c[0].to_string()
+            } else {
+                format!("--jq: <jq error>{}", &c[2])
+            }
         })
         .into_owned();
     // The store's clock starts at STORE_EPOCH_MS and moves a millisecond per
@@ -607,8 +843,11 @@ fn normalize(text: &str, scratch: &Path, registry: Option<&str>, bins: &Bins) ->
     // earliest in the case. A fixture's own timestamps fall outside the window.
     static MILLIS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b\d{13}\b").unwrap());
     let window = STORE_EPOCH_MS..STORE_EPOCH_MS + 86_400_000;
-    let mut stamped: Vec<i64> =
-        MILLIS.find_iter(&text).filter_map(|m| m.as_str().parse().ok()).filter(|ms| window.contains(ms)).collect();
+    let mut stamped: Vec<i64> = MILLIS
+        .find_iter(&text)
+        .filter_map(|m| m.as_str().parse().ok())
+        .filter(|ms| window.contains(ms))
+        .collect();
     stamped.sort_unstable();
     stamped.dedup();
     text = MILLIS
@@ -624,8 +863,16 @@ fn normalize(text: &str, scratch: &Path, registry: Option<&str>, bins: &Bins) ->
         let mut seen: HashMap<String, usize> = HashMap::new();
         text = re
             .replace_all(&text, |c: &Captures| {
-                let label = if kind.is_empty() { c[1].to_string() } else { kind.to_string() };
-                let next = seen.iter().filter(|(k, _)| k.starts_with(&format!("{label}\0"))).count() + 1;
+                let label = if kind.is_empty() {
+                    c[1].to_string()
+                } else {
+                    kind.to_string()
+                };
+                let next = seen
+                    .iter()
+                    .filter(|(k, _)| k.starts_with(&format!("{label}\0")))
+                    .count()
+                    + 1;
                 let n = *seen.entry(format!("{label}\0{}", &c[0])).or_insert(next);
                 format!("<{label}_{n}>")
             })

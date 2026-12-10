@@ -12,7 +12,9 @@
 
 use gruntas::runctx::{self, Link, Metadata};
 use gruntas_api::client as registry;
-use gruntas_client::{device_chain, e2e, pairing, recovery, relay_link, relay_ticket, session_record, user_key};
+use gruntas_client::{
+    device_chain, e2e, pairing, recovery, relay_link, relay_ticket, session_record, user_key,
+};
 use gruntas_harness::connect;
 use gruntas_harness::sync::{handoff, mdns};
 
@@ -70,7 +72,10 @@ fn d9_the_headers_prefixes_and_discovery_name_are_unchanged() {
         (registry::DEVICE_HEADER, "X-Krowk-Device"),
         (registry::TIMESTAMP_HEADER, "X-Krowk-Timestamp"),
         (registry::SIGNATURE_HEADER, "X-Krowk-Signature"),
-        (registry::SIGNATURE_VERSION_HEADER, "X-Krowk-Signature-Version"),
+        (
+            registry::SIGNATURE_VERSION_HEADER,
+            "X-Krowk-Signature-Version",
+        ),
         (relay_ticket::HEADER, "x-krowk-ticket"),
         (gruntas_api::API_KEY_PREFIX, "krowk_sk_"),
         (gruntas_api::CLAIM_TOKEN_PREFIX, "krowk_claim_"),
@@ -91,14 +96,33 @@ fn d9_the_registry_metadata_fields_are_unchanged() {
     m.client = "c".into();
     m.change_url = "https://example.com/pr/1".into();
     m.session = "s".into();
-    m.links = vec![Link { url: "https://example.com".into(), ..Link::default() }];
+    m.links = vec![Link {
+        url: "https://example.com".into(),
+        ..Link::default()
+    }];
     m.references = vec!["r".into()];
     let sent = serde_json::to_value(&m).unwrap();
-    let mut fields: Vec<&str> = sent.as_object().unwrap().keys().map(String::as_str).filter(|k| k.starts_with("krowk.")).collect();
+    let mut fields: Vec<&str> = sent
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .filter(|k| k.starts_with("krowk."))
+        .collect();
     fields.extend([runctx::CAPTION_KEY, runctx::ENGINE_KEY]);
     fields.sort_unstable();
     assert_eq!(
         fields,
-        ["krowk.caption", "krowk.change.url", "krowk.client", "krowk.engine", "krowk.harness", "krowk.links", "krowk.references", "krowk.session", "krowk.vcs.dirty"]
+        [
+            "krowk.caption",
+            "krowk.change.url",
+            "krowk.client",
+            "krowk.engine",
+            "krowk.harness",
+            "krowk.links",
+            "krowk.references",
+            "krowk.session",
+            "krowk.vcs.dirty"
+        ]
     );
 }

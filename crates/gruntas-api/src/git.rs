@@ -23,7 +23,14 @@ pub fn command(dir: &Path) -> std::io::Result<Command> {
     hooks.push(no_hooks()?);
     let mut c = Command::new("git");
     c.arg("-c").arg(hooks);
-    c.args(["-c", "core.fsmonitor=false", "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false"]);
+    c.args([
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "commit.gpgSign=false",
+        "-c",
+        "tag.gpgSign=false",
+    ]);
     c.current_dir(dir).stdin(Stdio::null());
     Ok(c)
 }
@@ -57,7 +64,12 @@ fn no_hooks() -> std::io::Result<PathBuf> {
 /// `/dev/null` is a directory anyone may create on a Windows drive.
 fn pick(home: Option<&Path>, tmp: &Path, fresh: &mut Option<PathBuf>) -> std::io::Result<PathBuf> {
     let shared = shared(tmp);
-    if let Some(d) = home.map(|h| h.join(crate::home::NO_HOOKS)).into_iter().chain(shared).find(|d| empty(d)) {
+    if let Some(d) = home
+        .map(|h| h.join(crate::home::NO_HOOKS))
+        .into_iter()
+        .chain(shared)
+        .find(|d| empty(d))
+    {
         return Ok(d);
     }
     if let Some(d) = fresh.as_ref().filter(|d| empty(d)) {
@@ -96,15 +108,23 @@ fn made(tmp: &Path) -> std::io::Result<PathBuf> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
     for attempt in 0..100u32 {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
-        let d = tmp.join(format!("gruntas-no-hooks-{}-{}", std::process::id(), nanos.wrapping_add(attempt.wrapping_mul(7919))));
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let d = tmp.join(format!(
+            "gruntas-no-hooks-{}-{}",
+            std::process::id(),
+            nanos.wrapping_add(attempt.wrapping_mul(7919))
+        ));
         match b.create(&d) {
             Ok(()) => return Ok(d),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
     }
-    Err(std::io::Error::other("could not make an empty directory for git's hooks"))
+    Err(std::io::Error::other(
+        "could not make an empty directory for git's hooks",
+    ))
 }
 
 #[cfg(test)]
@@ -126,7 +146,12 @@ mod tests {
     fn a_repositorys_hooks_never_run_from_gruntas_git() {
         use std::os::unix::fs::PermissionsExt;
         let d = scratch("hooks");
-        if !Command::new("git").args(["init", "-q"]).current_dir(&d).status().is_ok_and(|s| s.success()) {
+        if !Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&d)
+            .status()
+            .is_ok_and(|s| s.success())
+        {
             eprintln!("git is not installed: skipping");
             return;
         }
@@ -140,7 +165,17 @@ mod tests {
         // The person's own config could move the hooks or want a signature.
         let plain = Command::new("git")
             .args(id)
-            .args(["-c", "core.hooksPath=.git/hooks", "-c", "commit.gpgSign=false", "commit", "-q", "--allow-empty", "-m", "plain"])
+            .args([
+                "-c",
+                "core.hooksPath=.git/hooks",
+                "-c",
+                "commit.gpgSign=false",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "plain",
+            ])
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .current_dir(&d)
@@ -151,11 +186,23 @@ mod tests {
 
         let run = |args: &[&str]| command(&d).unwrap().args(id).args(args).output().unwrap();
         let out = run(&["commit", "-q", "--allow-empty", "-m", "x"]);
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         let out = run(&["checkout", "-q", "-b", "other"]);
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         assert!(!marker.exists(), "a hook ran");
-        let head = query(&d).unwrap().args(["rev-parse", "--abbrev-ref", "HEAD"]).output().unwrap();
+        let head = query(&d)
+            .unwrap()
+            .args(["rev-parse", "--abbrev-ref", "HEAD"])
+            .output()
+            .unwrap();
         assert_eq!(String::from_utf8_lossy(&head.stdout).trim(), "other");
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -173,17 +220,35 @@ mod tests {
         let mut fresh = None;
         let own = pick(Some(&home), &tmp, &mut fresh).unwrap();
         assert_eq!(own, home.join("no-hooks"));
-        assert_eq!(std::fs::metadata(&own).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            std::fs::metadata(&own).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
 
         std::fs::write(own.join("post-checkout"), "#!/bin/sh\n").unwrap();
         let shared = pick(Some(&home), &tmp, &mut fresh).unwrap();
         assert_eq!(Some(&shared), super::shared(&tmp).as_ref());
-        assert_eq!(std::fs::metadata(&shared).unwrap().permissions().mode() & 0o777, 0o700);
-        assert_eq!(pick(None, &tmp, &mut fresh).unwrap(), shared, "the same one, while empty");
+        assert_eq!(
+            std::fs::metadata(&shared).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            pick(None, &tmp, &mut fresh).unwrap(),
+            shared,
+            "the same one, while empty"
+        );
         std::fs::write(shared.join("pre-commit"), "#!/bin/sh\n").unwrap();
         let first = pick(None, &tmp, &mut fresh).unwrap();
-        assert!(first != shared && first.starts_with(&tmp), "{}", first.display());
-        assert_eq!(pick(None, &tmp, &mut fresh).unwrap(), first, "the same one, while empty");
+        assert!(
+            first != shared && first.starts_with(&tmp),
+            "{}",
+            first.display()
+        );
+        assert_eq!(
+            pick(None, &tmp, &mut fresh).unwrap(),
+            first,
+            "the same one, while empty"
+        );
         std::fs::write(first.join("pre-commit"), "#!/bin/sh\n").unwrap();
         let second = pick(None, &tmp, &mut fresh).unwrap();
         assert!(second != first && second.starts_with(&tmp));
@@ -202,8 +267,14 @@ mod tests {
     /// `Command::new("git")` anywhere else, tests apart, fails here.
     #[test]
     fn no_git_is_run_but_through_this_module() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap();
-        let needles = [concat!("Command::new(", "\"git\")"), concat!("Command::new(", "\"git.exe\")")];
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap();
+        let needles = [
+            concat!("Command::new(", "\"git\")"),
+            concat!("Command::new(", "\"git.exe\")"),
+        ];
         let mut found = Vec::new();
         let mut stack = vec![root.to_path_buf()];
         while let Some(dir) = stack.pop() {
@@ -213,8 +284,14 @@ mod tests {
                 if p.is_dir() {
                     // A crate's integration tests are tests; dot-directories
                     // (.git, an agent's worktrees) are not this checkout's.
-                    let tests = name == "tests" && std::fs::read_to_string(dir.join("Cargo.toml")).is_ok_and(|t| t.contains("[package]"));
-                    if !tests && name != "target" && name != "node_modules" && !name.to_string_lossy().starts_with('.') {
+                    let tests = name == "tests"
+                        && std::fs::read_to_string(dir.join("Cargo.toml"))
+                            .is_ok_and(|t| t.contains("[package]"));
+                    if !tests
+                        && name != "target"
+                        && name != "node_modules"
+                        && !name.to_string_lossy().starts_with('.')
+                    {
                         stack.push(p);
                     }
                 } else if p.extension().is_some_and(|x| x == "rs") {
@@ -226,7 +303,10 @@ mod tests {
                 }
             }
         }
-        assert!(found.is_empty(), "git run other than through gruntas_api::git: {found:?}");
+        assert!(
+            found.is_empty(),
+            "git run other than through gruntas_api::git: {found:?}"
+        );
     }
 
     /// A source file with its `#[cfg(test)] mod … { … }` blocks taken out.
@@ -234,7 +314,11 @@ mod tests {
         let mut out = String::new();
         let mut lines = src.lines().peekable();
         while let Some(l) = lines.next() {
-            if l == "#[cfg(test)]" && lines.peek().is_some_and(|n| n.split_whitespace().any(|w| w == "mod") && n.ends_with('{')) {
+            if l == "#[cfg(test)]"
+                && lines
+                    .peek()
+                    .is_some_and(|n| n.split_whitespace().any(|w| w == "mod") && n.ends_with('{'))
+            {
                 lines.by_ref().find(|n| *n == "}");
                 continue;
             }

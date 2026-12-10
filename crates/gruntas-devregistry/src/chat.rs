@@ -43,16 +43,27 @@ pub struct Chat {
 }
 
 fn body(req: &mut Req) -> Result<Vec<u8>, Resp> {
-    req.read_body(1 << 20).map_err(|_| error(400, "bad_request", "the body could not be read", None))
+    req.read_body(1 << 20)
+        .map_err(|_| error(400, "bad_request", "the body could not be read", None))
 }
 
 /// The chat's routes refused as the stand-in is set (`/_chat/outage`).
 fn refused(c: &Chat) -> Result<(), Resp> {
     if c.gone {
-        return Err(error(404, "no_such_endpoint", "No such endpoint. Check the path and the method — GET / lists the versions this API serves.", None));
+        return Err(error(
+            404,
+            "no_such_endpoint",
+            "No such endpoint. Check the path and the method — GET / lists the versions this API serves.",
+            None,
+        ));
     }
     if c.down {
-        return Err(error(503, "chat_unqueued", "the registry could not queue this message — try again", None));
+        return Err(error(
+            503,
+            "chat_unqueued",
+            "the registry could not queue this message — try again",
+            None,
+        ));
     }
     Ok(())
 }
@@ -69,18 +80,28 @@ pub fn send(app: &App, req: &mut Req) -> Resp {
         let who = caller_of(&s.sync, req)?;
         let device = key_device(&s.sync, &who)?;
         refused(&s.sync.chat)?;
-        let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| crate::errors::bad_request())?;
-        let given: ChatSend = v.get("send").cloned().and_then(|s| serde_json::from_value(s).ok()).ok_or_else(|| invalid("send", "must be a ChatSend"))?;
+        let v: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(|_| crate::errors::bad_request())?;
+        let given: ChatSend = v
+            .get("send")
+            .cloned()
+            .and_then(|s| serde_json::from_value(s).ok())
+            .ok_or_else(|| invalid("send", "must be a ChatSend"))?;
         given.check().map_err(|e| invalid("send", &e))?;
         let repeat = match &given {
-            ChatSend::Message { id, .. } => s.sync.chat.sends.iter().any(|(d, m)| *d == device && matches!(m, ChatSend::Message { id: i, .. } if i == id)),
+            ChatSend::Message { id, .. } => s.sync.chat.sends.iter().any(|(d, m)| {
+                *d == device && matches!(m, ChatSend::Message { id: i, .. } if i == id)
+            }),
             _ => false,
         };
         if !repeat {
             s.sync.chat.sends.push((device, given));
         }
         let state = if repeat { "repeat" } else { "queued" };
-        Ok(Resp::json(202, &Json::map([("send", Json::map([("state", Json::str(state))]))])))
+        Ok(Resp::json(
+            202,
+            &Json::map([("send", Json::map([("state", Json::str(state))]))]),
+        ))
     };
     run().unwrap_or_else(|r| r)
 }
@@ -92,7 +113,14 @@ pub fn updates(app: &App, req: &Req) -> Resp {
         let who = caller_of(&s.sync, req)?;
         let device = key_device(&s.sync, &who)?;
         refused(&s.sync.chat)?;
-        let held = s.sync.chat.held.iter().filter(|(d, _)| d.eq_ignore_ascii_case(&device)).map(|(_, u)| raw(u)).collect();
+        let held = s
+            .sync
+            .chat
+            .held
+            .iter()
+            .filter(|(d, _)| d.eq_ignore_ascii_case(&device))
+            .map(|(_, u)| raw(u))
+            .collect();
         Ok(Resp::json(200, &Json::map([("updates", Json::Arr(held))])))
     };
     run().unwrap_or_else(|r| r)
@@ -105,7 +133,10 @@ pub fn ack(app: &App, req: &Req, id: &str) -> Resp {
         let who = caller_of(&s.sync, req)?;
         let device = key_device(&s.sync, &who)?;
         refused(&s.sync.chat)?;
-        s.sync.chat.held.retain(|(d, u)| !(d.eq_ignore_ascii_case(&device) && u.id == id));
+        s.sync
+            .chat
+            .held
+            .retain(|(d, u)| !(d.eq_ignore_ascii_case(&device) && u.id == id));
         Ok(Resp::json(200, &Json::map_of(Vec::new())))
     };
     run().unwrap_or_else(|r| r)
@@ -120,11 +151,22 @@ pub fn flag(app: &App, req: &mut Req) -> Resp {
         let bound = key_device(&s.sync, &who)?;
         let device = signed_device(&mut s.sync, req, &who, &bytes)?;
         if device != bound {
-            return Err(error(403, "device_mismatch", &format!("this key speaks for device {bound} but the request is signed by device {device}"), None));
+            return Err(error(
+                403,
+                "device_mismatch",
+                &format!(
+                    "this key speaks for device {bound} but the request is signed by device {device}"
+                ),
+                None,
+            ));
         }
-        let given: AssistantFlag = serde_json::from_slice(&bytes).map_err(|_| invalid("runs", "runs must be true or false"))?;
+        let given: AssistantFlag = serde_json::from_slice(&bytes)
+            .map_err(|_| invalid("runs", "runs must be true or false"))?;
         if given.account != who.person {
-            return Err(invalid("account", "account must be the person's account id"));
+            return Err(invalid(
+                "account",
+                "account must be the person's account id",
+            ));
         }
         s.sync.chat.flags.retain(|(d, _)| *d != device);
         s.sync.chat.flags.push((device, given.clone()));
@@ -137,9 +179,18 @@ pub fn flag(app: &App, req: &mut Req) -> Resp {
 pub fn hold(app: &App, req: &mut Req) -> Resp {
     let mut run = || -> Result<Resp, Resp> {
         let bytes = body(req)?;
-        let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| crate::errors::bad_request())?;
-        let device = v.get("device").and_then(|d| d.as_str()).ok_or_else(|| invalid("device", "must be a device id"))?.to_string();
-        let update: ChatUpdate = v.get("update").cloned().and_then(|u| serde_json::from_value(u).ok()).ok_or_else(|| invalid("update", "must be a ChatUpdate"))?;
+        let v: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(|_| crate::errors::bad_request())?;
+        let device = v
+            .get("device")
+            .and_then(|d| d.as_str())
+            .ok_or_else(|| invalid("device", "must be a device id"))?
+            .to_string();
+        let update: ChatUpdate = v
+            .get("update")
+            .cloned()
+            .and_then(|u| serde_json::from_value(u).ok())
+            .ok_or_else(|| invalid("update", "must be a ChatUpdate"))?;
         let mut s = app.lock();
         s.sync.chat.held.push((device, update));
         Ok(Resp::empty(204))
@@ -151,7 +202,8 @@ pub fn hold(app: &App, req: &mut Req) -> Resp {
 pub fn outage(app: &App, req: &mut Req) -> Resp {
     let mut run = || -> Result<Resp, Resp> {
         let bytes = body(req)?;
-        let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| crate::errors::bad_request())?;
+        let v: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(|_| crate::errors::bad_request())?;
         let flag = |k: &str| v.get(k).and_then(|d| d.as_bool());
         let (down, gone) = (flag("down"), flag("gone"));
         if down.is_none() && gone.is_none() {
@@ -173,9 +225,33 @@ pub fn seen(app: &App) -> Resp {
     Resp::json(
         200,
         &Json::map([
-            ("sends", Json::Arr(c.sends.iter().map(|(d, m)| pair(d, "send", raw(m))).collect())),
-            ("held", Json::Arr(c.held.iter().map(|(d, u)| pair(d, "update", raw(u))).collect())),
-            ("flags", Json::Arr(c.flags.iter().map(|(d, f)| pair(d, "flag", raw(f))).collect())),
+            (
+                "sends",
+                Json::Arr(
+                    c.sends
+                        .iter()
+                        .map(|(d, m)| pair(d, "send", raw(m)))
+                        .collect(),
+                ),
+            ),
+            (
+                "held",
+                Json::Arr(
+                    c.held
+                        .iter()
+                        .map(|(d, u)| pair(d, "update", raw(u)))
+                        .collect(),
+                ),
+            ),
+            (
+                "flags",
+                Json::Arr(
+                    c.flags
+                        .iter()
+                        .map(|(d, f)| pair(d, "flag", raw(f)))
+                        .collect(),
+                ),
+            ),
         ]),
     )
 }

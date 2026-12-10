@@ -42,12 +42,12 @@
 //!   naming `--worktree=false` (`start`). Like `--worktree`, it holds an
 //!   agent slot, so it waits when every one is taken.
 
-use super::{prompt, Ctx};
-use gruntas_api::{fail, Error};
+use super::{Ctx, prompt};
+use gruntas_api::{Error, fail};
 use gruntas_harness::instances::Registry;
 use gruntas_harness::permissions;
 use gruntas_harness::trust;
-use gruntas_harness::worktree::{self, manage, Finished, InUse, Worktree};
+use gruntas_harness::worktree::{self, Finished, InUse, Worktree, manage};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -56,22 +56,39 @@ pub(super) const NEEDS_A_REPOSITORY: &str = "--worktree makes a git worktree of 
 
 /// Where gruntas's worktrees are.
 fn root(ctx: &Ctx) -> Result<PathBuf, Error> {
-    gruntas_api::home::worktrees_root(ctx.io.env).ok_or_else(|| fail("no_home", "gruntas found no home directory to make worktrees under — set HOME or XDG_DATA_HOME"))
+    gruntas_api::home::worktrees_root(ctx.io.env).ok_or_else(|| {
+        fail(
+            "no_home",
+            "gruntas found no home directory to make worktrees under — set HOME or XDG_DATA_HOME",
+        )
+    })
 }
 
 /// Whether the session starts in a worktree of its own: `--worktree` as
 /// given, else `worktrees.default` — a trusted repository's own before the
 /// person's — for a `fresh` one (new, and run in this process) when `cwd`
 /// is in a repository and not already in one of gruntas's worktrees.
-pub(super) fn wanted(ctx: &Ctx, fresh: bool, cwd: &Path, permissions: &permissions::Config, registry: &Registry) -> bool {
+pub(super) fn wanted(
+    ctx: &Ctx,
+    fresh: bool,
+    cwd: &Path,
+    permissions: &permissions::Config,
+    registry: &Registry,
+) -> bool {
     if ctx.f.given.contains("worktree") {
         return ctx.f.own_worktree;
     }
     if !fresh {
         return false;
     }
-    let own = permissions::settings::load(permissions, cwd).ok().filter(|l| l.trusted).and_then(|l| l.worktrees).and_then(|w| w.default);
-    if !own.or(registry.worktrees.default).unwrap_or(false) || trust::root(cwd).join(".git").symlink_metadata().is_err() {
+    let own = permissions::settings::load(permissions, cwd)
+        .ok()
+        .filter(|l| l.trusted)
+        .and_then(|l| l.worktrees)
+        .and_then(|w| w.default);
+    if !own.or(registry.worktrees.default).unwrap_or(false)
+        || trust::root(cwd).join(".git").symlink_metadata().is_err()
+    {
         return false;
     }
     // With no root to make one under, `start` says so rather than the
@@ -83,7 +100,9 @@ pub(super) fn wanted(ctx: &Ctx, fresh: bool, cwd: &Path, permissions: &permissio
 /// Whether `dir` is below gruntas's worktrees `root`, as given or canonical.
 fn below(root: &Path, dir: &Path) -> bool {
     let real = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    [root, real.as_path()].iter().any(|r| dir != *r && dir.starts_with(r))
+    [root, real.as_path()]
+        .iter()
+        .any(|r| dir != *r && dir.starts_with(r))
 }
 
 /// `open`, for a session `wanted` puts in a worktree. Refused as `open`
@@ -91,7 +110,13 @@ fn below(root: &Path, dir: &Path) -> bool {
 /// could not be made, the refusal says how to run in place: the default is
 /// a person's promise that agents keep out of the checkout, never quietly
 /// broken.
-pub(super) fn start(ctx: &mut Ctx, cwd: &Path, permissions: &permissions::Config, registry: &Registry, session: &str) -> Result<(InUse, Vec<String>), Error> {
+pub(super) fn start(
+    ctx: &mut Ctx,
+    cwd: &Path,
+    permissions: &permissions::Config,
+    registry: &Registry,
+    session: &str,
+) -> Result<(InUse, Vec<String>), Error> {
     let by_default = !ctx.f.given.contains("worktree");
     open(ctx, cwd, permissions, registry, session).map_err(|mut e| {
         if by_default && matches!(e.code().as_str(), "worktree_failed" | "not_a_repository" | "no_home") {
@@ -106,7 +131,13 @@ pub(super) fn start(ctx: &mut Ctx, cwd: &Path, permissions: &permissions::Config
 /// `session`, readied by the prepare steps: it, held, and the notes for the
 /// session's first prompt. `permissions` and `registry` are the session's:
 /// whether the repository is trusted, its own `worktrees`, the person's.
-pub(super) fn open(ctx: &mut Ctx, cwd: &Path, permissions: &permissions::Config, registry: &Registry, session: &str) -> Result<(InUse, Vec<String>), Error> {
+pub(super) fn open(
+    ctx: &mut Ctx,
+    cwd: &Path,
+    permissions: &permissions::Config,
+    registry: &Registry,
+    session: &str,
+) -> Result<(InUse, Vec<String>), Error> {
     let root = root(ctx)?;
     let agent = agent_slot(ctx, registry);
     let (mut in_use, notes) = make(ctx, &root, cwd, permissions, registry, session, None)?;
@@ -117,17 +148,35 @@ pub(super) fn open(ctx: &mut Ctx, cwd: &Path, permissions: &permissions::Config,
 /// A new worktree of the repository `cwd` is in, for `owner`, readied:
 /// from `from` when given, else from its working state. Holds no agent
 /// slot: that is for a session running in this process.
-pub(super) fn make(ctx: &Ctx, root: &Path, cwd: &Path, permissions: &permissions::Config, registry: &Registry, owner: &str, from: Option<&str>) -> Result<(InUse, Vec<String>), Error> {
+pub(super) fn make(
+    ctx: &Ctx,
+    root: &Path,
+    cwd: &Path,
+    permissions: &permissions::Config,
+    registry: &Registry,
+    owner: &str,
+    from: Option<&str>,
+) -> Result<(InUse, Vec<String>), Error> {
     let policy = permissions::Policy::load(permissions, cwd).map_err(prompt::bad_settings)?;
     let runtime = gruntas_harness::slots::runtime_dir(ctx.io.env);
-    let readying = worktree::Readying { policy: &policy, config: &registry.worktrees, builds: Some(&registry.builds), cancel: None, runtime, made: None };
+    let readying = worktree::Readying {
+        policy: &policy,
+        config: &registry.worktrees,
+        builds: Some(&registry.builds),
+        cancel: None,
+        runtime,
+        made: None,
+    };
     let made = match from {
         Some(commit) => worktree::open_at(cwd, root, owner, commit, &readying),
         None => worktree::open(cwd, root, owner, &readying),
     };
     made.map_err(|e| match e {
         worktree::Error::NotARepository => fail("not_a_repository", NEEDS_A_REPOSITORY),
-        e => fail("worktree_failed", format!("the worktree could not be made: {e}")),
+        e => fail(
+            "worktree_failed",
+            format!("the worktree could not be made: {e}"),
+        ),
     })
 }
 
@@ -143,7 +192,11 @@ fn agent_slot(ctx: &mut Ctx, registry: &Registry) -> Option<gruntas_harness::slo
             Ok(Some(slot)) => return Some(slot),
             Ok(None) if !said => {
                 said = true;
-                let _ = write!(ctx.io.stderr, "{}", gruntas_harness::children::waiting_line(pool.size()));
+                let _ = write!(
+                    ctx.io.stderr,
+                    "{}",
+                    gruntas_harness::children::waiting_line(pool.size())
+                );
             }
             Ok(None) => {}
             Err(e) => {
@@ -158,7 +211,12 @@ fn agent_slot(ctx: &mut Ctx, registry: &Registry) -> Option<gruntas_harness::slo
 /// The gruntas worktree the session `session` ran in, `dir`, held again for
 /// it to go on there: none when `dir` is not one of gruntas's worktrees.
 /// Refused when it is gone, or another live session holds it.
-pub(super) fn resumed(ctx: &mut Ctx, registry: &Registry, session: &str, dir: &Path) -> Result<Option<InUse>, Error> {
+pub(super) fn resumed(
+    ctx: &mut Ctx,
+    registry: &Registry,
+    session: &str,
+    dir: &Path,
+) -> Result<Option<InUse>, Error> {
     let Ok(root) = root(ctx) else { return Ok(None) };
     if !below(&root, dir) {
         return Ok(None);
@@ -166,16 +224,39 @@ pub(super) fn resumed(ctx: &mut Ctx, registry: &Registry, session: &str, dir: &P
     if !dir.is_dir() {
         return Err(fail(
             "worktree_missing",
-            format!("session {session} ran in the gruntas worktree {}, which is gone — `gruntas worktrees` lists the ones that remain; or start a fresh session, without --resume", dir.display()),
+            format!(
+                "session {session} ran in the gruntas worktree {}, which is gone — `gruntas worktrees` lists the ones that remain; or start a fresh session, without --resume",
+                dir.display()
+            ),
         ));
     }
-    let Some(wt) = manage::find(&root, &dir.display().to_string()).ok().and_then(|l| l.worktree()) else { return Ok(None) };
-    let agent = agent_slot(ctx, registry);
-    let held = manage::hold_again(&wt).map_err(|e| fail("worktree_failed", format!("the worktree {} could not be held for the session: {e}", wt.path.display())))?;
-    let Some(held) = held else {
-        return Err(fail("worktree_live", format!("another gruntas session works in {} now — resume this one once it has ended", wt.path.display())));
+    let Some(wt) = manage::find(&root, &dir.display().to_string())
+        .ok()
+        .and_then(|l| l.worktree())
+    else {
+        return Ok(None);
     };
-    let (mut in_use, missing) = InUse::new(wt, held, gruntas_harness::slots::runtime_dir(ctx.io.env));
+    let agent = agent_slot(ctx, registry);
+    let held = manage::hold_again(&wt).map_err(|e| {
+        fail(
+            "worktree_failed",
+            format!(
+                "the worktree {} could not be held for the session: {e}",
+                wt.path.display()
+            ),
+        )
+    })?;
+    let Some(held) = held else {
+        return Err(fail(
+            "worktree_live",
+            format!(
+                "another gruntas session works in {} now — resume this one once it has ended",
+                wt.path.display()
+            ),
+        ));
+    };
+    let (mut in_use, missing) =
+        InUse::new(wt, held, gruntas_harness::slots::runtime_dir(ctx.io.env));
     in_use.agent = agent;
     if let Some(why) = missing {
         ctx.warn(&why);
@@ -192,7 +273,11 @@ pub(super) fn report(ctx: &mut Ctx, wt: &Worktree, finished: &Result<Finished, w
         Ok(Finished::Kept { .. }) => {
             let _ = writeln!(ctx.io.stderr, "{}", worktree::kept_line(wt));
         }
-        Err(e) => ctx.warn(&format!("the worktree {} (branch {}) was left as it is: {e} — `gruntas worktrees` lists it", wt.path.display(), wt.branch())),
+        Err(e) => ctx.warn(&format!(
+            "the worktree {} (branch {}) was left as it is: {e} — `gruntas worktrees` lists it",
+            wt.path.display(),
+            wt.branch()
+        )),
     }
 }
 

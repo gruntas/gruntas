@@ -4,15 +4,19 @@
 //! exercising the real sequence. The stand-in runs in-process, so nothing
 //! has to be built first.
 
-use gruntas_api::spec::{inspect, Spec};
 use gruntas_api::Client;
+use gruntas_api::spec::{Spec, inspect};
 use std::net::TcpListener;
 
 /// The stand-in, served in-process on a port of its own; dropping it stops it.
 struct Registry(#[allow(dead_code)] gruntas_devregistry::Running, String);
 
 fn registry() -> Registry {
-    let running = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+    let running = gruntas_devregistry::start(
+        TcpListener::bind("127.0.0.1:0").unwrap(),
+        gruntas_devregistry::Config::default(),
+    )
+    .unwrap();
     let url = format!("{}/v1", running.url());
     Registry(running, url)
 }
@@ -30,7 +34,10 @@ fn a_keyless_push_lands_expires_and_is_taken_down_by_its_claim_token() {
     let r = registry();
     let c = Client::new(&r.1, "");
     let a = c.push(&file("a.txt", "hello")).unwrap();
-    assert_eq!((a.state.as_str(), a.byte_size, a.filename.as_str()), ("ready", 5, "a.txt"));
+    assert_eq!(
+        (a.state.as_str(), a.byte_size, a.filename.as_str()),
+        ("ready", 5, "a.txt")
+    );
     assert!(a.claim_token.starts_with("krowk_claim_") && !a.expires_at.is_empty());
     assert_eq!(c.show_artifact(&a.slug).unwrap().slug, a.slug);
     // A keyless caller holding only the slug cannot take it down.
@@ -48,19 +55,36 @@ fn a_keyed_push_claims_attaches_lists_and_finishes() {
     assert_eq!(keyless.verify_key().unwrap_err().status, 401);
 
     let anonymous = keyless.push(&file("b.txt", "world")).unwrap();
-    let claimed = keyed.claim_artifact(&anonymous.slug, &anonymous.claim_token).unwrap();
+    let claimed = keyed
+        .claim_artifact(&anonymous.slug, &anonymous.claim_token)
+        .unwrap();
     assert_eq!(claimed.slug, anonymous.slug);
 
-    let run = keyed.create_run(&serde_json::json!({ "vcs.change.title": "it" })).unwrap();
+    let run = keyed
+        .create_run(&serde_json::json!({ "vcs.change.title": "it" }))
+        .unwrap();
     assert_eq!(run.status, "open");
     let attached = keyed.attach_run(&claimed.slug, &run.slug).unwrap();
     assert_eq!(attached.run_slug(), run.slug);
-    assert_eq!(keyed.list_run_artifacts(&run.slug, "", 0).unwrap().artifacts.len(), 1);
+    assert_eq!(
+        keyed
+            .list_run_artifacts(&run.slug, "", 0)
+            .unwrap()
+            .artifacts
+            .len(),
+        1
+    );
     assert!(keyed.list_artifacts("", 1).unwrap().artifacts.len() <= 1);
     assert_eq!(keyed.finish_run(&run.slug).unwrap().status, "finished");
     assert_eq!(keyed.show_run(&run.slug).unwrap().status, "finished");
     assert_eq!(keyed.list_runs("", 0).unwrap().runs.len(), 1);
-    assert_eq!(keyed.show_run("run_000000000000000000000000").unwrap_err().code(), "not_found");
+    assert_eq!(
+        keyed
+            .show_run("run_000000000000000000000000")
+            .unwrap_err()
+            .code(),
+        "not_found"
+    );
 }
 
 #[test]

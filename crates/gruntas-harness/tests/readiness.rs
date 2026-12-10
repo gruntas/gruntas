@@ -24,12 +24,15 @@ struct Home {
 
 impl Home {
     fn new(name: &str) -> Home {
-        let root = std::env::temp_dir().join(format!("gruntas-readiness-{name}-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("gruntas-readiness-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for d in ["home", "repo/.git", "bin", "cfg"] {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
-        Home { root: root.canonicalize().unwrap() }
+        Home {
+            root: root.canonicalize().unwrap(),
+        }
     }
 
     fn install(&self, name: &str, script: &str) -> PathBuf {
@@ -49,11 +52,27 @@ impl Home {
     }
 
     fn claude(&self, bin: &Path) -> InstanceKind {
-        InstanceKind::ClaudeCode { binary: Some(bin.display().to_string()), config_dir: Some(self.root.join("cfg").display().to_string()), env: BTreeMap::new(), args: Vec::new(), api_key_env: None, effort: None }
+        InstanceKind::ClaudeCode {
+            binary: Some(bin.display().to_string()),
+            config_dir: Some(self.root.join("cfg").display().to_string()),
+            env: BTreeMap::new(),
+            args: Vec::new(),
+            api_key_env: None,
+            effort: None,
+        }
     }
 
     fn registry(&self, instances: Vec<(&str, InstanceKind)>) -> Registry {
-        Registry::resolve(&InstancesConfig { instances: instances.into_iter().map(|(n, k)| (n.to_string(), k)).collect(), ..Default::default() }, &self.env())
+        Registry::resolve(
+            &InstancesConfig {
+                instances: instances
+                    .into_iter()
+                    .map(|(n, k)| (n.to_string(), k))
+                    .collect(),
+                ..Default::default()
+            },
+            &self.env(),
+        )
     }
 
     fn host(&self, registry: Registry, gate: trust::Gate) -> Host {
@@ -105,10 +124,24 @@ fn alive(pid: i32) -> bool {
 }
 
 fn switch(host: &Host, model: &str) -> Result<(), gruntas_harness::engine::EngineError> {
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     let (tx, _rx) = mpsc::channel(16);
     let (i, m) = model.split_once('/').unwrap();
-    rt.block_on(host.execute(Command::SwitchModel { session_id: None, model: ModelRef { instance: i.into(), model: m.into() }, origin: None }, tx)).map(drop)
+    rt.block_on(host.execute(
+        Command::SwitchModel {
+            session_id: None,
+            model: ModelRef {
+                instance: i.into(),
+                model: m.into(),
+            },
+            origin: None,
+        },
+        tx,
+    ))
+    .map(drop)
 }
 
 #[test]
@@ -117,13 +150,28 @@ fn readiness_a_trusted_repositorys_settings_count_and_an_untrusted_ones_are_neve
     let bin = h.install("claude", &project_claude(&h.root.join("fake.log")));
     // The repository configures Claude Code for Bedrock in its settings.
     std::fs::create_dir_all(h.root.join("repo/.claude")).unwrap();
-    std::fs::write(h.root.join("repo/.claude/settings.json"), r#"{"env":{"CLAUDE_CODE_USE_BEDROCK":"1"}}"#).unwrap();
+    std::fs::write(
+        h.root.join("repo/.claude/settings.json"),
+        r#"{"env":{"CLAUDE_CODE_USE_BEDROCK":"1"}}"#,
+    )
+    .unwrap();
     let reg = h.registry(vec![("claude:bedrock", h.claude(&bin))]);
 
     // Trusted: asked in the repository's root, where the turn will run, and
     // not refused.
-    switch(&h.host(reg.clone(), trust::allow_all()), "claude:bedrock/sonnet").unwrap();
-    assert!(h.log().contains(&format!("argv auth status --json pwd {}", h.root.join("repo").display())), "{}", h.log());
+    switch(
+        &h.host(reg.clone(), trust::allow_all()),
+        "claude:bedrock/sonnet",
+    )
+    .unwrap();
+    assert!(
+        h.log().contains(&format!(
+            "argv auth status --json pwd {}",
+            h.root.join("repo").display()
+        )),
+        "{}",
+        h.log()
+    );
 
     // In a subdirectory of the repository, the vendor is asked where the
     // turn will start it — the session's own directory, whose settings
@@ -132,35 +180,78 @@ fn readiness_a_trusted_repositorys_settings_count_and_an_untrusted_ones_are_neve
     let sub = h.root.join("repo/sub");
     std::fs::create_dir_all(&sub).unwrap();
     let _ = std::fs::remove_file(h.root.join("fake.log"));
-    let e = switch(&h.host_in(reg.clone(), trust::allow_all(), sub.clone()), "claude:bedrock/sonnet").unwrap_err();
-    assert_eq!(e.code, "not_authenticated", "the root's settings do not reach a turn started in sub/: {e:?}");
-    assert!(h.log().contains(&format!("argv auth status --json pwd {}", sub.display())), "{}", h.log());
+    let e = switch(
+        &h.host_in(reg.clone(), trust::allow_all(), sub.clone()),
+        "claude:bedrock/sonnet",
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.code, "not_authenticated",
+        "the root's settings do not reach a turn started in sub/: {e:?}"
+    );
+    assert!(
+        h.log()
+            .contains(&format!("argv auth status --json pwd {}", sub.display())),
+        "{}",
+        h.log()
+    );
     std::fs::create_dir_all(sub.join(".claude")).unwrap();
-    std::fs::write(sub.join(".claude/settings.json"), r#"{"env":{"CLAUDE_CODE_USE_BEDROCK":"1"}}"#).unwrap();
-    switch(&h.host_in(reg.clone(), trust::allow_all(), sub.clone()), "claude:bedrock/sonnet").unwrap();
+    std::fs::write(
+        sub.join(".claude/settings.json"),
+        r#"{"env":{"CLAUDE_CODE_USE_BEDROCK":"1"}}"#,
+    )
+    .unwrap();
+    switch(
+        &h.host_in(reg.clone(), trust::allow_all(), sub.clone()),
+        "claude:bedrock/sonnet",
+    )
+    .unwrap();
 
     // Untrusted: refused for trust, and the vendor never started there.
     let _ = std::fs::remove_file(h.root.join("fake.log"));
     let gate: trust::Gate = Arc::new(|root: &Path| Err(trust::untrusted(root, "Pass --trust.")));
-    assert_eq!(switch(&h.host(reg.clone(), gate), "claude:bedrock/sonnet").unwrap_err().code, "untrusted_directory");
-    assert_eq!(h.log(), "", "nothing was spawned for an untrusted repository");
+    assert_eq!(
+        switch(&h.host(reg.clone(), gate), "claude:bedrock/sonnet")
+            .unwrap_err()
+            .code,
+        "untrusted_directory"
+    );
+    assert_eq!(
+        h.log(),
+        "",
+        "nothing was spawned for an untrusted repository"
+    );
 
     // Outside any repository — `gruntas providers list --check` — gruntas's own directory: the
     // project's settings are not read, so the account is not signed in.
     let data = h.root.join("home/.gruntas");
     let neutral = readiness::neutral_dir(&data).unwrap();
     use std::os::unix::fs::PermissionsExt;
-    assert_eq!(std::fs::metadata(&neutral).unwrap().permissions().mode() & 0o777, 0o700);
-    let r = readiness::check(reg.get("claude:bedrock").unwrap(), &h.root.join("creds.json"), &Probe::at(&neutral));
+    assert_eq!(
+        std::fs::metadata(&neutral).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let r = readiness::check(
+        reg.get("claude:bedrock").unwrap(),
+        &h.root.join("creds.json"),
+        &Probe::at(&neutral),
+    );
     assert_eq!(r.readiness, Readiness::NotSignedIn);
     // A directory of gruntas's that someone made world-writable is closed again;
     // a symlink in its place is refused.
     std::fs::set_permissions(&neutral, std::fs::Permissions::from_mode(0o777)).unwrap();
     readiness::neutral_dir(&data).unwrap();
-    assert_eq!(std::fs::metadata(&neutral).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(
+        std::fs::metadata(&neutral).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
     std::fs::remove_dir(&neutral).unwrap();
     std::os::unix::fs::symlink(h.root.join("repo"), &neutral).unwrap();
-    assert!(readiness::neutral_dir(&data).unwrap_err().contains("is a symlink"));
+    assert!(
+        readiness::neutral_dir(&data)
+            .unwrap_err()
+            .contains("is a symlink")
+    );
 }
 
 #[test]
@@ -168,32 +259,62 @@ fn readiness_a_vendor_that_outlives_the_deadline_is_unknown_and_stopped_with_wha
     let h = Home::new("timeout");
     let pids = h.root.join("pids");
     // Answers nothing: sleeps, with a child of its own, past any deadline.
-    let script = format!("#!/bin/bash\necho $$ >>'{p}'\nsleep 60 &\necho $! >>'{p}'\nwait\n", p = pids.display());
+    let script = format!(
+        "#!/bin/bash\necho $$ >>'{p}'\nsleep 60 &\necho $! >>'{p}'\nwait\n",
+        p = pids.display()
+    );
     let claude = h.install("claude", &script);
     let codex = h.install("codex", &script);
     let reg = h.registry(vec![
         ("claude:slow", h.claude(&claude)),
-        ("codex:slow", InstanceKind::CodexAppServer { binary: Some(codex.display().to_string()), codex_home: Some(h.root.join("cfg").display().to_string()), env: BTreeMap::new(), args: Vec::new(), api_key_env: None, effort: None }),
+        (
+            "codex:slow",
+            InstanceKind::CodexAppServer {
+                binary: Some(codex.display().to_string()),
+                codex_home: Some(h.root.join("cfg").display().to_string()),
+                env: BTreeMap::new(),
+                args: Vec::new(),
+                api_key_env: None,
+                effort: None,
+            },
+        ),
     ]);
     std::fs::create_dir_all(h.root.join("data")).unwrap();
     let neutral = readiness::neutral_dir(&h.root.join("data")).unwrap();
-    let probe = Probe { dir: neutral, within: Duration::from_millis(800) };
+    let probe = Probe {
+        dir: neutral,
+        within: Duration::from_millis(800),
+    };
     for name in ["claude:slow", "codex:slow"] {
         let _ = std::fs::remove_file(&pids);
         let started = Instant::now();
         let r = readiness::check(reg.get(name).unwrap(), &h.root.join("creds.json"), &probe);
         let took = started.elapsed();
-        assert!(matches!(&r.readiness, Readiness::Unknown { reason } if reason.contains("did not answer")), "{name}: {:?}", r.readiness);
+        assert!(
+            matches!(&r.readiness, Readiness::Unknown { reason } if reason.contains("did not answer")),
+            "{name}: {:?}",
+            r.readiness
+        );
         // Codex's structured check and its `login status` fallback share the
         // one deadline, so neither vendor takes longer than it.
-        assert!(took < Duration::from_millis(2000), "{name} took {took:?} against a deadline of 800 ms");
-        let started_pids: Vec<i32> = std::fs::read_to_string(&pids).unwrap().lines().map(|l| l.trim().parse().unwrap()).collect();
+        assert!(
+            took < Duration::from_millis(2000),
+            "{name} took {took:?} against a deadline of 800 ms"
+        );
+        let started_pids: Vec<i32> = std::fs::read_to_string(&pids)
+            .unwrap()
+            .lines()
+            .map(|l| l.trim().parse().unwrap())
+            .collect();
         assert!(started_pids.len() >= 2, "{name}: {started_pids:?}");
         let gone = (0..50).any(|_| {
             std::thread::sleep(Duration::from_millis(20));
             started_pids.iter().all(|p| !alive(*p))
         });
-        assert!(gone, "{name}: the vendor or its child outlived the check: {started_pids:?}");
+        assert!(
+            gone,
+            "{name}: the vendor or its child outlived the check: {started_pids:?}"
+        );
     }
 }
 
@@ -207,11 +328,25 @@ fn readiness_a_vendor_that_answers_and_leaves_a_process_behind_does_not_hold_the
     std::fs::create_dir_all(h.root.join("data")).unwrap();
     let neutral = readiness::neutral_dir(&h.root.join("data")).unwrap();
     let started = Instant::now();
-    let r = readiness::check(reg.get("claude:leaves").unwrap(), &h.root.join("creds.json"), &Probe { dir: neutral, within: Duration::from_secs(5) });
+    let r = readiness::check(
+        reg.get("claude:leaves").unwrap(),
+        &h.root.join("creds.json"),
+        &Probe {
+            dir: neutral,
+            within: Duration::from_secs(5),
+        },
+    );
     let took = started.elapsed();
     assert!(r.readiness.is_ready(), "{:?}", r.readiness);
-    assert!(took < Duration::from_secs(2), "the sleeper held the check for {took:?}");
-    let sleeper: i32 = std::fs::read_to_string(&pids).unwrap().trim().parse().unwrap();
+    assert!(
+        took < Duration::from_secs(2),
+        "the sleeper held the check for {took:?}"
+    );
+    let sleeper: i32 = std::fs::read_to_string(&pids)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
     let gone = (0..50).any(|_| {
         std::thread::sleep(Duration::from_millis(20));
         !alive(sleeper)
@@ -233,9 +368,19 @@ fn readiness_a_leftover_that_escaped_the_group_cannot_hold_a_check_past_its_dead
     std::fs::create_dir_all(h.root.join("data")).unwrap();
     let neutral = readiness::neutral_dir(&h.root.join("data")).unwrap();
     let started = Instant::now();
-    let r = readiness::check(reg.get("claude:escapes").unwrap(), &h.root.join("creds.json"), &Probe { dir: neutral, within: Duration::from_millis(800) });
+    let r = readiness::check(
+        reg.get("claude:escapes").unwrap(),
+        &h.root.join("creds.json"),
+        &Probe {
+            dir: neutral,
+            within: Duration::from_millis(800),
+        },
+    );
     let took = started.elapsed();
-    assert!(took < Duration::from_secs(2), "the escaped sleeper held the check for {took:?}");
+    assert!(
+        took < Duration::from_secs(2),
+        "the escaped sleeper held the check for {took:?}"
+    );
     // What had been read by the deadline is the answer.
     assert!(r.readiness.is_ready(), "{:?}", r.readiness);
     if let Ok(p) = std::fs::read_to_string(&pids) {

@@ -74,7 +74,10 @@ pub struct Outcome {
     pub result: Option<RunResult>,
     pub error: Option<EngineError>,
     /// `Options::worktree`, and how finishing it went.
-    pub worktree: Option<(crate::worktree::Worktree, Result<crate::worktree::Finished, crate::worktree::Error>)>,
+    pub worktree: Option<(
+        crate::worktree::Worktree,
+        Result<crate::worktree::Finished, crate::worktree::Error>,
+    )>,
 }
 
 /// Runs the prompt to its end on a runtime of its own: the rest of gruntas is
@@ -82,13 +85,28 @@ pub struct Outcome {
 pub fn run(cfg: HostConfig, opts: Options, stdout: &mut dyn Write) -> Outcome {
     let rt = match runtime() {
         Ok(rt) => rt,
-        Err(e) => return Outcome { session_id: None, result: None, error: Some(e), worktree: None },
+        Err(e) => {
+            return Outcome {
+                session_id: None,
+                result: None,
+                error: Some(e),
+                worktree: None,
+            };
+        }
     };
     rt.block_on(drive(&Host::new(cfg), opts, stdout))
 }
 
 fn runtime() -> Result<tokio::runtime::Runtime, EngineError> {
-    tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| EngineError::new("runtime_unavailable", format!("the async runtime could not start: {e}")))
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| {
+            EngineError::new(
+                "runtime_unavailable",
+                format!("the async runtime could not start: {e}"),
+            )
+        })
 }
 
 /// `gruntas -p --daemon`: the same run, sent to the host daemon — started
@@ -96,10 +114,24 @@ fn runtime() -> Result<tokio::runtime::Runtime, EngineError> {
 /// the daemon's and survives this process. What it prints is what the
 /// in-process run prints.
 #[cfg(unix)]
-pub fn run_on_daemon(env: &dyn Fn(&str) -> String, cwd: &std::path::Path, version: &str, spawn: &crate::daemon::Spawn<'_>, opts: Options, stdout: &mut dyn Write) -> Outcome {
+pub fn run_on_daemon(
+    env: &dyn Fn(&str) -> String,
+    cwd: &std::path::Path,
+    version: &str,
+    spawn: &crate::daemon::Spawn<'_>,
+    opts: Options,
+    stdout: &mut dyn Write,
+) -> Outcome {
     let rt = match runtime() {
         Ok(rt) => rt,
-        Err(e) => return Outcome { session_id: None, result: None, error: Some(e), worktree: None },
+        Err(e) => {
+            return Outcome {
+                session_id: None,
+                result: None,
+                error: Some(e),
+                worktree: None,
+            };
+        }
     };
     rt.block_on(async {
         // A `-p` client answers no approval request: its turns refuse what
@@ -122,7 +154,13 @@ pub fn run_on_daemon(env: &dyn Fn(&str) -> String, cwd: &std::path::Path, versio
 /// daemon of another gruntas is refused: an older one would drop a fence it
 /// does not know.
 #[cfg(unix)]
-pub fn start_on_daemon(env: &dyn Fn(&str) -> String, cwd: &std::path::Path, version: &str, spawn: &crate::daemon::Spawn<'_>, prompt: Command) -> Result<String, EngineError> {
+pub fn start_on_daemon(
+    env: &dyn Fn(&str) -> String,
+    cwd: &std::path::Path,
+    version: &str,
+    spawn: &crate::daemon::Spawn<'_>,
+    prompt: Command,
+) -> Result<String, EngineError> {
     runtime()?.block_on(async {
         let client = crate::daemon::ensure(env, cwd, version, false, spawn).await?;
         if client.gruntas_version != version {
@@ -155,7 +193,11 @@ pub fn start_on_daemon(env: &dyn Fn(&str) -> String, cwd: &std::path::Path, vers
 /// daemon's socket (`daemon::client::Client`). The same two calls either
 /// way, which is the point of the protocol.
 pub trait Transport {
-    fn execute(&self, cmd: Command, out: mpsc::Sender<StreamLine>) -> impl std::future::Future<Output = Result<Option<RunResult>, EngineError>>;
+    fn execute(
+        &self,
+        cmd: Command,
+        out: mpsc::Sender<StreamLine>,
+    ) -> impl std::future::Future<Output = Result<Option<RunResult>, EngineError>>;
     /// Lets the transport's backend processes go: the in-process host's.
     /// The daemon's are the daemon's, and stay.
     fn shutdown(&self) -> impl std::future::Future<Output = ()>;
@@ -168,7 +210,11 @@ pub trait Transport {
 }
 
 impl Transport for Host {
-    fn execute(&self, cmd: Command, out: mpsc::Sender<StreamLine>) -> impl std::future::Future<Output = Result<Option<RunResult>, EngineError>> {
+    fn execute(
+        &self,
+        cmd: Command,
+        out: mpsc::Sender<StreamLine>,
+    ) -> impl std::future::Future<Output = Result<Option<RunResult>, EngineError>> {
         Host::execute(self, cmd, out)
     }
 
@@ -179,7 +225,11 @@ impl Transport for Host {
 
 #[cfg(unix)]
 impl Transport for crate::daemon::client::Client {
-    fn execute(&self, cmd: Command, out: mpsc::Sender<StreamLine>) -> impl std::future::Future<Output = Result<Option<RunResult>, EngineError>> {
+    fn execute(
+        &self,
+        cmd: Command,
+        out: mpsc::Sender<StreamLine>,
+    ) -> impl std::future::Future<Output = Result<Option<RunResult>, EngineError>> {
         crate::daemon::client::Client::execute(self, cmd, out)
     }
 
@@ -198,7 +248,20 @@ async fn drive(host: &impl Transport, opts: Options, stdout: &mut dyn Write) -> 
     // A resumed session's id is known up front; a new one's arrives with
     // its root event.
     let mut session_id: Option<String> = opts.resume.clone();
-    let cmd = Command::Prompt { session_id: opts.resume, text: opts.prompt, images: opts.images, model: opts.model, permission_mode: opts.permission_mode, toolset: opts.toolset, effort: opts.effort, rollover: opts.rollover, budget: opts.budget, attendance: Some(opts.attendance), fenced: false, origin: None };
+    let cmd = Command::Prompt {
+        session_id: opts.resume,
+        text: opts.prompt,
+        images: opts.images,
+        model: opts.model,
+        permission_mode: opts.permission_mode,
+        toolset: opts.toolset,
+        effort: opts.effort,
+        rollover: opts.rollover,
+        budget: opts.budget,
+        attendance: Some(opts.attendance),
+        fenced: false,
+        origin: None,
+    };
     let remote = host.remote();
     let sink = tx.clone();
     let exec = async {
@@ -206,7 +269,11 @@ async fn drive(host: &impl Transport, opts: Options, stdout: &mut dyn Write) -> 
         // part of the stream.
         let cmd = match &remote {
             Some((version, protocol)) => {
-                let peer = crate::upload::Peer { name: "the host daemon", gruntas_version: version, protocol: Some(*protocol) };
+                let peer = crate::upload::Peer {
+                    name: "the host daemon",
+                    gruntas_version: version,
+                    protocol: Some(*protocol),
+                };
                 let (notes, _) = mpsc::channel(1);
                 crate::upload::upload_images(cmd, &peer, &notes, |c, o| host.execute(c, o)).await?
             }
@@ -271,15 +338,44 @@ async fn drive(host: &impl Transport, opts: Options, stdout: &mut dyn Write) -> 
             && let Some(id) = &session_id
         {
             let (itx, _irx) = mpsc::channel(1);
-            if host.execute(Command::Interrupt { session_id: id.clone(), origin: None }, itx).await.is_ok() {
+            if host
+                .execute(
+                    Command::Interrupt {
+                        session_id: id.clone(),
+                        origin: None,
+                    },
+                    itx,
+                )
+                .await
+                .is_ok()
+            {
                 want_interrupt = false;
             }
         }
     }
     if !agents.is_empty() {
-        let names: Vec<String> = agents.iter().map(|a: &crate::protocol::BackendAgent| format!("“{}”", a.description.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>())).collect();
-        let (what, verbs) = if agents.len() == 1 { ("background agent", "is still running, and stops") } else { ("background agents", "are still running, and stop") };
-        let _ = writeln!(std::io::stderr(), "! Claude Code's {what} {} {verbs} with this run: gruntas -p does not wait for background agents", names.join(", "));
+        let names: Vec<String> = agents
+            .iter()
+            .map(|a: &crate::protocol::BackendAgent| {
+                format!(
+                    "“{}”",
+                    a.description
+                        .chars()
+                        .map(|c| if c.is_control() { ' ' } else { c })
+                        .collect::<String>()
+                )
+            })
+            .collect();
+        let (what, verbs) = if agents.len() == 1 {
+            ("background agent", "is still running, and stops")
+        } else {
+            ("background agents", "are still running, and stop")
+        };
+        let _ = writeln!(
+            std::io::stderr(),
+            "! Claude Code's {what} {} {verbs} with this run: gruntas -p does not wait for background agents",
+            names.join(", ")
+        );
     }
     // A backend's process is let go before the answer is reported, so its
     // transcript is whole when gruntas exits.
@@ -287,7 +383,14 @@ async fn drive(host: &impl Transport, opts: Options, stdout: &mut dyn Write) -> 
     // The session is over: its worktree is finished before the result is
     // printed, so a kept one is named in it.
     let (worktree, kept) = finish(worktree);
-    let done = done.expect("the loop ends only once the command has").map(|r| r.map(|result| RunResult { worktree: kept.map(Box::new), ..result }));
+    let done = done
+        .expect("the loop ends only once the command has")
+        .map(|r| {
+            r.map(|result| RunResult {
+                worktree: kept.map(Box::new),
+                ..result
+            })
+        });
     // The result held back for the worktree: the run's own, naming it, or
     // the last one there was when the run has none.
     if format == OutputFormat::StreamJson && worktree.is_some() {
@@ -296,7 +399,11 @@ async fn drive(host: &impl Transport, opts: Options, stdout: &mut dyn Write) -> 
             _ => held.take(),
         };
         if let Some(last) = last {
-            let _ = writeln!(stdout, "{}", serde_json::to_string(&last).expect("a stream line serializes"));
+            let _ = writeln!(
+                stdout,
+                "{}",
+                serde_json::to_string(&last).expect("a stream line serializes")
+            );
         }
     }
     match done {
@@ -308,14 +415,34 @@ async fn drive(host: &impl Transport, opts: Options, stdout: &mut dyn Write) -> 
                     }
                 }
                 OutputFormat::Json => {
-                    let _ = writeln!(stdout, "{}", serde_json::to_string(&LiveEvent::Result(result.clone())).expect("a result serializes"));
+                    let _ = writeln!(
+                        stdout,
+                        "{}",
+                        serde_json::to_string(&LiveEvent::Result(result.clone()))
+                            .expect("a result serializes")
+                    );
                 }
                 OutputFormat::StreamJson => {}
             }
-            Outcome { session_id: Some(result.session_id.clone()), result: Some(result), error: None, worktree }
+            Outcome {
+                session_id: Some(result.session_id.clone()),
+                result: Some(result),
+                error: None,
+                worktree,
+            }
         }
-        Ok(None) => Outcome { session_id, result: None, error: None, worktree },
-        Err(e) => Outcome { session_id, result: None, error: Some(e), worktree },
+        Ok(None) => Outcome {
+            session_id,
+            result: None,
+            error: None,
+            worktree,
+        },
+        Err(e) => Outcome {
+            session_id,
+            result: None,
+            error: Some(e),
+            worktree,
+        },
     }
 }
 
@@ -323,7 +450,12 @@ async fn drive(host: &impl Transport, opts: Options, stdout: &mut dyn Write) -> 
 /// line on stdout under stream-json, and a `result` held back (`held`, a
 /// `--worktree` run's) until a newer one comes, or the worktree is
 /// finished.
-fn show(line: StreamLine, format: OutputFormat, held: Option<&mut HeldResult>, stdout: &mut dyn Write) {
+fn show(
+    line: StreamLine,
+    format: OutputFormat,
+    held: Option<&mut HeldResult>,
+    stdout: &mut dyn Write,
+) {
     // A notice is the person's alone (a claim token is a secret): the
     // terminal's stderr, never stdout, which a program reads.
     if let StreamLine::Live(LiveEvent::Notice { text, .. }) = &line {
@@ -331,14 +463,20 @@ fn show(line: StreamLine, format: OutputFormat, held: Option<&mut HeldResult>, s
         return;
     }
     let line = match held {
-        Some(held) if matches!(line, StreamLine::Live(LiveEvent::Result(_))) => match held.hold(line) {
-            Some(earlier) => earlier,
-            None => return,
-        },
+        Some(held) if matches!(line, StreamLine::Live(LiveEvent::Result(_))) => {
+            match held.hold(line) {
+                Some(earlier) => earlier,
+                None => return,
+            }
+        }
         _ => line,
     };
     if format == OutputFormat::StreamJson {
-        let _ = writeln!(stdout, "{}", serde_json::to_string(&line).expect("a stream line serializes"));
+        let _ = writeln!(
+            stdout,
+            "{}",
+            serde_json::to_string(&line).expect("a stream line serializes")
+        );
         let _ = stdout.flush();
     }
 }
@@ -346,11 +484,24 @@ fn show(line: StreamLine, format: OutputFormat, held: Option<&mut HeldResult>, s
 /// The run's worktree finished, with how that went, and as its result
 /// names it when it is kept.
 #[allow(clippy::type_complexity)]
-fn finish(worktree: Option<crate::worktree::InUse>) -> (Option<(crate::worktree::Worktree, Result<crate::worktree::Finished, crate::worktree::Error>)>, Option<crate::protocol::KeptWorktree>) {
-    let Some(w) = worktree else { return (None, None) };
+fn finish(
+    worktree: Option<crate::worktree::InUse>,
+) -> (
+    Option<(
+        crate::worktree::Worktree,
+        Result<crate::worktree::Finished, crate::worktree::Error>,
+    )>,
+    Option<crate::protocol::KeptWorktree>,
+) {
+    let Some(w) = worktree else {
+        return (None, None);
+    };
     let wt = w.worktree.clone();
     let finished = w.finish();
-    let kept = finished.clone().ok().and_then(|f| crate::worktree::kept(&wt, f));
+    let kept = finished
+        .clone()
+        .ok()
+        .and_then(|f| crate::worktree::kept(&wt, f));
     (Some((wt, finished)), kept)
 }
 
@@ -391,7 +542,12 @@ fn finish_before_exit(w: crate::worktree::InUse) {
             let _ = writeln!(std::io::stderr(), "{}", crate::worktree::kept_line(&wt));
         }
         _ => {
-            let _ = writeln!(std::io::stderr(), "! the worktree {} (branch {}) was left as it is — `gruntas worktrees` lists it", wt.path.display(), wt.branch());
+            let _ = writeln!(
+                std::io::stderr(),
+                "! the worktree {} (branch {}) was left as it is — `gruntas worktrees` lists it",
+                wt.path.display(),
+                wt.branch()
+            );
         }
     }
 }
@@ -405,7 +561,9 @@ struct Interrupts {
 impl Interrupts {
     fn new() -> Interrupts {
         #[cfg(unix)]
-        return Interrupts { inner: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok() };
+        return Interrupts {
+            inner: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok(),
+        };
         #[cfg(not(unix))]
         Interrupts {}
     }
@@ -436,7 +594,10 @@ mod tests {
             status: crate::protocol::TurnStatus::Failed,
             is_error: true,
             result: String::new(),
-            model: ModelRef { instance: "anthropic".into(), model: "m".into() },
+            model: ModelRef {
+                instance: "anthropic".into(),
+                model: "m".into(),
+            },
             usage: crate::protocol::Usage::default(),
             cost_usd: None,
             duration_ms: 1,
@@ -456,9 +617,13 @@ mod tests {
     fn wt6_only_the_latest_result_is_held_back() {
         let mut held = HeldResult::default();
         assert!(held.hold(result("t1")).is_none());
-        let out = held.hold(result("t2")).expect("the failed turn's result goes out");
+        let out = held
+            .hold(result("t2"))
+            .expect("the failed turn's result goes out");
         assert!(matches!(&out, StreamLine::Live(LiveEvent::Result(r)) if r.turn_id == "t1"));
-        assert!(matches!(held.take(), Some(StreamLine::Live(LiveEvent::Result(r))) if r.turn_id == "t2"));
+        assert!(
+            matches!(held.take(), Some(StreamLine::Live(LiveEvent::Result(r))) if r.turn_id == "t2")
+        );
         assert!(held.take().is_none());
     }
 }

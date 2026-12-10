@@ -24,11 +24,14 @@
 
 use gruntas_core::Zeroizing;
 use gruntas_core::assistant::attributed;
-use gruntas_core::assistant::{RecordKind, StoredRecommendation};
 pub use gruntas_core::assistant::attributed::BrowserWrite;
+use gruntas_core::assistant::{RecordKind, StoredRecommendation};
 use gruntas_core::device_chain::{Chain, Kind, SignedEntry};
 use gruntas_core::e2e::{self, DeviceId, DeviceKey, DeviceSigner};
-use gruntas_core::host_command::{self, DecideRequest, HostAnswer, HostCommand, ListsQuery, MAX_SESSION_ID, MAX_STEER_TEXT, session_id_shaped};
+use gruntas_core::host_command::{
+    self, DecideRequest, HostAnswer, HostCommand, ListsQuery, MAX_SESSION_ID, MAX_STEER_TEXT,
+    session_id_shaped,
+};
 use gruntas_core::keystore::{KeyStorage, Keystore, MemoryStorage, Slot, StorageLock};
 use gruntas_core::lists::{self, Choice};
 use gruntas_core::pairing::{AwaitReply, Binding, NewDevice, PairB, PairingCode, PeerKind};
@@ -53,14 +56,26 @@ const API_PREFIX: &str = "/v1";
 
 /// The slots a browser holds, by the names JavaScript uses. A browser holds
 /// no account key: it was never given one.
-const SLOTS: [(&str, Slot); 4] = [("device", Slot::Device), ("signing", Slot::Signing), ("user-keys", Slot::UserKeys), ("device-list", Slot::DeviceList)];
+const SLOTS: [(&str, Slot); 4] = [
+    ("device", Slot::Device),
+    ("signing", Slot::Signing),
+    ("user-keys", Slot::UserKeys),
+    ("device-list", Slot::DeviceList),
+];
 
 fn slot_named(name: &str) -> Result<Slot, String> {
-    SLOTS.iter().find(|(n, _)| *n == name).map(|(_, s)| *s).ok_or_else(|| format!("{name:?} is not a slot a browser device keeps"))
+    SLOTS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, s)| *s)
+        .ok_or_else(|| format!("{name:?} is not a slot a browser device keeps"))
 }
 
 fn name_of(slot: Slot) -> &'static str {
-    SLOTS.iter().find(|(_, s)| *s == slot).map_or("account", |(n, _)| n)
+    SLOTS
+        .iter()
+        .find(|(_, s)| *s == slot)
+        .map_or("account", |(n, _)| n)
 }
 
 /// One slot's bytes as the keystore wrote them, or its removal. The bytes
@@ -80,7 +95,10 @@ impl Serialize for SlotWrite {
         use serde::ser::SerializeStruct as _;
         let mut o = s.serialize_struct("SlotWrite", 2)?;
         o.serialize_field("slot", self.slot)?;
-        o.serialize_field("bytes", &self.bytes.as_ref().map(|b| serde_bytes::Bytes::new(b)))?;
+        o.serialize_field(
+            "bytes",
+            &self.bytes.as_ref().map(|b| serde_bytes::Bytes::new(b)),
+        )?;
         o.end()
     }
 }
@@ -107,7 +125,8 @@ impl KeyStorage for Slots {
     }
     fn write(&self, slot: Slot, bytes: &[u8]) -> Result<(), String> {
         self.inner.write(slot, bytes)?;
-        self.log().push((slot, Some(Zeroizing::new(bytes.to_vec()))));
+        self.log()
+            .push((slot, Some(Zeroizing::new(bytes.to_vec()))));
         Ok(())
     }
     fn remove(&self, slot: Slot) -> Result<(), String> {
@@ -195,10 +214,21 @@ pub struct RecordPut {
 /// a command: the origin is this module's, and a `message` or `interrupt` is
 /// sent as the person's.
 #[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
 pub enum CommandRequest {
-    Ping { session: Option<String> },
-    Lists { project: Option<String>, key: Option<String>, page: Option<String> },
+    Ping {
+        session: Option<String>,
+    },
+    Lists {
+        project: Option<String>,
+        key: Option<String>,
+        page: Option<String>,
+    },
     /// `approval`: a permission prompt's Allow, approved with `approve`
     /// over its `permissionInputHash` (the Telegram spec, D12).
     Decide {
@@ -222,17 +252,29 @@ pub enum CommandRequest {
     },
     /// A page of a session's redacted transcript (the Telegram spec, D9):
     /// a machine takes it from a browser at `remote` full.
-    Read { session: String, page: Option<String> },
+    Read {
+        session: String,
+        page: Option<String>,
+    },
     /// What a ring's nonce names, on the machine that rang (D7): a hint,
     /// never authority.
-    Ring { nonce: String },
+    Ring {
+        nonce: String,
+    },
     /// The person's words to the assistant (the Telegram spec, D9), sent
     /// to the designated machine as the person's own: answered `reply`.
-    AssistantRequest { text: String },
+    AssistantRequest {
+        text: String,
+    },
     /// A page of the assistant's ledger, on the designated machine.
-    Ledger { page: Option<String> },
+    Ledger {
+        page: Option<String>,
+    },
     /// A setting of the target narrowed (D10, D11): every level takes it.
-    Lower { setting: gruntas_core::remote::Lowered, value: String },
+    Lower {
+        setting: gruntas_core::remote::Lowered,
+        value: String,
+    },
     /// The holder session of a list the store shows, its machine asleep,
     /// continued on the target from its synced log and pushed commits, in
     /// the target's clone of the list's project (central state D18): a
@@ -343,8 +385,16 @@ struct Loaded {
 }
 
 enum Pairing {
-    Started { b: Box<PairB>, me: NewDevice, a: DeviceId },
-    Confirmed { r: AwaitReply, me: NewDevice, a: DeviceId },
+    Started {
+        b: Box<PairB>,
+        me: NewDevice,
+        a: DeviceId,
+    },
+    Confirmed {
+        r: AwaitReply,
+        me: NewDevice,
+        a: DeviceId,
+    },
 }
 
 /// This browser's approval key put into the person's `approvalKeys` record
@@ -390,10 +440,21 @@ impl Browser {
     pub fn new(api_origin: &str) -> Result<Browser, String> {
         let origin = api_origin.to_string();
         if !origin_shaped(&origin) {
-            return Err(format!("{origin:?} is not a registry origin (http or https, a host, a port only when it is not the default, no path)"));
+            return Err(format!(
+                "{origin:?} is not a registry origin (http or https, a host, a port only when it is not the default, no path)"
+            ));
         }
         let slots = Arc::new(Slots::default());
-        Ok(Browser { keystore: Keystore::with(slots.clone()), slots, origin, pairing: None, ack: None, loaded: None, last_ms: 0, store: None })
+        Ok(Browser {
+            keystore: Keystore::with(slots.clone()),
+            slots,
+            origin,
+            pairing: None,
+            ack: None,
+            loaded: None,
+            last_ms: 0,
+            store: None,
+        })
     }
 
     /// Forgets everything held, wiping it: a lock. The keys are in the
@@ -423,7 +484,12 @@ impl Browser {
     /// goes out only after).
     pub fn take_writes(&mut self) -> Vec<SlotWrite> {
         let log = std::mem::take(&mut *self.slots.log());
-        log.into_iter().map(|(slot, bytes)| SlotWrite { slot: name_of(slot), bytes }).collect()
+        log.into_iter()
+            .map(|(slot, bytes)| SlotWrite {
+                slot: name_of(slot),
+                bytes,
+            })
+            .collect()
     }
 
     /// What is held. Err when a slot does not read; a browser that holds
@@ -431,8 +497,16 @@ impl Browser {
     pub fn state(&mut self) -> Result<State, String> {
         let device = self.keystore.device()?;
         let identity = match (&device, self.keystore.holds(Slot::Signing)?) {
-            (Some(d), true) => Some(Identity { id: d.id().to_string(), device_public: e2e::hex(&d.public().0), signing_public: e2e::hex(&self.keystore.signing_key()?.public().0) }),
-            (Some(d), false) => Some(Identity { id: d.id().to_string(), device_public: e2e::hex(&d.public().0), signing_public: String::new() }),
+            (Some(d), true) => Some(Identity {
+                id: d.id().to_string(),
+                device_public: e2e::hex(&d.public().0),
+                signing_public: e2e::hex(&self.keystore.signing_key()?.public().0),
+            }),
+            (Some(d), false) => Some(Identity {
+                id: d.id().to_string(),
+                device_public: e2e::hex(&d.public().0),
+                signing_public: String::new(),
+            }),
             _ => None,
         };
         let chain = self.keystore.device_list()?;
@@ -442,7 +516,14 @@ impl Browser {
             (Some(c), Some(d)) => summaries(c, &d.id()),
             _ => Vec::new(),
         };
-        Ok(State { device: identity, paired, held_generation: held, list_generation: chain.as_ref().map(Chain::generation), list_seq: chain.as_ref().map(|c| c.head().seq), devices })
+        Ok(State {
+            device: identity,
+            paired,
+            held_generation: held,
+            list_generation: chain.as_ref().map(Chain::generation),
+            list_seq: chain.as_ref().map(|c| c.head().seq),
+            devices,
+        })
     }
 
     fn ready(&mut self) -> Result<&Loaded, String> {
@@ -456,13 +537,21 @@ impl Browser {
         let not_paired = || "this browser is not paired".to_string();
         let device = self.keystore.device()?.ok_or_else(not_paired)?;
         let chain = self.keystore.device_list()?.ok_or_else(not_paired)?;
-        let me = chain.devices().iter().find(|d| d.id() == device.id()).ok_or("this browser is not on the device list — it was removed, or never added")?;
+        let me = chain
+            .devices()
+            .iter()
+            .find(|d| d.id() == device.id())
+            .ok_or("this browser is not on the device list — it was removed, or never added")?;
         if me.kind != Kind::Browser {
             return Err("this device's entry on the list is not a browser's".into());
         }
         let keys = self.keystore.user_keys()?.ok_or_else(not_paired)?;
         if keys.newest().generation() < chain.generation() {
-            return Err(format!("user_key_behind: the device list names user key generation {}, and this browser holds {} — take up the newer wrap first", chain.generation(), keys.newest().generation()));
+            return Err(format!(
+                "user_key_behind: the device list names user key generation {}, and this browser holds {} — take up the newer wrap first",
+                chain.generation(),
+                keys.newest().generation()
+            ));
         }
         let keys = keys.verified_by(&chain).map_err(|e| e.0)?;
         if !self.keystore.holds(Slot::Signing)? {
@@ -470,9 +559,17 @@ impl Browser {
         }
         let signing = self.keystore.signing_key()?;
         if signing.public() != me.signing {
-            return Err("this browser's signing key is not the one the device list names for it".into());
+            return Err(
+                "this browser's signing key is not the one the device list names for it".into(),
+            );
         }
-        Ok(Loaded { signer: DeviceSigner::new(device.id(), signing), name: me.name.clone(), device, chain, keys })
+        Ok(Loaded {
+            signer: DeviceSigner::new(device.id(), signing),
+            name: me.name.clone(),
+            device,
+            chain,
+            keys,
+        })
     }
 
     // ------------------------------------------------------------ pairing
@@ -484,28 +581,56 @@ impl Browser {
     ///
     /// `a_device` is the machine showing the code, as the registry routes
     /// it; a registry that lies makes the pairing fail at A.
-    pub fn pair_start(&mut self, name: &str, os: &str, user_id: &str, a_device: &str, code: &str) -> Result<Vec<u8>, String> {
+    pub fn pair_start(
+        &mut self,
+        name: &str,
+        os: &str,
+        user_id: &str,
+        a_device: &str,
+        code: &str,
+    ) -> Result<Vec<u8>, String> {
         if self.pairing.is_some() {
             self.pairing = None;
             return Err("a pairing was already open — it is ended, and its code is used up; ask for a new one".into());
         }
         if self.keystore.holds(Slot::UserKeys)? || self.keystore.holds(Slot::DeviceList)? {
-            return Err("this browser is paired already — remove it from Settings, then pair it again".into());
+            return Err(
+                "this browser is paired already — remove it from Settings, then pair it again"
+                    .into(),
+            );
         }
         let a = DeviceId::parse(a_device).ok_or("that is not a device id")?;
         let code = PairingCode::parse(code).ok_or("that is not a pairing code")?;
         let device = self.keystore.device_key()?;
         let signing = self.keystore.signing_key()?;
-        let me = NewDevice { kind: Kind::Browser, device: device.public(), signing: signing.public(), name: name.into(), os: os.into() };
-        let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: user_id.into(), a_device: a, b_device: device.id(), b_kind: Kind::Browser };
+        let me = NewDevice {
+            kind: Kind::Browser,
+            device: device.public(),
+            signing: signing.public(),
+            name: name.into(),
+            os: os.into(),
+        };
+        let binding = Binding {
+            kind: PeerKind::SamePersonDevice,
+            user_id: user_id.into(),
+            a_device: a,
+            b_device: device.id(),
+            b_kind: Kind::Browser,
+        };
         let (b, hello) = PairB::start(binding, code, me.clone()).map_err(|e| e.0)?;
-        self.pairing = Some(Pairing::Started { b: Box::new(b), me, a });
+        self.pairing = Some(Pairing::Started {
+            b: Box::new(b),
+            me,
+            a,
+        });
         Ok(hello)
     }
 
     /// A's SPAKE2 message in, B's confirmation out.
     pub fn pair_receive_spake(&mut self, msg: &[u8]) -> Result<Vec<u8>, String> {
-        let Some(Pairing::Started { b, me, a }) = self.pairing.take() else { return Err("no pairing is waiting for that message".into()) };
+        let Some(Pairing::Started { b, me, a }) = self.pairing.take() else {
+            return Err("no pairing is waiting for that message".into());
+        };
         let (r, confirm) = (*b).receive_spake(msg).map_err(|e| e.0)?;
         self.pairing = Some(Pairing::Confirmed { r, me, a });
         Ok(confirm)
@@ -518,28 +643,45 @@ impl Browser {
     /// asks for the acknowledgement (`pair_acknowledge`): A adds this browser
     /// to the list on the strength of it.
     pub fn pair_receive_reply(&mut self, reply: &[u8]) -> Result<Paired, String> {
-        let Some(Pairing::Confirmed { r, me, a }) = self.pairing.take() else { return Err("no pairing is waiting for that message".into()) };
+        let Some(Pairing::Confirmed { r, me, a }) = self.pairing.take() else {
+            return Err("no pairing is waiting for that message".into());
+        };
         // Nothing was loaded or kept since the pairing started: what is
         // forgotten below is only what this pairing is about to replace.
         if self.keystore.holds(Slot::UserKeys)? || self.keystore.holds(Slot::DeviceList)? {
             return Err("this browser holds keys already, so the pairing is ended".into());
         }
-        let device = self.keystore.device()?.ok_or("this browser holds no device key")?;
-        if device.public() != me.device || !self.keystore.holds(Slot::Signing)? || self.keystore.signing_key()?.public() != me.signing {
-            return Err("this browser's keys changed since the pairing started, so it is ended".into());
+        let device = self
+            .keystore
+            .device()?
+            .ok_or("this browser holds no device key")?;
+        if device.public() != me.device
+            || !self.keystore.holds(Slot::Signing)?
+            || self.keystore.signing_key()?.public() != me.signing
+        {
+            return Err(
+                "this browser's keys changed since the pairing started, so it is ended".into(),
+            );
         }
         let received = r.receive_reply(reply).map_err(|e| e.0)?;
         let checked = pairing_payload::check(received.payload(), a, &me, &device)?;
         self.loaded = None;
         self.keystore.forget_user_keys()?;
-        let kept = self.keystore.save_user_keys(&checked.keys).and_then(|()| self.keystore.save_device_list(&checked.entries).map(|_| ()));
+        let kept = self
+            .keystore
+            .save_user_keys(&checked.keys)
+            .and_then(|()| self.keystore.save_device_list(&checked.entries).map(|_| ()));
         if let Err(e) = kept {
             let _ = self.keystore.forget_user_keys();
             return Err(e);
         }
         let (_, ack) = received.acknowledge();
         self.ack = Some(ack);
-        Ok(Paired { seq: checked.chain.head().seq, generation: checked.chain.generation(), devices: summaries(&checked.chain, &device.id()) })
+        Ok(Paired {
+            seq: checked.chain.head().seq,
+            generation: checked.chain.generation(),
+            devices: summaries(&checked.chain, &device.id()),
+        })
     }
 
     /// B's acknowledgement of the reply it kept, once: refused while the
@@ -549,7 +691,9 @@ impl Browser {
         if !self.slots.log().is_empty() {
             return Err("take the writes and keep them first: the acknowledgement lets the other device add this browser".into());
         }
-        self.ack.take().ok_or_else(|| "no reply is waiting to be acknowledged".into())
+        self.ack
+            .take()
+            .ok_or_else(|| "no reply is waiting to be acknowledged".into())
     }
 
     /// Ends a pairing: its code is used up. A reply that was kept and not yet
@@ -572,17 +716,33 @@ impl Browser {
     /// a list: there is no first one to trust. A list this browser is no
     /// longer on is refused, and the caller removes the browser.
     pub fn adopt_device_list(&mut self, entries: &[ListEntry]) -> Result<State, String> {
-        let kept = self.keystore.device_list()?.ok_or("this browser is not paired")?;
-        let device = self.keystore.device()?.ok_or("this browser holds no device key")?;
-        let bad = || "the registry served the device list in a shape gruntas does not read".to_string();
+        let kept = self
+            .keystore
+            .device_list()?
+            .ok_or("this browser is not paired")?;
+        let device = self
+            .keystore
+            .device()?
+            .ok_or("this browser holds no device key")?;
+        let bad =
+            || "the registry served the device list in a shape gruntas does not read".to_string();
         let signed = entries
             .iter()
-            .map(|e| SignedEntry::from_parts(e2e::unhex(&e.entry).ok_or_else(bad)?, &e2e::unhex(&e.signatures).ok_or_else(bad)?).map_err(|_| bad()))
+            .map(|e| {
+                SignedEntry::from_parts(
+                    e2e::unhex(&e.entry).ok_or_else(bad)?,
+                    &e2e::unhex(&e.signatures).ok_or_else(bad)?,
+                )
+                .map_err(|_| bad())
+            })
             .collect::<Result<Vec<_>, _>>()?;
         if signed.first().map(SignedEntry::hash) != Some(kept.root()) {
             return Err("device_list_reset: the device list was started over — this browser is not on a list it was paired to".into());
         }
-        let chain = self.keystore.save_device_list(&signed).map_err(|e| format!("device_list_refused: {e}"))?;
+        let chain = self
+            .keystore
+            .save_device_list(&signed)
+            .map_err(|e| format!("device_list_refused: {e}"))?;
         self.loaded = None;
         if !chain.devices().iter().any(|d| d.id() == device.id()) {
             return Err("device_removed: this browser is no longer on the device list".into());
@@ -595,19 +755,48 @@ impl Browser {
     /// to, and the new keys must lead back down to the key held. Only then
     /// is anything sealed under it.
     pub fn adopt_key_generation(&mut self, wraps: &KeyWraps) -> Result<State, String> {
-        let chain = self.keystore.device_list()?.ok_or("this browser is not paired")?;
-        let device = self.keystore.device()?.ok_or("this browser holds no device key")?;
-        let held = self.keystore.user_keys()?.ok_or("this browser holds no user key")?;
+        let chain = self
+            .keystore
+            .device_list()?
+            .ok_or("this browser is not paired")?;
+        let device = self
+            .keystore
+            .device()?
+            .ok_or("this browser holds no device key")?;
+        let held = self
+            .keystore
+            .user_keys()?
+            .ok_or("this browser holds no user key")?;
         if wraps.generation != chain.generation() {
-            return Err(format!("the wrap is of generation {}, and the device list names {}", wraps.generation, chain.generation()));
+            return Err(format!(
+                "the wrap is of generation {}, and the device list names {}",
+                wraps.generation,
+                chain.generation()
+            ));
         }
         if held.newest().generation() >= wraps.generation {
-            return Err(format!("user_key_refused: this browser holds generation {} already", held.newest().generation()));
+            return Err(format!(
+                "user_key_refused: this browser holds generation {} already",
+                held.newest().generation()
+            ));
         }
         let bad = || "the registry served a key wrap in a shape gruntas does not read".to_string();
         let blob = e2e::unhex(&wraps.wrapped_key).ok_or_else(bad)?;
-        let links = wraps.links.iter().map(|l| e2e::unhex(l).ok_or_else(bad)).collect::<Result<Vec<_>, _>>()?;
-        let adopted = UserKeys::adopt(held.newest(), &blob, wraps.generation, chain.key_id(), &device, links).and_then(|k| k.verified_by(&chain)).map_err(|e| format!("user_key_refused: {}", e.0))?;
+        let links = wraps
+            .links
+            .iter()
+            .map(|l| e2e::unhex(l).ok_or_else(bad))
+            .collect::<Result<Vec<_>, _>>()?;
+        let adopted = UserKeys::adopt(
+            held.newest(),
+            &blob,
+            wraps.generation,
+            chain.key_id(),
+            &device,
+            links,
+        )
+        .and_then(|k| k.verified_by(&chain))
+        .map_err(|e| format!("user_key_refused: {}", e.0))?;
         self.keystore.save_user_keys(&adopted)?;
         self.loaded = None;
         self.state()
@@ -630,7 +819,12 @@ impl Browser {
     }
 
     /// The answer `host` gave this browser's command `command`.
-    pub fn open_answer(&mut self, command: &str, host: &str, sealed: &[u8]) -> Result<HostAnswer, String> {
+    pub fn open_answer(
+        &mut self,
+        command: &str,
+        host: &str,
+        sealed: &[u8],
+    ) -> Result<HostAnswer, String> {
         let (host, command) = (device_id(host)?, command_id(command)?);
         let l = self.ready()?;
         host_command::open_answer(sealed, &command, &host, &l.device.id(), &l.keys, &l.chain)
@@ -638,7 +832,12 @@ impl Browser {
 
     /// The answer record of that command, which holds an answer too big for
     /// the answer itself.
-    pub fn open_answer_record(&mut self, command: &str, host: &str, sealed: &[u8]) -> Result<HostAnswer, String> {
+    pub fn open_answer_record(
+        &mut self,
+        command: &str,
+        host: &str,
+        sealed: &[u8],
+    ) -> Result<HostAnswer, String> {
         let (host, command) = (device_id(host)?, command_id(command)?);
         let l = self.ready()?;
         host_command::open_record(sealed, &command, &host, &l.device.id(), &l.keys, &l.chain)
@@ -649,10 +848,17 @@ impl Browser {
     /// Signs a GET of one of the routes `allowed` names, as this browser. A
     /// request outside them is refused; a POST is made only by
     /// `seal_host_command`.
-    pub fn sign_request(&mut self, method: &str, target: &str, now_ms: i64) -> Result<SignedRequest, String> {
+    pub fn sign_request(
+        &mut self,
+        method: &str,
+        target: &str,
+        now_ms: i64,
+    ) -> Result<SignedRequest, String> {
         let me = self.ready()?.device.id().to_string();
         if method != "GET" || !allowed(method, target, &me) {
-            return Err(format!("the key origin signs no {method} {target}: it signs only a GET of the device list, this browser's own wrapped key, a machine's status board, a command's answer and its answer record, the assistant's records, the approval keys and the ring preferences"));
+            return Err(format!(
+                "the key origin signs no {method} {target}: it signs only a GET of the device list, this browser's own wrapped key, a machine's status board, a command's answer and its answer record, the assistant's records, the approval keys and the ring preferences"
+            ));
         }
         self.sign("GET", target.to_string(), None, now_ms)
     }
@@ -664,52 +870,98 @@ impl Browser {
     /// The target must be a machine on the verified list: not this browser,
     /// not another browser, not the recovery kit. The user key sealed under
     /// is the generation the list names, or nothing is sealed.
-    pub fn seal_host_command(&mut self, user_id: &str, to: &str, request: &CommandRequest, now_ms: i64) -> Result<CommandPost, String> {
+    pub fn seal_host_command(
+        &mut self,
+        user_id: &str,
+        to: &str,
+        request: &CommandRequest,
+        now_ms: i64,
+    ) -> Result<CommandPost, String> {
         if !user_shaped(user_id) {
             return Err("that is not a user id".into());
         }
         let to = device_id(to)?;
         let command = {
             let l = self.ready()?;
-            let host = l.chain.devices().iter().find(|d| d.id() == to).ok_or("that device is not on your device list")?;
+            let host = l
+                .chain
+                .devices()
+                .iter()
+                .find(|d| d.id() == to)
+                .ok_or("that device is not on your device list")?;
             if host.kind != Kind::Device {
-                return Err("a command goes to a machine, not to a browser or the recovery kit".into());
+                return Err(
+                    "a command goes to a machine, not to a browser or the recovery kit".into(),
+                );
             }
             command_of(request, &l.name)?
         };
-        if let CommandRequest::Continue { session, project, .. } = request
-            && !self.store.as_ref().is_some_and(|st| st.holds(session, project))
+        if let CommandRequest::Continue {
+            session, project, ..
+        } = request
+            && !self
+                .store
+                .as_ref()
+                .is_some_and(|st| st.holds(session, project))
         {
-            return Err("that session holds no list of that project in the store this browser opened".into());
+            return Err(
+                "that session holds no list of that project in the store this browser opened"
+                    .into(),
+            );
         }
         let id = uuid();
         let l = self.ready()?;
-        let sealed = host_command::seal_command(&command, &id, &l.device.id(), &to, &l.keys, l.chain.generation())?;
-        let body = serde_json::json!({ "command": { "id": id, "sealed": e2e::hex(&sealed) } }).to_string();
+        let sealed = host_command::seal_command(
+            &command,
+            &id,
+            &l.device.id(),
+            &to,
+            &l.keys,
+            l.chain.generation(),
+        )?;
+        let body =
+            serde_json::json!({ "command": { "id": id, "sealed": e2e::hex(&sealed) } }).to_string();
         let target = format!("{API_PREFIX}/users/{user_id}/devices/{to}/commands");
         let request = self.sign("POST", target, Some(body), now_ms)?;
-        Ok(CommandPost { command_id: id, to: to.to_string(), request })
+        Ok(CommandPost {
+            command_id: id,
+            to: to.to_string(),
+            request,
+        })
     }
 
     /// `act` approved under `epoch` by the approval key from `seed` (D10):
     /// a seed only this approval's own unlock derived, never the daily
     /// one's, and held here only for the call.
-    pub fn approve(&self, seed: &[u8], act: &gruntas_core::approval::Act, epoch: u64) -> Result<gruntas_core::approval::Approval, String> {
-        gruntas_core::approval::ApprovalKey::from_seed(&Zeroizing::new(seed.to_vec()))?.approve(act, epoch)
+    pub fn approve(
+        &self,
+        seed: &[u8],
+        act: &gruntas_core::approval::Act,
+        epoch: u64,
+    ) -> Result<gruntas_core::approval::Approval, String> {
+        gruntas_core::approval::ApprovalKey::from_seed(&Zeroizing::new(seed.to_vec()))?
+            .approve(act, epoch)
     }
 
     /// The approval key from `seed`, its public half signed by this
     /// browser's own device key for the person `user_id` (D10): the entry
     /// it writes into the person's `approvalKeys` record, and the
     /// fingerprint it shows under Settings, from the seed itself.
-    pub fn publish_approval_key(&mut self, user_id: &str, seed: &[u8]) -> Result<ApprovalPublication, String> {
+    pub fn publish_approval_key(
+        &mut self,
+        user_id: &str,
+        seed: &[u8],
+    ) -> Result<ApprovalPublication, String> {
         if !user_shaped(user_id) {
             return Err("that is not a user id".into());
         }
         let key = gruntas_core::approval::ApprovalKey::from_seed(&Zeroizing::new(seed.to_vec()))?;
         let me = self.ready()?.device.id();
         let signing = self.keystore.signing_key()?;
-        Ok(ApprovalPublication { published: gruntas_core::approval::publish(user_id, &me, &signing, &key)?, fingerprint: key.fingerprint() })
+        Ok(ApprovalPublication {
+            published: gruntas_core::approval::publish(user_id, &me, &signing, &key)?,
+            fingerprint: key.fingerprint(),
+        })
     }
 
     /// The approval key from `seed` (the desktop's, from a passkey ceremony
@@ -721,9 +973,15 @@ impl Browser {
     /// and signed as the PUT that replaces exactly that one. The registry
     /// can withhold the record, never put a key in it: a machine counts a
     /// key only under its device's own signature (`ApprovalKeys::listed`).
-    pub fn approval_key_put(&mut self, user_id: &str, seed: &[u8], record: Option<(&[u8], u64)>, now_ms: i64) -> Result<ApprovalRecordPut, String> {
+    pub fn approval_key_put(
+        &mut self,
+        user_id: &str,
+        seed: &[u8],
+        record: Option<(&[u8], u64)>,
+        now_ms: i64,
+    ) -> Result<ApprovalRecordPut, String> {
         use gruntas_core::approval::ApprovalKeys;
-        use gruntas_core::assistant::{open_record, seal_record, OpenRecord};
+        use gruntas_core::assistant::{OpenRecord, open_record, seal_record};
         if !user_shaped(user_id) {
             return Err("that is not a user id".into());
         }
@@ -733,27 +991,69 @@ impl Browser {
             let l = self.ready()?;
             let me = l.device.id();
             let published = gruntas_core::approval::publish(user_id, &me, &signing, &key)?;
-            let at = OpenRecord { person: user_id, keys: &l.keys, chain: &l.chain, seen: None, pins: &[], epoch: 0, attributed: false, floors: attributed::Floors::NONE };
+            let at = OpenRecord {
+                person: user_id,
+                keys: &l.keys,
+                chain: &l.chain,
+                seen: None,
+                pins: &[],
+                epoch: 0,
+                attributed: false,
+                floors: attributed::Floors::NONE,
+            };
             let (current, replaces) = match record {
                 None => (ApprovalKeys::default(), 0),
                 Some((sealed, revision)) => {
-                    let opened = open_record::<ApprovalKeys>(sealed, &at).map_err(|e| format!("the published approval keys do not open: {e}"))?;
+                    let opened = open_record::<ApprovalKeys>(sealed, &at)
+                        .map_err(|e| format!("the published approval keys do not open: {e}"))?;
                     if opened.revision != revision {
-                        return Err(format!("the registry holds the approval keys at revision {revision}, and they carry {}", opened.revision));
+                        return Err(format!(
+                            "the registry holds the approval keys at revision {revision}, and they carry {}",
+                            opened.revision
+                        ));
                     }
                     (opened.record, revision)
                 }
             };
             // Every other device's key kept, even one this browser's device list
             // doesn't hold yet: a machine lists only keys its own list vouches for.
-            let mut keys: Vec<_> = current.keys.into_iter().filter(|k| k.device != published.device).collect();
+            let mut keys: Vec<_> = current
+                .keys
+                .into_iter()
+                .filter(|k| k.device != published.device)
+                .collect();
             keys.push(published);
             let next = ApprovalKeys { keys };
-            (seal_record(&next, user_id, replaces + 1, &me, &signing, &l.keys, l.chain.generation()).map_err(|e| e.to_string())?, replaces)
+            (
+                seal_record(
+                    &next,
+                    user_id,
+                    replaces + 1,
+                    &me,
+                    &signing,
+                    &l.keys,
+                    l.chain.generation(),
+                )
+                .map_err(|e| e.to_string())?,
+                replaces,
+            )
         };
         let body = serde_json::json!({ "record": { "sealed": e2e::hex(&sealed), "revision": replaces + 1, "replaces": replaces } }).to_string();
-        let request = self.sign("PUT", format!("{API_PREFIX}/users/{user_id}/records/{}", RecordKind::ApprovalKeys.wire()), Some(body), now_ms)?;
-        Ok(ApprovalRecordPut { fingerprint: key.fingerprint(), revision: replaces + 1, replaces, request })
+        let request = self.sign(
+            "PUT",
+            format!(
+                "{API_PREFIX}/users/{user_id}/records/{}",
+                RecordKind::ApprovalKeys.wire()
+            ),
+            Some(body),
+            now_ms,
+        )?;
+        Ok(ApprovalRecordPut {
+            fingerprint: key.fingerprint(),
+            revision: replaces + 1,
+            replaces,
+            request,
+        })
     }
 
     /// The assistant record (`sealed`, as the registry holds it at
@@ -762,24 +1062,62 @@ impl Browser {
     /// the PUT that replaces exactly that revision. A step-up write takes
     /// the approval key from `seed`, which only its own unlock derived;
     /// the rest take none.
-    pub fn record_write(&mut self, user_id: &str, sealed: Option<&[u8]>, revision: u64, write: &BrowserWrite, seed: Option<&[u8]>, now_ms: i64) -> Result<RecordPut, String> {
+    pub fn record_write(
+        &mut self,
+        user_id: &str,
+        sealed: Option<&[u8]>,
+        revision: u64,
+        write: &BrowserWrite,
+        seed: Option<&[u8]>,
+        now_ms: i64,
+    ) -> Result<RecordPut, String> {
         use gruntas_core::assistant::{OpenRecord, Stored};
         if !user_shaped(user_id) {
             return Err("that is not a user id".into());
         }
-        let key = seed.map(|s| gruntas_core::approval::ApprovalKey::from_seed(&Zeroizing::new(s.to_vec()))).transpose()?;
+        let key = seed
+            .map(|s| gruntas_core::approval::ApprovalKey::from_seed(&Zeroizing::new(s.to_vec())))
+            .transpose()?;
         let signing = self.keystore.signing_key()?;
         let put = {
             let l = self.ready()?;
             let me = l.device.id();
-            let row = sealed.map(|b| Stored { revision, device: None, sealed: b.to_vec() });
-            let at = OpenRecord { person: user_id, keys: &l.keys, chain: &l.chain, seen: None, pins: &[], epoch: 0, attributed: false, floors: gruntas_core::assistant::attributed::Floors::NONE };
-            attributed::browser_put(row.as_ref(), &at, write, &me, &signing, key.as_ref(), now_ms)?
+            let row = sealed.map(|b| Stored {
+                revision,
+                device: None,
+                sealed: b.to_vec(),
+            });
+            let at = OpenRecord {
+                person: user_id,
+                keys: &l.keys,
+                chain: &l.chain,
+                seen: None,
+                pins: &[],
+                epoch: 0,
+                attributed: false,
+                floors: gruntas_core::assistant::attributed::Floors::NONE,
+            };
+            attributed::browser_put(
+                row.as_ref(),
+                &at,
+                write,
+                &me,
+                &signing,
+                key.as_ref(),
+                now_ms,
+            )?
         };
         let body = serde_json::json!({ "record": { "sealed": e2e::hex(&put.sealed), "revision": put.revision, "replaces": put.replaces } }).to_string();
-        let target = format!("{API_PREFIX}/users/{user_id}/records/{}", RecordKind::AssistantV2.wire());
+        let target = format!(
+            "{API_PREFIX}/users/{user_id}/records/{}",
+            RecordKind::AssistantV2.wire()
+        );
         let request = self.sign("PUT", target, Some(body), now_ms)?;
-        Ok(RecordPut { revision: put.revision, replaces: put.replaces, request })
+        Ok(RecordPut {
+            revision: put.revision,
+            replaces: put.replaces,
+            request,
+        })
     }
 
     /// The assistant as the Gruntas tab shows it (the Telegram spec, D9):
@@ -790,56 +1128,144 @@ impl Browser {
     /// registry holds none. The designation is the one a machine signed;
     /// the rules, the lease and the approvals are the record's as written,
     /// whoever added them.
-    pub fn open_assistant(&mut self, user_id: &str, record: Option<(&[u8], u64)>, notebook: Option<(&[u8], u64)>, now_ms: i64) -> Result<AssistantView, String> {
-        use gruntas_core::assistant::{designation, plans, AssistantRecord, OpenRecord, Stored};
+    pub fn open_assistant(
+        &mut self,
+        user_id: &str,
+        record: Option<(&[u8], u64)>,
+        notebook: Option<(&[u8], u64)>,
+        now_ms: i64,
+    ) -> Result<AssistantView, String> {
+        use gruntas_core::assistant::{AssistantRecord, OpenRecord, Stored, designation, plans};
         if !user_shaped(user_id) {
             return Err("that is not a user id".into());
         }
-        let now = jiff::Timestamp::from_millisecond(now_ms).map_err(|_| "the time is not a Unix time in milliseconds".to_string())?;
+        let now = jiff::Timestamp::from_millisecond(now_ms)
+            .map_err(|_| "the time is not a Unix time in milliseconds".to_string())?;
         let l = self.ready()?;
-        let at = OpenRecord { person: user_id, keys: &l.keys, chain: &l.chain, seen: None, pins: &[], epoch: 0, attributed: true, floors: attributed::Floors::NONE };
-        let Some((sealed, revision)) = record else { return Ok(AssistantView::default()) };
-        let followed = attributed::open_attributed(&Stored { revision, device: None, sealed: sealed.to_vec() }, &at).map_err(|e| e.to_string())?;
+        let at = OpenRecord {
+            person: user_id,
+            keys: &l.keys,
+            chain: &l.chain,
+            seen: None,
+            pins: &[],
+            epoch: 0,
+            attributed: true,
+            floors: attributed::Floors::NONE,
+        };
+        let Some((sealed, revision)) = record else {
+            return Ok(AssistantView::default());
+        };
+        let followed = attributed::open_attributed(
+            &Stored {
+                revision,
+                device: None,
+                sealed: sealed.to_vec(),
+            },
+            &at,
+        )
+        .map_err(|e| e.to_string())?;
         let written = followed.written.unwrap_or_default();
         let counted = followed.opened.record;
         let current = counted.current().cloned();
         let epoch = written.epoch;
         // The lapse: the designation's, or a later renewal's of this epoch.
-        let renewed = written.lease.as_ref().filter(|s| s.epoch == epoch).and_then(|s| s.entry.lapses.parse::<jiff::Timestamp>().ok());
-        let lapses = current.as_ref().and_then(designation::lease_lapses).into_iter().chain(renewed).max();
-        let resumed_at = written.resume.as_ref().filter(|s| s.epoch == epoch).map(|s| s.entry.at.clone());
+        let renewed = written
+            .lease
+            .as_ref()
+            .filter(|s| s.epoch == epoch)
+            .and_then(|s| s.entry.lapses.parse::<jiff::Timestamp>().ok());
+        let lapses = current
+            .as_ref()
+            .and_then(designation::lease_lapses)
+            .into_iter()
+            .chain(renewed)
+            .max();
+        let resumed_at = written
+            .resume
+            .as_ref()
+            .filter(|s| s.epoch == epoch)
+            .map(|s| s.entry.at.clone());
         let mut view = AssistantView {
             revision: followed.opened.revision,
             epoch,
             on: current.is_some(),
             designated: current.as_ref().map(|d| d.device.clone()),
-            reach: current.as_ref().map(|d| d.reach.clone()).unwrap_or_default(),
+            reach: current
+                .as_ref()
+                .map(|d| d.reach.clone())
+                .unwrap_or_default(),
             since: current.as_ref().map(|d| d.lease_start.clone()),
             lapses: lapses.map(|t| t.to_string()),
-            renewal_due: lapses.is_some_and(|t| t.checked_sub(jiff::SignedDuration::from_secs(designation::RENEWAL_WINDOW_SECONDS)).is_ok_and(|from| now >= from)),
+            renewal_due: lapses.is_some_and(|t| {
+                t.checked_sub(jiff::SignedDuration::from_secs(
+                    designation::RENEWAL_WINDOW_SECONDS,
+                ))
+                .is_ok_and(|from| now >= from)
+            }),
             focus: written.focus.clone(),
             brief_at: written.brief_at.clone(),
             wrap_at: written.wrap_at.clone(),
             rules: written.rules.iter().map(|r| r.entry.clone()).collect(),
-            approved: written.plans.iter().filter(|p| p.entry.epoch == epoch).map(|p| p.entry.plan.clone()).collect(),
+            approved: written
+                .plans
+                .iter()
+                .filter(|p| p.entry.epoch == epoch)
+                .map(|p| p.entry.plan.clone())
+                .collect(),
             ..AssistantView::default()
         };
         if let (Some((sealed, revision)), true) = (notebook, view.on) {
             // The notebook is held to the designation a machine signed.
-            let held = AssistantRecord { epoch, designation: counted.designation.clone(), resumed_at: resumed_at.clone(), ..AssistantRecord::default() };
+            let held = AssistantRecord {
+                epoch,
+                designation: counted.designation.clone(),
+                resumed_at: resumed_at.clone(),
+                ..AssistantRecord::default()
+            };
             // One that does not open (written before a move, say) leaves the
             // rest of the tab as it is, and is said.
-            let n = match gruntas_core::assistant::open_notebook(&Stored { revision, device: None, sealed: sealed.to_vec() }, &at, &held, false) {
+            let n = match gruntas_core::assistant::open_notebook(
+                &Stored {
+                    revision,
+                    device: None,
+                    sealed: sealed.to_vec(),
+                },
+                &at,
+                &held,
+                false,
+            ) {
                 Ok(n) => n.record,
                 Err(e) => {
                     view.notebook_refused = Some(e.to_string());
                     return Ok(view);
                 }
             };
-            view.paused = n.pause.clone().filter(|p| !designation::pause_lifted(p, &held));
-            let accepted = |p: &gruntas_core::assistant::RuleProposal| view.rules.iter().any(|r| r.project == p.project && r.kind == p.kind && r.labels == p.labels);
-            view.proposals = n.rule_proposals.iter().filter(|p| !accepted(p)).cloned().collect();
-            view.plans = n.plans.iter().filter(|p| !plans::proposal_lapsed(p, now)).map(|p| ShownPlan { id: p.id.clone(), proposed_at: p.proposed_at.clone(), steps: p.steps.clone(), hashes: p.hashes() }).collect();
+            view.paused = n
+                .pause
+                .clone()
+                .filter(|p| !designation::pause_lifted(p, &held));
+            let accepted = |p: &gruntas_core::assistant::RuleProposal| {
+                view.rules
+                    .iter()
+                    .any(|r| r.project == p.project && r.kind == p.kind && r.labels == p.labels)
+            };
+            view.proposals = n
+                .rule_proposals
+                .iter()
+                .filter(|p| !accepted(p))
+                .cloned()
+                .collect();
+            view.plans = n
+                .plans
+                .iter()
+                .filter(|p| !plans::proposal_lapsed(p, now))
+                .map(|p| ShownPlan {
+                    id: p.id.clone(),
+                    proposed_at: p.proposed_at.clone(),
+                    steps: p.steps.clone(),
+                    hashes: p.hashes(),
+                })
+                .collect();
             view.brief = n.briefs.last().cloned();
             view.recommendations = n.recommendations;
         }
@@ -851,7 +1277,12 @@ impl Browser {
     /// The central store for `user_id` as the cache `cache` keeps it (none:
     /// a first read), opened with the id key it keeps, and its view: what
     /// the inbox draws before the network answers (D20).
-    pub fn store_open(&mut self, user_id: &str, cache: Option<&[u8]>, now_ms: i64) -> Result<crate::store::StoreView, String> {
+    pub fn store_open(
+        &mut self,
+        user_id: &str,
+        cache: Option<&[u8]>,
+        now_ms: i64,
+    ) -> Result<crate::store::StoreView, String> {
         if !user_shaped(user_id) {
             return Err("that is not a user id".into());
         }
@@ -866,7 +1297,12 @@ impl Browser {
     /// The store's id key record and the person's approval keys record as
     /// the registry holds them, each at its revision (none: not given),
     /// opened and kept; and the view.
-    pub fn store_keys(&mut self, id_key: Option<(&[u8], u64)>, approval: Option<(&[u8], u64)>, now_ms: i64) -> Result<crate::store::StoreView, String> {
+    pub fn store_keys(
+        &mut self,
+        id_key: Option<(&[u8], u64)>,
+        approval: Option<(&[u8], u64)>,
+        now_ms: i64,
+    ) -> Result<crate::store::StoreView, String> {
         self.with_store(|state, l| {
             state.keys(id_key, approval, &l.keys, &l.chain)?;
             Ok(state.view(&l.device.id(), now_ms, &l.keys, &l.chain, false))
@@ -875,7 +1311,12 @@ impl Browser {
 
     /// A page of the store's feed, asked `since` (the view's cursor; 0
     /// starts again from a snapshot), applied; and the view.
-    pub fn store_feed(&mut self, since: u64, body: &[u8], now_ms: i64) -> Result<crate::store::StoreView, String> {
+    pub fn store_feed(
+        &mut self,
+        since: u64,
+        body: &[u8],
+        now_ms: i64,
+    ) -> Result<crate::store::StoreView, String> {
         self.with_store(|state, l| {
             if since == 0 && state.cursor() != 0 {
                 state.restart();
@@ -893,7 +1334,10 @@ impl Browser {
     /// The store's cache, for the key origin to keep: sealed records, pins
     /// and the sealed id key, nothing that opens without the user keys.
     pub fn store_cache(&self) -> Result<Vec<u8>, String> {
-        self.store.as_ref().map(crate::store::State::bytes).ok_or_else(|| "the store is not open".into())
+        self.store
+            .as_ref()
+            .map(crate::store::State::bytes)
+            .ok_or_else(|| "the store is not open".into())
     }
 
     /// The person's answer to a decision of a list the store holds, as a
@@ -901,29 +1345,54 @@ impl Browser {
     /// this browser, approved by the key from `seed` (wiped by the caller),
     /// and signed as the PUT that writes it once.
     #[allow(clippy::too_many_arguments)]
-    pub fn store_answer(&mut self, user_id: &str, list: &str, decision: &str, choice: &Choice, seed: Option<&[u8]>, via: Option<String>, now_ms: i64) -> Result<crate::store::AnswerPut, String> {
+    pub fn store_answer(
+        &mut self,
+        user_id: &str,
+        list: &str,
+        decision: &str,
+        choice: &Choice,
+        seed: Option<&[u8]>,
+        via: Option<String>,
+        now_ms: i64,
+    ) -> Result<crate::store::AnswerPut, String> {
         let signing = self.keystore.signing_key()?;
         let (id, sealed, answer) = self.with_store(|state, l| {
             if state.person() != user_id {
                 return Err("the store is open for another person".into());
             }
-            let by = gruntas_core::store::Writer { device: l.device.id(), signing: &signing, keys: &l.keys, current_generation: l.chain.generation() };
+            let by = gruntas_core::store::Writer {
+                device: l.device.id(),
+                signing: &signing,
+                keys: &l.keys,
+                current_generation: l.chain.generation(),
+            };
             state.answer(list, decision, choice, seed, via, &by, &l.chain, now_ms)
         })?;
         let body = serde_json::json!({ "record": { "kind": "answer", "version": 1, "replaces": 0, "hint": "none", "sealed": e2e::hex(&sealed) } }).to_string();
-        let request = self.sign("PUT", format!("{API_PREFIX}/users/{user_id}/state/records/{id}"), Some(body), now_ms)?;
+        let request = self.sign(
+            "PUT",
+            format!("{API_PREFIX}/users/{user_id}/state/records/{id}"),
+            Some(body),
+            now_ms,
+        )?;
         Ok(crate::store::AnswerPut { answer, request })
     }
 
     /// The answer `answer` was not taken by the registry: no longer shown
     /// Sent.
     pub fn store_unsent(&mut self, answer: &str) -> Result<(), String> {
-        self.store.as_mut().ok_or("the store is not open")?.unsent(answer);
+        self.store
+            .as_mut()
+            .ok_or("the store is not open")?
+            .unsent(answer);
         Ok(())
     }
 
     /// `f` over the open store and the loaded keys and list.
-    fn with_store<T>(&mut self, f: impl FnOnce(&mut crate::store::State, &Loaded) -> Result<T, String>) -> Result<T, String> {
+    fn with_store<T>(
+        &mut self,
+        f: impl FnOnce(&mut crate::store::State, &Loaded) -> Result<T, String>,
+    ) -> Result<T, String> {
         let mut state = self.store.take().ok_or("the store is not open")?;
         let out = self.ready().and_then(|l| f(&mut state, l));
         self.store = Some(state);
@@ -932,13 +1401,23 @@ impl Browser {
 
     /// The person's ring preferences (D8) checked, signed as the PUT that
     /// writes them to the registry, which keeps and applies them.
-    pub fn sign_preferences(&mut self, user_id: &str, preferences: &gruntas_core::ring::Preferences, now_ms: i64) -> Result<SignedRequest, String> {
+    pub fn sign_preferences(
+        &mut self,
+        user_id: &str,
+        preferences: &gruntas_core::ring::Preferences,
+        now_ms: i64,
+    ) -> Result<SignedRequest, String> {
         if !user_shaped(user_id) {
             return Err("that is not a user id".into());
         }
         preferences.check()?;
         let body = serde_json::json!({ "preferences": preferences }).to_string();
-        self.sign("PUT", format!("{API_PREFIX}/users/{user_id}/{PREFERENCES}"), Some(body), now_ms)
+        self.sign(
+            "PUT",
+            format!("{API_PREFIX}/users/{user_id}/{PREFERENCES}"),
+            Some(body),
+            now_ms,
+        )
     }
 
     /// This Telegram account bound to the person (the Telegram spec, D7,
@@ -946,18 +1425,38 @@ impl Browser {
     /// gave it to the Mini App) signed as the PUT that binds it. The registry
     /// checks Telegram's own signature on it, and that it is fresh; this
     /// device's signature says it is the person's.
-    pub fn sign_telegram_binding(&mut self, user_id: &str, init_data: &str, now_ms: i64) -> Result<SignedRequest, String> {
+    pub fn sign_telegram_binding(
+        &mut self,
+        user_id: &str,
+        init_data: &str,
+        now_ms: i64,
+    ) -> Result<SignedRequest, String> {
         if !user_shaped(user_id) {
             return Err("that is not a user id".into());
         }
-        if init_data.is_empty() || init_data.len() > TELEGRAM_LAUNCH_MAX || init_data.chars().any(char::is_control) {
+        if init_data.is_empty()
+            || init_data.len() > TELEGRAM_LAUNCH_MAX
+            || init_data.chars().any(char::is_control)
+        {
             return Err("that is not Telegram's launch data".into());
         }
-        let body = serde_json::json!({ "telegram_binding": { "init_data": init_data } }).to_string();
-        self.sign("PUT", format!("{API_PREFIX}/users/{user_id}/{TELEGRAM_BINDING}"), Some(body), now_ms)
+        let body =
+            serde_json::json!({ "telegram_binding": { "init_data": init_data } }).to_string();
+        self.sign(
+            "PUT",
+            format!("{API_PREFIX}/users/{user_id}/{TELEGRAM_BINDING}"),
+            Some(body),
+            now_ms,
+        )
     }
 
-    fn sign(&mut self, method: &'static str, target: String, body: Option<String>, now_ms: i64) -> Result<SignedRequest, String> {
+    fn sign(
+        &mut self,
+        method: &'static str,
+        target: String,
+        body: Option<String>,
+        now_ms: i64,
+    ) -> Result<SignedRequest, String> {
         if now_ms <= 0 {
             return Err("the time is not a Unix time in milliseconds".into());
         }
@@ -965,13 +1464,34 @@ impl Browser {
         // signature is deterministic, and the registry refuses a second
         // request of one shape in one millisecond as a replay. More than a
         // second ahead means the clock stepped back, and it is taken again.
-        let at = if self.last_ms - now_ms > 1_000 { now_ms } else { now_ms.max(self.last_ms + 1) };
+        let at = if self.last_ms - now_ms > 1_000 {
+            now_ms
+        } else {
+            now_ms.max(self.last_ms + 1)
+        };
         let device = self.ready()?.device.id().to_string();
-        let input = signing_input(method, &target, &at.to_string(), body.as_deref().unwrap_or("").as_bytes(), &device, &self.origin);
+        let input = signing_input(
+            method,
+            &target,
+            &at.to_string(),
+            body.as_deref().unwrap_or("").as_bytes(),
+            &device,
+            &self.origin,
+        );
         let signature = self.ready()?.signer.sign(&input);
         self.last_ms = at;
-        let headers = BTreeMap::from([("X-Krowk-Device", device), ("X-Krowk-Timestamp", at.to_string()), ("X-Krowk-Signature", e2e::hex(&signature)), ("X-Krowk-Signature-Version", "2".to_string())]);
-        Ok(SignedRequest { method, target, body, headers })
+        let headers = BTreeMap::from([
+            ("X-Krowk-Device", device),
+            ("X-Krowk-Timestamp", at.to_string()),
+            ("X-Krowk-Signature", e2e::hex(&signature)),
+            ("X-Krowk-Signature-Version", "2".to_string()),
+        ]);
+        Ok(SignedRequest {
+            method,
+            target,
+            body,
+            headers,
+        })
     }
 }
 
@@ -984,8 +1504,19 @@ impl Browser {
 /// one per line. Written here again, byte for byte as gruntas-api's
 /// `signing_input`, because the browser links the core and nothing that
 /// makes requests; the test beside it holds the two to one line.
-pub fn signing_input(method: &str, target: &str, timestamp: &str, body: &[u8], device: &str, origin: &str) -> Vec<u8> {
-    format!("{REGISTRY_LABEL}\n{method}\n{target}\n{timestamp}\n{}\n{device}\n{origin}", e2e::hex(&Sha256::digest(body))).into_bytes()
+pub fn signing_input(
+    method: &str,
+    target: &str,
+    timestamp: &str,
+    body: &[u8],
+    device: &str,
+    origin: &str,
+) -> Vec<u8> {
+    format!(
+        "{REGISTRY_LABEL}\n{method}\n{target}\n{timestamp}\n{}\n{device}\n{origin}",
+        e2e::hex(&Sha256::digest(body))
+    )
+    .into_bytes()
 }
 
 /// A route the key origin signs a GET of, by its target as sent: the person's
@@ -998,15 +1529,28 @@ pub fn allowed(method: &str, target: &str, me: &str) -> bool {
     if method != "GET" {
         return false;
     }
-    let (path, query) = target.split_once('?').map_or((target, None), |(p, q)| (p, Some(q)));
+    let (path, query) = target
+        .split_once('?')
+        .map_or((target, None), |(p, q)| (p, Some(q)));
     let segs: Vec<&str> = path.split('/').collect();
-    if segs.len() < 5 || segs[..3] != ["", API_PREFIX.trim_start_matches('/'), "users"] || !user_shaped(segs[3]) {
+    if segs.len() < 5
+        || segs[..3] != ["", API_PREFIX.trim_start_matches('/'), "users"]
+        || !user_shaped(segs[3])
+    {
         return false;
     }
     // The person's assistant record and notebook (the Telegram spec, D9,
     // D15), and their ring preferences (D8): read whole, never a query.
     match (&segs[4..], query) {
-        (["records", kind], None) => return [RecordKind::AssistantV2.wire(), RecordKind::Notebook.wire(), RecordKind::ApprovalKeys.wire(), RecordKind::StoreIdKey.wire()].contains(kind),
+        (["records", kind], None) => {
+            return [
+                RecordKind::AssistantV2.wire(),
+                RecordKind::Notebook.wire(),
+                RecordKind::ApprovalKeys.wire(),
+                RecordKind::StoreIdKey.wire(),
+            ]
+            .contains(kind);
+        }
         // The central store's feed (central state D20): a cursor and a wait.
         (["state", "feed"], Some(q)) => return feed_query(q),
         ([PREFERENCES], None) => return true,
@@ -1017,18 +1561,31 @@ pub fn allowed(method: &str, target: &str, me: &str) -> bool {
         ([], None) => true,
         // A machine's status board (D15): the Mini App's Sessions.
         ([host, "status_board"], None) => device_shaped(host),
-        ([], Some(q)) => q.strip_prefix("after=").is_some_and(|n| (1..=18).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit())),
+        ([], Some(q)) => q
+            .strip_prefix("after=")
+            .is_some_and(|n| (1..=18).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit())),
         ([id, "key"], None) => id == &me,
-        ([host, "commands", id], None) | ([host, "commands", id, "answer_record"], None) => device_shaped(host) && session_id_shaped(id) && !id.bytes().any(|b| b.is_ascii_uppercase()),
+        ([host, "commands", id], None) | ([host, "commands", id, "answer_record"], None) => {
+            device_shaped(host)
+                && session_id_shaped(id)
+                && !id.bytes().any(|b| b.is_ascii_uppercase())
+        }
         _ => false,
     }
 }
 
 /// `since=N&wait=S`, each a whole number, the wait at most 25 seconds.
 fn feed_query(q: &str) -> bool {
-    let digits = |n: &str, most: usize| (1..=most).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit());
-    let Some((since, wait)) = q.split_once('&') else { return false };
-    since.strip_prefix("since=").is_some_and(|n| digits(n, 18)) && wait.strip_prefix("wait=").is_some_and(|n| digits(n, 2) && n.parse::<u8>().is_ok_and(|w| w <= 25))
+    let digits = |n: &str, most: usize| {
+        (1..=most).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit())
+    };
+    let Some((since, wait)) = q.split_once('&') else {
+        return false;
+    };
+    since.strip_prefix("since=").is_some_and(|n| digits(n, 18))
+        && wait
+            .strip_prefix("wait=")
+            .is_some_and(|n| digits(n, 2) && n.parse::<u8>().is_ok_and(|w| w <= 25))
 }
 
 fn device_shaped(s: &str) -> bool {
@@ -1038,15 +1595,21 @@ fn device_shaped(s: &str) -> bool {
 /// A user id as a path segment: letters, digits, `_` and `-`, so it escapes
 /// to itself and cannot be a path.
 fn user_shaped(s: &str) -> bool {
-    (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    (1..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 /// An origin as the registry spells its own: scheme, host and a port only
 /// when it is not the scheme's default, lowercase, no path.
 fn origin_shaped(o: &str) -> bool {
-    let Some((scheme, rest)) = o.split_once("://") else { return false };
+    let Some((scheme, rest)) = o.split_once("://") else {
+        return false;
+    };
     let (host, port, bracketed) = if let Some(r) = rest.strip_prefix('[') {
-        let Some((h, after)) = r.split_once(']') else { return false };
+        let Some((h, after)) = r.split_once(']') else {
+            return false;
+        };
         match after.strip_prefix(':') {
             Some(p) => (h, Some(p), true),
             None if after.is_empty() => (h, None, true),
@@ -1058,9 +1621,25 @@ fn origin_shaped(o: &str) -> bool {
             None => (rest, None, false),
         }
     };
-    let host_ok = if bracketed { host.contains(':') && host.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b':' | b'.')) } else { host.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-')) };
-    let default = matches!((scheme, port), ("https", Some("443")) | ("http", Some("80")));
-    matches!(scheme, "http" | "https") && !host.is_empty() && host_ok && port.is_none_or(|p| !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit())) && !default
+    let host_ok = if bracketed {
+        host.contains(':')
+            && host
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b':' | b'.'))
+    } else {
+        host.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'))
+    };
+    let default = matches!(
+        (scheme, port),
+        ("https", Some("443")) | ("http", Some("80"))
+    );
+    matches!(scheme, "http" | "https")
+        && !host.is_empty()
+        && host_ok
+        && port
+            .is_none_or(|p| !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()))
+        && !default
 }
 
 // ------------------------------------------------------------- the commands
@@ -1075,67 +1654,164 @@ fn person(browser: &str, via: &Option<String>) -> Result<Origin, String> {
     {
         return Err("a command's channel is empty, too long or not printable as given".into());
     }
-    Ok(Origin { role: None, kind: OriginKind::Person, session_id: None, device: Some(browser.to_string()), attendance: None, via: via.clone() })
+    Ok(Origin {
+        role: None,
+        kind: OriginKind::Person,
+        session_id: None,
+        device: Some(browser.to_string()),
+        attendance: None,
+        via: via.clone(),
+    })
 }
 
 fn command_of(r: &CommandRequest, browser: &str) -> Result<HostCommand, String> {
-    let session = |s: &str| session_id_shaped(s).then(|| s.to_string()).ok_or_else(|| "that is not a session id".to_string());
+    let session = |s: &str| {
+        session_id_shaped(s)
+            .then(|| s.to_string())
+            .ok_or_else(|| "that is not a session id".to_string())
+    };
     Ok(match r {
         CommandRequest::Ping { session: None } => HostCommand::Ping { session: None },
-        CommandRequest::Ping { session: Some(s) } if !s.is_empty() && s.len() <= MAX_SESSION_ID && !s.chars().any(char::is_control) => HostCommand::Ping { session: Some(s.clone()) },
+        CommandRequest::Ping { session: Some(s) }
+            if !s.is_empty() && s.len() <= MAX_SESSION_ID && !s.chars().any(char::is_control) =>
+        {
+            HostCommand::Ping {
+                session: Some(s.clone()),
+            }
+        }
         CommandRequest::Ping { .. } => return Err("that is not a session a ping names".into()),
         CommandRequest::Lists { project, key, page } => {
-            let name = |s: &Option<String>, most: usize| s.as_deref().is_none_or(|s| !s.is_empty() && s.chars().count() <= most && lists::clean(s) == s);
-            let cursor = |s: &Option<String>| s.as_deref().is_none_or(|s| !s.is_empty() && s.len() <= host_command::MAX_CURSOR && !s.chars().any(char::is_control));
+            let name = |s: &Option<String>, most: usize| {
+                s.as_deref().is_none_or(|s| {
+                    !s.is_empty() && s.chars().count() <= most && lists::clean(s) == s
+                })
+            };
+            let cursor = |s: &Option<String>| {
+                s.as_deref().is_none_or(|s| {
+                    !s.is_empty()
+                        && s.len() <= host_command::MAX_CURSOR
+                        && !s.chars().any(char::is_control)
+                })
+            };
             if !(name(project, lists::MAX_NOTE) && name(key, lists::MAX_NAME) && cursor(page)) {
                 return Err("a project, a list's key or a page cursor is empty, too long or not printable as given".into());
             }
-            HostCommand::Lists(ListsQuery { project: project.clone(), key: key.clone(), page: page.clone() })
+            HostCommand::Lists(ListsQuery {
+                project: project.clone(),
+                key: key.clone(),
+                page: page.clone(),
+            })
         }
-        CommandRequest::Decide { decision, choice, approval, via } => {
+        CommandRequest::Decide {
+            decision,
+            choice,
+            approval,
+            via,
+        } => {
             if !session_id_shaped(decision) {
                 return Err("that is not a decision id".into());
             }
             match choice {
-                Choice::Option(o) if !lists::OPTION_IDS.contains(&o.as_str()) => return Err("an option is named a to f".into()),
-                Choice::Text(t) if !(1..=lists::MAX_ANSWER_TEXT).contains(&lists::clean(t).chars().count()) => return Err(format!("the answer is empty or longer than {} characters", lists::MAX_ANSWER_TEXT)),
+                Choice::Option(o) if !lists::OPTION_IDS.contains(&o.as_str()) => {
+                    return Err("an option is named a to f".into());
+                }
+                Choice::Text(t)
+                    if !(1..=lists::MAX_ANSWER_TEXT).contains(&lists::clean(t).chars().count()) =>
+                {
+                    return Err(format!(
+                        "the answer is empty or longer than {} characters",
+                        lists::MAX_ANSWER_TEXT
+                    ));
+                }
                 _ => {}
             }
-            HostCommand::Decide(DecideRequest { decision: decision.clone(), choice: choice.clone(), origin: person(browser, via)?, approval: approval.clone() })
+            HostCommand::Decide(DecideRequest {
+                decision: decision.clone(),
+                choice: choice.clone(),
+                origin: person(browser, via)?,
+                approval: approval.clone(),
+            })
         }
-        CommandRequest::Message { session: s, text, via } => {
+        CommandRequest::Message {
+            session: s,
+            text,
+            via,
+        } => {
             if text.trim().is_empty() || text.len() > MAX_STEER_TEXT {
-                return Err(format!("the message is empty or longer than {MAX_STEER_TEXT} bytes"));
+                return Err(format!(
+                    "the message is empty or longer than {MAX_STEER_TEXT} bytes"
+                ));
             }
-            HostCommand::Message { session: session(s)?, text: text.clone(), origin: person(browser, via)? }
+            HostCommand::Message {
+                session: session(s)?,
+                text: text.clone(),
+                origin: person(browser, via)?,
+            }
         }
-        CommandRequest::Interrupt { session: s, via } => HostCommand::Interrupt { session: session(s)?, origin: person(browser, via)? },
+        CommandRequest::Interrupt { session: s, via } => HostCommand::Interrupt {
+            session: session(s)?,
+            origin: person(browser, via)?,
+        },
         CommandRequest::Read { session: s, page } => {
-            if page.as_ref().is_some_and(|p| p.is_empty() || p.len() > host_command::MAX_CURSOR || p.chars().any(char::is_control)) {
+            if page.as_ref().is_some_and(|p| {
+                p.is_empty()
+                    || p.len() > host_command::MAX_CURSOR
+                    || p.chars().any(char::is_control)
+            }) {
                 return Err("that is not a page cursor".into());
             }
-            HostCommand::Read { session: session(s)?, page: page.clone() }
+            HostCommand::Read {
+                session: session(s)?,
+                page: page.clone(),
+            }
         }
         CommandRequest::Ring { nonce } => {
-            if !(nonce.len() == 32 && nonce.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))) {
+            if !(nonce.len() == 32
+                && nonce
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+            {
                 return Err("a ring's nonce is 32 lowercase hex digits".into());
             }
-            HostCommand::Ring(gruntas_core::ring::RingQuery { nonce: nonce.clone() })
+            HostCommand::Ring(gruntas_core::ring::RingQuery {
+                nonce: nonce.clone(),
+            })
         }
-        CommandRequest::Continue { session: s, project, via } => {
-            if project.is_empty() || project.chars().count() > lists::MAX_NOTE || lists::clean(project) != *project {
+        CommandRequest::Continue {
+            session: s,
+            project,
+            via,
+        } => {
+            if project.is_empty()
+                || project.chars().count() > lists::MAX_NOTE
+                || lists::clean(project) != *project
+            {
                 return Err("that is not a repository a continue names".into());
             }
-            HostCommand::Take { session_id: session(s)?, cwd: String::new(), origin: Some(person(browser, via)?), from_log: Some(project.clone()) }
+            HostCommand::Take {
+                session_id: session(s)?,
+                cwd: String::new(),
+                origin: Some(person(browser, via)?),
+                from_log: Some(project.clone()),
+            }
         }
         CommandRequest::AssistantRequest { text } => {
             if text.trim().is_empty() || text.len() > MAX_STEER_TEXT {
-                return Err(format!("the request is empty or longer than {MAX_STEER_TEXT} bytes"));
+                return Err(format!(
+                    "the request is empty or longer than {MAX_STEER_TEXT} bytes"
+                ));
             }
-            HostCommand::AssistantRequest(host_command::AssistantAsk { text: text.clone(), origin: person(browser, &None)? })
+            HostCommand::AssistantRequest(host_command::AssistantAsk {
+                text: text.clone(),
+                origin: person(browser, &None)?,
+            })
         }
         CommandRequest::Ledger { page } => {
-            if page.as_deref().is_some_and(|p| p.is_empty() || p.len() > host_command::MAX_CURSOR || p.chars().any(char::is_control)) {
+            if page.as_deref().is_some_and(|p| {
+                p.is_empty()
+                    || p.len() > host_command::MAX_CURSOR
+                    || p.chars().any(char::is_control)
+            }) {
                 return Err("that is not a page of the ledger".into());
             }
             HostCommand::Ledger(host_command::LedgerQuery { page: page.clone() })
@@ -1144,7 +1820,10 @@ fn command_of(r: &CommandRequest, browser: &str) -> Result<HostCommand, String> 
             if setting.rank(value).is_none() {
                 return Err(format!("{value:?} is not a value of {}", setting.name()));
             }
-            HostCommand::Lower { setting: *setting, value: value.clone() }
+            HostCommand::Lower {
+                setting: *setting,
+                value: value.clone(),
+            }
         }
     })
 }
@@ -1159,7 +1838,9 @@ fn device_id(s: &str) -> Result<DeviceId, String> {
 }
 
 fn command_id(s: &str) -> Result<String, String> {
-    (session_id_shaped(s) && !s.bytes().any(|b| b.is_ascii_uppercase())).then(|| s.to_string()).ok_or_else(|| "that is not a command id".into())
+    (session_id_shaped(s) && !s.bytes().any(|b| b.is_ascii_uppercase()))
+        .then(|| s.to_string())
+        .ok_or_else(|| "that is not a command id".into())
 }
 
 /// A random UUID (version 4), lowercase, as the registry keys a command by.
@@ -1168,7 +1849,14 @@ fn uuid() -> String {
     b[6] = b[6] & 0x0f | 0x40;
     b[8] = b[8] & 0x3f | 0x80;
     let h = e2e::hex(&b);
-    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..]
+    )
 }
 
 fn summaries(chain: &Chain, me: &DeviceId) -> Vec<DeviceSummary> {

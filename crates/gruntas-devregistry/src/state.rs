@@ -82,7 +82,10 @@ fn push_for(hint: &str, before: Option<&str>, id: &str) -> Option<Push> {
         "finished" => "An agent finished",
         _ => return None,
     };
-    (before != Some(hint)).then(|| Push { text, link: format!("{PUSH_INBOX}{id}") })
+    (before != Some(hint)).then(|| Push {
+        text,
+        link: format!("{PUSH_INBOX}{id}"),
+    })
 }
 
 /// The stand-in misbehaving on purpose, as the server side is assumed to
@@ -104,7 +107,11 @@ pub struct Hostile {
 
 impl Hostile {
     fn hides(&self, r: &Record) -> bool {
-        !r.removed && self.withheld.iter().any(|(d, k)| d.eq_ignore_ascii_case(&r.device) && *k == r.kind)
+        !r.removed
+            && self
+                .withheld
+                .iter()
+                .any(|(d, k)| d.eq_ignore_ascii_case(&r.device) && *k == r.kind)
     }
 }
 
@@ -144,7 +151,14 @@ fn person(req: &Req) -> String {
 
 fn id_of(id: &str) -> Result<String, Resp> {
     let id = id.to_ascii_lowercase();
-    if id.len() == 2 * ID_BYTES && id.bytes().all(|b| b.is_ascii_hexdigit()) { Ok(id) } else { Err(invalid("id", &format!("must be {} hex characters", 2 * ID_BYTES))) }
+    if id.len() == 2 * ID_BYTES && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(id)
+    } else {
+        Err(invalid(
+            "id",
+            &format!("must be {} hex characters", 2 * ID_BYTES),
+        ))
+    }
 }
 
 fn text<'a>(given: &'a [Member], field: &str) -> Option<&'a str> {
@@ -157,15 +171,25 @@ fn text<'a>(given: &'a [Member], field: &str) -> Option<&'a str> {
 /// A JSON whole number from `least` to `MOST_VERSION`.
 fn number(given: &[Member], field: &str, least: u64) -> Result<u64, Resp> {
     let n = match given.iter().find(|m| m.key == field).map(|m| &m.value) {
-        Some(Value::Num(n)) => n.parse::<u64>().ok().filter(|n| (least..=MOST_VERSION).contains(n)),
+        Some(Value::Num(n)) => n
+            .parse::<u64>()
+            .ok()
+            .filter(|n| (least..=MOST_VERSION).contains(n)),
         _ => None,
     };
-    n.ok_or_else(|| invalid(field, &format!("must be a whole number from {least} to {MOST_VERSION}")))
+    n.ok_or_else(|| {
+        invalid(
+            field,
+            &format!("must be a whole number from {least} to {MOST_VERSION}"),
+        )
+    })
 }
 
 /// The `record` object of a body.
 fn record_of(req: &mut Req) -> Result<Vec<Member>, Resp> {
-    let body = req.read_body(4 << 20).map_err(|_| error(400, "bad_request", "the body could not be read", None))?;
+    let body = req
+        .read_body(4 << 20)
+        .map_err(|_| error(400, "bad_request", "the body could not be read", None))?;
     let v = crate::json::parse(&body).ok_or_else(crate::errors::bad_request)?;
     match v.get("record").map(|m| &m.value) {
         Some(Value::Obj(m)) => Ok(m.clone()),
@@ -175,7 +199,12 @@ fn record_of(req: &mut Req) -> Result<Vec<Member>, Resp> {
 
 fn conflict(stored: u64) -> Resp {
     let details = Json::map([("version", Json::Int(stored as i64))]);
-    error(409, "record_conflict", &format!("the record is at version {stored}, not the one this write replaces"), Some(details))
+    error(
+        409,
+        "record_conflict",
+        &format!("the record is at version {stored}, not the one this write replaces"),
+        Some(details),
+    )
 }
 
 /// The envelope, as the feed and a write's answer show it; the bytes too
@@ -187,7 +216,10 @@ fn envelope(id: &str, r: &Record, sealed: bool) -> Json {
         ("version".to_owned(), Json::Int(r.version as i64)),
         ("device".to_owned(), Json::str(&r.device)),
         ("seq".to_owned(), Json::Int(r.seq as i64)),
-        ("updated_at".to_owned(), Json::str(rfc3339_nano(r.updated_at))),
+        (
+            "updated_at".to_owned(),
+            Json::str(rfc3339_nano(r.updated_at)),
+        ),
         ("hint".to_owned(), Json::str(&r.hint)),
     ];
     if sealed {
@@ -206,13 +238,26 @@ pub fn put(app: &App, req: &mut Req, id: &str, device: &str) -> Resp {
     let mut run = || -> Result<Resp, Resp> {
         let id = id_of(id)?;
         let given = record_of(req)?;
-        let kind = text(&given, "kind").filter(|k| KINDS.contains(k)).ok_or_else(|| invalid("kind", &format!("must be one of {}", KINDS.join(", "))))?.to_owned();
+        let kind = text(&given, "kind")
+            .filter(|k| KINDS.contains(k))
+            .ok_or_else(|| invalid("kind", &format!("must be one of {}", KINDS.join(", "))))?
+            .to_owned();
         let hint = text(&given, "hint").unwrap_or("none");
         if !HINTS.contains(&hint) {
-            return Err(invalid("hint", &format!("must be one of {}", HINTS.join(", "))));
+            return Err(invalid(
+                "hint",
+                &format!("must be one of {}", HINTS.join(", ")),
+            ));
         }
         let sealed = match text(&given, "sealed") {
-            Some(h) if h.len() > 2 * SEALED_BYTES => return Err(error(413, "record_too_large", &format!("a record is at most {SEALED_BYTES} bytes sealed"), None)),
+            Some(h) if h.len() > 2 * SEALED_BYTES => {
+                return Err(error(
+                    413,
+                    "record_too_large",
+                    &format!("a record is at most {SEALED_BYTES} bytes sealed"),
+                    None,
+                ));
+            }
             Some(h) => blob("sealed", h, None, None)?,
             None => return Err(invalid("sealed", "must be hex")),
         };
@@ -234,10 +279,20 @@ pub fn put(app: &App, req: &mut Req, id: &str, device: &str) -> Resp {
         }
         if let Some(stored) = store.records.get(&id) {
             if stored.kind != kind {
-                return Err(error(409, "kind_mismatch", &format!("this id holds a {} record", stored.kind), None));
+                return Err(error(
+                    409,
+                    "kind_mismatch",
+                    &format!("this id holds a {} record", stored.kind),
+                    None,
+                ));
             }
             if WRITE_ONCE.contains(&kind.as_str()) {
-                return Err(error(409, "record_written", &format!("an {kind} is written once"), None));
+                return Err(error(
+                    409,
+                    "record_written",
+                    &format!("an {kind} is written once"),
+                    None,
+                ));
             }
         }
         let stored = store.records.get(&id).map_or(0, |r| r.version);
@@ -245,10 +300,27 @@ pub fn put(app: &App, req: &mut Req, id: &str, device: &str) -> Resp {
             return Err(conflict(stored));
         }
         let seq = store.advance();
-        if let Some(p) = push_for(hint, store.records.get(&id).filter(|r| !r.removed).map(|r| r.hint.as_str()), &id) {
+        if let Some(p) = push_for(
+            hint,
+            store
+                .records
+                .get(&id)
+                .filter(|r| !r.removed)
+                .map(|r| r.hint.as_str()),
+            &id,
+        ) {
             store.pushes.push(p);
         }
-        let record = Record { kind, version, device: device.to_owned(), seq, updated_at: now, hint: hint.to_owned(), sealed, removed: false };
+        let record = Record {
+            kind,
+            version,
+            device: device.to_owned(),
+            seq,
+            updated_at: now,
+            hint: hint.to_owned(),
+            sealed,
+            removed: false,
+        };
         let answer = envelope(&id, &record, false);
         if let Some(h) = &mut store.hostile.history {
             h.entry(id.clone()).or_default().push(record.clone());
@@ -276,14 +348,31 @@ pub fn remove(app: &App, req: &mut Req, id: &str, device: &str) -> Resp {
         let now = s.now();
         burst(&mut s.sync, &caller(req), "state_records", now)?;
         let store = s.sync.state.entry(person(req)).or_default();
-        let r = store.records.get(&id).filter(|r| !r.removed).cloned().ok_or_else(|| error(404, "no_record", "there is no such record", None))?;
+        let r = store
+            .records
+            .get(&id)
+            .filter(|r| !r.removed)
+            .cloned()
+            .ok_or_else(|| error(404, "no_record", "there is no such record", None))?;
         if r.version != version {
             return Err(conflict(r.version));
         }
         if version == MOST_VERSION {
-            return Err(invalid("version", "is the highest there is; the record cannot be removed"));
+            return Err(invalid(
+                "version",
+                "is the highest there is; the record cannot be removed",
+            ));
         }
-        let tombstone = Record { version: version + 1, device: device.to_owned(), seq: store.advance(), updated_at: now, hint: "none".to_owned(), sealed: Vec::new(), removed: true, ..r };
+        let tombstone = Record {
+            version: version + 1,
+            device: device.to_owned(),
+            seq: store.advance(),
+            updated_at: now,
+            hint: "none".to_owned(),
+            sealed: Vec::new(),
+            removed: true,
+            ..r
+        };
         let answer = envelope(&id, &tombstone, false);
         store.records.insert(id, tombstone);
         drop(s);
@@ -299,7 +388,10 @@ fn wait_of(req: &Req) -> Result<Duration, Resp> {
     if !req.query.split('&').any(|p| p.starts_with("wait=")) {
         return Ok(LONGEST_WAIT);
     }
-    let n = req.query_get("wait").parse::<u64>().map_err(|_| invalid("wait", "must be a whole number of seconds"))?;
+    let n = req
+        .query_get("wait")
+        .parse::<u64>()
+        .map_err(|_| invalid("wait", "must be a whole number of seconds"))?;
     Ok(Duration::from_secs(n).min(LONGEST_WAIT))
 }
 
@@ -321,7 +413,11 @@ pub fn feed(app: &App, req: &Req, device: &str) -> Resp {
     let run = || -> Result<Resp, Resp> {
         let since = match req.query_get("since") {
             s if s.is_empty() => 0,
-            s => s.parse::<u64>().ok().filter(|n| *n <= MOST_VERSION).ok_or_else(|| invalid("since", "must be a whole number"))?,
+            s => s
+                .parse::<u64>()
+                .ok()
+                .filter(|n| *n <= MOST_VERSION)
+                .ok_or_else(|| invalid("since", "must be a whole number"))?,
         };
         let deadline = Instant::now() + wait_of(req)?;
         let who = person(req);
@@ -329,27 +425,52 @@ pub fn feed(app: &App, req: &Req, device: &str) -> Resp {
         loop {
             match s.sync.people.get(&who).and_then(|p| p.device(device)) {
                 Some(d) => crate::devices::refuse_if_revoked(d)?,
-                None => return Err(error(403, "device_revoked", "the device this call is signed by is not on your device list", None)),
+                None => {
+                    return Err(error(
+                        403,
+                        "device_revoked",
+                        "the device this call is signed by is not on your device list",
+                        None,
+                    ));
+                }
             }
             let now = s.now();
             let empty = Store::default();
             let store = s.sync.state.get(&who).unwrap_or(&empty);
             if since > store.head() {
-                return Err(invalid("since", &format!("is past this feed's last sequence ({}); start again from 0", store.head())));
+                return Err(invalid(
+                    "since",
+                    &format!(
+                        "is past this feed's last sequence ({}); start again from 0",
+                        store.head()
+                    ),
+                ));
             }
             // Records and commands, one sequence: (seq, bytes, the JSON).
-            let records = store.records.iter().filter(|(_, r)| r.seq > since && !(since == 0 && r.removed) && !store.hostile.hides(r)).map(|(id, r)| (r.seq, r.sealed.len(), Item::Record(id, r)));
-            let commands = crate::commands::after(&s.sync, device, since, now).map(|(id, c)| (c.seq, c.sealed.len(), Item::Command(id, c)));
+            let records = store
+                .records
+                .iter()
+                .filter(|(_, r)| {
+                    r.seq > since && !(since == 0 && r.removed) && !store.hostile.hides(r)
+                })
+                .map(|(id, r)| (r.seq, r.sealed.len(), Item::Record(id, r)));
+            let commands = crate::commands::after(&s.sync, device, since, now)
+                .map(|(id, c)| (c.seq, c.sealed.len(), Item::Command(id, c)));
             let mut after: Vec<(u64, usize, Item)> = records.chain(commands).collect();
             let left = deadline.saturating_duration_since(Instant::now());
             if after.is_empty() && since > 0 && !left.is_zero() {
-                s = app.woken.wait_timeout(s, left).unwrap_or_else(|e| e.into_inner()).0;
+                s = app
+                    .woken
+                    .wait_timeout(s, left)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
                 continue;
             }
             after.sort_by_key(|(seq, _, _)| *seq);
             // Not cut: the store's last sequence, past any tombstone a
             // snapshot leaves out. Cut: the last one given.
-            let (mut records, mut removed, mut commands, mut bytes, mut next, mut more) = (Vec::new(), Vec::new(), Vec::new(), 0, store.head(), false);
+            let (mut records, mut removed, mut commands, mut bytes, mut next, mut more) =
+                (Vec::new(), Vec::new(), Vec::new(), 0, store.head(), false);
             for (i, (_, len, item)) in after.iter().enumerate() {
                 let cost = 2 * len + PAGE_COST;
                 if i > 0 && bytes + cost > PAGE_BYTES {
@@ -363,7 +484,13 @@ pub fn feed(app: &App, req: &Req, device: &str) -> Resp {
                     Item::Command(id, c) => commands.push(crate::commands::delivered(id, c)),
                 }
             }
-            let page = [("records", Json::Arr(records)), ("removed", Json::Arr(removed)), ("commands", Json::Arr(commands)), ("next", Json::Int(next as i64)), ("more", Json::Raw(more.to_string()))];
+            let page = [
+                ("records", Json::Arr(records)),
+                ("removed", Json::Arr(removed)),
+                ("commands", Json::Arr(commands)),
+                ("next", Json::Int(next as i64)),
+                ("more", Json::Raw(more.to_string())),
+            ];
             return Ok(Resp::json(200, &Json::map(page)));
         }
     };
@@ -382,13 +509,27 @@ enum Item<'a> {
 /// bytes is stored (R-CST-2). Stand-in only.
 pub fn seen(app: &App) -> Resp {
     let s = app.lock();
-    let mut rows: Vec<(&String, &String, &Record)> = s.sync.state.iter().flat_map(|(p, st)| st.records.iter().map(move |(id, r)| (p, id, r))).collect();
+    let mut rows: Vec<(&String, &String, &Record)> = s
+        .sync
+        .state
+        .iter()
+        .flat_map(|(p, st)| st.records.iter().map(move |(id, r)| (p, id, r)))
+        .collect();
     rows.sort_by_key(|(p, _, r)| ((*p).clone(), r.seq));
     let rows = rows
         .into_iter()
         .map(|(_, id, r)| {
             // Every field, by name: one added to `Record` must be shown here.
-            let Record { kind, version, device, seq, updated_at, hint, sealed, removed } = r;
+            let Record {
+                kind,
+                version,
+                device,
+                seq,
+                updated_at,
+                hint,
+                sealed,
+                removed,
+            } = r;
             Json::map([
                 ("id", Json::str(id)),
                 ("kind", Json::str(kind)),
@@ -411,7 +552,11 @@ pub fn pushes_seen(app: &App) -> Resp {
     let s = app.lock();
     let mut people: Vec<_> = s.sync.state.iter().collect();
     people.sort_by_key(|(p, _)| (*p).clone());
-    let rows = people.into_iter().flat_map(|(_, st)| st.pushes.iter()).map(|p| Json::map([("text", Json::str(p.text)), ("link", Json::str(&p.link))])).collect();
+    let rows = people
+        .into_iter()
+        .flat_map(|(_, st)| st.pushes.iter())
+        .map(|p| Json::map([("text", Json::str(p.text)), ("link", Json::str(&p.link))]))
+        .collect();
     Resp::json(200, &Json::map([("pushes", Json::Arr(rows))]))
 }
 
@@ -440,8 +585,22 @@ pub fn hostile(app: &App, req: &Req) -> Resp {
         match act.as_str() {
             "record" => store.hostile.history = Some(HashMap::new()),
             "serve" => {
-                let (id, index) = (req.query_get("id").to_ascii_lowercase(), req.query_get("index").parse::<usize>().unwrap_or(usize::MAX));
-                let Some(mut r) = store.hostile.history.as_ref().and_then(|h| h.get(&id)).and_then(|w| w.get(index)).cloned() else { continue };
+                let (id, index) = (
+                    req.query_get("id").to_ascii_lowercase(),
+                    req.query_get("index")
+                        .parse::<usize>()
+                        .unwrap_or(usize::MAX),
+                );
+                let Some(mut r) = store
+                    .hostile
+                    .history
+                    .as_ref()
+                    .and_then(|h| h.get(&id))
+                    .and_then(|w| w.get(index))
+                    .cloned()
+                else {
+                    continue;
+                };
                 let to = match req.query_get("as") {
                     a if a.is_empty() => id,
                     a => a.to_ascii_lowercase(),
@@ -450,9 +609,17 @@ pub fn hostile(app: &App, req: &Req) -> Resp {
                 store.records.insert(to, r);
                 served = true;
             }
-            "withhold" => store.hostile.withheld.push((req.query_get("device"), req.query_get("kind"))),
+            "withhold" => store
+                .hostile
+                .withheld
+                .push((req.query_get("device"), req.query_get("kind"))),
             _ => {
-                let held: Vec<String> = store.records.iter().filter(|(_, r)| store.hostile.hides(r)).map(|(id, _)| id.clone()).collect();
+                let held: Vec<String> = store
+                    .records
+                    .iter()
+                    .filter(|(_, r)| store.hostile.hides(r))
+                    .map(|(id, _)| id.clone())
+                    .collect();
                 store.hostile.withheld.clear();
                 for id in held {
                     let seq = store.advance();
@@ -480,15 +647,36 @@ mod tests {
     #[test]
     fn r_cst_20_a_push_is_fixed_text_and_the_items_link() {
         let id = "ab".repeat(32);
-        assert_eq!(push_for("needs_you", None, &id), Some(Push { text: "A decision needs you", link: format!("https://keys.gruntas.com/inbox?item={id}") }));
-        assert_eq!(push_for("finished", Some("none"), &id).map(|p| p.text), Some("An agent finished"));
-        assert_eq!(push_for("needs_you", Some("needs_you"), &id), None, "a list rewritten while its decision waits pushes once");
+        assert_eq!(
+            push_for("needs_you", None, &id),
+            Some(Push {
+                text: "A decision needs you",
+                link: format!("https://keys.gruntas.com/inbox?item={id}")
+            })
+        );
+        assert_eq!(
+            push_for("finished", Some("none"), &id).map(|p| p.text),
+            Some("An agent finished")
+        );
+        assert_eq!(
+            push_for("needs_you", Some("needs_you"), &id),
+            None,
+            "a list rewritten while its decision waits pushes once"
+        );
         assert_eq!(push_for("none", None, &id), None);
     }
 
     fn wait(query: &str) -> Result<Duration, u16> {
         let mut body = std::io::empty();
-        let req = Req { method: "GET".into(), path: "/".into(), query: query.into(), headers: Vec::new(), host: String::new(), remote: String::new(), body: &mut body };
+        let req = Req {
+            method: "GET".into(),
+            path: "/".into(),
+            query: query.into(),
+            headers: Vec::new(),
+            host: String::new(),
+            remote: String::new(),
+            body: &mut body,
+        };
         wait_of(&req).map_err(|r| r.status)
     }
 

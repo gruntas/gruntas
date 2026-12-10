@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 /// The fake itself.
 pub fn binary() -> PathBuf {
     // Through the workspace, so a test of another crate including this file finds it too.
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../gruntas-harness/tests/fixtures/claude/fake-claude")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../gruntas-harness/tests/fixtures/claude/fake-claude")
 }
 
 /// A signed-in Claude Code account under `root/<dir>` whose sessions play
@@ -20,13 +21,23 @@ pub fn claude(root: &Path, dir: &str, scenario: Option<&str>) -> InstanceKind {
     let config = root.join(dir);
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(config.join("fake-login"), "").unwrap();
-    let mut env = BTreeMap::from([("FAKE_CLAUDE_LOG".to_string(), log_path(root, dir).display().to_string())]);
+    let mut env = BTreeMap::from([(
+        "FAKE_CLAUDE_LOG".to_string(),
+        log_path(root, dir).display().to_string(),
+    )]);
     if let Some(s) = scenario {
         let file = root.join(format!("{dir}.scenario.jsonl"));
         std::fs::write(&file, s).unwrap();
         env.insert("FAKE_CLAUDE_SCENARIO".into(), file.display().to_string());
     }
-    InstanceKind::ClaudeCode { binary: Some(binary().display().to_string()), config_dir: Some(config.display().to_string()), env, args: Vec::new(), api_key_env: None, effort: None }
+    InstanceKind::ClaudeCode {
+        binary: Some(binary().display().to_string()),
+        config_dir: Some(config.display().to_string()),
+        env,
+        args: Vec::new(),
+        api_key_env: None,
+        effort: None,
+    }
 }
 
 pub fn log_path(root: &Path, dir: &str) -> PathBuf {
@@ -40,7 +51,12 @@ pub fn log(root: &Path, dir: &str) -> String {
 
 /// The prompts it was sent: each `user` line gruntas wrote it.
 pub fn prompts(root: &Path, dir: &str) -> Vec<serde_json::Value> {
-    log(root, dir).lines().filter_map(|l| l.strip_prefix("in ")).filter(|l| l.starts_with(r#"{"type":"user""#)).filter_map(|l| serde_json::from_str(l).ok()).collect()
+    log(root, dir)
+        .lines()
+        .filter_map(|l| l.strip_prefix("in "))
+        .filter(|l| l.starts_with(r#"{"type":"user""#))
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
 }
 
 /// A turn's answer: `text`, then its result.
@@ -55,7 +71,9 @@ pub fn answer(text: &str) -> String {
 /// A turn's `result` line, saying `text`.
 pub fn result(text: &str) -> String {
     let t = serde_json::to_string(text).unwrap();
-    format!("{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":{t},\"session_id\":\"{{{{SESSION}}}}\"}}")
+    format!(
+        "{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":{t},\"session_id\":\"{{{{SESSION}}}}\"}}"
+    )
 }
 
 /// `n` words typed `pause` seconds apart, `per` at a time, and the turn's
