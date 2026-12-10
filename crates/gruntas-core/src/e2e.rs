@@ -385,6 +385,12 @@ impl SessionKey {
     pub fn as_bytes(&self) -> &[u8; KEY] {
         &self.0
     }
+
+    /// A key another device made, as it sent it: a teammate's session key,
+    /// handed to the shared machine that hosts the session (`teammate`).
+    pub fn from_bytes(b: [u8; KEY]) -> SessionKey {
+        SessionKey(b)
+    }
 }
 
 impl std::fmt::Debug for SessionKey {
@@ -477,6 +483,59 @@ pub fn unwrap_account_key(blob: &[u8], key: KeyId, device: &DeviceKey) -> Result
         return Err(refused());
     }
     Ok(account)
+}
+
+/// A teammate link's message (`teammate`, the clusters spec R-CLU-13):
+/// what one person's device signs and seals to another person's device.
+pub const LABEL_TEAMMATE_LINK_V1: &[u8] = b"gruntas/teammate-link/v1";
+
+/// What `seal_to_device` adds to a plaintext: the head, HPKE's
+/// encapsulated key, the signature and the tag.
+pub const DEVICE_OVERHEAD: usize = 2 + 32 + 64 + TAG;
+
+/// `plaintext` from one person's device to another person's (R-CLU-13):
+/// signed by the sender's device key, `signing`, over the label,
+/// `binding` and the plaintext, then sealed with HPKE (base mode) to the
+/// target device's public key, `to`. The blob is `version | suite | enc |
+/// sealed(signature ‖ plaintext) + tag`; HPKE's `info` is the label and
+/// `binding`, its associated data the head. So only the target opens it,
+/// and the target knows which device on the sender's list signed it: the
+/// two people share no key, and the registry carries bytes it can neither
+/// read nor forge.
+pub fn seal_to_device(signing: &SigningKey, to: &DevicePublic, binding: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, Error> {
+    use ed25519_dalek::Signer as _;
+    let pk = <Kem as hpke::Kem>::PublicKey::from_bytes(&to.0).map_err(|_| err("the device's public key is not an X25519 key"))?;
+    let head = [BLOB_V1, SUITE_HPKE_X25519_SHA256_CHACHA20POLY1305];
+    let info = [LABEL_TEAMMATE_LINK_V1, binding].concat();
+    let signature = signing.0.sign(&[LABEL_TEAMMATE_LINK_V1, binding, plaintext].concat()).to_bytes();
+    let inner = zeroize::Zeroizing::new([&signature[..], plaintext].concat());
+    let (enc, sealed) = hpke::single_shot_seal::<HpkeAead, Kdf, Kem>(&OpModeS::Base, &pk, &info, &inner, &head).map_err(|_| err("the message could not be sealed to the device"))?;
+    Ok([&head[..], &enc.to_bytes(), &sealed].concat())
+}
+
+/// A blob `seal_to_device` made for `me` under `binding`, opened and its
+/// signature checked against `from`, the signing key the sender's verified
+/// device list holds for the device the binding names. At most `most`
+/// bytes are opened. A refusal says neither which layer failed nor why.
+pub fn open_from_device(blob: &[u8], me: &DeviceKey, from: &SigningPublic, binding: &[u8], most: usize) -> Result<Vec<u8>, Error> {
+    let refused = || err("the message does not open on this device, or its signature is not the sending device's: it was changed, or sealed for another device or command");
+    if blob.len() > most {
+        return Err(err(format!("the message is {} bytes, more than {most}", blob.len())));
+    }
+    if blob.len() < DEVICE_OVERHEAD || blob[0] != BLOB_V1 || blob[1] != SUITE_HPKE_X25519_SHA256_CHACHA20POLY1305 {
+        return Err(match blob.first() {
+            Some(&v) if v > BLOB_V1 => newer("teammate link", v),
+            _ => refused(),
+        });
+    }
+    let enc = <Kem as hpke::Kem>::EncappedKey::from_bytes(&blob[2..34]).map_err(|_| refused())?;
+    let info = [LABEL_TEAMMATE_LINK_V1, binding].concat();
+    let inner = zeroize::Zeroizing::new(hpke::single_shot_open::<HpkeAead, Kdf, Kem>(&OpModeR::Base, &me.secret, &enc, &info, &blob[34..], &blob[..2]).map_err(|_| refused())?);
+    let (signature, plaintext) = inner.split_at(64);
+    let key = ed25519_dalek::VerifyingKey::from_bytes(&from.0).map_err(|_| refused())?;
+    let signature = ed25519_dalek::Signature::from_bytes(signature.try_into().map_err(|_| refused())?);
+    key.verify_strict(&[LABEL_TEAMMATE_LINK_V1, binding, plaintext].concat(), &signature).map_err(|_| refused())?;
+    Ok(plaintext.to_vec())
 }
 
 /// The format byte of a sealed session index.

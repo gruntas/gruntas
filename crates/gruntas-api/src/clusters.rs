@@ -25,6 +25,13 @@
 //!   registry's word. A create entry posted on a plan without named
 //!   clusters is `402 named_clusters_need_business`.
 //!
+//! - `POST /v1/workspaces/{ws}/devices/{device}/commands` `{"command":
+//!   {"id", "sealed"}}`: a teammate's command to another member's machine
+//!   (R-CLU-13), answered and read back as a host command is. It is
+//!   delivered to the machine with two more fields, `workspace` and the
+//!   sender's `user`: the registry's word, which the machine checks
+//!   against its pinned people list and the sender's device list.
+//!
 //! `Signed` is `{"bytes", "signature"}`, both hex.
 //!
 //! Joining the list by an admin's code (R-CLU-2) adds the registry's side
@@ -216,6 +223,17 @@ impl Client {
     pub fn member_device_list(&self, ws: &str, user: &str, after: Option<u64>) -> Result<DeviceList, Error> {
         let p = path(ws, &format!("device_lists/{}", crate::client::slug_path(user)));
         self.get_as_device(&after.map_or_else(|| p.clone(), |a| format!("{p}?after={a}")))
+    }
+
+    /// A command sealed to `device`, another member's machine, from this
+    /// teammate's device (R-CLU-13): sent as `send_host_command` sends one
+    /// to the person's own, and its answer read the same way
+    /// (`host_command`). A device that is no other member's is `no_device`.
+    pub fn send_teammate_command(&self, ws: &str, device: &str, id: &str, sealed: &[u8]) -> Result<crate::sync::HostCommandState, Error> {
+        let body = json!({ "command": { "id": id, "sealed": hex(sealed) } });
+        let p = path(ws, &format!("devices/{}/commands", crate::client::slug_path(device)));
+        let (answer, _): (crate::sync::HostCommandAnswer, u16) = self.call_as_device("POST", &p, Some(body), 1, None)?;
+        Ok(answer.command)
     }
 
     /// Opens an invite pairing for `invitee` from this admin's device. Once.

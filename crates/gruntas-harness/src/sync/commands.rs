@@ -235,6 +235,12 @@ impl Commands {
         for d in delivered {
             // The registry's, so said escaped.
             let id = d.id.to_ascii_lowercase();
+            // A teammate's, over the link between two people's devices
+            // (the clusters spec, R-CLU-13): never one of the person's own.
+            if !d.workspace.is_empty() {
+                teammate(me, c, a, host, d);
+                continue;
+            }
             let shown = id.escape_debug().to_string();
             {
                 let mut s = me.lock();
@@ -306,6 +312,95 @@ impl Commands {
             }
         }
     }
+}
+
+/// A teammate's command (`super::teammates`), answered on a thread of its
+/// own, once: its answer kept as a person's command's is, and sent again as
+/// it was whenever it is delivered again.
+fn teammate(me: &Arc<Commands>, c: &Arc<Config>, a: &Announcer, host: &str, d: DeliveredCommand) {
+    let id = d.id.to_ascii_lowercase();
+    {
+        let mut s = me.lock();
+        if s.working.contains(&id) || s.unopened.get(&id).is_some_and(|at| at.elapsed() < FRESH_EVERY) {
+            return;
+        }
+        // Only ever kept sealed: answered again as it was.
+        if let Some(Kept::Sealed(sealed)) = s.kept.get(&id) {
+            let sealed = sealed.clone();
+            drop(s);
+            send(me, &id, sealed, a.api.clone());
+            return;
+        }
+        s.working.insert(id.clone());
+    }
+    let (me2, c2, api, host, id2) = (me.clone(), c.clone(), a.api.clone(), host.to_string(), id.clone());
+    let spawned = std::thread::Builder::new().name("gruntas-teammate".into()).spawn(move || {
+        let answered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let a = c2.announce.as_ref().and_then(|o| (o.keys)(false).ok())?;
+            teammate_answer(&c2, &a, &host, &d)
+        }))
+        .ok()
+        .flatten();
+        let mut s = me2.lock();
+        match answered {
+            Some((answer, sealed)) => {
+                if let HostAnswer::Refused { code, message } = &answer {
+                    eprintln!("gruntas: a teammate (user {}) asked something of this machine, refused: {} ({})", d.user.escape_debug(), message.escape_debug(), code.escape_debug());
+                }
+                s.keep(&id2, Kept::Sealed((sealed.clone(), None)));
+                s.working.remove(&id2);
+                drop(s);
+                deliver(&me2, &api, &id2, &(sealed, None));
+            }
+            None => {
+                s.not_opened(&id2);
+                s.working.remove(&id2);
+            }
+        }
+    });
+    if spawned.is_err() {
+        me.lock().working.remove(&id);
+    }
+}
+
+/// The revocations this host keeps (R-CLU-15), across its commands.
+fn revocations() -> &'static Mutex<gruntas_client::teammate::Revocations> {
+    static R: std::sync::OnceLock<Mutex<gruntas_client::teammate::Revocations>> = std::sync::OnceLock::new();
+    R.get_or_init(Mutex::default)
+}
+
+/// `d` answered by `super::teammates` with this machine read now.
+fn teammate_answer(c: &Config, a: &Announcer, host: &str, d: &DeliveredCommand) -> Option<(HostAnswer, Vec<u8>)> {
+    let o = c.announce.as_ref()?;
+    let (api, chain, keys) = (&a.api, &a.chain, &a.keys);
+    let home = c.gruntas_home.as_deref()?;
+    let store = gruntas_client::keystore::Keystore::new(home);
+    let (device, signing) = match (store.device_key(), store.signing_key()) {
+        (Ok(d), Ok(s)) => (d, s),
+        (Err(e), _) | (_, Err(e)) => {
+            eprintln!("gruntas: a teammate's command could not be opened: this machine's keys could not be read: {e}");
+            return None;
+        }
+    };
+    let me = api.verify_key().ok()?;
+    let (accepting, on_battery) = ((c.policy)().is_ok_and(|p| p.on && p.accepting), (o.on_battery)());
+    let (registry, reports) = (o.instances)();
+    let instances = super::announce::instances(&registry, &reports, None);
+    let agent_slots = registry.agents.as_ref().map_or(0, |p| p.size());
+    let ws = d.workspace.as_str();
+    // The registry's word narrows only: a frozen cluster, and a membership
+    // it no longer lists.
+    let frozen = api.named_clusters(ws).map(|n| n.into_iter().filter(|c| c.frozen).map(|c| c.name).collect()).unwrap_or_default();
+    let ended = match api.members(ws) {
+        Ok(m) if !m.iter().any(|m| m.user_id == d.user) => vec![d.user.clone()],
+        _ => Vec::new(),
+    };
+    let now = super::teammates::Now { now: jiff::Timestamp::now().as_second().max(0) as u64, accepting, on_battery, instances, agent_slots: u32::try_from(agent_slots).unwrap_or(u32::MAX), in_use: 0, frozen, ended };
+    let h = super::teammates::Host { api, home, sessions: &c.sessions, device: &device, signing: &signing, chain, keys, user: &me.user_id, name: host, owner: "its owner" };
+    let sender = |ws: &str, user: &str| super::people::member_chain(api, ws, user);
+    let deliver = |session: &str, s: super::god::inbox::Steer| super::god::deliver(c, session, &s);
+    let mut r = revocations().lock().unwrap_or_else(|e| e.into_inner());
+    super::teammates::answer(&h, d, &now, &mut r, &sender, &deliver)
 }
 
 /// What this host's daemon, whose socket is `socket`, knows of `session`
@@ -479,6 +574,7 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, se
     }
     let (model, prompt, sending_session) = match command {
         HostCommand::Start { model, prompt, sending_session, .. } => (model, prompt, sending_session),
+        HostCommand::Take { session_id, .. } if let Some(h) = super::teammates::hosted(&c.sessions, &session_id) => return tell(super::teammates::not_the_owners(&session_id, &h)),
         HostCommand::Take { session_id, origin, from_log, .. } if crate::log::valid_id(&session_id) => {
             // The signature said whose command it is; the `steer` setting
             // says whether its origin may move this session (D4, R-SEC-4).

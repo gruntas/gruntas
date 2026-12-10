@@ -38,8 +38,23 @@ pub enum Target {
 
 /// The answer to one of the god agent's commands, `id` the command's.
 pub(crate) fn answer(c: &Config, id: &str, command: HostCommand) -> HostAnswer {
+    // A teammate's session here is theirs (the clusters spec, R-CLU-14):
+    // the owner's devices neither read nor steer it, whatever `steer` says.
+    if let HostCommand::Read { session, .. } | HostCommand::Message { session, .. } | HostCommand::Interrupt { session, .. } = &command
+        && let Some(h) = super::teammates::hosted(&c.sessions, session)
+    {
+        return super::teammates::not_the_owners(session, &h);
+    }
     match command {
-        HostCommand::Changes { since } => changes::answer(c, &since),
+        HostCommand::Changes { since } => match changes::answer(c, &since) {
+            // Who and how much, never what: a teammate's session's changes
+            // are not the owner's to read.
+            HostAnswer::Changes(mut page) => {
+                page.changes.retain(|x| super::teammates::hosted(&c.sessions, &x.session).is_none());
+                HostAnswer::Changes(page)
+            }
+            other => other,
+        },
         HostCommand::Read { session, page } => read::answer(c, &session, page.as_deref()),
         HostCommand::Message { session, text, origin } => steer(c, &session, inbox::Steer::Message { id: id.to_string(), text, origin, at: now() }),
         HostCommand::Interrupt { session, origin } => steer(c, &session, inbox::Steer::Interrupt { id: id.to_string(), origin, at: now() }),

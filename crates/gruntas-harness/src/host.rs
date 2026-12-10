@@ -1605,6 +1605,14 @@ impl Shared {
         let duration_ms = plan.started.elapsed().as_millis() as u64;
         let completed = LogBody::TurnCompleted { turn_id: turn_id.clone(), status, usage: tally.usage, duration_ms, error: error.clone(), reported_cost_usd: tally.reported, reported_tokens: None };
         let next = w.finish(completed, &model, after.as_ref(), &mut plan.here, next).await?;
+        // A teammate's turn goes on this machine's spend ledger (the
+        // clusters spec, R-CLU-24): who and how much, never what.
+        #[cfg(unix)]
+        {
+            let spent = crate::budget::Spend { usage: tally.usage, known_usd: tally.cost, unpriced: if tally.unpriced { [format!("{}/{}", model.instance, model.model)].into() } else { Default::default() } };
+            let home = self.cfg.sessions_dir.parent().unwrap_or(&self.cfg.sessions_dir);
+            crate::sync::teammates::turn_ended(home, &self.cfg.sessions_dir, &session_id, &spent);
+        }
         // An early offer is remembered once its turn is logged, so a log
         // that failed leaves no decline behind for an offer never made.
         if let (Some(o), Some(before)) = (offer.as_ref().filter(|o| o.early), read_before.as_ref()) {

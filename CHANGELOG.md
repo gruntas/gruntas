@@ -21,6 +21,25 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **A shared machine checks every teammate's request before anything
+  starts.** A teammate's request travels end to end between their device and
+  your machine, signed and sealed between the two, and your machine refuses
+  it, with the reason and who can fix it, unless the teammate is on its
+  pinned, fresh people list and shares a cluster with it, the request comes
+  from a device on their own device list, the machine is accepting and on
+  mains power, one of its shareable accounts serves the task's harness and
+  model, and a teammate slot is free. A registry's word alone admits no one.
+  A teammate reaches only the sessions they started on your machine, at
+  every `steer` setting, and your own devices can't read, steer or take a
+  teammate's session: you see who and how much, never what. When someone
+  leaves the people list or a named cluster, or the registry says their
+  membership ended, your machine starts no new turn of theirs and stops a
+  running one that hasn't finished within 10 minutes, and logs it. A
+  teammate's task runs in the sandbox, fenced to its worktree, with none of
+  your git credentials and gruntas's home hidden; they push from their own
+  machine. This release checks and answers teammates' requests; running an
+  admitted task waits on the registry carrying a teammate's session, and
+  says so.
 - **Share a machine with your team's cluster.** `gruntas cluster join
   default` asks which account teammates' tasks use and how many agent slots
   they may take (half, rounded up, by default), then shares the machine;

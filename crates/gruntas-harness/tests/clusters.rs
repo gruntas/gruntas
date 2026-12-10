@@ -673,39 +673,472 @@ mod cl03 {
     }
 }
 
-/// CL04 — Admit and revoke teammates on a shared machine.
+/// CL04 — Admit and revoke teammates on a shared machine. Maya owns the
+/// workspace and shares her desk; Dana joins by code; Eve is a member by
+/// the registry's word who never joined. Each device has its own home on
+/// one stand-in, and every request goes over the teammate link through
+/// it (`gruntas_client::teammate`, `gruntas_harness::sync::teammates`):
+/// sealed on Dana's laptop, delivered in the desk's presence refresh,
+/// answered there, opened on the laptop.
 mod cl04 {
+    use gruntas_api::Client;
+    use gruntas_api::sync::{DeliveredCommand, ListPost};
+    use gruntas_client::device_chain::{Chain, Kind, Subject};
+    use gruntas_client::e2e::{self, hex, ChunkReader, ChunkSealer, DeviceKey, DeviceSigner, Label, SessionKey, SessionKeys, SigningKey};
+    use gruntas_client::host_command::{HostAnswer, JobRef};
+    use gruntas_client::pairing::PairingCode;
+    use gruntas_client::people_list::{Change, PeopleList, Signer};
+    use gruntas_client::presence::AnnouncedInstance;
+    use gruntas_client::session_record;
+    use gruntas_client::teammate::{self, Asker, Refusal, Request, Revocations, SessionGrant, TeammateRun, Turn};
+    use gruntas_client::user_key::UserKeys;
+    use gruntas_harness::sync::people::{self, Me, State, Timing};
+    use gruntas_harness::sync::sharing::Sharing;
+    use gruntas_harness::sync::teammates::{self, Host, Hosted, Now};
+    use std::cell::RefCell;
+    use std::net::TcpListener;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    const T: u64 = 1_790_000_000;
+    const MODEL: &str = "claude-opus-5-5";
+
+    struct Device {
+        api: Client,
+        device: DeviceKey,
+        signing: SigningKey,
+        home: PathBuf,
+    }
+
+    struct Who {
+        chain: Chain,
+        keys: UserKeys,
+        user: String,
+        name: &'static str,
+        email: String,
+        d: Device,
+    }
+
+    impl Who {
+        fn me(&self) -> Me<'_> {
+            Me { api: &self.d.api, chain: &self.chain, epoch: 1, device: self.d.device.id(), signing: &self.d.signing, keys: &self.keys, user: self.user.clone(), name: self.name.into(), home: &self.d.home }
+        }
+    }
+
+    struct World {
+        _registry: gruntas_devregistry::Running,
+        ws: String,
+        maya: Who,
+        dana: Who,
+        eve: Who,
+        sessions: PathBuf,
+        root: PathBuf,
+    }
+
+    impl Drop for World {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    /// A person with one machine, `machine`, on the stand-in at `url`.
+    fn person(url: &str, root: &std::path::Path, name: &'static str, machine: &str) -> Who {
+        let (device, signing) = (DeviceKey::generate(), SigningKey::generate());
+        let subject = Subject { kind: Kind::Device, name: machine.into(), os: "linux".into(), device: device.public(), signing: signing.public() };
+        let (chain, start) = Chain::start(subject, &signing, None, T).unwrap();
+        let own = SigningKey::from_secret(&*signing.secret_bytes()).unwrap();
+        let api = Client::new(url, &format!("krowk_sk_cl04{name}#{machine}")).signed_by(DeviceSigner::new(device.id(), own).shared());
+        let entries = start.entries.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect();
+        api.init_device_list(&ListPost { entries, links: Vec::new(), wraps: vec![(device.id().to_string(), hex(&start.newest.wrap_to(&device.public()).unwrap()))], start_over: false }).unwrap();
+        let key = api.verify_key().unwrap();
+        let home = root.join(format!("{name}-{machine}"));
+        std::fs::create_dir_all(&home).unwrap();
+        Who { chain, keys: UserKeys::new(start.newest, []).unwrap(), user: key.user_id, name, email: key.email, d: Device { api, device, signing, home } }
+    }
+
+    /// Maya's workspace with Dana joined by code, and Maya's desk shared
+    /// with its default cluster on its `work-api` account.
+    fn world(test: &str) -> World {
+        let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+        let url = format!("{}/v1", registry.url());
+        let root = std::env::temp_dir().join(format!("gruntas-cl04-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let maya = person(&url, &root, "maya", "desk");
+        let dana = person(&url, &root, "dana", "laptop");
+        let eve = person(&url, &root, "eve", "box");
+        let ws = maya.d.api.verify_key().unwrap().workspace;
+        for who in [&dana, &eve] {
+            maya.d.api.invite_member(&ws, &who.email).unwrap();
+        }
+        assert!(matches!(people::open(&maya.me(), &ws, "owner", T).unwrap(), State::Pinned(_)));
+        let member = maya.d.api.members(&ws).unwrap().into_iter().find(|m| m.user_id == dana.user).unwrap();
+        let fast = Timing { poll: Duration::from_millis(20), wait: Duration::from_secs(20) };
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        std::thread::scope(|s| {
+            let admin = s.spawn(|| people::invite(&maya.me(), &ws, &member, |c| tx.send(c.to_string()).unwrap(), &fast, T + 10));
+            let code = PairingCode::parse(&rx.recv().unwrap()).unwrap();
+            people::join(&dana.me(), code, None, &fast).unwrap();
+            admin.join().unwrap().unwrap();
+        });
+        let mut sharing = Sharing::default();
+        sharing.shareable.insert("work-api".into());
+        sharing.set(&ws, "default", 1, true);
+        sharing.save(&maya.d.home).unwrap();
+        let sessions = maya.d.home.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        World { _registry: registry, ws, maya, dana, eve, sessions, root }
+    }
+
+    fn instance(name: &str, kind: &str) -> AnnouncedInstance {
+        AnnouncedInstance { name: name.into(), kind: kind.into(), ready: true, state: "ready".into(), fix: None, models: vec![MODEL.into()], limit: None }
+    }
+
+    /// The desk now: accepting, on mains, a shareable API-key account and
+    /// a subscription login that is never shared, 4 agent slots.
+    fn desk_now(now: u64) -> Now {
+        Now { now, accepting: true, on_battery: false, instances: vec![instance("work-api", "claude"), instance("claude:personal", "claude")], agent_slots: 4, in_use: 0, frozen: Vec::new(), ended: Vec::new() }
+    }
+
+    fn uuid(raw: &[u8; 16]) -> String {
+        let h = hex(raw);
+        format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
+    }
+
+    /// A session Dana's laptop makes for the desk to host: its key wrapped
+    /// under Dana's user key and signed by her laptop.
+    fn grant(who: &Who) -> (SessionGrant, [u8; 16]) {
+        // A UUIDv7's shape, as the daemon's session ids have.
+        let mut raw: [u8; 16] = e2e::random();
+        raw[6] = 0x70 | (raw[6] & 0x0f);
+        raw[8] = 0x80 | (raw[8] & 0x3f);
+        let keys = SessionKeys::from(SessionKey::generate());
+        let wrapped = e2e::seal_session_keys(&keys, &raw, &who.keys, who.chain.generation()).unwrap();
+        let signature = session_record::sign(&raw, &wrapped, session_record::SEAL_USER, who.keys.newest(), &who.d.signing).unwrap();
+        (SessionGrant { session: uuid(&raw), key: hex(keys.current().as_bytes()), wrapped: hex(&wrapped), signature: hex(&signature) }, raw)
+    }
+
+    fn run(who: &Who, ws: &str, harness: &str) -> (TeammateRun, [u8; 16]) {
+        let (grant, raw) = grant(who);
+        let job = JobRef { session: grant.session.clone(), transport: "job-1".into(), key: "00".repeat(32) };
+        (TeammateRun { workspace: ws.into(), origin: "github.com/acme/app".into(), harness: harness.into(), model: MODEL.into(), job, budget: Default::default(), not_after_ms: i64::MAX, grant }, raw)
+    }
+
+    impl World {
+        fn host(&self) -> Host<'_> {
+            let m = &self.maya;
+            Host { api: &m.d.api, home: &m.d.home, sessions: &self.sessions, device: &m.d.device, signing: &m.d.signing, chain: &m.chain, keys: &m.keys, user: &m.user, name: "desk", owner: "Maya" }
+        }
+
+        /// The desk's list, as it reads it now.
+        fn list(&self) -> PeopleList {
+            teammates::list(&self.host(), &self.ws).unwrap()
+        }
+
+        /// `who` sends `req` to the desk over the link, through the
+        /// stand-in; the desk answers it at `now`; `who` opens the answer.
+        /// None when the desk does not answer.
+        fn ask(&self, who: &Who, req: &Request, now: &Now, revocations: &mut Revocations, deliver: teammates::Deliver<'_>) -> Option<HostAnswer> {
+            // Dana's side: the desk's key from Maya's device list, whose
+            // root her pinned people list holds for Maya.
+            let maya = people::member_chain(&who.d.api, &self.ws, &self.maya.user).unwrap();
+            if let Ok(State::Pinned(l)) = people::read(&who.me(), &self.ws) {
+                assert_eq!(l.person(&maya.root()).map(|p| p.user.as_str()), Some(self.maya.user.as_str()), "Dana reaches Maya's desk only through the list");
+            }
+            let desk = maya.devices().iter().find(|d| d.name == "desk").unwrap().clone();
+            let id = uuid(&e2e::random());
+            let sealed = teammate::seal_request(req, &self.ws, &id, &who.d.device.id(), &who.d.signing, &desk.device).unwrap();
+            who.d.api.send_teammate_command(&self.ws, &desk.id().to_string(), &id, &sealed).unwrap();
+            let d = self.delivered(&id);
+            assert_eq!((d.workspace.as_str(), d.user.as_str()), (self.ws.as_str(), who.user.as_str()));
+            let answered = self.answer(&d, now, revocations, deliver)?;
+            let state = who.d.api.host_command(&desk.id().to_string(), &id).unwrap();
+            let opened = teammate::open_answer(&state.answer.unwrap(), &self.ws, &id, &desk.id(), &who.d.device, &maya).unwrap();
+            assert_eq!(opened, answered, "the answer Dana opens is the one the desk gave");
+            Some(opened)
+        }
+
+        /// The desk's presence refresh: what the stand-in delivers it.
+        fn delivered(&self, id: &str) -> DeliveredCommand {
+            let presence = e2e::seal_to_person(&self.maya.keys, 1, Label::Presence, b"cl04", b"{}").unwrap();
+            self.maya.d.api.put_presence(&presence, 30).unwrap().commands.into_iter().find(|c| c.id == id).expect("delivered to the desk")
+        }
+
+        /// The desk answers `d` and sends the answer.
+        fn answer(&self, d: &DeliveredCommand, now: &Now, revocations: &mut Revocations, deliver: teammates::Deliver<'_>) -> Option<HostAnswer> {
+            let (answer, sealed) = self.judge(d, now, revocations, deliver)?;
+            self.maya.d.api.answer_host_command(&d.id, &sealed).unwrap();
+            Some(answer)
+        }
+
+        /// What the desk makes of `d`, as a hostile registry delivers it.
+        fn judge(&self, d: &DeliveredCommand, now: &Now, revocations: &mut Revocations, deliver: teammates::Deliver<'_>) -> Option<(HostAnswer, Vec<u8>)> {
+            let api = &self.maya.d.api;
+            let sender = |ws: &str, user: &str| people::member_chain(api, ws, user);
+            teammates::answer(&self.host(), d, now, revocations, &sender, deliver)
+        }
+
+        /// Maya's desk signs `change` onto the list.
+        fn sign(&self, change: Change, at: u64) {
+            let l = self.list();
+            let by = Signer { root: self.maya.chain.root(), device_seq: self.maya.chain.head().seq, device: self.maya.d.device.id() };
+            let e = l.next_entry(change, by, at).sign(&self.maya.d.signing).unwrap();
+            self.maya.d.api.append_people(&self.ws, &[(&e.bytes, &e.signature)]).unwrap();
+        }
+    }
+
+    fn nobody(_: &str, _: gruntas_harness::sync::god::inbox::Steer) -> HostAnswer {
+        panic!("nothing is delivered to a session for a refused request")
+    }
+
+    fn code(a: &HostAnswer) -> &str {
+        match a {
+            HostAnswer::Refused { code, .. } => code,
+            _ => "",
+        }
+    }
+
+    fn message(a: &HostAnswer) -> &str {
+        match a {
+            HostAnswer::Refused { message, .. } => message,
+            _ => "",
+        }
+    }
+
     #[test]
-    #[ignore = "pending CL04: admit and revoke teammates on a shared machine"]
     fn cl04_a_teammates_delegated_task_runs_on_the_owners_shareable_instance_readable_by_the_teammate_not_the_owner()
      {
-        unimplemented!("CL04");
+        let w = world("runs");
+        let now = desk_now(T + 100);
+        let (task, raw) = run(&w.dana, &w.ws, "claude");
+        // Admitted on the shareable API-key account, never the
+        // subscription login that serves the same model.
+        let read = teammates::read(Some(w.list()), &Sharing::load(&w.maya.d.home).unwrap(), &w.ws, &now);
+        let dana = people::member_chain(&w.maya.d.api, &w.ws, &w.dana.user).unwrap();
+        let admitted = teammate::admit(&read.machine(&w.host(), &w.ws, &now), &Asker { chain: &dana, user: &w.dana.user }, &task, false).unwrap();
+        let named = w.list().person(&w.dana.chain.root()).unwrap().name.clone();
+        assert_eq!((admitted.instance.as_str(), admitted.name.as_str(), admitted.root), ("work-api", named.as_str(), w.dana.chain.root()));
+        // Over the link, through the stand-in, end to end.
+        let answer = w.ask(&w.dana, &Request::Run(Box::new(task.clone())), &now, &mut Revocations::default(), &nobody).unwrap();
+        assert_eq!(code(&answer), teammates::PENDING, "{answer:?}");
+        assert!(message(&answer).contains("work-api"), "{answer:?}");
+
+        // The desk hosts the session under the grant: what it seals opens
+        // under Dana's user key and never under Maya's.
+        let key = task.grant.key().unwrap();
+        let mut sealer = ChunkSealer::new(&SessionKeys::from(key), raw, 0, [0; 32], 0);
+        let chunk = sealer.seal(b"the teammate's transcript", true).unwrap();
+        let wrapped = e2e::unhex(&task.grant.wrapped).unwrap();
+        let hers = e2e::unwrap_session_keys(&wrapped, &raw, &w.dana.keys).unwrap();
+        assert_eq!(ChunkReader::new(&hers, raw).open(&chunk).unwrap(), b"the teammate's transcript");
+        assert!(e2e::unwrap_session_keys(&wrapped, &raw, &w.maya.keys).is_err(), "the owner's user key opens nothing of it");
+        let signature = e2e::unhex(&task.grant.signature).unwrap();
+        session_record::verify(&raw, &wrapped, session_record::SEAL_USER, w.dana.d.device.id(), &signature, &w.dana.chain, session_record::Signer::Listed).unwrap();
+        assert!(session_record::verify(&raw, &wrapped, session_record::SEAL_USER, w.dana.d.device.id(), &signature, &w.maya.chain, session_record::Signer::Listed).is_err());
+        // The link's bytes were the desk's alone: Eve's device opens
+        // nothing sealed to it, and the grant never prints its key.
+        assert!(!format!("{:?}", task.grant).contains(&task.grant.key));
+
+        // When the turn ends the owner's ledger has who and how much.
+        let hosted = Hosted { teammate: hex(&w.dana.chain.root()), user: w.dana.user.clone(), name: "dana".into(), workspace: w.ws.clone(), instance: admitted.instance.clone() };
+        teammates::host(&w.sessions, &task.grant.session, &hosted).unwrap();
+        let mut spend = gruntas_harness::budget::Spend { known_usd: 0.25, ..Default::default() };
+        spend.usage.input_tokens = 1200;
+        spend.usage.output_tokens = 300;
+        teammates::turn_ended(&w.maya.d.home, &w.sessions, &task.grant.session, &spend);
+        teammates::turn_ended(&w.maya.d.home, &w.sessions, "00000000-0000-7000-8000-000000000000", &spend);
+        let ledger = gruntas_harness::spend::read(&w.maya.d.home).unwrap();
+        assert_eq!(ledger.len(), 1, "the owner's own turns are never on it");
+        assert_eq!((ledger[0].teammate.as_str(), ledger[0].instance.as_str(), ledger[0].input, ledger[0].output), (hex(&w.dana.chain.root()).as_str(), "work-api", 1200, 300));
     }
 
     #[test]
-    #[ignore = "pending CL04: admit and revoke teammates on a shared machine"]
     fn cl04_each_failed_admission_condition_refuses_before_start_with_its_reason() {
-        unimplemented!("CL04");
+        let w = world("refuse");
+        let list = w.list();
+        let sharing = Sharing::load(&w.maya.d.home).unwrap();
+        let dana = people::member_chain(&w.maya.d.api, &w.ws, &w.dana.user).unwrap();
+        let eve = people::member_chain(&w.maya.d.api, &w.ws, &w.eve.user).unwrap();
+        let (task, _) = run(&w.dana, &w.ws, "claude");
+        let h = w.host();
+        let judge = |now: &Now, list: Option<PeopleList>, chain: &Chain, user: &str, task: &TeammateRun, revoked: bool| {
+            let read = teammates::read(list, &sharing, &w.ws, now);
+            teammate::admit(&read.machine(&h, &w.ws, now), &Asker { chain, user }, task, revoked).map(|a| a.instance)
+        };
+        let ok = desk_now(T + 100);
+        assert_eq!(judge(&ok, Some(list.clone()), &dana, &w.dana.user, &task, false), Ok("work-api".into()));
+        let refused = |r: Result<String, (Refusal, String)>| r.unwrap_err();
+        // 1. On the pinned, fresh list, a member still, in a cluster here.
+        assert_eq!(refused(judge(&ok, None, &dana, &w.dana.user, &task, false)).0, Refusal::NoList);
+        let stale = refused(judge(&desk_now(T + 8 * 24 * 3600), Some(list.clone()), &dana, &w.dana.user, &task, false));
+        assert_eq!(stale.0, Refusal::ListStale);
+        assert!(stale.1.starts_with("desk hasn't heard from"), "{}", stale.1);
+        assert_eq!(refused(judge(&ok, Some(list.clone()), &eve, &w.eve.user, &task, false)).0, Refusal::NotOnList);
+        let ended = Now { ended: vec![w.dana.user.clone()], ..desk_now(T + 100) };
+        assert_eq!(refused(judge(&ended, Some(list.clone()), &dana, &w.dana.user, &task, false)).0, Refusal::NotOnList);
+        let mut design = sharing.clone();
+        design.clusters.clear();
+        design.set(&w.ws, "design", 1, true);
+        let read = teammates::read(Some(list.clone()), &design, &w.ws, &ok);
+        let r = teammate::admit(&read.machine(&h, &w.ws, &ok), &Asker { chain: &dana, user: &w.dana.user }, &task, false).unwrap_err();
+        assert_eq!(r, (Refusal::NotInCluster, "desk isn't in a cluster you're in — yours: gruntas cluster".into()));
+        let frozen = Now { frozen: vec!["default".into()], ..desk_now(T + 100) };
+        assert_eq!(refused(judge(&frozen, Some(list.clone()), &dana, &w.dana.user, &task, false)).0, Refusal::NotInCluster, "a cluster frozen by the registry's word takes no new task");
+        // 2. Signed on the device list the list pins for them.
+        assert_eq!(refused(judge(&ok, Some(list.clone()), &eve, &w.dana.user, &task, false)).0, Refusal::DeviceNotListed);
+        // 3. Accepting, on mains.
+        let off = Now { accepting: false, ..desk_now(T + 100) };
+        assert_eq!(refused(judge(&off, Some(list.clone()), &dana, &w.dana.user, &task, false)), (Refusal::NotAccepting, "desk isn't taking tasks now — Maya can turn it on: gruntas server accept on".into()));
+        let battery = Now { on_battery: true, ..desk_now(T + 100) };
+        assert_eq!(refused(judge(&battery, Some(list.clone()), &dana, &w.dana.user, &task, false)).0, Refusal::OnBattery);
+        // 4. A shareable instance serves the harness and model: a codex
+        // task, or a desk with only its subscription, finds none.
+        let (codex, _) = run(&w.dana, &w.ws, "codex");
+        let none = refused(judge(&ok, Some(list.clone()), &dana, &w.dana.user, &codex, false));
+        assert_eq!(none.0, Refusal::NoShareable);
+        assert_eq!(none.1, format!("desk has no account teammates can use for codex {MODEL} — Maya can add one: gruntas cluster join default --account <api-key account>"));
+        let subscription_only = Now { instances: vec![instance("claude:personal", "claude")], ..desk_now(T + 100) };
+        assert_eq!(refused(judge(&subscription_only, Some(list.clone()), &dana, &w.dana.user, &task, false)).0, Refusal::NoShareable);
+        // 5. The teammate slot cap has room: half of 4, rounded up.
+        let full = Now { in_use: 2, ..desk_now(T + 100) };
+        assert_eq!(refused(judge(&full, Some(list.clone()), &dana, &w.dana.user, &task, false)), (Refusal::SlotsFull, "desk has no room for teammates (2 of 2 in use) — it frees up when a task ends".into()));
+        assert_eq!(refused(judge(&ok, Some(list.clone()), &dana, &w.dana.user, &task, true)).0, Refusal::Revoked);
+
+        // Over the link, a refusal reaches Dana with its reason, and
+        // nothing started: the desk hosts no session.
+        let answer = w.ask(&w.dana, &Request::Run(Box::new(task)), &full, &mut Revocations::default(), &nobody).unwrap();
+        assert_eq!(code(&answer), "teammate_slots_full");
+        assert_eq!(std::fs::read_dir(&w.sessions).unwrap().count(), 0, "refused before a session starts");
     }
 
     #[test]
-    #[ignore = "pending CL04: admit and revoke teammates on a shared machine"]
     fn cl04_the_stand_in_asserting_a_non_member_or_a_device_not_on_their_list_is_refused() {
-        unimplemented!("CL04");
+        let w = world("hostile");
+        let now = desk_now(T + 100);
+        // Eve is a member by the registry's word, and not on the list.
+        let (task, _) = run(&w.eve, &w.ws, "claude");
+        let answer = w.ask(&w.eve, &Request::Run(Box::new(task)), &now, &mut Revocations::default(), &nobody).unwrap();
+        assert_eq!(code(&answer), "not_on_people_list", "{answer:?}");
+
+        let maya = people::member_chain(&w.eve.d.api, &w.ws, &w.maya.user).unwrap();
+        let desk = maya.devices()[0].device;
+        let (task, _) = run(&w.dana, &w.ws, "claude");
+        let req = Request::Run(Box::new(task));
+        let forged = |from: &Who, user: &str| {
+            let id = uuid(&e2e::random());
+            let sealed = teammate::seal_request(&req, &w.ws, &id, &from.d.device.id(), &from.d.signing, &desk).unwrap();
+            DeliveredCommand { id, from: from.d.device.id().to_string(), sealed, created_at: String::new(), workspace: w.ws.clone(), user: user.into() }
+        };
+        // The registry says Eve's device's request is Dana's: Eve's device
+        // is not on Dana's list, so it does not open and is not answered.
+        assert_eq!(w.judge(&forged(&w.eve, &w.dana.user), &now, &mut Revocations::default(), &nobody), None);
+        // The registry names Dana's genuine request as Eve's: Dana's device
+        // is not on Eve's list either.
+        assert_eq!(w.judge(&forged(&w.dana, &w.eve.user), &now, &mut Revocations::default(), &nobody), None);
+        // Bytes moved to another workspace, or given another sender, do not open.
+        let mut moved = forged(&w.dana, &w.dana.user);
+        moved.workspace = "another".into();
+        assert_eq!(w.judge(&moved, &now, &mut Revocations::default(), &nobody), None);
+        let mut relabelled = forged(&w.dana, &w.dana.user);
+        relabelled.from = w.eve.d.device.id().to_string();
+        assert_eq!(w.judge(&relabelled, &now, &mut Revocations::default(), &nobody), None);
+        // Untouched, the same request is admitted as far as hosting.
+        let genuine = w.judge(&forged(&w.dana, &w.dana.user), &now, &mut Revocations::default(), &nobody).unwrap().0;
+        assert_eq!(code(&genuine), teammates::PENDING);
     }
 
     #[test]
-    #[ignore = "pending CL04: admit and revoke teammates on a shared machine"]
     fn cl04_the_teammate_steers_and_interrupts_their_own_session_and_nobody_elses_at_every_steer_setting()
      {
-        unimplemented!("CL04");
+        let w = world("steer");
+        let now = desk_now(T + 100);
+        let session = |n: u8| format!("0000000{n}-0000-7000-8000-000000000000");
+        let (hers, lees, owners) = (session(1), session(2), session(3));
+        let hosted = |root: &[u8; 32], name: &str| Hosted { teammate: hex(root), user: String::new(), name: name.into(), workspace: w.ws.clone(), instance: "work-api".into() };
+        teammates::host(&w.sessions, &hers, &hosted(&w.dana.chain.root(), "dana")).unwrap();
+        teammates::host(&w.sessions, &lees, &hosted(&[7; 32], "lee")).unwrap();
+        let reached = RefCell::new(Vec::new());
+        let deliver = |s: &str, _steer: gruntas_harness::sync::god::inbox::Steer| {
+            reached.borrow_mut().push(s.to_string());
+            HostAnswer::Delivered { session: s.to_string() }
+        };
+        for setting in ["children", "attended", "any"] {
+            std::fs::write(w.maya.d.home.join("config.json"), format!(r#"{{"steer":"{setting}"}}"#)).unwrap();
+            reached.borrow_mut().clear();
+            let mut r = Revocations::default();
+            let message = |s: &str| Request::Message { session: s.into(), text: "use the staging db".into() };
+            let interrupt = |s: &str| Request::Interrupt { session: s.into() };
+            assert_eq!(w.ask(&w.dana, &message(&hers), &now, &mut r, &deliver), Some(HostAnswer::Delivered { session: hers.clone() }), "{setting}");
+            assert_eq!(w.ask(&w.dana, &interrupt(&hers), &now, &mut r, &deliver), Some(HostAnswer::Delivered { session: hers.clone() }), "{setting}");
+            for other in [&lees, &owners] {
+                for req in [message(other), interrupt(other)] {
+                    let a = w.ask(&w.dana, &req, &now, &mut r, &deliver).unwrap();
+                    assert_eq!(code(&a), "not_your_session", "{setting}: {a:?}");
+                }
+            }
+            // Eve, not on the list, reaches nothing, her own or not.
+            assert_eq!(code(&w.ask(&w.eve, &message(&hers), &now, &mut r, &deliver).unwrap()), "not_on_people_list");
+            assert_eq!(*reached.borrow(), vec![hers.clone(), hers.clone()], "{setting}: only Dana's own session was reached");
+        }
+        // The owner's own devices reach no teammate's session there.
+        let h = teammates::hosted(&w.sessions, &hers).unwrap();
+        assert_eq!(code(&teammates::not_the_owners(&hers, &h)), "teammate_session");
+        assert!(teammates::hosted(&w.sessions, &owners).is_none(), "the owner's own session is the owner's");
     }
 
     #[test]
-    #[ignore = "pending CL04: admit and revoke teammates on a shared machine"]
     fn cl04_on_removal_no_new_turn_starts_and_a_running_turn_stops_at_the_10_minute_window_on_a_test_clock_and_the_log_says_so()
      {
-        unimplemented!("CL04");
+        let w = world("revoke");
+        let session = "00000001-0000-7000-8000-000000000000".to_string();
+        teammates::host(&w.sessions, &session, &Hosted { teammate: hex(&w.dana.chain.root()), user: w.dana.user.clone(), name: "dana".into(), workspace: w.ws.clone(), instance: "work-api".into() }).unwrap();
+        let running = vec![(Turn { session: session.clone(), teammate: w.dana.chain.root(), name: "dana".into() }, w.dana.user.clone())];
+        let stopped = RefCell::new(Vec::new());
+        let interrupt = |s: &str| stopped.borrow_mut().push(s.to_string());
+        let sharing = Sharing::load(&w.maya.d.home).unwrap();
+        let h = w.host();
+        let sweep = |r: &mut Revocations, list: PeopleList, now: &Now| {
+            let read = teammates::read(Some(list), &sharing, &w.ws, now);
+            teammates::stop_due(&read.machine(&h, &w.ws, now), r, &running, &interrupt)
+        };
+
+        // On the list: nothing is stopped, however long the turn runs.
+        let mut r = Revocations::default();
+        assert!(sweep(&mut r, w.list(), &desk_now(T + 100)).is_empty());
+        assert!(sweep(&mut r, w.list(), &desk_now(T + 100 + 3600)).is_empty());
+
+        // Maya removes Dana from the people list at T + 200.
+        let before = w.list();
+        let removed_at = T + 200;
+        w.sign(Change::Remove(w.dana.chain.root()), removed_at);
+        let list = w.list();
+        assert!(list.person(&w.dana.chain.root()).is_none());
+        let now = desk_now(removed_at);
+        assert!(sweep(&mut r, list.clone(), &now).is_empty(), "seen removed now: the window starts");
+        assert_eq!(r.since(&w.dana.chain.root()), Some(removed_at));
+
+        // No new turn of hers starts, nor does she reach the running one.
+        let (task, _) = run(&w.dana, &w.ws, "claude");
+        assert_eq!(code(&w.ask(&w.dana, &Request::Run(Box::new(task)), &now, &mut r, &nobody).unwrap()), "not_on_people_list");
+        assert_eq!(code(&w.ask(&w.dana, &Request::Message { session: session.clone(), text: "go on".into() }, &now, &mut r, &nobody).unwrap()), "not_on_people_list");
+
+        // A minute short of the window the turn runs on; at it, it is
+        // stopped, and the log says so.
+        assert!(sweep(&mut r, list.clone(), &desk_now(removed_at + 599)).is_empty());
+        assert!(stopped.borrow().is_empty());
+        let said = sweep(&mut r, list.clone(), &desk_now(removed_at + 600));
+        assert_eq!(*stopped.borrow(), vec![session.clone()]);
+        assert_eq!(said, vec![format!("stopped dana's running turn in session {session}: their access to {} ended 10 minutes ago, and the turn had not finished", w.ws)]);
+
+        // The registry's word that her membership ended does the same,
+        // with no signature, on a list that still has her: dropping access
+        // only narrows.
+        assert!(before.person(&w.dana.chain.root()).is_some());
+        stopped.borrow_mut().clear();
+        let mut by_registry = Revocations::default();
+        let ended = |at: u64| Now { ended: vec![w.dana.user.clone()], ..desk_now(at) };
+        assert!(sweep(&mut by_registry, before.clone(), &ended(T + 1000)).is_empty());
+        assert_eq!(sweep(&mut by_registry, before, &ended(T + 1600)).len(), 1);
+        assert_eq!(*stopped.borrow(), vec![session]);
     }
 }
 

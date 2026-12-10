@@ -99,6 +99,7 @@ pub mod ring;
 pub mod session_record;
 pub mod status;
 pub mod store;
+pub mod teammate;
 pub mod user_key;
 pub mod workspace_invite;
 
