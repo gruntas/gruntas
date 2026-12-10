@@ -22,6 +22,7 @@
 mod artifacts;
 mod auth;
 mod chat;
+mod clusters;
 mod commands;
 mod conn;
 mod devices;
@@ -325,6 +326,9 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
             auth::require_key(req).map_or_else(|r| r, |_| sync::sync_reset())
         }
         (_, ["v1", "users", user, rest @ ..]) => users_route(a, req, &m, user, rest),
+        // A workspace's people list and cluster records (the clusters
+        // spec, R-CLU-26), signed by a device: `clusters.rs`.
+        (_, ["v1", "workspaces", ws, rest @ ..]) => clusters::route(a, req, &m, ws, rest),
         // The Mini App's side of a pairing `gruntas telegram` opened, under
         // the pairing session's id alone (the Telegram spec, D6): a stand-in
         // for the registry train's route.

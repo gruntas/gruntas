@@ -1,0 +1,234 @@
+//! A workspace's people list and its machines' cluster records (the
+//! clusters spec, R-CLU-26), standing in for the registry's: both kept as
+//! opaque signed bytes and served in order, the people list with its head.
+//! The stand-in reads only what chaining needs — an entry's seq and prev
+//! (`people_list::link`), a record's workspace, cluster, machine and
+//! revision — and refuses a write that does not chain: `409
+//! people_list_conflict` with the head it holds, `409 record_conflict` with
+//! the revision it holds. It verifies no signature, as the registry does
+//! not have to: every reader verifies (`gruntas_client::people_list`,
+//! `cluster`). Every call is signed by a device (`sync::signed`); who is a
+//! member is the registry's policy and not modelled here.
+//!
+//! - `GET  /v1/workspaces/:ws/people` → `{entries: [{bytes, signature}],
+//!   head: {seq, hash} | null}`
+//! - `POST /v1/workspaces/:ws/people` `{entries: [{bytes, signature}]}`,
+//!   the first chaining onto the head (seq 0 with zero prev on an empty
+//!   list), each next onto the one before → `{head}`
+//! - `GET  /v1/workspaces/:ws/cluster_records` → `{records: [{bytes,
+//!   signature}]}`, the newest of each cluster and machine, in the order
+//!   they were written
+//! - `PUT  /v1/workspaces/:ws/cluster_records` `{record: {bytes,
+//!   signature}}`, revision one past the stored one (1 for the first)
+
+use crate::encode::Json;
+use crate::errors::{error, invalid};
+use crate::http::{Req, Resp};
+use crate::json::Value;
+use crate::store::{App, hex};
+use crate::sync::blob;
+use gruntas_client::cluster::Record;
+use gruntas_client::people_list;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+
+/// The most entries one post takes.
+const MOST_ENTRIES: usize = 64;
+/// The most bytes one entry or record takes.
+const MOST_BYTES: usize = 4096;
+
+/// One workspace's: its people list's entries, and its cluster records.
+#[derive(Clone, Debug, Default)]
+pub struct Workspace {
+    pub people: Vec<Signed>,
+    pub records: Vec<Signed>,
+}
+
+/// Bytes and the signature beside them, as stored.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Signed {
+    pub bytes: Vec<u8>,
+    pub signature: Vec<u8>,
+}
+
+impl Signed {
+    fn json(&self) -> Json {
+        Json::map([
+            ("bytes", Json::str(hex(&self.bytes))),
+            ("signature", Json::str(hex(&self.signature))),
+        ])
+    }
+
+    fn of(v: &Value) -> Result<Signed, Resp> {
+        let field = |k: &str, bytes: Option<usize>| match v.get(k).map(|m| &m.value) {
+            Some(Value::Str(s)) => blob(k, s, bytes, Some(MOST_BYTES)),
+            _ => Err(invalid(k, "must be hex")),
+        };
+        Ok(Signed {
+            bytes: field("bytes", None)?,
+            signature: field("signature", Some(64))?,
+        })
+    }
+}
+
+fn head_of(people: &[Signed]) -> Json {
+    match people.last() {
+        None => Json::Null,
+        Some(e) => {
+            let hash = sha(&e.bytes);
+            Json::map([
+                ("seq", Json::Int(people.len() as i64 - 1)),
+                ("hash", Json::str(hex(&hash))),
+            ])
+        }
+    }
+}
+
+fn sha(b: &[u8]) -> [u8; 32] {
+    Sha256::digest(b).into()
+}
+
+fn body(req: &mut Req) -> Result<Value, Resp> {
+    let raw = req
+        .read_body(1 << 20)
+        .map_err(|_| error(400, "bad_request", "the body could not be read", None))?;
+    crate::json::parse(&raw).ok_or_else(crate::errors::bad_request)
+}
+
+/// `/v1/workspaces/:ws/…`, each call signed by a device.
+pub fn route(a: &App, req: &mut Req, m: &str, ws: &str, rest: &[&str]) -> Resp {
+    let get = m == "GET" || m == "HEAD";
+    match (m, rest) {
+        (_, ["people"]) if get => crate::sync::signed(a, req, |a, _, _| people(a, ws)),
+        ("POST", ["people"]) => crate::sync::signed(a, req, |a, req, _| append_people(a, req, ws)),
+        (_, ["cluster_records"]) if get => crate::sync::signed(a, req, |a, _, _| records(a, ws)),
+        ("PUT", ["cluster_records"]) => {
+            crate::sync::signed(a, req, |a, req, _| put_record(a, req, ws))
+        }
+        _ => crate::errors::error(
+            404,
+            "no_such_endpoint",
+            "No such endpoint. Check the path and the method — GET / lists the versions this API serves.",
+            None,
+        ),
+    }
+}
+
+/// GET /v1/workspaces/:ws/people.
+pub fn people(app: &App, ws: &str) -> Resp {
+    let s = app.lock();
+    let people = s.sync.workspaces.get(ws).map_or(&[][..], |w| &w.people[..]);
+    Resp::json(
+        200,
+        &Json::map([
+            (
+                "entries",
+                Json::Arr(people.iter().map(Signed::json).collect()),
+            ),
+            ("head", head_of(people)),
+        ]),
+    )
+}
+
+/// POST /v1/workspaces/:ws/people.
+pub fn append_people(app: &App, req: &mut Req, ws: &str) -> Resp {
+    let mut run = || -> Result<Resp, Resp> {
+        let v = body(req)?;
+        let given = match v.get("entries").map(|m| &m.value) {
+            Some(Value::Arr(a)) if !a.is_empty() && a.len() <= MOST_ENTRIES => {
+                a.iter().map(Signed::of).collect::<Result<Vec<_>, _>>()?
+            }
+            _ => {
+                return Err(invalid(
+                    "entries",
+                    &format!("must be 1 to {MOST_ENTRIES} entries"),
+                ));
+            }
+        };
+        let mut s = app.lock();
+        let w = s.sync.workspaces.entry(ws.to_owned()).or_default();
+        let mut chain = w.people.clone();
+        for e in given {
+            let (seq, prev) =
+                people_list::link(&e.bytes).map_err(|x| invalid("entries", &x.message))?;
+            if seq != chain.len() as u64 || prev != chain.last().map_or([0; 32], |l| sha(&l.bytes))
+            {
+                let details = Json::map([("head", head_of(&w.people))]);
+                return Err(error(
+                    409,
+                    "people_list_conflict",
+                    "the entry does not chain onto the people list's head",
+                    Some(details),
+                ));
+            }
+            chain.push(e);
+        }
+        w.people = chain;
+        Ok(Resp::json(200, &Json::map([("head", head_of(&w.people))])))
+    };
+    run().unwrap_or_else(|r| r)
+}
+
+/// GET /v1/workspaces/:ws/cluster_records.
+pub fn records(app: &App, ws: &str) -> Resp {
+    let s = app.lock();
+    let records = s
+        .sync
+        .workspaces
+        .get(ws)
+        .map_or(&[][..], |w| &w.records[..]);
+    Resp::json(
+        200,
+        &Json::map([(
+            "records",
+            Json::Arr(records.iter().map(Signed::json).collect()),
+        )]),
+    )
+}
+
+/// PUT /v1/workspaces/:ws/cluster_records.
+pub fn put_record(app: &App, req: &mut Req, ws: &str) -> Resp {
+    let mut run = || -> Result<Resp, Resp> {
+        let v = body(req)?;
+        let given = Signed::of(
+            &v.get("record")
+                .map(|m| m.value.clone())
+                .unwrap_or(Value::Null),
+        )?;
+        let r = Record::decode(&given.bytes).map_err(|x| invalid("record", &x.message))?;
+        if r.workspace != ws {
+            return Err(invalid("record", "names another workspace"));
+        }
+        let mut s = app.lock();
+        let w = s.sync.workspaces.entry(ws.to_owned()).or_default();
+        let key = r.key();
+        let at = w
+            .records
+            .iter()
+            .position(|x| Record::decode(&x.bytes).is_ok_and(|x| x.key() == key));
+        let stored = at.map_or(0, |i| {
+            Record::decode(&w.records[i].bytes).map_or(0, |x| x.revision)
+        });
+        if r.revision != stored + 1 {
+            let details = Json::map([("revision", Json::Int(stored as i64))]);
+            return Err(error(
+                409,
+                "record_conflict",
+                &format!("the record is at revision {stored}, and a write takes the next"),
+                Some(details),
+            ));
+        }
+        if let Some(i) = at {
+            w.records.remove(i);
+        }
+        w.records.push(given);
+        Ok(Resp::json(
+            200,
+            &Json::map([("revision", Json::Int(r.revision as i64))]),
+        ))
+    };
+    run().unwrap_or_else(|r| r)
+}
+
+/// Workspaces by id.
+pub type Workspaces = HashMap<String, Workspace>;
