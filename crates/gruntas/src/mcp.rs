@@ -284,6 +284,7 @@ impl Server<'_> {
             "gruntas_machines" => machines(),
             #[cfg(all(feature = "harness", unix))]
             "gruntas_clusters" => clusters(&args),
+            "gruntas_invite" => invite(self.env, &args),
             #[cfg(all(feature = "harness", unix))]
             "gruntas_session_info" => session_info(self.env),
             #[cfg(all(feature = "harness", unix))]
@@ -875,6 +876,31 @@ mod delegation {
 #[cfg(all(feature = "harness", unix))]
 use delegation::{clusters, collect, delegate, machines};
 
+/// How long gruntas_invite waits for the code to be shown.
+#[cfg(all(feature = "harness", unix))]
+const INVITE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// gruntas_invite (the clusters spec, R-CLU-21): a code for someone to join
+/// the workspace's people list, for the agent to pass on. Only in a session
+/// a person attends, and only an admin's (`gruntas workspace invite`
+/// refuses anyone else before a code is drawn). The pairing goes on in
+/// this server for its ten minutes after the code is returned.
+#[cfg(all(feature = "harness", unix))]
+fn invite(env: &dyn Fn(&str) -> String, args: &Value) -> Outcome {
+    let who = args.get("email").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or_else(|| fail("bad_argument", "gruntas_invite needs the email (or a member's name) of the person to invite"))?;
+    let attended = this_session(env).is_some_and(|r| r.attendance != Some(gruntas_client::protocol::Attendance::Unattended));
+    if !attended {
+        return Err(fail("unattended", "gruntas_invite works only in a session someone is attending — ask the person to run: gruntas workspace invite <email>"));
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    crate::cli::invite_for_agent(who.trim().to_owned(), tx);
+    match rx.recv_timeout(INVITE_WAIT) {
+        Ok(Ok(line)) => Ok((format!("{line}\nPass the code on to them; it lapses in 10 minutes. This session must stay open until they join."), json!({ "message": line }))),
+        Ok(Err(why)) => Err(fail("invite_refused", why)),
+        Err(_) => Err(fail("invite_failed", "no code came back from `gruntas workspace invite` in time")),
+    }
+}
+
 /// gruntas_session_info (D2): the registration of the Claude Code or Codex
 /// session this server runs in, as its plugin's SessionStart hook gave it to
 /// the daemon. The harness starts its MCP servers itself, so the session is
@@ -1296,6 +1322,13 @@ fn delegation_schemas() -> Vec<Value> {
             }, "additionalProperties": false }
         }),
         json!({
+            "name": "gruntas_invite",
+            "description": "Give someone a code to join your workspace's people list, which lets their agents use teammates' shared machines. Only for an admin of the workspace, and only in a session a person is attending. Returns the line with the code for you to pass on to them; it lapses in 10 minutes, and this session must stay open until they run `gruntas workspace join <code>`.",
+            "inputSchema": { "type": "object", "required": ["email"], "properties": {
+                "email": { "type": "string", "description": "Their email (a new one is invited to the workspace first), or an existing member's name." }
+            }, "additionalProperties": false }
+        }),
+        json!({
             "name": "gruntas_machines",
             "description": "List your machines as `gruntas machines --json` does: each one's name, whether it is online, its capacity (cores, load, free memory, build and agent slots), the repositories it has, whether it accepts work and why not (notAcceptingReason: accept_off, or on_battery until it is on mains power again), and whether it is ready for this repository or what would make it ready.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
@@ -1373,9 +1406,21 @@ mod tests {
         let listed: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
         let mut names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         names.sort_unstable();
-        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_collect", "gruntas_machines", "gruntas_clusters", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve"];
+        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_collect", "gruntas_machines", "gruntas_clusters", "gruntas_invite", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve"];
         want.sort_unstable();
         assert_eq!(names, want);
+    }
+
+    /// CL02 (R-CLU-21): gruntas_invite draws no code outside a session a
+    /// person attends — here, no session is registered at all.
+    #[test]
+    #[cfg(all(feature = "harness", unix))]
+    fn cl02_gruntas_invite_is_refused_with_no_attended_session() {
+        let home = std::env::temp_dir().join(format!("gruntas-cl02-mcp-{}", std::process::id()));
+        let env = |k: &str| if k == "GRUNTAS_HOME" { home.to_string_lossy().into_owned() } else { String::new() };
+        let refused = invite(&env, &json!({ "email": "dana@acme.test" })).unwrap_err();
+        assert_eq!(refused.code(), "unattended");
+        assert_eq!(invite(&env, &json!({})).unwrap_err().code(), "bad_argument");
     }
 
     /// Slice 08 (R-ALLOC-11, D18): gruntas_delegate, gruntas_collect and

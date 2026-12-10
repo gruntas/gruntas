@@ -611,6 +611,9 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     // `Rings::EVERY`, whether this refresh was published or not: a registry
     // that is down delays them, and loses none.
     let mut rings = Rings::default();
+    // The workspace's people list (the clusters spec, R-CLU-3, R-CLU-4):
+    // started and re-signed, every `PeopleList::EVERY`.
+    let mut people = PeopleList::default();
     let mut refresh_at = Instant::now();
     loop {
         if Instant::now() >= refresh_at {
@@ -636,6 +639,7 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
             && let Some(a) = &last
         {
             rings.tick(&c.socket, &c.sessions, a, records.keeper.as_ref().and_then(|k| k.assistant()).map(|o| &o.record));
+            people.tick(c.gruntas_home.as_deref(), a);
         }
         let wait = refresh_at.saturating_duration_since(Instant::now()).min(boards::POLL);
         // Told to stop during the tick: the word is on its way.
@@ -806,6 +810,36 @@ impl Boards {
             }
         }
         self.said.clear();
+    }
+}
+
+/// The workspace's people list as this machine keeps it (`people::keep`):
+/// at most once every `EVERY`, a failure said once in host.log.
+#[derive(Default)]
+struct PeopleList {
+    at: Option<Instant>,
+    said: Option<String>,
+}
+
+impl PeopleList {
+    /// Well inside the 3 days an admin's device re-signs within.
+    const EVERY: Duration = Duration::from_secs(60 * 60);
+
+    fn tick(&mut self, home: Option<&Path>, a: &Announcer) {
+        let Some(home) = home else { return };
+        if self.at.is_some_and(|at| at.elapsed() < Self::EVERY) {
+            return;
+        }
+        self.at = Some(Instant::now());
+        let now = jiff::Timestamp::now().as_second().max(0) as u64;
+        match super::people::keep(home, &a.api, &a.chain, &a.keys, a.device, now) {
+            Ok(_) => self.said = None,
+            Err(e) => {
+                if self.said.replace(e.to_string()).is_none() {
+                    eprintln!("gruntas: this machine could not keep your workspace's people list: {e}");
+                }
+            }
+        }
     }
 }
 

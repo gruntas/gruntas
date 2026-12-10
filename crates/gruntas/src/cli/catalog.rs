@@ -237,6 +237,13 @@ const CONFIG_SET_KEYS: &str = "A configuration key: `workspace`, or `defaultMode
 #[cfg(not(feature = "harness"))]
 const CONFIG_SET_KEYS: &str = "A configuration key, e.g. `workspace`";
 
+#[cfg(all(feature = "harness", unix))]
+const WORKSPACE_ABOUT: &str = "\
+A workspace's people list says who may use its members' shared machines. Admin
+devices sign it, and every member's machines check it, so the registry can't
+add anyone. You join it once, with a code an admin gives you; that one code
+covers every machine and cluster in the workspace. Admins decide who's on it.";
+
 const WORKSPACES_ABOUT: &str = "\
 The stored keys, one per workspace. A key belongs to one workspace, and the
 credentials file holds one key per workspace: logging in against a second
@@ -603,6 +610,22 @@ pub fn catalog(version: &str) -> Catalog {
     c.commands.push(pi_command());
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(Command { subcommands: machines_subcommands(), ..cmd("machines", "", "Your machines, and what each can take") });
+    #[cfg(all(feature = "harness", unix))]
+    c.commands.push(Command {
+        subcommands: vec![
+            Command { args: vec![arg("email", "Their email, or a member's name — a new email is invited to the workspace first", true)], ..cmd("invite", "gruntas workspace invite <email | person>", "Give someone a code to join the people list (admins)") },
+            Command {
+                args: vec![arg("code", "The 8-character code an admin gave you, e.g. K7Q2-M9XD", true), arg("workspace", "Which workspace, when codes are open for you in several", false)],
+                ..cmd("join", "gruntas workspace join <code> [<workspace>]", "Join the people list with an admin's code")
+            },
+            cmd("people", "gruntas workspace [people]", "Members, admins, clusters' people, and who hasn't joined"),
+            Command {
+                args: vec![arg("person", "A member's name or email", true), arg("on|off", "Make them an admin, or not", true)],
+                ..cmd("admin", "gruntas workspace admin <person> on|off", "Make or unmake an admin (the owner)")
+            },
+        ],
+        ..cmd("workspace", "", "Who's on your workspace's people list, and joining it")
+    });
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(cmd("hosts", "gruntas hosts", "The same as gruntas machines"));
     #[cfg(all(feature = "harness", unix))]
@@ -1359,6 +1382,8 @@ pub fn about(name: &str) -> &'static str {
         "logout" => "Takes the key that resolves here (what `gruntas whoami` shows) off this machine.",
         "auth" => "Manage the API key — your gruntas account.",
         "workspaces" => WORKSPACES_ABOUT,
+        #[cfg(all(feature = "harness", unix))]
+        "workspace" => WORKSPACE_ABOUT,
         "config" => CONFIG_ABOUT,
         "doctor" => "Checks the local setup, and that the registry answers.",
         "sessions budget" => BUDGET_ABOUT,
@@ -1626,6 +1651,8 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "sessions",
             #[cfg(all(feature = "harness", unix))]
             "machines",
+            #[cfg(all(feature = "harness", unix))]
+            "workspace",
             #[cfg(all(feature = "harness", unix))]
             "server",
             #[cfg(feature = "harness")]

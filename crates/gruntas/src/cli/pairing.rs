@@ -345,7 +345,7 @@ pub(super) fn current_list(store: &Keystore, client: &Client, device: &DeviceKey
 /// here, as every device does (`UserKeys::adopt`): its wrap must open to the
 /// id the chain names, and lead back down to the key it holds. Every older
 /// generation is then held to the chain's ids too (`verified_by`).
-fn caught_up(store: &Keystore, client: &Client, chain: &Chain, device: &DeviceKey) -> Result<UserKeys, Error> {
+pub(super) fn caught_up(store: &Keystore, client: &Client, chain: &Chain, device: &DeviceKey) -> Result<UserKeys, Error> {
     let setup = |e: String| fail("sync_setup_failed", e);
     let held = store.user_keys().map_err(setup)?.ok_or_else(|| fail("no_user_key", "this machine holds no user key — add it from another device with `gruntas sync join`"))?;
     if held.newest().generation() < chain.generation() {

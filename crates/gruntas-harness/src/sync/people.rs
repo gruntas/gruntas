@@ -496,6 +496,29 @@ pub fn join(me: &Me, code: PairingCode, ws: Option<&str>, timing: &Timing) -> Re
     })
 }
 
+/// What a running daemon does for the workspace its key belongs to
+/// (R-CLU-3, R-CLU-4): opens it — entry 0, when there is no list and the
+/// registry says this person is its owner or an admin — and re-signs the
+/// head once it is `REFRESH_EVERY` old, when the list makes them an admin.
+/// True when it signed anything.
+pub fn keep(home: &Path, api: &Client, chain: &Chain, keys: &UserKeys, device: DeviceId, now: u64) -> Result<bool, Refused> {
+    let signing = gruntas_client::keystore::Keystore::new(home).signing_key().map_err(|e| refused("keys_unreadable", e))?;
+    let key = api.verify_key().map_err(api_err)?;
+    let members = api.members(&key.workspace).map_err(api_err)?;
+    let m = members.iter().find(|m| m.user_id == key.user_id);
+    let role = m.map_or("", |m| m.role.as_str());
+    let name = m.map(|m| m.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| key.email.clone());
+    let epoch = api.device_list(None).map_err(api_err)?.epoch;
+    let me = Me { api, chain, epoch, device, signing: &signing, keys, user: key.user_id.clone(), name, home };
+    let before = local_pin(home, &key.workspace);
+    if let State::Pinned(l) = open(&me, &key.workspace, role, now)? {
+        if before.is_none() && l.head().seq == 0 {
+            return Ok(true);
+        }
+    }
+    refresh_if_due(&me, &key.workspace, now)
+}
+
 // --------------------------------------------------------------- people
 
 /// One row of `gruntas workspace people` (R-CLU-5).
