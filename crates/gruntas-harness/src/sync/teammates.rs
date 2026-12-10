@@ -98,7 +98,12 @@ pub fn hosted(sessions: &Path, session: &str) -> Option<Hosted> {
     if !crate::log::valid_id(session) {
         return None;
     }
-    let bytes = std::fs::read(sessions.join(session).join(HOSTED)).ok()?;
+    // One that is there but can't be read is a teammate's all the same.
+    let bytes = match std::fs::read(sessions.join(session).join(HOSTED)) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => Vec::new(),
+    };
     Some(serde_json::from_slice(&bytes).unwrap_or_else(|_| Hosted { teammate: String::new(), user: String::new(), name: "a teammate".into(), workspace: String::new(), instance: String::new() }))
 }
 
@@ -108,7 +113,7 @@ pub fn host(sessions: &Path, session: &str, h: &Hosted) -> Result<(), String> {
         return Err(format!("{session:?} is not a session id"));
     }
     let dir = sessions.join(session);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{} could not be made: {e}", dir.display()))?;
+    crate::log::private_dir(&dir).map_err(|e| format!("{} could not be made: {e}", dir.display()))?;
     let (tmp, to) = (dir.join(format!("{HOSTED}.tmp")), dir.join(HOSTED));
     let bytes = serde_json::to_vec(h).map_err(|e| e.to_string())?;
     std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &to)).map_err(|e| format!("{} could not be written: {e}", to.display()))
@@ -350,12 +355,26 @@ pub fn stop_due(m: &Machine<'_>, revocations: &mut Revocations, running: &[(Turn
 
 /// What a teammate's session is kept out of (option a): what every
 /// fenced session is (`launch::hidden`: gruntas's home wherever it is, and
-/// the daemon's runtime directory), and the owner's git credentials in
-/// `home` and the ssh agent's socket `env` names. The backend's own sandbox
-/// holds it to these (`TurnContext::fence`).
-pub fn sandbox(gruntas_home: &Path, home: Option<&Path>, env: &dyn Fn(&str) -> String) -> Vec<std::path::PathBuf> {
+/// the daemon's runtime directory); the owner's whole `home` but the way to
+/// each of `keep` (its worktree, and the clone's git directory its commits
+/// need) — every other entry along that way hidden, so no other login,
+/// repository or teammate's worktree is in reach, the owner's git
+/// credentials named too in case `keep` leads through them; and the ssh
+/// agent's socket `env` names. The backend's own sandbox holds it to these
+/// (`TurnContext::fence`).
+pub fn sandbox(gruntas_home: &Path, home: Option<&Path>, env: &dyn Fn(&str) -> String, keep: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
     let mut hidden = crate::launch::hidden(gruntas_home, env);
-    let mut more: Vec<std::path::PathBuf> = home.map(|h| CREDENTIALS.iter().map(|c| h.join(c)).collect()).unwrap_or_default();
+    let mut more: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(h) = home {
+        let h = h.canonicalize().unwrap_or_else(|_| h.to_path_buf());
+        let keep: Vec<std::path::PathBuf> = keep.iter().map(|k| k.canonicalize().unwrap_or_else(|_| k.clone())).filter(|k| k.starts_with(&h)).collect();
+        if keep.is_empty() {
+            more.push(h.clone());
+        } else {
+            home_but(&h, &keep, &mut more);
+        }
+        more.extend(CREDENTIALS.iter().map(|c| h.join(c)));
+    }
     let agent = env("SSH_AUTH_SOCK");
     if Path::new(&agent).is_absolute() {
         more.push(agent.into());
@@ -366,6 +385,40 @@ pub fn sandbox(gruntas_home: &Path, home: Option<&Path>, env: &dyn Fn(&str) -> S
         }
     }
     hidden
+}
+
+/// Every entry of `dir` that is not on the way to one of `keep`, nor one of
+/// them, into `out`; each directory on the way looked into in turn. A link
+/// is never followed: one on the way is hidden whole.
+fn home_but(dir: &Path, keep: &[std::path::PathBuf], out: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        out.push(dir.to_path_buf());
+        return;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        if keep.contains(&p) {
+            continue;
+        }
+        let real_dir = e.file_type().is_ok_and(|t| t.is_dir());
+        if real_dir && keep.iter().any(|k| k.starts_with(&p)) {
+            home_but(&p, keep, out);
+        } else {
+            out.push(p);
+        }
+    }
+}
+
+/// What a teammate's session at `cwd` must still reach: the top of its
+/// worktree, and the git directory it shares with the clone it was made
+/// from.
+pub fn reach(cwd: &Path) -> Vec<std::path::PathBuf> {
+    let git = |args: &[&str]| {
+        std::process::Command::new("git").arg("-C").arg(cwd).args(args).output().ok().filter(|o| o.status.success()).map(|o| std::path::PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
+    };
+    let mut keep = vec![git(&["rev-parse", "--show-toplevel"]).unwrap_or_else(|| cwd.to_path_buf())];
+    keep.extend(git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]));
+    keep
 }
 
 /// Where a home keeps git's credentials and the keys it pushes with.
@@ -417,8 +470,9 @@ pub fn bridged(sessions: &Path, session: &str, o: &mut super::host::Options) -> 
     if h.workspace.is_empty() || h.user.is_empty() || kept.grant.session != session {
         return Err(refused("its record does not name whose it is".into()));
     }
-    o.api = std::sync::Arc::new(o.api.holder_for(&h.workspace, &h.user));
-    o.grant = Some(super::host::Granted { keys: e2e::SessionKeys::from(key), wrapped: kept.grant.wrapped.to_ascii_lowercase(), signature: kept.grant.signature, signer: kept.signer });
+    let owner = o.own_api().clone();
+    o.api = std::sync::Arc::new(owner.holder_for(&h.workspace, &h.user));
+    o.grant = Some(super::host::Granted { keys: e2e::SessionKeys::from(key), wrapped: kept.grant.wrapped.to_ascii_lowercase(), signature: kept.grant.signature, signer: kept.signer, owner });
     Ok(())
 }
 
@@ -553,15 +607,26 @@ mod tests {
             "SSH_AUTH_SOCK" => agent.clone(),
             _ => String::new(),
         };
-        let hidden = sandbox(&gruntas, Some(&home), &env);
-        for h in [home.join(".gitconfig"), home.join(".git-credentials"), home.join(".ssh"), home.join(".config/gh"), home.join(".config/git"), home.join(".gruntas"), gruntas.clone(), root.join("agent.sock")] {
-            assert!(hidden.contains(&h), "{} is not hidden: {hidden:?}", h.display());
+        let worktree = home.join(".local/share/gruntas/worktrees/app-1");
+        let (other, clone_git, aws) = (home.join(".local/share/gruntas/worktrees/app-2"), home.join("code/app/.git"), home.join(".aws"));
+        for d in [&worktree, &other, &clone_git, &home.join("code/app/src"), &aws, &home.join(".local/bin")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let hidden = sandbox(&gruntas, Some(&home), &env, &[worktree.clone(), clone_git.clone()]);
+        let hides = |p: &std::path::Path| hidden.iter().any(|h| p.starts_with(h));
+        for h in [home.join(".gitconfig"), home.join(".git-credentials"), home.join(".ssh/id_ed25519"), home.join(".config/gh"), home.join(".gruntas"), gruntas.clone(), root.join("agent.sock"), aws.join("credentials"), other.join("src"), home.join("code/app/src"), home.join(".local/bin/tool")] {
+            assert!(hides(&h), "{} is not hidden: {hidden:?}", h.display());
+        }
+        for seen in [worktree.join("src/main.rs"), clone_git.join("objects")] {
+            assert!(!hides(&seen), "{} is hidden", seen.display());
         }
         // Each backend's own sandbox holds them: Claude Code's settings,
         // failing closed, and Codex's profile.
         let claude = crate::launch::claude_sandbox(&hidden);
         assert_eq!(claude["sandbox"]["failIfUnavailable"], true);
-        assert!(claude["sandbox"]["filesystem"]["denyRead"].as_array().unwrap().iter().any(|p| p.as_str() == Some(&*home.join(".git-credentials").display().to_string())));
+        let creds = home.canonicalize().unwrap().join(".git-credentials").display().to_string();
+        assert!(claude["sandbox"]["filesystem"]["denyRead"].as_array().unwrap().iter().any(|p| p.as_str() == Some(&*creds)));
+        assert!(claude["permissions"]["deny"].as_array().unwrap().iter().any(|p| p.as_str() == Some(&*format!("Read(/{creds})"))), "the file itself, not only what is under it");
         assert!(crate::launch::codex_profile(&hidden, true).join(" ").contains(&format!("{}\"=\"none\"", gruntas.display())));
         let _ = std::fs::remove_dir_all(&root);
     }

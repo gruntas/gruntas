@@ -363,11 +363,30 @@ pub fn hidden(home: &Path, env: &dyn Fn(&str) -> String) -> Vec<PathBuf> {
 /// they are.
 pub fn claude_sandbox(hidden: &[PathBuf]) -> Value {
     let paths: Vec<String> = hidden.iter().map(|p| p.display().to_string()).collect();
-    let deny: Vec<String> = paths.iter().map(|p| format!("Read(/{p}/**)")).collect();
+    // The path itself as well as what is under it: `/**` alone misses a
+    // hidden file (`.git-credentials`).
+    let deny: Vec<String> = paths.iter().flat_map(|p| [format!("Read(/{p})"), format!("Read(/{p}/**)")]).collect();
     json!({
         "sandbox": { "enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false, "filesystem": { "denyRead": paths } },
         "permissions": { "deny": deny },
     })
+}
+
+/// The names among `vars` a fenced session's backend never inherits:
+/// what reads as a credential — a token, secret, password or key, git's
+/// and ssh's askpass and agent, git's config from the environment, and a
+/// cloud's credentials — so a session kept from the files holding them is
+/// kept from their copies in the environment too. The backend's own key,
+/// set for it, comes after.
+pub fn secret_env(vars: impl Iterator<Item = String>) -> Vec<String> {
+    const WORDS: [&str; 7] = ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "API_KEY", "_KEY"];
+    const PREFIXES: [&str; 8] = ["GIT_CONFIG", "GH_", "GITHUB_", "GITLAB_", "AWS_", "AZURE_", "GOOGLE_APPLICATION", "GRUNTAS_"];
+    const NAMES: [&str; 5] = ["GIT_ASKPASS", "SSH_ASKPASS", "SSH_AUTH_SOCK", "NETRC", "KUBECONFIG"];
+    vars.filter(|k| {
+        let u = k.to_ascii_uppercase();
+        WORDS.iter().any(|w| u.contains(w)) || PREFIXES.iter().any(|p| u.starts_with(p)) || NAMES.contains(&u.as_str())
+    })
+    .collect()
 }
 
 /// Where Claude Code keeps an organisation's managed settings: each holds

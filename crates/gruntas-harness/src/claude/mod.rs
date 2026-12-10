@@ -1149,6 +1149,12 @@ impl Proc {
         for k in remove {
             cmd.env_remove(k);
         }
+        // A fenced session holds no credential the environment carries.
+        if launch.fence.is_some() {
+            for k in crate::launch::secret_env(std::env::vars_os().filter_map(|(k, _)| k.into_string().ok())) {
+                cmd.env_remove(k);
+            }
+        }
         cmd.envs(set);
         // Its own process group: a Ctrl-C at the terminal is gruntas's to turn
         // into an interrupt, not a signal that kills Claude Code mid-write.

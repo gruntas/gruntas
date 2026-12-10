@@ -411,11 +411,18 @@ fn sweep(c: Arc<Config>, host: String) {
         return;
     }
     let spawned = std::thread::Builder::new().name("gruntas-teammate-sweep".into()).spawn(move || {
-        while running().in_use() > 0 {
-            std::thread::sleep(SWEEP_EVERY);
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sweep_once(&c, &host)));
+        loop {
+            while running().in_use() > 0 {
+                std::thread::sleep(SWEEP_EVERY);
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sweep_once(&c, &host)));
+            }
+            ON.store(false, std::sync::atomic::Ordering::SeqCst);
+            // A turn that started as this one was ending found it still on:
+            // it is swept all the same.
+            if running().in_use() == 0 || ON.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
         }
-        ON.store(false, std::sync::atomic::Ordering::SeqCst);
     });
     if spawned.is_err() {
         ON.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -491,9 +498,36 @@ fn teammate_answer(c: &Arc<Config>, a: &Announcer, host: &str, d: &DeliveredComm
     let ((now, me), home, (device, signing)) = machine_now(c, a, ws, Some(&d.user))?;
     let h = super::teammates::Host { api: &a.api, home: &home, sessions: &c.sessions, device: &device, signing: &signing, chain: &a.chain, keys: &a.keys, user: &me, name: host, owner: "its owner" };
     let sender = |ws: &str, user: &str| super::people::member_chain(&a.api, ws, user);
-    let deliver = |session: &str, s: super::god::inbox::Steer| super::god::deliver_any(c, session, &s);
+    let deliver = |session: &str, s: super::god::inbox::Steer| steer_teammates(c, session, s);
     let start = |hosting: &super::teammates::Hosting| start_teammate(c, host, hosting);
     super::teammates::answer(&h, d, &now, revocations(Some(&home)), &sender, &deliver, &start)
+}
+
+/// A teammate's steer of their running turn, through the daemon: words
+/// into the turn or the turn stopped, never a new turn — each of a
+/// teammate's turns is one their task started, holding a slot and swept
+/// (R-CLU-15).
+fn steer_teammates(c: &Config, session: &str, s: super::god::inbox::Steer) -> HostAnswer {
+    let command = match s {
+        super::god::inbox::Steer::Message { text, origin, .. } => Command::Steer { session_id: session.to_string(), text, images: Vec::new(), origin: Some(Box::new(origin)) },
+        super::god::inbox::Steer::Interrupt { origin, .. } => Command::Interrupt { session_id: session.to_string(), origin: Some(Box::new(origin)) },
+        super::god::inbox::Steer::Notice { .. } => return HostAnswer::refused("bad_command", "not a teammate's steer"),
+    };
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+        return HostAnswer::refused("host_failed", "this machine has no async runtime for the steer — try again");
+    };
+    rt.block_on(async {
+        let d = match Daemon::connect_as(&c.socket, Path::new("/"), &c.version, false, true).await {
+            Ok(d) => d,
+            Err(_) => return HostAnswer::refused("host_unavailable", "the host daemon is not running — it starts again with the next gruntas there"),
+        };
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        match d.execute(command, tx).await {
+            Ok(_) => HostAnswer::Delivered { session: session.to_string() },
+            Err(e) if e.code == "no_running_turn" => HostAnswer::refused("nothing_running", format!("nothing is running in session {session} — send a new task for more")),
+            Err(e) => HostAnswer::refused(&e.code, e.message),
+        }
+    })
 }
 
 /// An admitted teammate's task started (R-CLU-12 – R-CLU-14): its teammate
@@ -572,6 +606,11 @@ fn teammate_run(c: &Config, host: &str, admitted: &gruntas_client::teammate::Adm
     let _ = o.trusted.trust(&crate::trust::root(&cwd));
     let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut fresh = Fresh(Some(worktree), ran.clone());
+    // Past when the teammate stopped waiting, nothing starts: they were
+    // told it didn't, and may send it again.
+    if now_ms() > run.not_after_ms {
+        return tell(RunRefusal::BadJob.answer(format!("the task reached {host} after you stopped waiting for it, so it was not run — send it again")));
+    }
     let session = run.grant.session.to_ascii_lowercase();
     let hosted = super::teammates::Hosted { teammate: gruntas_client::e2e::hex(&admitted.root), user: user.to_string(), name: admitted.name.clone(), workspace: run.workspace.clone(), instance: admitted.instance.clone() };
     let grant = gruntas_client::teammate::SessionGrant { session: session.clone(), ..run.grant.clone() };

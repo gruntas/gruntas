@@ -142,6 +142,17 @@ pub struct Granted {
     pub signature: String,
     /// That device's id.
     pub signer: String,
+    /// This machine's own registry client, the one `api` was made from:
+    /// what reads its own device list, which the holder's calls don't
+    /// serve.
+    pub owner: Arc<Client>,
+}
+
+impl Options {
+    /// The client that reads this machine's own device list.
+    pub fn own_api(&self) -> &Arc<Client> {
+        self.grant.as_ref().map_or(&self.api, |g| &g.owner)
+    }
 }
 
 /// The automatic sync's hold on a bridge (ticket 116): who is watching,
@@ -559,7 +570,7 @@ fn list_loop(o: Arc<Options>, stop: Arc<AtomicBool>, stale: Arc<Mutex<Option<Str
             continue;
         }
         next = Instant::now() + LIST_EVERY;
-        match list_news(&o.api, o.device, &chain) {
+        match list_news(o.own_api(), o.device, &chain) {
             Ok(Some(longer)) => chain = longer,
             Ok(None) => {}
             Err(end) => {
@@ -1681,6 +1692,14 @@ impl Hosting {
 
     /// Runs a viewer's command on the daemon, under the session's settings.
     fn execute(&mut self, from: u64, r: super::Remote) {
+        // A teammate's session here runs the turns its tasks start, each
+        // holding a teammate slot and swept for revocation: its viewers
+        // steer, interrupt and answer, and start none (R-CLU-14, R-CLU-15).
+        if self.o.grant.is_some() && !matches!(r.command, Command::Steer { .. } | Command::Interrupt { .. } | Command::Approve { .. }) {
+            let error = Some("this is your task on a teammate's shared machine: it takes steering, not a new turn — send a new task for more".to_string());
+            let _ = self.answers_tx.send((from, Answer::Ack { id: r.id, error }));
+            return;
+        }
         self.running.insert(r.id.clone(), from);
         let command = under_session_settings(r.command, self.mode);
         let (daemon, answers, tx, turns) = (self.daemon.clone(), self.answers_tx.clone(), self.lines_tx.clone(), self.remote_turns.clone());

@@ -680,7 +680,7 @@ impl Lists {
         }
         let id = l.next;
         l.next += 1;
-        l.bridges.insert(id, Reader { session: o.session.clone(), stale: stale.clone(), api: o.api.clone(), device: o.device, chain: o.chain.clone() });
+        l.bridges.insert(id, Reader { session: o.session.clone(), stale: stale.clone(), api: o.own_api().clone(), device: o.device, chain: o.chain.clone() });
         o.stale = Some(stale);
         Some(Listed(lists.clone(), id))
     }
