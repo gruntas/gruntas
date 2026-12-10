@@ -365,7 +365,7 @@ pub fn claude_sandbox(hidden: &[PathBuf]) -> Value {
     let paths: Vec<String> = hidden.iter().map(|p| p.display().to_string()).collect();
     // The path itself as well as what is under it: `/**` alone misses a
     // hidden file (`.git-credentials`).
-    let deny: Vec<String> = paths.iter().flat_map(|p| [format!("Read(/{p})"), format!("Read(/{p}/**)")]).collect();
+    let deny: Vec<String> = paths.iter().flat_map(|p| [format!("Read(/{p}/**)"), format!("Read(/{p})")]).collect();
     json!({
         "sandbox": { "enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false, "filesystem": { "denyRead": paths } },
         "permissions": { "deny": deny },

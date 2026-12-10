@@ -325,7 +325,7 @@ fn sandbox_block(home: &std::path::Path) -> Value {
     let home = home.display().to_string();
     json!({
         "sandbox": { "enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false, "filesystem": { "denyRead": [home] } },
-        "permissions": { "deny": [format!("Read(/{home}/**)")] },
+        "permissions": { "deny": [format!("Read(/{home}/**)"), format!("Read(/{home})")] },
     })
 }
 
