@@ -211,12 +211,25 @@ pub fn member_chain(api: &Client, ws: &str, user: &str) -> Option<Chain> {
     member_list(api, ws, user).ok().map(|(c, _)| c)
 }
 
+/// The most entries of a co-member's device list read before it is refused.
+const MOST_DEVICE_ENTRIES: usize = 100_000;
+
 fn member_list(api: &Client, ws: &str, user: &str) -> Result<(Chain, u64), Refused> {
     let mut dl = api.member_device_list(ws, user, None).map_err(api_err)?;
+    // Pages that go forward, each with entries, and only so many: a
+    // registry paging in circles is refused, not followed.
+    let mut last = None;
     while let Some(after) = dl.next.take() {
+        if last.is_some_and(|l| after <= l) || dl.entries.len() > MOST_DEVICE_ENTRIES {
+            return Err(refused("device_list_refused", "the registry paged their device list in circles"));
+        }
+        last = Some(after);
         let page = api.member_device_list(ws, user, Some(after)).map_err(api_err)?;
         if page.epoch != dl.epoch {
             return Err(refused("device_list_changed", "their device list was started over while it was read"));
+        }
+        if page.entries.is_empty() {
+            return Err(refused("device_list_refused", "the registry served an empty page of their device list"));
         }
         dl.entries.extend(page.entries);
         dl.next = page.next;
@@ -282,6 +295,14 @@ pub fn open(me: &Me, ws: &str, role: &str, now: u64) -> Result<State, Refused> {
             me.api.append_people(ws, &[(&e.bytes, &e.signature)]).map_err(api_err)?;
             save_local(me.home, ws, l.head())?;
             save_sealed(me, ws, l.head())?;
+            Ok(State::Pinned(l))
+        }
+        State::Pinned(l) => {
+            // The person's other devices pin what this one does: a sealed
+            // pin that lags (a write that failed at join) is caught up.
+            if local_pin(me.home, ws).is_some() {
+                let _ = save_sealed(me, ws, l.head());
+            }
             Ok(State::Pinned(l))
         }
         s => Ok(s),
@@ -350,8 +371,17 @@ pub fn set_admin(me: &Me, ws: &str, user: &str, on: bool, now: u64) -> Result<Pe
     if l.owner() != &me.chain.root() {
         return Err(refused("not_owner", "only the workspace's owner makes or unmakes an admin"));
     }
-    let p = l.people().iter().find(|p| p.name.eq_ignore_ascii_case(user) || p.user == user).ok_or_else(|| refused("not_on_list", format!("{user} isn't on the people list — invite them: gruntas workspace invite {user}")))?;
-    let root = p.root;
+    // By the list's own names, or the user id it holds: two people of one
+    // name are told apart by their id, never picked between.
+    let matches: Vec<&Person> = l.people().iter().filter(|p| p.name.eq_ignore_ascii_case(user) || p.user == user).collect();
+    let root = match matches[..] {
+        [one] => one.root,
+        [] => return Err(refused("not_on_list", format!("no one on the people list is called {user} — name them as `gruntas workspace people` shows them"))),
+        _ => {
+            let ids: Vec<&str> = matches.iter().map(|p| p.user.as_str()).collect();
+            return Err(refused("ambiguous", format!("{} people on the list are called {user} — name one by their user id: {}", ids.len(), ids.join(", "))));
+        }
+    };
     if on == l.is_admin(&root) {
         return Ok(l);
     }
@@ -519,8 +549,8 @@ pub fn join(me: &Me, code: PairingCode, ws: Option<&str>, timing: &Timing) -> Re
             return Err(failed());
         }
         save_local(me.home, &inv.workspace, l.head())?;
-        // This device is pinned; the person's other devices pick the pin up
-        // on a later write when this one fails now.
+        // This device is pinned. A sealed write that fails now is made
+        // again by `open` (every command here, and the daemon hourly).
         let _ = save_sealed(me, &inv.workspace, l.head());
         let (_, ack) = received.acknowledge();
         // The list is pinned whether or not the ack lands.

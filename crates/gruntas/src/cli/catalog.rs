@@ -620,7 +620,7 @@ pub fn catalog(version: &str) -> Catalog {
             },
             cmd("people", "gruntas workspace [people]", "Members, admins, clusters' people, and who hasn't joined"),
             Command {
-                args: vec![arg("person", "A member's name or email", true), arg("on|off", "Make them an admin, or not", true)],
+                args: vec![arg("person", "Their name as `gruntas workspace people` shows it, or their user id", true), arg("on|off", "Make them an admin, or not", true)],
                 ..cmd("admin", "gruntas workspace admin <person> on|off", "Make or unmake an admin (the owner)")
             },
         ],

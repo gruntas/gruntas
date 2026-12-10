@@ -23,6 +23,7 @@ Accounts
 Work
   sessions      List and read agent sessions on this machine
   machines      Your machines, and what each can take
+  workspace     Who's on your workspace's people list, and joining it
   server        This machine as a server for your other machines
   worktrees     The worktrees gruntas made for agents, across repositories
   mcp           MCP servers gruntas's agent uses (add, remove, list, login)
@@ -1620,6 +1621,68 @@ stdout:
       "hidden": false
     },
     {
+      "name": "workspace",
+      "summary": "Who's on your workspace's people list, and joining it",
+      "subcommands": [
+        {
+          "name": "invite",
+          "usage": "gruntas workspace invite <email | person>",
+          "summary": "Give someone a code to join the people list (admins)",
+          "args": [
+            {
+              "name": "email",
+              "summary": "Their email, or a member's name — a new email is invited to the workspace first",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "join",
+          "usage": "gruntas workspace join <code> [<workspace>]",
+          "summary": "Join the people list with an admin's code",
+          "args": [
+            {
+              "name": "code",
+              "summary": "The 8-character code an admin gave you, e.g. K7Q2-M9XD",
+              "required": true
+            },
+            {
+              "name": "workspace",
+              "summary": "Which workspace, when codes are open for you in several",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "people",
+          "usage": "gruntas workspace [people]",
+          "summary": "Members, admins, clusters' people, and who hasn't joined",
+          "hidden": false
+        },
+        {
+          "name": "admin",
+          "usage": "gruntas workspace admin <person> on|off",
+          "summary": "Make or unmake an admin (the owner)",
+          "args": [
+            {
+              "name": "person",
+              "summary": "Their name as `gruntas workspace people` shows it, or their user id",
+              "required": true
+            },
+            {
+              "name": "on|off",
+              "summary": "Make them an admin, or not",
+              "required": true
+            }
+          ],
+          "hidden": false
+        }
+      ],
+      "hidden": false
+    },
+    {
       "name": "hosts",
       "usage": "gruntas hosts",
       "summary": "The same as gruntas machines",
@@ -2736,6 +2799,7 @@ Accounts
 Work
   sessions      List and read agent sessions on this machine
   machines      Your machines, and what each can take
+  workspace     Who's on your workspace's people list, and joining it
   server        This machine as a server for your other machines
   worktrees     The worktrees gruntas made for agents, across repositories
   mcp           MCP servers gruntas's agent uses (add, remove, list, login)
@@ -2788,6 +2852,7 @@ tty:
 \e[1mWork\e[0m
   sessions      List and read agent sessions on this machine
   machines      Your machines, and what each can take
+  workspace     Who's on your workspace's people list, and joining it
   server        This machine as a server for your other machines
   worktrees     The worktrees gruntas made for agents, across repositories
   mcp           MCP servers gruntas's agent uses (add, remove, list, login)
@@ -4377,6 +4442,68 @@ tty:
               "usage": "gruntas machines recovery discard-old",
               "summary": "Drop the old keys a start-over kept aside",
               "hidden": false
+            }
+          ],
+          "hidden": false
+        }
+      ],
+      "hidden": false
+    },
+    {
+      "name": "workspace",
+      "summary": "Who's on your workspace's people list, and joining it",
+      "subcommands": [
+        {
+          "name": "invite",
+          "usage": "gruntas workspace invite <email | person>",
+          "summary": "Give someone a code to join the people list (admins)",
+          "args": [
+            {
+              "name": "email",
+              "summary": "Their email, or a member's name — a new email is invited to the workspace first",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "join",
+          "usage": "gruntas workspace join <code> [<workspace>]",
+          "summary": "Join the people list with an admin's code",
+          "args": [
+            {
+              "name": "code",
+              "summary": "The 8-character code an admin gave you, e.g. K7Q2-M9XD",
+              "required": true
+            },
+            {
+              "name": "workspace",
+              "summary": "Which workspace, when codes are open for you in several",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "people",
+          "usage": "gruntas workspace [people]",
+          "summary": "Members, admins, clusters' people, and who hasn't joined",
+          "hidden": false
+        },
+        {
+          "name": "admin",
+          "usage": "gruntas workspace admin <person> on|off",
+          "summary": "Make or unmake an admin (the owner)",
+          "args": [
+            {
+              "name": "person",
+              "summary": "Their name as `gruntas workspace people` shows it, or their user id",
+              "required": true
+            },
+            {
+              "name": "on|off",
+              "summary": "Make them an admin, or not",
+              "required": true
             }
           ],
           "hidden": false
