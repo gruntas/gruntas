@@ -16,7 +16,7 @@
       "category": "development",
       "source": "./",
       "homepage": "https://gruntas.com",
-      "license": "MIT"
+      "license": "MIT OR Apache-2.0"
     }
   ]
 }

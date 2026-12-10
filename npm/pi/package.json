@@ -15,7 +15,7 @@
     "url": "git+https://github.com/gruntas/gruntas.git",
     "directory": "npm/pi"
   },
-  "license": "MIT",
+  "license": "MIT OR Apache-2.0",
   "type": "module",
   "files": [
     "src/loader.ts"

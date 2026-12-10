@@ -24,6 +24,9 @@ on:
       - .github/workflows/packaging.yml
       - .github/workflows/release.yml
       - Makefile
+      - LICENSE-MIT
+      - LICENSE-APACHE
+      - THIRD-PARTY-NOTICES
   push:
     branches: [main]
     paths: *paths

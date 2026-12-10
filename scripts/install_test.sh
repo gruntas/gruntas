@@ -230,11 +230,21 @@ else
   VERSION="9.9.9"
   ARCHIVE=$(archive_for "$VERSION" "${host_os}_${host_arch}" full)
   LEAN_ARCHIVE=$(archive_for "$VERSION" "${host_os}_${host_arch}" lean)
-  tar -czf "$RELEASE/$ARCHIVE" -C "$WORK/full" gruntas gruntas-mcp
-  tar -czf "$RELEASE/$LEAN_ARCHIVE" -C "$WORK/lean" gruntas gruntas-mcp
+  # The texts ride beside the binaries, as scripts/dist.sh archives them.
+  cp LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES "$WORK/full/"
+  cp LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES "$WORK/lean/"
+  tar -czf "$RELEASE/$ARCHIVE" -C "$WORK/full" gruntas gruntas-mcp LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES
+  tar -czf "$RELEASE/$LEAN_ARCHIVE" -C "$WORK/lean" gruntas gruntas-mcp LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES
   (cd "$RELEASE" && "${SHA256_CMD[@]}" "$ARCHIVE" "$LEAN_ARCHIVE" >checksums.txt)
 fi
 if cmp -s "$WORK/full/gruntas" "$WORK/lean/gruntas"; then fail "the full and lean archives hold the same gruntas"; fi
+# Both licences, and the code gruntas carries, ask that their texts go with a
+# copy: every archive holds them beside the binaries (scripts/dist.sh).
+for archive in "$ARCHIVE" "$LEAN_ARCHIVE"; do
+  for text in LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES; do
+    tar -tzf "$RELEASE/$archive" | grep -qx "$text" || fail "$archive lacks $text"
+  done
+done
 
 cp "$SKILL_SRC" "$RELEASE/SKILL.md"
 # Only the stub cosign below reads it.

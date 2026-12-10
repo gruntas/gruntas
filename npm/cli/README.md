@@ -50,4 +50,4 @@ cargo install --locked --git https://github.com/gruntas/gruntas --features harne
 The agent, commands, flags, output formats, MCP, and what the CLI refuses to
 upload and why: <https://github.com/gruntas/gruntas>.
 
-MIT.
+MIT OR Apache-2.0.

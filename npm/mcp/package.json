@@ -18,7 +18,7 @@
     "url": "git+https://github.com/gruntas/gruntas.git",
     "directory": "npm/mcp"
   },
-  "license": "MIT",
+  "license": "MIT OR Apache-2.0",
   "bin": {
     "gruntas-mcp": "bin/gruntas-mcp.js"
   },

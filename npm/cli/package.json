@@ -19,7 +19,7 @@
     "url": "git+https://github.com/gruntas/gruntas.git",
     "directory": "npm/cli"
   },
-  "license": "MIT",
+  "license": "MIT OR Apache-2.0",
   "bin": {
     "gruntas": "bin/gruntas.js"
   },

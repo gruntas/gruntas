@@ -1,7 +1,7 @@
 {
   "name": "@gruntas/ring",
   "private": true,
-  "license": "MIT",
+  "license": "MIT OR Apache-2.0",
   "description": "The ring relay: the Worker that holds @gruntas_bot's token and sends content-free rings",
   "type": "module",
   "engines": {

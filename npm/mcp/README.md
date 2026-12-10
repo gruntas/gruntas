@@ -65,4 +65,4 @@ cargo install --locked --git https://github.com/gruntas/gruntas gruntas --bin gr
 
 Tools, arguments, and the errors they return: <https://github.com/gruntas/gruntas>.
 
-MIT.
+MIT OR Apache-2.0.
