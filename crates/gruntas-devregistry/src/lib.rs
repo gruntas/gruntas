@@ -256,10 +256,7 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
         // spec, R-CLU-26), signed by a device: `clusters.rs`.
         (_, ["v1", "workspaces", ws, rest @ ..]) => clusters::route(a, req, &m, ws, rest),
         // A workspace invite's pairing, on either side (`invites.rs`).
-        (_, ["v1", "invite_pairings"]) if m == "GET" => sync::signed(a, req, |a, req, _| invites::waiting(a, req)),
-        (_, ["v1", "invite_pairings", id]) if m == "GET" => sync::signed(a, req, |a, _, by| invites::show(a, id, by)),
-        ("DELETE", ["v1", "invite_pairings", id]) => sync::signed(a, req, |a, _, by| invites::destroy(a, id, by)),
-        ("PUT", ["v1", "invite_pairings", id, step]) => sync::signed(a, req, |a, req, by| invites::step(a, req, id, step, by)),
+        (_, ["v1", "invite_pairings", rest @ ..]) => invites::route(a, req, &m, rest),
         // The Mini App's side of a pairing `gruntas telegram` opened, under
         // the pairing session's id alone (the Telegram spec, D6): a stand-in
         // for the registry train's route.

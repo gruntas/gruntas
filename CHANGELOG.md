@@ -37,6 +37,25 @@ breaking changes may affect it without notice.
   and Pro they are refused, and after a downgrade they stay listed, frozen,
   and say why. `gruntas server install` in a workspace with teammates asks
   once whether to share, and `gruntas status` reminds you once.
+- **Join your workspace's people list once, with a code from an admin.** An
+  admin runs `gruntas workspace invite <email>` and gets a code, for example
+  `Tell Dana this code: K7Q2-M9XD (10 minutes). Admins of Acme decide who's
+  on this list.` Dana runs `gruntas workspace join K7Q2-M9XD` on one of her
+  machines. Her other machines then pick the list up without a code.
+  - Admin devices sign the list, and every member's machines check it, so
+    the registry can't add anyone to it.
+  - A wrong or expired code, or a second try with the same code, ends the
+    pairing; ask the admin for a new code.
+  - `gruntas workspace people` lists who is on the list and who has not
+    joined yet. `gruntas workspace admin <person> on|off` lets the owner
+    make or unmake an admin.
+  - The first time an owner's or admin's machine opens the workspace, it
+    starts the list with only themselves on it. Every other existing member
+    joins by a code.
+  - An admin's running machines re-sign the list every 3 days. A machine
+    whose list is more than 7 days old takes no teammate's work.
+  - Agents get `gruntas_invite`, which returns the code. It works only for
+    an admin, in a session someone is attending.
 
 ## [2026.12.11] - 2026-12-07
 

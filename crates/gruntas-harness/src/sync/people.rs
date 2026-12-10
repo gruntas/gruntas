@@ -275,11 +275,23 @@ pub fn open(me: &Me, ws: &str, role: &str, now: u64) -> Result<State, Refused> {
 
 /// `change` signed by this device onto `l`, posted and pinned.
 fn append(me: &Me, l: &PeopleList, change: Change, now: u64) -> Result<PeopleList, Refused> {
-    // Time is the signer's word and orders nothing, but a head dated before
-    // the one it follows would read as staler than it is.
-    let e = l.next_entry(change, signer(me), now.max(l.time())).sign(me.signing).map_err(list)?;
-    let next = l.extend(&e, std::slice::from_ref(me.chain)).map_err(list)?;
-    me.api.append_people(l.workspace(), &[(&e.bytes, &e.signature)]).map_err(api_err)?;
+    append_all(me, l, vec![change], now)
+}
+
+/// `changes` signed by this device onto `l` in order, posted at once (all
+/// or none) and pinned.
+fn append_all(me: &Me, l: &PeopleList, changes: Vec<Change>, now: u64) -> Result<PeopleList, Refused> {
+    let mut next = l.clone();
+    let mut signed = Vec::with_capacity(changes.len());
+    for change in changes {
+        // Time is the signer's word and orders nothing, but a head dated
+        // before the one it follows would read as staler than it is.
+        let e = next.next_entry(change, signer(me), now.max(next.time())).sign(me.signing).map_err(list)?;
+        next = next.extend(&e, std::slice::from_ref(me.chain)).map_err(list)?;
+        signed.push(e);
+    }
+    let parts: Vec<(&[u8], &[u8])> = signed.iter().map(|e| (&e.bytes[..], &e.signature[..])).collect();
+    me.api.append_people(l.workspace(), &parts).map_err(api_err)?;
     save_local(me.home, l.workspace(), next.head())?;
     Ok(next)
 }
@@ -407,8 +419,12 @@ pub fn invite(me: &Me, ws: &str, invitee: &Member, show: impl FnOnce(&PairingCod
     if invitee.user_id.is_empty() {
         return Err(refused("not_signed_in", format!("{} hasn't signed in to gruntas yet — once they have, run this again", invitee.email)));
     }
-    if l.people().iter().any(|p| p.user == invitee.user_id) {
-        return Err(refused("already_joined", format!("{} is already on the people list", invitee.name)));
+    // On the list already: a person who started their device list over
+    // comes back under a new root, and one who lost their pin is handed it
+    // again. Either way by the code, never by the registry's word.
+    let old = l.people().iter().find(|p| p.user == invitee.user_id).map(|p| p.root);
+    if old.is_some_and(|r| l.is_admin(&r)) && l.owner() != &me.chain.root() {
+        return Err(refused("not_owner", format!("{} is an admin, so only the owner re-invites them", invitee.name)));
     }
     let a = PairA::invite(ws, &me.user, &invitee.user_id, me.device).map_err(|e| refused("invalid", e.0))?;
     let pairing = me.api.open_invite_pairing(ws, &invitee.user_id).map_err(api_err)?;
@@ -431,7 +447,11 @@ pub fn invite(me: &Me, ws: &str, invitee: &Member, show: impl FnOnce(&PairingCod
         let name = if invitee.name.is_empty() { invitee.email.clone() } else { invitee.name.clone() };
         let person = Person { root, epoch, device_seq: chain.head().seq, user: invitee.user_id.clone(), name };
         let l = pinned(me, ws)?;
-        let next = append(me, &l, Change::Add(person), now)?;
+        let next = match old {
+            Some(r) if r == root => l,
+            Some(r) => append_all(me, &l, vec![Change::Remove(r), Change::Add(person)], now)?,
+            None => append(me, &l, Change::Add(person), now)?,
+        };
         let welcome = Welcome { inviter: me.chain.root(), head: next.head() };
         let (_, reply) = confirmed.approve(&welcome.encode()).map_err(|_| failed())?;
         me.api.invite_pairing_step(&pairing.id, PairingStep::Reply, &reply).map_err(|_| failed())?;
@@ -511,10 +531,11 @@ pub fn keep(home: &Path, api: &Client, chain: &Chain, keys: &UserKeys, device: D
     let epoch = api.device_list(None).map_err(api_err)?.epoch;
     let me = Me { api, chain, epoch, device, signing: &signing, keys, user: key.user_id.clone(), name, home };
     let before = local_pin(home, &key.workspace);
-    if let State::Pinned(l) = open(&me, &key.workspace, role, now)? {
-        if before.is_none() && l.head().seq == 0 {
-            return Ok(true);
-        }
+    if let State::Pinned(l) = open(&me, &key.workspace, role, now)?
+        && before.is_none()
+        && l.head().seq == 0
+    {
+        return Ok(true);
     }
     refresh_if_due(&me, &key.workspace, now)
 }

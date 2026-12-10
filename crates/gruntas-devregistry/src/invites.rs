@@ -220,6 +220,17 @@ pub fn open(app: &App, req: &mut Req, ws: &str, device: &str) -> Resp {
     run().unwrap_or_else(|r| r)
 }
 
+/// `/v1/invite_pairings/…`, every call signed by a device.
+pub fn route(a: &App, req: &mut Req, m: &str, rest: &[&str]) -> Resp {
+    match (m, rest) {
+        ("GET", []) => crate::sync::signed(a, req, |a, req, _| waiting(a, req)),
+        ("GET", [id]) => crate::sync::signed(a, req, |a, _, by| show(a, id, by)),
+        ("DELETE", [id]) => crate::sync::signed(a, req, |a, _, by| destroy(a, id, by)),
+        ("PUT", [id, step]) => crate::sync::signed(a, req, |a, req, by| self::step(a, req, id, step, by)),
+        _ => error(404, "no_such_endpoint", "No such endpoint. Check the path and the method — GET / lists the versions this API serves.", None),
+    }
+}
+
 /// GET /v1/invite_pairings: the open ones waiting for the caller.
 pub fn waiting(app: &App, req: &Req) -> Resp {
     let person = crate::store::person_for(&crate::auth::token(req).unwrap_or_default());
