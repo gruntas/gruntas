@@ -703,6 +703,9 @@ mod cl04 {
 
     const T: u64 = 1_790_000_000;
     const MODEL: &str = "claude-opus-5-5";
+    /// When Dana stops waiting: a few minutes past the desk's clock in the
+    /// tests, within the 10 minutes the registry holds a command.
+    const WAIT: i64 = (T as i64 + 300) * 1000;
 
     struct Device {
         api: Client,
@@ -821,7 +824,7 @@ mod cl04 {
     fn run(who: &Who, ws: &str, harness: &str) -> (TeammateRun, [u8; 16]) {
         let (grant, raw) = grant(who);
         let job = JobRef { session: grant.session.clone(), transport: "job-1".into(), key: "00".repeat(32) };
-        (TeammateRun { workspace: ws.into(), origin: "github.com/acme/app".into(), harness: harness.into(), model: MODEL.into(), job, budget: Default::default(), not_after_ms: i64::MAX, grant }, raw)
+        (TeammateRun { workspace: ws.into(), origin: "github.com/acme/app".into(), harness: harness.into(), model: MODEL.into(), job, budget: Default::default(), not_after_ms: WAIT, grant }, raw)
     }
 
     impl World {
@@ -1046,6 +1049,9 @@ mod cl04 {
         let (mut late, _) = run(&w.dana, &w.ws, "claude");
         late.not_after_ms = i64::try_from(T).unwrap() * 1000;
         assert_eq!(code(&w.ask(&w.dana, &Request::Run(Box::new(late)), &now, &Mutex::default(), &nobody).unwrap()), "bad_request");
+        let (mut far, _) = run(&w.dana, &w.ws, "claude");
+        far.not_after_ms = i64::MAX;
+        assert_eq!(code(&w.ask(&w.dana, &Request::Run(Box::new(far)), &now, &Mutex::default(), &nobody).unwrap()), "bad_request", "no request waits longer than the registry holds it");
         let late_steer = Request::Interrupt { session: "00000001-0000-7000-8000-000000000000".into(), not_after_ms: 0 };
         assert_eq!(code(&w.ask(&w.dana, &late_steer, &now, &Mutex::default(), &nobody).unwrap()), "bad_request");
         // A task naming another workspace than the one it came under.
@@ -1095,8 +1101,8 @@ mod cl04 {
             std::fs::write(w.maya.d.home.join("config.json"), format!(r#"{{"steer":"{setting}"}}"#)).unwrap();
             reached.borrow_mut().clear();
             let r = Mutex::default();
-            let message = |s: &str| Request::Message { session: s.into(), text: "use the staging db".into(), not_after_ms: i64::MAX };
-            let interrupt = |s: &str| Request::Interrupt { session: s.into(), not_after_ms: i64::MAX };
+            let message = |s: &str| Request::Message { session: s.into(), text: "use the staging db".into(), not_after_ms: WAIT };
+            let interrupt = |s: &str| Request::Interrupt { session: s.into(), not_after_ms: WAIT };
             assert_eq!(w.ask(&w.dana, &message(&hers), &now, &r, &deliver), Some(HostAnswer::Delivered { session: hers.clone() }), "{setting}");
             assert_eq!(w.ask(&w.dana, &interrupt(&hers), &now, &r, &deliver), Some(HostAnswer::Delivered { session: hers.clone() }), "{setting}");
             for other in [&lees, &owners] {
@@ -1149,7 +1155,7 @@ mod cl04 {
         // No new turn of hers starts, nor does she reach the running one.
         let (task, _) = run(&w.dana, &w.ws, "claude");
         assert_eq!(code(&w.ask(&w.dana, &Request::Run(Box::new(task)), &now, &r, &nobody).unwrap()), "not_on_people_list");
-        assert_eq!(code(&w.ask(&w.dana, &Request::Message { session: session.clone(), text: "go on".into(), not_after_ms: i64::MAX }, &now, &r, &nobody).unwrap()), "not_on_people_list");
+        assert_eq!(code(&w.ask(&w.dana, &Request::Message { session: session.clone(), text: "go on".into(), not_after_ms: WAIT }, &now, &r, &nobody).unwrap()), "not_on_people_list");
 
         // A minute short of the window the turn runs on; at it, it is
         // stopped, and the log says so.

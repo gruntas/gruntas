@@ -210,12 +210,6 @@ pub fn answer(h: &Host<'_>, d: &DeliveredCommand, now: &Now, revocations: &std::
             return None;
         }
     };
-    // Never an older cut of their device list than this machine has seen:
-    // a registry serving one would bring back a device removed since.
-    if let Err(e) = seen_head(h.home, &chain) {
-        said(e);
-        return None;
-    }
     let sharing = Sharing::load(h.home).unwrap_or_else(|e| {
         eprintln!("gruntas: {e}; this machine shares nothing until it reads");
         Sharing::default()
@@ -226,6 +220,15 @@ pub fn answer(h: &Host<'_>, d: &DeliveredCommand, now: &Now, revocations: &std::
     let asker = Asker { chain: &chain, user: &d.user };
     // The person's standing seen again on every request, so one removed
     // since is revoked from the first time this machine hears of it.
+    // Never an older cut of a member's device list than this machine has
+    // seen: a registry serving one would bring back a device removed
+    // since. Kept only for someone the pinned list names.
+    if teammate::member(&m, &asker).is_ok()
+        && let Err(e) = seen_head(h.home, &chain)
+    {
+        said(e);
+        return None;
+    }
     let revoked = {
         let mut r = revocations.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(p) = m.list.and_then(|l| l.people().iter().find(|p| p.user == d.user)) {
@@ -233,7 +236,10 @@ pub fn answer(h: &Host<'_>, d: &DeliveredCommand, now: &Now, revocations: &std::
         }
         r.revoked(&chain.root())
     };
-    let late = i64::try_from(now.now).unwrap_or(i64::MAX).saturating_mul(1000) > request.not_after_ms();
+    // Late, or claiming to wait longer than the registry holds a command:
+    // a request can't be replayed past that, whatever its sender said.
+    let now_ms = i64::try_from(now.now).unwrap_or(i64::MAX).saturating_mul(1000);
+    let late = now_ms > request.not_after_ms() || request.not_after_ms().saturating_sub(now_ms) > MOST_WAIT_MS;
     let answer = match request {
         _ if late => HostAnswer::refused(teammate::Refusal::BadRequest.code(), format!("the request reached {} after you stopped waiting for it, so nothing was done — send it again", h.name)),
         Request::Run(run) if run.workspace != ws => HostAnswer::refused(teammate::Refusal::BadRequest.code(), format!("the task names workspace {} but came under {ws}", run.workspace.escape_debug())),
@@ -261,6 +267,8 @@ pub fn answer(h: &Host<'_>, d: &DeliveredCommand, now: &Now, revocations: &std::
 /// verified, by root, kept in `teammates/heads.json`: `chain` older than
 /// it is refused, and newer moves it up.
 fn seen_head(home: &Path, chain: &Chain) -> Result<(), String> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let path = home.join("teammates").join("heads.json");
     let mut heads: std::collections::BTreeMap<String, u64> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let (root, seq) = (e2e::hex(&chain.root()), chain.head().seq);
@@ -275,6 +283,10 @@ fn seen_head(home: &Path, chain: &Chain) -> Result<(), String> {
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &path)).map_err(|e| format!("{} could not be written: {e}", path.display()))
 }
+
+/// The furthest ahead a request's `not_after_ms` may be: the registry
+/// holds a command 10 minutes.
+pub const MOST_WAIT_MS: i64 = 10 * 60 * 1000;
 
 /// What an admitted request is answered until this machine hosts a
 /// teammate's session.
