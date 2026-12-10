@@ -297,9 +297,9 @@ impl Fleet for Registry {
         }
     }
 
-    fn sends_to_teammates(&self) -> bool {
-        true
-    }
+    // Not yet: a teammate's machine admits a task and answers
+    // `teammate_hosting_pending` until it hosts the session (CL04), so an
+    // unpinned task would only wait on it, and hand it the job, for nothing.
 
     fn send_teammate_run(&self, to: &super::placement::Candidate, task: &RunTask, wait: Duration) -> Result<Option<HostAnswer>, String> {
         let a = &self.announcer;
@@ -313,8 +313,8 @@ impl Fleet for Registry {
         };
         // The machine's key from its owner's device list, held to the root
         // the pinned people list has for them (`team::read` did the same).
-        let owner = super::people::member_chain(&a.api, &tm.workspace, &tm.user).ok_or_else(|| format!("{}'s device list could not be read", tm.owner))?;
-        let target = owner.devices().iter().find(|d| d.id().to_string().eq_ignore_ascii_case(&to.announcement.device)).cloned().ok_or_else(|| format!("{name} is not on {}'s device list", tm.owner))?;
+        let owner = super::people::member_chain(&a.api, &tm.workspace, &tm.user).filter(|c| c.root() == tm.root).ok_or_else(|| format!("{}'s device list could not be read as the people list has it", tm.owner))?;
+        let target = owner.devices().iter().find(|d| d.kind == Kind::Device && d.id().to_string().eq_ignore_ascii_case(&to.announcement.device)).cloned().ok_or_else(|| format!("{name} is not on {}'s device list", tm.owner))?;
         // The harness of an instance it shares serving the model: the
         // machine picks the instance, never the teammate (R-CLU-12).
         let shared = to.announcement.teammates.as_ref().map_or(&[][..], |t| &t.shareable[..]);

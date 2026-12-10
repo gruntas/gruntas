@@ -1238,7 +1238,15 @@ mod cl04 {
         // Sent over the link while the desk answers it, as its presence
         // refresh is delivered it.
         let job = JobRef { session: "s".into(), transport: "job-1".into(), key: "00".repeat(32) };
-        let task = RunTask { origin: "github.com/acme/app".into(), model, job, budget: Default::default(), requested_by: d.d.device.id().to_string(), sending_session: None, permission_mode: None, not_after_ms: WAIT };
+        let task = RunTask { origin: "github.com/acme/app".into(), model: model.clone(), job, budget: Default::default(), requested_by: d.d.device.id().to_string(), sending_session: None, permission_mode: None, not_after_ms: WAIT };
+        // Unpinned placement leaves it alone until it can host the task.
+        assert!(!f.sends_to_teammates());
+        // A device list the pinned people list does not root is never
+        // sealed to: a registry swapping the desk's key gets nothing.
+        let mut forged = machines[*i].clone();
+        forged.teammate.as_mut().unwrap().root = [7; 32];
+        let refused = f.send_teammate_run(&forged, &RunTask { origin: String::new(), model: model.clone(), job: JobRef { session: "s".into(), transport: "t".into(), key: "00".repeat(32) }, budget: Default::default(), requested_by: String::new(), sending_session: None, permission_mode: None, not_after_ms: WAIT }, Duration::from_secs(1)).unwrap_err();
+        assert!(refused.contains("as the people list has it"), "{refused}");
         let answer = std::thread::scope(|s| {
             let sent = s.spawn(|| f.send_teammate_run(&machines[*i], &task, Duration::from_secs(20)));
             let deadline = std::time::Instant::now() + Duration::from_secs(20);
@@ -1303,7 +1311,7 @@ mod cl05 {
     fn theirs(name: &str, owner: &str, ws: &str, clusters: &[&str]) -> Candidate {
         let mut a = announcement(name, "work-api");
         a.teammates = Some(Teammates { owner: "aa".repeat(32), clusters: clusters.iter().map(|c| ClusterRef { workspace: ws.into(), cluster: (*c).into() }).collect(), shareable: vec!["work-api".into()], slots: Slots { in_use: 0, total: 2 }, spend: Vec::new(), people_list_at: NOW - DAY });
-        Candidate { announcement: a, online: true, here: false, placed_recently: 0, teammate: Some(Teammate { owner: owner.into(), user: format!("user-{owner}"), workspace: ws.into(), workspace_name: "Acme".into(), counted: false }) }
+        Candidate { announcement: a, online: true, here: false, placed_recently: 0, teammate: Some(Teammate { owner: owner.into(), user: format!("user-{owner}"), root: [0xaa; 32], workspace: ws.into(), workspace_name: "Acme".into(), counted: false }) }
     }
 
     fn team() -> Team {

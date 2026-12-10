@@ -223,8 +223,11 @@ pub struct Candidate {
 pub struct Teammate {
     /// The owner, as the people list names them: "Maya".
     pub owner: String,
-    /// The owner's user id, whose device list holds the machine's key.
+    /// The owner's user id, whose device list holds the machine's key, and
+    /// the root the pinned people list has for them: a list with another
+    /// root is not theirs.
     pub user: String,
+    pub root: [u8; 32],
     /// The workspace whose people list and clusters it is reached by, and
     /// what the workspace is called.
     pub workspace: String,
@@ -975,9 +978,10 @@ pub trait Fleet: Send + Sync {
     fn team(&self, _cwd: &std::path::Path) -> (Team, Vec<Candidate>) {
         (Team::default(), Vec::new())
     }
-    /// Whether `send_teammate_run` can hand a teammate's machine a task:
-    /// until it can, unpinned placement never picks one, so a busy machine
-    /// runs its task here at once as before.
+    /// Whether a teammate's machine can run a task `send_teammate_run`
+    /// hands it: until it can, unpinned placement never picks one, so a
+    /// busy machine runs its task here at once as before. A pin
+    /// (`--on cluster:`) still sends, and says what the machine answered.
     fn sends_to_teammates(&self) -> bool {
         false
     }
