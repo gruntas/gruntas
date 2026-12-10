@@ -11,7 +11,7 @@ You may:
 
 You may not, without our written permission:
 
-- Call a fork, a modified build (other than as allowed above), or a service you run "Gruntas", or a name that could be taken for it.
+- Call a fork, a modified build or a service you run "Gruntas", or a name that could be taken for it, other than as allowed above.
 - Offer a hosted service under the Gruntas name, or in a way that suggests it is ours or endorsed by us.
 - Use the logo, except to link to gruntas.com or this repository.
 

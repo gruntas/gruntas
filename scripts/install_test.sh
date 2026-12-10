@@ -238,6 +238,13 @@ else
   (cd "$RELEASE" && "${SHA256_CMD[@]}" "$ARCHIVE" "$LEAN_ARCHIVE" >checksums.txt)
 fi
 if cmp -s "$WORK/full/gruntas" "$WORK/lean/gruntas"; then fail "the full and lean archives hold the same gruntas"; fi
+# Both licences, and the code gruntas carries, ask that their texts go with a
+# copy: every archive holds them beside the binaries (scripts/dist.sh).
+for archive in "$ARCHIVE" "$LEAN_ARCHIVE"; do
+  for text in LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES; do
+    tar -tzf "$RELEASE/$archive" | grep -qx "$text" || fail "$archive lacks $text"
+  done
+done
 
 cp "$SKILL_SRC" "$RELEASE/SKILL.md"
 # Only the stub cosign below reads it.
