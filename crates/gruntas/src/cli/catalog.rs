@@ -1668,6 +1668,8 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "remote",
             #[cfg(feature = "harness")]
             "telegram",
+            #[cfg(feature = "harness")]
+            "budget",
             #[cfg(all(feature = "harness", unix))]
             "host",
             #[cfg(all(feature = "harness", unix))]
@@ -1731,6 +1733,8 @@ pub const ALL_ONLY: &[&str] = &[
     "remote",
     #[cfg(feature = "harness")]
     "telegram",
+    #[cfg(feature = "harness")]
+    "budget",
     #[cfg(all(feature = "harness", unix))]
     "host",
     #[cfg(all(feature = "harness", unix))]

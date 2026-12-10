@@ -3,6 +3,11 @@ stdout:
 No teammate has run a session on this machine's shared keys.
 exit: 0
 
+$ gruntas budget --json
+stdout:
+{"teammates":[],"totalUsd":0.0,"unpriced":false}
+exit: 0
+
 $ gruntas budget --format human
 stdout:
 What teammates spent on this machine's shared keys:

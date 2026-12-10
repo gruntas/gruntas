@@ -3,6 +3,7 @@
 # content. Dana ran two sessions on work-api, Lee one, plus one on a
 # gateway with a call that has no price.
 gruntas budget --format human
+gruntas budget --json
 @sh d="$HOME/.gruntas/teammates"; mkdir -p "$d" && printf '%s\n' '{"timeMs":1,"teammate":"aa","name":"Dana","instance":"work-api","session":"s1","input":12000,"output":1800,"reasoning":200,"cacheRead":40000,"cacheWrite":0,"usd":0.31}' '{"timeMs":2,"teammate":"aa","name":"Dana","instance":"work-api","session":"s2","input":3000,"output":400,"reasoning":0,"cacheRead":0,"cacheWrite":0,"usd":0.06}' '{"timeMs":3,"teammate":"bb","name":"Lee","instance":"work-api","session":"s3","input":900,"output":100,"reasoning":0,"cacheRead":0,"cacheWrite":0,"usd":0.012}' '{"timeMs":4,"teammate":"bb","name":"Lee","instance":"gateway","session":"s4","input":50,"output":5,"reasoning":0,"cacheRead":0,"cacheWrite":0,"usd":0,"unpriced":["acme/mystery"]}' 'cut short {"timeMs"' > "$d/spend.jsonl"
 gruntas budget --format human
 gruntas budget --json

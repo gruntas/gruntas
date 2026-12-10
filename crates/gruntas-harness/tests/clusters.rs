@@ -468,8 +468,6 @@ mod cl06 {
 
     const DANA: &str = "da";
     const LEE: &str = "1e";
-    /// What a teammate's session said: it must never reach the ledger.
-    const SECRET: &str = "the launch codes are 0000";
 
     fn home(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("gruntas-cl06-{name}-{}", std::process::id()));
@@ -523,7 +521,6 @@ mod cl06 {
         // Nothing a session said: the ledger's lines hold counts, a price
         // and the names they are grouped by, and no other field.
         let ledger = std::fs::read_to_string(spend::ledger(&home)).unwrap();
-        assert!(!ledger.contains(SECRET));
         for line in ledger.lines() {
             let v: serde_json::Value = serde_json::from_str(line).unwrap();
             let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
@@ -537,8 +534,8 @@ mod cl06 {
         assert_eq!(keys, ["generated", "instance", "name", "sessions", "teammate", "tokens", "usd"]);
     }
 
-    /// The owner's view's golden output is the CLI's, held by the golden
-    /// case; here, that the case still exists and shows two teammates.
+    /// The golden runner (`make golden`) holds `gruntas budget` to the case;
+    /// this pins that the case is there and shows the owner both teammates.
     #[test]
     fn cl06_golden_output_for_the_owners_view() {
         let case = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden/cases-full/budget-teammate-spend/expected");

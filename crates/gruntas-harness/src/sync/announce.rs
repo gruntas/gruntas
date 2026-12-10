@@ -396,7 +396,7 @@ pub fn repositories(directories: &[String]) -> Vec<presence::AnnouncedRepository
 /// `a` brought within the record's bounds before it is sealed: whatever
 /// names a thing with a character the record refuses is left out (a fix
 /// line has it replaced), the lists cut to their counts, and then, while
-/// the record is still too long, models, then directories, then sessions,
+/// the record is still too long, teammate spend (the smallest bill first), then models, then directories, then sessions,
 /// then repositories go: the oldest-released model, the directory last on
 /// the list, the oldest session, the repository last on the list; the
 /// capacity only after all of them (R-ALLOC-1). Pure.
@@ -419,21 +419,23 @@ pub fn fit(a: &mut Announcement) {
     a.repositories.retain(|r| clean(&r.directory) && clean(&r.origin));
     a.repositories.truncate(MAX_REPOSITORIES);
     if let Some(t) = &mut a.teammates {
-        t.spend.retain(|s| clean(&s.teammate) && clean(&s.name) && clean(&s.instance));
+        t.spend.retain(|s| clean(&s.teammate) && clean(&s.name) && clean(&s.instance) && s.usd.is_finite());
+        // The largest bills are kept: the owner most needs them.
+        t.spend.sort_by(|x, y| y.usd.total_cmp(&x.usd));
+        t.spend.truncate(presence::MAX_SPEND);
     }
     let size = |a: &Announcement| serde_json::to_vec(a).map_or(usize::MAX, |j| j.len());
     while size(a) > MAX_JSON {
-        let dropped = if let Some(i) = a.instances.iter_mut().filter(|i| !i.models.is_empty()).max_by_key(|i| i.models.len()) {
+        // Teammate spend first, the smallest bill first (sorted above): it
+        // is for show, where models, directories and sessions route work.
+        let dropped = if let Some(t) = a.teammates.as_mut().filter(|t| !t.spend.is_empty()) {
+            t.spend.pop().is_some()
+        } else if let Some(i) = a.instances.iter_mut().filter(|i| !i.models.is_empty()).max_by_key(|i| i.models.len()) {
             i.models.pop().is_some()
         } else if a.directories.pop().is_some() {
             true
         } else if !a.sessions.is_empty() {
             a.sessions.remove(0);
-            true
-        } else if let Some(t) = a.teammates.as_mut().filter(|t| !t.spend.is_empty()) {
-            // The smallest bill goes first: the owner most needs the largest.
-            let least = t.spend.iter().enumerate().min_by(|x, y| x.1.usd.total_cmp(&y.1.usd)).map_or(0, |(i, _)| i);
-            t.spend.remove(least);
             true
         } else {
             a.repositories.pop().is_some() || a.capacity.take().is_some()
@@ -1061,6 +1063,24 @@ mod tests {
         small.directories = vec!["/work/a".into()];
         fit(&mut small);
         assert_eq!((small.instances[0].models.len(), small.directories.len()), (3, 1), "a record within its bounds keeps everything");
+    }
+
+    /// R-CLU-24: teammate spend is cut to its count keeping the largest
+    /// bills, and is the first to go when the record is too long — before
+    /// the models that route work.
+    #[test]
+    fn r_clu_24_teammate_spend_keeps_the_largest_bills_and_goes_before_models() {
+        let row = |i: usize| presence::TeammateSpend { teammate: format!("{i:064x}"), name: format!("person {i}"), instance: "work-api".into(), sessions: 1, tokens: 1, generated: 1, usd: i as f64, unpriced: false };
+        let mut a = record();
+        a.instances = vec![instance("anthropic", 20)];
+        a.teammates = Some(presence::Teammates { spend: (0..100).map(row).chain([presence::TeammateSpend { name: "bad\u{1b}".into(), usd: 1e9, ..row(0) }]).collect(), ..presence::Teammates::default() });
+        a.directories = (0..64).map(|i| format!("/work/{}/{i}", "d".repeat(100))).collect();
+        fit(&mut a);
+        a.check().unwrap();
+        let spend = &a.teammates.as_ref().unwrap().spend;
+        assert!(spend.len() < presence::MAX_SPEND, "spend went first: {}", spend.len());
+        assert!(spend.iter().all(|s| s.usd >= 99.0 - presence::MAX_SPEND as f64 && !s.name.contains('\u{1b}')), "the largest kept, the refused name left out");
+        assert_eq!(a.instances[0].models.len(), 20, "models are kept while spend can go");
     }
 
     /// R-ALLOC-1: 64 repositories, the most models and a capacity fit in

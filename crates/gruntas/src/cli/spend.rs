@@ -23,7 +23,8 @@ pub(super) fn budget(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     // This machine is its owner's: a device is a person's, so whoever reads
     // its ledger here is the owner.
     let rows = spend::totals(spend::seen_by(&turns, Reader::Owner));
-    let total: f64 = rows.iter().map(|r| r.usd).sum();
+    // Folded from 0.0: an empty sum is -0.0, which JSON would print.
+    let total = rows.iter().fold(0.0, |a, r| a + r.usd);
     let unpriced = rows.iter().any(|r| r.unpriced);
     if ctx.format != Format::Human {
         return ctx.emit(&json!({ "teammates": rows, "totalUsd": total, "unpriced": unpriced }).to_string());
@@ -46,8 +47,9 @@ pub(super) fn budget(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 }
 
 /// One row as `gruntas machines` shows it under a shared machine.
+#[cfg(unix)]
 pub(super) fn line(r: &TeammateSpend) -> String {
-    format!("teammate {} on {}: {}, {} tokens, {}", r.name, r.instance, sessions(r.sessions), grouped(r.tokens), cost(r))
+    format!("teammate {} on {}: {}, {} tokens, {}", printable(&r.name), printable(&r.instance), sessions(r.sessions), grouped(r.tokens), cost(r))
 }
 
 fn sessions(n: u32) -> String {
@@ -71,7 +73,7 @@ fn grouped(n: i64) -> String {
     let digits = n.unsigned_abs().to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -93,6 +95,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn an_unpriced_row_says_its_cost_is_a_floor() {
         let r = TeammateSpend { name: "Dana".into(), instance: "gw".into(), sessions: 1, tokens: 1200, usd: 0.5, unpriced: true, ..TeammateSpend::default() };
         assert_eq!(line(&r), "teammate Dana on gw: 1 session, 1,200 tokens, at least $0.50");
