@@ -580,3 +580,76 @@ fn bc02_b_starts_only_as_the_kind_it_binds() {
     let kit = NewDevice { kind: Kind::Recovery, ..s.b.clone() };
     assert!(PairB::start(Binding { b_kind: Kind::Recovery, ..binding(&s) }, PairingCode::generate(), kit).is_err());
 }
+
+// ------------------------------------------------- kind 2, a workspace invite
+
+const ADMIN: &str = "usr_admin";
+const DANA: &str = "usr_dana";
+const WS: &str = "ws_acme";
+
+fn member(root: [u8; 32]) -> gruntas_core::pairing::Member {
+    gruntas_core::pairing::Member { workspace: WS.into(), invitee: DANA.into(), root }
+}
+
+fn member_binding(s: &Sides) -> Binding {
+    Binding { kind: PeerKind::WorkspaceMember, user_id: ADMIN.into(), a_device: s.a_device, b_device: s.b.id(), b_kind: Kind::Device }
+}
+
+/// The admin's side to B's confirmation and B's to the reply, with B
+/// claiming `claimed` as its root in the hello and binding `bound`.
+fn invite_run(s: &Sides, bound: gruntas_core::pairing::Member, tamper_root: Option<[u8; 32]>) -> Result<(Paired, Vec<u8>), ()> {
+    let a = PairA::invite(WS, ADMIN, DANA, s.a_device).unwrap();
+    let (b, mut hello) = PairB::join_workspace(member_binding(s), bound, typed(&a), s.b.clone()).unwrap();
+    if let Some(r) = tamper_root {
+        hello[18..50].copy_from_slice(&r);
+    }
+    let (a, spake) = a.receive_hello(&hello).map_err(|_| ())?;
+    let (b, confirm) = b.receive_spake(&spake).map_err(|_| ())?;
+    let a = a.receive_confirm(&confirm).map_err(|_| ())?;
+    let (a, reply) = a.approve(PAYLOAD).map_err(|_| ())?;
+    let received = b.receive_reply(&reply).map_err(|_| ())?;
+    assert_eq!(received.member().unwrap().workspace, WS);
+    let (payload, ack) = received.acknowledge();
+    Ok((a.receive_ack(&ack).map_err(|_| ())?, payload.to_vec()))
+}
+
+#[test]
+fn cl02_a_workspace_invite_binds_the_workspace_both_people_and_the_joiners_root() {
+    let s = sides();
+    let (paired, payload) = invite_run(&s, member([7; 32]), None).unwrap();
+    assert_eq!(payload, PAYLOAD);
+    assert_eq!(paired.binding().kind, PeerKind::WorkspaceMember);
+    assert_eq!(paired.member(), Some(&member([7; 32])), "A learns the root B's MAC covered");
+}
+
+#[test]
+fn cl02_a_root_swapped_in_the_hello_fails() {
+    // A registry that serves the admin another device list holding B's
+    // keys must also change the root the hello names: the keys then differ.
+    let s = sides();
+    assert!(invite_run(&s, member([7; 32]), Some([8; 32])).is_err());
+}
+
+#[test]
+fn cl02_another_workspace_or_invitee_fails() {
+    let s = sides();
+    for other in [
+        gruntas_core::pairing::Member { workspace: "ws_other".into(), invitee: DANA.into(), root: [7; 32] },
+        gruntas_core::pairing::Member { workspace: WS.into(), invitee: "usr_eve".into(), root: [7; 32] },
+    ] {
+        assert!(invite_run(&s, other, None).is_err());
+    }
+}
+
+#[test]
+fn cl02_a_device_pairing_and_a_workspace_invite_never_cross() {
+    let s = sides();
+    // B joins a workspace against a device pairing's code, and the reverse.
+    let a = PairA::new(PeerKind::SamePersonDevice, ADMIN, s.a_device).unwrap();
+    let (_, hello) = PairB::join_workspace(member_binding(&s), member([7; 32]), typed(&a), s.b.clone()).unwrap();
+    assert!(a.receive_hello(&hello).is_err(), "a kind 2 hello is longer than kind 1's");
+    let a = PairA::invite(WS, ADMIN, DANA, s.a_device).unwrap();
+    let (_, hello) = PairB::start(binding(&s), typed(&a), s.b.clone()).unwrap();
+    assert!(a.receive_hello(&hello).is_err());
+    assert!(PairA::new(PeerKind::WorkspaceMember, ADMIN, s.a_device).is_err(), "kind 2 opens by PairA::invite");
+}

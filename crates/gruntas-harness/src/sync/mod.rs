@@ -29,6 +29,7 @@ pub mod list_outbox;
 pub mod lists;
 pub mod load;
 pub mod mdns;
+pub mod people;
 pub mod placement;
 pub mod plans;
 pub mod records;

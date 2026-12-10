@@ -14,49 +14,337 @@
 //! `presence::Teammates`, whose shared vectors are
 //! `crates/gruntas-core/tests/fixtures/people_list_vectors.json`.
 
-/// CL02 — Join a workspace once by a code from an admin.
+/// CL02 — Join a workspace once by a code from an admin. Two people on
+/// one stand-in — Maya, the workspace's owner, and Dana with two machines
+/// — and Eve, a member who has not joined, each device with its own home,
+/// driven through `gruntas_harness::sync::people`.
 mod cl02 {
+    use gruntas_api::sync::ListPost;
+    use gruntas_api::Client;
+    use gruntas_client::device_chain::{Chain, Change as DeviceChange, Kind, Subject};
+    use gruntas_client::e2e::{hex, DeviceKey, DeviceSigner, SigningKey};
+    use gruntas_client::pairing::PairingCode;
+    use gruntas_client::people_list::{Change, Person, Signer, STALE_AFTER};
+    use gruntas_client::user_key::UserKeys;
+    use gruntas_harness::sync::people::{self, Me, State, Timing};
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicI64, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    const T: u64 = 1_790_000_000;
+    const DAY: u64 = 24 * 60 * 60;
+
+    fn fast() -> Timing {
+        Timing { poll: Duration::from_millis(20), wait: Duration::from_secs(20) }
+    }
+
+    /// One machine of a person: its keys, its client and its home.
+    struct Device {
+        api: Client,
+        device: DeviceKey,
+        signing: SigningKey,
+        home: PathBuf,
+    }
+
+    /// A person: their device list, user keys and machines.
+    struct Who {
+        chain: Chain,
+        keys: UserKeys,
+        user: String,
+        name: &'static str,
+        email: String,
+        devices: Vec<Device>,
+    }
+
+    impl Who {
+        fn me(&self, i: usize) -> Me<'_> {
+            let d = &self.devices[i];
+            Me { api: &d.api, chain: &self.chain, epoch: 1, device: d.device.id(), signing: &d.signing, keys: &self.keys, user: self.user.clone(), name: self.name.into(), home: &d.home }
+        }
+    }
+
+    struct World {
+        _registry: gruntas_devregistry::Running,
+        url: String,
+        shift: Arc<AtomicI64>,
+        ws: String,
+        maya: Who,
+        dana: Who,
+        eve: Who,
+        root: PathBuf,
+    }
+
+    impl Drop for World {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn subject(name: &str, d: &DeviceKey, s: &SigningKey) -> Subject {
+        Subject { kind: Kind::Device, name: name.into(), os: "linux".into(), device: d.public(), signing: s.public() }
+    }
+
+    fn signed(url: &str, token: &str, d: &DeviceKey, s: &SigningKey) -> Client {
+        let own = SigningKey::from_secret(&*s.secret_bytes()).unwrap();
+        Client::new(url, token).signed_by(DeviceSigner::new(d.id(), own).shared())
+    }
+
+    /// A person with machines `names` on the stand-in at `url`.
+    fn person(url: &str, root: &std::path::Path, name: &'static str, names: &[&str]) -> Who {
+        let keys: Vec<(DeviceKey, SigningKey)> = names.iter().map(|_| (DeviceKey::generate(), SigningKey::generate())).collect();
+        let token = |m: &str| format!("krowk_sk_cl02{name}#{m}");
+        let (chain, start) = Chain::start(subject(names[0], &keys[0].0, &keys[0].1), &keys[0].1, None, T).unwrap();
+        let entries = |b: &[gruntas_client::device_chain::SignedEntry]| b.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect();
+        let first = signed(url, &token(names[0]), &keys[0].0, &keys[0].1);
+        let init = ListPost { entries: entries(&start.entries), links: Vec::new(), wraps: vec![(keys[0].0.id().to_string(), hex(&start.newest.wrap_to(&keys[0].0.public()).unwrap()))], start_over: false };
+        first.init_device_list(&init).unwrap();
+        let (mut chain, mut newest) = (chain, start.newest.clone());
+        for (i, n) in names.iter().enumerate().skip(1) {
+            let (next, added) = chain.batch(&newest, vec![DeviceChange::Add(subject(n, &keys[i].0, &keys[i].1))], keys[0].0.id(), &keys[0].1, T + i as u64).unwrap();
+            let post = ListPost { entries: entries(&added.entries), links: Vec::new(), wraps: vec![(keys[i].0.id().to_string(), hex(&added.newest.wrap_to(&keys[i].0.public()).unwrap()))], start_over: false };
+            first.append_device_list(&post).unwrap();
+            signed(url, &token(n), &keys[i].0, &keys[i].1).claim_key_device().unwrap();
+            (chain, newest) = (next, added.newest);
+        }
+        let key = first.verify_key().unwrap();
+        let devices = names
+            .iter()
+            .zip(keys)
+            .map(|(n, (d, s))| {
+                let home = root.join(format!("{name}-{n}"));
+                std::fs::create_dir_all(&home).unwrap();
+                Device { api: signed(url, &token(n), &d, &s), device: d, signing: s, home }
+            })
+            .collect();
+        Who { chain, keys: UserKeys::new(newest, []).unwrap(), user: key.user_id, name, email: key.email, devices }
+    }
+
+    fn world(test: &str) -> World {
+        let shift = Arc::new(AtomicI64::new(0));
+        let config = gruntas_devregistry::Config { clock: Some(gruntas_devregistry::shifted_clock(shift.clone())), ..Default::default() };
+        let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), config).unwrap();
+        let url = format!("{}/v1", registry.url());
+        let root = std::env::temp_dir().join(format!("gruntas-cl02-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let maya = person(&url, &root, "maya", &["desk"]);
+        let dana = person(&url, &root, "dana", &["laptop", "rig"]);
+        let eve = person(&url, &root, "eve", &["box"]);
+        // Maya's key derives the workspace, so she owns it; Dana and Eve
+        // are members by her invitation, the registry's word alone.
+        let ws = maya.devices[0].api.verify_key().unwrap().workspace;
+        for who in [&dana, &eve] {
+            maya.devices[0].api.invite_member(&ws, &who.email).unwrap();
+        }
+        World { _registry: registry, url, shift, ws, maya, dana, eve, root }
+    }
+
+    impl World {
+        /// Maya's desk opens the workspace: entry 0.
+        fn started(&self) {
+            assert!(matches!(people::open(&self.maya.me(0), &self.ws, "owner", T).unwrap(), State::Pinned(_)));
+        }
+
+        fn member(&self, who: &Who) -> gruntas_api::clusters::Member {
+            self.maya.devices[0].api.members(&self.ws).unwrap().into_iter().find(|m| m.user_id == who.user).unwrap()
+        }
+
+        /// Maya invites `who`, whose device `i` types `typed(code)`: both
+        /// sides' results.
+        fn invite_join(&self, who: &Who, i: usize, typed: impl FnOnce(&str) -> String + Send) -> (Result<gruntas_client::people_list::PeopleList, people::Refused>, Result<people::Joined, people::Refused>) {
+            let member = self.member(who);
+            let (tx, rx) = std::sync::mpsc::channel::<String>();
+            std::thread::scope(|s| {
+                let admin = s.spawn(|| people::invite(&self.maya.me(0), &self.ws, &member, |c| tx.send(c.to_string()).unwrap(), &fast(), T + 10));
+                let shown = rx.recv().unwrap();
+                let code = PairingCode::parse(&typed(&shown)).unwrap();
+                let joined = people::join(&who.me(i), code, None, &fast());
+                (admin.join().unwrap(), joined)
+            })
+        }
+
+        fn head(&self, who: &Who, i: usize) -> State {
+            people::read(&who.me(i), &self.ws).unwrap()
+        }
+    }
+
+    fn pinned(s: &State) -> &gruntas_client::people_list::PeopleList {
+        match s {
+            State::Pinned(l) => l,
+            other => panic!("not pinned: {other:?}"),
+        }
+    }
+
+    /// The stand-in, playing a hostile registry, puts `e` at the end of
+    /// the workspace's list unverified.
+    fn inject(url: &str, ws: &str, e: &gruntas_client::people_list::SignedEntry) {
+        let addr = url.trim_start_matches("http://").trim_end_matches("/v1");
+        let body = format!(r#"{{"bytes":"{}","signature":"{}"}}"#, hex(&e.bytes), hex(&e.signature));
+        let mut conn = std::net::TcpStream::connect(addr).unwrap();
+        write!(conn, "POST /_people_list/inject?ws={ws} HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        let mut answer = String::new();
+        conn.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    }
+
     #[test]
-    #[ignore = "pending CL02: join a workspace once by a code from an admin"]
     fn cl02_two_people_on_the_stand_in_invite_then_join_and_both_pin_the_same_head() {
-        unimplemented!("CL02");
+        let w = world("join");
+        w.started();
+        let (admin, joined) = w.invite_join(&w.dana, 0, |c| c.to_lowercase().replace('-', " "));
+        let (admin, joined) = (admin.unwrap(), joined.unwrap());
+        assert_eq!(joined.workspace, w.ws);
+        assert_eq!(admin.head(), joined.list.head(), "the admin's add entry is the head the joiner pinned");
+        assert_eq!(people::local_pin(&w.maya.devices[0].home, &w.ws), Some(admin.head()));
+        assert_eq!(people::local_pin(&w.dana.devices[0].home, &w.ws), Some(admin.head()));
+        let l = pinned(&w.head(&w.dana, 0)).clone();
+        let dana = l.person(&w.dana.chain.root()).unwrap();
+        assert_eq!((dana.user.as_str(), l.is_admin(&dana.root)), (w.dana.user.as_str(), false), "a member, not an admin");
+        assert!(l.is_admin(&w.maya.chain.root()));
+        // The copy both read.
+        let code = PairingCode::parse("K7Q2M9XD").unwrap();
+        assert_eq!(people::invite_line("Dana", &code, "Acme"), "Tell Dana this code: K7Q2-M9XD (10 minutes). Admins of Acme decide who's on this list.");
+        assert_eq!(people::joined_lines("Acme", Some(4))[0], "You're in Acme. Your agents can now use 4 teammates' machines when yours are busy.");
     }
 
     #[test]
-    #[ignore = "pending CL02: join a workspace once by a code from an admin"]
     fn cl02_the_invitees_second_device_pins_the_same_head_with_no_code() {
-        unimplemented!("CL02");
+        let w = world("second");
+        w.started();
+        let (admin, joined) = w.invite_join(&w.dana, 0, str::to_owned);
+        joined.unwrap();
+        assert_eq!(people::local_pin(&w.dana.devices[1].home, &w.ws), None, "the rig never saw the code");
+        let l = pinned(&w.head(&w.dana, 1)).clone();
+        assert_eq!(l.head(), admin.unwrap().head(), "the rig pins the head the laptop recorded in Dana's sealed state");
+        assert_eq!(people::local_pin(&w.dana.devices[1].home, &w.ws), Some(l.head()));
+    }
+
+    /// The stand-in serves an entry `forge` makes onto the list with Dana
+    /// on it: every reader refuses the list, and nobody unpinned is handed
+    /// one.
+    fn injected_is_refused(test: &str, forge: impl Fn(&World, &gruntas_client::people_list::PeopleList) -> gruntas_client::people_list::SignedEntry) {
+        let w = world(test);
+        w.started();
+        w.invite_join(&w.dana, 0, str::to_owned).1.unwrap();
+        let l = pinned(&w.head(&w.maya, 0)).clone();
+        let e = forge(&w, &l);
+        // The registry's own write path refuses it, as the clients would.
+        let refused = w.eve.devices[0].api.append_people(&w.ws, &[(&e.bytes[..], &e.signature[..])]).unwrap_err();
+        assert_eq!(refused.code(), "people_list_refused");
+        inject(&w.url, &w.ws, &e);
+        for (who, d) in [(&w.maya, 0), (&w.dana, 0), (&w.dana, 1)] {
+            let refused = people::read(&who.me(d), &w.ws).unwrap_err();
+            assert_eq!(refused.code, "people_list_refused", "{} {d}: {refused}", who.name);
+            assert!(refused.message.contains("not an admin") || refused.message.contains("owner"), "{refused}");
+        }
+        assert_eq!(people::read(&w.eve.me(0), &w.ws).unwrap(), State::NotJoined);
+    }
+
+    fn by(who: &Who) -> Signer {
+        Signer { root: who.chain.root(), device_seq: who.chain.head().seq, device: who.devices[0].device.id() }
     }
 
     #[test]
-    #[ignore = "pending CL02: join a workspace once by a code from an admin"]
     fn cl02_a_registry_injected_person_or_admin_entry_is_refused_by_every_reader() {
-        unimplemented!("CL02");
+        // Eve's device signs her own add.
+        injected_is_refused("inject-person", |w, l| {
+            let eve = Person { root: w.eve.chain.root(), epoch: 1, device_seq: w.eve.chain.head().seq, user: w.eve.user.clone(), name: "Eve".into() };
+            l.next_entry(Change::Add(eve), by(&w.eve), T + 20).sign(&w.eve.devices[0].signing).unwrap()
+        });
+        // Dana's laptop makes Dana an admin.
+        injected_is_refused("inject-admin", |w, l| {
+            l.next_entry(Change::AdminOn(w.dana.chain.root()), by(&w.dana), T + 20).sign(&w.dana.devices[0].signing).unwrap()
+        });
     }
 
     #[test]
-    #[ignore = "pending CL02: join a workspace once by a code from an admin"]
     fn cl02_entry_0_lists_only_its_signer_and_other_existing_members_read_not_joined_yet() {
-        unimplemented!("CL02");
+        let w = world("entry0");
+        // A member's device opening a workspace with no list starts nothing.
+        assert_eq!(people::open(&w.dana.me(0), &w.ws, "member", T).unwrap(), State::NoList);
+        w.started();
+        let l = pinned(&w.head(&w.maya, 0)).clone();
+        assert_eq!(l.head().seq, 0);
+        assert_eq!(l.people().len(), 1, "entry 0 names only its signer");
+        assert_eq!((l.people()[0].root, l.owner(), l.is_admin(&w.maya.chain.root())), (w.maya.chain.root(), &w.maya.chain.root(), true));
+        // Opening again starts nothing more.
+        assert_eq!(pinned(&people::open(&w.maya.me(0), &w.ws, "owner", T + 1).unwrap()).head(), l.head());
+        // Dana and Eve, members by the registry's word, read as not joined.
+        assert_eq!(people::read(&w.dana.me(0), &w.ws).unwrap(), State::NotJoined);
+        let rows = people::rows(Some(&l), &w.maya.devices[0].api.members(&w.ws).unwrap());
+        let not_joined: Vec<_> = rows.iter().filter(|r| !r.joined).map(|r| r.user.clone()).collect();
+        assert_eq!(not_joined, vec![w.dana.user.clone(), w.eve.user.clone()]);
+        assert!(rows.iter().any(|r| r.user == w.maya.user && r.joined && r.owner && r.admin));
+        // Their own machines' work is untouched: only teammates' is refused.
+        assert!(people::admit_teammates(&State::NotJoined, T, "laptop", "Acme").is_err());
     }
 
     #[test]
-    #[ignore = "pending CL02: join a workspace once by a code from an admin"]
     fn cl02_a_wrong_or_expired_code_or_a_second_attempt_leaves_the_pairing_dead() {
-        unimplemented!("CL02");
+        let w = world("dead");
+        w.started();
+        // Wrong: one guess, then both sides fail and the invite is gone.
+        let (admin, joined) = w.invite_join(&w.dana, 0, |c| if c.starts_with('2') { "3333-3333".into() } else { "2222-2222".into() });
+        assert_eq!(admin.unwrap_err().code, "pairing_failed");
+        assert_eq!(joined.unwrap_err().code, "pairing_failed");
+        // A second attempt with the right code finds nothing to join.
+        assert_eq!(people::join(&w.dana.me(1), PairingCode::parse("2222-2222").unwrap(), None, &fast()).unwrap_err().code, "no_invite");
+        assert_eq!(people::read(&w.dana.me(0), &w.ws).unwrap(), State::NotJoined);
+        // Expired: ten minutes pass before Dana types it.
+        let member = w.member(&w.dana);
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let slow = Timing { poll: Duration::from_millis(20), wait: Duration::from_secs(3) };
+        std::thread::scope(|s| {
+            let admin = s.spawn(|| people::invite(&w.maya.me(0), &w.ws, &member, |c| tx.send(c.to_string()).unwrap(), &slow, T + 30));
+            let shown = rx.recv().unwrap();
+            w.shift.store(11 * 60 * 1000, Ordering::SeqCst);
+            let late = people::join(&w.dana.me(0), PairingCode::parse(&shown).unwrap(), None, &fast());
+            assert_eq!(late.unwrap_err().code, "no_invite");
+            assert_eq!(admin.join().unwrap().unwrap_err().code, "pairing_failed");
+        });
+        assert_eq!(pinned(&w.head(&w.maya, 0)).people().len(), 1, "nobody was added");
     }
 
     #[test]
-    #[ignore = "pending CL02: join a workspace once by a code from an admin"]
     fn cl02_a_list_head_7_days_stale_on_a_test_clock_refuses_teammates_work_with_the_staleness_line_and_a_re_sign_restores_it()
      {
-        unimplemented!("CL02");
+        let w = world("stale");
+        w.started();
+        w.invite_join(&w.dana, 0, str::to_owned).1.unwrap();
+        let fresh = w.head(&w.dana, 0);
+        assert_eq!(people::admit_teammates(&fresh, T + DAY, "laptop", "Acme"), Ok(()));
+        let late = T + 10 + STALE_AFTER + 1;
+        assert_eq!(
+            people::admit_teammates(&fresh, late, "laptop", "Acme"),
+            Err("laptop hasn't heard from Acme's people list in 7 days. It's taking only your work until it does.".into())
+        );
+        // Not due yet three days in; due after; the re-sign restores it.
+        assert!(!people::refresh_if_due(&w.maya.me(0), &w.ws, T + 2 * DAY).unwrap());
+        assert!(!people::refresh_if_due(&w.dana.me(0), &w.ws, late).unwrap(), "only an admin re-signs");
+        assert!(people::refresh_if_due(&w.maya.me(0), &w.ws, late).unwrap());
+        let resigned = w.head(&w.dana, 0);
+        assert_eq!(pinned(&resigned).head().seq, pinned(&fresh).head().seq + 1);
+        assert_eq!(people::admit_teammates(&resigned, late, "laptop", "Acme"), Ok(()));
     }
 
     #[test]
-    #[ignore = "pending CL02: join a workspace once by a code from an admin"]
     fn cl02_gruntas_invite_is_refused_unattended_and_for_a_non_admin() {
-        unimplemented!("CL02");
+        let w = world("mcp");
+        w.started();
+        w.invite_join(&w.dana, 0, str::to_owned).1.unwrap();
+        let state = |who: &Who| w.head(who, 0);
+        let refused = people::may_invite(false, &state(&w.maya), &w.maya.chain.root()).unwrap_err();
+        assert_eq!(refused.code, "unattended");
+        let refused = people::may_invite(true, &state(&w.dana), &w.dana.chain.root()).unwrap_err();
+        assert_eq!(refused.code, "not_an_admin");
+        assert_eq!(people::may_invite(true, &State::NotJoined, &w.eve.chain.root()).unwrap_err().code, "not_joined");
+        assert_eq!(people::may_invite(true, &state(&w.maya), &w.maya.chain.root()), Ok(()));
+        // And the invite itself refuses Dana, whatever asks.
+        let eve = w.member(&w.eve);
+        let r = people::invite(&w.dana.me(0), &w.ws, &eve, |_| panic!("no code for a non-admin"), &fast(), T + 40);
+        assert_eq!(r.unwrap_err().code, "not_an_admin");
     }
 }
 

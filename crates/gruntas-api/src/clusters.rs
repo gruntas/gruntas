@@ -26,10 +26,26 @@
 //!   clusters is `402 named_clusters_need_business`.
 //!
 //! `Signed` is `{"bytes", "signature"}`, both hex.
+//!
+//! Joining the list by an admin's code (R-CLU-2) adds the registry's side
+//! of it — membership, which protects no key, and the mailbox the two
+//! people's devices pair through:
+//!
+//! - `GET  /v1/workspaces/{ws}/members` → `{"members": [Member]}`
+//! - `POST /v1/workspaces/{ws}/invitations` `{"email"}` → `{"member"}`,
+//!   by the owner or an admin (`403 not_an_admin`)
+//! - `GET  /v1/workspaces/{ws}/device_lists/{user}` → a member's device
+//!   list, shaped as the person's own read of theirs
+//! - `POST /v1/workspaces/{ws}/invite_pairing` `{"invitee"}` → the
+//!   pairing, by the owner or an admin; one live per invitee
+//! - `GET  /v1/invite_pairings` → `{"invites": [Invite]}`, open ones
+//!   waiting for the caller
+//! - `GET | DELETE /v1/invite_pairings/{id}`, `PUT …/{id}/{step}`: the
+//!   device pairing's steps and states, each call signed by a device
 
 use crate::client::{Client, hex};
 use crate::error::Error;
-use crate::sync::hex_bytes;
+use crate::sync::{DeviceList, Pairing, PairingDevice, PairingStep, hex_bytes, nullable};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -70,6 +86,50 @@ pub struct Named {
 struct NamedList {
     #[serde(default)]
     clusters: Vec<Named>,
+}
+
+/// A workspace member as the registry says: its word, which proves nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Member {
+    /// The person, once one has signed in with the email.
+    #[serde(default, deserialize_with = "nullable")]
+    pub user_id: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub email: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub name: String,
+    /// `owner`, `admin` or `member`.
+    #[serde(default, deserialize_with = "nullable")]
+    pub role: String,
+}
+
+/// An invite pairing waiting for this person to join it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Invite {
+    pub id: String,
+    pub workspace: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub workspace_name: String,
+    /// The inviting admin's user id.
+    pub inviter: String,
+    pub initiator_device: PairingDevice,
+}
+
+#[derive(Deserialize)]
+struct Members {
+    #[serde(default)]
+    members: Vec<Member>,
+}
+
+#[derive(Deserialize)]
+struct MemberAnswer {
+    member: Member,
+}
+
+#[derive(Deserialize)]
+struct Invites {
+    #[serde(default)]
+    invites: Vec<Invite>,
 }
 
 #[derive(Deserialize)]
@@ -138,5 +198,52 @@ impl Client {
         let (a, _): (Revision, u16) =
             self.call_as_device("PUT", &path(ws, "cluster_records"), Some(body), 1, None)?;
         Ok(a.revision)
+    }
+
+    pub fn members(&self, ws: &str) -> Result<Vec<Member>, Error> {
+        Ok(self.get_as_device::<Members>(&path(ws, "members"))?.members)
+    }
+
+    /// Makes `email` a member, as the dashboard's invite does. Sent once.
+    pub fn invite_member(&self, ws: &str, email: &str) -> Result<Member, Error> {
+        let (a, _): (MemberAnswer, u16) =
+            self.call_as_device("POST", &path(ws, "invitations"), Some(json!({ "email": email })), 1, None)?;
+        Ok(a.member)
+    }
+
+    /// A co-member's whole device list, the registry's word until verified.
+    pub fn member_device_list(&self, ws: &str, user: &str) -> Result<DeviceList, Error> {
+        self.get_as_device(&path(ws, &format!("device_lists/{}", crate::client::slug_path(user))))
+    }
+
+    /// Opens an invite pairing for `invitee` from this admin's device. Once.
+    pub fn open_invite_pairing(&self, ws: &str, invitee: &str) -> Result<Pairing, Error> {
+        let (p, _): (Pairing, u16) =
+            self.call_as_device("POST", &path(ws, "invite_pairing"), Some(json!({ "invitee": invitee })), 1, None)?;
+        Ok(p)
+    }
+
+    /// The invite pairings waiting for this person to join.
+    pub fn invite_pairings(&self) -> Result<Vec<Invite>, Error> {
+        Ok(self.get_as_device::<Invites>("/invite_pairings")?.invites)
+    }
+
+    pub fn show_invite_pairing(&self, id: &str) -> Result<Pairing, Error> {
+        self.get_as_device(&format!("/invite_pairings/{}", crate::client::slug_path(id)))
+    }
+
+    /// One step, sent once and never retried, as `pairing_step`.
+    pub fn invite_pairing_step(&self, id: &str, step: PairingStep, message: &[u8]) -> Result<Pairing, Error> {
+        let (route, field) = step.route();
+        let body = Some(json!({ "pairing": { field: hex(message) } }));
+        let (p, _): (Pairing, u16) =
+            self.call_as_device("PUT", &format!("/invite_pairings/{}/{route}", crate::client::slug_path(id)), body, 1, None)?;
+        Ok(p)
+    }
+
+    /// Ends an invite pairing for good.
+    pub fn end_invite_pairing(&self, id: &str) -> Result<(), Error> {
+        let url = format!("{}/invite_pairings/{}", self.base_url, crate::client::slug_path(id));
+        self.request_signed("DELETE", &url, None, 1, None, Some(self.device_signer()?)).map(|_| ())
     }
 }

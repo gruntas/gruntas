@@ -100,6 +100,7 @@ pub mod session_record;
 pub mod status;
 pub mod store;
 pub mod user_key;
+pub mod workspace_invite;
 
 /// A secret the caller holds for a moment — the kit's words — wiped on drop.
 pub use zeroize::Zeroizing;

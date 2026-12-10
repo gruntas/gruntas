@@ -49,6 +49,8 @@ const MOST_BYTES: usize = 4096;
 pub struct Workspace {
     pub people: Vec<Signed>,
     pub records: Vec<Signed>,
+    /// Its members and their roles (`invites.rs`).
+    pub members: Vec<crate::invites::Member>,
 }
 
 /// Bytes and the signature beside them, as stored.
@@ -113,6 +115,12 @@ pub fn route(a: &App, req: &mut Req, m: &str, ws: &str, rest: &[&str]) -> Resp {
         ("PUT", ["cluster_records"]) => {
             crate::sync::signed(a, req, |a, req, _| put_record(a, req, ws))
         }
+        // Who is a member, an invitation, a co-member's device list and
+        // the invite pairing (`invites.rs`, R-CLU-2).
+        (_, ["members"]) if get => crate::sync::signed(a, req, |a, req, _| crate::invites::members(a, req, ws)),
+        ("POST", ["invitations"]) => crate::sync::signed(a, req, |a, req, _| crate::invites::invite(a, req, ws)),
+        (_, ["device_lists", user]) if get => crate::sync::signed(a, req, |a, req, _| crate::invites::device_list(a, req, ws, user)),
+        ("POST", ["invite_pairing"]) => crate::sync::signed(a, req, |a, req, by| crate::invites::open(a, req, ws, by)),
         _ => crate::errors::error(
             404,
             "no_such_endpoint",
@@ -271,6 +279,22 @@ pub fn put_record(app: &App, req: &mut Req, ws: &str) -> Resp {
             200,
             &Json::map([("revision", Json::Int(r.revision as i64))]),
         ))
+    };
+    run().unwrap_or_else(|r| r)
+}
+
+/// `POST /_people_list/inject?ws=W` `{bytes, signature}`: the stand-in
+/// playing a hostile registry, for a test — the entry is put at the end of
+/// `W`'s list as it came, verified by nothing, and served from then on.
+/// Stand-in only.
+pub fn inject(app: &App, req: &mut Req) -> Resp {
+    let mut run = || -> Result<Resp, Resp> {
+        let ws = req.query_get("ws");
+        let given = Signed::of(&body(req)?)?;
+        let mut s = app.lock();
+        let w = s.sync.workspaces.entry(ws).or_default();
+        w.people.push(given);
+        Ok(Resp::json(200, &Json::map([("head", head_of(&w.people))])))
     };
     run().unwrap_or_else(|r| r)
 }

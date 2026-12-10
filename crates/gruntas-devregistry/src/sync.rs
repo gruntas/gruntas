@@ -252,6 +252,8 @@ pub struct SyncStore {
     pub pairing_requests: HashMap<String, crate::pairing_requests::PairingRequest>,
     /// Workspace id → its people list and cluster records (`clusters`).
     pub workspaces: crate::clusters::Workspaces,
+    /// Id → a workspace invite's pairing (`invites.rs`).
+    pub invites: crate::invites::Invites,
 }
 
 /// A command as the registry keeps it: the two devices, the bytes sealed to

@@ -42,15 +42,15 @@ use crate::store::{App, generate_slug, hex, rfc3339_nano};
 use crate::sync::{burst, caller, unhex};
 use jiff::{SignedDuration, Timestamp};
 
-const LIFETIME: SignedDuration = SignedDuration::from_mins(10);
+pub(crate) const LIFETIME: SignedDuration = SignedDuration::from_mins(10);
 /// How long an ended pairing stays, so a late poll hears 410 rather than 404.
-const GRACE: SignedDuration = SignedDuration::from_hours(1);
+pub(crate) const GRACE: SignedDuration = SignedDuration::from_hours(1);
 const POLL_INTERVAL: i64 = 2;
 /// Pairing::MAX_*: the caps bound the rows, not the protocol.
-const MAX_MESSAGE_BYTES: usize = 64;
-const MAX_CONFIRMATION_BYTES: usize = 1 << 10;
-const MAX_REPLY_BYTES: usize = 256 << 10;
-const MAX_ACK_BYTES: usize = 256;
+pub(crate) const MAX_MESSAGE_BYTES: usize = 64;
+pub(crate) const MAX_CONFIRMATION_BYTES: usize = 1 << 10;
+pub(crate) const MAX_REPLY_BYTES: usize = 256 << 10;
+pub(crate) const MAX_ACK_BYTES: usize = 256;
 /// The Mini App's published approval key, as JSON: three hex fields.
 const MAX_APPROVAL_KEY_BYTES: usize = 512;
 
@@ -103,7 +103,7 @@ pub struct Pairing {
 }
 
 impl Pairing {
-    fn live(&self) -> bool {
+    pub(crate) fn live(&self) -> bool {
         matches!(self.state, State::Open | State::Confirmed)
     }
 
@@ -112,12 +112,12 @@ impl Pairing {
         self.live() && self.expires_at > now
     }
 
-    fn gone(&self, now: Timestamp) -> bool {
+    pub(crate) fn gone(&self, now: Timestamp) -> bool {
         self.state == State::Dead || self.expires_at <= now
     }
 }
 
-fn serialize(p: &Pairing) -> Json {
+pub(crate) fn serialize(p: &Pairing) -> Json {
     let blob = |b: &Option<Vec<u8>>| b.as_ref().map_or(Json::Null, |b| Json::str(hex(b)));
     Json::map([
         ("id", Json::str(&p.slug)),
@@ -134,7 +134,7 @@ fn serialize(p: &Pairing) -> Json {
     ])
 }
 
-fn gone(slug: &str) -> Resp {
+pub(crate) fn gone(slug: &str) -> Resp {
     error(410, "pairing_gone", &format!("{slug} has ended — run `gruntas machines add` again for a new code"), None)
 }
 
@@ -142,12 +142,12 @@ fn out_of_turn(slug: &str) -> Resp {
     error(409, "pairing_out_of_turn", &format!("that step came out of turn, so {slug} has ended — run `gruntas machines add` again"), None)
 }
 
-fn read_body(req: &mut Req) -> Result<Vec<u8>, Resp> {
+pub(crate) fn read_body(req: &mut Req) -> Result<Vec<u8>, Resp> {
     req.read_body(1 << 20).map_err(|_| error(400, "bad_request", "the body could not be read", None))
 }
 
 /// `pairing[field]`, hex, within its cap.
-fn blob(body: &[u8], field: &str, max: usize) -> Result<Vec<u8>, Resp> {
+pub(crate) fn blob(body: &[u8], field: &str, max: usize) -> Result<Vec<u8>, Resp> {
     let v = crate::json::parse(body).ok_or_else(crate::errors::bad_request)?;
     let pairing = v.get("pairing").map(|m| &m.value).filter(|v| matches!(v, Value::Obj(_))).ok_or_else(|| parameter_missing("pairing"))?;
     let Some(Value::Str(s)) = pairing.get(field).map(|m| &m.value) else { return Err(parameter_missing(field)) };
@@ -352,7 +352,7 @@ pub fn step(app: &App, req: &mut Req, slug: &str, side: Side, field: &'static st
 /// A step from its side, written once: the pairing not ended, the step in
 /// turn — else the pairing is dead. `joiner` is what B's later steps must
 /// come from: the key it joined with, or the Mini App's pairing session.
-fn advance(p: &mut Pairing, now: Timestamp, from_side: bool, field: &'static str, bytes: Vec<u8>, joiner: &str) -> Result<Resp, Resp> {
+pub(crate) fn advance(p: &mut Pairing, now: Timestamp, from_side: bool, field: &'static str, bytes: Vec<u8>, joiner: &str) -> Result<Resp, Resp> {
     let slug = p.slug.clone();
     let slug = slug.as_str();
     // The approval key alone comes after the acknowledgement.
