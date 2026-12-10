@@ -611,7 +611,7 @@ pub fn catalog(version: &str) -> Catalog {
     c.commands.push(Command {
         subcommands: vec![Command {
             args: vec![arg("instance", "The instance, e.g. work-api", true), arg("state", "on or off", true)],
-            ..cmd("share", "gruntas instance share <instance> on|off", "Let teammates' tasks use an API-key or gateway instance, or not — a subscription is never shared")
+            ..cmd("share", "gruntas instance share <instance> on|off", "Let teammates' tasks use an API-key instance, or not")
         }],
         ..cmd("instance", "", "One instance's settings")
     });
@@ -1027,7 +1027,7 @@ fn server_command() -> Command {
             cmd("run", "gruntas server run", "Run it in the foreground, for a supervisor of your own"),
             Command {
                 args: vec![arg("slots", "1 to the agent slots, or default (half, rounded up)", false)],
-                ..cmd("teammate-slots", "gruntas server teammate-slots [N|default]", "The agent slots teammates may use here, across every cluster")
+                ..cmd("teammates", "gruntas server teammates [N|default]", "How many agent slots teammates may use here")
             },
             Command {
                 flags: vec![flag("follow", BOOL, "Keep printing what it writes, until interrupted"), Flag { aliases: vec!["n"], ..with_default(flag("lines", INT, "How many of its last lines"), "200") }],
@@ -1046,7 +1046,7 @@ fn cluster_command() -> Command {
     let person = || arg("person", "Their name or user id on the people list", true);
     Command {
         subcommands: vec![
-            cmd("list", "gruntas cluster [list]", "Each cluster you can use, its machines and how many have room"),
+            cmd("list", "gruntas cluster [list]", "Clusters you can use, and how many machines have room"),
             Command { args: vec![cluster()], ..cmd("show", "gruntas cluster show <cluster>", "A cluster's machines, their owners and states") },
             Command {
                 args: vec![cluster()],
@@ -1057,10 +1057,10 @@ fn cluster_command() -> Command {
                 ],
                 ..cmd("join", "gruntas cluster join <cluster> [--account <name>]... [--slots N]", "Share this machine with a cluster")
             },
-            Command { args: vec![cluster()], ..cmd("leave", "gruntas cluster leave <cluster>", "Stop sharing this machine with a cluster, at once") },
-            Command { args: vec![arg("name", "a–z, 0–9 and -, never default", true)], ..cmd("create", "gruntas cluster create <name>", "Business: make a named cluster (admins)") },
-            Command { args: vec![cluster(), person()], ..cmd("add-person", "gruntas cluster add-person <cluster> <person>", "Business: add a person to a named cluster (admins)") },
-            Command { args: vec![cluster(), person()], ..cmd("remove-person", "gruntas cluster remove-person <cluster> <person>", "Business: remove a person from a named cluster (admins)") },
+            Command { args: vec![cluster()], ..cmd("leave", "gruntas cluster leave <cluster>", "Stop sharing this machine with a cluster") },
+            Command { args: vec![arg("name", "a–z, 0–9 and -, never default", true)], ..cmd("create", "gruntas cluster create <name>", "Business: make a named cluster") },
+            Command { args: vec![cluster(), person()], ..cmd("add-person", "gruntas cluster add-person <cluster> <person>", "Business: add a person to a named cluster") },
+            Command { args: vec![cluster(), person()], ..cmd("remove-person", "gruntas cluster remove-person <cluster> <person>", "Business: take a person out of a named cluster") },
         ],
         ..cmd("cluster", "", "Share this machine with your team's clusters")
     }

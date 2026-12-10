@@ -505,7 +505,7 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         #[cfg(all(feature = "harness", unix))]
         ["host", "stop", ..] => server::stop(ctx),
         #[cfg(all(feature = "harness", unix))]
-        ["server", "teammate-slots", ..] => cluster::teammate_slots(ctx, rest(2)),
+        ["server", "teammates", ..] => cluster::teammate_slots(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["cluster"] | ["cluster", "list", ..] => cluster::list(ctx),
         #[cfg(all(feature = "harness", unix))]
@@ -932,7 +932,7 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
             }
         }
         if f.given.contains("slots") && !words.starts_with(&["cluster", "join"]) {
-            return Err(fail("bad_flag", "`--slots` is only a flag of `gruntas cluster join`; the cap on its own is `gruntas server teammate-slots`"));
+            return Err(fail("bad_flag", "`--slots` is only a flag of `gruntas cluster join`; the cap on its own is `gruntas server teammates`"));
         }
         if f.given.contains("shareable") && words.first() != Some(&"connect") {
             return Err(fail("bad_flag", "`--shareable` is only a flag of `gruntas connect`; an instance already connected: `gruntas instance share <name> on`"));

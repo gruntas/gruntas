@@ -14,7 +14,7 @@
 //!   `NAMED_ON_BUSINESS`.
 //!
 //! Plus `gruntas instance share <name> on|off`, `gruntas connect …
-//! --shareable` (`providers`) and `gruntas server teammate-slots`, which
+//! --shareable` (`providers`) and `gruntas server teammates`, which
 //! mark instances and set the cap through the same rules.
 //!
 //! The people list is read verified against the device lists this machine
@@ -499,7 +499,7 @@ pub(super) fn mark_connected(inst: &Resolved, home: &Path) -> Result<(), Error> 
     save(home, &sharing)
 }
 
-/// `gruntas server teammate-slots [N|default]` (R-CLU-9): the one cap,
+/// `gruntas server teammates [N|default]` (R-CLU-9): the one cap,
 /// across every cluster and workspace, out of the agent slots.
 pub(super) fn teammate_slots(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let registry = registry(ctx)?;
@@ -513,7 +513,7 @@ pub(super) fn teammate_slots(ctx: &mut Ctx, args: &[String]) -> Result<(), Error
             let n: u32 = n.parse().ok().filter(|n| (1..=agent_slots).contains(n)).ok_or_else(|| fail("bad_argument", format!("teammate slots take 1 to {agent_slots}, the agent slots this machine has, or default, not {n:?}")))?;
             sharing.teammate_slots = Some(n);
         }
-        _ => return Err(fail("unexpected_argument", "`gruntas server teammate-slots` takes one number, or default")),
+        _ => return Err(fail("unexpected_argument", "`gruntas server teammates` takes one number, or default")),
     }
     if !args.is_empty() {
         save(&home, &sharing)?;

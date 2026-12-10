@@ -29,7 +29,7 @@ breaking changes may affect it without notice.
   one. Only API-key and gateway accounts (Bedrock and Vertex included) can
   be shared — `gruntas connect … --shareable` and `gruntas instance share
   <name> on|off` mark one, and a subscription login is refused with why,
-  with no override. `gruntas server teammate-slots` sets the cap.
+  with no override. `gruntas server teammates` sets the cap.
   `gruntas cluster` lists the clusters you can use and how many machines
   have room, `gruntas cluster show <cluster>` their machines and owners,
   and the `gruntas_clusters` MCP tool both. On Business, admins make named

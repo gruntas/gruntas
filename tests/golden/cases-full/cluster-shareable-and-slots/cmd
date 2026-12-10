@@ -4,9 +4,9 @@
 # in sharing.json.
 gruntas instance share work-api on --format human
 @cat {home}/.gruntas/sharing.json
-gruntas server teammate-slots --format human
-gruntas server teammate-slots 3 --format human
-gruntas server teammate-slots 9
-gruntas server teammate-slots default --json
+gruntas server teammates --format human
+gruntas server teammates 3 --format human
+gruntas server teammates 9
+gruntas server teammates default --json
 gruntas instance share work-api off --format human
 @cat {home}/.gruntas/sharing.json

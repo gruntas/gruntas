@@ -1379,9 +1379,9 @@ stdout:
           "hidden": false
         },
         {
-          "name": "teammate-slots",
-          "usage": "gruntas server teammate-slots [N|default]",
-          "summary": "The agent slots teammates may use here, across every cluster",
+          "name": "teammates",
+          "usage": "gruntas server teammates [N|default]",
+          "summary": "How many agent slots teammates may use here",
           "args": [
             {
               "name": "slots",
@@ -1632,7 +1632,7 @@ stdout:
         {
           "name": "list",
           "usage": "gruntas cluster [list]",
-          "summary": "Each cluster you can use, its machines and how many have room",
+          "summary": "Clusters you can use, and how many machines have room",
           "hidden": false
         },
         {
@@ -1685,7 +1685,7 @@ stdout:
         {
           "name": "leave",
           "usage": "gruntas cluster leave <cluster>",
-          "summary": "Stop sharing this machine with a cluster, at once",
+          "summary": "Stop sharing this machine with a cluster",
           "args": [
             {
               "name": "cluster",
@@ -1698,7 +1698,7 @@ stdout:
         {
           "name": "create",
           "usage": "gruntas cluster create <name>",
-          "summary": "Business: make a named cluster (admins)",
+          "summary": "Business: make a named cluster",
           "args": [
             {
               "name": "name",
@@ -1711,7 +1711,7 @@ stdout:
         {
           "name": "add-person",
           "usage": "gruntas cluster add-person <cluster> <person>",
-          "summary": "Business: add a person to a named cluster (admins)",
+          "summary": "Business: add a person to a named cluster",
           "args": [
             {
               "name": "cluster",
@@ -1729,7 +1729,7 @@ stdout:
         {
           "name": "remove-person",
           "usage": "gruntas cluster remove-person <cluster> <person>",
-          "summary": "Business: remove a person from a named cluster (admins)",
+          "summary": "Business: take a person out of a named cluster",
           "args": [
             {
               "name": "cluster",
@@ -1754,7 +1754,7 @@ stdout:
         {
           "name": "share",
           "usage": "gruntas instance share <instance> on|off",
-          "summary": "Let teammates' tasks use an API-key or gateway instance, or not — a subscription is never shared",
+          "summary": "Let teammates' tasks use an API-key instance, or not",
           "args": [
             {
               "name": "instance",
@@ -4144,9 +4144,9 @@ tty:
           "hidden": false
         },
         {
-          "name": "teammate-slots",
-          "usage": "gruntas server teammate-slots [N|default]",
-          "summary": "The agent slots teammates may use here, across every cluster",
+          "name": "teammates",
+          "usage": "gruntas server teammates [N|default]",
+          "summary": "How many agent slots teammates may use here",
           "args": [
             {
               "name": "slots",
@@ -4397,7 +4397,7 @@ tty:
         {
           "name": "list",
           "usage": "gruntas cluster [list]",
-          "summary": "Each cluster you can use, its machines and how many have room",
+          "summary": "Clusters you can use, and how many machines have room",
           "hidden": false
         },
         {
@@ -4450,7 +4450,7 @@ tty:
         {
           "name": "leave",
           "usage": "gruntas cluster leave <cluster>",
-          "summary": "Stop sharing this machine with a cluster, at once",
+          "summary": "Stop sharing this machine with a cluster",
           "args": [
             {
               "name": "cluster",
@@ -4463,7 +4463,7 @@ tty:
         {
           "name": "create",
           "usage": "gruntas cluster create <name>",
-          "summary": "Business: make a named cluster (admins)",
+          "summary": "Business: make a named cluster",
           "args": [
             {
               "name": "name",
@@ -4476,7 +4476,7 @@ tty:
         {
           "name": "add-person",
           "usage": "gruntas cluster add-person <cluster> <person>",
-          "summary": "Business: add a person to a named cluster (admins)",
+          "summary": "Business: add a person to a named cluster",
           "args": [
             {
               "name": "cluster",
@@ -4494,7 +4494,7 @@ tty:
         {
           "name": "remove-person",
           "usage": "gruntas cluster remove-person <cluster> <person>",
-          "summary": "Business: remove a person from a named cluster (admins)",
+          "summary": "Business: take a person out of a named cluster",
           "args": [
             {
               "name": "cluster",
@@ -4519,7 +4519,7 @@ tty:
         {
           "name": "share",
           "usage": "gruntas instance share <instance> on|off",
-          "summary": "Let teammates' tasks use an API-key or gateway instance, or not — a subscription is never shared",
+          "summary": "Let teammates' tasks use an API-key instance, or not",
           "args": [
             {
               "name": "instance",
