@@ -211,17 +211,23 @@ pub fn member_chain(api: &Client, ws: &str, user: &str) -> Option<Chain> {
     member_list(api, ws, user).ok().map(|(c, _)| c)
 }
 
-/// The most entries of a co-member's device list read before it is refused.
+/// The most entries, and pages, of a co-member's device list read before
+/// it is refused.
 const MOST_DEVICE_ENTRIES: usize = 100_000;
+const MOST_DEVICE_PAGES: usize = 1_000;
 
 fn member_list(api: &Client, ws: &str, user: &str) -> Result<(Chain, u64), Refused> {
     let mut dl = api.member_device_list(ws, user, None).map_err(api_err)?;
     // Pages that go forward, each with entries, and only so many: a
     // registry paging in circles is refused, not followed.
-    let mut last = None;
+    let (mut last, mut pages) = (None, 1);
     while let Some(after) = dl.next.take() {
-        if last.is_some_and(|l| after <= l) || dl.entries.len() > MOST_DEVICE_ENTRIES {
+        if last.is_some_and(|l| after <= l) {
             return Err(refused("device_list_refused", "the registry paged their device list in circles"));
+        }
+        pages += 1;
+        if dl.entries.len() > MOST_DEVICE_ENTRIES || pages > MOST_DEVICE_PAGES {
+            return Err(refused("device_list_refused", "their device list is longer than gruntas reads"));
         }
         last = Some(after);
         let page = api.member_device_list(ws, user, Some(after)).map_err(api_err)?;
@@ -300,9 +306,7 @@ pub fn open(me: &Me, ws: &str, role: &str, now: u64) -> Result<State, Refused> {
         State::Pinned(l) => {
             // The person's other devices pin what this one does: a sealed
             // pin that lags (a write that failed at join) is caught up.
-            if local_pin(me.home, ws).is_some() {
-                let _ = save_sealed(me, ws, l.head());
-            }
+            let _ = save_sealed(me, ws, l.head());
             Ok(State::Pinned(l))
         }
         s => Ok(s),
@@ -373,7 +377,9 @@ pub fn set_admin(me: &Me, ws: &str, user: &str, on: bool, now: u64) -> Result<Pe
     }
     // By the list's own names, or the user id it holds: two people of one
     // name are told apart by their id, never picked between.
-    let matches: Vec<&Person> = l.people().iter().filter(|p| p.name.eq_ignore_ascii_case(user) || p.user == user).collect();
+    // A user id names exactly one person and wins over any name.
+    let by_id: Vec<&Person> = l.people().iter().filter(|p| p.user == user).collect();
+    let matches = if by_id.is_empty() { l.people().iter().filter(|p| p.name.eq_ignore_ascii_case(user)).collect() } else { by_id };
     let root = match matches[..] {
         [one] => one.root,
         [] => return Err(refused("not_on_list", format!("no one on the people list is called {user} — name them as `gruntas workspace people` shows them"))),

@@ -23,7 +23,6 @@ Accounts
 Work
   sessions      List and read agent sessions on this machine
   machines      Your machines, and what each can take
-  workspace     Who's on your workspace's people list, and joining it
   server        This machine as a server for your other machines
   worktrees     The worktrees gruntas made for agents, across repositories
   mcp           MCP servers gruntas's agent uses (add, remove, list, login)
@@ -84,10 +83,6 @@ Work
   machines remove     Take a machine off your list and rotate your key
   machines always-on  The same as gruntas server install, or uninstall
   machines recovery   Your recovery kit: see it, make a new one, test it
-  workspace invite    Give someone a code to join the people list (admins)
-  workspace join      Join the people list with an admin's code
-  workspace people    Members, admins, clusters' people, and who hasn't joined
-  workspace admin     Make or unmake an admin (the owner)
   server status       Whether this machine serves, and what is in the way
   server install      Start the server at boot, and keep it running
   server uninstall    Stop the server and no longer start it on its own
@@ -125,6 +120,10 @@ More
   logout              Remove this machine's key
   workspaces list     List the stored keys, and the one in use here
   workspaces use      Make a stored key the machine-wide default
+  workspace invite    Give someone a code to join the people list (admins)
+  workspace join      Join the people list with an admin's code
+  workspace people    Members, admins, clusters' people, and who hasn't joined
+  workspace admin     Make or unmake an admin (the owner)
   auth login          The long form of `gruntas login`
   auth logout         The long form of `gruntas logout`
   auth token          Print the stored token

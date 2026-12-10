@@ -23,7 +23,6 @@ Accounts
 Work
   sessions      List and read agent sessions on this machine
   machines      Your machines, and what each can take
-  workspace     Who's on your workspace's people list, and joining it
   server        This machine as a server for your other machines
   worktrees     The worktrees gruntas made for agents, across repositories
   mcp           MCP servers gruntas's agent uses (add, remove, list, login)
@@ -1680,7 +1679,7 @@ stdout:
           "hidden": false
         }
       ],
-      "hidden": false
+      "hidden": true
     },
     {
       "name": "hosts",
@@ -2799,7 +2798,6 @@ Accounts
 Work
   sessions      List and read agent sessions on this machine
   machines      Your machines, and what each can take
-  workspace     Who's on your workspace's people list, and joining it
   server        This machine as a server for your other machines
   worktrees     The worktrees gruntas made for agents, across repositories
   mcp           MCP servers gruntas's agent uses (add, remove, list, login)
@@ -2852,7 +2850,6 @@ tty:
 \e[1mWork\e[0m
   sessions      List and read agent sessions on this machine
   machines      Your machines, and what each can take
-  workspace     Who's on your workspace's people list, and joining it
   server        This machine as a server for your other machines
   worktrees     The worktrees gruntas made for agents, across repositories
   mcp           MCP servers gruntas's agent uses (add, remove, list, login)
@@ -4509,7 +4506,7 @@ tty:
           "hidden": false
         }
       ],
-      "hidden": false
+      "hidden": true
     },
     {
       "name": "hosts",

@@ -1652,8 +1652,6 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             #[cfg(all(feature = "harness", unix))]
             "machines",
             #[cfg(all(feature = "harness", unix))]
-            "workspace",
-            #[cfg(all(feature = "harness", unix))]
             "server",
             #[cfg(feature = "harness")]
             "worktrees",
@@ -1679,6 +1677,8 @@ pub const GROUPS: &[(&str, &[&str])] = &[
         &[
             "logout",
             "workspaces",
+            #[cfg(all(feature = "harness", unix))]
+            "workspace",
             "auth",
             "runs",
             "artifacts",
@@ -1742,6 +1742,8 @@ pub const MORE_HEADING: &str = "More";
 pub const ALL_ONLY: &[&str] = &[
     "logout",
     "workspaces",
+    #[cfg(all(feature = "harness", unix))]
+    "workspace",
     "auth",
     "runs",
     "artifacts",
