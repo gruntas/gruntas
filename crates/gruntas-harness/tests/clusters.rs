@@ -298,7 +298,7 @@ mod cl03 {
         json["teammates"] = serde_json::json!({"owner": 7});
         assert!(!serde_json::from_value::<Announcement>(json).unwrap().usable_by_teammates());
         // In a cluster, but its shareable instance isn't one it has ready.
-        let t = presence::Teammates { owner: "aa".into(), clusters: vec![presence::ClusterRef { workspace: WS.into(), cluster: "default".into() }], shareable: vec!["gone".into()], slots: presence::Slots { in_use: 0, total: 2 } };
+        let t = presence::Teammates { owner: "aa".into(), clusters: vec![presence::ClusterRef { workspace: WS.into(), cluster: "default".into() }], shareable: vec!["gone".into()], slots: presence::Slots { in_use: 0, total: 2 }, spend: Vec::new() };
         assert!(!announcement(Some(t)).usable_by_teammates());
     }
 
