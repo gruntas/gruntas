@@ -35,9 +35,10 @@ pub const MAX_REPOSITORIES: usize = 64;
 pub const MAX_CLUSTERS: usize = 64;
 /// The most capabilities one record names.
 pub const MAX_CAPABILITIES: usize = 16;
-/// The most bytes a record's JSON takes, before padding.
-/// Teammate spend rows (`Teammates::spend`): the largest bills, when more.
+/// The most teammate spend rows (`Teammates::spend`): the largest bills
+/// are kept when there are more.
 pub const MAX_SPEND: usize = 32;
+/// The most bytes a record's JSON takes, before padding.
 pub const MAX_JSON: usize = 12 * 1024;
 /// The JSON is padded with spaces to a multiple of this before it is
 /// sealed, so a record's length says little about what it lists.
