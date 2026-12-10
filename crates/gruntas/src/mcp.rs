@@ -284,6 +284,7 @@ impl Server<'_> {
             "gruntas_machines" => machines(),
             #[cfg(all(feature = "harness", unix))]
             "gruntas_clusters" => clusters(&args),
+            #[cfg(all(feature = "harness", unix))]
             "gruntas_invite" => invite(self.env, &args),
             #[cfg(all(feature = "harness", unix))]
             "gruntas_session_info" => session_info(self.env),
