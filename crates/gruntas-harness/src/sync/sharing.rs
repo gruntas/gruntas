@@ -187,6 +187,7 @@ impl Sharing {
             shareable,
             slots: Slots { in_use: in_use.min(total), total },
             spend: Vec::new(),
+            people_list_at: 0,
         })
     }
 }

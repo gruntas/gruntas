@@ -494,6 +494,7 @@ fn r_clu_10_an_announcement_without_the_teammate_fields_is_not_usable_by_teammat
             total: 2,
         },
         spend: Vec::new(),
+        people_list_at: 0,
     };
     let a = Announcement {
         teammates: Some(shared.clone()),
@@ -579,4 +580,63 @@ fn r_clu_10_an_announcement_without_the_teammate_fields_is_not_usable_by_teammat
         ..record(&me)
     };
     assert!(presence::seal(&over, &keys(1), 1, &me).is_err());
+}
+
+/// CL05 (the clusters spec, R-CLU-10, R-CLU-18): a shared machine's copy
+/// for its teammates carries what placement needs — shareable instances,
+/// origins, capacity, accepting, the offer and the people list's time —
+/// and not its directories, sessions, other accounts or the owner's spend.
+/// It opens on a teammate's device it was sealed to, signed by the
+/// machine, and on no other device; a changed byte, another signer or
+/// another owner is refused.
+#[test]
+fn cl05_a_teammates_copy_opens_only_on_the_teammate_devices_it_was_sealed_to() {
+    use gruntas_core::presence::{ClusterRef, TeammateSpend, Teammates};
+    let w = world();
+    let me = w.laptop.id();
+    let owner = chain(&w);
+    let mut a = record(&me);
+    a.instances.push(AnnouncedInstance { name: "claude:personal".into(), kind: "claude".into(), ready: true, state: "ready".into(), fix: None, models: vec!["claude-opus-5-5".into()], limit: None });
+    a.teammates = Some(Teammates {
+        owner: hex(&owner.root()),
+        clusters: vec![ClusterRef { workspace: "acme".into(), cluster: "default".into() }],
+        shareable: vec!["anthropic".into()],
+        slots: Slots { in_use: 1, total: 2 },
+        spend: vec![TeammateSpend { teammate: "aa".into(), name: "Dana".into(), instance: "anthropic".into(), sessions: 1, tokens: 1, generated: 1, usd: 0.5, unpriced: false }],
+        people_list_at: 0,
+    });
+    let copy = a.for_teammates(T).unwrap();
+    assert_eq!(copy.instances.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["anthropic"], "only shareable instances");
+    assert!(copy.directories.is_empty() && copy.sessions.is_empty() && copy.steer.is_none());
+    assert_eq!(copy.repositories, vec![AnnouncedRepository { directory: String::new(), origin: "github.com/someone/secret-project".into() }]);
+    let offer = copy.teammates.as_ref().unwrap();
+    assert!(offer.spend.is_empty() && offer.people_list_at == T && offer.slots.in_use == 1);
+    assert_eq!(copy.capacity, a.capacity);
+
+    // Dana's two devices, on her own list; Eve's one, not sealed to.
+    let (dana_desk, dana_mini, eve) = (K::device(41, "desk"), K::device(42, "mini"), K::device(43, "eve"));
+    let sealed = presence::seal_for_teammates(&copy, &me, &w.laptop.signing, &[dana_desk.key.public(), dana_mini.key.public()]).unwrap();
+    for secret in ["/home/someone/Repositories/secret-project", "secret-project", "claude:personal"] {
+        assert!(!sealed.windows(secret.len()).any(|x| x == secret.as_bytes()), "{secret} is in the sealed bytes");
+    }
+    for d in [&dana_desk, &dana_mini] {
+        let opened = presence::open_from_teammate(&sealed, &me, &owner, &d.key).unwrap();
+        assert_eq!(opened, Announcement { name: "laptop".into(), ..copy.clone() }, "the name is the owner's list's");
+    }
+    assert!(presence::open_from_teammate(&sealed, &me, &owner, &eve.key).is_err(), "not sealed to Eve");
+    let mut changed = sealed.clone();
+    let mid = changed.len() / 2;
+    changed[mid] ^= 1;
+    assert!(presence::open_from_teammate(&changed, &me, &owner, &dana_desk.key).is_err(), "a changed byte");
+    // Signed by the phone, claimed as the laptop's: the signature is the laptop's to give.
+    let forged = presence::seal_for_teammates(&copy, &me, &w.phone.signing, &[dana_desk.key.public()]).unwrap();
+    assert!(presence::open_from_teammate(&forged, &me, &owner, &dana_desk.key).is_err(), "another device's signature");
+    // A record naming another owner than the list it is read against.
+    let other = Announcement { teammates: Some(Teammates { owner: "cd".repeat(32), ..offer.clone() }), ..copy.clone() };
+    let sealed = presence::seal_for_teammates(&other, &me, &w.laptop.signing, &[dana_desk.key.public()]).unwrap();
+    assert!(presence::open_from_teammate(&sealed, &me, &owner, &dana_desk.key).unwrap_err().contains("another owner"));
+    // A machine that offers nothing has no teammates' copy.
+    assert!(record(&me).for_teammates(T).is_none());
+    assert!(presence::seal_for_teammates(&record(&me), &me, &w.laptop.signing, &[dana_desk.key.public()]).is_err());
+    assert!(presence::seal_for_teammates(&copy, &me, &w.laptop.signing, &[]).is_err(), "sealed to nobody");
 }
