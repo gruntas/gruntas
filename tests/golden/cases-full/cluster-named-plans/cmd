@@ -1,0 +1,10 @@
+# Named clusters are Business only (the clusters spec, D14, R-CLU-7): on Free
+# and Pro, create, add-person and remove-person are refused with the line
+# that says default works now. The plan is the key's.
+@registry
+@env GRUNTAS_TOKEN=krowk_sk_freeplan
+gruntas cluster create design
+gruntas cluster create design --format human
+@env GRUNTAS_TOKEN=krowk_sk_pro
+gruntas cluster add-person design dana --format human
+gruntas cluster remove-person design dana --format human

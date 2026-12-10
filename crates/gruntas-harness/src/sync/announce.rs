@@ -353,6 +353,16 @@ pub fn fill(record: &mut Announcement, policy: &super::auto::Policy, capacity: p
     record.repositories = repositories(&record.directories);
 }
 
+/// What this machine offers teammates (R-CLU-10), from what its owner set
+/// here (`sharing`): none while it is private, or when the file cannot be
+/// read. Teammates' slots in use are counted by admission; none yet.
+pub fn teammates_offer(home: &Path, owner: &[u8; 32], record: &Announcement) -> Option<presence::Teammates> {
+    let sharing = super::sharing::Sharing::load(home).ok()?;
+    let present: Vec<String> = record.instances.iter().map(|i| i.name.clone()).collect();
+    let agent_slots = record.capacity.as_ref().map_or(0, |c| c.agent_slots.total);
+    sharing.teammates(owner, &present, agent_slots, 0)
+}
+
 /// Why this machine takes no task another hands it, None when it takes
 /// them (R-SRV-8): `sync.accept` off first, then on battery.
 pub fn acceptance(accept: bool, on_battery: bool) -> Option<presence::NotAccepting> {
@@ -692,6 +702,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     let (in_use, total) = processor_load(&capacity);
     t.load.record(jiff::Timestamp::now(), in_use, total);
     fill(&mut record, &policy, capacity, (o.on_battery)());
+    record.teammates = c.gruntas_home.as_deref().and_then(|home| teammates_offer(home, &a.chain.root(), &record));
     fit(&mut record);
     // Told to stop while it gathered: nothing more is put, so the stop's
     // take-down is the last word.

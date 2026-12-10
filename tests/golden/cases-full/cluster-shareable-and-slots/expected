@@ -1,0 +1,51 @@
+$ gruntas instance share work-api on --format human
+stdout:
+work-api is shareable. This machine is private — share it: gruntas cluster join default
+stderr:
+gruntas: work-api now runs in Claude Code, on the same key — gruntas no longer runs models directly
+exit: 0
+
+@cat {home}/.gruntas/sharing.json
+{
+  "shareable": [
+    "work-api"
+  ]
+}
+[no newline at end]
+
+$ gruntas server teammate-slots --format human
+stdout:
+Teammate slots: 2 of 4 (the default: half, rounded up)
+exit: 0
+
+$ gruntas server teammate-slots 3 --format human
+stdout:
+Teammate slots: 3 of 4
+exit: 0
+
+$ gruntas server teammate-slots 9
+stderr:
+{
+  "ok": false,
+  "error": {
+    "error": "bad_argument",
+    "fix": "teammate slots take 1 to 4, the agent slots this machine has, or default, not \"9\"",
+    "retryable": false
+  }
+}
+exit: 1
+
+$ gruntas server teammate-slots default --json
+stdout:
+{"teammateSlots":2,"agentSlots":4,"default":true}
+exit: 0
+
+$ gruntas instance share work-api off --format human
+stdout:
+work-api is no longer shareable, from the next task
+exit: 0
+
+@cat {home}/.gruntas/sharing.json
+{}
+[no newline at end]
+

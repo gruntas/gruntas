@@ -30,6 +30,20 @@ pub fn machines() -> Result<Value, String> {
     serde_json::from_str(out.trim()).map_err(|e| format!("gruntas machines did not print JSON: {e}"))
 }
 
+/// `gruntas cluster --json`, or `gruntas cluster show <c> --json`, run in
+/// this process, as a value; why not when it fails.
+pub fn clusters(cluster: Option<&str>) -> Result<Value, String> {
+    let args: Vec<&str> = match cluster {
+        Some(c) => vec!["cluster", "show", c, "--json"],
+        None => vec!["cluster", "--json"],
+    };
+    let (code, out, err) = run(&args);
+    if code != 0 {
+        return Err(first_line(&err).unwrap_or_else(|| "gruntas cluster failed".into()));
+    }
+    serde_json::from_str(out.trim()).map_err(|e| format!("gruntas cluster did not print JSON: {e}"))
+}
+
 /// One invocation of the command line, with this process's environment:
 /// its exit code, stdout and stderr.
 fn run(args: &[&str]) -> (i32, String, String) {

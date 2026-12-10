@@ -19,6 +19,25 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- **Share a machine with your team's cluster.** `gruntas cluster join
+  default` asks which account teammates' tasks use and how many agent slots
+  they may take (half, rounded up, by default), then shares the machine;
+  `gruntas cluster leave default` undoes it at once. Only your own machine
+  or terminal can share it: a registry change alone never adds or removes
+  one. Only API-key and gateway accounts (Bedrock and Vertex included) can
+  be shared — `gruntas connect … --shareable` and `gruntas instance share
+  <name> on|off` mark one, and a subscription login is refused with why,
+  with no override. `gruntas server teammate-slots` sets the cap.
+  `gruntas cluster` lists the clusters you can use and how many machines
+  have room, `gruntas cluster show <cluster>` their machines and owners,
+  and the `gruntas_clusters` MCP tool both. On Business, admins make named
+  clusters (`gruntas cluster create | add-person | remove-person`); on Free
+  and Pro they are refused, and after a downgrade they stay listed, frozen,
+  and say why. `gruntas server install` in a workspace with teammates asks
+  once whether to share, and `gruntas status` reminds you once.
+
 ## [2026.12.11] - 2026-12-07
 
 **Your sessions, lists and decisions live in one sealed store.** Every

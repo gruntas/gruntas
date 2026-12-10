@@ -59,6 +59,8 @@ mod prompt;
 mod relay;
 #[cfg(all(feature = "harness", unix))]
 mod rules;
+#[cfg(all(feature = "harness", unix))]
+mod cluster;
 #[cfg(feature = "harness")]
 mod providers;
 #[cfg(feature = "sessions")]
@@ -158,7 +160,7 @@ fn after_the_command_ran(err: &Error) -> Error {
 /// gruntas-mcp's delegation tools (`mcp.rs`): the `Placer` its tasks are
 /// placed by, and `gruntas machines --json`.
 #[cfg(all(feature = "harness", unix))]
-pub use delegate::{machines, placer};
+pub use delegate::{clusters, machines, placer};
 /// gruntas-mcp's god agent tools: a question for the machine holding a session.
 #[cfg(all(feature = "harness", unix))]
 pub use agents::ask_holder;
@@ -502,6 +504,24 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["host", "attach", ..] => host::attach(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["host", "stop", ..] => server::stop(ctx),
+        #[cfg(all(feature = "harness", unix))]
+        ["server", "teammate-slots", ..] => cluster::teammate_slots(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["cluster"] | ["cluster", "list", ..] => cluster::list(ctx),
+        #[cfg(all(feature = "harness", unix))]
+        ["cluster", "show", ..] => cluster::show(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["cluster", "join", ..] => cluster::join(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["cluster", "leave", ..] => cluster::leave(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["cluster", "create", ..] => cluster::named(ctx, rest(2), cluster::Named::Create),
+        #[cfg(all(feature = "harness", unix))]
+        ["cluster", "add-person", ..] => cluster::named(ctx, rest(2), cluster::Named::AddPerson),
+        #[cfg(all(feature = "harness", unix))]
+        ["cluster", "remove-person", ..] => cluster::named(ctx, rest(2), cluster::Named::RemovePerson),
+        #[cfg(all(feature = "harness", unix))]
+        ["instance", "share", ..] => cluster::instance_share(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["machines", "accept", ..] => accept::accept(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
@@ -904,12 +924,18 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
             }
         }
         for name in ["account", "unattended", "no-sandbox", "no-plugin", "passthrough"] {
-            if name == "account" && (assistant_on || assistant_move) {
+            if name == "account" && (assistant_on || assistant_move || words.starts_with(&["cluster", "join"])) {
                 continue;
             }
             if f.given.contains(name) && words.first() != Some(&"run") {
                 return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas run`, after the harness: `gruntas run claude --{name} …`")));
             }
+        }
+        if f.given.contains("slots") && !words.starts_with(&["cluster", "join"]) {
+            return Err(fail("bad_flag", "`--slots` is only a flag of `gruntas cluster join`; the cap on its own is `gruntas server teammate-slots`"));
+        }
+        if f.given.contains("shareable") && words.first() != Some(&"connect") {
+            return Err(fail("bad_flag", "`--shareable` is only a flag of `gruntas connect`; an instance already connected: `gruntas instance share <name> on`"));
         }
         let trusting = words.first() == Some(&"trust") && !f.print;
         for name in ["list", "revoke"] {

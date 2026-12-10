@@ -1,0 +1,11 @@
+# A subscription login is never shared (the clusters spec, D12, R-CLU-9):
+# `instance share`, `connect --shareable` and `cluster join --account` each
+# refuse it in code, with no override, and say why. `connect` refuses before
+# anything is signed in; `cluster join` before this machine's keys are read.
+@env PATH=/var/empty
+gruntas instance share claude on
+gruntas instance share codex on --format human
+gruntas connect anthropic --method subscription --shareable
+gruntas cluster join default --account claude
+gruntas instance share nope on
+gruntas instance share claude

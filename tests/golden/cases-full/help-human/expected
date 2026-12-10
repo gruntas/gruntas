@@ -90,6 +90,9 @@ Work
   server start        Keep it running now, with no idle exit, until stopped
   server stop         Stop it now, once no turn runs in it
   server run          Run it in the foreground, for a supervisor of your own
+  server teammate-slots
+                      The agent slots teammates may use here, across every
+                      cluster
   server logs         The last lines of its log, host.log
   worktrees list      Each one: branch, commits ahead, changes, session, age
   worktrees add       Make one for an agent to work in; print its directory

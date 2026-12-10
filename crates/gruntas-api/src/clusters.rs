@@ -17,6 +17,14 @@
 //!   the revision after the stored one: `200 {"revision"}`, or `409
 //!   record_conflict` with the stored one in `details.revision`.
 //!
+//! - `GET  /v1/workspaces/{ws}/clusters` → `{"clusters": [{"name",
+//!   "frozen"}]}`: the named clusters as the registry knows them beside
+//!   their signed create entries (R-CLU-5a), each frozen when the
+//!   workspace's plan no longer has named clusters (D14). Readable, not
+//!   signed: a freeze only narrows access, so a machine takes it on the
+//!   registry's word. A create entry posted on a plan without named
+//!   clusters is `402 named_clusters_need_business`.
+//!
 //! `Signed` is `{"bytes", "signature"}`, both hex.
 
 use crate::client::{Client, hex};
@@ -48,6 +56,20 @@ pub struct PeopleList {
     #[serde(default)]
     pub entries: Vec<Signed>,
     pub head: Option<Head>,
+}
+
+/// A named cluster as the registry knows it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Named {
+    pub name: String,
+    #[serde(default)]
+    pub frozen: bool,
+}
+
+#[derive(Deserialize)]
+struct NamedList {
+    #[serde(default)]
+    clusters: Vec<Named>,
 }
 
 #[derive(Deserialize)]
@@ -92,6 +114,11 @@ impl Client {
         let (a, _): (HeadAnswer, u16) =
             self.call_as_device("POST", &path(ws, "people"), Some(body), 1, None)?;
         Ok(a.head)
+    }
+
+    /// The named clusters as the registry knows them, frozen or not.
+    pub fn named_clusters(&self, ws: &str) -> Result<Vec<Named>, Error> {
+        Ok(self.get_as_device::<NamedList>(&path(ws, "clusters"))?.clusters)
     }
 
     pub fn cluster_records(&self, ws: &str) -> Result<Vec<Signed>, Error> {
