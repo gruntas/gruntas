@@ -73,7 +73,7 @@
 //!   nothing more (`Code::UnknownSigner`, `Code::BadSignature`).
 //! - Making, unmaking or removing an admin is signed by the owner. The
 //!   owner is never removed or unmade, so the list always has an admin.
-//! - Its time is never before the entry it follows; a head dated more than
+//! - Time is the signer's word and orders nothing; a head dated more than
 //!   `CLOCK_SKEW` ahead of a reader's clock is not fresh.
 //! - A person's registry user id is on the list once.
 //! - Its change makes sense: a person added once (re-added after removal),
@@ -651,13 +651,6 @@ impl PeopleList {
                 Code::NotAdmin,
                 e.seq,
                 "only the owner makes, unmakes or removes an admin",
-            ));
-        }
-        if e.time < self.time {
-            return Err(refuse(
-                Code::Invalid,
-                e.seq,
-                "its time is before the entry it follows",
             ));
         }
         let mut next = self.clone();

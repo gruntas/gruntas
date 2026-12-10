@@ -171,7 +171,13 @@ pub fn append_people(app: &App, req: &mut Req, ws: &str) -> Resp {
         // every removal after it (as for the device list, crypto.md).
         let chains: Vec<_> = s.sync.people.values().filter_map(|p| p.verified().ok().flatten()).collect();
         let entries = chain.iter().map(|e| people_list::SignedEntry::from_parts(e.bytes.clone(), &e.signature)).collect::<Result<Vec<_>, _>>().map_err(|x| invalid("entries", &x.message))?;
-        if let Err(x) = people_list::PeopleList::verify(&entries, None, &chains, ws) {
+        // A list that no longer verifies against the device lists held now
+        // (an admin started their device list over, and the old one is
+        // gone) is only chained, so it is never frozen by it.
+        let held_verifies = held.is_empty() || people_list::PeopleList::verify(&entries[..held.len()], None, &chains, ws).is_ok();
+        if let Err(x) = people_list::PeopleList::verify(&entries, None, &chains, ws)
+            && held_verifies
+        {
             let details = Json::map([("code", Json::str(x.code()))]);
             return Err(error(422, "people_list_refused", &x.message, Some(details)));
         }

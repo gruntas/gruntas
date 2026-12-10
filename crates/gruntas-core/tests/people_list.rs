@@ -591,12 +591,12 @@ mod native {
                 Value::Null,
                 "unknown_signer",
             ));
-            let l3 = PeopleList::verify(&es[..3], None, &w.chains, WS).unwrap();
+            let two_admins = then(w, es, 4, Change::AdminOn(c.root()), a, 0, 1);
             cases.push((
-                "an entry dated before the one it follows",
-                [es[..3].to_vec(), vec![l3.next_entry(Change::Refresh, a.signer(0, 1), T).sign(&a.devs[0].signing).unwrap()]].concat(),
+                "an admin who is not the owner removes another such admin",
+                then(w, &two_admins, 5, Change::Remove(c.root()), b, 0, 1),
                 Value::Null,
-                "invalid",
+                "not_admin",
             ));
             cases.push((
                 "a registry user already on the list, under another device list",
