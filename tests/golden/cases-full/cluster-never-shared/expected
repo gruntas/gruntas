@@ -1,0 +1,67 @@
+$ gruntas instance share claude on
+stderr:
+{
+  "ok": false,
+  "error": {
+    "error": "never_shared",
+    "fix": "claude is a subscription and is never shared: Anthropic's and OpenAI's terms forbid making a personal account available to others — share an API key instead: gruntas connect anthropic --method api-key --shareable",
+    "retryable": false
+  }
+}
+exit: 1
+
+$ gruntas instance share codex on --format human
+stderr:
+✗ Codex is a subscription and is never shared: Anthropic's and OpenAI's terms forbid making a personal account available to others.
+  Share an API key instead: gruntas connect openai --method api-key --shareable.
+  Code: never_shared
+exit: 1
+
+$ gruntas connect anthropic --method subscription --shareable
+stderr:
+{
+  "ok": false,
+  "error": {
+    "error": "never_shared",
+    "fix": "a subscription login is never shared: Anthropic's and OpenAI's terms forbid making a personal account available to others — connect an API key to share: --method api-key --shareable",
+    "retryable": false
+  }
+}
+exit: 1
+
+$ gruntas cluster join default --account claude
+stderr:
+{
+  "ok": false,
+  "error": {
+    "error": "never_shared",
+    "fix": "claude is a subscription and is never shared: Anthropic's and OpenAI's terms forbid making a personal account available to others — share an API key instead: gruntas connect anthropic --method api-key --shareable",
+    "retryable": false
+  }
+}
+exit: 1
+
+$ gruntas instance share nope on
+stderr:
+{
+  "ok": false,
+  "error": {
+    "error": "no_such_instance",
+    "fix": "no instance named \"nope\" — this host has anthropic, claude, codex, openai, openrouter, supergrok, xai; connect one with `gruntas connect`",
+    "retryable": false
+  }
+}
+exit: 1
+
+$ gruntas instance share claude
+stderr:
+{
+  "ok": false,
+  "error": {
+    "error": "missing_argument",
+    "fix": "name the instance and say on or off: `gruntas instance share work-api on`",
+    "retryable": false
+  }
+}
+exit: 1
+

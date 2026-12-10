@@ -23,6 +23,10 @@
 //!   they were written
 //! - `PUT  /v1/workspaces/:ws/cluster_records` `{record: {bytes,
 //!   signature}}`, revision one past the stored one (1 for the first)
+//! - `GET  /v1/workspaces/:ws/clusters` → `{clusters: [{name, frozen}]}`,
+//!   the named clusters the list's create entries made, frozen while the
+//!   key's plan is not Business (D14, R-CLU-5a). A create entry posted on
+//!   such a plan is `402 named_clusters_need_business`.
 
 use crate::encode::Json;
 use crate::errors::{error, invalid};
@@ -105,6 +109,7 @@ pub fn route(a: &App, req: &mut Req, m: &str, ws: &str, rest: &[&str]) -> Resp {
         (_, ["people"]) if get => crate::sync::signed(a, req, |a, _, _| people(a, ws)),
         ("POST", ["people"]) => crate::sync::signed(a, req, |a, req, _| append_people(a, req, ws)),
         (_, ["cluster_records"]) if get => crate::sync::signed(a, req, |a, _, _| records(a, ws)),
+        (_, ["clusters"]) if get => crate::sync::signed(a, req, |a, req, _| named(a, req, ws)),
         ("PUT", ["cluster_records"]) => {
             crate::sync::signed(a, req, |a, req, _| put_record(a, req, ws))
         }
@@ -151,6 +156,10 @@ pub fn append_people(app: &App, req: &mut Req, ws: &str) -> Resp {
         let mut s = app.lock();
         let held = s.sync.workspaces.get(ws).map(|w| w.people.clone()).unwrap_or_default();
         let mut chain = held.clone();
+        let business = crate::auth::machine_limit(req).is_none();
+        if !business && given.iter().any(|e| people_list::Entry::decode(&e.bytes).is_ok_and(|e| matches!(e.change, people_list::Change::CreateCluster(_)))) {
+            return Err(error(402, "named_clusters_need_business", "Named clusters are on Business — default works now: --on cluster:default", None));
+        }
         for e in given {
             let (seq, prev) =
                 people_list::link(&e.bytes).map_err(|x| invalid("entries", &x.message))?;
@@ -186,6 +195,23 @@ pub fn append_people(app: &App, req: &mut Req, ws: &str) -> Resp {
         Ok(Resp::json(200, &Json::map([("head", head_of(&w.people))])))
     };
     run().unwrap_or_else(|r| r)
+}
+
+/// GET /v1/workspaces/:ws/clusters: the named clusters the people list's
+/// create entries made, in order, each frozen unless the key's plan is
+/// Business.
+pub fn named(app: &App, req: &Req, ws: &str) -> Resp {
+    let frozen = crate::auth::machine_limit(req).is_some();
+    let s = app.lock();
+    let people = s.sync.workspaces.get(ws).map_or(&[][..], |w| &w.people[..]);
+    let clusters = people
+        .iter()
+        .filter_map(|e| match people_list::Entry::decode(&e.bytes).ok()?.change {
+            people_list::Change::CreateCluster(name) => Some(Json::map([("name", Json::str(name)), ("frozen", Json::Raw(frozen.to_string()))])),
+            _ => None,
+        })
+        .collect();
+    Resp::json(200, &Json::map([("clusters", Json::Arr(clusters))]))
 }
 
 /// GET /v1/workspaces/:ws/cluster_records.

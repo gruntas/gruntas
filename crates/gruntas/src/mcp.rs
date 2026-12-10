@@ -283,6 +283,8 @@ impl Server<'_> {
             #[cfg(all(feature = "harness", unix))]
             "gruntas_machines" => machines(),
             #[cfg(all(feature = "harness", unix))]
+            "gruntas_clusters" => clusters(&args),
+            #[cfg(all(feature = "harness", unix))]
             "gruntas_session_info" => session_info(self.env),
             #[cfg(all(feature = "harness", unix))]
             "gruntas_report" => report(self.env, &self.version, &args),
@@ -857,9 +859,21 @@ mod delegation {
         let data = crate::cli::machines().map_err(|why| fail("machines_unavailable", why))?;
         Ok((serde_json::to_string_pretty(&data).unwrap_or_default(), data))
     }
+
+    /// gruntas_clusters (the clusters spec, R-CLU-21): `gruntas cluster
+    /// --json`, or with `cluster`, `gruntas cluster show <cluster> --json`.
+    pub fn clusters(args: &Value) -> Outcome {
+        let cluster = match args.get("cluster") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(c)) => Some(c.clone()),
+            Some(_) => return Err(fail("bad_arguments", "cluster is a string: default, or a named cluster")),
+        };
+        let data = crate::cli::clusters(cluster.as_deref()).map_err(|why| fail("clusters_unavailable", why))?;
+        Ok((serde_json::to_string_pretty(&data).unwrap_or_default(), data))
+    }
 }
 #[cfg(all(feature = "harness", unix))]
-use delegation::{collect, delegate, machines};
+use delegation::{clusters, collect, delegate, machines};
 
 /// gruntas_session_info (D2): the registration of the Claude Code or Codex
 /// session this server runs in, as its plugin's SessionStart hook gave it to
@@ -1275,6 +1289,13 @@ fn delegation_schemas() -> Vec<Value> {
             }, "additionalProperties": false }
         }),
         json!({
+            "name": "gruntas_clusters",
+            "description": "List the clusters of your workspace you can use, as `gruntas cluster --json` does: each one's machines with their owners and states, how many have room for a teammate's task, and whether it is frozen and why; your machines in no cluster are listed as private. With cluster, show that one cluster as `gruntas cluster show <cluster> --json` does.",
+            "inputSchema": { "type": "object", "properties": {
+                "cluster": { "type": "string", "description": "Show only this cluster: default, or a named cluster." }
+            }, "additionalProperties": false }
+        }),
+        json!({
             "name": "gruntas_machines",
             "description": "List your machines as `gruntas machines --json` does: each one's name, whether it is online, its capacity (cores, load, free memory, build and agent slots), the repositories it has, whether it accepts work and why not (notAcceptingReason: accept_off, or on_battery until it is on mains power again), and whether it is ready for this repository or what would make it ready.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
@@ -1352,7 +1373,7 @@ mod tests {
         let listed: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
         let mut names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         names.sort_unstable();
-        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_collect", "gruntas_machines", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve"];
+        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_collect", "gruntas_machines", "gruntas_clusters", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve"];
         want.sort_unstable();
         assert_eq!(names, want);
     }

@@ -37,7 +37,7 @@ fn person(server: &Server, name: &'static str) -> Who {
     let (chain, batch) = Chain::start(me, &signing, None, T).unwrap();
     let post = ListPost { entries: batch.entries.iter().map(|e| (e2e::hex(&e.bytes), e2e::hex(&e.signatures_bytes()))).collect(), links: Vec::new(), wraps: batch.wraps.iter().map(|(d, w)| (d.to_string(), e2e::hex(w))).collect(), start_over: false };
     let own = SigningKey::from_secret(&*signing.secret_bytes()).unwrap();
-    let client = Client::new(&server.at("/v1"), &format!("krowk_sk_{name}#laptop")).signed_by(DeviceSigner::new(key.id(), own).shared());
+    let client = Client::new(&server.at("/v1"), &format!("krowk_sk_business_{name}#laptop")).signed_by(DeviceSigner::new(key.id(), own).shared());
     client.init_device_list(&post).unwrap();
     Who { client, chain, device: key.id(), signing, name }
 }

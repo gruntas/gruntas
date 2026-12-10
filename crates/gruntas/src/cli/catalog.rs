@@ -606,6 +606,16 @@ pub fn catalog(version: &str) -> Catalog {
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(cmd("hosts", "gruntas hosts", "The same as gruntas machines"));
     #[cfg(all(feature = "harness", unix))]
+    c.commands.push(cluster_command());
+    #[cfg(all(feature = "harness", unix))]
+    c.commands.push(Command {
+        subcommands: vec![Command {
+            args: vec![arg("instance", "The instance, e.g. work-api", true), arg("state", "on or off", true)],
+            ..cmd("share", "gruntas instance share <instance> on|off", "Let teammates' tasks use an API-key instance, or not")
+        }],
+        ..cmd("instance", "", "One instance's settings")
+    });
+    #[cfg(all(feature = "harness", unix))]
     c.commands.push(run_command());
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(cmd("t3", "gruntas t3", "Write T3 Code a launcher per Claude Code and Codex account"));
@@ -1016,11 +1026,43 @@ fn server_command() -> Command {
             },
             cmd("run", "gruntas server run", "Run it in the foreground, for a supervisor of your own"),
             Command {
+                args: vec![arg("slots", "1 to the agent slots, or default (half, rounded up)", false)],
+                ..cmd("teammates", "gruntas server teammates [N|default]", "How many agent slots teammates may use here")
+            },
+            Command {
                 flags: vec![flag("follow", BOOL, "Keep printing what it writes, until interrupted"), Flag { aliases: vec!["n"], ..with_default(flag("lines", INT, "How many of its last lines"), "200") }],
                 ..cmd("logs", "gruntas server logs [--follow] [-n N]", "The last lines of its log, host.log")
             },
         ],
         ..cmd("server", "", "This machine as a server for your other machines")
+    }
+}
+
+/// `gruntas cluster` (the clusters spec, D27): this machine in a cluster of
+/// the workspace, and on Business the named clusters' people.
+#[cfg(all(feature = "harness", unix))]
+fn cluster_command() -> Command {
+    let cluster = || arg("cluster", "default, or a named cluster", true);
+    let person = || arg("person", "Their name or user id on the people list", true);
+    Command {
+        subcommands: vec![
+            cmd("list", "gruntas cluster [list]", "Clusters you can use, and how many machines have room"),
+            Command { args: vec![cluster()], ..cmd("show", "gruntas cluster show <cluster>", "A cluster's machines, their owners and states") },
+            Command {
+                args: vec![cluster()],
+                flags: vec![
+                    Flag { repeatable: true, ..flag("account", STRING, "An API-key or gateway account teammates' tasks use (repeatable); a subscription is never shared") },
+                    flag("slots", INT, "The agent slots teammates may use here (default: half, rounded up)"),
+                    flag("yes", BOOL, "Share without asking"),
+                ],
+                ..cmd("join", "gruntas cluster join <cluster> [--account <name>]... [--slots N]", "Share this machine with a cluster")
+            },
+            Command { args: vec![cluster()], ..cmd("leave", "gruntas cluster leave <cluster>", "Stop sharing this machine with a cluster") },
+            Command { args: vec![arg("name", "a–z, 0–9 and -, never default", true)], ..cmd("create", "gruntas cluster create <name>", "Business: make a named cluster") },
+            Command { args: vec![cluster(), person()], ..cmd("add-person", "gruntas cluster add-person <cluster> <person>", "Business: add a person to a named cluster") },
+            Command { args: vec![cluster(), person()], ..cmd("remove-person", "gruntas cluster remove-person <cluster> <person>", "Business: take a person out of a named cluster") },
+        ],
+        ..cmd("cluster", "", "Share this machine with your team's clusters")
     }
 }
 
@@ -1102,6 +1144,7 @@ fn connect_commands() -> Vec<Command> {
                 flag("method", STRING, "subscription (Claude or ChatGPT, signed in by Claude Code's or Codex's own login), device (the same with a code typed into any browser: ChatGPT) or api-key (a Claude Code or Codex account on the key). Required without a terminal when the vendor has more than one"),
                 flag("name", STRING, "Name a second account <provider>:<name> — claude:work, anthropic:work; the default-named one (claude, anthropic) when absent"),
                 flag("default", BOOL, "Make it the default model even when config.json names one already; the first connection is the default by itself"),
+                flag("shareable", BOOL, "Let teammates' tasks on a cluster this machine is in use it — API-key and gateway accounts only; a subscription is never shared"),
                 flag("api-key-env", STRING, "The environment variable holding the key — gruntas stores its name, never the key. Default: the conventional one, or <PROVIDER>_<NAME>_API_KEY for a named account"),
                 flag("key-stdin", BOOL, "An API key: store the key piped to stdin in gruntas's provider credentials file (0600). Never a --key argument, which the shell's history would keep"),
                 flag("key-ref", STRING, "An API key: store a reference instead — '$VAR' (read from that variable) or '!command' (its output, e.g. '!pass show anthropic', run once per gruntas process). At a terminal, pasting at the prompt does either"),
@@ -1651,6 +1694,10 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "focus",
             #[cfg(all(feature = "harness", unix))]
             "ok",
+            #[cfg(all(feature = "harness", unix))]
+            "cluster",
+            #[cfg(all(feature = "harness", unix))]
+            "instance",
             #[cfg(feature = "sessions")]
             "pricing",
             "help",
@@ -1710,6 +1757,10 @@ pub const ALL_ONLY: &[&str] = &[
     "focus",
     #[cfg(all(feature = "harness", unix))]
     "ok",
+    #[cfg(all(feature = "harness", unix))]
+    "cluster",
+    #[cfg(all(feature = "harness", unix))]
+    "instance",
     #[cfg(feature = "sessions")]
     "pricing",
     "help",

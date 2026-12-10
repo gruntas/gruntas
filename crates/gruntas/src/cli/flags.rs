@@ -189,6 +189,16 @@ pub struct Flags {
     /// parser can refuse them anywhere else.
     #[cfg(feature = "harness")]
     pub account: String,
+    /// `--account`, every time it was given: `gruntas cluster join` takes
+    /// several.
+    #[cfg(feature = "harness")]
+    pub accounts: Vec<String>,
+    /// `gruntas cluster join --slots`: the teammate slot cap.
+    #[cfg(feature = "harness")]
+    pub slots: i64,
+    /// `gruntas connect --shareable`: teammates' tasks may use it.
+    #[cfg(feature = "harness")]
+    pub shareable: bool,
     #[cfg(feature = "harness")]
     pub unattended: String,
     #[cfg(feature = "harness")]
@@ -411,7 +421,14 @@ impl Flags {
             "origin" => text(&mut self.origin),
             "state" => text(&mut self.relay_state),
             #[cfg(feature = "harness")]
-            "account" => text(&mut self.account),
+            "account" => {
+                text(&mut self.account);
+                self.accounts.push(v.into());
+            }
+            #[cfg(feature = "harness")]
+            "slots" => {
+                self.slots = parse_int(v).ok_or_else(|| format!("--slots takes a whole number, not {v:?}"))?;
+            }
             #[cfg(feature = "harness")]
             "brief" => text(&mut self.brief),
             #[cfg(feature = "harness")]
@@ -449,6 +466,8 @@ impl Flags {
                     "device" => &mut self.device,
                     #[cfg(feature = "harness")]
                     "trust" => &mut self.trust,
+                    #[cfg(feature = "harness")]
+                    "shareable" => &mut self.shareable,
                     #[cfg(feature = "harness")]
                     "daemon" => &mut self.daemon,
                     #[cfg(feature = "harness")]

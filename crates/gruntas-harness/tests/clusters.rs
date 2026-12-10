@@ -60,49 +60,312 @@ mod cl02 {
     }
 }
 
-/// CL03 — Share a machine with a cluster.
+/// CL03 — Share a machine with a cluster. One person with two machines
+/// (desk and laptop) and a stranger, against one stand-in; the command
+/// line's own paths are its golden cases (`cluster-*`,
+/// `instance-share-*`, `connect-shareable-*` in `tests/golden/cases-full`).
+#[cfg(unix)]
 mod cl03 {
+    use gruntas_api::sync::ListPost;
+    use gruntas_api::Client;
+    use gruntas_client::cluster::{Record, SignedRecord, State};
+    use gruntas_client::device_chain::{Chain, Change as ListChange, Kind, Subject};
+    use gruntas_client::e2e::{hex, DeviceId, DeviceKey, DeviceSigner, SigningKey};
+    use gruntas_client::people_list::{Change, PeopleList, Person, Signer};
+    use gruntas_client::presence::{self, AnnouncedInstance, Announcement};
+    use gruntas_harness::instances::{from_config_json, Registry};
+    use gruntas_harness::sync::sharing::{self, view, Sharing};
+    use std::collections::BTreeSet;
+    use std::net::TcpListener;
+
+    const T: u64 = 1_790_000_000;
+    const WS: &str = "ws_acme";
+
+    struct Machine {
+        key: DeviceKey,
+        signing: SigningKey,
+    }
+
+    impl Machine {
+        fn new() -> Machine {
+            Machine { key: DeviceKey::generate(), signing: SigningKey::generate() }
+        }
+        fn id(&self) -> DeviceId {
+            self.key.id()
+        }
+        fn subject(&self, name: &str) -> Subject {
+            Subject { kind: Kind::Device, name: name.into(), os: "linux".into(), device: self.key.public(), signing: self.signing.public() }
+        }
+        fn signing(&self) -> SigningKey {
+            SigningKey::from_secret(&self.signing.secret_bytes()[..]).unwrap()
+        }
+    }
+
+    /// A person with two machines, desk and laptop, on their device list on
+    /// the stand-in; `token` names their plan (`business` in it is
+    /// Business, else Pro).
+    struct Owner {
+        desk: Machine,
+        laptop: Machine,
+        chain: Chain,
+        client: Client,
+        name: &'static str,
+    }
+
+    fn owner(url: &str, token: &str, name: &'static str) -> Owner {
+        let (desk, laptop) = (Machine::new(), Machine::new());
+        let (chain, start) = Chain::start(desk.subject("desk"), &desk.signing, None, T).unwrap();
+        let entries = |b: &[gruntas_client::device_chain::SignedEntry]| b.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect();
+        let client = Client::new(url, token).signed_by(DeviceSigner::new(desk.id(), desk.signing()).shared());
+        client.init_device_list(&ListPost { entries: entries(&start.entries), links: Vec::new(), wraps: vec![(desk.id().to_string(), hex(&start.newest.wrap_to(&desk.key.public()).unwrap()))], start_over: false }).unwrap();
+        let (chain, added) = chain.batch(&start.newest, vec![ListChange::Add(laptop.subject("laptop"))], desk.id(), &desk.signing, T + 1).unwrap();
+        client.append_device_list(&ListPost { entries: entries(&added.entries), links: Vec::new(), wraps: vec![(laptop.id().to_string(), hex(&added.newest.wrap_to(&laptop.key.public()).unwrap()))], start_over: false }).unwrap();
+        Owner { desk, laptop, chain, client, name }
+    }
+
+    impl Owner {
+        fn person(&self) -> Person {
+            Person { root: self.chain.root(), epoch: 1, device_seq: self.chain.head().seq, user: format!("user_{}", self.name), name: self.name.into() }
+        }
+        /// A record about desk, signed by `by` of this person's machines.
+        fn record(&self, revision: u64, joined: bool, instances: &[&str], by: &Machine) -> SignedRecord {
+            let instances: BTreeSet<String> = instances.iter().map(|s| s.to_string()).collect();
+            sharing::record(revision - 1, WS, "default", joined, 2, &instances, &self.chain, self.desk.id(), by.id(), &by.signing(), T + 10).unwrap()
+        }
+        fn put(&self, r: &SignedRecord) -> u64 {
+            self.client.put_cluster_record(WS, &r.bytes, &r.signature).unwrap()
+        }
+        fn served(&self) -> Vec<SignedRecord> {
+            self.client.cluster_records(WS).unwrap().into_iter().map(|s| SignedRecord::from_parts(s.bytes, &s.signature).unwrap()).collect()
+        }
+    }
+
+    fn stand_in() -> (gruntas_devregistry::Running, String) {
+        let r = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+        let url = format!("{}/v1", r.url());
+        (r, url)
+    }
+
+    /// work-api (an API key), bedrock (Claude Code on Bedrock), the
+    /// implicit claude and codex (subscriptions), and claude:personal.
+    fn registry() -> Registry {
+        let cfg = from_config_json(&serde_json::json!({"instances": {
+            "work-api": {"kind": "anthropic-api", "apiKeyEnv": "WORK_KEY"},
+            "bedrock": {"kind": "claude-code", "env": {"CLAUDE_CODE_USE_BEDROCK": "1"}},
+            "not-bedrock": {"kind": "claude-code", "env": {"CLAUDE_CODE_USE_BEDROCK": "false"}},
+            "claude:keyed": {"kind": "claude-code", "apiKeyEnv": "TEAM_KEY"},
+            "claude:personal": {"kind": "claude-code"},
+            "supergrok": {"kind": "xai-oauth"},
+        }}))
+        .unwrap();
+        Registry::resolve(&cfg, &|_| String::new())
+    }
+
+    fn ready(name: &str) -> AnnouncedInstance {
+        AnnouncedInstance { name: name.into(), kind: "anthropic-api".into(), ready: true, state: "ready".into(), fix: None, models: vec!["claude-opus-5-5".into()], limit: None }
+    }
+
+    fn announcement(teammates: Option<presence::Teammates>) -> Announcement {
+        Announcement { device: "d".into(), name: "desk".into(), os: "linux".into(), version: "dev".into(), online_since_ms: 0, instances: vec![ready("work-api")], directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: true, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates }
+    }
+
     #[test]
-    #[ignore = "pending CL03: share a machine with a cluster"]
     fn cl03_joining_and_leaving_are_signed_by_an_owner_device() {
-        unimplemented!("CL03");
+        let (_r, url) = stand_in();
+        let maya = owner(&url, "krowk_sk_cl03_maya#desk", "maya");
+        let mut held = Sharing::default();
+        // Join on desk itself: revision 1, in, signed by desk.
+        let joined = held.record(WS, "default", true, 2, &BTreeSet::from(["work-api".to_string()]), &maya.chain, maya.desk.id(), maya.desk.id(), &maya.desk.signing(), T + 10).unwrap();
+        assert_eq!(maya.put(&joined), 1);
+        let served = maya.served();
+        let r = served[0].verify(&maya.chain).unwrap();
+        assert_eq!((r.state, r.revision, r.signer, r.machine, r.slots, r.instances.clone()), (State::In, 1, maya.desk.id(), maya.desk.id(), 2, vec!["work-api".to_string()]));
+        held.set(WS, "default", 1, true);
+        // Leave: revision 2, left, still signed by an owner device.
+        let left = held.record(WS, "default", false, 2, &BTreeSet::new(), &maya.chain, maya.desk.id(), maya.desk.id(), &maya.desk.signing(), T + 11).unwrap();
+        assert_eq!(maya.put(&left), 2);
+        let r = maya.served()[0].verify(&maya.chain).unwrap();
+        assert_eq!((r.state, r.revision, r.slots, r.instances.len()), (State::Left, 2, 0, 0));
+        // From laptop, another of maya's machines: just as much hers.
+        let back = maya.record(3, true, &["work-api"], &maya.laptop);
+        assert_eq!(maya.put(&back), 3);
+        assert_eq!(maya.served()[0].verify(&maya.chain).unwrap().signer, maya.laptop.id());
+        // A device not on her list signs nothing she reads.
+        let stranger = Machine::new();
+        let forged = maya.record(4, false, &[], &stranger);
+        assert_eq!(forged.verify(&maya.chain).unwrap_err().code, "unknown_signer");
     }
 
     #[test]
-    #[ignore = "pending CL03: share a machine with a cluster"]
     fn cl03_a_registry_only_add_or_remove_has_no_effect_on_the_machine() {
-        unimplemented!("CL03");
+        let (_r, url) = stand_in();
+        let maya = owner(&url, "krowk_sk_cl03_maya#desk", "maya");
+        let mallory = owner(&url, "krowk_sk_cl03_mallory#desk", "mallory");
+        let reg = registry();
+        let mut desk = Sharing::default();
+        assert!(desk.take_up(&maya.record(1, true, &["work-api"], &maya.desk), &maya.chain, maya.desk.id(), &reg).unwrap());
+        let before = desk.clone();
+        let offer = |s: &Sharing| s.teammates(&maya.chain.root(), &["work-api".into()], 4, 0);
+        assert!(offer(&before).is_some());
+
+        // The registry withholds every record: desk holds its own.
+        assert!(maya.client.cluster_records(WS).unwrap().is_empty());
+        assert_eq!(offer(&desk), offer(&before));
+        // A removal the registry makes up: signed by no device of maya's,
+        // or by another person's device about maya's desk.
+        let made_up = Record { workspace: WS.into(), cluster: "default".into(), machine: maya.desk.id(), revision: 2, state: State::Left, slots: 0, instances: Vec::new(), time: T + 20, owner: maya.chain.root(), signer: maya.desk.id() };
+        let unsigned = SignedRecord { bytes: made_up.encode().unwrap(), signature: [7; 64] };
+        assert_eq!(desk.take_up(&unsigned, &maya.chain, maya.desk.id(), &reg).unwrap_err(), "the cluster record is refused: its signature does not verify");
+        let theirs = Record { owner: mallory.chain.root(), signer: mallory.desk.id(), ..made_up.clone() }.sign(&mallory.desk.signing).unwrap();
+        assert!(desk.take_up(&theirs, &maya.chain, maya.desk.id(), &reg).is_err());
+        assert_eq!(desk, before, "neither took desk out");
+        // An add the registry makes up, for a machine in no cluster.
+        let mut laptop = Sharing::default();
+        let added = Record { machine: maya.laptop.id(), state: State::In, slots: 2, instances: vec!["work-api".into()], revision: 1, ..made_up.clone() };
+        let added = SignedRecord { bytes: added.encode().unwrap(), signature: [7; 64] };
+        assert!(laptop.take_up(&added, &maya.chain, maya.laptop.id(), &reg).is_err());
+        assert!(laptop.private(), "nor put laptop in");
+        // An old record replayed: older than desk holds, so nothing.
+        let mut gone = desk.clone();
+        gone.take_up(&maya.record(2, false, &[], &maya.laptop), &maya.chain, maya.desk.id(), &reg).unwrap();
+        assert!(gone.private());
+        assert!(!gone.take_up(&maya.record(1, true, &["work-api"], &maya.desk), &maya.chain, maya.desk.id(), &reg).unwrap());
+        assert!(gone.private(), "a replayed join puts it back in no cluster");
     }
 
     #[test]
-    #[ignore = "pending CL03: share a machine with a cluster"]
-    fn cl03_marking_a_subscription_login_shareable_is_refused_by_cluster_join_connect_and_instance_share()
-     {
-        unimplemented!("CL03");
+    fn cl03_marking_a_subscription_login_shareable_is_refused_by_cluster_join_connect_and_instance_share() {
+        let reg = registry();
+        for ok in ["work-api", "bedrock", "claude:keyed"] {
+            assert_eq!(sharing::shareable(reg.get(ok).unwrap()), Ok(()), "{ok}");
+        }
+        for never in ["claude", "codex", "claude:personal", "supergrok", "not-bedrock"] {
+            let why = sharing::shareable(reg.get(never).unwrap()).unwrap_err();
+            assert!(why.starts_with(&format!("{never} is a subscription")) && why.contains("is never shared") && why.contains("terms forbid"), "{why}");
+            // `instance share` and `connect --shareable` mark through this.
+            let mut s = Sharing::default();
+            assert_eq!(s.mark(reg.get(never).unwrap(), true), Err(why.clone()));
+            assert!(s.shareable.is_empty());
+        }
+        // `cluster join` from another of the owner's machines: a record
+        // naming a subscription is not taken up on the machine.
+        let (_r, url) = stand_in();
+        let maya = owner(&url, "krowk_sk_cl03_maya#desk", "maya");
+        let mut desk = Sharing::default();
+        let err = desk.take_up(&maya.record(1, true, &["claude:personal"], &maya.laptop), &maya.chain, maya.desk.id(), &reg).unwrap_err();
+        assert!(err.contains("is never shared"), "{err}");
+        assert!(desk.private() && desk.shareable.is_empty());
     }
 
     #[test]
-    #[ignore = "pending CL03: share a machine with a cluster"]
     fn cl03_the_announcement_shows_owner_clusters_shareable_instances_and_teammate_slots() {
-        unimplemented!("CL03");
+        let home = std::env::temp_dir().join(format!("gruntas-cl03-announce-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let mut s = Sharing::default();
+        s.shareable.insert("work-api".into());
+        s.set(WS, "default", 1, true);
+        s.save(&home).unwrap();
+        let mut a = announcement(None);
+        a.capacity = Some(presence::Capacity { cores: 8, load_1m: 0.0, free_memory: 0, build_slots: presence::Slots::default(), agent_slots: presence::Slots { in_use: 1, total: 4 } });
+        let owner = [9; 32];
+        a.teammates = gruntas_harness::sync::announce::teammates_offer(&home, &owner, &a, &["work-api".to_string()]);
+        let t = a.teammates.clone().unwrap();
+        assert_eq!(t.owner, hex(&owner));
+        assert_eq!(t.clusters, vec![presence::ClusterRef { workspace: WS.into(), cluster: "default".into() }]);
+        assert_eq!(t.shareable, vec!["work-api".to_string()]);
+        assert_eq!(t.slots, presence::Slots { in_use: 0, total: 2 }, "half of 4, rounded up");
+        let json = serde_json::to_value(&a).unwrap();
+        assert_eq!(json["teammates"]["slots"], serde_json::json!({"inUse": 0, "total": 2}));
+        let back: Announcement = serde_json::from_value(json).unwrap();
+        assert!(back.usable_by_teammates());
+        assert_eq!(back.shareable_models().collect::<Vec<_>>(), ["claude-opus-5-5"]);
+        // A mark on an instance that is no longer shareable offers nothing.
+        assert_eq!(gruntas_harness::sync::announce::teammates_offer(&home, &owner, &a, &[]), None);
+        // Private again: nothing offered.
+        s.set(WS, "default", 2, false);
+        s.save(&home).unwrap();
+        assert_eq!(gruntas_harness::sync::announce::teammates_offer(&home, &owner, &a, &["work-api".to_string()]), None);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
-    #[ignore = "pending CL03: share a machine with a cluster"]
     fn cl03_an_older_daemons_announcement_is_never_usable_by_teammates() {
-        unimplemented!("CL03");
+        let mut json = serde_json::to_value(announcement(None)).unwrap();
+        json.as_object_mut().unwrap().remove("teammates");
+        let older: Announcement = serde_json::from_value(json.clone()).unwrap();
+        assert!(older.teammates.is_none() && !older.usable_by_teammates());
+        // One that names teammates in a shape it can't read reads as none.
+        json["teammates"] = serde_json::json!({"owner": 7});
+        assert!(!serde_json::from_value::<Announcement>(json).unwrap().usable_by_teammates());
+        // In a cluster, but its shareable instance isn't one it has ready.
+        let t = presence::Teammates { owner: "aa".into(), clusters: vec![presence::ClusterRef { workspace: WS.into(), cluster: "default".into() }], shareable: vec!["gone".into()], slots: presence::Slots { in_use: 0, total: 2 } };
+        assert!(!announcement(Some(t)).usable_by_teammates());
     }
 
     #[test]
-    #[ignore = "pending CL03: share a machine with a cluster"]
     fn cl03_named_cluster_commands_are_refused_on_free_and_pro_and_a_frozen_cluster_says_why() {
-        unimplemented!("CL03");
+        let (_r, url) = stand_in();
+        let pro = owner(&url, "krowk_sk_cl03_maya#desk", "maya");
+        let (list, e0) = PeopleList::start(WS, pro.person(), &pro.chain, pro.desk.id(), &pro.desk.signing, T).unwrap();
+        pro.client.append_people(WS, &[(&e0.bytes, &e0.signature)]).unwrap();
+        let signer = Signer { root: pro.chain.root(), device_seq: pro.chain.head().seq, device: pro.desk.id() };
+        let create = list.next_entry(Change::CreateCluster("design".into()), signer, T + 1).sign(&pro.desk.signing).unwrap();
+        let refused = pro.client.append_people(WS, &[(&create.bytes, &create.signature)]).unwrap_err();
+        assert_eq!((refused.status, refused.code()), (402, "named_clusters_need_business".to_string()));
+        assert_eq!(view::NAMED_ON_BUSINESS, "Named clusters are on Business — default works now: --on cluster:default");
+
+        // On Business it is made, and listed unfrozen.
+        let (_r2, url2) = stand_in();
+        let biz = owner(&url2, "krowk_sk_business_cl03_ana#desk", "ana");
+        let (list, e0) = PeopleList::start(WS, biz.person(), &biz.chain, biz.desk.id(), &biz.desk.signing, T).unwrap();
+        let signer = Signer { root: biz.chain.root(), device_seq: biz.chain.head().seq, device: biz.desk.id() };
+        let create = list.next_entry(Change::CreateCluster("design".into()), signer, T + 1).sign(&biz.desk.signing).unwrap();
+        biz.client.append_people(WS, &[(&e0.bytes, &e0.signature), (&create.bytes, &create.signature)]).unwrap();
+        let named = biz.client.named_clusters(WS).unwrap();
+        assert_eq!((named[0].name.as_str(), named[0].frozen), ("design", false));
+        // After a downgrade (the stand-in's plan is the key's): still
+        // listed, frozen, and it says why.
+        let downgraded = owner(&url2, "krowk_sk_cl03_ana_pro#desk", "ana");
+        let named = downgraded.client.named_clusters(WS).unwrap();
+        assert_eq!((named[0].name.as_str(), named[0].frozen), ("design", true));
+        assert_eq!(view::frozen("design", "Acme", "pro"), "design is frozen: named clusters are on Business, and Acme is on Pro now — it takes no new tasks until an owner upgrades: gruntas billing");
+        let c = view::Cluster { name: "design".into(), frozen: true, machines: Vec::new() };
+        assert!(view::show("Acme", "pro", &c).contains("design is frozen: named clusters are on Business"));
     }
 
     #[test]
-    #[ignore = "pending CL03: share a machine with a cluster"]
     fn cl03_golden_output_for_cluster_cluster_show_the_join_prompt_and_the_nudge() {
-        unimplemented!("CL03");
+        let m = |name: &str, owner: &str, state: view::State| view::Machine { name: name.into(), owner: owner.into(), state };
+        let room = view::State::Online { in_use: 0, total: 2 };
+        let full = view::State::Online { in_use: 2, total: 2 };
+        let default = view::Cluster { name: "default".into(), frozen: false, machines: vec![m("desk", "you", room), m("rig", "Maya", room), m("mini", "Maya", room), m("box", "Dana", full), m("old", "Dana", view::State::Offline)] };
+        let design = view::Cluster { name: "design".into(), frozen: false, machines: vec![m("rig", "Maya", full), m("box", "Dana", full)] };
+        assert_eq!(
+            view::list("Acme", "business", &[default.clone(), design], &["laptop".into()]),
+            "default  Acme's default cluster   5 machines · 3 have room\n\
+             design                            2 machines · full\n\
+             laptop  Private — only you\n"
+        );
+        assert_eq!(
+            view::show("Acme", "business", &default),
+            "Acme's default cluster — 5 machines\n\
+             \x20 desk  you   online · 2 of 2 teammate slots free\n\
+             \x20 rig   Maya  online · 2 of 2 teammate slots free\n\
+             \x20 mini  Maya  online · 2 of 2 teammate slots free\n\
+             \x20 box   Dana  online · full (2 of 2 teammate slots in use)\n\
+             \x20 old   Dana  offline\n"
+        );
+        let account = |name: &str, what: &str| view::Account { name: name.into(), what: what.into() };
+        assert_eq!(
+            view::join_prompt("desk", &view::label("Acme", "default"), &[account("work-api", "API key")], &[account("claude:personal", "subscription")], 2, 4),
+            "Share desk with Acme's default cluster? Teammates can run tasks here; you can't see their sessions.\n\
+             \x20 Account for their tasks:  work-api (API key)   [claude:personal is a subscription and is never shared]\n\
+             \x20 Teammate slots:           2 of 4\n"
+        );
+        assert_eq!(view::joined("desk", "default"), "desk is shared. Undo: gruntas cluster leave default");
+        assert_eq!(view::nudge("desk", "Acme"), "desk is private. Share it with Acme: gruntas cluster join default");
+        assert_eq!(view::install_question("Acme"), "Share this machine with Acme? Teammates can start agents on it. [y/N]");
+        assert_eq!(view::not_yours("design"), "design isn't a cluster you're in — yours: gruntas cluster");
     }
 }
 

@@ -150,6 +150,10 @@ pub(super) fn connect(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         "" => None,
         m => Some(Method::parse(m).ok_or_else(|| fail("bad_flag", format!("--method {m:?} is not a way in — subscription, device or api-key")))?),
     };
+    // A subscription is never shared (D12): refused before it is signed in.
+    if ctx.f.shareable && matches!(method, Some(Method::Subscription | Method::Device)) {
+        return Err(fail("never_shared", "a subscription login is never shared: Anthropic's and OpenAI's terms forbid making a personal account available to others — connect an API key to share: --method api-key --shareable"));
+    }
     let opts = options(ctx)?;
     let make_default = ctx.f.default;
     let done = {
@@ -160,6 +164,11 @@ pub(super) fn connect(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         }
         pa.connect(&req, &mut ui).map_err(engine)?
     };
+    #[cfg(unix)]
+    if ctx.f.shareable {
+        let home = super::chain::home(ctx)?;
+        super::cluster::mark_connected(&done.resolved, &home).map_err(|e| fail(&e.code(), format!("{} is connected, and not shared: {}", done.instance, e.fix())))?;
+    }
     report(ctx, &done, if done.renewed { "renewed" } else { "connected" })
 }
 

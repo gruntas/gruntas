@@ -36,6 +36,7 @@ pub mod remote;
 pub mod rings;
 pub mod rules;
 pub mod shared_lists;
+pub mod sharing;
 pub mod status_store;
 pub mod store;
 pub mod tailscale;
