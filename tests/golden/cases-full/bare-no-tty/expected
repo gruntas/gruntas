@@ -1657,7 +1657,7 @@ stdout:
         {
           "name": "people",
           "usage": "gruntas workspace [people]",
-          "summary": "Members, admins, clusters' people, and who hasn't joined",
+          "summary": "Members, admins, and who hasn't joined yet",
           "hidden": false
         },
         {
@@ -4484,7 +4484,7 @@ tty:
         {
           "name": "people",
           "usage": "gruntas workspace [people]",
-          "summary": "Members, admins, clusters' people, and who hasn't joined",
+          "summary": "Members, admins, and who hasn't joined yet",
           "hidden": false
         },
         {

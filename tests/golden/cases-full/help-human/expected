@@ -122,7 +122,7 @@ More
   workspaces use      Make a stored key the machine-wide default
   workspace invite    Give someone a code to join the people list (admins)
   workspace join      Join the people list with an admin's code
-  workspace people    Members, admins, clusters' people, and who hasn't joined
+  workspace people    Members, admins, and who hasn't joined yet
   workspace admin     Make or unmake an admin (the owner)
   auth login          The long form of `gruntas login`
   auth logout         The long form of `gruntas logout`
