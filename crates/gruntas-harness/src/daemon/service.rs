@@ -121,7 +121,7 @@ fn systemd(exe: &Path, log: &Path, env: &dyn Fn(&str) -> String, login: bool) ->
     format!(
         "{written}. `gruntas server uninstall` removes it.\n\
          [Unit]\n\
-         Description=gruntas host: agent sessions that outlive the terminal\n\
+         Description=gruntas server: agent sessions that outlive the terminal\n\
          \n\
          [Service]\n\
          Type=simple\n\
@@ -357,6 +357,127 @@ pub fn active(platform: Platform, uid: u32) -> Vec<String> {
     }
 }
 
+/// The rungs setup climbs to keep the server on after logout (D2, R-ONB-9),
+/// each tried only when the one before did not hold, none asking anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rung {
+    /// The user service, with the user's own linger.
+    Linger,
+    /// `sudo -n loginctl enable-linger`: a passwordless sudo, or nothing.
+    SudoLinger,
+    /// A `setsid` server and one `@reboot` crontab line.
+    Detached,
+}
+
+/// Where the ladder ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reached {
+    /// The rung that held: the server stays on after logout.
+    Stays(Rung),
+    /// No rung held; `fix` is the one command that keeps it on.
+    UntilLogout { fix: String },
+}
+
+/// Climbs the ladder: `holds` tries a rung and says whether it held.
+pub fn climb(user: &str, mut holds: impl FnMut(Rung) -> bool) -> Reached {
+    for rung in [Rung::Linger, Rung::SudoLinger, Rung::Detached] {
+        if holds(rung) {
+            return Reached::Stays(rung);
+        }
+    }
+    Reached::UntilLogout { fix: format!("sudo loginctl enable-linger {user}") }
+}
+
+impl Reached {
+    /// The line setup prints: what is true, and for the short case the
+    /// command that fixes it.
+    pub fn line(&self) -> String {
+        match self {
+            Reached::Stays(_) => "✓ Server on. It stays on after you log out.".into(),
+            Reached::UntilLogout { fix } => format!("Server on, but it stops when you log out. Keep it on: {fix}"),
+        }
+    }
+}
+
+/// `sudo -n loginctl enable-linger user`: never asks for a password.
+pub fn sudo_linger(user: &str) -> Vec<String> {
+    words(&["sudo", "-n", "loginctl", "enable-linger", user])
+}
+
+/// The marker on the crontab line setup adds.
+pub const CRON_MARK: &str = "# gruntas server";
+
+/// The `@reboot` line that starts the detached server; None when a value in
+/// it has a control character, which would break the line. Cron reads an
+/// unescaped `%` as a newline, so each is escaped.
+pub fn cron_line(exe: &Path, env: &dyn Fn(&str) -> String) -> Option<String> {
+    let vars: Vec<String> = environment(env).iter().map(|(k, v)| format!("{k}={}", shell_quote(v))).collect();
+    let line = format!("@reboot env {} setsid {} server run >/dev/null 2>&1 {CRON_MARK}", vars.join(" "), shell_quote(&exe.display().to_string()));
+    (!line.chars().any(char::is_control)).then(|| line.replace('%', "\\%"))
+}
+
+/// `crontab` text with `line` added once; None when it is already there.
+pub fn cron_with(existing: &str, line: &str) -> Option<String> {
+    if existing.lines().any(|l| l.trim_end().ends_with(CRON_MARK)) {
+        return None;
+    }
+    let mut out = existing.to_string();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(line);
+    out.push('\n');
+    Some(out)
+}
+
+/// `crontab` text without setup's line; None when it was not there.
+pub fn cron_without(existing: &str) -> Option<String> {
+    let kept: Vec<&str> = existing.lines().filter(|l| !l.trim_end().ends_with(CRON_MARK)).collect();
+    (kept.len() != existing.lines().count()).then(|| if kept.is_empty() { String::new() } else { kept.join("\n") + "\n" })
+}
+
+/// The arguments of `/usr/bin/env` that start the detached server: the
+/// service's variables, then the server.
+pub fn detached(exe: &Path, env: &dyn Fn(&str) -> String) -> Vec<String> {
+    let mut v: Vec<String> = environment(env).iter().map(|(k, x)| format!("{k}={x}")).collect();
+    v.extend([exe.display().to_string(), "server".into(), "run".into()]);
+    v
+}
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// The directories harnesses install to, that a non-interactive shell's
+/// `PATH` often lacks.
+fn harness_dirs(home: &str) -> Vec<String> {
+    let mut dirs = vec![format!("{home}/.local/bin"), format!("{home}/.cargo/bin"), "/opt/homebrew/bin".into(), "/usr/local/bin".into(), "/home/linuxbrew/.linuxbrew/bin".into()];
+    // The nvm default alias names a version directory, when one is installed.
+    if let Ok(v) = std::fs::read_to_string(format!("{home}/.nvm/alias/default"))
+        && let v = v.trim().trim_start_matches('v')
+        && !v.is_empty()
+        && v.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && let Ok(rd) = std::fs::read_dir(format!("{home}/.nvm/versions/node"))
+    {
+        let mut found: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.trim_start_matches('v').starts_with(v)).collect();
+        found.sort();
+        if let Some(n) = found.pop() {
+            dirs.push(format!("{home}/.nvm/versions/node/{n}/bin"));
+        }
+    }
+    dirs
+}
+
+/// The server's `PATH`: the login shell's (`$SHELL -lc 'echo $PATH'`, read
+/// by the caller within 5 seconds) when it said one, else the current
+/// `PATH`, then the harness directories not already in it.
+pub fn merged_path(login_shell: Option<&str>, current: &str, home: &str) -> String {
+    let base = login_shell.map(str::trim).filter(|p| !p.is_empty()).unwrap_or(current);
+    let mut out: Vec<String> = base.split(':').map(str::to_string).collect();
+    out.extend(harness_dirs(home));
+    absolute_path(&out.join(":"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -536,5 +657,60 @@ mod tests {
     fn r_srv_4_linger_is_read_from_loginctl() {
         assert_eq!(linger_query("ada"), ["loginctl", "show-user", "ada", "--property=Linger"]);
         assert_eq!([linger("Linger=yes\n"), linger("Linger=no\n"), linger("")], [Some(true), Some(false), None]);
+    }
+
+    /// D2: each rung failing in turn, and the line printed is the true one.
+    #[test]
+    fn server_ladder() {
+        let tried = std::cell::RefCell::new(Vec::new());
+        let run = |works: &'static [Rung]| {
+            tried.borrow_mut().clear();
+            let r = climb("ada", |rung| {
+                tried.borrow_mut().push(rung);
+                works.contains(&rung)
+            });
+            (r, tried.borrow().clone())
+        };
+        let on = "✓ Server on. It stays on after you log out.";
+        let (r, t) = run(&[Rung::Linger, Rung::SudoLinger, Rung::Detached]);
+        assert_eq!((r.line().as_str(), t), (on, vec![Rung::Linger]));
+        let (r, t) = run(&[Rung::SudoLinger, Rung::Detached]);
+        assert_eq!((r.clone(), t), (Reached::Stays(Rung::SudoLinger), vec![Rung::Linger, Rung::SudoLinger]));
+        assert_eq!(r.line(), on);
+        let (r, t) = run(&[Rung::Detached]);
+        assert_eq!((r.line().as_str(), t), (on, vec![Rung::Linger, Rung::SudoLinger, Rung::Detached]));
+        let (r, _) = run(&[]);
+        assert_eq!(r.line(), "Server on, but it stops when you log out. Keep it on: sudo loginctl enable-linger ada");
+        // Rung commands: never a password prompt; one crontab line, once.
+        assert_eq!(sudo_linger("ada"), ["sudo", "-n", "loginctl", "enable-linger", "ada"]);
+        let line = cron_line(Path::new("/home/ada/.local/bin/gruntas"), &env).unwrap();
+        assert_eq!(cron_line(Path::new("/x\ny/gruntas"), &env), None);
+        assert!(cron_line(Path::new("/x%y/gruntas"), &env).unwrap().contains("'/x\\%y/gruntas'"));
+        assert!(line.starts_with("@reboot env ") && line.contains("setsid '/home/ada/.local/bin/gruntas' server run") && line.ends_with(CRON_MARK), "{line}");
+        let once = cron_with("MAILTO=\"\"", &line).unwrap();
+        assert_eq!(once, format!("MAILTO=\"\"\n{line}\n"));
+        assert_eq!(cron_with(&once, &line), None);
+        assert_eq!(cron_without(&once).as_deref(), Some("MAILTO=\"\"\n"));
+        assert_eq!(cron_without("MAILTO=\"\"\n"), None);
+        let d = detached(Path::new("/x/gruntas"), &env);
+        assert_eq!(d[d.len() - 3..], ["/x/gruntas", "server", "run"]);
+        assert!(d.contains(&"GRUNTAS_HOST_IDLE=0".to_string()));
+    }
+
+    /// D2: the server's PATH is the login shell's, plus the harness
+    /// directories; the current PATH stands in when the shell said none.
+    #[test]
+    fn server_path_from_login_shell() {
+        let p = merged_path(Some("/usr/bin:/bin\n"), "/ignored", "/home/ada");
+        assert!(p.starts_with("/usr/bin:/bin:/home/ada/.local/bin:"), "{p}");
+        assert!(p.contains(":/opt/homebrew/bin") && !p.contains("ignored"), "{p}");
+        // Once each, absolute only.
+        let q = merged_path(Some("/home/ada/.local/bin:rel:/usr/bin"), "", "/home/ada");
+        assert_eq!(q.matches("/home/ada/.local/bin").count(), 1);
+        assert!(!q.contains("rel"), "{q}");
+        // No answer from the shell: the current PATH.
+        for none in [None, Some("  ")] {
+            assert!(merged_path(none, "/usr/bin:/sbin", "/home/ada").starts_with("/usr/bin:/sbin:/home/ada/.local/bin"));
+        }
     }
 }

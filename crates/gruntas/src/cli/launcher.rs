@@ -651,7 +651,8 @@ fn install_plugin(dir: &std::path::Path, gruntas: &std::path::Path) -> std::io::
 
 /// The plugin's manifest with its MCP server the `gruntas-mcp` beside
 /// `gruntas`, so the worker reports to a daemon of its own version; none
-/// there → as shipped, `npx -y @gruntas/mcp`. The marketplace's stays npx.
+/// there → as shipped (the launcher that runs `gruntas-mcp` on the PATH, else
+/// `npx -y @gruntas/mcp`). The marketplace's stays as it is.
 fn plugin_json(shipped: &str, gruntas: &std::path::Path) -> String {
     let mcp = gruntas.with_file_name(format!("gruntas-mcp{}", std::env::consts::EXE_SUFFIX));
     let (Some(command), true) = (mcp.to_str(), mcp.is_file()) else { return shipped.into() };
@@ -999,7 +1000,7 @@ fn codex_start(ctx: &mut Ctx, task: &str, plan: &Plan, instance: &Resolved, regi
     let id = gruntas_harness::headless::start_on_daemon(ctx.io.env, cwd, super::VERSION, &spawn, prompt).map_err(|e| super::prompt::engine_error(&e.code, &e.message, e.status))?;
     let rendered = match ctx.format {
         Format::Json => output::encode(&serde_json::json!({ "ok": true, "data": { "sessionId": id, "account": instance.name }, "summary": format!("Started {} on the task as session {id}", instance.name) })),
-        _ => format!("Started {} on the task, unattended, as session {id} — follow it with `gruntas sync attach {id}`", instance.name),
+        _ => format!("Started {} on the task, unattended, as session {id} — follow it with `gruntas sessions attach {id}`", instance.name),
     };
     ctx.emit(&rendered)?;
     Ok(id)
@@ -1087,11 +1088,14 @@ mod tests {
             let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("plugin/.claude-plugin/plugin.json")).unwrap()).unwrap();
             json["mcpServers"]["gruntas"].clone()
         };
-        assert_eq!(server(), serde_json::json!({ "command": "npx", "args": ["-y", "@gruntas/mcp"] }));
+        // As shipped: the launcher that runs gruntas-mcp when it is on the PATH
+        // and npx otherwise, with no gruntas-mcp beside gruntas.
+        let shipped: serde_json::Value = serde_json::from_str(include_str!("../../../../.claude-plugin/plugin.json")).unwrap();
+        assert_eq!(server(), shipped["mcpServers"]["gruntas"]);
         std::fs::write(&mcp, "").unwrap();
         assert_eq!(server(), serde_json::json!({ "command": mcp, "args": [] }));
         std::fs::remove_file(&mcp).unwrap();
-        assert_eq!(server()["command"], "npx");
+        assert_eq!(server(), shipped["mcpServers"]["gruntas"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

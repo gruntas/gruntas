@@ -748,6 +748,59 @@ stdout:
       "hidden": false
     },
     {
+      "name": "setup",
+      "usage": "gruntas setup [status|remove] [--dry-run] [--no-plugins]",
+      "summary": "Set this machine up, or say where setup stands",
+      "args": [
+        {
+          "name": "status|remove",
+          "summary": "`status`: each harness's plugin, the server and the account, as current or missing; `remove`: take away what setup installed",
+          "required": false
+        }
+      ],
+      "flags": [
+        {
+          "name": "code-stdin",
+          "type": "bool",
+          "default": "false",
+          "usage": "Join your other machines with the code one of them shows, read as one line on stdin — never an argument. An agent asks the person for it"
+        },
+        {
+          "name": "no-plugins",
+          "type": "bool",
+          "default": "false",
+          "usage": "Leave the harnesses' plugins as they are: no gruntas plugin is added"
+        },
+        {
+          "name": "dry-run",
+          "type": "bool",
+          "default": "false",
+          "usage": "Show what setup would change, as `gruntas setup status` does, and change nothing"
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "enrol",
+      "usage": "gruntas enrol --stdio",
+      "summary": "The new machine's side of `gruntas machines add <host>`",
+      "flags": [
+        {
+          "name": "stdio",
+          "type": "bool",
+          "default": "false",
+          "usage": "Enrol over stdin and stdout, as `gruntas machines add <host>` runs it"
+        },
+        {
+          "name": "force",
+          "type": "bool",
+          "default": "false",
+          "usage": "Move a removed machine's keys aside and enrol with new ones"
+        }
+      ],
+      "hidden": true
+    },
+    {
       "name": "sessions",
       "usage": "gruntas sessions [--harness <name>] [--worktree <path>] [--limit N] [--all]",
       "summary": "List and read agent sessions on this machine",
@@ -1552,8 +1605,15 @@ stdout:
         },
         {
           "name": "add",
-          "usage": "gruntas machines add",
-          "summary": "Show a code that adds another machine",
+          "usage": "gruntas machines add [<host>]",
+          "summary": "Add a machine over ssh, or show a code that adds one",
+          "args": [
+            {
+              "name": "host",
+              "summary": "Add the machine at this ssh host (an alias or user@host), over your ssh, with no code",
+              "required": false
+            }
+          ],
           "hidden": false
         },
         {
@@ -3602,6 +3662,59 @@ tty:
       "hidden": false
     },
     {
+      "name": "setup",
+      "usage": "gruntas setup [status|remove] [--dry-run] [--no-plugins]",
+      "summary": "Set this machine up, or say where setup stands",
+      "args": [
+        {
+          "name": "status|remove",
+          "summary": "`status`: each harness's plugin, the server and the account, as current or missing; `remove`: take away what setup installed",
+          "required": false
+        }
+      ],
+      "flags": [
+        {
+          "name": "code-stdin",
+          "type": "bool",
+          "default": "false",
+          "usage": "Join your other machines with the code one of them shows, read as one line on stdin — never an argument. An agent asks the person for it"
+        },
+        {
+          "name": "no-plugins",
+          "type": "bool",
+          "default": "false",
+          "usage": "Leave the harnesses' plugins as they are: no gruntas plugin is added"
+        },
+        {
+          "name": "dry-run",
+          "type": "bool",
+          "default": "false",
+          "usage": "Show what setup would change, as `gruntas setup status` does, and change nothing"
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "enrol",
+      "usage": "gruntas enrol --stdio",
+      "summary": "The new machine's side of `gruntas machines add <host>`",
+      "flags": [
+        {
+          "name": "stdio",
+          "type": "bool",
+          "default": "false",
+          "usage": "Enrol over stdin and stdout, as `gruntas machines add <host>` runs it"
+        },
+        {
+          "name": "force",
+          "type": "bool",
+          "default": "false",
+          "usage": "Move a removed machine's keys aside and enrol with new ones"
+        }
+      ],
+      "hidden": true
+    },
+    {
       "name": "sessions",
       "usage": "gruntas sessions [--harness <name>] [--worktree <path>] [--limit N] [--all]",
       "summary": "List and read agent sessions on this machine",
@@ -4406,8 +4519,15 @@ tty:
         },
         {
           "name": "add",
-          "usage": "gruntas machines add",
-          "summary": "Show a code that adds another machine",
+          "usage": "gruntas machines add [<host>]",
+          "summary": "Add a machine over ssh, or show a code that adds one",
+          "args": [
+            {
+              "name": "host",
+              "summary": "Add the machine at this ssh host (an alias or user@host), over your ssh, with no code",
+              "required": false
+            }
+          ],
           "hidden": false
         },
         {

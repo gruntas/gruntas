@@ -144,7 +144,7 @@ day."
 }
 
 const PUSH_ABOUT: &str = push_about!();
-const PUSH_SHORTCUT_ABOUT: &str = concat!("The short form of `gruntas artifacts create`.\n\n", push_about!());
+const PUSH_SHORTCUT_ABOUT: &str = concat!("Upload files.\n\n", push_about!());
 
 #[cfg(feature = "harness")]
 const SYNC_ATTACH_ABOUT: &str = "\
@@ -276,7 +276,7 @@ build and agent slots in use, and whether it accepts tasks other machines hand
 it. In a clone with an origin, a second list says for each other machine
 `ready`, or the one fix it needs: `gruntas server accept on`,
 `run: git clone <origin>`, or the account to sign in. `--json` (the default
-when piped) carries the same, and `gruntas hosts` is this command.
+when piped) carries the same.
 
 Managing them:
 
@@ -290,8 +290,7 @@ Managing them:
 
 This machine takes work from the others while its server runs: `gruntas
 server` says whether it does and what is in the way, and `gruntas server
-install` starts it at boot. `gruntas devices` and `gruntas sync recovery` are
-older names and still work.
+install` starts it at boot.
 
 Read from the registry's synced sessions with this machine's sync keys:
 hosting when it holds one now; reachable directly when this machine's
@@ -516,6 +515,21 @@ pub fn catalog(version: &str) -> Catalog {
                 ..cmd("config", "", "Show or set configuration")
             },
             cmd("doctor", "gruntas doctor", "Check this machine's setup"),
+            #[cfg(feature = "harness")]
+            Command {
+                args: vec![arg("status|remove", "`status`: each harness's plugin, the server and the account, as current or missing; `remove`: take away what setup installed", false)],
+                flags: vec![
+                    flag("code-stdin", BOOL, "Join your other machines with the code one of them shows, read as one line on stdin — never an argument. An agent asks the person for it"),
+                    flag("no-plugins", BOOL, "Leave the harnesses' plugins as they are: no gruntas plugin is added"),
+                    flag("dry-run", BOOL, "Show what setup would change, as `gruntas setup status` does, and change nothing"),
+                ],
+                ..cmd("setup", "gruntas setup [status|remove] [--dry-run] [--no-plugins]", "Set this machine up, or say where setup stands")
+            },
+            #[cfg(feature = "harness")]
+            Command {
+                flags: vec![flag("stdio", BOOL, "Enrol over stdin and stdout, as `gruntas machines add <host>` runs it"), flag("force", BOOL, "Move a removed machine's keys aside and enrol with new ones")],
+                ..cmd("enrol", "gruntas enrol --stdio", "The new machine's side of `gruntas machines add <host>`")
+            },
             Command {
                 flags: vec![
                     flag("harness", STRING, "Only sessions from this harness, e.g. claude"),
@@ -1006,7 +1020,7 @@ fn machines_subcommands() -> Vec<Command> {
     vec![
         cmd("list", "gruntas machines [list]", "Your machines, and what each can take"),
         machines_accept(),
-        cmd("add", "gruntas machines add", "Show a code that adds another machine"),
+        Command { args: vec![arg("host", "Add the machine at this ssh host (an alias or user@host), over your ssh, with no code", false)], ..cmd("add", "gruntas machines add [<host>]", "Add a machine over ssh, or show a code that adds one") },
         Command { args: vec![arg("name", "The machine's name, as `gruntas machines` lists it", true)], ..cmd("remove", "gruntas machines remove NAME", "Take a machine off your list and rotate your key") },
         Command { hidden: true, args: vec![arg("state", "on or off", true)], ..cmd("always-on", "gruntas machines always-on on|off", "The same as gruntas server install, or uninstall") },
         Command {
@@ -1391,6 +1405,8 @@ pub fn about(name: &str) -> &'static str {
         "workspace" => WORKSPACE_ABOUT,
         "config" => CONFIG_ABOUT,
         "doctor" => "Checks the local setup, and that the registry answers.",
+        #[cfg(feature = "harness")]
+        "setup" => "Sets this machine up, and says where setup stands. Exits 0 when ready,\n3 while it waits on you, 1 if it failed; --json prints the events. Safe to\nrun again: `status` and --dry-run show what it would change, `remove` takes\naway what it installed.",
         "sessions budget" => BUDGET_ABOUT,
         "sessions" => "Lists every agent thread on this machine, newest first.",
         "upgrade" => "Upgrades gruntas to the latest release.",
@@ -1489,10 +1505,11 @@ variable is named for you to unset.",
         "sync attach" => SYNC_ATTACH_ABOUT,
         #[cfg(feature = "harness")]
         "sync new" => "\
-Asks the machine to start the session, then follows it as `gruntas sync attach`
-does. Nothing is sent to a machine that is offline, or for a directory or a
-model it does not offer; the machine checks again and runs it in its own
-default permission mode, so there is no --permission-mode here.",
+Asks the machine to start the session, then follows it as
+`gruntas sessions attach` does. Nothing is sent to a machine that is
+offline, or for a directory or a model it does not offer; the machine
+checks again and runs it in its own default permission mode, so there is
+no --permission-mode here.",
         #[cfg(feature = "harness")]
         "providers add" => "\
 Adds a Claude Code or Codex account: on a subscription (signed in with
@@ -1545,7 +1562,7 @@ install` keeps it running).",
         #[cfg(feature = "harness")]
         "devices" => "\
 Adding a machine: `gruntas machines add` here shows a code, valid 10 minutes and
-once; run `gruntas sync join` on the new machine and type it there. The code is
+once; run `gruntas` on the new machine and type it there. The code is
 checked by both machines, not by the registry, and this one asks you to
 confirm the new machine by name before anything is added. A wrong code ends
 it: run `add` again for a new one. Needs a Pro workspace.",
@@ -1689,6 +1706,10 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "artifacts",
             "claim",
             #[cfg(feature = "harness")]
+            "setup",
+            #[cfg(feature = "harness")]
+            "enrol",
+            #[cfg(feature = "harness")]
             "providers",
             #[cfg(feature = "harness")]
             "sync",
@@ -1755,6 +1776,10 @@ pub const ALL_ONLY: &[&str] = &[
     "runs",
     "artifacts",
     "claim",
+    #[cfg(feature = "harness")]
+    "setup",
+    #[cfg(feature = "harness")]
+    "enrol",
     #[cfg(feature = "harness")]
     "providers",
     #[cfg(feature = "harness")]
@@ -1949,6 +1974,144 @@ mod tests {
             let said: Vec<&str> = code.lines().map(str::trim).filter(|l| (!l.starts_with("//") || (docs && l.starts_with("///"))) && !l.contains("cmd(\"")).collect();
             assert_eq!(says_an_old_server_name(&said.join(" ")), None, "{}", file.display());
         }
+    }
+
+    /// Hidden names, groups and leaves alike, as the words typed after
+    /// `gruntas`. A command under a hidden group is hidden too.
+    fn hidden_names(c: &Command, path: &str, inherited: bool, out: &mut Vec<String>) {
+        let name = if path.is_empty() { c.name.clone() } else { format!("{path} {}", c.name) };
+        let hidden = inherited || c.hidden;
+        if hidden && name != "help" {
+            out.push(name.clone());
+        }
+        for sub in &c.subcommands {
+            hidden_names(sub, &name, hidden, out);
+        }
+    }
+
+    /// Whether `rest` begins with `word`, as whole words.
+    fn starts_with_word(rest: &str, word: &str) -> bool {
+        rest.strip_prefix(word).is_some_and(|after| !after.chars().next().is_some_and(|c| c.is_alphanumeric() || c == '-' || c == '_'))
+    }
+
+    /// Hidden commands with a visible one that does the same, as (the words a
+    /// hint types after `gruntas`, the visible command). A hint naming one is an
+    /// offence, unless `HIDDEN_HINTS_KEPT` covers it.
+    const HIDDEN_HINT_FIXES: &[(&str, &str)] = &[
+        ("sync init", "gruntas"),
+        ("sync join", "gruntas"),
+        ("sync status", "gruntas machines"),
+        ("sync take", "gruntas sessions take"),
+        ("sync attach", "gruntas sessions attach"),
+        ("sync new", "gruntas sessions new"),
+        ("sync sessions", "gruntas sessions"),
+        ("sync host", "gruntas server"),
+        ("sync recovery", "gruntas machines recovery"),
+        ("sync", "gruntas, gruntas machines or gruntas sessions"),
+        ("devices", "gruntas machines"),
+        ("hosts", "gruntas machines"),
+        ("host", "gruntas server"),
+        ("machines always-on", "gruntas server install"),
+        ("auth login", "gruntas login"),
+        ("artifacts create", "gruntas push"),
+        ("providers add", "gruntas connect"),
+    ];
+
+    /// `sessions sync` has no row above on purpose: it refreshes the local session
+    /// store, which no visible command does, so naming it is never an offence.
+    /// Hints a visible command cannot replace, and a hidden command's own usage,
+    /// as (the words typed after `gruntas`, why). A phrase covers a fix's name
+    /// when it is at least as long.
+    const HIDDEN_HINTS_KEPT: &[(&str, &str)] = &[
+        ("sync recover", "the twelve words of the recovery kit, on a new machine, have no visible command in this build"),
+        ("sync init --start-over", "starting over, when every device and the kit are lost, has no visible command in this build"),
+        ("host attach", "the local daemon's own attach, which follows a turn the daemon runs here; no visible command does that in this build"),
+        ("providers add <provider> [--name N] [--api-key-env VAR]", "the usage line of the hidden `providers add` entry itself, which still takes these flags"),
+    ];
+
+    /// The hidden names in `text`, after `gruntas`, that have a visible fix and
+    /// no kept phrase covering them.
+    fn unkept_fixable(text: &str) -> Vec<&'static str> {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut found = Vec::new();
+        for (at, _) in text.match_indices("gruntas ") {
+            let rest = &text[at + "gruntas ".len()..];
+            let Some((name, _)) = HIDDEN_HINT_FIXES.iter().filter(|(name, _)| starts_with_word(rest, name)).max_by_key(|(name, _)| name.len()) else {
+                continue;
+            };
+            let kept = HIDDEN_HINTS_KEPT.iter().any(|(phrase, _)| phrase.len() >= name.len() && starts_with_word(rest, phrase));
+            if !kept {
+                found.push(*name);
+            }
+        }
+        found
+    }
+
+    /// R-ONB-17: no user-facing hint names a hidden command where a visible one
+    /// fixes it. Hidden commands stay routed (the Action, scripts and old names
+    /// call them), so this checks the text: the visible commands' help, then
+    /// every source line outside comments and tests. The protocol's doc
+    /// comments are read too, since the harness's JSON Schema publishes them.
+    #[test]
+    fn r_onb_17_no_hint_names_a_hidden_command_a_visible_one_replaces() {
+        let c = catalog("dev");
+        let mut hidden = Vec::new();
+        for top in &c.commands {
+            hidden_names(top, "", false, &mut hidden);
+        }
+        assert!(hidden.len() >= 10, "{hidden:?}");
+        for (name, _) in HIDDEN_HINT_FIXES {
+            assert!(hidden.iter().any(|h| h == name), "`{name}` is not a hidden command");
+        }
+        for (phrase, _) in HIDDEN_HINTS_KEPT {
+            assert!(hidden.iter().any(|h| starts_with_word(phrase, h)), "`{phrase}` names no hidden command");
+        }
+
+        let mut offences: Vec<String> = Vec::new();
+        let mut check = |file: &str, text: &str| {
+            for name in unkept_fixable(text) {
+                offences.push(format!("{file}: `gruntas {name}`: {text}"));
+            }
+        };
+
+        for leaf in c.leaves().iter().filter(|l| !l.hidden) {
+            check("catalog help", &format!("{} {} {}", leaf.usage, about(&leaf.name), leaf.summary));
+        }
+
+        fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    sources(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = Vec::new();
+        for (dir, docs) in [("src", false), ("../gruntas-harness/src", false), ("../gruntas-core/src", true), ("../gruntas-api/src", false), ("../gruntas-devregistry/src", false)] {
+            let mut found = Vec::new();
+            sources(&root.join(dir), &mut found);
+            files.extend(found.into_iter().map(|f| (f, docs)));
+        }
+        assert!(files.len() > 50, "{}", files.len());
+        for (file, docs) in files {
+            let source = std::fs::read_to_string(&file).unwrap();
+            let code = source.split("mod tests {").next().unwrap();
+            let lines: Vec<&str> = code.lines().map(str::trim).filter(|l| (!l.starts_with("//") || (docs && l.starts_with("///"))) && !l.contains("cmd(\"")).collect();
+            let name = file.strip_prefix(root).unwrap_or(&file).display().to_string();
+            // Each line, and each line with the next: a name wrapped across two.
+            for line in &lines {
+                check(&name, line);
+            }
+            for pair in lines.windows(2) {
+                check(&name, &pair.join(" "));
+            }
+        }
+        offences.sort();
+        offences.dedup();
+        assert!(offences.is_empty(), "{} hint(s) name a hidden command with a visible fix:\n{}", offences.len(), offences.join("\n"));
     }
 
     #[test]

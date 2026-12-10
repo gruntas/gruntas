@@ -120,7 +120,7 @@ core-wasm: ## Build the crypto core, and the browser device's module over it, fo
 # CI's `browser-device-module` job runs this and `wasm-check`, not `make check`.
 wasm-test: ## Run the browser device's module and the core's vectors in WebAssembly
 	CARGO_TARGET_DIR=$(CURDIR)/target/core-wasm CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
-		cargo test --locked --target wasm32-unknown-unknown -p gruntas-wasm --test wasm -p gruntas-core --test rfc9180 --test pairing --test pairing_payload --test store --test approval --test people_list
+		cargo test --locked --target wasm32-unknown-unknown -p gruntas-wasm --test wasm -p gruntas-core --test rfc9180 --test pairing --test pairing_code --test pairing_payload --test store --test approval --test people_list --test enrol
 
 wasm-pkg: ## The module and its JavaScript glue, in target/wasm-pkg
 	scripts/wasm_pkg.sh

@@ -80,7 +80,7 @@ Work
                          it
   machines list          Your machines, and what each can take
   machines accept        The same as gruntas server accept
-  machines add           Show a code that adds another machine
+  machines add           Add a machine over ssh, or show a code that adds one
   machines remove        Take a machine off your list and rotate your key
   machines always-on     The same as gruntas server install, or uninstall
   machines recovery      Your recovery kit: see it, make a new one, test it
@@ -143,6 +143,8 @@ More
   artifacts delete       Take an artifact down — immediate, cannot be undone
   artifacts claim        The long form of `gruntas claim`
   claim                  Keep an anonymous upload past expiry
+  setup                  Set this machine up, or say where setup stands
+  enrol                  The new machine's side of `gruntas machines add <host>`
   providers add          Add an instance, or sign one in
   providers list         List every instance, and whether it is ready
   providers next         Where a session goes when its account runs out

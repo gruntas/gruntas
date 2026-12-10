@@ -308,7 +308,7 @@ pub(super) fn stop(ctx: &mut Ctx) -> Result<(), Error> {
 /// Every frame of the session as stream-json, until its running turn ends.
 pub(super) fn attach(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let [session] = args else {
-        return Err(fail("bad_args", "`gruntas host attach` takes one session id — the sessionId a result names"));
+        return Err(fail("bad_args", "`gruntas sessions attach` takes one session id — the sessionId a result names"));
     };
     daemon::attach(ctx.io.env, super::VERSION, session, ctx.io.stdout).map_err(engine)
 }
@@ -370,6 +370,7 @@ pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> 
     // SAFETY: getuid has no preconditions and cannot fail.
     let uid = unsafe { libc::getuid() };
     let said = |ctx: &mut Ctx, c: &[String]| {
+        super::journey::record(super::journey::Event::Command(&c.join(" ")));
         if say {
             let out: &mut dyn std::io::Write = if ctx.format == Format::Human { &mut *ctx.io.stdout } else { &mut *ctx.io.stderr };
             let _ = writeln!(out, "$ {}", c.join(" "));
@@ -390,7 +391,10 @@ pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> 
         return Ok((file, None));
     }
     let exe = std::env::current_exe().map_err(|e| fail("host_unavailable", format!("gruntas cannot find its own binary: {e}")))?;
-    let text = service::render(platform, &exe, &log_path(ctx)?, ctx.io.env, login);
+    let path = server_path(ctx);
+    let outer = ctx.io.env;
+    let env = move |k: &str| if k == "PATH" { path.clone() } else { outer(k) };
+    let text = service::render(platform, &exe, &log_path(ctx)?, &env, login);
     let user = user_name(ctx);
     let active = ran(&service::active(platform, uid));
     // A daemon started on demand holds the socket the service would bind,
@@ -452,6 +456,149 @@ pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> 
     Ok((file, handed))
 }
 
+/// The server's `PATH` (D2): the login shell's, read within 5 seconds, merged
+/// with the harness directories; this process's own when the shell says none.
+fn server_path(ctx: &Ctx) -> String {
+    let shell = ctx.env("SHELL");
+    let said = (!shell.is_empty() && std::path::Path::new(&shell).is_absolute()).then(|| login_shell_path(&shell)).flatten();
+    service::merged_path(said.as_deref(), &ctx.env("PATH"), &ctx.env("HOME"))
+}
+
+/// `$SHELL -lc 'printf %s "$PATH"'`, its last line; None when it fails or takes
+/// more than 5 seconds (it is then killed).
+fn login_shell_path(shell: &str) -> Option<String> {
+    use std::io::Read;
+    let mut child = std::process::Command::new(shell).args(["-lc", "printf %s \"$PATH\""]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+    let mut out = child.stdout.take()?;
+    // Read on a thread, waited for within the same 5 seconds: a profile that
+    // leaves a background process holding stdout never ends the read.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = out.read_to_string(&mut s);
+        let _ = tx.send(s);
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let text = rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).ok()?;
+    status.success().then(|| text.lines().last().unwrap_or("").trim().to_string()).filter(|p| p.starts_with('/'))
+}
+
+/// Setup's server step (D2, R-ONB-9): climbs `service::climb`'s ladder,
+/// asking nothing, and says which rung held.
+pub(super) fn keep_on(ctx: &mut Ctx) -> service::Reached {
+    let user = user_name(ctx);
+    let systemd = service::Platform::here() == service::Platform::Systemd;
+    let mut up = false;
+    service::climb(&user, |rung| match rung {
+        service::Rung::Linger => {
+            up = match set_service(ctx, true) {
+                Ok(_) => true,
+                Err(e) => {
+                    ctx.warn(&format!("the server's service did not start: {}", e.fix()));
+                    false
+                }
+            };
+            // A launchd agent has no linger: it starts at login.
+            up && (!systemd || lingers(&user) == Some(true))
+        }
+        service::Rung::SudoLinger => {
+            let c = service::sudo_linger(&user);
+            up && systemd && ran(&c) && lingers(&user) == Some(true)
+        }
+        service::Rung::Detached => detach(ctx, up),
+    })
+}
+
+/// `setup remove`: the `@reboot` line setup added, and the detached server it
+/// started. Nothing to do where there is neither.
+pub(super) fn remove_detached(ctx: &Ctx) {
+    use std::io::Write;
+    let list = std::process::Command::new("crontab").arg("-l").stdin(std::process::Stdio::null()).output();
+    if let Ok(o) = list
+        && o.status.success()
+        && let Some(text) = service::cron_without(&String::from_utf8_lossy(&o.stdout))
+        && let Ok(mut child) = std::process::Command::new("crontab").arg("-").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn()
+    {
+        if let Some(mut i) = child.stdin.take() {
+            let _ = i.write_all(text.as_bytes());
+        }
+        let _ = child.wait();
+    }
+    // Only a server that was left running outside a service is stopped here.
+    if !ran(&service::active(service::Platform::here(), unsafe { libc::getuid() })) {
+        let _ = daemon::stop(ctx.io.env, super::VERSION, false);
+    }
+}
+
+/// The last rung: the service (when one is up) taken away, one `@reboot`
+/// line in the person's crontab, and a server started `setsid`.
+fn detach(ctx: &mut Ctx, service_up: bool) -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let Ok(log) = log_path(ctx) else { return false };
+    let path = server_path(ctx);
+    let outer = ctx.io.env;
+    let env = move |k: &str| if k == "PATH" { path.clone() } else { outer(k) };
+    let Some(line) = service::cron_line(&exe, &env) else { return false };
+    let list = std::process::Command::new("crontab").arg("-l").stdin(std::process::Stdio::null()).output();
+    let existing = match list {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
+        Ok(o) if String::from_utf8_lossy(&o.stderr).contains("no crontab") => String::new(),
+        _ => return false,
+    };
+    // A service file left by a start that failed is taken away too: the unit
+    // and the detached server would fight over the socket at the next login.
+    let had_unit = service_up || service::path(service::Platform::here(), ctx.io.env).is_ok_and(|p| p.is_file());
+    if had_unit {
+        let _ = apply_service(ctx, false, false, false);
+    }
+    let write = |text: &str| {
+        use std::io::Write;
+        let Ok(mut child) = std::process::Command::new("crontab").arg("-").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() else { return false };
+        let wrote = child.stdin.take().is_some_and(|mut i| i.write_all(text.as_bytes()).is_ok());
+        child.wait().is_ok_and(|s| s.success()) && wrote
+    };
+    let fail = |ctx: &mut Ctx, crontab_changed: bool| {
+        if crontab_changed {
+            write(&existing);
+        }
+        if service_up {
+            let _ = set_service(ctx, true);
+        }
+        false
+    };
+    let added = service::cron_with(&existing, &line);
+    if let Some(text) = &added
+        && !write(text)
+    {
+        return fail(ctx, false);
+    }
+    let argv = service::detached(&exe, &env);
+    let args: Vec<&str> = argv.iter().map(String::as_str).collect();
+    if daemon::spawn_detached(std::path::Path::new("/usr/bin/env"), &args, &log).is_err() {
+        return fail(ctx, added.is_some());
+    }
+    // Started is not up: it exits at once when it cannot take the socket.
+    let _waited = super::journey::waiting();
+    for _ in 0..6 {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        if daemon::status(ctx.io.env, super::VERSION).ok().flatten().is_some() {
+            return true;
+        }
+    }
+    fail(ctx, added.is_some())
+}
+
 /// This user's login name, as `loginctl` takes it: the password database's,
 /// else `$USER`.
 pub(super) fn user_name(ctx: &Ctx) -> String {
@@ -480,6 +627,7 @@ fn ran(c: &[String]) -> bool {
 /// again up to three seconds in, since a unit that cannot run is started,
 /// then fails.
 fn up(platform: service::Platform, uid: u32, file: &std::path::Path) -> Result<(), Error> {
+    let _waited = super::journey::waiting();
     let c = service::active(platform, uid);
     let mut last = String::new();
     for _ in 0..3 {

@@ -2,14 +2,14 @@
   "name": "gruntas",
   "displayName": "Gruntas",
   "description": "Gruntas agent orchestration for Claude Code: every session registers with the gruntas daemon, reports its status, and gets the gruntas MCP server (status, publishing, delegation) and skill. Hooks run the gruntas on your PATH, else nothing.",
-  "version": "2026.12.11",
+  "version": "2026.12.12",
   "author": {
     "name": "Gruntas",
     "url": "https://gruntas.com"
   },
   "homepage": "https://gruntas.com",
   "repository": "https://github.com/gruntas/gruntas",
-  "license": "MIT",
+  "license": "MIT OR Apache-2.0",
   "keywords": [
     "agent-harness",
     "mcp",
@@ -20,8 +20,8 @@
   ],
   "mcpServers": {
     "gruntas": {
-      "command": "npx",
-      "args": ["-y", "@gruntas/mcp"]
+      "command": "sh",
+      "args": ["-c", "if command -v gruntas-mcp >/dev/null 2>&1; then exec gruntas-mcp; else exec npx -y @gruntas/mcp; fi"]
     }
   }
 }

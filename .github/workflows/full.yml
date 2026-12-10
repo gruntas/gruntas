@@ -18,7 +18,8 @@ on:
     branches: [main]
     paths-ignore:
       - "*.md"
-      - LICENSE
+      - LICENSE-MIT
+      - LICENSE-APACHE
       - THIRD-PARTY-NOTICES
       - "apps/**"
   pull_request:

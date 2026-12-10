@@ -28,7 +28,7 @@ yanked = "deny"
 ignore = []
 
 [licenses]
-# What gruntas's own MIT licence can ship beside. Where a crate offers a
+# What gruntas's own licence (MIT OR Apache-2.0) can ship beside. Where a crate offers a
 # choice ("MIT OR Apache-2.0 OR LGPL-2.1-or-later"), cargo deny accepts it
 # when any one choice is on this list, so the copyleft alternatives some
 # crates list (self_cell, r-efi) are never the ones taken.
@@ -47,7 +47,7 @@ allow = [
   "CDLA-Permissive-2.0",
 ]
 confidence-threshold = 0.9
-# The workspace's own crates carry `license-file` and `publish = false`.
+# The workspace's own crates carry `license` and `publish = false`.
 private = { ignore = true }
 
 [bans]

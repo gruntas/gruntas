@@ -435,7 +435,7 @@ impl Supervisor {
                     // even after a panic: a runtime merely dropped would.
                     rt.shutdown_background();
                     if ran.is_err() {
-                        eprintln!("gruntas: automatic sync stopped: its supervisor panicked; `gruntas sync host` still syncs a session");
+                        eprintln!("gruntas: automatic sync stopped: its supervisor panicked; `gruntas server status` shows whether this machine still serves");
                         lock(&bridged).clear();
                     }
                 }
@@ -509,7 +509,7 @@ enum No {
 fn check(c: &Config, session: &str) -> Result<(PathBuf, Option<Duration>), No> {
     let p = match (c.policy)() {
         Ok(p) if p.on => p,
-        Ok(p) => return Err(No::Device(format!("automatic sync is off ({}); a session syncs only with `gruntas sync host`", p.off_by.unwrap_or("turned off")))),
+        Ok(p) => return Err(No::Device(format!("automatic sync is off ({}); a session syncs only with `gruntas server start`", p.off_by.unwrap_or("turned off")))),
         // Fail closed: a policy that cannot be read is off.
         Err(e) => return Err(No::Device(format!("automatic sync is off: {e}"))),
     };

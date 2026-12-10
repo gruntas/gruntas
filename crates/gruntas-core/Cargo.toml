@@ -17,7 +17,7 @@ name = "gruntas-core"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license-file.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]
@@ -107,7 +107,7 @@ fakes = []
 # Itself, with the assistant's fakes: no new crate, nothing in a shipped build.
 gruntas-core = { path = ".", features = ["fakes"] }
 
-# `make wasm-test` runs the vectors in tests/rfc9180.rs, pairing.rs and
+# `make wasm-test` runs the vectors in tests/rfc9180.rs, pairing.rs, enrol.rs and
 # pairing_payload.rs in WebAssembly, against the core as the browser links
 # it: their `#[test]` is `wasm_bindgen_test` there.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]

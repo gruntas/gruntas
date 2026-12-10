@@ -70,7 +70,7 @@ pub(super) fn refusal(r: Refused) -> Error {
 /// This machine's keys, its verified device list, and its key's workspace.
 pub(super) fn held(ctx: &Ctx, what: &str) -> Result<Held, Error> {
     let store = keystore(ctx)?;
-    let setup_first = || fail("no_user_key", "this machine is not on your device list yet — set sync up with `gruntas sync init`, or add it from another device with `gruntas sync join`");
+    let setup_first = || fail("no_user_key", "this machine is not on your device list yet — set sync up with `gruntas`, or run `gruntas machines add` on another device, then `gruntas` here");
     let device = store.device().map_err(|e| fail("sync_setup_failed", e))?.ok_or_else(setup_first)?;
     let signing = store.signing_key().map_err(|e| fail("sync_setup_failed", e))?;
     let copy = SigningKey::from_secret(&*signing.secret_bytes()).map_err(|e| fail("sync_setup_failed", e.0))?;

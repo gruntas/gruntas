@@ -144,6 +144,10 @@ pub struct Authorization {
     pub action: String,
     /// The machine the terminal said it is, empty when it named none.
     pub machine: String,
+    /// Way A (D15): the listed machine-kind device a listed machine approved
+    /// this sign-in for. Its key goes only to a read that device signs.
+    /// Empty for a sign-in a person approved in the browser.
+    pub device: String,
 }
 
 pub struct Store {

@@ -186,6 +186,19 @@ pub struct PresencePut {
     pub expires_at: String,
     pub commands: Vec<DeliveredCommand>,
     pub pairing_requests: Vec<DeliveredPairingRequest>,
+    /// Pairing codes another of the person's machines sealed to this one
+    /// (the onboarding spec, R-ONB-14): records the host opens and checks
+    /// itself (`gruntas_core::pairing_code::open`), hex as relayed.
+    pub pairing_codes: Vec<DeliveredPairingCode>,
+}
+
+/// A sealed pairing-code record relayed to this device. The relay is
+/// untrusted: it may withhold, replay or forge one, and the receiver shows
+/// only what opens and checks.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct DeliveredPairingCode {
+    #[serde(default, deserialize_with = "nullable")]
+    pub sealed: String,
 }
 
 /// A new machine's request for a pairing, as a host reads it in its presence
@@ -244,6 +257,11 @@ pub struct PairingRequest {
     /// Seconds between polls the registry asks for.
     #[serde(default, deserialize_with = "nullable")]
     pub poll_interval: u64,
+    /// Whether any of the person's machine-kind devices was seen within
+    /// the registry's presence window (R-ONB-15). None from a registry that
+    /// doesn't say: the new machine waits as if one was.
+    #[serde(default)]
+    pub machines_online: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -316,6 +334,8 @@ struct PresencePutAnswer {
     commands: Vec<DeliveredCommand>,
     #[serde(default, deserialize_with = "nullable")]
     pairing_requests: Vec<DeliveredPairingRequest>,
+    #[serde(default, deserialize_with = "nullable")]
+    pairing_codes: Vec<DeliveredPairingCode>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -920,6 +940,24 @@ impl Client {
         Ok(self.call_as_device("PUT", "/key/device", Some(json!({})), ATTEMPTS, None)?.0)
     }
 
+    /// Way A (D15): this listed machine approves another machine's keyless
+    /// sign-in by its confirm code, for `device` — listed and machine-kind —
+    /// to collect. Signed twice by this device: the request, and the
+    /// approval itself (`enrol::approval_message`) over the code, the
+    /// device, this key's workspace and `expires_at` (Unix seconds).
+    pub fn approve_cli_authorization(&self, code: &str, device: &str, expires_at: u64, signature: &[u8]) -> Result<Value, Error> {
+        let body = json!({ "code": code, "device": device, "expires_at": expires_at, "signature": crate::client::hex(signature) });
+        Ok(self.call_as_device("POST", "/cli/authorizations/approval", Some(body), 1, None)?.0)
+    }
+
+    /// Way A's collection: the sign-in a listed machine approved for this
+    /// device, read with a request this device signs. Keyless — the machine
+    /// has no key until it collects one — and the registry hands the key
+    /// only to the device the approval names.
+    pub fn collect_cli_authorization(&self, slug: &str) -> Result<crate::types::CliAuthorization, Error> {
+        self.get_as_device(&format!("/cli/authorizations/{}", slug_path(slug)))
+    }
+
     /// Publishes this device's sealed announcement (R-HOST-3), or refreshes
     /// it, held for `ttl_seconds` (10 to 120; the registry refuses anything
     /// else rather than clamp it). Signed by this device, which must be the
@@ -928,7 +966,7 @@ impl Client {
     pub fn put_presence(&self, sealed: &[u8], ttl_seconds: u64) -> Result<PresencePut, Error> {
         let body = json!({ "presence": { "sealed": crate::client::hex(sealed), "ttl": ttl_seconds } });
         let (answer, _): (PresencePutAnswer, u16) = self.call_as_device("PUT", "/key/device/presence", Some(body), ATTEMPTS, None)?;
-        Ok(PresencePut { expires_at: answer.presence.expires_at, commands: answer.commands, pairing_requests: answer.pairing_requests })
+        Ok(PresencePut { expires_at: answer.presence.expires_at, commands: answer.commands, pairing_requests: answer.pairing_requests, pairing_codes: answer.pairing_codes })
     }
 
     /// Sends `device`, another of the person's devices, a command sealed to
@@ -1152,6 +1190,18 @@ impl Client {
     /// none is `no_pairing_request`.
     pub fn pairing_request(&self) -> Result<PairingRequest, Error> {
         Ok(self.get::<PairingRequestAnswer>(&format!("{}/pairing_request", self.user_path()?))?.pairing_request)
+    }
+
+    /// Relays the pairing `pairing` this device opened to the person's other
+    /// machines: one record per device id, each sealed to that device and
+    /// signed by this one (`gruntas_core::pairing_code::seal`), delivered in
+    /// its next presence refresh until the pairing's ten minutes are up.
+    /// Signed by this device. Sent once; a lost answer costs only the
+    /// notification.
+    pub fn relay_pairing_code(&self, pairing: &str, records: &[(String, Vec<u8>)]) -> Result<Value, Error> {
+        let codes: Vec<Value> = records.iter().map(|(device, sealed)| json!({ "device": device, "sealed": crate::client::hex(sealed) })).collect();
+        let body = json!({ "pairing": pairing, "pairing_codes": codes });
+        Ok(self.call_as_device("POST", &format!("{}/pairing/codes", self.user_path()?), Some(body), 1, None)?.0)
     }
 
     /// Opens a pairing from this device. Once: a pairing is one per person,

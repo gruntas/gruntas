@@ -88,6 +88,18 @@ case "${1:-}" in
   echo "2.1.280 (Claude Code)"
   exit 0
   ;;
+plugin)
+  # `claude plugin …` (marketplace add, install, list, uninstall): its
+  # arguments are in the log; a plugin installed is a line in `fake-plugins`.
+  log "plugin $*"
+  mkdir -p "$DIR"
+  case "${2:-}" in
+  install) printf '%s\n' "${3:-}" >>"$DIR/fake-plugins" ;;
+  uninstall) [ -f "$DIR/fake-plugins" ] && grep -vxF -- "${3:-}" "$DIR/fake-plugins" >"$DIR/fake-plugins.new"; mv -f "$DIR/fake-plugins.new" "$DIR/fake-plugins" 2>/dev/null ;;
+  list) cat "$DIR/fake-plugins" 2>/dev/null ;;
+  esac
+  exit 0
+  ;;
 auth)
   case "${2:-}" in
   login)

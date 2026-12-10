@@ -78,6 +78,7 @@ impl AuthInteraction for Terminal<'_> {
             return Err(EngineError::new("bad_argument", format!("nobody is at a terminal to ask “{message}” — pass {flag}")));
         }
         let cancelled = |_| EngineError::new("selection_cancelled", "nothing was chosen and nothing was changed");
+        super::journey::record(super::journey::Event::Question(message));
         match prompt {
             Prompt::Text { message, initial, .. } => inquire::Text::new(message).with_initial_value(initial).prompt().map(Answer::Text).map_err(cancelled),
             Prompt::Secret { message, .. } => inquire::Password::new(message).without_confirmation().prompt().map(Answer::Text).map_err(cancelled),
@@ -89,15 +90,25 @@ impl AuthInteraction for Terminal<'_> {
         let _ = match notice {
             // gruntas's own words around a vendor's, dimmed so the vendor's
             // prompts and the result stand out.
-            Notice::Info(s) | Notice::Progress(s) => writeln!(self.stderr, "{}", crate::output::paint(self.colour, crate::output::DIM, s)),
+            Notice::Info(s) | Notice::Progress(s) => {
+                // A vendor's own login follows: a command run for the person.
+                if s.contains("own login follows") {
+                    super::journey::record(super::journey::Event::Command("vendor login"));
+                }
+                writeln!(self.stderr, "{}", crate::output::paint(self.colour, crate::output::DIM, s))
+            }
             Notice::AuthUrl { url, message } => {
+                super::journey::record(super::journey::Event::Link);
                 let _ = writeln!(self.stderr, "{message}\n  {}", plain(url));
                 if self.open && auth::open_browser(url) {
                     let _ = writeln!(self.stderr, "(opened in your browser — waiting for it to finish)");
                 }
                 Ok(())
             }
-            Notice::DeviceCode { url, code, message } => writeln!(self.stderr, "Open {}\nand enter the code {} {message}. Waiting…", plain(url), plain(code)),
+            Notice::DeviceCode { url, code, message } => {
+                super::journey::record(super::journey::Event::Link);
+                writeln!(self.stderr, "Open {}\nand enter the code {} {message}. Waiting…", plain(url), plain(code))
+            }
         };
         let _ = self.stderr.flush();
     }
@@ -156,6 +167,13 @@ pub(super) fn connect(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     }
     let opts = options(ctx)?;
     let make_default = ctx.f.default;
+    // One answer is not a question (D8): with a person here and exactly
+    // one harness, not signed in, its own login opens directly.
+    let lone = (args.is_empty() && method.is_none() && opts.name.is_none() && opts.binary.is_none() && opts.config_dir.is_none() && opts.base_url.is_none() && opts.api_key_env.is_none() && opts.key.is_none() && super::interactive(ctx) && ctx.io.stdin_tty).then(|| super::setup::lone_vendor(ctx)).flatten();
+    let (args, method) = match lone {
+        Some(vendor) => (vec![vendor.to_string()], Some(Method::Subscription)),
+        None => (args.to_vec(), method),
+    };
     let done = {
         let (pa, mut ui) = parts(ctx, true)?;
         let mut req = pa.request(args.first().map(String::as_str), method, opts, &mut ui).map_err(engine)?;
@@ -183,7 +201,7 @@ pub(super) fn add(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     };
     // `add` asks nothing: what it makes is on its command line.
     if provider == "openai-compatible" && ctx.f.name.trim().is_empty() {
-        return Err(fail("bad_flag", "openai-compatible needs --name, e.g. `gruntas providers add openai-compatible --name local --base-url http://127.0.0.1:11434/v1`"));
+        return Err(fail("bad_flag", "openai-compatible needs --name, e.g. `gruntas connect openai-compatible --name local --base-url http://127.0.0.1:11434/v1`"));
     }
     if provider == "openai-compatible" && ctx.f.base_url.trim().is_empty() {
         return Err(fail("bad_flag", "openai-compatible needs --base-url, e.g. http://127.0.0.1:11434/v1"));

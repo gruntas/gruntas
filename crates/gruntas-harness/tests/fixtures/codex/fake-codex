@@ -77,6 +77,18 @@ case "${1:-}" in
   echo "codex-cli 0.154.0"
   exit 0
   ;;
+plugin)
+  # `codex plugin …` (marketplace add, add, list, remove): its arguments
+  # are in the log; a plugin added is a line in `fake-plugins`.
+  log "plugin $*"
+  mkdir -p "$HOME_DIR"
+  case "${2:-}" in
+  add | install) printf '%s\n' "${3:-}" >>"$HOME_DIR/fake-plugins" ;;
+  remove) [ -f "$HOME_DIR/fake-plugins" ] && grep -vxF -- "${3:-}" "$HOME_DIR/fake-plugins" >"$HOME_DIR/fake-plugins.new"; mv -f "$HOME_DIR/fake-plugins.new" "$HOME_DIR/fake-plugins" 2>/dev/null ;;
+  list) cat "$HOME_DIR/fake-plugins" 2>/dev/null ;;
+  esac
+  exit 0
+  ;;
 logout)
   rm -f "$HOME_DIR/fake-login"
   echo "Successfully logged out"

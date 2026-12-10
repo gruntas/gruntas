@@ -123,7 +123,7 @@ fn d6_recovery_check_tests_the_words_locally() {
 fn d6_status_on_a_machine_not_set_up_says_how_to_set_it_up() {
     let r = root("status");
     let e = err(&command(&r, &["sync", "status", "--json"]).output().unwrap());
-    assert!(e.contains("not_set_up") && e.contains("gruntas sync init") && e.contains("gruntas sync recover"), "{e}");
+    assert!(e.contains("not_set_up") && e.contains("run `gruntas` here") && e.contains("gruntas sync recover"), "{e}");
     let _ = std::fs::remove_dir_all(&r);
 }
 
@@ -131,9 +131,9 @@ fn d6_status_on_a_machine_not_set_up_says_how_to_set_it_up() {
 fn d6_the_kits_flags_belong_to_the_commands_that_make_one() {
     let r = root("flags");
     let e = err(&command(&r, &["sync", "status", "--save", "kit.txt"]).output().unwrap());
-    assert!(e.contains("`--save` is only a flag of `gruntas sync init` and `gruntas machines recovery new`"), "{e}");
+    assert!(e.contains("`--save` is only a flag of `gruntas machines recovery new`"), "{e}");
     let e = err(&command(&r, &["sync", "recover", "--start-over"]).output().unwrap());
-    assert!(e.contains("`--start-over` is only a flag of `gruntas sync init`"), "{e}");
+    assert!(e.contains("`--start-over` is only for `gruntas sync init --start-over`"), "{e}");
     let _ = std::fs::remove_dir_all(&r);
 }
 

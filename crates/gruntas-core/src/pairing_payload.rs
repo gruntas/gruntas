@@ -66,6 +66,19 @@ pub fn seal(entries: &[SignedEntry], keys: &UserKeys, generation: u32, wrapped_k
 /// and `device` its key. The message says which check failed; it is for a
 /// test or a debugger, not the person, to whom every failure reads alike.
 pub fn check(payload: &[u8], a_device: DeviceId, me: &NewDevice, device: &DeviceKey) -> Result<Checked, String> {
+    check_as(payload, a_device, me, device, false)
+}
+
+/// `check` for a chain sent again to a machine already on it (way A's
+/// re-run, R-ONB-27): B's keys need not be the last entry's, only listed
+/// as a machine, under whatever name the list gave them. For a channel
+/// that authenticates A by itself, as way A's ssh does; a pairing, whose
+/// reply this is too, holds the new device to `check`.
+pub fn check_listed(payload: &[u8], a_device: DeviceId, me: &NewDevice, device: &DeviceKey) -> Result<Checked, String> {
+    check_as(payload, a_device, me, device, true)
+}
+
+fn check_as(payload: &[u8], a_device: DeviceId, me: &NewDevice, device: &DeviceKey, listed: bool) -> Result<Checked, String> {
     let p: Payload = serde_json::from_slice(payload).map_err(|_| "the reply is not a payload gruntas reads")?;
     if p.v != 1 {
         return Err("the reply is from a newer gruntas".into());
@@ -78,7 +91,11 @@ pub fn check(payload: &[u8], a_device: DeviceId, me: &NewDevice, device: &Device
     let chain = Chain::verify(&entries, None).map_err(|e| e.0)?;
     let last = Entry::decode(&entries.last().ok_or("the chain is empty")?.bytes).map_err(|e| e.0)?;
     let mine = Subject { kind: me.kind, name: me.name.clone(), os: me.os.clone(), device: me.device, signing: me.signing };
-    if last.action != Action::Add || last.subjects != [mine] || last.signers != [a_device] || last.seq == 0 {
+    if listed {
+        if !chain.devices().iter().any(|d| d.kind == me.kind && d.device == me.device && d.signing == me.signing) {
+            return Err("the chain does not list this device".into());
+        }
+    } else if last.action != Action::Add || last.subjects != [mine] || last.signers != [a_device] || last.seq == 0 {
         return Err("the chain's last entry does not add exactly this device, signed by the device that paired it".into());
     }
     let signing = e2e::unhex(&p.signing_key).and_then(|b| <[u8; 32]>::try_from(b).ok()).map(SigningPublic).ok_or("no signing key")?;

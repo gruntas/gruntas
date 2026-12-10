@@ -1,0 +1,35 @@
+#!/bin/sh
+# A stand-in for `ssh` for way A (D15): it "connects" to the second home on
+# this same machine. `ssh [options] <host> <remote command…>` runs the remote
+# command here, with HOME set to FAKE_SSH_REMOTE_HOME (a login there), and
+# the PATH FAKE_SSH_REMOTE_PATH has when it is set. The options and the host
+# are logged to FAKE_SSH_LOG, `-o` pairs included, so a test can hold the
+# batch-mode and strict-host-key options; FAKE_SSH_UNKNOWN_HOST=1 answers as
+# ssh does for a host key it has never seen under StrictHostKeyChecking=yes.
+# `--` ends the options, as ssh's does.
+
+LOG="${FAKE_SSH_LOG:-/dev/null}"
+printf 'argv %s\n' "$*" >>"$LOG"
+while [ $# -gt 0 ]; do
+  case "$1" in
+  -o | -p | -i | -l | -F | -J) printf 'option %s %s\n' "$1" "$2" >>"$LOG"; shift 2 ;;
+  # A control command (`-O exit`) to the shared connection: nothing here holds one.
+  -O) printf 'control %s\n' "$2" >>"$LOG"; exit 0 ;;
+  --) shift; break ;;
+  -*) printf 'option %s\n' "$1" >>"$LOG"; shift ;;
+  *) break ;;
+  esac
+done
+host="${1:-}"
+shift
+printf 'host %s\n' "$host" >>"$LOG"
+if [ "${FAKE_SSH_UNKNOWN_HOST:-}" = 1 ]; then
+  echo "Host key verification failed." >&2
+  exit 255
+fi
+[ -n "${FAKE_SSH_REMOTE_HOME:-}" ] || { echo "fake-ssh: no FAKE_SSH_REMOTE_HOME" >&2; exit 255; }
+export HOME="$FAKE_SSH_REMOTE_HOME"
+[ -n "${FAKE_SSH_REMOTE_PATH:-}" ] && export PATH="$FAKE_SSH_REMOTE_PATH"
+# The remote machine's own name, as its hostname would give it.
+[ -n "${FAKE_SSH_REMOTE_NAME:-}" ] && export GRUNTAS_DEVICE_NAME="$FAKE_SSH_REMOTE_NAME"
+exec sh -c "$*"
