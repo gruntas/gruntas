@@ -1626,6 +1626,12 @@ stdout:
       "hidden": true
     },
     {
+      "name": "budget",
+      "usage": "gruntas budget",
+      "summary": "What teammates spent on this machine's shared keys",
+      "hidden": true
+    },
+    {
       "name": "cluster",
       "summary": "Share this machine with your team's clusters",
       "subcommands": [
@@ -4388,6 +4394,12 @@ tty:
       "name": "hosts",
       "usage": "gruntas hosts",
       "summary": "The same as gruntas machines",
+      "hidden": true
+    },
+    {
+      "name": "budget",
+      "usage": "gruntas budget",
+      "summary": "What teammates spent on this machine's shared keys",
       "hidden": true
     },
     {
