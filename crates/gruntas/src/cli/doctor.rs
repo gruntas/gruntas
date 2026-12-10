@@ -325,7 +325,7 @@ fn sandbox_block(home: &std::path::Path) -> Value {
     let home = home.display().to_string();
     json!({
         "sandbox": { "enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false, "filesystem": { "denyRead": [home] } },
-        "permissions": { "deny": [format!("Read(/{home}/**)"), format!("Read(/{home})")] },
+        "permissions": { "deny": [format!("Read(/{home}/**)")] },
     })
 }
 
@@ -469,8 +469,12 @@ mod tests {
     #[cfg(feature = "harness")]
     #[test]
     fn the_launcher_carries_the_block_doctor_asks_for() {
+        // Everything doctor asks for; the launcher also denies each path
+        // itself, for a hidden file.
         let home = Path::new("/u/me/.gruntas");
-        assert_eq!(gruntas_harness::launch::claude_sandbox(&[home.to_path_buf()]), sandbox_block(home));
+        let launcher = gruntas_harness::launch::claude_sandbox(&[home.to_path_buf()]);
+        assert_eq!(sandbox_gaps(&launcher, home, "/u/me", Path::new("/u/me/.claude")), Vec::<String>::new());
+        assert_eq!(launcher["sandbox"], sandbox_block(home)["sandbox"]);
     }
 
     #[test]
