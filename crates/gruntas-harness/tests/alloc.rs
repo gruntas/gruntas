@@ -56,7 +56,7 @@ fn machine(name: &str, here: bool, builds_in_use: u32) -> Candidate {
         assistant_record: 0,
         teammates: None,
     };
-    Candidate { announcement, online: true, here, placed_recently: 0 }
+    Candidate { announcement, online: true, here, placed_recently: 0, teammate: None }
 }
 
 /// Slice 10: with A's build slots full the task goes to B, from A's exact

@@ -168,7 +168,7 @@ impl Fleet for Registry {
             assistant_record: 0,
             teammates: None,
         };
-        super::placement::Candidate { announcement, online: true, here: true, placed_recently: 0 }
+        super::placement::Candidate { announcement, online: true, here: true, placed_recently: 0, teammate: None }
     }
 
     fn others(&self) -> Result<Vec<super::placement::Candidate>, String> {
@@ -185,9 +185,15 @@ impl Fleet for Registry {
             .filter_map(|p| {
                 let from = DeviceId::parse(&p.device)?;
                 let announcement = presence::open(&p.sealed, &from, &a.keys, &a.chain).ok()?;
-                Some(super::placement::Candidate { announcement, online: p.online, here: false, placed_recently: 0 })
+                Some(super::placement::Candidate { announcement, online: p.online, here: false, placed_recently: 0, teammate: None })
             })
             .collect())
+    }
+
+    fn team(&self, cwd: &Path) -> (super::placement::Team, Vec<super::placement::Candidate>) {
+        let a = &self.announcer;
+        let Ok(home) = gruntas_api::home::dir(&gruntas_api::home::process_env) else { return Default::default() };
+        super::teammates::team(&a.api, &a.chain, &a.keys, a.device, &home, cwd, false)
     }
 
     fn repository(&self, cwd: &Path) -> Option<(String, String)> {
