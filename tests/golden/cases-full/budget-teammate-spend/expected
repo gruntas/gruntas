@@ -1,0 +1,36 @@
+$ gruntas budget --format human
+stdout:
+No teammate has run a session on this machine's shared keys.
+exit: 0
+
+$ gruntas budget --json
+stdout:
+{"teammates":[],"totalUsd":0.0,"unpriced":false}
+exit: 0
+
+$ gruntas budget --format human
+stdout:
+What teammates spent on this machine's shared keys:
+  Dana  work-api  2 sessions  57,400 tokens  $0.37
+  Lee   gateway   1 session       55 tokens  no price
+  Lee   work-api  1 session    1,000 tokens  $0.01
+At least $0.38 in all — some calls have no price. Who and how much, never what: their sessions are sealed to them.
+exit: 0
+
+$ gruntas budget --json
+stdout:
+{"teammates":[{"teammate":"aa","name":"Dana","instance":"work-api","sessions":2,"tokens":57400,"generated":2400,"usd":0.37},{"teammate":"bb","name":"Lee","instance":"gateway","sessions":1,"tokens":55,"generated":5,"usd":0.0,"unpriced":true},{"teammate":"bb","name":"Lee","instance":"work-api","sessions":1,"tokens":1000,"generated":100,"usd":0.012}],"totalUsd":0.382,"unpriced":true}
+exit: 0
+
+$ gruntas budget extra
+stderr:
+{
+  "ok": false,
+  "error": {
+    "error": "bad_argument",
+    "fix": "`gruntas budget` takes no argument, got \"extra\" — for one session's spend: gruntas sessions budget extra",
+    "retryable": false
+  }
+}
+exit: 1
+

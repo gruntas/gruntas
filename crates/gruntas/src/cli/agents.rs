@@ -276,6 +276,11 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if let Some((line, _)) = assistant {
         let _ = writeln!(out, "{line}");
     }
+    if only.is_none()
+        && let Some(line) = super::cluster::nudge(ctx)
+    {
+        let _ = writeln!(ctx.io.stdout, "{line}");
+    }
     Ok(())
 }
 

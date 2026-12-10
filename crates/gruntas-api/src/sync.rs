@@ -283,6 +283,13 @@ pub struct DeliveredCommand {
     pub sealed: Vec<u8>,
     #[serde(default, deserialize_with = "nullable")]
     pub created_at: String,
+    /// A teammate's command (the clusters spec, R-CLU-13): the workspace it
+    /// came under and the sender's user id, the registry's word. Empty for
+    /// a command from one of the person's own devices.
+    #[serde(default, deserialize_with = "nullable")]
+    pub workspace: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub user: String,
 }
 
 /// A command as its sender sees it: whether the host has answered, the
@@ -338,9 +345,9 @@ struct PresenceTimes {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-struct HostCommandAnswer {
+pub(crate) struct HostCommandAnswer {
     #[serde(default, deserialize_with = "nullable")]
-    command: HostCommandState,
+    pub(crate) command: HostCommandState,
 }
 
 /// A machine's sealed status board as the registry holds it (R-STA-5):
@@ -472,7 +479,7 @@ pub enum PairingStep {
 }
 
 impl PairingStep {
-    fn route(self) -> (&'static str, &'static str) {
+    pub(crate) fn route(self) -> (&'static str, &'static str) {
         match self {
             PairingStep::Join => ("join", "joiner_message"),
             PairingStep::Answer => ("answer", "initiator_message"),

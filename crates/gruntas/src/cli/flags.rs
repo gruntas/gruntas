@@ -78,6 +78,13 @@ pub struct Flags {
     /// `-p`: run the turn in the host daemon.
     #[cfg(feature = "harness")]
     pub daemon: bool,
+    /// `-p --on cluster:…`: refuse when the cluster is full rather than
+    /// run here (the clusters spec, D23).
+    #[cfg(feature = "harness")]
+    pub strict: bool,
+    /// `-p --on`: print where it runs and how to follow it, then return.
+    #[cfg(feature = "harness")]
+    pub detach: bool,
     /// `enrol --stdio`: way A's enrolment over stdin and stdout.
     #[cfg(feature = "harness")]
     pub stdio: bool,
@@ -198,6 +205,16 @@ pub struct Flags {
     /// parser can refuse them anywhere else.
     #[cfg(feature = "harness")]
     pub account: String,
+    /// `--account`, every time it was given: `gruntas cluster join` takes
+    /// several.
+    #[cfg(feature = "harness")]
+    pub accounts: Vec<String>,
+    /// `gruntas cluster join --slots`: the teammate slot cap.
+    #[cfg(feature = "harness")]
+    pub slots: i64,
+    /// `gruntas connect --shareable`: teammates' tasks may use it.
+    #[cfg(feature = "harness")]
+    pub shareable: bool,
     #[cfg(feature = "harness")]
     pub unattended: String,
     #[cfg(feature = "harness")]
@@ -420,7 +437,14 @@ impl Flags {
             "origin" => text(&mut self.origin),
             "state" => text(&mut self.relay_state),
             #[cfg(feature = "harness")]
-            "account" => text(&mut self.account),
+            "account" => {
+                text(&mut self.account);
+                self.accounts.push(v.into());
+            }
+            #[cfg(feature = "harness")]
+            "slots" => {
+                self.slots = parse_int(v).ok_or_else(|| format!("--slots takes a whole number, not {v:?}"))?;
+            }
             #[cfg(feature = "harness")]
             "brief" => text(&mut self.brief),
             #[cfg(feature = "harness")]
@@ -459,7 +483,13 @@ impl Flags {
                     #[cfg(feature = "harness")]
                     "trust" => &mut self.trust,
                     #[cfg(feature = "harness")]
+                    "shareable" => &mut self.shareable,
+                    #[cfg(feature = "harness")]
                     "daemon" => &mut self.daemon,
+                    #[cfg(feature = "harness")]
+                    "strict" => &mut self.strict,
+                    #[cfg(feature = "harness")]
+                    "detach" => &mut self.detach,
                     #[cfg(feature = "harness")]
                     "stdio" => &mut self.stdio,
                     #[cfg(feature = "harness")]

@@ -19,6 +19,112 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- **Clusters are tested end to end against a registry that lies.** A new
+  suite runs two people with two machines each against one stand-in
+  registry: invite, join by code, share a machine, delegate with `--on
+  cluster:default` and with no pin, every decline (a subscription-only
+  machine, full teammate slots, the machine limit, a stale people list),
+  and removal stopping a running turn. The same stand-in then tries to add
+  a person, roll back and fork the people list, withhold a removal, and put
+  a machine in a cluster; each is refused, or bounded by the 7-day
+  staleness window. `docs/security/threat-model.md` and `crypto.md` now say
+  what a hostile registry can still do (deny service, hide a member or a
+  machine, delay a removal by up to 7 days) and name clusters' accepted
+  risks, including that a teammate's agent runs on your machine, sandboxed
+  to its worktree, with that machine's tools.
+
+- **Your agents use teammates' shared machines when yours are busy.** Once
+  you've joined a workspace, `gruntas_delegate` (and gruntas's own
+  subagents) place work on your own machines first and, only when every
+  one is busy, on a teammate's machine shared in your repository's
+  workspace, on the API key the owner shared. `--on cluster:default` (or
+  `cluster:<workspace>/<name>`) pins work to a cluster, in `gruntas -p`,
+  `gruntas sessions new` and `gruntas_delegate`'s `host`; a committed
+  `"cluster"` in `.gruntas/config.json` narrows teammates' machines to that
+  cluster. Every placement says where and why — `→ rig (Maya's, default) —
+  your machines are busy` — and every skipped machine says why, what fixes
+  it and who can. A full cluster runs on this machine and says so;
+  `--strict` refuses instead, and `-d` returns at once with how to follow.
+  `gruntas machines` and `gruntas_machines` list teammates' shared machines
+  with their owner, clusters, teammate slots, and whether each is usable.
+  A shared machine tells its teammates what placement needs in an
+  announcement sealed to their devices, never to the registry.
+- **A shared machine checks every teammate's request before anything
+  starts.** A teammate's request travels end to end between their device and
+  your machine, signed and sealed between the two, and your machine refuses
+  it, with the reason and who can fix it, unless the teammate is on its
+  pinned, fresh people list and shares a cluster with it, the request comes
+  from a device on their own device list, the machine is accepting and on
+  mains power, one of its shareable accounts serves the task's harness and
+  model, and a teammate slot is free. A registry's word alone admits no one.
+  A teammate reaches only the sessions they started on your machine, at
+  every `steer` setting, and your own devices can't read, steer or take a
+  teammate's session: you see who and how much, never what. When someone
+  leaves the people list or a named cluster, or the registry says their
+  membership ended, your machine starts no new turn of theirs and stops a
+  running one that hasn't finished within 10 minutes, and logs it. A
+  teammate's task runs in the sandbox, fenced to its worktree, with none of
+  your git credentials and gruntas's home hidden; they push from their own
+  machine.
+- **A teammate's task now runs on your shared machine, as their session.**
+  An admitted task runs on your shareable account in a fresh worktree of
+  your clone, and its session is published as the teammate's: under the key
+  their device made, so they read it, steer it and collect it, and your own
+  devices and your user key can't open it. It always runs in Claude Code's
+  or Codex's own sandbox, failing closed where that isn't available, with
+  gruntas's home and your git credentials (`.gitconfig`,
+  `.git-credentials`, `.ssh`, git's and `gh`'s config, `.netrc`, the ssh
+  agent) out of its reach. Each running task holds a teammate slot until
+  its turn ends, and the machine announces how many are in use. A removed
+  teammate's running turn is stopped on a timer once 10 minutes have
+  passed, and a restart keeps both when their access ended and which
+  requests were already answered, so it neither restarts the window nor
+  runs a request twice.
+- **Share a machine with your team's cluster.** `gruntas cluster join
+  default` asks which account teammates' tasks use and how many agent slots
+  they may take (half, rounded up, by default), then shares the machine;
+  `gruntas cluster leave default` undoes it at once. Only your own machine
+  or terminal can share it: a registry change alone never adds or removes
+  one. Only API-key and gateway accounts (Bedrock and Vertex included) can
+  be shared — `gruntas connect … --shareable` and `gruntas instance share
+  <name> on|off` mark one, and a subscription login is refused with why,
+  with no override. `gruntas server teammates` sets the cap.
+  `gruntas cluster` lists the clusters you can use and how many machines
+  have room, `gruntas cluster show <cluster>` their machines and owners,
+  and the `gruntas_clusters` MCP tool both. On Business, admins make named
+  clusters (`gruntas cluster create | add-person | remove-person`); on Free
+  and Pro they are refused, and after a downgrade they stay listed, frozen,
+  and say why. `gruntas server install` in a workspace with teammates asks
+  once whether to share, and `gruntas status` reminds you once.
+- **Join your workspace's people list once, with a code from an admin.** An
+  admin runs `gruntas workspace invite <email>` and gets a code, for example
+  `Tell Dana this code: K7Q2-M9XD (10 minutes). Admins of Acme decide who's
+  on this list.` Dana runs `gruntas workspace join K7Q2-M9XD` on one of her
+  machines. Her other machines then pick the list up without a code.
+  - Admin devices sign the list, and every member's machines check it, so
+    the registry can't add anyone to it.
+  - A wrong or expired code, or a second try with the same code, ends the
+    pairing; ask the admin for a new code.
+  - `gruntas workspace people` lists who is on the list and who has not
+    joined yet. `gruntas workspace admin <person> on|off` lets the owner
+    make or unmake an admin.
+  - The first time an owner's or admin's machine opens the workspace, it
+    starts the list with only themselves on it. Every other existing member
+    joins by a code.
+  - An admin's running machines re-sign the list every 3 days. A machine
+    whose list is more than 7 days old takes no teammate's work.
+  - Agents get `gruntas_invite`, which returns the code. It works only for
+    an admin, in a session someone is attending.
+
+- **See what teammates spent on your shared keys.** When teammates' tasks
+  run on a machine you share with a cluster, `gruntas budget` on that machine
+  shows, per teammate and per shared account, how many sessions they ran,
+  the tokens, and the cost priced from models.dev. Your `gruntas machines`
+  shows the same rows under each shared machine. Who and how much, never
+  what: their sessions stay sealed to them.
+
 ### Changed
 
 - **gruntas is now MIT OR Apache-2.0, at your option.** Everything that was
@@ -26,6 +132,24 @@ breaking changes may affect it without notice.
   second choice beside it, with an explicit patent grant, for anyone whose
   legal team prefers it. `LICENSE` is now `LICENSE-MIT` and `LICENSE-APACHE`,
   and `TRADEMARKS.md` says how the Gruntas name may be used by a fork.
+
+### Fixed
+
+- **A person's other machines see teammates' shared machines without a
+  code.** A second machine that never typed the workspace code pins the
+  people list from your sealed state, but it didn't look for teammates'
+  machines in that workspace until it had read the list once itself; it
+  does now.
+- **A shared machine stops a teammate's running turn when its registry
+  stops answering.** A list that can't be read or doesn't verify now counts
+  as lost access, as a stale one does, so the turn stops 10 minutes on: a
+  registry can no longer withhold a removal and then go quiet to keep a
+  turn running past the 7-day window.
+- **Nothing is sealed to a machine on a cut-short device list.** Placing on
+  a teammate's machine now holds its owner's device list to the newest one
+  your machine has verified and to the people list's record of it, as the
+  shared machine already holds yours, so a registry can't bring back a
+  device its owner removed and have your task sent to it.
 
 ## [2026.12.12] - 2026-12-10
 

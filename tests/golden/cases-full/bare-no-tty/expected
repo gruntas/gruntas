@@ -1063,13 +1063,13 @@ stdout:
               "name": "on",
               "type": "string",
               "default": "",
-              "usage": "The machine to start it on: its name, or 8+ hex characters of its device id (`gruntas machines` lists them)"
+              "usage": "The machine to start it on: its name, or 8+ hex characters of its device id (`gruntas machines` lists them); or cluster:<name> (cluster:<workspace>/<name>) for a cluster's machine, run from this working tree"
             },
             {
               "name": "cwd",
               "type": "string",
               "default": "",
-              "usage": "The directory there to start it in, one that machine offers (`gruntas machines`)"
+              "usage": "The directory there to start it in, one that machine offers (`gruntas machines`); none with --on cluster:"
             },
             {
               "name": "model",
@@ -1152,6 +1152,12 @@ stdout:
           "type": "bool",
           "default": "false",
           "usage": "Make it the default model even when config.json names one already; the first connection is the default by itself"
+        },
+        {
+          "name": "shareable",
+          "type": "bool",
+          "default": "false",
+          "usage": "Let teammates' tasks on a cluster this machine is in use it — API-key and gateway accounts only; a subscription is never shared"
         },
         {
           "name": "api-key-env",
@@ -1426,6 +1432,19 @@ stdout:
           "hidden": false
         },
         {
+          "name": "teammates",
+          "usage": "gruntas server teammates [N|default]",
+          "summary": "How many agent slots teammates may use here",
+          "args": [
+            {
+              "name": "slots",
+              "summary": "1 to the agent slots, or default (half, rounded up)",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
           "name": "logs",
           "usage": "gruntas server logs [--follow] [-n N]",
           "summary": "The last lines of its log, host.log",
@@ -1661,9 +1680,224 @@ stdout:
       "hidden": false
     },
     {
+      "name": "workspace",
+      "summary": "Who's on your workspace's people list, and joining it",
+      "subcommands": [
+        {
+          "name": "invite",
+          "usage": "gruntas workspace invite <email | person>",
+          "summary": "Give someone a code to join the people list (admins)",
+          "args": [
+            {
+              "name": "email",
+              "summary": "Their email, or a member's name — a new email is invited to the workspace first",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "join",
+          "usage": "gruntas workspace join <code> [<workspace>]",
+          "summary": "Join the people list with an admin's code",
+          "args": [
+            {
+              "name": "code",
+              "summary": "The 8-character code an admin gave you, e.g. K7Q2-M9XD",
+              "required": true
+            },
+            {
+              "name": "workspace",
+              "summary": "Which workspace, when codes are open for you in several",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "people",
+          "usage": "gruntas workspace [people]",
+          "summary": "Members, admins, and who hasn't joined yet",
+          "hidden": false
+        },
+        {
+          "name": "admin",
+          "usage": "gruntas workspace admin <person> on|off",
+          "summary": "Make or unmake an admin (the owner)",
+          "args": [
+            {
+              "name": "person",
+              "summary": "Their name as `gruntas workspace people` shows it, or their user id",
+              "required": true
+            },
+            {
+              "name": "on|off",
+              "summary": "Make them an admin, or not",
+              "required": true
+            }
+          ],
+          "hidden": false
+        }
+      ],
+      "hidden": true
+    },
+    {
       "name": "hosts",
       "usage": "gruntas hosts",
       "summary": "The same as gruntas machines",
+      "hidden": true
+    },
+    {
+      "name": "budget",
+      "usage": "gruntas budget",
+      "summary": "What teammates spent on this machine's shared keys",
+      "hidden": true
+    },
+    {
+      "name": "cluster",
+      "summary": "Share this machine with your team's clusters",
+      "subcommands": [
+        {
+          "name": "list",
+          "usage": "gruntas cluster [list]",
+          "summary": "Clusters you can use, and how many machines have room",
+          "hidden": false
+        },
+        {
+          "name": "show",
+          "usage": "gruntas cluster show <cluster>",
+          "summary": "A cluster's machines, their owners and states",
+          "args": [
+            {
+              "name": "cluster",
+              "summary": "default, or a named cluster",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "join",
+          "usage": "gruntas cluster join <cluster> [--account <name>]... [--slots N]",
+          "summary": "Share this machine with a cluster",
+          "args": [
+            {
+              "name": "cluster",
+              "summary": "default, or a named cluster",
+              "required": true
+            }
+          ],
+          "flags": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "usage": "An API-key or gateway account teammates' tasks use (repeatable); a subscription is never shared",
+              "repeatable": true
+            },
+            {
+              "name": "slots",
+              "type": "int",
+              "default": "",
+              "usage": "The agent slots teammates may use here (default: half, rounded up)"
+            },
+            {
+              "name": "yes",
+              "type": "bool",
+              "default": "false",
+              "usage": "Share without asking"
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "leave",
+          "usage": "gruntas cluster leave <cluster>",
+          "summary": "Stop sharing this machine with a cluster",
+          "args": [
+            {
+              "name": "cluster",
+              "summary": "default, or a named cluster",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "create",
+          "usage": "gruntas cluster create <name>",
+          "summary": "Business: make a named cluster",
+          "args": [
+            {
+              "name": "name",
+              "summary": "a–z, 0–9 and -, never default",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "add-person",
+          "usage": "gruntas cluster add-person <cluster> <person>",
+          "summary": "Business: add a person to a named cluster",
+          "args": [
+            {
+              "name": "cluster",
+              "summary": "default, or a named cluster",
+              "required": true
+            },
+            {
+              "name": "person",
+              "summary": "Their name or user id on the people list",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "remove-person",
+          "usage": "gruntas cluster remove-person <cluster> <person>",
+          "summary": "Business: take a person out of a named cluster",
+          "args": [
+            {
+              "name": "cluster",
+              "summary": "default, or a named cluster",
+              "required": true
+            },
+            {
+              "name": "person",
+              "summary": "Their name or user id on the people list",
+              "required": true
+            }
+          ],
+          "hidden": false
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "instance",
+      "summary": "One instance's settings",
+      "subcommands": [
+        {
+          "name": "share",
+          "usage": "gruntas instance share <instance> on|off",
+          "summary": "Let teammates' tasks use an API-key instance, or not",
+          "args": [
+            {
+              "name": "instance",
+              "summary": "The instance, e.g. work-api",
+              "required": true
+            },
+            {
+              "name": "state",
+              "summary": "on or off",
+              "required": true
+            }
+          ],
+          "hidden": false
+        }
+      ],
       "hidden": true
     },
     {
@@ -2465,6 +2699,27 @@ stdout:
       "type": "bool",
       "default": "false",
       "usage": "Run the prompt given as the arguments (or on stdin) headless: Claude Code or Codex answers it, on the default account or the one --model names, then exits"
+    },
+    {
+      "name": "on",
+      "type": "string",
+      "default": "",
+      "usage": "With -p: where it runs — a machine of yours by name, any, any:<os>, cluster:<name> or cluster:<workspace>/<name> (a teammate's shared machine there too); it takes your uncommitted changes, and its result lands here"
+    },
+    {
+      "name": "strict",
+      "type": "bool",
+      "default": "false",
+      "usage": "With -p --on cluster:…: refuse when the cluster is full rather than run on this machine"
+    },
+    {
+      "name": "detach",
+      "aliases": [
+        "d"
+      ],
+      "type": "bool",
+      "default": "false",
+      "usage": "With -p --on: print where it runs and how to follow it, then return"
     },
     {
       "name": "output-format",
@@ -3722,13 +3977,13 @@ tty:
               "name": "on",
               "type": "string",
               "default": "",
-              "usage": "The machine to start it on: its name, or 8+ hex characters of its device id (`gruntas machines` lists them)"
+              "usage": "The machine to start it on: its name, or 8+ hex characters of its device id (`gruntas machines` lists them); or cluster:<name> (cluster:<workspace>/<name>) for a cluster's machine, run from this working tree"
             },
             {
               "name": "cwd",
               "type": "string",
               "default": "",
-              "usage": "The directory there to start it in, one that machine offers (`gruntas machines`)"
+              "usage": "The directory there to start it in, one that machine offers (`gruntas machines`); none with --on cluster:"
             },
             {
               "name": "model",
@@ -3811,6 +4066,12 @@ tty:
           "type": "bool",
           "default": "false",
           "usage": "Make it the default model even when config.json names one already; the first connection is the default by itself"
+        },
+        {
+          "name": "shareable",
+          "type": "bool",
+          "default": "false",
+          "usage": "Let teammates' tasks on a cluster this machine is in use it — API-key and gateway accounts only; a subscription is never shared"
         },
         {
           "name": "api-key-env",
@@ -4085,6 +4346,19 @@ tty:
           "hidden": false
         },
         {
+          "name": "teammates",
+          "usage": "gruntas server teammates [N|default]",
+          "summary": "How many agent slots teammates may use here",
+          "args": [
+            {
+              "name": "slots",
+              "summary": "1 to the agent slots, or default (half, rounded up)",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
           "name": "logs",
           "usage": "gruntas server logs [--follow] [-n N]",
           "summary": "The last lines of its log, host.log",
@@ -4320,9 +4594,224 @@ tty:
       "hidden": false
     },
     {
+      "name": "workspace",
+      "summary": "Who's on your workspace's people list, and joining it",
+      "subcommands": [
+        {
+          "name": "invite",
+          "usage": "gruntas workspace invite <email | person>",
+          "summary": "Give someone a code to join the people list (admins)",
+          "args": [
+            {
+              "name": "email",
+              "summary": "Their email, or a member's name — a new email is invited to the workspace first",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "join",
+          "usage": "gruntas workspace join <code> [<workspace>]",
+          "summary": "Join the people list with an admin's code",
+          "args": [
+            {
+              "name": "code",
+              "summary": "The 8-character code an admin gave you, e.g. K7Q2-M9XD",
+              "required": true
+            },
+            {
+              "name": "workspace",
+              "summary": "Which workspace, when codes are open for you in several",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "people",
+          "usage": "gruntas workspace [people]",
+          "summary": "Members, admins, and who hasn't joined yet",
+          "hidden": false
+        },
+        {
+          "name": "admin",
+          "usage": "gruntas workspace admin <person> on|off",
+          "summary": "Make or unmake an admin (the owner)",
+          "args": [
+            {
+              "name": "person",
+              "summary": "Their name as `gruntas workspace people` shows it, or their user id",
+              "required": true
+            },
+            {
+              "name": "on|off",
+              "summary": "Make them an admin, or not",
+              "required": true
+            }
+          ],
+          "hidden": false
+        }
+      ],
+      "hidden": true
+    },
+    {
       "name": "hosts",
       "usage": "gruntas hosts",
       "summary": "The same as gruntas machines",
+      "hidden": true
+    },
+    {
+      "name": "budget",
+      "usage": "gruntas budget",
+      "summary": "What teammates spent on this machine's shared keys",
+      "hidden": true
+    },
+    {
+      "name": "cluster",
+      "summary": "Share this machine with your team's clusters",
+      "subcommands": [
+        {
+          "name": "list",
+          "usage": "gruntas cluster [list]",
+          "summary": "Clusters you can use, and how many machines have room",
+          "hidden": false
+        },
+        {
+          "name": "show",
+          "usage": "gruntas cluster show <cluster>",
+          "summary": "A cluster's machines, their owners and states",
+          "args": [
+            {
+              "name": "cluster",
+              "summary": "default, or a named cluster",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "join",
+          "usage": "gruntas cluster join <cluster> [--account <name>]... [--slots N]",
+          "summary": "Share this machine with a cluster",
+          "args": [
+            {
+              "name": "cluster",
+              "summary": "default, or a named cluster",
+              "required": true
+            }
+          ],
+          "flags": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "usage": "An API-key or gateway account teammates' tasks use (repeatable); a subscription is never shared",
+              "repeatable": true
+            },
+            {
+              "name": "slots",
+              "type": "int",
+              "default": "",
+              "usage": "The agent slots teammates may use here (default: half, rounded up)"
+            },
+            {
+              "name": "yes",
+              "type": "bool",
+              "default": "false",
+              "usage": "Share without asking"
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "leave",
+          "usage": "gruntas cluster leave <cluster>",
+          "summary": "Stop sharing this machine with a cluster",
+          "args": [
+            {
+              "name": "cluster",
+              "summary": "default, or a named cluster",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "create",
+          "usage": "gruntas cluster create <name>",
+          "summary": "Business: make a named cluster",
+          "args": [
+            {
+              "name": "name",
+              "summary": "a–z, 0–9 and -, never default",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "add-person",
+          "usage": "gruntas cluster add-person <cluster> <person>",
+          "summary": "Business: add a person to a named cluster",
+          "args": [
+            {
+              "name": "cluster",
+              "summary": "default, or a named cluster",
+              "required": true
+            },
+            {
+              "name": "person",
+              "summary": "Their name or user id on the people list",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "remove-person",
+          "usage": "gruntas cluster remove-person <cluster> <person>",
+          "summary": "Business: take a person out of a named cluster",
+          "args": [
+            {
+              "name": "cluster",
+              "summary": "default, or a named cluster",
+              "required": true
+            },
+            {
+              "name": "person",
+              "summary": "Their name or user id on the people list",
+              "required": true
+            }
+          ],
+          "hidden": false
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "instance",
+      "summary": "One instance's settings",
+      "subcommands": [
+        {
+          "name": "share",
+          "usage": "gruntas instance share <instance> on|off",
+          "summary": "Let teammates' tasks use an API-key instance, or not",
+          "args": [
+            {
+              "name": "instance",
+              "summary": "The instance, e.g. work-api",
+              "required": true
+            },
+            {
+              "name": "state",
+              "summary": "on or off",
+              "required": true
+            }
+          ],
+          "hidden": false
+        }
+      ],
       "hidden": true
     },
     {
@@ -5124,6 +5613,27 @@ tty:
       "type": "bool",
       "default": "false",
       "usage": "Run the prompt given as the arguments (or on stdin) headless: Claude Code or Codex answers it, on the default account or the one --model names, then exits"
+    },
+    {
+      "name": "on",
+      "type": "string",
+      "default": "",
+      "usage": "With -p: where it runs — a machine of yours by name, any, any:<os>, cluster:<name> or cluster:<workspace>/<name> (a teammate's shared machine there too); it takes your uncommitted changes, and its result lands here"
+    },
+    {
+      "name": "strict",
+      "type": "bool",
+      "default": "false",
+      "usage": "With -p --on cluster:…: refuse when the cluster is full rather than run on this machine"
+    },
+    {
+      "name": "detach",
+      "aliases": [
+        "d"
+      ],
+      "type": "bool",
+      "default": "false",
+      "usage": "With -p --on: print where it runs and how to follow it, then return"
     },
     {
       "name": "output-format",

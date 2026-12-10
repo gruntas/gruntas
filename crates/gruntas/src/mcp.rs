@@ -283,6 +283,10 @@ impl Server<'_> {
             #[cfg(all(feature = "harness", unix))]
             "gruntas_machines" => machines(),
             #[cfg(all(feature = "harness", unix))]
+            "gruntas_clusters" => clusters(&args),
+            #[cfg(all(feature = "harness", unix))]
+            "gruntas_invite" => invite(self.env, &args),
+            #[cfg(all(feature = "harness", unix))]
             "gruntas_session_info" => session_info(self.env),
             #[cfg(all(feature = "harness", unix))]
             "gruntas_report" => report(self.env, &self.version, &args),
@@ -826,7 +830,7 @@ mod delegation {
         let cwd = std::env::current_dir().map_err(|e| fail("no_working_directory", format!("the working directory is not readable: {e}")))?;
         let model = gruntas_client::host_command::ModelChoice { instance: None, model: Some(a.model.trim().to_string()).filter(|m| !m.is_empty()) };
         let description: String = a.task.trim().lines().next().unwrap_or_default().chars().take(80).collect();
-        let spec = gruntas_harness::sync::placement::TaskSpec { description, prompt: a.task, cwd, host, model, budget: Default::default(), permission_mode: None, store: None, sending_session: std::env::var("GRUNTAS_SESSION").ok().filter(|s| gruntas_harness::log::valid_id(s)) };
+        let spec = gruntas_harness::sync::placement::TaskSpec { description, prompt: a.task, cwd, host, model, budget: Default::default(), permission_mode: None, store: None, sending_session: std::env::var("GRUNTAS_SESSION").ok().filter(|s| gruntas_harness::log::valid_id(s)), strict: false };
         let h = placer.start(spec, gruntas_harness::sync::placement::Here::Worktree);
         Ok((format!("Started task {}. It is being placed on a machine with room; call gruntas_collect with this task_id to wait for it. Its changes land in this working tree when it finishes.", h.id), json!({ "task_id": h.id })))
     }
@@ -841,14 +845,20 @@ mod delegation {
             Failure::Unknown(_) => unknown(),
             f => fail("task_failed", f.to_string()),
         })?;
+        // Whose machine it ran on (R-CLU-21): "you", or the teammate's name.
+        let owner = placer.owner(&h);
+        let whose = owner.as_deref().unwrap_or("you");
         match progress {
             Progress::Done(o) => {
-                let text = gruntas_harness::sync::placement::told(&o);
+                let mut text = gruntas_harness::sync::placement::told(&o);
+                if let Some(o) = &owner {
+                    text.push_str(&format!("\n{} is {o}'s machine, shared with you.", o.chars().filter(|c| !c.is_control()).collect::<String>()));
+                }
                 let u = o.usage;
                 let usage = json!({ "input_tokens": u.input_tokens, "output_tokens": u.output_tokens, "cache_read_tokens": u.cache_read_tokens, "cache_write_tokens": u.cache_write_tokens, "reasoning_tokens": u.reasoning_tokens });
-                Ok((text, json!({ "status": "done", "task_id": h.id, "machine": o.machine, "summary": o.summary, "applied": o.applied, "kept": o.kept, "denied": o.denied, "usage": usage })))
+                Ok((text, json!({ "status": "done", "task_id": h.id, "machine": o.machine, "owner": whose, "summary": o.summary, "applied": o.applied, "kept": o.kept, "denied": o.denied, "usage": usage })))
             }
-            Progress::Running { machine, why, .. } => Ok((format!("Task {} is still running on {machine} ({why}). Call gruntas_collect again to keep waiting.", h.id), json!({ "status": "running", "task_id": h.id, "machine": machine }))),
+            Progress::Running { machine, why, .. } => Ok((format!("Task {} is still running on {machine} ({why}). Call gruntas_collect again to keep waiting.", h.id), json!({ "status": "running", "task_id": h.id, "machine": machine, "owner": whose }))),
             Progress::Placing | Progress::Here { .. } => Ok((format!("Task {} is still running: it is still being placed. Call gruntas_collect again to keep waiting.", h.id), json!({ "status": "running", "task_id": h.id }))),
         }
     }
@@ -857,9 +867,46 @@ mod delegation {
         let data = crate::cli::machines().map_err(|why| fail("machines_unavailable", why))?;
         Ok((serde_json::to_string_pretty(&data).unwrap_or_default(), data))
     }
+
+    /// gruntas_clusters (the clusters spec, R-CLU-21): `gruntas cluster
+    /// --json`, or with `cluster`, `gruntas cluster show <cluster> --json`.
+    pub fn clusters(args: &Value) -> Outcome {
+        let cluster = match args.get("cluster") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(c)) => Some(c.clone()),
+            Some(_) => return Err(fail("bad_arguments", "cluster is a string: default, or a named cluster")),
+        };
+        let data = crate::cli::clusters(cluster.as_deref()).map_err(|why| fail("clusters_unavailable", why))?;
+        Ok((serde_json::to_string_pretty(&data).unwrap_or_default(), data))
+    }
 }
 #[cfg(all(feature = "harness", unix))]
-use delegation::{collect, delegate, machines};
+use delegation::{clusters, collect, delegate, machines};
+
+/// How long gruntas_invite waits for the code to be shown.
+#[cfg(all(feature = "harness", unix))]
+const INVITE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// gruntas_invite (the clusters spec, R-CLU-21): a code for someone to join
+/// the workspace's people list, for the agent to pass on. Only in a session
+/// a person attends, and only an admin's (`gruntas workspace invite`
+/// refuses anyone else before a code is drawn). The pairing goes on in
+/// this server for its ten minutes after the code is returned.
+#[cfg(all(feature = "harness", unix))]
+fn invite(env: &dyn Fn(&str) -> String, args: &Value) -> Outcome {
+    let who = args.get("email").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or_else(|| fail("bad_argument", "gruntas_invite needs the email (or a member's name) of the person to invite"))?;
+    let attended = this_session(env).is_some_and(|r| r.attendance != Some(gruntas_client::protocol::Attendance::Unattended));
+    if !attended {
+        return Err(fail("unattended", "gruntas_invite works only in a session someone is attending — ask the person to run: gruntas workspace invite <email>"));
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    crate::cli::invite_for_agent(who.trim().to_owned(), tx);
+    match rx.recv_timeout(INVITE_WAIT) {
+        Ok(Ok(line)) => Ok((format!("{line}\nPass the code on to them; it lapses in 10 minutes. This session must stay open until they join."), json!({ "message": line }))),
+        Ok(Err(why)) => Err(fail("invite_refused", why)),
+        Err(_) => Err(fail("invite_failed", "no code came back from `gruntas workspace invite` in time")),
+    }
+}
 
 /// gruntas_session_info (D2): the registration of the Claude Code or Codex
 /// session this server runs in, as its plugin's SessionStart hook gave it to
@@ -1274,7 +1321,7 @@ fn delegation_schemas() -> Vec<Value> {
             "description": "Hand a self-contained task to a gruntas agent that runs on whichever of your machines has room, and return a task_id at once. Use it instead of your own subagent tool when the task should run on whichever of your machines has room, for example when this machine is busy with builds or tests; for a quick task that can run here, use your own subagent tool. The task runs on this machine unless it is busy or another of your machines has clearly more room, otherwise on another of your machines that has a clone of this repository and a ready account, starting from this working tree's exact state: your uncommitted changes and unpushed commits included. The other agent has none of this conversation, so the task must say everything it needs. It runs one turn and cannot ask questions: what it would have asked is refused. Call gruntas_collect with the task_id to wait for it. Its changes are applied to this working tree when it finishes, or kept in a worktree that the result names when they conflict, so do not edit the files it was asked to change while it runs; gruntas_collect reports what landed. Tasks live in this gruntas-mcp process: restarting the MCP server forgets them (the child keeps running on its machine, and its work stays in that machine's worktree). gruntas_machines says what each machine has room for.",
             "inputSchema": { "type": "object", "required": ["task"], "properties": {
                 "task": { "type": "string", "description": "What the agent should do, in full." },
-                "host": { "type": "string", "description": "Run it on this machine, by the name gruntas_machines gives, or `any` for any other machine than a busy one, or `any:macos`, `any:linux` or `any:windows` for one of that kind. Without it gruntas picks: this machine unless it is busy or another has clearly more room." },
+                "host": { "type": "string", "description": "Run it on this machine, by the name gruntas_machines gives, or `any` for any other machine than a busy one, or `any:macos`, `any:linux` or `any:windows` for one of that kind, or `cluster:<name>` (`cluster:<workspace>/<name>`) for a machine of that cluster, a teammate's shared one included. Without it gruntas picks: this machine unless it is busy or another has clearly more room, then teammates' shared machines in this repository's workspace when all yours are busy." },
                 "model": { "type": "string", "description": "The model or account to run it on: `<instance>/<model>`, an account such as `claude:work`, or a model id. Without it gruntas picks one that is ready." }
             }, "additionalProperties": false }
         }),
@@ -1287,8 +1334,22 @@ fn delegation_schemas() -> Vec<Value> {
             }, "additionalProperties": false }
         }),
         json!({
+            "name": "gruntas_clusters",
+            "description": "List the clusters of your workspace you can use, as `gruntas cluster --json` does: each one's machines with their owners and states, how many have room for a teammate's task, and whether it is frozen and why; your machines in no cluster are listed as private. With cluster, show that one cluster as `gruntas cluster show <cluster> --json` does.",
+            "inputSchema": { "type": "object", "properties": {
+                "cluster": { "type": "string", "description": "Show only this cluster: default, or a named cluster." }
+            }, "additionalProperties": false }
+        }),
+        json!({
+            "name": "gruntas_invite",
+            "description": "Give someone a code to join your workspace's people list, which lets their agents use teammates' shared machines. Only for an admin of the workspace, and only in a session a person is attending. Returns the line with the code for you to pass on to them; it lapses in 10 minutes, and this session must stay open until they run `gruntas workspace join <code>`.",
+            "inputSchema": { "type": "object", "required": ["email"], "properties": {
+                "email": { "type": "string", "description": "Their email (a new one is invited to the workspace first), or an existing member's name." }
+            }, "additionalProperties": false }
+        }),
+        json!({
             "name": "gruntas_machines",
-            "description": "List your machines as `gruntas machines --json` does: each one's name, whether it is online, its capacity (cores, load, free memory, build and agent slots), the repositories it has, whether it accepts work and why not (notAcceptingReason: accept_off, or on_battery until it is on mains power again), and whether it is ready for this repository or what would make it ready.",
+            "description": "List your machines, and teammates' machines shared with you, as `gruntas machines --json` does: each one's name, its owner (you, or the teammate), the clusters it is in, its teammate slots in use and total, whether it is usable for this repository and the reason when not, whether it is online, its capacity (cores, load, free memory, build and agent slots), the repositories it has, whether it accepts work and why not (notAcceptingReason: accept_off, or on_battery until it is on mains power again), and whether it is ready for this repository or what would make it ready.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         }),
     ]
@@ -1364,9 +1425,21 @@ mod tests {
         let listed: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
         let mut names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         names.sort_unstable();
-        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_collect", "gruntas_machines", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve"];
+        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_collect", "gruntas_machines", "gruntas_clusters", "gruntas_invite", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve"];
         want.sort_unstable();
         assert_eq!(names, want);
+    }
+
+    /// CL02 (R-CLU-21): gruntas_invite draws no code outside a session a
+    /// person attends — here, no session is registered at all.
+    #[test]
+    #[cfg(all(feature = "harness", unix))]
+    fn cl02_gruntas_invite_is_refused_with_no_attended_session() {
+        let home = std::env::temp_dir().join(format!("gruntas-cl02-mcp-{}", std::process::id()));
+        let env = |k: &str| if k == "GRUNTAS_HOME" { home.to_string_lossy().into_owned() } else { String::new() };
+        let refused = invite(&env, &json!({ "email": "dana@acme.test" })).unwrap_err();
+        assert_eq!(refused.code(), "unattended");
+        assert_eq!(invite(&env, &json!({})).unwrap_err().code(), "bad_argument");
     }
 
     /// OB13a (R-ONB-31, D17 (1)): `gruntas machines add <host>` lives only

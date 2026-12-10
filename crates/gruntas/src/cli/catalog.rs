@@ -237,6 +237,13 @@ const CONFIG_SET_KEYS: &str = "A configuration key: `workspace`, or `defaultMode
 #[cfg(not(feature = "harness"))]
 const CONFIG_SET_KEYS: &str = "A configuration key, e.g. `workspace`";
 
+#[cfg(all(feature = "harness", unix))]
+const WORKSPACE_ABOUT: &str = "\
+A workspace's people list says who may use its members' shared machines. Admin
+devices sign it, and every member's machines check it, so the registry can't
+add anyone. You join it once, with a code an admin gives you; that one code
+covers every machine and cluster in the workspace. Admins decide who's on it.";
+
 const WORKSPACES_ABOUT: &str = "\
 The stored keys, one per workspace. A key belongs to one workspace, and the
 credentials file holds one key per workspace: logging in against a second
@@ -618,7 +625,35 @@ pub fn catalog(version: &str) -> Catalog {
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(Command { subcommands: machines_subcommands(), ..cmd("machines", "", "Your machines, and what each can take") });
     #[cfg(all(feature = "harness", unix))]
+    c.commands.push(Command {
+        subcommands: vec![
+            Command { args: vec![arg("email", "Their email, or a member's name — a new email is invited to the workspace first", true)], ..cmd("invite", "gruntas workspace invite <email | person>", "Give someone a code to join the people list (admins)") },
+            Command {
+                args: vec![arg("code", "The 8-character code an admin gave you, e.g. K7Q2-M9XD", true), arg("workspace", "Which workspace, when codes are open for you in several", false)],
+                ..cmd("join", "gruntas workspace join <code> [<workspace>]", "Join the people list with an admin's code")
+            },
+            cmd("people", "gruntas workspace [people]", "Members, admins, and who hasn't joined yet"),
+            Command {
+                args: vec![arg("person", "Their name as `gruntas workspace people` shows it, or their user id", true), arg("on|off", "Make them an admin, or not", true)],
+                ..cmd("admin", "gruntas workspace admin <person> on|off", "Make or unmake an admin (the owner)")
+            },
+        ],
+        ..cmd("workspace", "", "Who's on your workspace's people list, and joining it")
+    });
+    #[cfg(all(feature = "harness", unix))]
     c.commands.push(cmd("hosts", "gruntas hosts", "The same as gruntas machines"));
+    #[cfg(feature = "harness")]
+    c.commands.push(cmd("budget", "gruntas budget", "What teammates spent on this machine's shared keys"));
+    #[cfg(all(feature = "harness", unix))]
+    c.commands.push(cluster_command());
+    #[cfg(all(feature = "harness", unix))]
+    c.commands.push(Command {
+        subcommands: vec![Command {
+            args: vec![arg("instance", "The instance, e.g. work-api", true), arg("state", "on or off", true)],
+            ..cmd("share", "gruntas instance share <instance> on|off", "Let teammates' tasks use an API-key instance, or not")
+        }],
+        ..cmd("instance", "", "One instance's settings")
+    });
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(run_command());
     #[cfg(all(feature = "harness", unix))]
@@ -702,8 +737,8 @@ fn machine_commands() -> Vec<Command> {
         Command {
             args: vec![arg("prompt", "The session's first prompt; it seals to at most 16 KiB", true)],
             flags: vec![
-                flag("on", STRING, "The machine to start it on: its name, or 8+ hex characters of its device id (`gruntas machines` lists them)"),
-                flag("cwd", STRING, "The directory there to start it in, one that machine offers (`gruntas machines`)"),
+                flag("on", STRING, "The machine to start it on: its name, or 8+ hex characters of its device id (`gruntas machines` lists them); or cluster:<name> (cluster:<workspace>/<name>) for a cluster's machine, run from this working tree"),
+                flag("cwd", STRING, "The directory there to start it in, one that machine offers (`gruntas machines`); none with --on cluster:"),
                 flag("model", STRING, "<instance>/<model>, an instance that machine has ready; its first ready instance's first model when absent"),
             ],
             ..cmd("new", "gruntas sessions new --on MACHINE --cwd DIR [--model INSTANCE/ID] PROMPT", "Start a session on another machine of yours and follow it")
@@ -1030,11 +1065,43 @@ fn server_command() -> Command {
             },
             cmd("run", "gruntas server run", "Run it in the foreground, for a supervisor of your own"),
             Command {
+                args: vec![arg("slots", "1 to the agent slots, or default (half, rounded up)", false)],
+                ..cmd("teammates", "gruntas server teammates [N|default]", "How many agent slots teammates may use here")
+            },
+            Command {
                 flags: vec![flag("follow", BOOL, "Keep printing what it writes, until interrupted"), Flag { aliases: vec!["n"], ..with_default(flag("lines", INT, "How many of its last lines"), "200") }],
                 ..cmd("logs", "gruntas server logs [--follow] [-n N]", "The last lines of its log, host.log")
             },
         ],
         ..cmd("server", "", "This machine as a server for your other machines")
+    }
+}
+
+/// `gruntas cluster` (the clusters spec, D27): this machine in a cluster of
+/// the workspace, and on Business the named clusters' people.
+#[cfg(all(feature = "harness", unix))]
+fn cluster_command() -> Command {
+    let cluster = || arg("cluster", "default, or a named cluster", true);
+    let person = || arg("person", "Their name or user id on the people list", true);
+    Command {
+        subcommands: vec![
+            cmd("list", "gruntas cluster [list]", "Clusters you can use, and how many machines have room"),
+            Command { args: vec![cluster()], ..cmd("show", "gruntas cluster show <cluster>", "A cluster's machines, their owners and states") },
+            Command {
+                args: vec![cluster()],
+                flags: vec![
+                    Flag { repeatable: true, ..flag("account", STRING, "An API-key or gateway account teammates' tasks use (repeatable); a subscription is never shared") },
+                    flag("slots", INT, "The agent slots teammates may use here (default: half, rounded up)"),
+                    flag("yes", BOOL, "Share without asking"),
+                ],
+                ..cmd("join", "gruntas cluster join <cluster> [--account <name>]... [--slots N]", "Share this machine with a cluster")
+            },
+            Command { args: vec![cluster()], ..cmd("leave", "gruntas cluster leave <cluster>", "Stop sharing this machine with a cluster") },
+            Command { args: vec![arg("name", "a–z, 0–9 and -, never default", true)], ..cmd("create", "gruntas cluster create <name>", "Business: make a named cluster") },
+            Command { args: vec![cluster(), person()], ..cmd("add-person", "gruntas cluster add-person <cluster> <person>", "Business: add a person to a named cluster") },
+            Command { args: vec![cluster(), person()], ..cmd("remove-person", "gruntas cluster remove-person <cluster> <person>", "Business: take a person out of a named cluster") },
+        ],
+        ..cmd("cluster", "", "Share this machine with your team's clusters")
     }
 }
 
@@ -1116,6 +1183,7 @@ fn connect_commands() -> Vec<Command> {
                 flag("method", STRING, "subscription (Claude or ChatGPT, signed in by Claude Code's or Codex's own login), device (the same with a code typed into any browser: ChatGPT) or api-key (a Claude Code or Codex account on the key). Required without a terminal when the vendor has more than one"),
                 flag("name", STRING, "Name a second account <provider>:<name> — claude:work, anthropic:work; the default-named one (claude, anthropic) when absent"),
                 flag("default", BOOL, "Make it the default model even when config.json names one already; the first connection is the default by itself"),
+                flag("shareable", BOOL, "Let teammates' tasks on a cluster this machine is in use it — API-key and gateway accounts only; a subscription is never shared"),
                 flag("api-key-env", STRING, "The environment variable holding the key — gruntas stores its name, never the key. Default: the conventional one, or <PROVIDER>_<NAME>_API_KEY for a named account"),
                 flag("key-stdin", BOOL, "An API key: store the key piped to stdin in gruntas's provider credentials file (0600). Never a --key argument, which the shell's history would keep"),
                 flag("key-ref", STRING, "An API key: store a reference instead — '$VAR' (read from that variable) or '!command' (its output, e.g. '!pass show anthropic', run once per gruntas process). At a terminal, pasting at the prompt does either"),
@@ -1199,6 +1267,9 @@ fn prompt_flags() -> Vec<Flag> {
             aliases: vec!["p"],
             ..flag("print", BOOL, "Run the prompt given as the arguments (or on stdin) headless: Claude Code or Codex answers it, on the default account or the one --model names, then exits")
         },
+        flag("on", STRING, "With -p: where it runs — a machine of yours by name, any, any:<os>, cluster:<name> or cluster:<workspace>/<name> (a teammate's shared machine there too); it takes your uncommitted changes, and its result lands here"),
+        flag("strict", BOOL, "With -p --on cluster:…: refuse when the cluster is full rather than run on this machine"),
+        Flag { aliases: vec!["d"], ..flag("detach", BOOL, "With -p --on: print where it runs and how to follow it, then return") },
         with_default(flag("output-format", STRING, "With -p: text (the answer), json (the result event) or stream-json (every event, one per line)"), "text"),
         flag("model", STRING, "With -p: the model, as <instance>/<model> or a model id on the anthropic instance, e.g. claude-opus-5-5, claude:work/sonnet to run Claude Code, or codex:team/gpt-5.5 to run Codex; with --resume, the session moves there"),
         flag("resume", STRING, "With -p: continue this gruntas session — the sessionId a result names, or its gruntas.db id"),
@@ -1330,6 +1401,8 @@ pub fn about(name: &str) -> &'static str {
         "logout" => "Takes the key that resolves here (what `gruntas whoami` shows) off this machine.",
         "auth" => "Manage the API key — your gruntas account.",
         "workspaces" => WORKSPACES_ABOUT,
+        #[cfg(all(feature = "harness", unix))]
+        "workspace" => WORKSPACE_ABOUT,
         "config" => CONFIG_ABOUT,
         "doctor" => "Checks the local setup, and that the registry answers.",
         #[cfg(feature = "harness")]
@@ -1626,6 +1699,8 @@ pub const GROUPS: &[(&str, &[&str])] = &[
         &[
             "logout",
             "workspaces",
+            #[cfg(all(feature = "harness", unix))]
+            "workspace",
             "auth",
             "runs",
             "artifacts",
@@ -1644,6 +1719,8 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "remote",
             #[cfg(feature = "harness")]
             "telegram",
+            #[cfg(feature = "harness")]
+            "budget",
             #[cfg(all(feature = "harness", unix))]
             "host",
             #[cfg(all(feature = "harness", unix))]
@@ -1672,6 +1749,10 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "focus",
             #[cfg(all(feature = "harness", unix))]
             "ok",
+            #[cfg(all(feature = "harness", unix))]
+            "cluster",
+            #[cfg(all(feature = "harness", unix))]
+            "instance",
             #[cfg(feature = "sessions")]
             "pricing",
             "help",
@@ -1689,6 +1770,8 @@ pub const MORE_HEADING: &str = "More";
 pub const ALL_ONLY: &[&str] = &[
     "logout",
     "workspaces",
+    #[cfg(all(feature = "harness", unix))]
+    "workspace",
     "auth",
     "runs",
     "artifacts",
@@ -1707,6 +1790,8 @@ pub const ALL_ONLY: &[&str] = &[
     "remote",
     #[cfg(feature = "harness")]
     "telegram",
+    #[cfg(feature = "harness")]
+    "budget",
     #[cfg(all(feature = "harness", unix))]
     "host",
     #[cfg(all(feature = "harness", unix))]
@@ -1735,6 +1820,10 @@ pub const ALL_ONLY: &[&str] = &[
     "focus",
     #[cfg(all(feature = "harness", unix))]
     "ok",
+    #[cfg(all(feature = "harness", unix))]
+    "cluster",
+    #[cfg(all(feature = "harness", unix))]
+    "instance",
     #[cfg(feature = "sessions")]
     "pricing",
     "help",

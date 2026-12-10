@@ -533,8 +533,10 @@ pub struct Chain {
     /// added twice, a removed device included.
     seen: Vec<[u8; 32]>,
     /// Every device this list has ever held, removed ones included, with
-    /// its signing key: who may have signed a session record (`signer`).
-    held: Vec<(DeviceId, SigningPublic)>,
+    /// the seq of the entry that removed or replaced it: who may have signed
+    /// a session record (`signer`), and who held the list at a seq
+    /// (`signer_at`).
+    held: Vec<(Device, Option<u64>)>,
     /// Entry 0's hash: which list this is, the same at every head.
     root: [u8; 32],
 }
@@ -630,12 +632,16 @@ impl Chain {
             return Err(refuse(seq, "it names a device other than the one on the list"));
         }
         self.devices.remove(at);
+        self.retire(subject.id(), seq);
         Ok(())
     }
 
     fn apply_rotate_recovery(&mut self, subject: &Subject, seq: u64) -> Result<(), Error> {
         if subject.kind != Kind::Recovery {
             return Err(refuse(seq, "rotate-recovery must add a recovery device"));
+        }
+        if let Some(old) = self.recovery().map(Device::id) {
+            self.retire(old, seq);
         }
         self.devices.retain(|d| d.kind != Kind::Recovery);
         self.add(subject, seq)
@@ -719,9 +725,17 @@ impl Chain {
             return Err(refuse(seq, format!("a device on the list is already called {:?}", s.name)));
         }
         self.seen.extend([s.device.0, s.signing.0]);
-        self.held.push((s.id(), s.signing));
-        self.devices.push(Device { kind: s.kind, name: s.name.clone(), os: s.os.clone(), device: s.device, signing: s.signing, added: seq });
+        let device = Device { kind: s.kind, name: s.name.clone(), os: s.os.clone(), device: s.device, signing: s.signing, added: seq };
+        self.held.push((device.clone(), None));
+        self.devices.push(device);
         Ok(())
+    }
+
+    /// Marks `device` as gone from the list at `seq`.
+    fn retire(&mut self, device: DeviceId, seq: u64) {
+        if let Some(h) = self.held.iter_mut().find(|(d, _)| d.id() == device) {
+            h.1 = Some(seq);
+        }
     }
 
     /// Entry 0's hash: which list this is, at any head.
@@ -732,7 +746,21 @@ impl Chain {
     /// The signing key of `device` if this list has ever held it, removed
     /// or not: whose signature a session record may carry.
     pub fn signer(&self, device: DeviceId) -> Option<SigningPublic> {
-        self.held.iter().find(|(d, _)| *d == device).map(|(_, k)| *k)
+        self.held.iter().find(|(d, _)| d.id() == device).map(|(d, _)| d.signing)
+    }
+
+    /// The signing key of `device` if it was a machine (`Kind::Device`, not
+    /// a browser or the recovery device) on this list at entry `seq`: added
+    /// at or before it, and not removed at or before it. What a workspace's
+    /// people list checks an admin's signature against (`people_list`), so
+    /// an entry an admin signed stays valid after that device is removed,
+    /// and one signed after the removal, at a seq that has it, does not.
+    pub fn signer_at(&self, device: DeviceId, seq: u64) -> Option<SigningPublic> {
+        if seq > self.head.seq {
+            return None;
+        }
+        let (d, removed) = self.held.iter().find(|(d, _)| d.id() == device)?;
+        (d.kind == Kind::Device && d.added <= seq && removed.is_none_or(|r| r > seq)).then_some(d.signing)
     }
 
     /// The head to pin.

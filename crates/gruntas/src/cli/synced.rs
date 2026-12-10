@@ -275,8 +275,19 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
             })
         })
         .collect();
+    // Teammates' shared machines in this checkout's workspace (the
+    // clusters spec, R-CLU-21), as placement would weigh them for this
+    // repository: usable, or the reason and its fix.
+    let (team, shared) = match super::chain::home(ctx) {
+        Ok(home) => gruntas_harness::sync::team::team(&api, &k.chain, &k.user, k.device, &home, std::path::Path::new("."), false),
+        Err(_) => Default::default(),
+    };
+    let no_model = gruntas_client::protocol::ModelRef { instance: String::new(), model: String::new() };
+    let (origin, url) = here.clone().unwrap_or_default();
+    let ask = gruntas_harness::sync::placement::Ask { origin: &origin, clone_url: &url, model: &no_model, host: None };
+    let teammates: Vec<(&gruntas_harness::sync::placement::Candidate, Option<String>)> = shared.iter().map(|c| (c, gruntas_harness::sync::placement::teammate_ruled_out(c, &ask, &team, false))).collect();
     if ctx.format == crate::output::Format::Json {
-        let rows: Vec<_> = hosts
+        let mut rows: Vec<_> = hosts
             .iter()
             .zip(online.iter().zip(&ready))
             .map(|(h, (online, ready))| {
@@ -286,9 +297,19 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
                 json!({"device": h.device, "name": h.name, "os": h.os, "thisMachine": h.this_machine, "hosting": h.hosting, "online": online, "direct": h.direct(), "sessions": h.sessions, "dnsName": dns, "addresses": ips,
                     "announced": a.is_some(), "lastSeen": a.map(|a| &a.updated_at), "version": a.map(|a| &a.announcement.version), "instances": instances, "directories": a.map(|a| &a.announcement.directories[..]).unwrap_or_default(),
                     "capacity": a.and_then(|a| a.announcement.capacity.as_ref()), "repositories": a.map(|a| &a.announcement.repositories[..]).unwrap_or_default(), "accepting": a.is_some_and(|a| a.announcement.accepting),
-                    "notAcceptingReason": a.and_then(|a| a.announcement.not_accepting()).map(|r| r.code()), "here": ready})
+                    "notAcceptingReason": a.and_then(|a| a.announcement.not_accepting()).map(|r| r.code()), "here": ready,
+                    "teammateSpend": a.and_then(|a| a.announcement.teammates.as_ref()).map(|t| &t.spend[..]).unwrap_or_default(),
+                    "owner": "you", "clusters": a.map(|a| cluster_names(&a.announcement)).unwrap_or_default(), "teammateSlots": a.and_then(|a| a.announcement.teammates.as_ref()).map(|t| json!({"inUse": t.slots.in_use, "total": t.slots.total})),
+                    "usable": own_reason(h.this_machine, *online, a, ready.as_deref()).is_none(), "reason": own_reason(h.this_machine, *online, a, ready.as_deref())})
             })
             .collect();
+        rows.extend(teammates.iter().map(|(c, reason)| {
+            let a = &c.announcement;
+            let instances: Vec<_> = a.instances.iter().map(|i| json!({"name": i.name, "kind": i.kind, "ready": i.ready, "state": i.state, "models": i.models})).collect();
+            json!({"device": a.device, "name": a.name, "os": a.os, "thisMachine": false, "online": c.online, "version": a.version, "instances": instances, "capacity": a.capacity, "accepting": a.accepting, "notAcceptingReason": a.not_accepting().map(|r| r.code()),
+                "owner": c.teammate.as_ref().map(|t| t.owner.as_str()), "clusters": cluster_names(a), "teammateSlots": a.teammates.as_ref().map(|t| json!({"inUse": t.slots.in_use, "total": t.slots.total})),
+                "usable": reason.is_none(), "reason": reason})
+        }));
         return ctx.emit(&json!({"machines": rows, "repository": here.as_ref().map(|(origin, _)| origin), "tailscale": status.is_some(), "unopened": unopened, "recoveryReminder": super::recovery::reminder_due(&k.chain)}).to_string());
     }
     let now = jiff::Timestamp::now();
@@ -319,6 +340,18 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
             }
         }
     }
+    if !teammates.is_empty() {
+        let _ = writeln!(ctx.io.stdout, "\nTeammates' shared machines:");
+        for (c, reason) in &teammates {
+            let a = &c.announcement;
+            let owner = c.teammate.as_ref().map_or("", |t| t.owner.as_str());
+            let slots = a.teammates.as_ref().map_or_else(String::new, |t| format!("  {} of {} teammate slots free", t.slots.total.saturating_sub(t.slots.in_use), t.slots.total));
+            let _ = writeln!(ctx.io.stdout, "{}  {}'s  {}  {}{slots}", super::sync::printable(&a.name), super::sync::printable(owner), cluster_names(a).join(", "), if c.online { "online" } else { "offline" });
+            if let Some(why) = reason {
+                let _ = writeln!(ctx.io.stdout, "  {}", super::sync::printable(why));
+            }
+        }
+    }
     if unopened > 0 {
         let _ = writeln!(ctx.io.stdout, "{unopened} host{} announcement could not be opened on this machine", if unopened == 1 { "'s" } else { "s'" });
     }
@@ -333,6 +366,28 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
     // waits on a person.
     super::pairing::show_offer(ctx);
     Ok(())
+}
+
+/// The clusters a machine announces, by name (R-CLU-21).
+fn cluster_names(a: &gruntas_client::presence::Announcement) -> Vec<String> {
+    a.teammates.as_ref().map_or_else(Vec::new, |t| t.clusters.iter().map(|c| c.cluster.clone()).collect())
+}
+
+/// Why one of the person's own machines can't take their work, for
+/// `gruntas_machines` (R-CLU-21): none for this machine, else offline, not
+/// accepting, or what would make it ready for this repository.
+fn own_reason(this_machine: bool, online: bool, a: Option<&gruntas_harness::sync::hosts::Announced>, ready: Option<&str>) -> Option<String> {
+    if this_machine {
+        return None;
+    }
+    let Some(a) = a else { return Some("no announcement yet: run gruntas server install there".into()) };
+    if !online {
+        return Some("offline: start the server there: gruntas server install".into());
+    }
+    if let Some(r) = a.announcement.not_accepting() {
+        return Some(format!("not accepting work ({})", r.code()));
+    }
+    ready.filter(|r| *r != "ready").map(str::to_string)
 }
 
 /// A machine's capacity, accepting or not, on one line: load per core, free
@@ -386,6 +441,11 @@ fn announced_lines(a: &gruntas_harness::sync::hosts::Announced, now: jiff::Times
             dirs.push("…".into());
         }
         out.push(format!("directories: {}", dirs.join(", ")));
+    }
+    // R-CLU-24: who used its shared keys and how much — this is the
+    // owner's view, as only the owner's devices open the announcement.
+    if let Some(t) = &r.teammates {
+        out.extend(t.spend.iter().map(super::spend::line));
     }
     out
 }
@@ -550,6 +610,7 @@ pub(super) fn options(ctx: &mut Ctx, session: &str, cwd: &std::path::Path, hande
         tailnet: gruntas_harness::sync::tailscale::status(&gruntas_harness::sync::tailscale::socket(ctx.io.env)).ok().and_then(|s| s.tailnet()),
         handed,
         approval_wait: host::APPROVAL_WAIT,
+        grant: None,
         // Its own list reader: the host daemon's supervisor puts its one
         // reader's slot here for each bridge it starts.
         stale: None,
@@ -903,6 +964,14 @@ pub(super) fn new_session(ctx: &mut Ctx, args: &[String], form: &str) -> Result<
     if asked.is_empty() {
         return Err(fail("bad_args", format!("`gruntas {form}` needs {on}, the machine to start the session on (`gruntas machines` lists yours) — {example}")));
     }
+    // A cluster's machine (R-CLU-16): placed from this working tree as
+    // `gruntas -p --on` places it, a teammate's shared machine included.
+    if form == "sessions new" && asked.starts_with("cluster:") {
+        if !dir.is_empty() {
+            return Err(fail("bad_flag", "--on cluster:… runs it from this working tree, which travels with it: leave out --cwd"));
+        }
+        return super::placed::run(ctx, &prompt, None, None);
+    }
     if dir.is_empty() {
         return Err(fail("bad_args", format!("`gruntas {form}` needs --cwd, the directory there to start it in (`gruntas machines` lists what each machine offers) — {example}")));
     }
@@ -1130,7 +1199,7 @@ mod tests {
     fn r_host_3_an_announced_host_is_shown_in_a_few_lines() {
         use gruntas_client::presence::{AnnouncedInstance, Announcement};
         let inst = |name: &str, ready: bool, models: &[&str]| AnnouncedInstance { name: name.into(), kind: "k".into(), ready, state: if ready { "ready" } else { "key_not_set" }.into(), fix: (!ready).then(|| "set OPENAI_API_KEY".into()), models: models.iter().map(|m| m.to_string()).collect(), limit: None };
-        let announcement = Announcement { device: "d".into(), name: "a".into(), os: "linux".into(), version: "0.31.0".into(), online_since_ms: 0, instances: vec![inst("anthropic", true, &["claude-sonnet-4-5", "claude-opus-4-1"]), inst("codex", true, &[]), inst("openai", false, &[])], directories: vec!["/home/ann/code/gruntas".into(), "/Users/ann".into(), "/srv/x".into(), "/root/y".into()], sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new() };
+        let announcement = Announcement { device: "d".into(), name: "a".into(), os: "linux".into(), version: "0.31.0".into(), online_since_ms: 0, instances: vec![inst("anthropic", true, &["claude-sonnet-4-5", "claude-opus-4-1"]), inst("codex", true, &[]), inst("openai", false, &[])], directories: vec!["/home/ann/code/gruntas".into(), "/Users/ann".into(), "/srv/x".into(), "/root/y".into()], sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None };
         let mut a = gruntas_harness::sync::hosts::Announced { online: true, updated_at: "2026-10-25T10:00:00Z".into(), announcement };
         let now: jiff::Timestamp = "2026-10-25T10:12:30Z".parse().unwrap();
         assert_eq!(super::announced_lines(&a, now), ["online · gruntas 0.31.0", "ready: anthropic (claude-sonnet-4-5, …), codex", "not ready: openai — set OPENAI_API_KEY", "directories: ~/code/gruntas, ~, /srv/x, …"]);
@@ -1149,7 +1218,7 @@ mod tests {
     fn r_host_4_sync_new_checks_the_announcement_before_it_sends() {
         use gruntas_client::presence::{AnnouncedInstance, Announcement};
         let inst = |name: &str, ready: bool, models: &[&str]| AnnouncedInstance { name: name.into(), kind: "k".into(), ready, state: if ready { "ready" } else { "keyNotSet" }.into(), fix: (!ready).then(|| format!("set the key of {name}")), models: models.iter().map(|m| m.to_string()).collect(), limit: None };
-        let announcement = Announcement { device: "d".into(), name: "desk".into(), os: "linux".into(), version: "0.31.0".into(), online_since_ms: 0, instances: vec![inst("openai", false, &["gpt-5"]), inst("codex", true, &[]), inst("anthropic", true, &["claude-opus-5-5", "claude-sonnet-5-5"])], directories: vec!["/home/ann/app".into(), "/srv/x".into()], sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new() };
+        let announcement = Announcement { device: "d".into(), name: "desk".into(), os: "linux".into(), version: "0.31.0".into(), online_since_ms: 0, instances: vec![inst("openai", false, &["gpt-5"]), inst("codex", true, &[]), inst("anthropic", true, &["claude-opus-5-5", "claude-sonnet-5-5"])], directories: vec!["/home/ann/app".into(), "/srv/x".into()], sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None };
         let mut a = gruntas_harness::sync::hosts::Announced { online: true, updated_at: "2026-10-25T10:00:00Z".into(), announcement };
         let now: jiff::Timestamp = "2026-10-25T10:12:30Z".parse().unwrap();
         let refused = |a: Option<&gruntas_harness::sync::hosts::Announced>, cwd: &str, model: &str| {

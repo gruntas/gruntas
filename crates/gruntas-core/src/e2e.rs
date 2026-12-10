@@ -106,6 +106,15 @@ pub const LABEL_APPROVAL_KEYS_V1_KEY: &[u8] = b"gruntas/approval-keys/v1-key";
 /// Telegram spec D14): a record kind of its own, so no older build opens it.
 pub const LABEL_ASSISTANT_RECORD_V2: &[u8] = b"gruntas/assistant-record/v2";
 pub const LABEL_ASSISTANT_RECORD_V2_KEY: &[u8] = b"gruntas/assistant-record/v2-key";
+/// The heads of the workspaces' people lists the person pinned (the
+/// clusters spec, R-CLU-2): what their other devices pin without a code.
+pub const LABEL_PEOPLE_PINS_V1: &[u8] = b"gruntas/people-pins/v1";
+pub const LABEL_PEOPLE_PINS_V1_KEY: &[u8] = b"gruntas/people-pins/v1-key";
+/// A shared machine's announcement to its teammates (the clusters spec,
+/// R-CLU-10): sealed to each teammate device and signed by the machine
+/// (`seal_to_devices`). The `-key` label wraps the content key to each.
+pub const LABEL_TEAMMATE_PRESENCE_V1: &[u8] = b"gruntas/teammate-presence/v1";
+pub const LABEL_TEAMMATE_PRESENCE_V1_KEY: &[u8] = b"gruntas/teammate-presence/v1-key";
 /// What a device signs for one entry of the attributed assistant record
 /// (`assistant::attributed::entry_message`).
 pub const LABEL_RECORD_ENTRY_V1: &[u8] = b"gruntas/record-entry/v1";
@@ -381,6 +390,12 @@ impl SessionKey {
     pub fn as_bytes(&self) -> &[u8; KEY] {
         &self.0
     }
+
+    /// A key another device made, as it sent it: a teammate's session key,
+    /// handed to the shared machine that hosts the session (`teammate`).
+    pub fn from_bytes(b: [u8; KEY]) -> SessionKey {
+        SessionKey(b)
+    }
 }
 
 impl std::fmt::Debug for SessionKey {
@@ -473,6 +488,59 @@ pub fn unwrap_account_key(blob: &[u8], key: KeyId, device: &DeviceKey) -> Result
         return Err(refused());
     }
     Ok(account)
+}
+
+/// A teammate link's message (`teammate`, the clusters spec R-CLU-13):
+/// what one person's device signs and seals to another person's device.
+pub const LABEL_TEAMMATE_LINK_V1: &[u8] = b"gruntas/teammate-link/v1";
+
+/// What `seal_to_device` adds to a plaintext: the head, HPKE's
+/// encapsulated key, the signature and the tag.
+pub const DEVICE_OVERHEAD: usize = 2 + 32 + 64 + TAG;
+
+/// `plaintext` from one person's device to another person's (R-CLU-13):
+/// signed by the sender's device key, `signing`, over the label,
+/// `binding` and the plaintext, then sealed with HPKE (base mode) to the
+/// target device's public key, `to`. The blob is `version | suite | enc |
+/// sealed(signature ‖ plaintext) + tag`; HPKE's `info` is the label and
+/// `binding`, its associated data the head. So only the target opens it,
+/// and the target knows which device on the sender's list signed it: the
+/// two people share no key, and the registry carries bytes it can neither
+/// read nor forge.
+pub fn seal_to_device(signing: &SigningKey, to: &DevicePublic, binding: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, Error> {
+    use ed25519_dalek::Signer as _;
+    let pk = <Kem as hpke::Kem>::PublicKey::from_bytes(&to.0).map_err(|_| err("the device's public key is not an X25519 key"))?;
+    let head = [BLOB_V1, SUITE_HPKE_X25519_SHA256_CHACHA20POLY1305];
+    let info = [LABEL_TEAMMATE_LINK_V1, binding].concat();
+    let signature = signing.0.sign(&[LABEL_TEAMMATE_LINK_V1, binding, plaintext].concat()).to_bytes();
+    let inner = zeroize::Zeroizing::new([&signature[..], plaintext].concat());
+    let (enc, sealed) = hpke::single_shot_seal::<HpkeAead, Kdf, Kem>(&OpModeS::Base, &pk, &info, &inner, &head).map_err(|_| err("the message could not be sealed to the device"))?;
+    Ok([&head[..], &enc.to_bytes(), &sealed].concat())
+}
+
+/// A blob `seal_to_device` made for `me` under `binding`, opened and its
+/// signature checked against `from`, the signing key the sender's verified
+/// device list holds for the device the binding names. At most `most`
+/// bytes are opened. A refusal says neither which layer failed nor why.
+pub fn open_from_device(blob: &[u8], me: &DeviceKey, from: &SigningPublic, binding: &[u8], most: usize) -> Result<Vec<u8>, Error> {
+    let refused = || err("the message does not open on this device, or its signature is not the sending device's: it was changed, or sealed for another device or command");
+    if blob.len() > most {
+        return Err(err(format!("the message is {} bytes, more than {most}", blob.len())));
+    }
+    if blob.len() < DEVICE_OVERHEAD || blob[0] != BLOB_V1 || blob[1] != SUITE_HPKE_X25519_SHA256_CHACHA20POLY1305 {
+        return Err(match blob.first() {
+            Some(&v) if v > BLOB_V1 => newer("teammate link", v),
+            _ => refused(),
+        });
+    }
+    let enc = <Kem as hpke::Kem>::EncappedKey::from_bytes(&blob[2..34]).map_err(|_| refused())?;
+    let info = [LABEL_TEAMMATE_LINK_V1, binding].concat();
+    let inner = zeroize::Zeroizing::new(hpke::single_shot_open::<HpkeAead, Kdf, Kem>(&OpModeR::Base, &me.secret, &enc, &info, &blob[34..], &blob[..2]).map_err(|_| refused())?);
+    let (signature, plaintext) = inner.split_at(64);
+    let key = ed25519_dalek::VerifyingKey::from_bytes(&from.0).map_err(|_| refused())?;
+    let signature = ed25519_dalek::Signature::from_bytes(signature.try_into().map_err(|_| refused())?);
+    key.verify_strict(&[LABEL_TEAMMATE_LINK_V1, binding, plaintext].concat(), &signature).map_err(|_| refused())?;
+    Ok(plaintext.to_vec())
 }
 
 /// The format byte of a sealed session index.
@@ -610,6 +678,8 @@ pub enum Label {
     ApprovalKeys,
     /// The assistant record, attributed (`assistant::attributed`).
     AssistantRecordV2,
+    /// The person's pinned people-list heads (`people_list`).
+    PeoplePins,
 }
 
 impl Label {
@@ -626,6 +696,7 @@ impl Label {
             Label::StoreIdKey => LABEL_STORE_ID_KEY_V1,
             Label::ApprovalKeys => LABEL_APPROVAL_KEYS_V1,
             Label::AssistantRecordV2 => LABEL_ASSISTANT_RECORD_V2,
+            Label::PeoplePins => LABEL_PEOPLE_PINS_V1,
         }
     }
 
@@ -642,6 +713,7 @@ impl Label {
             Label::StoreIdKey => LABEL_STORE_ID_KEY_V1_KEY,
             Label::ApprovalKeys => LABEL_APPROVAL_KEYS_V1_KEY,
             Label::AssistantRecordV2 => LABEL_ASSISTANT_RECORD_V2_KEY,
+            Label::PeoplePins => LABEL_PEOPLE_PINS_V1_KEY,
         }
     }
 }
@@ -722,6 +794,89 @@ pub fn open_from_person(blob: &[u8], label: Label, binding: &[u8], keys: &UserKe
     let nonce: [u8; NONCE] = blob[body..body + NONCE].try_into().expect("24 bytes");
     let aad = [label.body(), &blob[..2], &blob[2..6], &user.id().0, binding].concat();
     cipher(&key).decrypt(&XNonce::from(nonce), Payload { msg: &blob[body + NONCE..], aad: &aad }).map_err(|_| refused())
+}
+
+/// The format byte of a record sealed to other people's devices
+/// (`seal_to_devices`).
+pub const DEVICES_V1: u8 = 1;
+/// The most devices one `seal_to_devices` record is sealed to.
+pub const MAX_DEVICE_RECIPIENTS: usize = 256;
+/// What each recipient adds to a `seal_to_devices` record: its device id,
+/// the HPKE encapsulated key and the content key wrapped with its tag.
+pub const DEVICE_RECIPIENT: usize = 16 + 32 + KEY + TAG;
+/// What `seal_to_devices` adds besides its recipients: the head, the count,
+/// the body's nonce and tag, and the signature.
+pub const DEVICES_OVERHEAD: usize = 2 + 2 + NONCE + TAG + 64;
+
+/// A record from one device to devices of other people, who share no user
+/// key with it (format 1): `version | suite | count (u16) | count ×
+/// (recipient device id | enc | content key wrapped + tag) | nonce |
+/// ciphertext + tag | signature`. A fresh content key seals the body once
+/// (XChaCha20-Poly1305) and is wrapped to each recipient's device key by
+/// HPKE Base mode, whose info binds the key label, the sender and that
+/// recipient. The body binds the label, the head and the sender as
+/// associated data. The sender's Ed25519 signing key signs the label and
+/// every byte before the signature, so a reader who knows the sender's
+/// signing key from a verified device list knows who wrote it: HPKE Base
+/// mode alone authenticates no sender, and the registry could otherwise
+/// write one. `label` and `key_label` keep one kind of record from being
+/// read as another.
+pub fn seal_to_devices(label: &[u8], key_label: &[u8], from: &DeviceId, signer: &SigningKey, to: &[DevicePublic], plaintext: &[u8]) -> Result<Vec<u8>, Error> {
+    if to.is_empty() || to.len() > MAX_DEVICE_RECIPIENTS {
+        return Err(err(format!("a record is sealed to between 1 and {MAX_DEVICE_RECIPIENTS} devices, not {}", to.len())));
+    }
+    let head = [DEVICES_V1, SUITE_HPKE_X25519_SHA256_CHACHA20POLY1305];
+    let key: zeroize::Zeroizing<[u8; KEY]> = zeroize::Zeroizing::new(random());
+    let mut out = Vec::with_capacity(DEVICES_OVERHEAD + to.len() * DEVICE_RECIPIENT + plaintext.len());
+    out.extend_from_slice(&head);
+    out.extend_from_slice(&(to.len() as u16).to_be_bytes());
+    for d in to {
+        let id = d.id();
+        let info = [key_label, &from.0, &id.0].concat();
+        let (enc, wrapped) = hpke_seal(&key[..], d, &info, &head)?;
+        out.extend_from_slice(&id.0);
+        out.extend_from_slice(&enc);
+        out.extend_from_slice(&wrapped);
+    }
+    let nonce: [u8; NONCE] = random();
+    let aad = [label, &head, &from.0].concat();
+    let sealed = cipher(&key).encrypt(&XNonce::from(nonce), Payload { msg: plaintext, aad: &aad }).expect("a record is far below XChaCha's limit");
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&sealed);
+    let signature = signer.sign(&[label, &out].concat());
+    out.extend_from_slice(&signature);
+    Ok(out)
+}
+
+/// A `seal_to_devices` record from `from`, whose signing key is `signing`,
+/// opened with this device's key. Refused when the signature does not
+/// verify, when this device is not a recipient, or when any layer does not
+/// open; a refusal does not say which.
+pub fn open_from_devices(blob: &[u8], label: &[u8], key_label: &[u8], from: &DeviceId, signing: &SigningPublic, me: &DeviceKey) -> Result<Vec<u8>, Error> {
+    let refused = || err("the record does not open on this device: it was changed, or was not sealed to it");
+    match blob.first() {
+        Some(&DEVICES_V1) => {}
+        Some(&v) if v > DEVICES_V1 => return Err(err(format!("the record is format {v}, newer than this gruntas reads — upgrade gruntas"))),
+        _ => return Err(refused()),
+    }
+    if blob.len() < DEVICES_OVERHEAD || blob[1] != SUITE_HPKE_X25519_SHA256_CHACHA20POLY1305 {
+        return Err(refused());
+    }
+    let (body, signature) = blob.split_at(blob.len() - 64);
+    signing.verify(&[label, body].concat(), signature.try_into().expect("64 bytes")).map_err(|_| refused())?;
+    let count = usize::from(u16::from_be_bytes([body[2], body[3]]));
+    let start = 4 + count * DEVICE_RECIPIENT;
+    if count == 0 || count > MAX_DEVICE_RECIPIENTS || body.len() < start + NONCE + TAG {
+        return Err(refused());
+    }
+    let id = me.public().id();
+    let slot = body[4..start].chunks_exact(DEVICE_RECIPIENT).find(|r| r[..16] == id.0).ok_or_else(refused)?;
+    let info = [key_label, &from.0, &id.0].concat();
+    let key = hpke_open(me, &slot[16..48], &slot[48..], &info, &body[..2]).ok_or_else(refused)?;
+    let key: zeroize::Zeroizing<[u8; KEY]> = zeroize::Zeroizing::new(key[..].try_into().map_err(|_| refused())?);
+    let nonce: [u8; NONCE] = body[start..start + NONCE].try_into().expect("24 bytes");
+    let aad = [label, &body[..2], &from.0].concat();
+    cipher(&key).decrypt(&XNonce::from(nonce), Payload { msg: &body[start + NONCE..], aad: &aad }).map_err(|_| refused())
 }
 
 /// The format byte of a sealed transport artifact.

@@ -235,6 +235,12 @@ impl Commands {
         for d in delivered {
             // The registry's, so said escaped.
             let id = d.id.to_ascii_lowercase();
+            // A teammate's, over the link between two people's devices
+            // (the clusters spec, R-CLU-13): never one of the person's own.
+            if !d.workspace.is_empty() {
+                teammate(me, c, a, host, d);
+                continue;
+            }
             let shown = id.escape_debug().to_string();
             {
                 let mut s = me.lock();
@@ -306,6 +312,349 @@ impl Commands {
             }
         }
     }
+}
+
+/// A teammate's command (`super::teammates`), answered on a thread of its
+/// own, once: its answer kept as a person's command's is, and sent again as
+/// it was whenever it is delivered again.
+fn teammate(me: &Arc<Commands>, c: &Arc<Config>, a: &Announcer, host: &str, d: DeliveredCommand) {
+    let id = d.id.to_ascii_lowercase();
+    {
+        let mut s = me.lock();
+        if s.working.contains(&id) || s.unopened.get(&id).is_some_and(|at| at.elapsed() < FRESH_EVERY) {
+            return;
+        }
+        // Answered before this process started: sent again as it was, and
+        // never run a second time.
+        if !s.kept.contains_key(&id)
+            && let Some(sealed) = c.gruntas_home.as_deref().and_then(|h| super::teammates::answered(h, &id, unix_now()))
+        {
+            s.keep(&id, Kept::Sealed((sealed, None)));
+        }
+        // Only ever kept sealed: answered again as it was.
+        if let Some(Kept::Sealed(sealed)) = s.kept.get(&id) {
+            let sealed = sealed.clone();
+            drop(s);
+            send(me, &id, sealed, a.api.clone());
+            return;
+        }
+        // A bounded number at once: the rest are delivered again.
+        if TEAMMATE_THREADS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= MOST_TEAMMATE_THREADS {
+            TEAMMATE_THREADS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            return;
+        }
+        s.working.insert(id.clone());
+    }
+    let (me2, c2, api, host, id2) = (me.clone(), c.clone(), a.api.clone(), host.to_string(), id.clone());
+    let spawned = std::thread::Builder::new().name("gruntas-teammate".into()).spawn(move || {
+        let answered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let a = c2.announce.as_ref().and_then(|o| (o.keys)(false).ok())?;
+            teammate_answer(&c2, &a, &host, &d)
+        }))
+        .ok()
+        .flatten();
+        let mut s = me2.lock();
+        match answered {
+            Some((answer, sealed)) => {
+                if let HostAnswer::Refused { code, message } = &answer {
+                    eprintln!("gruntas: a teammate (user {}) asked something of this machine, refused: {} ({})", d.user.escape_debug(), message.escape_debug(), code.escape_debug());
+                }
+                if let Some(Err(e)) = c2.gruntas_home.as_deref().map(|h| super::teammates::remember(h, &id2, &sealed, unix_now())) {
+                    eprintln!("gruntas: the answer to a teammate's command ({}) could not be kept, so a restart may not know it was answered: {e}", id2.escape_debug());
+                }
+                s.keep(&id2, Kept::Sealed((sealed.clone(), None)));
+                s.working.remove(&id2);
+                drop(s);
+                deliver(&me2, &api, &id2, &(sealed, None));
+            }
+            None => {
+                s.not_opened(&id2);
+                s.working.remove(&id2);
+            }
+        }
+        TEAMMATE_THREADS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    });
+    if spawned.is_err() {
+        TEAMMATE_THREADS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        me.lock().working.remove(&id);
+    }
+}
+
+/// Teammates' commands worked on now, and the most at once.
+static TEAMMATE_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+const MOST_TEAMMATE_THREADS: usize = 8;
+
+/// The revocations this host keeps (R-CLU-15), across its commands: read
+/// from `home` the first time, so a restart keeps each loss's time.
+fn revocations(home: Option<&Path>) -> &'static Mutex<gruntas_client::teammate::Revocations> {
+    static R: std::sync::OnceLock<Mutex<gruntas_client::teammate::Revocations>> = std::sync::OnceLock::new();
+    R.get_or_init(|| Mutex::new(home.map(super::teammates::revocations).unwrap_or_default()))
+}
+
+use super::teammates::running;
+
+fn unix_now() -> u64 {
+    jiff::Timestamp::now().as_second().max(0) as u64
+}
+
+/// How often the revocation sweep looks at the teammates' running turns.
+const SWEEP_EVERY: Duration = Duration::from_secs(30);
+
+/// The revocation sweep (R-CLU-15), on a thread of its own while any
+/// teammate's turn runs here: every `SWEEP_EVERY`, each workspace's running
+/// turns held to the machine as it reads now (`teammates::stop_due`), the
+/// losses kept, and each turn due stopped through the daemon. One at a
+/// time; it ends when no turn is left.
+fn sweep(c: Arc<Config>, host: String) {
+    static ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ON.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("gruntas-teammate-sweep".into()).spawn(move || {
+        loop {
+            while running().in_use() > 0 {
+                std::thread::sleep(SWEEP_EVERY);
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sweep_once(&c, &host)));
+            }
+            ON.store(false, std::sync::atomic::Ordering::SeqCst);
+            // A turn that started as this one was ending found it still on:
+            // it is swept all the same.
+            if running().in_use() == 0 || ON.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+        }
+    });
+    if spawned.is_err() {
+        ON.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn sweep_once(c: &Config, host: &str) {
+    let Some(a) = c.announce.as_ref().and_then(|o| (o.keys)(false).ok()) else { return };
+    for ws in running().workspaces() {
+        let Some((now, home, keys)) = machine_now(c, &a, &ws, None) else { continue };
+        let (device, signing) = keys;
+        let h = super::teammates::Host { api: &a.api, home: &home, sessions: &c.sessions, device: &device, signing: &signing, chain: &a.chain, keys: &a.keys, user: &now.1, name: host, owner: "its owner" };
+        let sharing = super::sharing::Sharing::load(&home).unwrap_or_default();
+        let read = super::teammates::read(super::teammates::list(&h, &ws), &sharing, &ws, &now.0);
+        let m = read.machine(&h, &ws, &now.0);
+        let interrupt = |session: &str| interrupt(c, session);
+        let mut r = revocations(Some(&home)).lock().unwrap_or_else(|e| e.into_inner());
+        super::teammates::stop_due(&m, &mut r, &running().in_workspace(&ws), &interrupt);
+        super::teammates::keep_revocations(&home, &r);
+    }
+}
+
+/// `session`'s running turn stopped by the daemon, as the machine's own
+/// act (R-CLU-15): nobody's steer.
+fn interrupt(c: &Config, session: &str) {
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+    rt.block_on(async {
+        if let Ok(d) = Daemon::connect_as(&c.socket, Path::new("/"), &c.version, false, true).await {
+            let (tx, _rx) = tokio::sync::mpsc::channel(1);
+            if let Err(e) = d.execute(Command::Interrupt { session_id: session.to_string(), origin: None }, tx).await {
+                eprintln!("gruntas: session {session}'s turn could not be stopped: {}", e.message);
+            }
+        }
+    });
+}
+
+/// This machine read now for `ws`, as admission and the sweep read it,
+/// with gruntas's home, this device's keys and its owner's user id. `user`,
+/// when given, is a teammate whose membership the registry is asked about.
+#[allow(clippy::type_complexity)]
+fn machine_now(c: &Config, a: &Announcer, ws: &str, user: Option<&str>) -> Option<((super::teammates::Now, String), std::path::PathBuf, (gruntas_client::e2e::DeviceKey, gruntas_client::e2e::SigningKey))> {
+    let o = c.announce.as_ref()?;
+    let home = c.gruntas_home.clone()?;
+    let store = gruntas_client::keystore::Keystore::new(&home);
+    let keys = match (store.device_key(), store.signing_key()) {
+        (Ok(d), Ok(s)) => (d, s),
+        (Err(e), _) | (_, Err(e)) => {
+            eprintln!("gruntas: a teammate's work could not be looked at: this machine's keys could not be read: {e}");
+            return None;
+        }
+    };
+    // A registry that doesn't answer still has the machine look at its
+    // teammates. The user id only opens the person's sealed pins: with
+    // this machine's own pin the list reads as before, and without one it
+    // can't be read, which stops teammates' running turns at the window
+    // (`Revocations::observe`) until a sweep reads it again.
+    let me_user = a.api.verify_key().map(|k| k.user_id).unwrap_or_default();
+    let (accepting, on_battery) = ((c.policy)().is_ok_and(|p| p.on && p.accepting), (o.on_battery)());
+    let (registry, reports) = (o.instances)();
+    let instances = super::announce::instances(&registry, &reports, None);
+    let agent_slots = registry.agents.as_ref().map_or(0, |p| p.size());
+    // The registry's word narrows only: a frozen cluster, and a membership
+    // it no longer lists.
+    let frozen = a.api.named_clusters(ws).map(|n| n.into_iter().filter(|c| c.frozen).map(|c| c.name).collect()).unwrap_or_default();
+    let members = a.api.members(ws).ok();
+    let ended = match (&members, user) {
+        (Some(m), Some(u)) if !m.iter().any(|m| m.user_id == u) => vec![u.to_string()],
+        (Some(m), None) => running().in_workspace(ws).into_iter().map(|(_, u)| u).filter(|u| !m.iter().any(|m| m.user_id == *u)).collect(),
+        _ => Vec::new(),
+    };
+    let now = super::teammates::Now { now: unix_now(), accepting, on_battery, instances, agent_slots: u32::try_from(agent_slots).unwrap_or(u32::MAX), in_use: running().in_use(), frozen, ended };
+    Some(((now, me_user), home, keys))
+}
+
+/// `d` answered by `super::teammates` with this machine read now.
+fn teammate_answer(c: &Arc<Config>, a: &Announcer, host: &str, d: &DeliveredCommand) -> Option<(HostAnswer, Vec<u8>)> {
+    let ws = d.workspace.as_str();
+    let ((now, me), home, (device, signing)) = machine_now(c, a, ws, Some(&d.user))?;
+    let h = super::teammates::Host { api: &a.api, home: &home, sessions: &c.sessions, device: &device, signing: &signing, chain: &a.chain, keys: &a.keys, user: &me, name: host, owner: "its owner" };
+    let sender = |ws: &str, user: &str| super::people::member_chain(&a.api, ws, user);
+    let deliver = |session: &str, s: super::god::inbox::Steer| steer_teammates(c, session, s);
+    let start = |hosting: &super::teammates::Hosting| start_teammate(c, host, hosting);
+    super::teammates::answer(&h, d, &now, revocations(Some(&home)), &sender, &deliver, &start)
+}
+
+/// A teammate's steer of their running turn, through the daemon: words
+/// into the turn or the turn stopped, never a new turn — each of a
+/// teammate's turns is one their task started, holding a slot and swept
+/// (R-CLU-15).
+fn steer_teammates(c: &Config, session: &str, s: super::god::inbox::Steer) -> HostAnswer {
+    let command = match s {
+        super::god::inbox::Steer::Message { text, origin, .. } => Command::Steer { session_id: session.to_string(), text, images: Vec::new(), origin: Some(Box::new(origin)) },
+        super::god::inbox::Steer::Interrupt { origin, .. } => Command::Interrupt { session_id: session.to_string(), origin: Some(Box::new(origin)) },
+        super::god::inbox::Steer::Notice { .. } => return HostAnswer::refused("bad_command", "not a teammate's steer"),
+    };
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+        return HostAnswer::refused("host_failed", "this machine has no async runtime for the steer — try again");
+    };
+    rt.block_on(async {
+        let d = match Daemon::connect_as(&c.socket, Path::new("/"), &c.version, false, true).await {
+            Ok(d) => d,
+            Err(_) => return HostAnswer::refused("host_unavailable", "the host daemon is not running — it starts again with the next gruntas there"),
+        };
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        match d.execute(command, tx).await {
+            Ok(_) => HostAnswer::Delivered { session: session.to_string() },
+            Err(e) if e.code == "no_running_turn" => HostAnswer::refused("nothing_running", format!("nothing is running in session {session} — send a new task for more")),
+            Err(e) => HostAnswer::refused(&e.code, e.message),
+        }
+    })
+}
+
+/// An admitted teammate's task started (R-CLU-12 – R-CLU-14): its teammate
+/// slot held from here to the end of its turn, and the task run on a
+/// thread of its own as a `run` is (`teammate_run`). Answered with its
+/// first answer: `started` once the turn is and its bridge holds the lease
+/// as the teammate's, else the refusal.
+fn start_teammate(c: &Arc<Config>, host: &str, h: &super::teammates::Hosting) -> HostAnswer {
+    // Only where the daemon fences a teammate's session (`host.rs`, unix).
+    if cfg!(not(unix)) {
+        return HostAnswer::refused("host_refused", format!("{host} can't fence a teammate's task on this system, so it runs none"));
+    }
+    let id = h.run.grant.session.to_ascii_lowercase();
+    if !crate::log::valid_id(&id) || h.run.grant.key().is_none() {
+        return HostAnswer::refused(gruntas_client::teammate::Refusal::BadRequest.code(), "the task's session grant is not one gruntas reads — send it again");
+    }
+    if c.sessions.join(&id).exists() {
+        return HostAnswer::refused(gruntas_client::teammate::Refusal::BadRequest.code(), format!("{host} already has a session {id} — send the task again, with a new session"));
+    }
+    let turn = gruntas_client::teammate::Turn { session: id.clone(), teammate: h.admitted.root, name: h.admitted.name.clone() };
+    let Some(held) = running().hold(turn, &h.user, &h.run.workspace) else {
+        return HostAnswer::refused(gruntas_client::teammate::Refusal::BadRequest.code(), format!("{host} is already starting session {id}"));
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (c2, host2) = (c.clone(), host.to_string());
+    let (admitted, run, user, signer) = (h.admitted.clone(), h.run.clone(), h.user.clone(), h.signer.clone());
+    let spawned = std::thread::Builder::new().name("gruntas-teammate-run".into()).spawn(move || {
+        let _held = held;
+        let tell = move |a: HostAnswer| {
+            let _ = tx.send(a);
+        };
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| teammate_run(&c2, &host2, &admitted, &run, &user, &signer, &tell)));
+    });
+    if spawned.is_err() {
+        return HostAnswer::refused("host_failed", format!("{host} could not start the task — try again"));
+    }
+    sweep(c.clone(), host.to_string());
+    let wait = Duration::from_millis(u64::try_from(h.run.not_after_ms.saturating_sub(now_ms())).unwrap_or(0)) + LEASE_WAIT;
+    rx.recv_timeout(wait).unwrap_or_else(|_| HostAnswer::refused("not_started", format!("the task did not start on {host} in time — send it again")))
+}
+
+/// A teammate's task, run (R-CLU-14): as `run_task` runs a person's own,
+/// in a fresh worktree of this machine's trusted clone of its origin, its
+/// job read through the holder's calls, on the admitted shareable instance;
+/// in a session at the grant's id, its teammate record and grant written
+/// before its log, so the daemon fences its turn (`teammates::sandbox`) and
+/// the bridge publishes it as theirs (`teammates::bridged`).
+fn teammate_run(c: &Config, host: &str, admitted: &gruntas_client::teammate::Admitted, run: &gruntas_client::teammate::TeammateRun, user: &str, signer: &str, tell: &dyn Fn(HostAnswer)) {
+    let Some(o) = c.announce.as_ref() else { return tell(HostAnswer::refused("host_failed", format!("{host} does not announce itself, so it runs no task"))) };
+    let repositories = match (c.policy)() {
+        Ok(p) => repositories(&offered(c, o, &p)),
+        Err(e) => return tell(RunRefusal::NotAccepting.answer(format!("{host} cannot read its sync settings: {e}"))),
+    };
+    let Some(repository) = repositories.into_iter().find(|r| r.origin == run.origin) else {
+        return tell(RunRefusal::NoClone.answer(format!("{host} has no clone of {} — its owner can clone it there and run `gruntas trust` in it", run.origin)));
+    };
+    let directory = std::path::PathBuf::from(&repository.directory);
+    let a = match (o.keys)(false) {
+        Ok(a) => a,
+        Err((code, message)) => return tell(HostAnswer::refused(&code, message)),
+    };
+    // Every write of the teammate's session, the job read included, is the
+    // holder's for them: none of it is the owner's.
+    let a = Announcer { api: Arc::new(a.api.holder_for(&run.workspace, user)), ..a };
+    let mode = match (o.mode_for)(&directory) {
+        Ok(m) => child_mode(m, None),
+        Err((code, message)) => return tell(HostAnswer::refused(&code, message)),
+    };
+    let bad = |message: String| tell(RunRefusal::BadJob.answer(message));
+    let bundle = match read_job(&a.api, &run.job) {
+        Ok(b) if b.prompt.trim().is_empty() => return bad("the job carries no prompt".into()),
+        Ok(b) => b,
+        Err(e) => return bad(e),
+    };
+    let Some(worktrees) = gruntas_api::home::worktrees_root(&gruntas_api::home::process_env) else { return tell(HostAnswer::refused("host_failed", format!("{host} found no home directory to make worktrees under"))) };
+    let handoff::JobApplied { applied: handoff::Applied { worktree, held, cwd }, snapshot } = match handoff::apply_job(&bundle, &directory, &worktrees) {
+        Ok(j) => j,
+        Err(e) => return bad(e),
+    };
+    let _ = o.trusted.trust(&crate::trust::root(&cwd));
+    let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut fresh = Fresh(Some(worktree), ran.clone());
+    // Past when the teammate stopped waiting, nothing starts: they were
+    // told it didn't, and may send it again.
+    if now_ms() > run.not_after_ms {
+        return tell(RunRefusal::BadJob.answer(format!("the task reached {host} after you stopped waiting for it, so it was not run — send it again")));
+    }
+    // Where the task may reach, asked of the worktree just made, before
+    // anything of the teammate's runs in it; and a clone whose config
+    // holds a login, which git there would read, hosts none.
+    let reach = super::teammates::reach(&cwd);
+    if let Some(key) = reach.get(1).and_then(|common| super::teammates::config_credential(common)) {
+        return tell(HostAnswer::refused("host_refused", format!("the clone {} works from holds a credential in its git config ({key}), which a teammate's task would read — {host} runs teammates' tasks from a clone without one", directory.display())));
+    }
+    let session = run.grant.session.to_ascii_lowercase();
+    let hosted = super::teammates::Hosted { teammate: gruntas_client::e2e::hex(&admitted.root), user: user.to_string(), name: admitted.name.clone(), workspace: run.workspace.clone(), instance: admitted.instance.clone(), reach };
+    let grant = gruntas_client::teammate::SessionGrant { session: session.clone(), ..run.grant.clone() };
+    let begun = super::teammates::keep(&c.sessions, &hosted, &grant, signer).and_then(|()| {
+        crate::log::SessionLog::create_as(&c.sessions, session.clone(), &cwd, &c.version, None, None, Some(Attendance::Unattended), None, true).map(|_| ()).map_err(|e| match e {
+            crate::log::LogError::NotFound(m) | crate::log::LogError::Busy(m) | crate::log::LogError::Io(m) => m,
+        })
+    });
+    if let Err(e) = begun {
+        let _ = std::fs::remove_dir_all(c.sessions.join(&session));
+        return tell(HostAnswer::refused("host_failed", format!("{host} could not make the session: {e}")));
+    }
+    let model = crate::protocol::ModelRef { instance: admitted.instance.clone(), model: run.model.clone() };
+    let task = RunTask { origin: run.origin.clone(), model: model.clone(), job: run.job.clone(), budget: run.budget, requested_by: signer.to_string(), sending_session: None, permission_mode: None, not_after_ms: run.not_after_ms };
+    let child = Child { cwd, worktree: fresh.0.as_ref().map(|w| w.path.display().to_string()).unwrap_or_default(), snapshot, model, mode, prompt: bundle.prompt, session: Some(session) };
+    let kept = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(rt) => rt.block_on(follow(c, &a, &task, &child, &ran, tell)),
+        Err(_) => {
+            tell(HostAnswer::refused("host_failed", format!("{host} has no async runtime for the task — try again")));
+            false
+        }
+    };
+    if kept {
+        fresh.0.take();
+    } else {
+        ran.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+    drop((fresh, held));
 }
 
 /// What this host's daemon, whose socket is `socket`, knows of `session`
@@ -479,6 +828,7 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, se
     }
     let (model, prompt, sending_session) = match command {
         HostCommand::Start { model, prompt, sending_session, .. } => (model, prompt, sending_session),
+        HostCommand::Take { session_id, .. } if let Some(h) = super::teammates::hosted(&c.sessions, &session_id) => return tell(super::teammates::not_the_owners(&session_id, &h)),
         HostCommand::Take { session_id, origin, from_log, .. } if crate::log::valid_id(&session_id) => {
             // The signature said whose command it is; the `steer` setting
             // says whether its origin may move this session (D4, R-SEC-4).
@@ -738,7 +1088,7 @@ fn run_task(c: &Config, o: &Options, host: &str, task: RunTask, tell: &dyn Fn(Ho
     };
     // The worktree is the trusted repository's, which a backend may run in.
     let _ = o.trusted.trust(&crate::trust::root(&cwd));
-    let child = Child { cwd, worktree: worktree.path.display().to_string(), snapshot, model, mode, prompt: bundle.prompt };
+    let child = Child { cwd, worktree: worktree.path.display().to_string(), snapshot, model, mode, prompt: bundle.prompt, session: None };
     // Removed however this ends, a panic included, unless the child ran.
     let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut fresh = Fresh(Some(worktree), ran.clone());
@@ -780,6 +1130,9 @@ struct Child {
     model: crate::protocol::ModelRef,
     mode: PermissionMode,
     prompt: String,
+    /// The session it runs in, made before it (a teammate's, at their
+    /// grant's id); a new one when none.
+    session: Option<String>,
 }
 
 /// Where a started child stands on its way to `started`.
@@ -934,14 +1287,17 @@ async fn follow(c: &Config, a: &Announcer, task: &RunTask, child: &Child, ran: &
             return false;
         }
     };
+    // A session made for it takes its model from the prompt alone.
     let (tx, _rx) = tokio::sync::mpsc::channel(1);
-    if let Err(e) = d.execute(Command::SwitchModel { session_id: None, model: child.model.clone(), origin: None }, tx).await {
+    if child.session.is_none()
+        && let Err(e) = d.execute(Command::SwitchModel { session_id: None, model: child.model.clone(), origin: None }, tx).await
+    {
         tell(refused(e));
         return false;
     }
     let (tx, mut rx) = tokio::sync::mpsc::channel(256);
     let budget = (!task.budget.is_empty()).then_some(task.budget);
-    let prompt = Command::Prompt { session_id: None, text: child.prompt.clone(), images: Vec::new(), model: Some(child.model.clone()), permission_mode: child.mode, toolset: None, effort: None, rollover: None, budget, attendance: Some(Attendance::Unattended), fenced: false, origin: sent_by(task.sending_session.as_deref()) };
+    let prompt = Command::Prompt { session_id: child.session.clone(), text: child.prompt.clone(), images: Vec::new(), model: Some(child.model.clone()), permission_mode: child.mode, toolset: None, effort: None, rollover: None, budget, attendance: Some(Attendance::Unattended), fenced: false, origin: sent_by(task.sending_session.as_deref()) };
     ran.store(true, std::sync::atomic::Ordering::SeqCst);
     let run = d.execute(prompt, tx);
     tokio::pin!(run);

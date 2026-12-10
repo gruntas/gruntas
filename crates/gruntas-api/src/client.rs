@@ -220,6 +220,20 @@ impl Client {
         self
     }
 
+    /// This client as the holder of a teammate's session (the clusters
+    /// spec, R-CLU-14; `crate::clusters` has the wire contract): the same
+    /// key and device signature, every path under
+    /// `/workspaces/:ws/members/:user`, so a session, its lease, chunks,
+    /// images and transports are `user`'s, never this key's person's. Only
+    /// those calls are served under it.
+    pub fn holder_for(&self, workspace: &str, user: &str) -> Client {
+        let base = format!("{}/workspaces/{}/members/{}", self.base_url, slug_path(workspace), slug_path(user));
+        let mut c = Client::within(&base, &self.token, self.limits);
+        c.signer = self.signer.clone();
+        c.sleep = self.sleep;
+        c
+    }
+
     /// `/users/:user_id`, the person this key speaks for: every call about
     /// their devices and pairing is under it, and always their own.
     pub(crate) fn user_path(&self) -> Result<String, Error> {
