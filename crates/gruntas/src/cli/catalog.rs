@@ -723,8 +723,8 @@ fn machine_commands() -> Vec<Command> {
         Command {
             args: vec![arg("prompt", "The session's first prompt; it seals to at most 16 KiB", true)],
             flags: vec![
-                flag("on", STRING, "The machine to start it on: its name, or 8+ hex characters of its device id (`gruntas machines` lists them)"),
-                flag("cwd", STRING, "The directory there to start it in, one that machine offers (`gruntas machines`)"),
+                flag("on", STRING, "The machine to start it on: its name, or 8+ hex characters of its device id (`gruntas machines` lists them); or cluster:<name> (cluster:<workspace>/<name>) for a cluster's machine, run from this working tree"),
+                flag("cwd", STRING, "The directory there to start it in, one that machine offers (`gruntas machines`); none with --on cluster:"),
                 flag("model", STRING, "<instance>/<model>, an instance that machine has ready; its first ready instance's first model when absent"),
             ],
             ..cmd("new", "gruntas sessions new --on MACHINE --cwd DIR [--model INSTANCE/ID] PROMPT", "Start a session on another machine of yours and follow it")
@@ -1253,6 +1253,9 @@ fn prompt_flags() -> Vec<Flag> {
             aliases: vec!["p"],
             ..flag("print", BOOL, "Run the prompt given as the arguments (or on stdin) headless: Claude Code or Codex answers it, on the default account or the one --model names, then exits")
         },
+        flag("on", STRING, "With -p: where it runs — a machine of yours by name, any, any:<os>, cluster:<name> or cluster:<workspace>/<name> (a teammate's shared machine there too); it takes your uncommitted changes, and its result lands here"),
+        flag("strict", BOOL, "With -p --on cluster:…: refuse when the cluster is full rather than run on this machine"),
+        Flag { aliases: vec!["d"], ..flag("detach", BOOL, "With -p --on: print where it runs and how to follow it, then return") },
         with_default(flag("output-format", STRING, "With -p: text (the answer), json (the result event) or stream-json (every event, one per line)"), "text"),
         flag("model", STRING, "With -p: the model, as <instance>/<model> or a model id on the anthropic instance, e.g. claude-opus-5-5, claude:work/sonnet to run Claude Code, or codex:team/gpt-5.5 to run Codex; with --resume, the session moves there"),
         flag("resume", STRING, "With -p: continue this gruntas session — the sessionId a result names, or its gruntas.db id"),

@@ -27,6 +27,15 @@
 //!   the named clusters the list's create entries made, frozen while the
 //!   key's plan is not Business (D14, R-CLU-5a). A create entry posted on
 //!   such a plan is `402 named_clusters_need_business`.
+//! - `PUT  /v1/workspaces/:ws/teammate_presence` `{presence: {sealed,
+//!   ttl}}`: a shared machine's announcement to its teammates (CL05),
+//!   sealed to their devices, for `ttl` seconds (10–120) → `{presence:
+//!   {device, expires_at}}`. By a member's device; opaque here.
+//! - `GET  /v1/workspaces/:ws/teammate_presences` → `{presences: [{device,
+//!   user, sealed, updated_at, expires_at, online}]}`: every member's
+//!   machine's, expired ones included, `online` by this clock. Members
+//!   only; `user` is the machine's owner, whose device list says whether
+//!   the device is theirs.
 
 use crate::encode::Json;
 use crate::errors::{error, invalid};
@@ -51,7 +60,14 @@ pub struct Workspace {
     pub records: Vec<Signed>,
     /// Its members and their roles (`invites.rs`).
     pub members: Vec<crate::invites::Member>,
+    /// Shared machines' announcements to their teammates, by device: the
+    /// owner's person and the presence.
+    pub teammate_presences: HashMap<String, (String, crate::sync::Presence)>,
 }
+
+/// The most bytes a teammates' announcement takes: the record and up to
+/// 256 recipients.
+const TEAMMATE_SEALED_BYTES: usize = 48 * 1024;
 
 /// Bytes and the signature beside them, as stored.
 #[derive(Clone, Debug, PartialEq)]
@@ -124,6 +140,9 @@ pub fn route(a: &App, req: &mut Req, m: &str, ws: &str, rest: &[&str]) -> Resp {
         // A teammate's command to another member's machine (R-CLU-13,
         // `commands.rs`).
         ("POST", ["devices", target, "commands"]) => crate::sync::signed(a, req, |a, req, by| crate::commands::send_teammate(a, req, ws, target, by)),
+        // A shared machine's announcement to its teammates (CL05).
+        ("PUT", ["teammate_presence"]) => crate::sync::signed(a, req, |a, req, by| put_teammate_presence(a, req, ws, by)),
+        (_, ["teammate_presences"]) if get => crate::sync::signed(a, req, |a, req, _| teammate_presences(a, req, ws)),
         _ => crate::errors::error(
             404,
             "no_such_endpoint",
@@ -223,6 +242,60 @@ pub fn named(app: &App, req: &Req, ws: &str) -> Resp {
         })
         .collect();
     Resp::json(200, &Json::map([("clusters", Json::Arr(clusters))]))
+}
+
+fn not_a_member() -> Resp {
+    error(403, "not_a_member", "this person is not a member of the workspace", None)
+}
+
+/// PUT /v1/workspaces/:ws/teammate_presence, by `device`.
+pub fn put_teammate_presence(app: &App, req: &mut Req, ws: &str, device: &str) -> Resp {
+    let mut run = || -> Result<Resp, Resp> {
+        let v = body(req)?;
+        let given = v.get("presence").map(|m| m.value.clone()).filter(|v| matches!(v, Value::Obj(_))).unwrap_or(Value::Null);
+        let f = given.fields();
+        let sealed = match f.get_value("sealed") {
+            Some(Value::Str(h)) => blob("sealed", h, None, Some(TEAMMATE_SEALED_BYTES))?,
+            _ => return Err(invalid("sealed", "must be hex")),
+        };
+        let mut s = app.lock();
+        let now = s.now();
+        crate::invites::role(&mut s.sync, req, ws).ok_or_else(not_a_member)?;
+        let expires_at = now + crate::sync::ttl_within(&f, 30, 10..=120)?;
+        let person = crate::store::person_for(&crate::auth::token(req).unwrap_or_default());
+        let w = s.sync.workspaces.entry(ws.to_owned()).or_default();
+        let created_at = w.teammate_presences.get(device).map_or(now, |(_, p)| p.created_at);
+        w.teammate_presences.insert(device.to_owned(), (person, crate::sync::Presence { sealed, created_at, updated_at: now, expires_at }));
+        let answer = Json::map([("device", Json::str(device)), ("expires_at", Json::str(crate::store::rfc3339_nano(expires_at)))]);
+        Ok(Resp::json(200, &Json::map([("presence", answer)])))
+    };
+    run().unwrap_or_else(|r| r)
+}
+
+/// GET /v1/workspaces/:ws/teammate_presences.
+pub fn teammate_presences(app: &App, req: &Req, ws: &str) -> Resp {
+    let mut s = app.lock();
+    let now = s.now();
+    if crate::invites::role(&mut s.sync, req, ws).is_none() {
+        return not_a_member();
+    }
+    let w = s.sync.workspaces.get(ws);
+    let mut held: Vec<(&String, &(String, crate::sync::Presence))> = w.map_or_else(Vec::new, |w| w.teammate_presences.iter().collect());
+    held.sort_by_key(|(d, (_, p))| (p.created_at, (*d).clone()));
+    let listed = held
+        .into_iter()
+        .map(|(d, (user, p))| {
+            Json::map([
+                ("device", Json::str(d)),
+                ("user", Json::str(user)),
+                ("sealed", Json::str(hex(&p.sealed))),
+                ("updated_at", Json::str(crate::store::rfc3339_nano(p.updated_at))),
+                ("expires_at", Json::str(crate::store::rfc3339_nano(p.expires_at))),
+                ("online", Json::Raw((p.expires_at > now).to_string())),
+            ])
+        })
+        .collect();
+    Resp::json(200, &Json::map([("presences", Json::Arr(listed))]))
 }
 
 /// GET /v1/workspaces/:ws/cluster_records.

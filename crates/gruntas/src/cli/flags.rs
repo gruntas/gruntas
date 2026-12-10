@@ -78,6 +78,13 @@ pub struct Flags {
     /// `-p`: run the turn in the host daemon.
     #[cfg(feature = "harness")]
     pub daemon: bool,
+    /// `-p --on cluster:…`: refuse when the cluster is full rather than
+    /// run here (the clusters spec, D23).
+    #[cfg(feature = "harness")]
+    pub strict: bool,
+    /// `-p --on`: print where it runs and how to follow it, then return.
+    #[cfg(feature = "harness")]
+    pub detach: bool,
     /// `trust`: list every trusted directory, or forget one.
     #[cfg(feature = "harness")]
     pub list: bool,
@@ -470,6 +477,10 @@ impl Flags {
                     "shareable" => &mut self.shareable,
                     #[cfg(feature = "harness")]
                     "daemon" => &mut self.daemon,
+                    #[cfg(feature = "harness")]
+                    "strict" => &mut self.strict,
+                    #[cfg(feature = "harness")]
+                    "detach" => &mut self.detach,
                     #[cfg(feature = "harness")]
                     "list" => &mut self.list,
                     #[cfg(feature = "harness")]

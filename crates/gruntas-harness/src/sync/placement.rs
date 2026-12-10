@@ -111,6 +111,12 @@ pub enum HostPin {
     /// Whichever machine of this OS has the most room: `macos`, `linux` or
     /// `windows`, as the device list names it.
     Os(String),
+    /// A machine of a cluster (the clusters spec, D19, R-CLU-16):
+    /// `cluster:<name>`, or `cluster:<workspace>/<name>` for a workspace
+    /// other than the one the name alone would find. The person's own
+    /// machines in it, then teammates' shared ones; a full cluster falls
+    /// back to this machine and says so, unless `--strict` (D23).
+    Cluster { workspace: Option<String>, name: String },
 }
 
 /// The operating systems `any:<os>` names.
@@ -125,7 +131,32 @@ impl HostPin {
             _ if s == "any" => Ok(HostPin::Any),
             Some(("any", os)) if OSES.contains(&os) => Ok(HostPin::Os(os.to_string())),
             Some(("any", os)) => Err(format!("any:{os} names no OS gruntas knows: any:macos, any:linux or any:windows")),
+            Some(("cluster", place)) => {
+                let (workspace, name) = match place.split_once('/') {
+                    Some((ws, name)) => (Some(ws.trim()), name.trim()),
+                    None => (None, place.trim()),
+                };
+                if name.is_empty() || workspace.is_some_and(str::is_empty) {
+                    return Err(format!("cluster:{place} names no cluster: cluster:<name> or cluster:<workspace>/<name>, e.g. cluster:default — gruntas cluster lists yours"));
+                }
+                if name != gruntas_client::people_list::DEFAULT_CLUSTER {
+                    gruntas_client::people_list::check_cluster(name).map_err(|why| format!("cluster:{place} is no cluster name: {why}"))?;
+                }
+                Ok(HostPin::Cluster { workspace: workspace.map(str::to_string), name: name.to_string() })
+            }
             _ => Ok(HostPin::Machine(s.to_string())),
+        }
+    }
+
+    /// The pin as it is written: `desk`, `any`, `any:linux`,
+    /// `cluster:default`, `cluster:acme/design`.
+    pub fn written(&self) -> String {
+        match self {
+            HostPin::Machine(n) => n.clone(),
+            HostPin::Any => "any".into(),
+            HostPin::Os(os) => format!("any:{os}"),
+            HostPin::Cluster { workspace: Some(ws), name } => format!("cluster:{ws}/{name}"),
+            HostPin::Cluster { workspace: None, name } => format!("cluster:{name}"),
         }
     }
 }
@@ -164,6 +195,8 @@ pub struct TaskSpec {
     /// as the `run`'s sending session, which the child records as the
     /// session that started it (its steering parent, D4).
     pub sending_session: Option<String>,
+    /// `--strict`: a full cluster refuses rather than running here (D23).
+    pub strict: bool,
 }
 
 /// One machine as placement sees it.
@@ -178,6 +211,55 @@ pub struct Candidate {
     pub here: bool,
     /// The placements this supervisor sent it within `RECENT` (D9).
     pub placed_recently: u32,
+    /// A teammate's shared machine (the clusters spec): whose, and from
+    /// which workspace's people list. None for the person's own.
+    pub teammate: Option<Teammate>,
+}
+
+/// A teammate's shared machine as placement sees it, from its teammates'
+/// copy (`presence::open_from_teammate`) and the people list that makes
+/// its owner a teammate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Teammate {
+    /// The owner, as the people list names them: "Maya".
+    pub owner: String,
+    /// The owner's user id, whose device list holds the machine's key, and
+    /// the root the pinned people list has for them: a list with another
+    /// root is not theirs.
+    pub user: String,
+    pub root: [u8; 32],
+    /// The workspace whose people list and clusters it is reached by, and
+    /// what the workspace is called.
+    pub workspace: String,
+    pub workspace_name: String,
+    /// It already counts toward the delegator's machine limit: it ran a
+    /// session of theirs in the last 30 days (D17, R-CLU-23).
+    pub counted: bool,
+}
+
+/// What placing among teammates' machines is held to besides `Ask` (the
+/// clusters spec, D17, D20–D23): `choose_with`. The default places among
+/// the person's own machines alone, as `choose` does.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Team {
+    /// The repository's workspace: the one this checkout's registry key
+    /// belongs to, else the person's current one (D21). Unpinned, only its
+    /// teammates' machines are candidates; none, none are.
+    pub workspace: Option<String>,
+    /// The committed `cluster` in `.gruntas/config.json`, which narrows
+    /// teammates' machines to that cluster's (D20). `--on` beats it.
+    pub cluster: Option<String>,
+    /// The clusters the person can use, by workspace and name: what
+    /// `cluster:` resolves against. Empty: whatever the candidates name.
+    pub clusters: Vec<(String, String)>,
+    /// `--strict`: a full cluster refuses rather than falling back here.
+    pub strict: bool,
+    /// The delegator's plan's machine limit and how many machines count
+    /// toward it now (D17); none on a plan without one.
+    pub limit: Option<(u32, u32)>,
+    /// Now, in seconds since the Unix epoch: what a people list's age is
+    /// judged against (R-CLU-18).
+    pub now: u64,
 }
 
 /// What a pick is held to.
@@ -333,12 +415,17 @@ fn ranked(of: &[usize], candidates: &[Candidate], ask: &Ask<'_>) -> Vec<usize> {
 /// The picks among `candidates` for `ask` (see the module's docs); `Err`
 /// is why none can take it, each machine's reason and fix.
 pub fn choose(candidates: &[Candidate], ask: &Ask<'_>) -> Result<Choice, String> {
+    choose_with(candidates, ask, &Team::default())
+}
+
+/// `choose` among the candidates at `base`, the person's own machines.
+fn choose_in(candidates: &[Candidate], base: &[usize], ask: &Ask<'_>) -> Result<Choice, String> {
     let named = |c: &Candidate| match ask.host {
-        None | Some(HostPin::Any) => true,
+        None | Some(HostPin::Any) | Some(HostPin::Cluster { .. }) => true,
         Some(HostPin::Machine(n)) => c.announcement.name.eq_ignore_ascii_case(n),
         Some(HostPin::Os(os)) => c.announcement.os.eq_ignore_ascii_case(os),
     };
-    let within: Vec<usize> = (0..candidates.len()).filter(|&i| named(&candidates[i])).collect();
+    let within: Vec<usize> = base.iter().copied().filter(|&i| named(&candidates[i])).collect();
     if within.is_empty() {
         return Err(match ask.host {
             Some(HostPin::Machine(n)) => format!("None of your machines is named {n}. `gruntas machines` lists them."),
@@ -411,6 +498,283 @@ pub fn choose(candidates: &[Candidate], ask: &Ask<'_>) -> Result<Choice, String>
             });
             Ok(Choice { picks, why })
         }
+    }
+}
+
+/// The workspace and name of each cluster `c` is in, as it announces them.
+fn clusters_of(c: &Candidate) -> impl Iterator<Item = (&str, &str)> {
+    c.announcement.teammates.iter().flat_map(|t| t.clusters.iter().map(|r| (r.workspace.as_str(), r.cluster.as_str())))
+}
+
+/// The owner's name a line gives a teammate's machine: "Maya".
+fn owner_of(c: &Candidate) -> &str {
+    c.teammate.as_ref().map_or("you", |t| t.owner.as_str())
+}
+
+/// The shareable instance of a teammate's machine that can run `ask`'s
+/// model (R-CLU-12): ready, shareable, and announcing that model id.
+fn shareable_for<'a>(c: &'a Candidate, ask: &Ask<'_>) -> Option<&'a AnnouncedInstance> {
+    let shared = c.announcement.teammates.as_ref().map_or(&[][..], |t| &t.shareable[..]);
+    c.announcement.instances.iter().find(|i| i.ready && shared.contains(&i.name) && i.models.contains(&ask.model.model))
+}
+
+/// Why a teammate's machine `c` cannot take `ask` (R-CLU-18), each reason
+/// naming the machine, the reason, the fix and who can fix it (R-CLU-20);
+/// none when it can. `named` is a machine `--on` named, which only the
+/// registry's lease refuses for the delegator's machine limit (D17).
+pub fn teammate_ruled_out(c: &Candidate, ask: &Ask<'_>, team: &Team, named: bool) -> Option<String> {
+    let a = &c.announcement;
+    let (name, owner) = (&a.name, owner_of(c));
+    let t = c.teammate.as_ref()?;
+    if !c.online {
+        return Some(format!("{name} is offline — it takes tasks again once {owner} starts it"));
+    }
+    let (Some(cap), Some(offer)) = (&a.capacity, &a.teammates) else {
+        return Some(format!("{name} runs a gruntas older than clusters — {owner} can update it: gruntas upgrade"));
+    };
+    if offer.people_list_at == 0 || team.now.saturating_sub(offer.people_list_at) > gruntas_client::people_list::STALE_AFTER {
+        return Some(lines::stale(name, &t.workspace_name));
+    }
+    match a.not_accepting() {
+        None => {}
+        Some(NotAccepting::OnBattery) => return Some(format!("{name} is {}", super::hosts::ON_BATTERY)),
+        Some(NotAccepting::AcceptOff) => return Some(format!("{name} isn't taking work now — {owner} can turn it on: gruntas server accept on")),
+        Some(NotAccepting::Other) => return Some(format!("{name} isn't taking work now — ask {owner}")),
+    }
+    // No model asked (a listing): any ready shareable instance will do.
+    let serves = if ask.model.model.is_empty() { a.instances.iter().any(|i| i.ready && offer.shareable.contains(&i.name)) } else { shareable_for(c, ask).is_some() };
+    if !serves {
+        let cluster = clusters_of(c).find(|(ws, _)| *ws == t.workspace).map_or(gruntas_client::people_list::DEFAULT_CLUSTER, |(_, n)| n);
+        return Some(lines::no_account(name, owner, cluster, Some(ask.model.model.as_str()).filter(|m| !m.is_empty())));
+    }
+    let taken = offer.slots.in_use.saturating_add(c.placed_recently);
+    if taken >= offer.slots.total || cap.agent_slots.in_use.saturating_add(c.placed_recently) >= cap.agent_slots.total {
+        return Some(lines::no_room(name, taken.min(offer.slots.total), offer.slots.total));
+    }
+    if !ask.origin.is_empty() && !a.repositories.iter().any(|r| r.origin == ask.origin) {
+        return Some(lines::no_clone(name, owner, ask.origin, &without_credentials(ask.clone_url)));
+    }
+    if !named && let Some((limit, counted)) = team.limit
+        && !t.counted
+        && counted >= limit
+    {
+        return Some(lines::over_limit(name, limit));
+    }
+    None
+}
+
+/// How a teammate's machine ranks: one already counted toward the
+/// delegator's limit first (R-CLU-23), then by teammate slots free, then as
+/// the person's own rank.
+fn teammate_order(of: &[usize], candidates: &[Candidate], ask: &Ask<'_>) -> Vec<usize> {
+    let mut v = ranked(of, candidates, ask);
+    v.sort_by_key(|&i| {
+        let c = &candidates[i];
+        let free = c.announcement.teammates.as_ref().map_or(0, |t| t.slots.total.saturating_sub(t.slots.in_use).saturating_sub(c.placed_recently));
+        (!c.teammate.as_ref().is_some_and(|t| t.counted), std::cmp::Reverse(free))
+    });
+    v
+}
+
+/// The picks among `candidates`, the person's own machines and teammates'
+/// shared ones, for `ask` under `team` (the clusters spec, D17, D19–D23,
+/// R-CLU-17, R-CLU-18; see the module's docs for the person's own):
+///
+/// - No pin: the person's own machines exactly as `choose` picks them.
+///   Only when that leaves this machine busy, or no own machine can take
+///   it, do teammates' machines of `team.workspace` become candidates —
+///   narrowed to `team.cluster`'s when one is configured — ranked machines
+///   already counted toward the limit first; this machine stays last.
+/// - `any`, `any:<os>`: the person's own machines alone.
+/// - A machine by name: the person's own of that name, else a teammate's
+///   in the repository's workspace, with no fallback.
+/// - `cluster:`: its machines, the person's own first, then teammates';
+///   when none can take it, this machine, saying so — unless it is busy
+///   too, or `team.strict`, which refuse.
+pub fn choose_with(candidates: &[Candidate], ask: &Ask<'_>, team: &Team) -> Result<Choice, String> {
+    let own: Vec<usize> = (0..candidates.len()).filter(|&i| candidates[i].teammate.is_none()).collect();
+    let theirs = |i: &usize| candidates[*i].teammate.is_some();
+    let here = candidates.iter().position(|c| c.here && ruled_out(c, ask).is_none());
+    let here_busy = here.and_then(|i| candidates[i].announcement.capacity.as_ref().and_then(busy));
+    match ask.host {
+        Some(HostPin::Any | HostPin::Os(_)) => choose_in(candidates, &own, ask),
+        Some(HostPin::Machine(n)) => {
+            if own.iter().any(|&i| candidates[i].announcement.name.eq_ignore_ascii_case(n)) {
+                return choose_in(candidates, &own, ask);
+            }
+            let found = (0..candidates.len()).filter(theirs).find(|&i| candidates[i].announcement.name.eq_ignore_ascii_case(n) && team.workspace.as_deref().is_some_and(|ws| candidates[i].teammate.as_ref().is_some_and(|t| t.workspace == ws)));
+            let Some(i) = found else { return choose_in(candidates, &own, ask) };
+            match teammate_ruled_out(&candidates[i], ask, team, true) {
+                Some(why) => Err(format!("No machine can take this task:\n- {why}")),
+                None => Ok(Choice { picks: vec![Pick::There(i)], why: format!("you asked for {n}") }),
+            }
+        }
+        Some(HostPin::Cluster { workspace, name }) => {
+            let ws = resolve_cluster(candidates, team, workspace.as_deref(), name)?;
+            let inside = |c: &Candidate| clusters_of(c).any(|(w, n)| w == ws && n == name);
+            let mut why_not = Vec::new();
+            let (mut mine, mut shared) = (Vec::new(), Vec::new());
+            for i in (0..candidates.len()).filter(|&i| !candidates[i].here && inside(&candidates[i])) {
+                let c = &candidates[i];
+                let out = if c.teammate.is_some() { teammate_ruled_out(c, ask, team, false) } else { ruled_out(c, ask) };
+                match out {
+                    Some(why) => why_not.push(format!("- {why}")),
+                    None if c.teammate.is_some() => shared.push(i),
+                    None => mine.push(i),
+                }
+            }
+            let mut order = ranked(&mine, candidates, ask);
+            order.extend(teammate_order(&shared, candidates, ask));
+            let written = HostPin::Cluster { workspace: workspace.clone(), name: name.clone() }.written();
+            let reasons = if why_not.is_empty() { String::new() } else { format!("\n{}", why_not.join("\n")) };
+            if order.is_empty() {
+                if team.strict {
+                    return Err(format!("{}{reasons}", lines::full_strict(name)));
+                }
+                return match (here, here_busy) {
+                    (Some(_), None) => Ok(Choice { picks: vec![Pick::Here], why: lines::full_here(name) }),
+                    _ => Err(format!("{}{reasons}", lines::full_and_busy(name))),
+                };
+            }
+            let mut picks: Vec<Pick> = order.iter().take(2).map(|&i| Pick::There(i)).collect();
+            if here.is_some() && !team.strict {
+                picks.push(Pick::Here);
+            }
+            Ok(Choice { picks, why: format!("you asked for {written}") })
+        }
+        None => {
+            let mine = choose_in(candidates, &own, ask);
+            let all_busy = match &mine {
+                Ok(c) => c.picks.first() == Some(&Pick::Here) && here_busy.is_some(),
+                Err(_) => true,
+            };
+            let Some(ws) = team.workspace.as_deref().filter(|_| all_busy) else { return mine };
+            let narrowed = |c: &Candidate| team.cluster.as_deref().is_none_or(|name| clusters_of(c).any(|(w, n)| w == ws && n == name));
+            let mut why_not = Vec::new();
+            let mut can = Vec::new();
+            for i in (0..candidates.len()).filter(theirs) {
+                let c = &candidates[i];
+                if c.teammate.as_ref().is_none_or(|t| t.workspace != ws) || !narrowed(c) {
+                    continue;
+                }
+                match teammate_ruled_out(c, ask, team, false) {
+                    Some(why) => why_not.push(format!("- {why}")),
+                    None => can.push(i),
+                }
+            }
+            if can.is_empty() {
+                return mine.map_err(|e| if why_not.is_empty() { e } else { format!("{e}\n{}", why_not.join("\n")) });
+            }
+            let mut picks: Vec<Pick> = teammate_order(&can, candidates, ask).into_iter().take(2).map(Pick::There).collect();
+            if here.is_some() {
+                picks.push(Pick::Here);
+            }
+            Ok(Choice { picks, why: lines::BUSY.into() })
+        }
+    }
+}
+
+/// The workspace `cluster:<name>` (or `cluster:<workspace>/<name>`) is in
+/// (R-CLU-17): the one given, else the only one of the person's with a
+/// cluster of that name. Refused for a cluster the person isn't in, and for
+/// a name that is in more than one of their workspaces, listing the
+/// qualified names.
+fn resolve_cluster(candidates: &[Candidate], team: &Team, workspace: Option<&str>, name: &str) -> Result<String, String> {
+    let mut known: Vec<(String, String)> = team.clusters.clone();
+    if known.is_empty() {
+        known = candidates.iter().flat_map(|c| clusters_of(c).map(|(w, n)| (w.to_string(), n.to_string()))).collect();
+    }
+    let mut workspaces: Vec<&str> = known.iter().filter(|(w, n)| n == name && workspace.is_none_or(|ws| ws == w)).map(|(w, _)| w.as_str()).collect();
+    workspaces.sort_unstable();
+    workspaces.dedup();
+    match workspaces[..] {
+        [] => Err(lines::not_yours(&workspace.map_or_else(|| name.to_string(), |ws| format!("{ws}/{name}")))),
+        [ws] => Ok(ws.to_string()),
+        _ => Err(lines::ambiguous(name, &workspaces)),
+    }
+}
+
+/// The lines placement says (R-CLU-19, R-CLU-20, R-CLU-23): golden-tested
+/// as they are.
+pub mod lines {
+    /// Why a teammate's machine was picked with no pin.
+    pub const BUSY: &str = "your machines are busy";
+
+    /// `→ rig (Maya's, default) — your machines are busy`; a machine of the
+    /// person's own is `→ desk — …`. With uncommitted changes in the work,
+    /// it says so.
+    pub fn placed(machine: &str, owner_cluster: Option<(&str, &str)>, why: &str, uncommitted: bool) -> String {
+        let whose = owner_cluster.map_or_else(String::new, |(owner, cluster)| format!(" ({owner}'s, {cluster})"));
+        let changes = if uncommitted { " with your uncommitted changes" } else { "" };
+        format!("→ {machine}{whose}{changes} — {why}")
+    }
+
+    /// The line after it.
+    pub fn follow(session: &str) -> String {
+        format!("follow: gruntas sessions attach {session} · gruntas status")
+    }
+
+    /// What Ctrl-C while following says.
+    pub fn detached(machine: &str) -> String {
+        format!("still running on {machine}")
+    }
+
+    /// The first placement on a shared machine not yet in the person's
+    /// 30-day set, on a plan with a machine limit (R-CLU-23): none on a
+    /// plan without one, or for a machine already counted.
+    pub fn counts(machine: &str, limit: Option<u32>, counted: bool) -> Option<String> {
+        let n = limit.filter(|_| !counted)?;
+        let machines = if n == 1 { "your 1 machine".to_string() } else { format!("one of your {n} machines") };
+        Some(format!("{machine} now counts as {machines} for 30 days."))
+    }
+
+    pub fn stale(machine: &str, workspace: &str) -> String {
+        format!("{machine} hasn't heard from {workspace}'s people list in 7 days — an admin of {workspace} can fix it by starting any of their machines")
+    }
+
+    /// None of its shareable accounts serves the model, or it shares none.
+    pub fn no_account(machine: &str, owner: &str, cluster: &str, model: Option<&str>) -> String {
+        let model = model.map_or_else(String::new, |m| format!(" for {m}"));
+        format!("{machine} has no account teammates can use{model} — {owner} can add one: gruntas cluster join {cluster} --account <api-key account>")
+    }
+
+    /// A machine of the person's own whose only login is a subscription,
+    /// which is never shared (D12).
+    pub fn subscription_only(machine: &str) -> String {
+        format!("{machine} has only a subscription login, which is never shared — add an API key: gruntas connect")
+    }
+
+    pub fn no_room(machine: &str, in_use: u32, total: u32) -> String {
+        format!("{machine} has no room for teammates ({in_use} of {total} in use) — it frees up when a task ends")
+    }
+
+    pub fn no_clone(machine: &str, owner: &str, origin: &str, url: &str) -> String {
+        format!("{machine} has no clone of {origin} — {owner} can run: git clone {url}")
+    }
+
+    pub fn over_limit(machine: &str, limit: u32) -> String {
+        format!("{machine} is over your {limit}-machine limit — skipped. More machines: gruntas billing")
+    }
+
+    pub fn not_yours(cluster: &str) -> String {
+        format!("{cluster} isn't a cluster you're in — yours: gruntas cluster")
+    }
+
+    pub fn ambiguous(name: &str, workspaces: &[&str]) -> String {
+        let named: Vec<String> = workspaces.iter().map(|ws| format!("cluster:{ws}/{name}")).collect();
+        format!("cluster:{name} is a cluster in more than one of your workspaces — say which: {}", named.join(", "))
+    }
+
+    pub fn full_here(cluster: &str) -> String {
+        format!("{cluster} is full, so it runs on this machine")
+    }
+
+    pub fn full_and_busy(cluster: &str) -> String {
+        format!("{cluster} is full and this machine is busy — try again, or pin a machine: gruntas machines")
+    }
+
+    pub fn full_strict(cluster: &str) -> String {
+        format!("{cluster} is full, and --strict runs nothing on this machine instead — try again, or pin a machine: gruntas machines")
     }
 }
 
@@ -607,6 +971,25 @@ pub trait Fleet: Send + Sync {
     /// Every other machine as it last announced, `placed_recently` unset;
     /// `Err` is why the registry could not be read.
     fn others(&self) -> Result<Vec<Candidate>, String>;
+    /// What placing among teammates' machines from `cwd` is held to
+    /// (`Team`), and the teammates' shared machines it may place on
+    /// (`teammates::read`): none where the person is in no workspace's
+    /// people list.
+    fn team(&self, _cwd: &std::path::Path) -> (Team, Vec<Candidate>) {
+        (Team::default(), Vec::new())
+    }
+    /// Whether a teammate's machine can run a task `send_teammate_run`
+    /// hands it: until it can, unpinned placement never picks one, so a
+    /// busy machine runs its task here at once as before. A pin
+    /// (`--on cluster:`) still sends, and says what the machine answered.
+    fn sends_to_teammates(&self) -> bool {
+        false
+    }
+    /// Sends `task` to a teammate's shared machine `to` and waits up to
+    /// `wait` for its answer, as `send_run` does for the person's own.
+    fn send_teammate_run(&self, to: &Candidate, _task: &RunTask, _wait: Duration) -> Result<Option<HostAnswer>, String> {
+        Err(format!("{} is a teammate's machine, and this gruntas cannot hand it a task yet", to.announcement.name))
+    }
     /// The repository `cwd` is in: its origin normalised, and as the clone
     /// has it; none when it has no origin another machine could clone.
     fn repository(&self, cwd: &std::path::Path) -> Option<(String, String)>;
@@ -663,6 +1046,9 @@ struct Task {
     /// The caller gave up (its turn was interrupted): the child is stopped
     /// and nothing lands.
     cancelled: std::sync::atomic::AtomicBool,
+    /// Placed on a teammate's machine: its owner, as the people list names
+    /// them (R-CLU-21).
+    owner: Mutex<Option<String>>,
 }
 
 impl Task {
@@ -768,6 +1154,13 @@ impl Placer {
         self.until(h, most, false)
     }
 
+    /// The owner of the teammate's machine the task was placed on, as the
+    /// people list names them; none on the person's own (R-CLU-21).
+    pub fn owner(&self, h: &Handle) -> Option<String> {
+        let t = self.tasks.lock().unwrap_or_else(|e| e.into_inner()).get(&h.id).cloned()?;
+        t.owner.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     /// The caller no longer wants the task (its turn was interrupted): a
     /// child that started is stopped, and its result is not landed.
     pub fn cancel(&self, h: &Handle) {
@@ -840,6 +1233,7 @@ impl Placer {
         let elsewhere = match &spec.host {
             Some(HostPin::Machine(n)) => !here_name.eq_ignore_ascii_case(n),
             Some(HostPin::Os(os)) => !here.announcement.os.eq_ignore_ascii_case(os),
+            Some(HostPin::Cluster { .. }) => true,
             _ => false,
         };
         if repository.is_none() && elsewhere {
@@ -847,6 +1241,7 @@ impl Placer {
         }
         let mut all = vec![here];
         let mut unread = None;
+        let mut team = Team::default();
         if repository.is_some() {
             match f.others() {
                 Ok(others) => {
@@ -857,8 +1252,19 @@ impl Placer {
                 }
                 Err(e) => unread = Some(e),
             }
+            // Teammates' machines (the clusters spec): read only when they
+            // could be picked — pinned by name or cluster, or with this
+            // machine busy.
+            if spec.host.is_some() || (!room && f.sends_to_teammates()) {
+                let (t, theirs) = f.team(&spec.cwd);
+                team = Team { strict: spec.strict, ..t };
+                for mut c in theirs {
+                    c.placed_recently = self.recently(&c.announcement.device);
+                    all.push(c);
+                }
+            }
         }
-        let choice = choose(&all, &ask).map_err(|mut why| {
+        let choice = choose_with(&all, &ask, &team).map_err(|mut why| {
             if let Some(e) = &unread {
                 why.push_str(&format!("\nYour other machines could not be read ({e})."));
             }
@@ -901,7 +1307,8 @@ impl Placer {
             let name = to.name.clone();
             let not_after_ms = now_ms() + t.answer_wait.as_millis() as i64;
             let run = RunTask { origin: origin.clone(), model: model.clone(), job: job.clone(), budget: spec.budget, requested_by: f.device(), sending_session: spec.sending_session.clone(), permission_mode: spec.permission_mode, not_after_ms };
-            match f.send_run(to, &run, t.answer_wait + t.answer_grace) {
+            let sent = if all[i].teammate.is_some() { f.send_teammate_run(&all[i], &run, t.answer_wait + t.answer_grace) } else { f.send_run(to, &run, t.answer_wait + t.answer_grace) };
+            match sent {
                 Ok(Some(HostAnswer::Started { session_id })) if crate::log::valid_id(&session_id) && !in_time_within(not_after_ms, now_ms(), t.answer_grace) => {
                     // Placement has moved on by now (D11): this child
                     // would run beside the next pick's.
@@ -918,6 +1325,9 @@ impl Placer {
                     drop(release.take());
                     if let Some((prev, _, m)) = refused.last() {
                         why = format!("{prev} would not take it ({m})");
+                    }
+                    if let Some(tm) = &all[i].teammate {
+                        *task.owner.lock().unwrap_or_else(|e| e.into_inner()) = Some(tm.owner.clone());
                     }
                     task.set(State::Running { machine: name.clone(), child: session_id.clone(), why: why.clone() });
                     if task.is_cancelled() {
@@ -1152,7 +1562,7 @@ mod tests {
             assistant_record: 0,
             teammates: None,
         };
-        Candidate { announcement, online: true, here, placed_recently: 0 }
+        Candidate { announcement, online: true, here, placed_recently: 0, teammate: None }
     }
 
     fn cap(c: &mut Candidate) -> &mut Capacity {
@@ -1545,7 +1955,7 @@ mod tests {
     }
 
     fn spec() -> TaskSpec {
-        TaskSpec { description: "fix it".into(), prompt: "fix the test".into(), cwd: "/work/app".into(), host: None, model: ModelChoice::default(), budget: BudgetLimits::default(), permission_mode: None, store: None, sending_session: None }
+        TaskSpec { description: "fix it".into(), prompt: "fix the test".into(), cwd: "/work/app".into(), host: None, model: ModelChoice::default(), budget: BudgetLimits::default(), permission_mode: None, store: None, sending_session: None, strict: false }
     }
 
     /// A fleet of `here` busy (all build slots in use) and the machines

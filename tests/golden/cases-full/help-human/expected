@@ -237,6 +237,15 @@ Agent flags (gruntas, gruntas -p)
                               stdin) headless: Claude Code or Codex answers it,
                               on the default account or the one --model names,
                               then exits
+  --on <string>               With -p: where it runs — a machine of yours by
+                              name, any, any:<os>, cluster:<name> or
+                              cluster:<workspace>/<name> (a teammate's shared
+                              machine there too); it takes your uncommitted
+                              changes, and its result lands here
+  --strict                    With -p --on cluster:…: refuse when the cluster is
+                              full rather than run on this machine
+  --detach, -d                With -p --on: print where it runs and how to
+                              follow it, then return
   --output-format <string> (default text)
                               With -p: text (the answer), json (the result
                               event) or stream-json (every event, one per line)

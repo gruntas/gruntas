@@ -63,6 +63,8 @@ mod relay;
 mod rules;
 #[cfg(all(feature = "harness", unix))]
 mod cluster;
+#[cfg(all(feature = "harness", unix))]
+mod placed;
 #[cfg(feature = "harness")]
 mod providers;
 #[cfg(feature = "sessions")]
@@ -875,8 +877,17 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
             if name == "host" && assistant_on {
                 continue;
             }
+            // `gruntas -p --on <place>` (the clusters spec, R-CLU-16).
+            if name == "on" && f.print {
+                continue;
+            }
             if f.given.contains(name) && !new {
                 return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas sessions new` (`gruntas sync new` for --host)")));
+            }
+        }
+        for name in ["strict", "detach"] {
+            if f.given.contains(name) && !(f.print && f.given.contains("on")) {
+                return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas -p --on`")));
             }
         }
         for name in ["output-format", "model", "resume", "permission-mode", "toolset", "effort", "rollover", "image", "trust", "daemon", "sandbox"] {
