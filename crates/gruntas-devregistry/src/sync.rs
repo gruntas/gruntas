@@ -250,6 +250,8 @@ pub struct SyncStore {
     pub host_commands: HashMap<String, HostCommand>,
     /// Slug → a new machine's request for a pairing (`pairing_requests`).
     pub pairing_requests: HashMap<String, crate::pairing_requests::PairingRequest>,
+    /// Workspace id → its people list and cluster records (`clusters`).
+    pub workspaces: crate::clusters::Workspaces,
 }
 
 /// A command as the registry keeps it: the two devices, the bytes sealed to

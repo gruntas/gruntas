@@ -137,6 +137,7 @@ impl World {
             steer: None,
             form: Some(presence::Form::Laptop), capabilities: Vec::new(),
             assistant_record: 0,
+            teammates: None,
         }
     }
 

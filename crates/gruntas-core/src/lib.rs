@@ -35,6 +35,10 @@
 //!   the RFC 8785 input hash an Allow's approval signs.
 //! - `lists`: lists, their tasks, and decisions — the records the daemon
 //!   of the machine where work runs keeps, and their wire shapes.
+//! - `people_list`: a workspace's signed, chained list of people, admins
+//!   and named clusters' people, and its verifier (the clusters spec).
+//! - `cluster`: a machine's record, signed by its owner, that it is in a
+//!   cluster, with what it shares with teammates.
 //! - `presence`: a host's announcement of itself — its instances, models,
 //!   directories and session ids — sealed to the person's devices.
 //! - `host_command`: a command one device sends a host, and the host's
@@ -75,6 +79,7 @@
 pub mod approval;
 pub mod assistant;
 pub mod chat;
+pub mod cluster;
 pub mod device_chain;
 pub mod e2e;
 pub mod host_command;
@@ -82,6 +87,7 @@ pub mod keystore;
 pub mod lists;
 pub mod pairing;
 pub mod pairing_payload;
+pub mod people_list;
 pub mod permission;
 pub mod presence;
 pub mod protocol;

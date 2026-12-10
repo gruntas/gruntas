@@ -116,6 +116,7 @@ fn record(me: &DeviceId) -> Announcement {
         steer: Some(gruntas_core::presence::Steer::Attended),
         form: Some(gruntas_core::presence::Form::Laptop), capabilities: Vec::new(),
         assistant_record: 0,
+        teammates: None,
     }
 }
 
@@ -470,4 +471,111 @@ fn ic01_a_reader_from_before_form_ignores_it() {
     assert_eq!(a.form, Some(presence::Form::Laptop));
     let old: Previous = serde_json::from_value(serde_json::to_value(&a).unwrap()).unwrap();
     assert_eq!(old, Previous { device: a.device.clone(), name: a.name.clone(), os: a.os.clone(), version: a.version.clone(), online_since_ms: a.online_since_ms, sessions: a.sessions.clone(), accepting: true });
+}
+
+/// CL01 (the clusters spec, R-CLU-10): a shared machine announces its
+/// owner, its clusters, its shareable instances and its teammate slots,
+/// and a record without them — an older host's, or a machine in no
+/// cluster — is never usable by teammates.
+#[test]
+fn r_clu_10_an_announcement_without_the_teammate_fields_is_not_usable_by_teammates() {
+    use gruntas_core::presence::{ClusterRef, Teammates};
+    let w = world();
+    let me = w.laptop.id();
+    let shared = Teammates {
+        owner: "ab".repeat(32),
+        clusters: vec![ClusterRef {
+            workspace: "acme".into(),
+            cluster: "default".into(),
+        }],
+        shareable: vec!["anthropic".into()],
+        slots: Slots {
+            in_use: 0,
+            total: 2,
+        },
+    };
+    let a = Announcement {
+        teammates: Some(shared.clone()),
+        ..record(&me)
+    };
+    assert!(a.usable_by_teammates());
+    assert_eq!(
+        a.shareable_models().collect::<Vec<_>>(),
+        ["claude-opus-5-5", "claude-sonnet-5-5"]
+    );
+    let wire = serde_json::to_value(&a).unwrap();
+    assert_eq!(
+        wire["teammates"],
+        serde_json::json!({"owner": "ab".repeat(32), "clusters": [{"workspace": "acme", "cluster": "default"}], "shareable": ["anthropic"], "slots": {"inUse": 0, "total": 2}})
+    );
+    let sealed = presence::seal(&a, &keys(1), 1, &me).unwrap();
+    assert_eq!(
+        presence::open(&sealed, &me, &keys(1), &chain(&w))
+            .unwrap()
+            .teammates,
+        Some(shared.clone())
+    );
+
+    // An older host's record: no field at all.
+    let old = record(&me);
+    assert!(
+        !serde_json::to_value(&old)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .contains_key("teammates")
+    );
+    assert!(!old.usable_by_teammates());
+    assert_eq!(old.shareable_models().count(), 0);
+    // A field this build cannot read reads as none.
+    let mut json = serde_json::to_value(&a).unwrap();
+    json["teammates"] = serde_json::json!({"owner": 7});
+    let sealed = e2e::seal_to_person(
+        &keys(1),
+        1,
+        Label::Presence,
+        &me.0,
+        &serde_json::to_vec(&json).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        !presence::open(&sealed, &me, &keys(1), &chain(&w))
+            .unwrap()
+            .usable_by_teammates()
+    );
+    // In no cluster, sharing nothing ready, or with no slots: not usable.
+    for t in [
+        Teammates {
+            clusters: Vec::new(),
+            ..shared.clone()
+        },
+        Teammates {
+            shareable: vec!["claude:personal".into()],
+            ..shared.clone()
+        },
+        Teammates {
+            slots: Slots::default(),
+            ..shared.clone()
+        },
+    ] {
+        assert!(
+            !Announcement {
+                teammates: Some(t),
+                ..record(&me)
+            }
+            .usable_by_teammates()
+        );
+    }
+    // More in use than the cap is refused.
+    let over = Announcement {
+        teammates: Some(Teammates {
+            slots: Slots {
+                in_use: 3,
+                total: 2,
+            },
+            ..shared
+        }),
+        ..record(&me)
+    };
+    assert!(presence::seal(&over, &keys(1), 1, &me).is_err());
 }

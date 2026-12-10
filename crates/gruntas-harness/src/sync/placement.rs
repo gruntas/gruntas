@@ -1150,6 +1150,7 @@ mod tests {
             steer: None,
             form: None, capabilities: Vec::new(),
             assistant_record: 0,
+            teammates: None,
         };
         Candidate { announcement, online: true, here, placed_recently: 0 }
     }

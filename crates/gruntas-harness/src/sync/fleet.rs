@@ -166,6 +166,7 @@ impl Fleet for Registry {
             steer: None,
             form: None, capabilities: Vec::new(),
             assistant_record: 0,
+            teammates: None,
         };
         super::placement::Candidate { announcement, online: true, here: true, placed_recently: 0 }
     }

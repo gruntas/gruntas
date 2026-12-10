@@ -31,6 +31,8 @@ pub const MAX_DIRECTORIES: usize = 64;
 pub const MAX_SESSIONS: usize = 256;
 /// The most repositories one record lists.
 pub const MAX_REPOSITORIES: usize = 64;
+/// The most clusters one record lists.
+pub const MAX_CLUSTERS: usize = 64;
 /// The most capabilities one record names.
 pub const MAX_CAPABILITIES: usize = 16;
 /// The most bytes a record's JSON takes, before padding.
@@ -106,6 +108,39 @@ pub struct Announcement {
     /// `gruntas assistant on` names it.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub assistant_record: u32,
+    /// What it offers teammates (the clusters spec, R-CLU-10). None from a
+    /// host older than clusters, and from a machine in no cluster: neither
+    /// is ever usable by teammates (`usable_by_teammates`). One this device
+    /// cannot read reads as none.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub teammates: Option<Teammates>,
+}
+
+/// A shared machine's offer to teammates, as it announces it
+/// (`Announcement::teammates`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Teammates {
+    /// The machine's owner: their device list's root, in hex.
+    pub owner: String,
+    /// The clusters it is in.
+    #[serde(default)]
+    pub clusters: Vec<ClusterRef>,
+    /// The names of its shareable instances, as on `instances`: what a
+    /// teammate's task may run on, with those instances' models.
+    #[serde(default)]
+    pub shareable: Vec<String>,
+    /// Its teammate slots, in use and the cap.
+    #[serde(default)]
+    pub slots: Slots,
+}
+
+/// A cluster, by its workspace and name (`default` or a named one).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClusterRef {
+    pub workspace: String,
+    pub cluster: String,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -154,6 +189,22 @@ impl Announcement {
     /// no reason (from a host older than R-SRV-8) reads as `AcceptOff`.
     pub fn not_accepting(&self) -> Option<NotAccepting> {
         (!self.accepting).then(|| self.not_accepting_reason.unwrap_or(NotAccepting::AcceptOff))
+    }
+
+    /// Whether a teammate's task could run here at all: it announces at
+    /// least one cluster, a shareable instance that is ready and a teammate
+    /// slot cap. A record without `teammates`, from a host older than
+    /// clusters, never is. Room, freshness and admission are the target's
+    /// to judge (R-CLU-12).
+    pub fn usable_by_teammates(&self) -> bool {
+        self.teammates.as_ref().is_some_and(|t| !t.clusters.is_empty() && t.slots.total > 0 && t.shareable.iter().any(|n| self.instances.iter().any(|i| i.name == *n && i.ready)))
+    }
+
+    /// The models a teammate's task may ask for: those of the shareable
+    /// instances.
+    pub fn shareable_models(&self) -> impl Iterator<Item = &str> {
+        let shared = self.teammates.as_ref().map_or(&[][..], |t| &t.shareable[..]);
+        self.instances.iter().filter(move |i| shared.contains(&i.name)).flat_map(|i| i.models.iter().map(String::as_str))
     }
 
     /// Whether it names the capability `c` (`STATE`).
@@ -317,6 +368,14 @@ impl Announcement {
         if self.capabilities.len() > MAX_CAPABILITIES {
             return Err(format!("the announcement names more than {MAX_CAPABILITIES} capabilities"));
         }
+        if let Some(t) = &self.teammates {
+            if t.clusters.len() > MAX_CLUSTERS || t.shareable.len() > MAX_INSTANCES {
+                return Err(format!("the announcement lists more than {MAX_CLUSTERS} clusters or {MAX_INSTANCES} shareable instances"));
+            }
+            if t.slots.in_use > t.slots.total {
+                return Err("the announcement has more teammate slots in use than it has".into());
+            }
+        }
         if self.repositories.len() > MAX_REPOSITORIES {
             return Err(format!("the announcement lists more than {MAX_REPOSITORIES} repositories"));
         }
@@ -343,7 +402,8 @@ impl Announcement {
             own.map(String::as_str)
         });
         let repositories = self.repositories.iter().flat_map(|r| [r.directory.as_str(), r.origin.as_str()]);
-        top.chain(instances).chain(self.directories.iter().map(String::as_str)).chain(self.sessions.iter().map(String::as_str)).chain(repositories).chain(self.capabilities.iter().map(String::as_str))
+        let teammates = self.teammates.iter().flat_map(|t| std::iter::once(t.owner.as_str()).chain(t.shareable.iter().map(String::as_str)).chain(t.clusters.iter().flat_map(|c| [c.workspace.as_str(), c.cluster.as_str()])));
+        top.chain(instances).chain(self.directories.iter().map(String::as_str)).chain(self.sessions.iter().map(String::as_str)).chain(repositories).chain(self.capabilities.iter().map(String::as_str)).chain(teammates)
     }
 }
 
