@@ -253,7 +253,17 @@ pub fn args(l: &Launch, extra: &[String]) -> Vec<String> {
     a.push(mcp_config());
     a.push("--strict-mcp-config".into());
     let settings = match &l.fence {
-        Some(hidden) => crate::launch::merge(serde_json::from_str(SETTINGS).expect("SETTINGS is JSON"), crate::launch::claude_sandbox(hidden)).to_string(),
+        Some(hidden) => {
+            let mut fence = crate::launch::claude_sandbox(hidden);
+            // A teammate's fence names files too (`.git-credentials`), which
+            // `/**` alone misses: each path itself is denied as well.
+            if l.foreign
+                && let Some(deny) = fence["permissions"]["deny"].as_array_mut()
+            {
+                deny.extend(hidden.iter().map(|p| Value::String(format!("Read(/{})", p.display()))));
+            }
+            crate::launch::merge(serde_json::from_str(SETTINGS).expect("SETTINGS is JSON"), fence).to_string()
+        }
         None => SETTINGS.into(),
     };
     a.extend(["--settings".into(), settings]);

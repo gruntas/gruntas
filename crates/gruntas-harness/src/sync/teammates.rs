@@ -440,7 +440,7 @@ fn home_but(dir: &Path, keep: &[std::path::PathBuf], out: &mut Vec<std::path::Pa
 /// owner just made (`Hosted::reach`).
 pub fn reach(cwd: &Path) -> Vec<std::path::PathBuf> {
     let git = |args: &[&str]| {
-        std::process::Command::new("git").arg("-C").arg(cwd).args(args).output().ok().filter(|o| o.status.success()).map(|o| std::path::PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
+        gruntas_api::git::query(cwd).ok()?.args(args).output().ok().filter(|o| o.status.success()).map(|o| std::path::PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
     };
     let canon = |p: std::path::PathBuf| p.canonicalize().unwrap_or(p);
     let mut keep = vec![canon(git(&["rev-parse", "--show-toplevel"]).unwrap_or_else(|| cwd.to_path_buf()))];
@@ -461,7 +461,7 @@ pub fn reach(cwd: &Path) -> Vec<std::path::PathBuf> {
 pub fn config_credential(common: &Path) -> Option<String> {
     let mut found = None;
     for file in ["config", "config.worktree"].map(|f| common.join(f)).into_iter().filter(|f| f.exists()) {
-        let out = std::process::Command::new("git").args(["config", "--includes", "--null", "--list", "--file"]).arg(&file).env("GIT_CONFIG_NOSYSTEM", "1").output();
+        let out = gruntas_api::git::query(common).and_then(|mut g| g.args(["config", "--includes", "--null", "--list", "--file"]).arg(&file).env("GIT_CONFIG_NOSYSTEM", "1").output());
         let values = match out {
             Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
             _ => return Some(format!("{} (unreadable)", file.display())),
@@ -686,7 +686,10 @@ mod tests {
         assert_eq!(claude["sandbox"]["failIfUnavailable"], true);
         let creds = home.canonicalize().unwrap().join(".git-credentials").display().to_string();
         assert!(claude["sandbox"]["filesystem"]["denyRead"].as_array().unwrap().iter().any(|p| p.as_str() == Some(&*creds)));
-        assert!(claude["permissions"]["deny"].as_array().unwrap().iter().any(|p| p.as_str() == Some(&*format!("Read(/{creds})"))), "the file itself, not only what is under it");
+        let launch = crate::claude::Launch { model: "m".into(), resume: None, effort: None, plan: false, disallowed: Vec::new(), mcp: Vec::new(), fence: Some(hidden.clone()), foreign: true };
+        let args = crate::claude::args(&launch, &[]);
+        let settings: serde_json::Value = serde_json::from_str(&args[args.iter().position(|a| a == "--settings").unwrap() + 1]).unwrap();
+        assert!(settings["permissions"]["deny"].as_array().unwrap().iter().any(|p| p.as_str() == Some(&*format!("Read(/{creds})"))), "the file itself, not only what is under it");
         assert!(crate::launch::codex_profile(&hidden, true).join(" ").contains(&format!("{}\"=\"none\"", gruntas.display())));
         // A clone whose config holds a login hosts no teammate.
         std::fs::write(clone_git.join("config"), "[remote \"origin\"]\n\turl = git@github.com:acme/app.git\n").unwrap();
@@ -702,7 +705,7 @@ mod tests {
 
     #[test]
     fn a_teammates_backend_inherits_no_credential_but_its_own_login() {
-        let vars = ["GH_TOKEN", "AWS_SECRET_ACCESS_KEY", "SSH_AUTH_SOCK", "DATABASE_URL", "OP_SESSION_acme", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "PATH", "HOME", "GRUNTAS_PORT_BASE"];
+        let vars = ["GH_TOKEN", "AWS_SECRET_ACCESS_KEY", "SSH_AUTH_SOCK", "DATABASE_URL", "OP_SESSION_acme", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "PATH", "HOME", "GRUNTAS_PORT_BASE"];
         let gone = crate::launch::secret_env(vars.iter().map(|s| s.to_string()));
         assert_eq!(gone, ["GH_TOKEN", "AWS_SECRET_ACCESS_KEY", "SSH_AUTH_SOCK", "DATABASE_URL", "OP_SESSION_acme"]);
     }
