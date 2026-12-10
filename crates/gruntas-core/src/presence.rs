@@ -118,7 +118,7 @@ pub struct Announcement {
 
 /// A shared machine's offer to teammates, as it announces it
 /// (`Announcement::teammates`).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Teammates {
     /// The machine's owner: their device list's root, in hex.
@@ -133,6 +133,37 @@ pub struct Teammates {
     /// Its teammate slots, in use and the cap.
     #[serde(default)]
     pub slots: Slots,
+    /// What each teammate's sessions here have spent, per shareable
+    /// instance (R-CLU-24): tokens and priced cost, never content. Sealed,
+    /// like the whole record, to the owner's devices, which is where the
+    /// owner's `gruntas machines` and the dashboard's cluster page read it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spend: Vec<TeammateSpend>,
+}
+
+/// One teammate's spend on one shareable instance of a shared machine
+/// (`Teammates::spend`, R-CLU-24): counts and a price, nothing a session
+/// said.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeammateSpend {
+    /// The teammate: their device list's root, in hex.
+    pub teammate: String,
+    /// What the people list calls them.
+    pub name: String,
+    /// The shareable instance their sessions ran on.
+    pub instance: String,
+    /// How many of their sessions ran on it.
+    pub sessions: u32,
+    /// Every metered token: input, output, reasoning and cache.
+    pub tokens: i64,
+    /// Output and reasoning: what a token cap would hold to its limit.
+    pub generated: i64,
+    /// The priced cost in USD; when `unpriced`, the part that has a price.
+    pub usd: f64,
+    /// Some of it has no price, so `usd` is a lower bound.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unpriced: bool,
 }
 
 /// A cluster, by its workspace and name (`default` or a named one).

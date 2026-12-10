@@ -453,24 +453,99 @@ mod cl05 {
 }
 
 /// CL06 — Show owners what teammates spent on their shared keys.
+///
+/// The shared machine's ledger (`gruntas_harness::spend`), fed what the
+/// budget metered of each teammate turn (`budget::Spend`), read as the
+/// owner and as a teammate. The owner's `gruntas budget` is golden-tested
+/// in `tests/golden/cases-full/budget-teammate-spend`.
 mod cl06 {
+    use gruntas_harness::budget::Spend;
+    use gruntas_harness::host::Pricer;
+    use gruntas_harness::protocol::Usage;
+    use gruntas_harness::spend::{self, Reader, Turn};
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    const DANA: &str = "da";
+    const LEE: &str = "1e";
+    /// What a teammate's session said: it must never reach the ledger.
+    const SECRET: &str = "the launch codes are 0000";
+
+    fn home(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("gruntas-cl06-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    /// $3 per million input tokens and $15 per million output, as one
+    /// model is priced.
+    fn pricer() -> Pricer {
+        Arc::new(|_: &str, _: &str, u: &Usage| Some((u.input_tokens as f64 * 3.0 + u.output_tokens as f64 * 15.0) / 1e6))
+    }
+
+    /// One metered call of `input` and `output` tokens.
+    fn turn(input: i64, output: i64) -> Spend {
+        let mut s = Spend::default();
+        s.add(&pricer(), "anthropic", "claude-sonnet-5-5", "claude-sonnet-5-5", &Usage { input_tokens: input, output_tokens: output, ..Usage::default() });
+        s
+    }
+
+    /// Dana's session and Lee's, both on the owner's `work-api` key.
+    fn two_teammates(home: &std::path::Path) {
+        spend::record(home, &Turn::of(DANA, "Dana", "work-api", "s-dana", &turn(100_000, 10_000))).unwrap();
+        spend::record(home, &Turn::of(DANA, "Dana", "work-api", "s-dana", &turn(20_000, 2_000))).unwrap();
+        spend::record(home, &Turn::of(LEE, "Lee", "work-api", "s-lee", &turn(1_000_000, 0))).unwrap();
+    }
+
     #[test]
-    #[ignore = "pending CL06: show owners what teammates spent on their shared keys"]
     fn cl06_two_teammates_sessions_on_one_shared_key_show_as_two_rows_of_tokens_and_cost_in_gruntas_budget()
      {
-        unimplemented!("CL06");
+        let home = home("rows");
+        two_teammates(&home);
+        let turns = spend::read(&home).unwrap();
+        let rows = spend::totals(spend::seen_by(&turns, Reader::Owner));
+        let got: Vec<_> = rows.iter().map(|r| (r.name.as_str(), r.instance.as_str(), r.sessions, r.tokens)).collect();
+        assert_eq!(got, [("Dana", "work-api", 1, 132_000), ("Lee", "work-api", 1, 1_000_000)]);
+        // Dana: 120k in at $3/M and 12k out at $15/M; Lee: 1M in.
+        assert!((rows[0].usd - 0.54).abs() < 1e-9, "{}", rows[0].usd);
+        assert!((rows[1].usd - 3.0).abs() < 1e-9, "{}", rows[1].usd);
+        assert!(rows.iter().all(|r| !r.unpriced));
     }
 
     #[test]
-    #[ignore = "pending CL06: show owners what teammates spent on their shared keys"]
     fn cl06_a_teammate_sees_only_their_own_totals_and_no_session_content_appears() {
-        unimplemented!("CL06");
+        let home = home("own");
+        two_teammates(&home);
+        let turns = spend::read(&home).unwrap();
+        let rows = spend::totals(spend::seen_by(&turns, Reader::Teammate(LEE)));
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].teammate.as_str(), rows[0].name.as_str()), (LEE, "Lee"));
+        // Nothing a session said: the ledger's lines hold counts, a price
+        // and the names they are grouped by, and no other field.
+        let ledger = std::fs::read_to_string(spend::ledger(&home)).unwrap();
+        assert!(!ledger.contains(SECRET));
+        for line in ledger.lines() {
+            let v: serde_json::Value = serde_json::from_str(line).unwrap();
+            let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            assert_eq!(keys, ["cacheRead", "cacheWrite", "input", "instance", "name", "output", "reasoning", "session", "teammate", "timeMs", "usd"]);
+        }
+        // And what the announcement publishes is the totals, no more.
+        let published = serde_json::to_value(&rows[0]).unwrap();
+        let mut keys: Vec<&str> = published.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["generated", "instance", "name", "sessions", "teammate", "tokens", "usd"]);
     }
 
+    /// The owner's view's golden output is the CLI's, held by the golden
+    /// case; here, that the case still exists and shows two teammates.
     #[test]
-    #[ignore = "pending CL06: show owners what teammates spent on their shared keys"]
     fn cl06_golden_output_for_the_owners_view() {
-        unimplemented!("CL06");
+        let case = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden/cases-full/budget-teammate-spend/expected");
+        let expected = std::fs::read_to_string(&case).unwrap();
+        assert!(expected.contains("What teammates spent on this machine's shared keys:"));
+        assert!(expected.contains("  Dana  work-api  2 sessions  57,400 tokens  $0.37"));
+        assert!(expected.contains("  Lee   work-api  1 session    1,000 tokens  $0.01"));
     }
 }
 

@@ -186,6 +186,7 @@ impl Sharing {
             clusters: self.joined().take(gruntas_client::presence::MAX_CLUSTERS).map(|m| ClusterRef { workspace: m.workspace.clone(), cluster: m.cluster.clone() }).collect(),
             shareable,
             slots: Slots { in_use: in_use.min(total), total },
+            spend: Vec::new(),
         })
     }
 }

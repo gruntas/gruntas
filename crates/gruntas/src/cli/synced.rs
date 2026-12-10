@@ -278,7 +278,8 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
                 json!({"device": h.device, "name": h.name, "os": h.os, "thisMachine": h.this_machine, "hosting": h.hosting, "online": online, "direct": h.direct(), "sessions": h.sessions, "dnsName": dns, "addresses": ips,
                     "announced": a.is_some(), "lastSeen": a.map(|a| &a.updated_at), "version": a.map(|a| &a.announcement.version), "instances": instances, "directories": a.map(|a| &a.announcement.directories[..]).unwrap_or_default(),
                     "capacity": a.and_then(|a| a.announcement.capacity.as_ref()), "repositories": a.map(|a| &a.announcement.repositories[..]).unwrap_or_default(), "accepting": a.is_some_and(|a| a.announcement.accepting),
-                    "notAcceptingReason": a.and_then(|a| a.announcement.not_accepting()).map(|r| r.code()), "here": ready})
+                    "notAcceptingReason": a.and_then(|a| a.announcement.not_accepting()).map(|r| r.code()), "here": ready,
+                    "teammateSpend": a.and_then(|a| a.announcement.teammates.as_ref()).map(|t| &t.spend[..]).unwrap_or_default()})
             })
             .collect();
         return ctx.emit(&json!({"machines": rows, "repository": here.as_ref().map(|(origin, _)| origin), "tailscale": status.is_some(), "unopened": unopened, "recoveryReminder": super::recovery::reminder_due(&k.chain)}).to_string());
@@ -378,6 +379,11 @@ fn announced_lines(a: &gruntas_harness::sync::hosts::Announced, now: jiff::Times
             dirs.push("…".into());
         }
         out.push(format!("directories: {}", dirs.join(", ")));
+    }
+    // R-CLU-24: who used its shared keys and how much — this is the
+    // owner's view, as only the owner's devices open the announcement.
+    if let Some(t) = &r.teammates {
+        out.extend(t.spend.iter().map(super::spend::line));
     }
     out
 }

@@ -418,6 +418,9 @@ pub fn fit(a: &mut Announcement) {
     a.sessions.drain(..over);
     a.repositories.retain(|r| clean(&r.directory) && clean(&r.origin));
     a.repositories.truncate(MAX_REPOSITORIES);
+    if let Some(t) = &mut a.teammates {
+        t.spend.retain(|s| clean(&s.teammate) && clean(&s.name) && clean(&s.instance));
+    }
     let size = |a: &Announcement| serde_json::to_vec(a).map_or(usize::MAX, |j| j.len());
     while size(a) > MAX_JSON {
         let dropped = if let Some(i) = a.instances.iter_mut().filter(|i| !i.models.is_empty()).max_by_key(|i| i.models.len()) {
@@ -426,6 +429,11 @@ pub fn fit(a: &mut Announcement) {
             true
         } else if !a.sessions.is_empty() {
             a.sessions.remove(0);
+            true
+        } else if let Some(t) = a.teammates.as_mut().filter(|t| !t.spend.is_empty()) {
+            // The smallest bill goes first: the owner most needs the largest.
+            let least = t.spend.iter().enumerate().min_by(|x, y| x.1.usd.total_cmp(&y.1.usd)).map_or(0, |(i, _)| i);
+            t.spend.remove(least);
             true
         } else {
             a.repositories.pop().is_some() || a.capacity.take().is_some()
@@ -566,6 +574,9 @@ struct Ticks {
     shareable: Vec<String>,
     /// The build and agent slot pools, read with the instances.
     pools: Option<(crate::slots::Pool, crate::slots::Pool)>,
+    /// What teammates spent here (R-CLU-24), read from the ledger with
+    /// the instances, and published while the machine is shared.
+    spend: Vec<presence::TeammateSpend>,
     /// No call until then: the workspace has no paid plan.
     paused: Option<Instant>,
     daemon: Option<Daemon>,
@@ -599,7 +610,7 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     // The commands sent this machine, taken over the registry's feed as
     // they are sent (D20); its own thread, ending with this one.
     super::feed::spawn(c.clone(), stopping.clone(), live.clone(), commands.clone());
-    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), shareable: Vec::new(), pools: None, paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), live };
+    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), shareable: Vec::new(), pools: None, spend: Vec::new(), paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), live };
     let mut last: Option<Announcer> = None;
     // The status board (R-STA-5) is checked every `boards::POLL` between
     // refreshes, and owed with each.
@@ -693,6 +704,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         t.instances = instances(&registry, &reports, (o.catalog)().as_deref());
         t.shareable = registry.instances.values().filter(|i| super::sharing::shareable(i).is_ok()).map(|i| i.name.clone()).collect();
         t.pools = Some(pools_of(&registry));
+        t.spend = c.gruntas_home.as_deref().and_then(|home| crate::spend::read(home).ok()).map(|turns| crate::spend::totals(&turns)).unwrap_or_default();
     }
     let Some(me) = a.chain.devices().iter().find(|d| d.id() == a.device) else {
         return refused(c, o, t, "device_revoked", "this device is not on your device list");
@@ -710,6 +722,9 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     t.load.record(jiff::Timestamp::now(), in_use, total);
     fill(&mut record, &policy, capacity, (o.on_battery)());
     record.teammates = c.gruntas_home.as_deref().and_then(|home| teammates_offer(home, &a.chain.root(), &record, &t.shareable));
+    if let Some(shared) = record.teammates.as_mut() {
+        shared.spend = t.spend.clone();
+    }
     fit(&mut record);
     // Told to stop while it gathered: nothing more is put, so the stop's
     // take-down is the last word.

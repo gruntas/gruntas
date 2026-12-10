@@ -605,6 +605,8 @@ pub fn catalog(version: &str) -> Catalog {
     c.commands.push(Command { subcommands: machines_subcommands(), ..cmd("machines", "", "Your machines, and what each can take") });
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(cmd("hosts", "gruntas hosts", "The same as gruntas machines"));
+    #[cfg(feature = "harness")]
+    c.commands.push(cmd("budget", "gruntas budget", "What teammates spent on this machine's shared keys"));
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(cluster_command());
     #[cfg(all(feature = "harness", unix))]

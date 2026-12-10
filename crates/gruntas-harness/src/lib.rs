@@ -124,6 +124,7 @@ pub mod relay;
 pub mod sandbox;
 pub mod schema;
 pub mod slots;
+pub mod spend;
 pub mod steer;
 #[cfg(unix)]
 pub mod sync;
