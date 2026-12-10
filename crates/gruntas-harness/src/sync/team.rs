@@ -35,9 +35,10 @@ pub fn in_cluster(l: &PeopleList, root: &[u8; 32], cluster: &str) -> bool {
 /// The devices a machine of `owner` in `clusters` (of `l`'s workspace)
 /// seals its teammates' copy to: every device but a recovery kit of each
 /// other person in one of those clusters, from their device list as the
-/// registry serves it, verified and held to the root the list pins. A
-/// person whose list does not verify gets none.
-pub fn recipients(api: &Client, l: &PeopleList, owner: &[u8; 32], clusters: &[ClusterRef]) -> Vec<DevicePublic> {
+/// registry serves it, verified and held to the root the list pins, its
+/// floor for them, and the newest head of theirs this machine (`home`) has
+/// verified. A person whose list does not verify gets none.
+pub fn recipients(api: &Client, home: &std::path::Path, l: &PeopleList, owner: &[u8; 32], clusters: &[ClusterRef]) -> Vec<DevicePublic> {
     let ws = l.workspace();
     let mut to = Vec::new();
     for p in l.people() {
@@ -48,7 +49,7 @@ pub fn recipients(api: &Client, l: &PeopleList, owner: &[u8; 32], clusters: &[Cl
         }
         // Never a cut below the list's floor for them: it could bring back a
         // device they removed since (as `teammate::member` holds requests).
-        let Some(chain) = people::member_chain(api, ws, &p.user).filter(|c| c.root() == p.root && c.head().seq >= p.device_seq) else { continue };
+        let Some(chain) = people::member_chain(api, ws, &p.user).filter(|c| c.root() == p.root && c.head().seq >= p.device_seq && super::teammates::seen_head(home, c).is_ok()) else { continue };
         to.extend(chain.devices().iter().filter(|d| d.kind != Kind::Recovery).map(|d| d.device));
     }
     to.truncate(gruntas_client::e2e::MAX_DEVICE_RECIPIENTS);

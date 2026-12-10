@@ -475,8 +475,10 @@ fn machine_now(c: &Config, a: &Announcer, ws: &str, user: Option<&str>) -> Optio
         }
     };
     // A registry that doesn't answer still has the machine look at its
-    // teammates: the list then can't be read, which stops their running
-    // turns at the window (`Revocations::observe`) and admits no one.
+    // teammates. The user id only opens the person's sealed pins: with
+    // this machine's own pin the list reads as before, and without one it
+    // can't be read, which stops teammates' running turns at the window
+    // (`Revocations::observe`) until a sweep reads it again.
     let me_user = a.api.verify_key().map(|k| k.user_id).unwrap_or_default();
     let (accepting, on_battery) = ((c.policy)().is_ok_and(|p| p.on && p.accepting), (o.on_battery)());
     let (registry, reports) = (o.instances)();

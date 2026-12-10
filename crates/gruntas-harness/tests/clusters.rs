@@ -1213,7 +1213,7 @@ mod cl04 {
         // to the devices of the people in it with Maya: Dana's laptop.
         let l = w.list();
         let clusters = vec![ClusterRef { workspace: w.ws.clone(), cluster: "default".into() }];
-        let to = team::recipients(&w.maya.d.api, &l, &w.maya.chain.root(), &clusters);
+        let to = team::recipients(&w.maya.d.api, &w.maya.d.home, &l, &w.maya.chain.root(), &clusters);
         assert_eq!(to.iter().map(|d| d.id()).collect::<Vec<_>>(), vec![w.dana.d.device.id()], "sealed to Dana's laptop alone");
         let capacity = Capacity { cores: 8, load_1m: 0.5, free_memory: 16 << 30, build_slots: Slots { in_use: 0, total: 4 }, agent_slots: Slots { in_use: 0, total: 4 } };
         let offer = Teammates { owner: hex(&w.maya.chain.root()), clusters, shareable: vec!["work-api".into()], slots: Slots { in_use: 0, total: 2 }, spend: Vec::new(), people_list_at: now };
@@ -1862,7 +1862,7 @@ mod cl07 {
             let l = self.desk_list().expect("the desk pins the list");
             let mut copy = a.for_teammates(jiff::Timestamp::now().as_second() as u64).expect("the desk offers teammates something");
             edit(&mut copy);
-            let to = team::recipients(&d.api, &l, &self.maya.chain.root(), &copy.teammates.as_ref().unwrap().clusters);
+            let to = team::recipients(&d.api, &d.home, &l, &self.maya.chain.root(), &copy.teammates.as_ref().unwrap().clusters);
             team::publish(&d.api, &self.ws, &copy, &d.device.id(), &d.signing, &to, 60).unwrap();
             to.iter().map(|x| x.id()).collect()
         }
@@ -2280,42 +2280,77 @@ mod cl07 {
         }
     }
 
+    /// `who` adds a machine to their device list from their first device:
+    /// their list's head moves past the people list's floor for them.
+    fn grow(who: &Who, name: &str) {
+        let (d, sk) = (DeviceKey::generate(), SigningKey::generate());
+        let first = &who.devices[0];
+        let subject = Subject { kind: Kind::Device, name: name.into(), os: "linux".into(), device: d.public(), signing: sk.public() };
+        let (_, added) = who.chain.batch(who.keys.newest(), vec![DeviceChange::Add(subject)], first.device.id(), &first.signing, T + 50).unwrap();
+        let entries = added.entries.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect();
+        first.api.append_device_list(&ListPost { entries, links: Vec::new(), wraps: vec![(d.id().to_string(), hex(&added.newest.wrap_to(&d.public()).unwrap()))], start_over: false }).unwrap();
+    }
+
+    /// The stand-in serves `user`'s device list to co-members cut to its
+    /// first `keep` entries.
+    fn cut(url: &str, user: &str, keep: usize) {
+        let addr = url.trim_start_matches("http://").trim_end_matches("/v1");
+        let mut conn = std::net::TcpStream::connect(addr).unwrap();
+        write!(conn, "POST /_people_list/cut_device_list?user={user}&keep={keep} HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        conn.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    }
+
     /// A registry serving a teammate's device list cut short — to bring
     /// back a device they removed since — gets nothing sealed to it: the
     /// delegator holds the owner's list to the people list's floor for them
     /// and to the newest head it has verified, as the shared machine does.
+    /// Each list here grows past its floor first, so a cut to the floor
+    /// passes the floor and only the newest head verified catches it.
     #[test]
     fn cl07_the_stand_in_cutting_an_owners_device_list_gets_nothing_sealed_to_it() {
         let w = world("cut", "");
-        w.publish_desk(|_| {});
+        let floor = |who: &Who| w.desk_list().unwrap().person(&who.chain.root()).unwrap().device_seq;
+        assert_eq!((floor(&w.maya), floor(&w.dana)), (1, 1));
+        grow(&w.maya, "pad");
+        grow(&w.dana, "tab");
+        // The desk seals its copy to Dana's devices on her list as it is
+        // now (seq 2), and Dana's laptop places on the desk from Maya's.
+        let to = w.publish_desk(|_| {});
+        assert_eq!(to.len(), 3, "laptop, rig and tab");
         let (f, all, choice) = w.place(0, Some(&HostPin::parse("cluster:default").unwrap()), true);
         let Pick::There(at) = choice.unwrap().picks[0] else { panic!("not placed") };
         let desk = all[at].clone();
-        let heads: serde_json::Value = serde_json::from_slice(&std::fs::read(w.dana.devices[0].home.join("teammates/heads.json")).unwrap()).unwrap();
-        assert_eq!(heads[hex(&w.maya.chain.root())], serde_json::json!(w.maya.chain.head().seq), "the laptop keeps the head of Maya's list it verified");
-        // The registry serves Maya's list as it was before the mini.
-        let addr = w.url.trim_start_matches("http://").trim_end_matches("/v1");
-        let mut conn = std::net::TcpStream::connect(addr).unwrap();
-        write!(conn, "POST /_people_list/cut_device_list?user={}&keep=1 HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", w.maya.user).unwrap();
-        let mut answer = String::new();
-        conn.read_to_string(&mut answer).unwrap();
-        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
-        assert_eq!(people::member_chain(&w.dana.devices[0].api, &w.ws, &w.maya.user).unwrap().head().seq, 0, "it verifies from entry 0");
-        // No copy of Maya's machines is taken, on either of Dana's machines…
-        for i in 0..2 {
-            let (_, theirs) = w.dana.fleet(&w.url, i).team(&w.root);
-            assert!(theirs.is_empty(), "Dana's device {i}: {theirs:?}");
-        }
+        let seen = |home: &Path, who: &Who| serde_json::from_slice::<serde_json::Value>(&std::fs::read(home.join("teammates/heads.json")).unwrap()).unwrap()[hex(&who.chain.root())].clone();
+        assert_eq!(seen(&w.dana.devices[0].home, &w.maya), serde_json::json!(2), "the laptop keeps the head of Maya's list it verified");
+        assert_eq!(seen(&w.maya.devices[0].home, &w.dana), serde_json::json!(2), "the desk keeps Dana's");
+
+        // The registry serves each list as it was before its newest device:
+        // at the floor, still from entry 0, and below the head seen.
+        cut(&w.url, &w.maya.user, 2);
+        cut(&w.url, &w.dana.user, 2);
+        assert_eq!(people::member_chain(&w.dana.devices[0].api, &w.ws, &w.maya.user).unwrap().head().seq, 1, "it verifies from entry 0");
+        // No copy of Maya's machines is taken on the laptop, which saw the
+        // newer list…
+        let (_, theirs) = w.dana.fleet(&w.url, 0).team(&w.root);
+        assert!(theirs.is_empty(), "{theirs:?}");
         // …nothing is sealed to the desk on it…
         let refused = f.send_teammate_run(&desk, &task(&w.dana.devices[0], &desk_now(T + 100)), Duration::from_secs(1)).unwrap_err();
         assert!(refused.contains("as the people list has it"), "{refused}");
         // …and the desk seals its copy to none of Dana's devices on a cut
         // of hers.
-        let dana_cut = format!("POST /_people_list/cut_device_list?user={}&keep=1 HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", w.dana.user);
-        let mut conn = std::net::TcpStream::connect(addr).unwrap();
-        conn.write_all(dana_cut.as_bytes()).unwrap();
-        conn.read_to_string(&mut String::new()).unwrap();
         let l = w.desk_list().unwrap();
-        assert!(team::recipients(&w.maya.devices[0].api, &l, &w.maya.chain.root(), &[ClusterRef { workspace: w.ws.clone(), cluster: "default".into() }]).is_empty());
+        assert!(team::recipients(&w.maya.devices[0].api, &w.maya.devices[0].home, &l, &w.maya.chain.root(), &[ClusterRef { workspace: w.ws.clone(), cluster: "default".into() }]).is_empty());
+        // Below the floor even a reader that never saw the newer list
+        // refuses it: the rig, with no heads of its own yet.
+        cut(&w.url, &w.maya.user, 1);
+        let (_, theirs) = w.dana.fleet(&w.url, 1).team(&w.root);
+        assert!(theirs.is_empty(), "{theirs:?}");
+        // Served whole again, it is taken.
+        cut(&w.url, &w.maya.user, 3);
+        cut(&w.url, &w.dana.user, 3);
+        let (_, theirs) = w.dana.fleet(&w.url, 0).team(&w.root);
+        assert_eq!(theirs.len(), 1);
     }
 }
