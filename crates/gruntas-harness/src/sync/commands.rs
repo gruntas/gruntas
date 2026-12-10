@@ -331,6 +331,11 @@ fn teammate(me: &Arc<Commands>, c: &Arc<Config>, a: &Announcer, host: &str, d: D
             send(me, &id, sealed, a.api.clone());
             return;
         }
+        // A bounded number at once: the rest are delivered again.
+        if TEAMMATE_THREADS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= MOST_TEAMMATE_THREADS {
+            TEAMMATE_THREADS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            return;
+        }
         s.working.insert(id.clone());
     }
     let (me2, c2, api, host, id2) = (me.clone(), c.clone(), a.api.clone(), host.to_string(), id.clone());
@@ -357,11 +362,17 @@ fn teammate(me: &Arc<Commands>, c: &Arc<Config>, a: &Announcer, host: &str, d: D
                 s.working.remove(&id2);
             }
         }
+        TEAMMATE_THREADS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     });
     if spawned.is_err() {
+        TEAMMATE_THREADS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         me.lock().working.remove(&id);
     }
 }
+
+/// Teammates' commands worked on now, and the most at once.
+static TEAMMATE_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+const MOST_TEAMMATE_THREADS: usize = 8;
 
 /// The revocations this host keeps (R-CLU-15), across its commands.
 fn revocations() -> &'static Mutex<gruntas_client::teammate::Revocations> {
@@ -398,9 +409,8 @@ fn teammate_answer(c: &Config, a: &Announcer, host: &str, d: &DeliveredCommand) 
     let now = super::teammates::Now { now: jiff::Timestamp::now().as_second().max(0) as u64, accepting, on_battery, instances, agent_slots: u32::try_from(agent_slots).unwrap_or(u32::MAX), in_use: 0, frozen, ended };
     let h = super::teammates::Host { api, home, sessions: &c.sessions, device: &device, signing: &signing, chain, keys, user: &me.user_id, name: host, owner: "its owner" };
     let sender = |ws: &str, user: &str| super::people::member_chain(api, ws, user);
-    let deliver = |session: &str, s: super::god::inbox::Steer| super::god::deliver(c, session, &s);
-    let mut r = revocations().lock().unwrap_or_else(|e| e.into_inner());
-    super::teammates::answer(&h, d, &now, &mut r, &sender, &deliver)
+    let deliver = |session: &str, s: super::god::inbox::Steer| super::god::deliver_any(c, session, &s);
+    super::teammates::answer(&h, d, &now, revocations(), &sender, &deliver)
 }
 
 /// What this host's daemon, whose socket is `socket`, knows of `session`

@@ -696,6 +696,7 @@ mod cl04 {
     use gruntas_harness::sync::sharing::Sharing;
     use gruntas_harness::sync::teammates::{self, Host, Hosted, Now};
     use std::cell::RefCell;
+    use std::sync::Mutex;
     use std::net::TcpListener;
     use std::path::PathBuf;
     use std::time::Duration;
@@ -837,7 +838,7 @@ mod cl04 {
         /// `who` sends `req` to the desk over the link, through the
         /// stand-in; the desk answers it at `now`; `who` opens the answer.
         /// None when the desk does not answer.
-        fn ask(&self, who: &Who, req: &Request, now: &Now, revocations: &mut Revocations, deliver: teammates::Deliver<'_>) -> Option<HostAnswer> {
+        fn ask(&self, who: &Who, req: &Request, now: &Now, revocations: &Mutex<Revocations>, deliver: teammates::Deliver<'_>) -> Option<HostAnswer> {
             // Dana's side: the desk's key from Maya's device list, whose
             // root her pinned people list holds for Maya.
             let maya = people::member_chain(&who.d.api, &self.ws, &self.maya.user).unwrap();
@@ -864,14 +865,14 @@ mod cl04 {
         }
 
         /// The desk answers `d` and sends the answer.
-        fn answer(&self, d: &DeliveredCommand, now: &Now, revocations: &mut Revocations, deliver: teammates::Deliver<'_>) -> Option<HostAnswer> {
+        fn answer(&self, d: &DeliveredCommand, now: &Now, revocations: &Mutex<Revocations>, deliver: teammates::Deliver<'_>) -> Option<HostAnswer> {
             let (answer, sealed) = self.judge(d, now, revocations, deliver)?;
             self.maya.d.api.answer_host_command(&d.id, &sealed).unwrap();
             Some(answer)
         }
 
         /// What the desk makes of `d`, as a hostile registry delivers it.
-        fn judge(&self, d: &DeliveredCommand, now: &Now, revocations: &mut Revocations, deliver: teammates::Deliver<'_>) -> Option<(HostAnswer, Vec<u8>)> {
+        fn judge(&self, d: &DeliveredCommand, now: &Now, revocations: &Mutex<Revocations>, deliver: teammates::Deliver<'_>) -> Option<(HostAnswer, Vec<u8>)> {
             let api = &self.maya.d.api;
             let sender = |ws: &str, user: &str| people::member_chain(api, ws, user);
             teammates::answer(&self.host(), d, now, revocations, &sender, deliver)
@@ -918,7 +919,7 @@ mod cl04 {
         let named = w.list().person(&w.dana.chain.root()).unwrap().name.clone();
         assert_eq!((admitted.instance.as_str(), admitted.name.as_str(), admitted.root), ("work-api", named.as_str(), w.dana.chain.root()));
         // Over the link, through the stand-in, end to end.
-        let answer = w.ask(&w.dana, &Request::Run(Box::new(task.clone())), &now, &mut Revocations::default(), &nobody).unwrap();
+        let answer = w.ask(&w.dana, &Request::Run(Box::new(task.clone())), &now, &Mutex::default(), &nobody).unwrap();
         assert_eq!(code(&answer), teammates::PENDING, "{answer:?}");
         assert!(message(&answer).contains("work-api"), "{answer:?}");
 
@@ -1005,7 +1006,7 @@ mod cl04 {
 
         // Over the link, a refusal reaches Dana with its reason, and
         // nothing started: the desk hosts no session.
-        let answer = w.ask(&w.dana, &Request::Run(Box::new(task)), &full, &mut Revocations::default(), &nobody).unwrap();
+        let answer = w.ask(&w.dana, &Request::Run(Box::new(task)), &full, &Mutex::default(), &nobody).unwrap();
         assert_eq!(code(&answer), "teammate_slots_full");
         assert_eq!(std::fs::read_dir(&w.sessions).unwrap().count(), 0, "refused before a session starts");
     }
@@ -1016,7 +1017,7 @@ mod cl04 {
         let now = desk_now(T + 100);
         // Eve is a member by the registry's word, and not on the list.
         let (task, _) = run(&w.eve, &w.ws, "claude");
-        let answer = w.ask(&w.eve, &Request::Run(Box::new(task)), &now, &mut Revocations::default(), &nobody).unwrap();
+        let answer = w.ask(&w.eve, &Request::Run(Box::new(task)), &now, &Mutex::default(), &nobody).unwrap();
         assert_eq!(code(&answer), "not_on_people_list", "{answer:?}");
 
         let maya = people::member_chain(&w.eve.d.api, &w.ws, &w.maya.user).unwrap();
@@ -1030,19 +1031,48 @@ mod cl04 {
         };
         // The registry says Eve's device's request is Dana's: Eve's device
         // is not on Dana's list, so it does not open and is not answered.
-        assert_eq!(w.judge(&forged(&w.eve, &w.dana.user), &now, &mut Revocations::default(), &nobody), None);
+        assert_eq!(w.judge(&forged(&w.eve, &w.dana.user), &now, &Mutex::default(), &nobody), None);
         // The registry names Dana's genuine request as Eve's: Dana's device
         // is not on Eve's list either.
-        assert_eq!(w.judge(&forged(&w.dana, &w.eve.user), &now, &mut Revocations::default(), &nobody), None);
+        assert_eq!(w.judge(&forged(&w.dana, &w.eve.user), &now, &Mutex::default(), &nobody), None);
         // Bytes moved to another workspace, or given another sender, do not open.
         let mut moved = forged(&w.dana, &w.dana.user);
         moved.workspace = "another".into();
-        assert_eq!(w.judge(&moved, &now, &mut Revocations::default(), &nobody), None);
+        assert_eq!(w.judge(&moved, &now, &Mutex::default(), &nobody), None);
         let mut relabelled = forged(&w.dana, &w.dana.user);
         relabelled.from = w.eve.d.device.id().to_string();
-        assert_eq!(w.judge(&relabelled, &now, &mut Revocations::default(), &nobody), None);
+        assert_eq!(w.judge(&relabelled, &now, &Mutex::default(), &nobody), None);
+        // Held back past the time Dana stopped waiting: refused, not run.
+        let (mut late, _) = run(&w.dana, &w.ws, "claude");
+        late.not_after_ms = i64::try_from(T).unwrap() * 1000;
+        assert_eq!(code(&w.ask(&w.dana, &Request::Run(Box::new(late)), &now, &Mutex::default(), &nobody).unwrap()), "bad_request");
+        let late_steer = Request::Interrupt { session: "00000001-0000-7000-8000-000000000000".into(), not_after_ms: 0 };
+        assert_eq!(code(&w.ask(&w.dana, &late_steer, &now, &Mutex::default(), &nobody).unwrap()), "bad_request");
+        // A task naming another workspace than the one it came under.
+        let (mut elsewhere, _) = run(&w.dana, &w.ws, "claude");
+        elsewhere.workspace = "another".into();
+        assert_eq!(code(&w.ask(&w.dana, &Request::Run(Box::new(elsewhere)), &now, &Mutex::default(), &nobody).unwrap()), "bad_request");
+        // A cut of Dana's device list older than the people list's floor
+        // for her, or than one the desk has verified, is refused.
+        let l = w.list();
+        let mut floor = l.person(&w.dana.chain.root()).unwrap().clone();
+        floor.device_seq += 1;
+        assert!(floor.device_seq > w.dana.chain.head().seq);
+        let dana = people::member_chain(&w.maya.d.api, &w.ws, &w.dana.user).unwrap();
+        let sharing = Sharing::load(&w.maya.d.home).unwrap();
+        let read = teammates::read(Some(l.clone()), &sharing, &w.ws, &now);
+        let host = w.host();
+        let m = read.machine(&host, &w.ws, &now);
+        assert!(teammate::member(&m, &Asker { chain: &dana, user: &w.dana.user }).is_ok());
+        let heads = w.maya.d.home.join("teammates/heads.json");
+        let held: serde_json::Value = serde_json::from_slice(&std::fs::read(&heads).unwrap()).unwrap();
+        assert_eq!(held[hex(&w.dana.chain.root())], serde_json::json!(w.dana.chain.head().seq), "the desk keeps the head it verified");
+        std::fs::write(&heads, serde_json::json!({ hex(&w.dana.chain.root()): w.dana.chain.head().seq + 1 }).to_string()).unwrap();
+        assert_eq!(w.judge(&forged(&w.dana, &w.dana.user), &now, &Mutex::default(), &nobody), None, "an older cut than the desk saw is not answered");
+        std::fs::remove_file(&heads).unwrap();
+
         // Untouched, the same request is admitted as far as hosting.
-        let genuine = w.judge(&forged(&w.dana, &w.dana.user), &now, &mut Revocations::default(), &nobody).unwrap().0;
+        let genuine = w.judge(&forged(&w.dana, &w.dana.user), &now, &Mutex::default(), &nobody).unwrap().0;
         assert_eq!(code(&genuine), teammates::PENDING);
     }
 
@@ -1064,19 +1094,19 @@ mod cl04 {
         for setting in ["children", "attended", "any"] {
             std::fs::write(w.maya.d.home.join("config.json"), format!(r#"{{"steer":"{setting}"}}"#)).unwrap();
             reached.borrow_mut().clear();
-            let mut r = Revocations::default();
-            let message = |s: &str| Request::Message { session: s.into(), text: "use the staging db".into() };
-            let interrupt = |s: &str| Request::Interrupt { session: s.into() };
-            assert_eq!(w.ask(&w.dana, &message(&hers), &now, &mut r, &deliver), Some(HostAnswer::Delivered { session: hers.clone() }), "{setting}");
-            assert_eq!(w.ask(&w.dana, &interrupt(&hers), &now, &mut r, &deliver), Some(HostAnswer::Delivered { session: hers.clone() }), "{setting}");
+            let r = Mutex::default();
+            let message = |s: &str| Request::Message { session: s.into(), text: "use the staging db".into(), not_after_ms: i64::MAX };
+            let interrupt = |s: &str| Request::Interrupt { session: s.into(), not_after_ms: i64::MAX };
+            assert_eq!(w.ask(&w.dana, &message(&hers), &now, &r, &deliver), Some(HostAnswer::Delivered { session: hers.clone() }), "{setting}");
+            assert_eq!(w.ask(&w.dana, &interrupt(&hers), &now, &r, &deliver), Some(HostAnswer::Delivered { session: hers.clone() }), "{setting}");
             for other in [&lees, &owners] {
                 for req in [message(other), interrupt(other)] {
-                    let a = w.ask(&w.dana, &req, &now, &mut r, &deliver).unwrap();
+                    let a = w.ask(&w.dana, &req, &now, &r, &deliver).unwrap();
                     assert_eq!(code(&a), "not_your_session", "{setting}: {a:?}");
                 }
             }
             // Eve, not on the list, reaches nothing, her own or not.
-            assert_eq!(code(&w.ask(&w.eve, &message(&hers), &now, &mut r, &deliver).unwrap()), "not_on_people_list");
+            assert_eq!(code(&w.ask(&w.eve, &message(&hers), &now, &r, &deliver).unwrap()), "not_on_people_list");
             assert_eq!(*reached.borrow(), vec![hers.clone(), hers.clone()], "{setting}: only Dana's own session was reached");
         }
         // The owner's own devices reach no teammate's session there.
@@ -1096,15 +1126,15 @@ mod cl04 {
         let interrupt = |s: &str| stopped.borrow_mut().push(s.to_string());
         let sharing = Sharing::load(&w.maya.d.home).unwrap();
         let h = w.host();
-        let sweep = |r: &mut Revocations, list: PeopleList, now: &Now| {
+        let sweep = |r: &Mutex<Revocations>, list: PeopleList, now: &Now| {
             let read = teammates::read(Some(list), &sharing, &w.ws, now);
-            teammates::stop_due(&read.machine(&h, &w.ws, now), r, &running, &interrupt)
+            teammates::stop_due(&read.machine(&h, &w.ws, now), &mut r.lock().unwrap(), &running, &interrupt)
         };
 
         // On the list: nothing is stopped, however long the turn runs.
-        let mut r = Revocations::default();
-        assert!(sweep(&mut r, w.list(), &desk_now(T + 100)).is_empty());
-        assert!(sweep(&mut r, w.list(), &desk_now(T + 100 + 3600)).is_empty());
+        let r = Mutex::default();
+        assert!(sweep(&r, w.list(), &desk_now(T + 100)).is_empty());
+        assert!(sweep(&r, w.list(), &desk_now(T + 100 + 3600)).is_empty());
 
         // Maya removes Dana from the people list at T + 200.
         let before = w.list();
@@ -1113,19 +1143,19 @@ mod cl04 {
         let list = w.list();
         assert!(list.person(&w.dana.chain.root()).is_none());
         let now = desk_now(removed_at);
-        assert!(sweep(&mut r, list.clone(), &now).is_empty(), "seen removed now: the window starts");
-        assert_eq!(r.since(&w.dana.chain.root()), Some(removed_at));
+        assert!(sweep(&r, list.clone(), &now).is_empty(), "seen removed now: the window starts");
+        assert_eq!(r.lock().unwrap().since(&w.dana.chain.root()), Some(removed_at));
 
         // No new turn of hers starts, nor does she reach the running one.
         let (task, _) = run(&w.dana, &w.ws, "claude");
-        assert_eq!(code(&w.ask(&w.dana, &Request::Run(Box::new(task)), &now, &mut r, &nobody).unwrap()), "not_on_people_list");
-        assert_eq!(code(&w.ask(&w.dana, &Request::Message { session: session.clone(), text: "go on".into() }, &now, &mut r, &nobody).unwrap()), "not_on_people_list");
+        assert_eq!(code(&w.ask(&w.dana, &Request::Run(Box::new(task)), &now, &r, &nobody).unwrap()), "not_on_people_list");
+        assert_eq!(code(&w.ask(&w.dana, &Request::Message { session: session.clone(), text: "go on".into(), not_after_ms: i64::MAX }, &now, &r, &nobody).unwrap()), "not_on_people_list");
 
         // A minute short of the window the turn runs on; at it, it is
         // stopped, and the log says so.
-        assert!(sweep(&mut r, list.clone(), &desk_now(removed_at + 599)).is_empty());
+        assert!(sweep(&r, list.clone(), &desk_now(removed_at + 599)).is_empty());
         assert!(stopped.borrow().is_empty());
-        let said = sweep(&mut r, list.clone(), &desk_now(removed_at + 600));
+        let said = sweep(&r, list.clone(), &desk_now(removed_at + 600));
         assert_eq!(*stopped.borrow(), vec![session.clone()]);
         assert_eq!(said, vec![format!("stopped dana's running turn in session {session}: their access to {} ended 10 minutes ago, and the turn had not finished", w.ws)]);
 
@@ -1134,10 +1164,20 @@ mod cl04 {
         // only narrows.
         assert!(before.person(&w.dana.chain.root()).is_some());
         stopped.borrow_mut().clear();
-        let mut by_registry = Revocations::default();
+        let by_registry = Mutex::default();
         let ended = |at: u64| Now { ended: vec![w.dana.user.clone()], ..desk_now(at) };
-        assert!(sweep(&mut by_registry, before.clone(), &ended(T + 1000)).is_empty());
-        assert_eq!(sweep(&mut by_registry, before, &ended(T + 1600)).len(), 1);
+        assert!(sweep(&by_registry, before.clone(), &ended(T + 1000)).is_empty());
+        assert_eq!(sweep(&by_registry, before.clone(), &ended(T + 1600)).len(), 1);
+
+        // A registry withholding her removal holds the list back, and the
+        // list goes stale: a loss too, so the turn stops 10 minutes after
+        // the 7 days, never later (D8).
+        stopped.borrow_mut().clear();
+        let withheld = Mutex::default();
+        let stale_at = T + 10 + 7 * 24 * 3600 + 1;
+        assert!(sweep(&withheld, before.clone(), &desk_now(stale_at - 2)).is_empty());
+        assert!(sweep(&withheld, before.clone(), &desk_now(stale_at)).is_empty());
+        assert_eq!(sweep(&withheld, before, &desk_now(stale_at + 600)).len(), 1);
         assert_eq!(*stopped.borrow(), vec![session]);
     }
 }

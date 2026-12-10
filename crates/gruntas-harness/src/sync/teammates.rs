@@ -191,7 +191,7 @@ pub type Deliver<'a> = &'a dyn Fn(&str, super::god::inbox::Steer) -> HostAnswer;
 /// bytes sealed to the sending device; none when it did not open (said
 /// once, as a host command that does not open is). `sender` reads the
 /// teammate's device list (`people::member_chain` on a running host).
-pub fn answer(h: &Host<'_>, d: &DeliveredCommand, now: &Now, revocations: &mut Revocations, sender: &dyn Fn(&str, &str) -> Option<Chain>, deliver: Deliver<'_>) -> Option<(HostAnswer, Vec<u8>)> {
+pub fn answer(h: &Host<'_>, d: &DeliveredCommand, now: &Now, revocations: &std::sync::Mutex<Revocations>, sender: &dyn Fn(&str, &str) -> Option<Chain>, deliver: Deliver<'_>) -> Option<(HostAnswer, Vec<u8>)> {
     let id = d.id.to_ascii_lowercase();
     let said = |why: String| eprintln!("gruntas: a teammate's command delivered to this machine ({}) did not open, and is not answered: {why}", id.escape_debug());
     let Some(from) = DeviceId::parse(&d.from) else {
@@ -210,6 +210,12 @@ pub fn answer(h: &Host<'_>, d: &DeliveredCommand, now: &Now, revocations: &mut R
             return None;
         }
     };
+    // Never an older cut of their device list than this machine has seen:
+    // a registry serving one would bring back a device removed since.
+    if let Err(e) = seen_head(h.home, &chain) {
+        said(e);
+        return None;
+    }
     let sharing = Sharing::load(h.home).unwrap_or_else(|e| {
         eprintln!("gruntas: {e}; this machine shares nothing until it reads");
         Sharing::default()
@@ -220,19 +226,26 @@ pub fn answer(h: &Host<'_>, d: &DeliveredCommand, now: &Now, revocations: &mut R
     let asker = Asker { chain: &chain, user: &d.user };
     // The person's standing seen again on every request, so one removed
     // since is revoked from the first time this machine hears of it.
-    if let Some(p) = m.list.and_then(|l| l.people().iter().find(|p| p.user == d.user)) {
-        revocations.observe(&m, &[(p.root, p.user.clone())]);
-    }
+    let revoked = {
+        let mut r = revocations.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = m.list.and_then(|l| l.people().iter().find(|p| p.user == d.user)) {
+            r.observe(&m, &[(p.root, p.user.clone())]);
+        }
+        r.revoked(&chain.root())
+    };
+    let late = i64::try_from(now.now).unwrap_or(i64::MAX).saturating_mul(1000) > request.not_after_ms();
     let answer = match request {
-        Request::Run(run) => match teammate::admit(&m, &asker, &run, revocations.revoked(&chain.root())) {
+        _ if late => HostAnswer::refused(teammate::Refusal::BadRequest.code(), format!("the request reached {} after you stopped waiting for it, so nothing was done — send it again", h.name)),
+        Request::Run(run) if run.workspace != ws => HostAnswer::refused(teammate::Refusal::BadRequest.code(), format!("the task names workspace {} but came under {ws}", run.workspace.escape_debug())),
+        Request::Run(run) => match teammate::admit(&m, &asker, &run, revoked) {
             Err((refusal, line)) => HostAnswer::refused(refusal.code(), line),
             Ok(admitted) => {
                 eprintln!("gruntas: {} would run a task here on {}; this gruntas doesn't host a teammate's session yet", admitted.name, admitted.instance);
                 HostAnswer::refused(PENDING, format!("{} would take this task on {}, but its gruntas can't host a teammate's session yet — run it on your own machine for now", h.name, admitted.instance))
             }
         },
-        Request::Message { session, text } => steer(h, &m, &asker, revocations, &session, deliver, |origin| super::god::inbox::Steer::Message { id: id.clone(), text, origin, at: jiff::Timestamp::now().to_string() }),
-        Request::Interrupt { session } => steer(h, &m, &asker, revocations, &session, deliver, |origin| super::god::inbox::Steer::Interrupt { id: id.clone(), origin, at: jiff::Timestamp::now().to_string() }),
+        Request::Message { session, text, .. } => steer(h, &m, &asker, revoked, &session, deliver, |origin| super::god::inbox::Steer::Message { id: id.clone(), text, origin, at: jiff::Timestamp::now().to_string() }),
+        Request::Interrupt { session, .. } => steer(h, &m, &asker, revoked, &session, deliver, |origin| super::god::inbox::Steer::Interrupt { id: id.clone(), origin, at: jiff::Timestamp::now().to_string() }),
     };
     let to = chain.devices().iter().find(|x| x.id() == from).map(|x| x.device)?;
     match teammate::seal_answer(&answer, ws, &id, &h.device.id(), h.signing, &to) {
@@ -244,6 +257,25 @@ pub fn answer(h: &Host<'_>, d: &DeliveredCommand, now: &Now, revocations: &mut R
     }
 }
 
+/// The highest head of each teammate's device list this machine has
+/// verified, by root, kept in `teammates/heads.json`: `chain` older than
+/// it is refused, and newer moves it up.
+fn seen_head(home: &Path, chain: &Chain) -> Result<(), String> {
+    let path = home.join("teammates").join("heads.json");
+    let mut heads: std::collections::BTreeMap<String, u64> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let (root, seq) = (e2e::hex(&chain.root()), chain.head().seq);
+    match heads.get(&root) {
+        Some(&held) if seq < held => return Err(format!("the registry served their device list at entry {seq}, older than entry {held} this machine has verified")),
+        Some(&held) if seq == held => return Ok(()),
+        _ => {}
+    }
+    heads.insert(root, seq);
+    let bytes = serde_json::to_vec(&heads).map_err(|e| e.to_string())?;
+    crate::log::private_dir(path.parent().expect("a parent")).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &path)).map_err(|e| format!("{} could not be written: {e}", path.display()))
+}
+
 /// What an admitted request is answered until this machine hosts a
 /// teammate's session.
 pub const PENDING: &str = "teammate_hosting_pending";
@@ -253,13 +285,13 @@ pub const PENDING: &str = "teammate_hosting_pending";
 /// The machine's `steer` setting is not read: it governs agents among the
 /// owner's own sessions, and a teammate's reach is their own sessions,
 /// at every setting (R-CLU-14, D11).
-fn steer(h: &Host<'_>, m: &Machine<'_>, asker: &Asker<'_>, revocations: &Revocations, session: &str, deliver: Deliver<'_>, made: impl FnOnce(gruntas_client::protocol::Origin) -> super::god::inbox::Steer) -> HostAnswer {
+fn steer(h: &Host<'_>, m: &Machine<'_>, asker: &Asker<'_>, revoked: bool, session: &str, deliver: Deliver<'_>, made: impl FnOnce(gruntas_client::protocol::Origin) -> super::god::inbox::Steer) -> HostAnswer {
     let person = match teammate::member(m, asker) {
         Ok(p) => p,
         Err((refusal, line)) => return HostAnswer::refused(refusal.code(), line),
     };
     let starter = hosted(h.sessions, session).and_then(|x| x.root());
-    if revocations.revoked(&person.root) || !teammate::reaches(Reacher::Teammate(&person.root), starter.as_ref()) {
+    if revoked || !teammate::reaches(Reacher::Teammate(&person.root), starter.as_ref()) {
         return HostAnswer::refused("not_your_session", format!("{} has no session {session} of yours — you reach only the sessions you started there", h.name));
     }
     let origin = gruntas_client::protocol::Origin { kind: gruntas_client::protocol::OriginKind::Person, session_id: None, device: Some(person.name.clone()), attendance: None, via: None, role: None };

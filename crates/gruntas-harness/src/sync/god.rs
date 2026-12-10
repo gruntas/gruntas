@@ -74,7 +74,19 @@ fn steer(c: &Config, session: &str, s: inbox::Steer) -> HostAnswer {
 /// `s` given to `session` by the path its kind takes, its origin let
 /// already: by the `steer` setting, or for the assistant's plan steps by
 /// their basis (`super::plans`).
+/// `s` given to `session`, one of the owner's own: a teammate's session
+/// is refused here, whichever command (a steer, a plan step, a chat act)
+/// got this far (the clusters spec, R-CLU-14).
 pub(crate) fn deliver(c: &Config, session: &str, s: &inbox::Steer) -> HostAnswer {
+    if let Some(h) = super::teammates::hosted(&c.sessions, session) {
+        return super::teammates::not_the_owners(session, &h);
+    }
+    deliver_any(c, session, s)
+}
+
+/// `deliver` with no owner's check: the teammate path's, which holds the
+/// steer to the teammate's own sessions itself (`teammates::answer`).
+pub(crate) fn deliver_any(c: &Config, session: &str, s: &inbox::Steer) -> HostAnswer {
     match run::target(c, session) {
         Ok(Target::Inbox { unread }) => inbox::deliver(c, session, s, unread),
         Ok(Target::GruntasRun) => run::deliver(c, session, s),

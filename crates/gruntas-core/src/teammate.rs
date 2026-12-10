@@ -80,10 +80,23 @@ pub enum Request {
     /// A task to run once, as a supervisor's `run` (R-ALLOC-3), on any
     /// shareable instance here serving its harness and model.
     Run(Box<TeammateRun>),
-    /// Words to a session the teammate started here.
-    Message { session: String, text: String },
+    /// Words to a session the teammate started here. Like a run's,
+    /// `not_after_ms` is when the sender stops waiting: past it the
+    /// machine refuses it, so a request the registry holds back and
+    /// delivers again later is never acted on.
+    Message { session: String, text: String, not_after_ms: i64 },
     /// The current turn of a session the teammate started here, stopped.
-    Interrupt { session: String },
+    Interrupt { session: String, not_after_ms: i64 },
+}
+
+impl Request {
+    /// When the sender stops waiting, in milliseconds since the Unix epoch.
+    pub fn not_after_ms(&self) -> i64 {
+        match self {
+            Request::Run(r) => r.not_after_ms,
+            Request::Message { not_after_ms, .. } | Request::Interrupt { not_after_ms, .. } => *not_after_ms,
+        }
+    }
 }
 
 /// A teammate's task (R-CLU-12).
@@ -152,7 +165,8 @@ enum Way {
 /// command's id (lower case, as the registry keys it) and the two devices.
 fn binding(way: Way, workspace: &str, id: &str, from: &DeviceId, to: &DeviceId) -> Vec<u8> {
     let ws = workspace.as_bytes();
-    [&[way as u8][..], &(ws.len() as u16).to_be_bytes(), ws, &host_command::binding(id, from, to)].concat()
+    let len = u32::try_from(ws.len()).unwrap_or(u32::MAX);
+    [&[way as u8][..], &len.to_be_bytes(), ws, &host_command::binding(id, from, to)].concat()
 }
 
 /// `r` from `me`, signed by its key `signing`, sealed to the machine `to`
@@ -244,10 +258,13 @@ pub enum Refusal {
     SlotsFull,
     /// The person's access ended while they had work here: no new turn.
     Revoked,
+    /// The request came after its sender stopped waiting for it, or names
+    /// another workspace than the one it was sealed under.
+    BadRequest,
 }
 
 impl Refusal {
-    pub const ALL: [Refusal; 10] = [Refusal::NoList, Refusal::ListStale, Refusal::NotOnList, Refusal::NotInCluster, Refusal::DeviceNotListed, Refusal::NotAccepting, Refusal::OnBattery, Refusal::NoShareable, Refusal::SlotsFull, Refusal::Revoked];
+    pub const ALL: [Refusal; 11] = [Refusal::BadRequest, Refusal::NoList, Refusal::ListStale, Refusal::NotOnList, Refusal::NotInCluster, Refusal::DeviceNotListed, Refusal::NotAccepting, Refusal::OnBattery, Refusal::NoShareable, Refusal::SlotsFull, Refusal::Revoked];
 
     pub fn code(self) -> &'static str {
         match self {
@@ -261,6 +278,7 @@ impl Refusal {
             Refusal::NoShareable => "no_shareable_instance",
             Refusal::SlotsFull => "teammate_slots_full",
             Refusal::Revoked => "access_ended",
+            Refusal::BadRequest => "bad_request",
         }
     }
 }
@@ -345,7 +363,10 @@ pub fn member(m: &Machine<'_>, who: &Asker<'_>) -> Result<crate::people_list::Pe
     let Some(person) = list.people().iter().find(|p| p.user == who.user).filter(|_| !m.ended.iter().any(|u| u == who.user)) else {
         return Err((Refusal::NotOnList, format!("you aren't on {}'s people list as {} pins it — an admin of {} can add you: gruntas workspace invite <you>", m.workspace, m.name, m.workspace)));
     };
-    if person.root != who.chain.root() {
+    // Never a list older than the one the admin verified when adding them:
+    // a registry serving a cut of it would bring back a device removed
+    // since (the people list's per-person floor).
+    if person.root != who.chain.root() || who.chain.head().seq < person.device_seq {
         return Err((Refusal::DeviceNotListed, format!("the request was signed on a device list that isn't the one {}'s people list pins for {} — start it from one of your devices, or re-join: gruntas workspace join <code>", m.workspace, person.name)));
     }
     if !m.clusters.iter().any(|c| list.in_cluster(&person.root, c)) {
@@ -396,12 +417,15 @@ impl Revocations {
     /// Each person in `held` looked at again at `now`, against `m` (its
     /// list, its clusters, the registry's ended memberships): one who no
     /// longer passes `member` is revoked from the first time it is seen,
-    /// and one who passes again (re-added) is not. A list that is stale or
-    /// missing revokes no one: staleness only refuses new work.
+    /// and one who passes again (re-added) is not. A stale list is a loss
+    /// for everyone it held: a registry that withholds a removal delays it
+    /// by the staleness window at most (D8). A list not read at all (none
+    /// pinned, or one that did not verify) changes nothing.
     pub fn observe(&mut self, m: &Machine<'_>, held: &[([u8; 32], String)]) {
-        let Some(list) = m.list.filter(|l| !l.stale(m.now)) else { return };
+        let Some(list) = m.list else { return };
+        let fresh = !list.stale(m.now);
         for (root, user) in held {
-            let still = list.person(root).is_some_and(|p| p.user == *user) && !m.ended.iter().any(|u| u == user) && m.clusters.iter().any(|c| list.in_cluster(root, c));
+            let still = fresh && list.person(root).is_some_and(|p| p.user == *user) && !m.ended.iter().any(|u| u == user) && m.clusters.iter().any(|c| list.in_cluster(root, c));
             if still {
                 self.0.remove(root);
             } else {
@@ -466,7 +490,7 @@ mod tests {
         let (maya, desk, desk_key) = person("desk");
         let (_, other, _) = person("box");
         let id = "0b9e1e4a-8a51-4c3e-9f0d-2f3c1d1e7a10";
-        let r = Request::Interrupt { session: "s".into() };
+        let r = Request::Interrupt { session: "s".into(), not_after_ms: 0 };
         let sealed = seal_request(&r, "acme", id, &laptop.id(), &laptop_key, &desk.public()).unwrap();
         assert_eq!(open_request(&sealed, "acme", id, &laptop.id(), &desk, &dana).unwrap(), r);
         // Another device, another workspace, another id, another sender's

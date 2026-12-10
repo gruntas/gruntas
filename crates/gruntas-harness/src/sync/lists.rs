@@ -39,7 +39,14 @@ pub const DECIDE: &str = "decide";
 pub(crate) fn lists(c: &Config, query: &ListsQuery) -> HostAnswer {
     let dir = c.socket.parent().unwrap_or(std::path::Path::new("/"));
     match crate::daemon::lists::read_page(dir, query, jiff::Timestamp::now()) {
-        Ok(page) => HostAnswer::Lists(Box::new(page)),
+        // A teammate's session's lists and decisions are theirs, never the
+        // owner's to read (the clusters spec, R-CLU-14).
+        Ok(mut page) => {
+            let theirs = |s: &str| super::teammates::hosted(&c.sessions, s).is_some();
+            page.lists.retain(|l| !theirs(&l.holder.session));
+            page.decisions.retain(|d| !theirs(&d.opened_by));
+            HostAnswer::Lists(Box::new(page))
+        }
         Err(r) => HostAnswer::refused(r.code(), r.to_string()),
     }
 }
@@ -53,8 +60,14 @@ pub(crate) fn decide(c: &Config, host: &str, from: &DeviceId, request: DecideReq
     let Some(o) = c.announce.as_ref() else { return failed("this host takes no commands".into()) };
     // A machine that doesn't hold the decision says so, asking nothing of
     // the registry: the owner's answer is the one the asker needs.
-    if Store::read(dir, jiff::Timestamp::now()).is_ok_and(|s| s.decision(&request.decision).is_none()) {
+    let held = Store::read(dir, jiff::Timestamp::now());
+    if held.as_ref().is_ok_and(|s| s.decision(&request.decision).is_none()) {
         return HostAnswer::refused("unknown_decision", Refusal::UnknownDecision(lists::clean(&request.decision)).to_string());
+    }
+    // A teammate's session's decision is theirs to answer, never the
+    // owner's (R-CLU-14).
+    if let Some(h) = held.as_ref().ok().and_then(|s| s.decision(&request.decision)).and_then(|d| super::teammates::hosted(&c.sessions, &d.opened_by)) {
+        return super::teammates::not_the_owners(&request.decision, &h);
     }
     let user = match (o.keys)(false).map_err(|(_, why)| why).and_then(|a| a.api.user_id().map_err(|e| e.fix())) {
         Ok(user) => user,
