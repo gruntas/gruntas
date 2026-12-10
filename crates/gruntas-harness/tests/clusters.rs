@@ -602,7 +602,7 @@ mod cl03 {
         json["teammates"] = serde_json::json!({"owner": 7});
         assert!(!serde_json::from_value::<Announcement>(json).unwrap().usable_by_teammates());
         // In a cluster, but its shareable instance isn't one it has ready.
-        let t = presence::Teammates { owner: "aa".into(), clusters: vec![presence::ClusterRef { workspace: WS.into(), cluster: "default".into() }], shareable: vec!["gone".into()], slots: presence::Slots { in_use: 0, total: 2 }, spend: Vec::new() };
+        let t = presence::Teammates { owner: "aa".into(), clusters: vec![presence::ClusterRef { workspace: WS.into(), cluster: "default".into() }], shareable: vec!["gone".into()], slots: presence::Slots { in_use: 0, total: 2 }, spend: Vec::new(), people_list_at: 0 };
         assert!(!announcement(Some(t)).usable_by_teammates());
     }
 
@@ -731,6 +731,7 @@ mod cl04 {
 
     struct World {
         _registry: gruntas_devregistry::Running,
+        url: String,
         ws: String,
         maya: Who,
         dana: Who,
@@ -749,7 +750,12 @@ mod cl04 {
 
     /// A person with one machine, `machine`, on the stand-in at `url`.
     fn person(url: &str, root: &std::path::Path, name: &'static str, machine: &str) -> Who {
-        let (device, signing) = (DeviceKey::generate(), SigningKey::generate());
+        // Kept in its home as gruntas keeps a device's keys, so what reads
+        // them there (`fleet::Registry`) finds them.
+        let home = root.join(format!("{name}-{machine}"));
+        std::fs::create_dir_all(&home).unwrap();
+        let store = gruntas_client::keystore::Keystore::new(&home);
+        let (device, signing) = (store.device_key().unwrap(), store.signing_key().unwrap());
         let subject = Subject { kind: Kind::Device, name: machine.into(), os: "linux".into(), device: device.public(), signing: signing.public() };
         let (chain, start) = Chain::start(subject, &signing, None, T).unwrap();
         let own = SigningKey::from_secret(&*signing.secret_bytes()).unwrap();
@@ -757,8 +763,6 @@ mod cl04 {
         let entries = start.entries.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect();
         api.init_device_list(&ListPost { entries, links: Vec::new(), wraps: vec![(device.id().to_string(), hex(&start.newest.wrap_to(&device.public()).unwrap()))], start_over: false }).unwrap();
         let key = api.verify_key().unwrap();
-        let home = root.join(format!("{name}-{machine}"));
-        std::fs::create_dir_all(&home).unwrap();
         Who { chain, keys: UserKeys::new(start.newest, []).unwrap(), user: key.user_id, name, email: key.email, d: Device { api, device, signing, home } }
     }
 
@@ -792,7 +796,7 @@ mod cl04 {
         sharing.save(&maya.d.home).unwrap();
         let sessions = maya.d.home.join("sessions");
         std::fs::create_dir_all(&sessions).unwrap();
-        World { _registry: registry, ws, maya, dana, eve, sessions, root, started: Mutex::default() }
+        World { _registry: registry, url, ws, maya, dana, eve, sessions, root, started: Mutex::default() }
     }
 
     fn instance(name: &str, kind: &str) -> AnnouncedInstance {
@@ -1186,53 +1190,315 @@ mod cl04 {
         assert_eq!(sweep(&withheld, before, &desk_now(stale_at + 600)).len(), 1);
         assert_eq!(*stopped.borrow(), vec![session]);
     }
+
+    /// CL05: Dana's `gruntas_delegate` with `host: "cluster:default"`, as
+    /// her machine's fleet reads the stand-in: Maya's desk's copy for its
+    /// teammates opened, placement picking the desk, and the task sent to
+    /// it over the link between their devices, sealed to the desk and
+    /// answered by it.
+    #[test]
+    fn cl05_gruntas_delegate_with_host_cluster_default_places_on_a_teammates_machine_on_the_stand_in()
+     {
+        use gruntas_client::host_command::RunTask;
+        use gruntas_client::presence::{AnnouncedRepository, Announcement, Capacity, ClusterRef, Slots, Teammates};
+        use gruntas_client::protocol::ModelRef;
+        use gruntas_harness::sync::announce::Announcer;
+        use gruntas_harness::sync::fleet::Registry;
+        use gruntas_harness::sync::placement::{choose_with, Ask, Fleet, HostPin, Pick};
+        use gruntas_harness::sync::team;
+
+        let w = world("cl05-delegate");
+        let now = jiff::Timestamp::now().as_second() as u64;
+        // The desk's copy for its teammates in its default cluster, sealed
+        // to the devices of the people in it with Maya: Dana's laptop.
+        let l = w.list();
+        let clusters = vec![ClusterRef { workspace: w.ws.clone(), cluster: "default".into() }];
+        let to = team::recipients(&w.maya.d.api, &l, &w.maya.chain.root(), &clusters);
+        assert_eq!(to.iter().map(|d| d.id()).collect::<Vec<_>>(), vec![w.dana.d.device.id()], "sealed to Dana's laptop alone");
+        let capacity = Capacity { cores: 8, load_1m: 0.5, free_memory: 16 << 30, build_slots: Slots { in_use: 0, total: 4 }, agent_slots: Slots { in_use: 0, total: 4 } };
+        let offer = Teammates { owner: hex(&w.maya.chain.root()), clusters, shareable: vec!["work-api".into()], slots: Slots { in_use: 0, total: 2 }, spend: Vec::new(), people_list_at: now };
+        let copy = Announcement { device: w.maya.d.device.id().to_string(), name: "desk".into(), os: "linux".into(), version: "dev".into(), online_since_ms: 0, instances: vec![instance("work-api", "claude")], directories: Vec::new(), sessions: Vec::new(), capacity: Some(capacity), repositories: vec![AnnouncedRepository { directory: String::new(), origin: "github.com/acme/app".into() }], accepting: true, not_accepting_reason: None, steer: None, form: None, capabilities: Vec::new(), assistant_record: 0, teammates: Some(offer) };
+        team::publish(&w.maya.d.api, &w.ws, &copy, &w.maya.d.device.id(), &w.maya.d.signing, &to, 60).unwrap();
+
+        // Dana's fleet, as her daemon builds it, with her home's keys and
+        // pinned people list.
+        let d = &w.dana;
+        let signer = SigningKey::from_secret(&*d.d.signing.secret_bytes()).unwrap();
+        let api = Client::new(&w.url, "krowk_sk_cl04dana#laptop").signed_by(DeviceSigner::new(d.d.device.id(), signer).shared());
+        let f = Registry::new(Announcer { api: std::sync::Arc::new(api), keys: UserKeys::new(d.keys.newest().clone(), []).unwrap(), chain: d.chain.clone(), device: d.d.device.id() }).with_home(d.d.home.clone());
+        let (t, machines) = f.team(&w.root);
+        assert_eq!(machines.iter().map(|m| (m.announcement.name.as_str(), m.teammate.as_ref().map(|t| t.user.as_str()))).collect::<Vec<_>>(), vec![("desk", Some(w.maya.user.as_str()))]);
+        let model = ModelRef { instance: "anthropic".into(), model: MODEL.into() };
+        let pin = HostPin::parse("cluster:default").unwrap();
+        let ask = Ask { origin: "github.com/acme/app", clone_url: "https://github.com/acme/app.git", model: &model, host: Some(&pin) };
+        let choice = choose_with(&machines, &ask, &t).unwrap();
+        let Some(Pick::There(i)) = choice.picks.first() else { panic!("{choice:?}") };
+        assert_eq!(machines[*i].announcement.name, "desk");
+
+        // Sent over the link while the desk answers it, as its presence
+        // refresh is delivered it.
+        let job = JobRef { session: "s".into(), transport: "job-1".into(), key: "00".repeat(32) };
+        let task = RunTask { origin: "github.com/acme/app".into(), model: model.clone(), job, budget: Default::default(), requested_by: d.d.device.id().to_string(), sending_session: None, permission_mode: None, not_after_ms: WAIT };
+        // It hosts the task (CL04b), so unpinned placement sends to it too.
+        assert!(f.sends_to_teammates());
+        // A device list the pinned people list does not root is never
+        // sealed to: a registry swapping the desk's key gets nothing.
+        let mut forged = machines[*i].clone();
+        forged.teammate.as_mut().unwrap().root = [7; 32];
+        let refused = f.send_teammate_run(&forged, &RunTask { origin: String::new(), model: model.clone(), job: JobRef { session: "s".into(), transport: "t".into(), key: "00".repeat(32) }, budget: Default::default(), requested_by: String::new(), sending_session: None, permission_mode: None, not_after_ms: WAIT }, Duration::from_secs(1)).unwrap_err();
+        assert!(refused.contains("as the people list has it"), "{refused}");
+        let answer = std::thread::scope(|s| {
+            let sent = s.spawn(|| f.send_teammate_run(&machines[*i], &task, Duration::from_secs(20)));
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            let delivered = loop {
+                let presence = e2e::seal_to_person(&w.maya.keys, 1, Label::Presence, b"cl05", b"{}").unwrap();
+                if let Some(c) = w.maya.d.api.put_presence(&presence, 30).unwrap().commands.into_iter().find(|c| !c.workspace.is_empty()) {
+                    break c;
+                }
+                assert!(std::time::Instant::now() < deadline, "the desk was never delivered Dana's task");
+                std::thread::sleep(Duration::from_millis(50));
+            };
+            assert_eq!((delivered.workspace.as_str(), delivered.user.as_str()), (w.ws.as_str(), w.dana.user.as_str()));
+            let given = w.answer(&delivered, &desk_now(T + 100), &Mutex::default(), &nobody).expect("the desk answers");
+            let opened = sent.join().unwrap().unwrap().expect("Dana's laptop reads the answer");
+            assert_eq!(opened, given, "the answer Dana opens is the one the desk gave");
+            opened
+        });
+        // Admitted on the shared account, and started there as Dana's
+        // session under her grant (CL04b).
+        let HostAnswer::Started { session_id } = &answer else { panic!("{answer:?}") };
+        let started = w.started.lock().unwrap().clone();
+        assert_eq!(started.iter().map(|(s, i, u)| (s.as_str(), i.as_str(), u.as_str())).collect::<Vec<_>>(), vec![(session_id.as_str(), "work-api", w.dana.user.as_str())]);
+    }
 }
 
 /// CL05 — Place work on teammates' machines with `--on cluster:`. The
-/// placement tests run `placement::choose` on candidates alone.
+/// placement tests run `placement::choose_with` on candidates alone: this
+/// machine, the person's own others, and teammates' shared machines as
+/// their teammates' copies (`presence::open_from_teammate`) give them.
 mod cl05 {
+    use gruntas_client::presence::{AnnouncedInstance, AnnouncedRepository, Announcement, Capacity, ClusterRef, NotAccepting, Slots, Teammates};
+    use gruntas_client::protocol::ModelRef;
+    use gruntas_harness::sync::placement::{choose_with, lines, teammate_ruled_out, Ask, Candidate, Choice, HostPin, Pick, Team, Teammate};
+
+    const ORIGIN: &str = "github.com/acme/app";
+    const URL: &str = "https://github.com/acme/app.git";
+    const NOW: u64 = 1_790_000_000;
+    const DAY: u64 = 24 * 60 * 60;
+
+    fn model() -> ModelRef {
+        ModelRef { instance: "anthropic".into(), model: "claude-sonnet-5-5".into() }
+    }
+
+    fn announcement(name: &str, instance: &str) -> Announcement {
+        let capacity = Capacity { cores: 8, load_1m: 1.0, free_memory: 16 << 30, build_slots: Slots { in_use: 0, total: 4 }, agent_slots: Slots { in_use: 0, total: 8 } };
+        let i = AnnouncedInstance { name: instance.into(), kind: "anthropic".into(), ready: true, state: "ready".into(), fix: None, models: vec!["claude-sonnet-5-5".into()], limit: None };
+        Announcement { device: format!("{name}-id"), name: name.into(), os: "linux".into(), version: "dev".into(), online_since_ms: 0, instances: vec![i], directories: Vec::new(), sessions: Vec::new(), capacity: Some(capacity), repositories: vec![AnnouncedRepository { directory: String::new(), origin: ORIGIN.into() }], accepting: true, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None }
+    }
+
+    /// One of the person's own machines; `here` is this one.
+    fn mine(name: &str, here: bool) -> Candidate {
+        Candidate { announcement: announcement(name, "anthropic"), online: true, here, placed_recently: 0, teammate: None }
+    }
+
+    /// This machine, busy: every build slot in use.
+    fn busy_here() -> Candidate {
+        let mut c = mine("laptop", true);
+        c.announcement.capacity.as_mut().unwrap().build_slots.in_use = 4;
+        c
+    }
+
+    /// A teammate's shared machine in `ws`'s `clusters`, sharing `work-api`.
+    fn theirs(name: &str, owner: &str, ws: &str, clusters: &[&str]) -> Candidate {
+        let mut a = announcement(name, "work-api");
+        a.teammates = Some(Teammates { owner: "aa".repeat(32), clusters: clusters.iter().map(|c| ClusterRef { workspace: ws.into(), cluster: (*c).into() }).collect(), shareable: vec!["work-api".into()], slots: Slots { in_use: 0, total: 2 }, spend: Vec::new(), people_list_at: NOW - DAY });
+        Candidate { announcement: a, online: true, here: false, placed_recently: 0, teammate: Some(Teammate { owner: owner.into(), user: format!("user-{owner}"), root: [0xaa; 32], workspace: ws.into(), workspace_name: "Acme".into(), counted: false }) }
+    }
+
+    fn team() -> Team {
+        Team { workspace: Some("acme".into()), clusters: vec![("acme".into(), "default".into()), ("acme".into(), "design".into())], now: NOW, ..Team::default() }
+    }
+
+    fn pick(c: &[Candidate], host: Option<&HostPin>, t: &Team) -> Result<Choice, String> {
+        let m = model();
+        choose_with(c, &Ask { origin: ORIGIN, clone_url: URL, model: &m, host }, t)
+    }
+
+    fn first(c: &[Candidate], choice: &Choice) -> String {
+        match choice.picks[0] {
+            Pick::Here => "here".into(),
+            Pick::There(i) => c[i].announcement.name.clone(),
+        }
+    }
+
     #[test]
-    #[ignore = "pending CL05: place work on teammates' machines with --on cluster:"]
     fn cl05_placement_choose_takes_own_machines_first_and_teammates_only_when_own_are_busy() {
-        unimplemented!("CL05");
+        // This machine has room: it runs here, teammates or not.
+        let c = vec![mine("laptop", true), theirs("rig", "Maya", "acme", &["default"])];
+        assert_eq!(first(&c, &pick(&c, None, &team()).unwrap()), "here");
+        // Busy here, a free own machine: the own machine, never the teammate's.
+        let c = vec![busy_here(), mine("desktop", false), theirs("rig", "Maya", "acme", &["default"])];
+        let got = pick(&c, None, &team()).unwrap();
+        assert_eq!(first(&c, &got), "desktop");
+        assert!(!got.picks.contains(&Pick::There(2)), "no teammate while an own machine has room: {got:?}");
+        // Busy here and every own machine ruled out: the teammate's, this machine last.
+        let mut gone = mine("desktop", false);
+        gone.online = false;
+        let c = vec![busy_here(), gone, theirs("rig", "Maya", "acme", &["default"])];
+        let got = pick(&c, None, &team()).unwrap();
+        assert_eq!((first(&c, &got), got.picks.last(), got.why.as_str()), ("rig".into(), Some(&Pick::Here), lines::BUSY));
+        // Without a workspace (the person joined none), no teammate is a candidate.
+        let alone = pick(&c, None, &Team { workspace: None, ..team() }).unwrap();
+        assert_eq!(alone.picks, vec![Pick::Here], "busy, but nothing else can take it: here, as today");
+        // `any` and `any:<os>` are the person's own machines alone.
+        assert_eq!(pick(&c, Some(&HostPin::Any), &team()).unwrap().picks, vec![Pick::Here]);
     }
 
     #[test]
-    #[ignore = "pending CL05: place work on teammates' machines with --on cluster:"]
     fn cl05_placement_choose_never_crosses_the_workspace_boundary_unpinned() {
-        unimplemented!("CL05");
+        let c = vec![busy_here(), theirs("box", "Lee", "beta", &["default"])];
+        assert_eq!(pick(&c, None, &team()).unwrap().picks, vec![Pick::Here], "beta's machine is not a candidate from acme's repository");
+        // Pinned to beta's cluster by its qualified name, it is.
+        let t = Team { clusters: vec![("acme".into(), "default".into()), ("beta".into(), "default".into())], ..team() };
+        let got = pick(&c, Some(&HostPin::parse("cluster:beta/default").unwrap()), &t).unwrap();
+        assert_eq!(first(&c, &got), "box");
+        // An unqualified name in two of the person's workspaces is refused, naming both.
+        let c = vec![busy_here(), theirs("rig", "Maya", "acme", &["default"]), theirs("box", "Lee", "beta", &["default"])];
+        let err = pick(&c, Some(&HostPin::parse("cluster:default").unwrap()), &t).unwrap_err();
+        assert_eq!(err, lines::ambiguous("default", &["acme", "beta"]));
+        assert_eq!(err, "cluster:default is a cluster in more than one of your workspaces — say which: cluster:acme/default, cluster:beta/default");
     }
 
     #[test]
-    #[ignore = "pending CL05: place work on teammates' machines with --on cluster:"]
     fn cl05_placement_choose_narrows_teammates_to_the_configured_cluster_and_on_beats_it() {
-        unimplemented!("CL05");
+        let c = vec![busy_here(), theirs("rig", "Maya", "acme", &["default"]), theirs("studio", "Ana", "acme", &["default", "design"])];
+        let design = Team { cluster: Some("design".into()), ..team() };
+        let got = pick(&c, None, &design).unwrap();
+        assert_eq!(got.picks, vec![Pick::There(2), Pick::Here], "only design's machine: {got:?}");
+        // The person's own machines stay candidates whatever the config says.
+        let c2 = vec![busy_here(), mine("desktop", false), theirs("studio", "Ana", "acme", &["design"])];
+        assert_eq!(first(&c2, &pick(&c2, None, &design).unwrap()), "desktop");
+        // --on beats the config: cluster:default reaches rig, which design's config would not.
+        let mut full = theirs("studio", "Ana", "acme", &["default", "design"]);
+        full.announcement.teammates.as_mut().unwrap().slots.in_use = 2;
+        let c = vec![busy_here(), theirs("rig", "Maya", "acme", &["default"]), full];
+        let got = pick(&c, Some(&HostPin::parse("cluster:default").unwrap()), &design).unwrap();
+        assert_eq!((first(&c, &got), got.why.as_str()), ("rig".into(), "you asked for cluster:default"));
+        // A cluster the person isn't in.
+        assert_eq!(pick(&c, Some(&HostPin::parse("cluster:ops").unwrap()), &team()).unwrap_err(), "ops isn't a cluster you're in — yours: gruntas cluster");
     }
 
     #[test]
-    #[ignore = "pending CL05: place work on teammates' machines with --on cluster:"]
     fn cl05_placement_choose_skips_a_teammate_machine_with_each_reason() {
-        unimplemented!("CL05");
+        let t = team();
+        let base = || theirs("rig", "Maya", "acme", &["default"]);
+        let mut cases: Vec<(Candidate, String)> = Vec::new();
+        let mut no_account = base();
+        no_account.announcement.teammates.as_mut().unwrap().shareable.clear();
+        cases.push((no_account, lines::no_account("rig", "Maya", "default", Some("claude-sonnet-5-5"))));
+        let mut full = base();
+        full.announcement.teammates.as_mut().unwrap().slots.in_use = 2;
+        cases.push((full, "rig has no room for teammates (2 of 2 in use) — it frees up when a task ends".into()));
+        let mut off = base();
+        off.announcement.accepting = false;
+        off.announcement.not_accepting_reason = Some(NotAccepting::AcceptOff);
+        cases.push((off, "rig isn't taking work now — Maya can turn it on: gruntas server accept on".into()));
+        let mut battery = base();
+        battery.announcement.accepting = false;
+        battery.announcement.not_accepting_reason = Some(NotAccepting::OnBattery);
+        cases.push((battery, "rig is on battery — it takes work again on mains power".into()));
+        let mut unclone = base();
+        unclone.announcement.repositories.clear();
+        cases.push((unclone, "rig has no clone of github.com/acme/app — Maya can run: git clone https://github.com/acme/app.git".into()));
+        let mut stale = base();
+        stale.announcement.teammates.as_mut().unwrap().people_list_at = NOW - 8 * DAY;
+        cases.push((stale, "rig hasn't heard from Acme's people list in 7 days — an admin of Acme can fix it by starting any of their machines".into()));
+        let mut offline = base();
+        offline.online = false;
+        cases.push((offline, "rig is offline — it takes tasks again once Maya starts it".into()));
+        // One with no offer (a gruntas older than clusters) is in no
+        // cluster, so a cluster pin never reaches it; read alone, it says why.
+        let mut old = base();
+        old.announcement.teammates = None;
+        let m = model();
+        let ask = Ask { origin: ORIGIN, clone_url: URL, model: &m, host: None };
+        assert_eq!(teammate_ruled_out(&old, &ask, &t, false).as_deref(), Some("rig runs a gruntas older than clusters — Maya can update it: gruntas upgrade"));
+        assert_eq!(pick(&[busy_here(), old], None, &t).unwrap().picks, vec![Pick::Here]);
+        assert_eq!(lines::no_account("rig", "Maya", "default", Some("claude-sonnet-5-5")), "rig has no account teammates can use for claude-sonnet-5-5 — Maya can add one: gruntas cluster join default --account <api-key account>");
+        for (machine, why) in cases {
+            // Unpinned, busy here: skipped, this machine runs it as today.
+            let c = vec![busy_here(), machine.clone()];
+            assert_eq!(pick(&c, None, &t).unwrap().picks, vec![Pick::Here], "{why}");
+            // Pinned to the cluster with this machine busy: refused, with the reason.
+            let err = pick(&c, Some(&HostPin::parse("cluster:default").unwrap()), &t).unwrap_err();
+            assert_eq!(err, format!("{}\n- {why}", lines::full_and_busy("default")));
+        }
+        // A teammate's machine serves the model on any of its shareable
+        // instances, whatever the delegator's instance is called.
+        let c = vec![busy_here(), base()];
+        assert_eq!(first(&c, &pick(&c, None, &t).unwrap()), "rig");
     }
 
     #[test]
-    #[ignore = "pending CL05: place work on teammates' machines with --on cluster:"]
     fn cl05_placement_choose_skips_an_over_limit_machine_and_strict_refuses() {
-        unimplemented!("CL05");
+        let limited = Team { limit: Some((2, 2)), ..team() };
+        let c = vec![busy_here(), theirs("rig", "Maya", "acme", &["default"])];
+        let err = pick(&c, Some(&HostPin::parse("cluster:default").unwrap()), &limited).unwrap_err();
+        assert!(err.ends_with("- rig is over your 2-machine limit — skipped. More machines: gruntas billing"), "{err}");
+        assert_eq!(pick(&c, None, &limited).unwrap().picks, vec![Pick::Here], "skipped, on to this machine");
+        // One already counted toward the limit is no further machine, and is preferred.
+        let mut counted = theirs("mini", "Maya", "acme", &["default"]);
+        counted.teammate.as_mut().unwrap().counted = true;
+        let c = vec![busy_here(), theirs("rig", "Maya", "acme", &["default"]), counted];
+        assert_eq!(first(&c, &pick(&c, None, &limited).unwrap()), "mini");
+        let c2 = vec![busy_here(), theirs("rig", "Maya", "acme", &["default"]), { let mut m = theirs("mini", "Maya", "acme", &["default"]); m.teammate.as_mut().unwrap().counted = true; m }];
+        assert_eq!(first(&c2, &pick(&c2, None, &Team { limit: Some((5, 2)), ..team() }).unwrap()), "mini", "the counted one first even under the limit");
+        // Only a machine named by --on goes to the registry's lease (402 sync_machine_limit).
+        let c = vec![busy_here(), theirs("rig", "Maya", "acme", &["default"])];
+        let got = pick(&c, Some(&HostPin::Machine("rig".into())), &limited).unwrap();
+        assert_eq!((got.picks.clone(), got.why.as_str()), (vec![Pick::There(1)], "you asked for rig"));
+        // A full cluster with room here falls back here and says so; --strict refuses.
+        let c = vec![mine("laptop", true), theirs("rig", "Maya", "acme", &["default"])];
+        let got = pick(&c, Some(&HostPin::parse("cluster:default").unwrap()), &limited).unwrap();
+        assert_eq!((got.picks.clone(), got.why.as_str()), (vec![Pick::Here], "default is full, so it runs on this machine"));
+        let strict = Team { strict: true, ..limited.clone() };
+        let err = pick(&c, Some(&HostPin::parse("cluster:default").unwrap()), &strict).unwrap_err();
+        assert!(err.starts_with("default is full, and --strict runs nothing on this machine instead — try again, or pin a machine: gruntas machines"), "{err}");
+        // With room, --strict never falls back here.
+        let got = pick(&c, Some(&HostPin::parse("cluster:default").unwrap()), &Team { strict: true, ..team() }).unwrap();
+        assert_eq!(got.picks, vec![Pick::There(1)]);
     }
 
+    /// The lines placement says, held as they are (R-CLU-19, R-CLU-20,
+    /// R-CLU-23; the spec's Screens).
     #[test]
-    #[ignore = "pending CL05: place work on teammates' machines with --on cluster:"]
     fn cl05_golden_output_for_the_placement_line_the_30_day_notice_and_every_refusal() {
-        unimplemented!("CL05");
+        assert_eq!(lines::placed("rig", Some(("Maya", "default")), lines::BUSY, false), "→ rig (Maya's, default) — your machines are busy");
+        assert_eq!(lines::placed("rig", Some(("Maya", "default")), lines::BUSY, true), "→ rig (Maya's, default) with your uncommitted changes — your machines are busy");
+        assert_eq!(lines::placed("desktop", None, "this machine is busy (4 of 4 build slots in use)", false), "→ desktop — this machine is busy (4 of 4 build slots in use)");
+        assert_eq!(lines::follow("7f3a2c"), "follow: gruntas sessions attach 7f3a2c · gruntas status");
+        assert_eq!(lines::detached("rig"), "still running on rig");
+        assert_eq!(lines::counts("rig", Some(2), false).as_deref(), Some("rig now counts as one of your 2 machines for 30 days."));
+        assert_eq!(lines::counts("rig", Some(2), true), None, "already counted");
+        assert_eq!(lines::counts("rig", None, false), None, "a plan without a limit says nothing");
+        assert_eq!(lines::subscription_only("desk"), "desk has only a subscription login, which is never shared — add an API key: gruntas connect");
+        assert_eq!(lines::over_limit("rig", 2), "rig is over your 2-machine limit — skipped. More machines: gruntas billing");
+        assert_eq!(lines::no_room("rig", 2, 2), "rig has no room for teammates (2 of 2 in use) — it frees up when a task ends");
+        assert_eq!(lines::no_clone("rig", "Maya", "acme/app", "<url>"), "rig has no clone of acme/app — Maya can run: git clone <url>");
+        assert_eq!(lines::not_yours("design"), "design isn't a cluster you're in — yours: gruntas cluster");
+        assert_eq!(lines::full_and_busy("design"), "design is full and this machine is busy — try again, or pin a machine: gruntas machines");
+        assert_eq!(lines::no_account("desk", "Maya", "default", None), "desk has no account teammates can use — Maya can add one: gruntas cluster join default --account <api-key account>");
+        // The grammar: one pin grammar, and a bare cluster name is a machine name.
+        assert_eq!(HostPin::parse("cluster:default"), Ok(HostPin::Cluster { workspace: None, name: "default".into() }));
+        assert_eq!(HostPin::parse("cluster:acme/design"), Ok(HostPin::Cluster { workspace: Some("acme".into()), name: "design".into() }));
+        assert_eq!(HostPin::parse("default"), Ok(HostPin::Machine("default".into())));
+        assert_eq!(HostPin::parse("cluster:").unwrap_err(), "cluster: names no cluster: cluster:<name> or cluster:<workspace>/<name>, e.g. cluster:default — gruntas cluster lists yours");
+        assert!(HostPin::parse("cluster:acme/").is_err() && HostPin::parse("cluster:/x").is_err());
+        assert_eq!(HostPin::parse("cluster:acme/design").unwrap().written(), "cluster:acme/design");
     }
 
-    #[test]
-    #[ignore = "pending CL05: place work on teammates' machines with --on cluster:"]
-    fn cl05_gruntas_delegate_with_host_cluster_default_places_on_a_teammates_machine_on_the_stand_in()
-     {
-        unimplemented!("CL05");
-    }
+    // `cl05_gruntas_delegate_with_host_cluster_default_places_on_a_teammates_machine_on_the_stand_in`
+    // is in `cl04`, whose stand-in world of two people it uses.
 }
 
 /// CL06 — Show owners what teammates spent on their shared keys.

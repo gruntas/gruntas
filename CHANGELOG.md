@@ -21,6 +21,22 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **Your agents use teammates' shared machines when yours are busy.** Once
+  you've joined a workspace, `gruntas_delegate` (and gruntas's own
+  subagents) place work on your own machines first and, only when every
+  one is busy, on a teammate's machine shared in your repository's
+  workspace, on the API key the owner shared. `--on cluster:default` (or
+  `cluster:<workspace>/<name>`) pins work to a cluster, in `gruntas -p`,
+  `gruntas sessions new` and `gruntas_delegate`'s `host`; a committed
+  `"cluster"` in `.gruntas/config.json` narrows teammates' machines to that
+  cluster. Every placement says where and why — `→ rig (Maya's, default) —
+  your machines are busy` — and every skipped machine says why, what fixes
+  it and who can. A full cluster runs on this machine and says so;
+  `--strict` refuses instead, and `-d` returns at once with how to follow.
+  `gruntas machines` and `gruntas_machines` list teammates' shared machines
+  with their owner, clusters, teammate slots, and whether each is usable.
+  A shared machine tells its teammates what placement needs in an
+  announcement sealed to their devices, never to the registry.
 - **A shared machine checks every teammate's request before anything
   starts.** A teammate's request travels end to end between their device and
   your machine, signed and sealed between the two, and your machine refuses

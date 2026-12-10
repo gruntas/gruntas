@@ -579,6 +579,8 @@ struct Ticks {
     /// What teammates spent here (R-CLU-24), read from the ledger with
     /// the instances, and published while the machine is shared.
     spend: Vec<presence::TeammateSpend>,
+    /// The teammates' copies of the announcement (CL05).
+    copies: TeamCopies,
     /// No call until then: the workspace has no paid plan.
     paused: Option<Instant>,
     daemon: Option<Daemon>,
@@ -612,7 +614,7 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     // The commands sent this machine, taken over the registry's feed as
     // they are sent (D20); its own thread, ending with this one.
     super::feed::spawn(c.clone(), stopping.clone(), live.clone(), commands.clone());
-    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), shareable: Vec::new(), pools: None, spend: Vec::new(), paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), live };
+    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), shareable: Vec::new(), pools: None, spend: Vec::new(), copies: TeamCopies::default(), paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), live };
     let mut last: Option<Announcer> = None;
     // The status board (R-STA-5) is checked every `boards::POLL` between
     // refreshes, and owed with each.
@@ -750,6 +752,12 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     {
         i.deliver(&put.pairing_requests);
     }
+    // A shared machine's copy for its teammates (CL05), beside its own.
+    if sent.is_ok()
+        && let Some(home) = c.gruntas_home.as_deref()
+    {
+        t.copies.tick(home, &a, &record, o.ttl);
+    }
     *last = Some(a);
     match sent {
         Ok(_) => {
@@ -827,6 +835,77 @@ impl Boards {
             }
         }
         self.said.clear();
+    }
+}
+
+/// A shared machine's copies of its announcement for its teammates
+/// (`teammates`, CL05): one per workspace it is shared in, sealed to the
+/// devices of the people its pinned people list puts in a cluster with it,
+/// who are read again every `EVERY`. A failure is said once in host.log.
+#[derive(Default)]
+struct TeamCopies {
+    /// By workspace: when its people were read, their devices, and the
+    /// list's time.
+    to: std::collections::HashMap<String, (Instant, Vec<gruntas_client::e2e::DevicePublic>, u64)>,
+    signing: Option<gruntas_client::e2e::SigningKey>,
+    said: Option<String>,
+}
+
+impl TeamCopies {
+    const EVERY: Duration = Duration::from_secs(10 * 60);
+
+    fn tick(&mut self, home: &Path, a: &Announcer, record: &Announcement, ttl: u64) {
+        let Some(offer) = &record.teammates else {
+            self.to.clear();
+            return;
+        };
+        if let Err(e) = self.publish(home, a, record, offer, ttl) {
+            if self.said.as_deref() != Some(e.as_str()) {
+                eprintln!("gruntas: this machine could not tell its teammates it is shared: {e}");
+                self.said = Some(e);
+            }
+        } else {
+            self.said = None;
+        }
+    }
+
+    fn publish(&mut self, home: &Path, a: &Announcer, record: &Announcement, offer: &presence::Teammates, ttl: u64) -> Result<(), String> {
+        if self.signing.is_none() {
+            self.signing = Some(gruntas_client::keystore::Keystore::new(home).signing_key()?);
+        }
+        let signing = self.signing.as_ref().expect("just read");
+        let mut workspaces: Vec<&str> = offer.clusters.iter().map(|c| c.workspace.as_str()).collect();
+        workspaces.sort_unstable();
+        workspaces.dedup();
+        self.to.retain(|ws, _| workspaces.contains(&ws.as_str()));
+        let mut failed = None;
+        for ws in workspaces {
+            if self.to.get(ws).is_none_or(|(at, _, _)| at.elapsed() >= Self::EVERY) {
+                let key = a.api.verify_key().map_err(|e| words(&e))?;
+                let me = super::people::Me { api: &a.api, chain: &a.chain, epoch: 0, device: a.device, signing, keys: &a.keys, user: key.user_id, name: String::new(), home };
+                let read = match super::people::read(&me, ws) {
+                    Ok(super::people::State::Pinned(l)) => (super::team::recipients(&a.api, &l, &a.chain.root(), &offer.clusters), l.time()),
+                    Ok(_) => (Vec::new(), 0),
+                    Err(e) => {
+                        failed.get_or_insert(e.message);
+                        continue;
+                    }
+                };
+                self.to.insert(ws.to_string(), (Instant::now(), read.0, read.1));
+            }
+            let (_, to, at) = &self.to[ws];
+            let Some(mut copy) = record.for_teammates(*at).filter(|_| !to.is_empty()) else { continue };
+            // This workspace's clusters alone: teammates here learn nothing
+            // of the machine's other workspaces.
+            if let Some(t) = copy.teammates.as_mut() {
+                t.clusters.retain(|c| c.workspace == ws);
+            }
+            // One workspace failing doesn't keep the others' copies back.
+            if let Err(e) = super::team::publish(&a.api, ws, &copy, &a.device, signing, to, ttl) {
+                failed.get_or_insert(e);
+            }
+        }
+        failed.map_or(Ok(()), Err)
     }
 }
 

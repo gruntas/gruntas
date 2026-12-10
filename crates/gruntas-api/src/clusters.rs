@@ -31,6 +31,13 @@
 //!   delivered to the machine with two more fields, `workspace` and the
 //!   sender's `user`: the registry's word, which the machine checks
 //!   against its pinned people list and the sender's device list.
+//! - `PUT  /v1/workspaces/{ws}/teammate_presence` `{"presence": {"sealed",
+//!   "ttl"}}`: a shared machine's announcement to its teammates (CL05),
+//!   sealed to their devices (`presence::seal_for_teammates`), for `ttl`
+//!   seconds (10–120), by a member's device.
+//! - `GET  /v1/workspaces/{ws}/teammate_presences` → `{"presences":
+//!   [TeammatePresence]}`: each member's shared machine's, expired ones
+//!   included, `online` by the registry's clock. Members only.
 //!
 //! A teammate's session hosted on a shared machine (R-CLU-14) is the
 //! teammate's: published in their sessions, under the key their device
@@ -105,6 +112,29 @@ pub struct PeopleList {
     #[serde(default)]
     pub entries: Vec<Signed>,
     pub head: Option<Head>,
+}
+
+/// A shared machine's announcement to its teammates, as the registry lists
+/// it: the device, the owner it says it is (the reader checks that on
+/// their device list), the sealed bytes, and whether it is live.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct TeammatePresence {
+    #[serde(default, deserialize_with = "nullable")]
+    pub device: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub user: String,
+    #[serde(default, deserialize_with = "hex_bytes")]
+    pub sealed: Vec<u8>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub updated_at: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub online: bool,
+}
+
+#[derive(Deserialize)]
+struct TeammatePresences {
+    #[serde(default)]
+    presences: Vec<TeammatePresence>,
 }
 
 /// A named cluster as the registry knows it.
@@ -231,6 +261,19 @@ impl Client {
         let (a, _): (Revision, u16) =
             self.call_as_device("PUT", &path(ws, "cluster_records"), Some(body), 1, None)?;
         Ok(a.revision)
+    }
+
+    /// Publishes this shared machine's announcement to its teammates for
+    /// `ttl_seconds`.
+    pub fn put_teammate_presence(&self, ws: &str, sealed: &[u8], ttl_seconds: u64) -> Result<(), Error> {
+        let body = json!({ "presence": { "sealed": hex(sealed), "ttl": ttl_seconds } });
+        let (_, _): (serde_json::Value, u16) = self.call_as_device("PUT", &path(ws, "teammate_presence"), Some(body), 1, None)?;
+        Ok(())
+    }
+
+    /// The workspace's shared machines' announcements to their teammates.
+    pub fn teammate_presences(&self, ws: &str) -> Result<Vec<TeammatePresence>, Error> {
+        Ok(self.get_as_device::<TeammatePresences>(&path(ws, "teammate_presences"))?.presences)
     }
 
     pub fn members(&self, ws: &str) -> Result<Vec<Member>, Error> {

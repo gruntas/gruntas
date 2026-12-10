@@ -1010,13 +1010,13 @@ stdout:
               "name": "on",
               "type": "string",
               "default": "",
-              "usage": "The machine to start it on: its name, or 8+ hex characters of its device id (`gruntas machines` lists them)"
+              "usage": "The machine to start it on: its name, or 8+ hex characters of its device id (`gruntas machines` lists them); or cluster:<name> (cluster:<workspace>/<name>) for a cluster's machine, run from this working tree"
             },
             {
               "name": "cwd",
               "type": "string",
               "default": "",
-              "usage": "The directory there to start it in, one that machine offers (`gruntas machines`)"
+              "usage": "The directory there to start it in, one that machine offers (`gruntas machines`); none with --on cluster:"
             },
             {
               "name": "model",
@@ -2639,6 +2639,27 @@ stdout:
       "type": "bool",
       "default": "false",
       "usage": "Run the prompt given as the arguments (or on stdin) headless: Claude Code or Codex answers it, on the default account or the one --model names, then exits"
+    },
+    {
+      "name": "on",
+      "type": "string",
+      "default": "",
+      "usage": "With -p: where it runs — a machine of yours by name, any, any:<os>, cluster:<name> or cluster:<workspace>/<name> (a teammate's shared machine there too); it takes your uncommitted changes, and its result lands here"
+    },
+    {
+      "name": "strict",
+      "type": "bool",
+      "default": "false",
+      "usage": "With -p --on cluster:…: refuse when the cluster is full rather than run on this machine"
+    },
+    {
+      "name": "detach",
+      "aliases": [
+        "d"
+      ],
+      "type": "bool",
+      "default": "false",
+      "usage": "With -p --on: print where it runs and how to follow it, then return"
     },
     {
       "name": "output-format",
@@ -3843,13 +3864,13 @@ tty:
               "name": "on",
               "type": "string",
               "default": "",
-              "usage": "The machine to start it on: its name, or 8+ hex characters of its device id (`gruntas machines` lists them)"
+              "usage": "The machine to start it on: its name, or 8+ hex characters of its device id (`gruntas machines` lists them); or cluster:<name> (cluster:<workspace>/<name>) for a cluster's machine, run from this working tree"
             },
             {
               "name": "cwd",
               "type": "string",
               "default": "",
-              "usage": "The directory there to start it in, one that machine offers (`gruntas machines`)"
+              "usage": "The directory there to start it in, one that machine offers (`gruntas machines`); none with --on cluster:"
             },
             {
               "name": "model",
@@ -5472,6 +5493,27 @@ tty:
       "type": "bool",
       "default": "false",
       "usage": "Run the prompt given as the arguments (or on stdin) headless: Claude Code or Codex answers it, on the default account or the one --model names, then exits"
+    },
+    {
+      "name": "on",
+      "type": "string",
+      "default": "",
+      "usage": "With -p: where it runs — a machine of yours by name, any, any:<os>, cluster:<name> or cluster:<workspace>/<name> (a teammate's shared machine there too); it takes your uncommitted changes, and its result lands here"
+    },
+    {
+      "name": "strict",
+      "type": "bool",
+      "default": "false",
+      "usage": "With -p --on cluster:…: refuse when the cluster is full rather than run on this machine"
+    },
+    {
+      "name": "detach",
+      "aliases": [
+        "d"
+      ],
+      "type": "bool",
+      "default": "false",
+      "usage": "With -p --on: print where it runs and how to follow it, then return"
     },
     {
       "name": "output-format",

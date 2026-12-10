@@ -144,6 +144,17 @@ pub struct Teammates {
     /// the machine its offer.
     #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_list")]
     pub spend: Vec<TeammateSpend>,
+    /// When the machine's pinned people list for the workspace this copy
+    /// is for was last signed, in seconds since the Unix epoch: a teammate
+    /// rules the machine out once it is `people_list::STALE_AFTER` old
+    /// (R-CLU-18), as the machine itself refuses then (R-CLU-4). Only on
+    /// the teammates' copy (`for_teammates`); none reads as stale.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub people_list_at: u64,
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
 }
 
 /// One teammate's spend on one shareable instance of a shared machine
@@ -241,6 +252,36 @@ impl Announcement {
     pub fn shareable_models(&self) -> impl Iterator<Item = &str> {
         let shared = self.teammates.as_ref().map_or(&[][..], |t| &t.shareable[..]);
         self.instances.iter().filter(move |i| shared.contains(&i.name)).flat_map(|i| i.models.iter().map(String::as_str))
+    }
+
+    /// The copy a shared machine seals to its teammates (the clusters
+    /// spec, R-CLU-10, R-CLU-18): what placement needs and no more — its
+    /// shareable instances alone, its repositories' origins without their
+    /// directories, its capacity, whether it accepts, and its offer with the
+    /// people list's time and no spend. None for a machine that offers
+    /// teammates nothing.
+    pub fn for_teammates(&self, people_list_at: u64) -> Option<Announcement> {
+        let t = self.teammates.as_ref()?;
+        let offer = Teammates { owner: t.owner.clone(), clusters: t.clusters.clone(), shareable: t.shareable.clone(), slots: t.slots, spend: Vec::new(), people_list_at };
+        Some(Announcement {
+            device: self.device.clone(),
+            name: self.name.clone(),
+            os: self.os.clone(),
+            version: self.version.clone(),
+            online_since_ms: self.online_since_ms,
+            instances: self.instances.iter().filter(|i| t.shareable.contains(&i.name)).cloned().collect(),
+            directories: Vec::new(),
+            sessions: Vec::new(),
+            capacity: self.capacity,
+            repositories: self.repositories.iter().map(|r| AnnouncedRepository { directory: String::new(), origin: r.origin.clone() }).collect(),
+            accepting: self.accepting,
+            steer: None,
+            form: None,
+            not_accepting_reason: self.not_accepting_reason,
+            assistant_record: 0,
+            capabilities: Vec::new(),
+            teammates: Some(offer),
+        })
     }
 
     /// Whether it names the capability `c` (`STATE`).
@@ -462,6 +503,55 @@ pub fn seal(a: &Announcement, keys: &UserKeys, current_generation: u32, me: &Dev
     let mut json = serde_json::to_vec(a).map_err(|e| format!("the announcement does not encode: {e}"))?;
     json.resize(json.len().div_ceil(PAD) * PAD, b' ');
     e2e::seal_to_person(keys, current_generation, Label::Presence, &me.0, &json).map_err(|e| e.0)
+}
+
+/// `a`'s teammates' copy (`for_teammates`) sealed to `to`, the devices of
+/// each person on the machine's pinned people list who shares a cluster
+/// with it, and signed by `signer`, this device's (`me`) signing key
+/// (`e2e::seal_to_devices`): teammates share no user key with the owner.
+/// Padded as `seal` pads.
+pub fn seal_for_teammates(a: &Announcement, me: &DeviceId, signer: &e2e::SigningKey, to: &[e2e::DevicePublic]) -> Result<Vec<u8>, String> {
+    a.check()?;
+    if a.device != me.to_string() {
+        return Err(format!("the announcement is about device {}, not this one ({me})", a.device));
+    }
+    if a.teammates.is_none() {
+        return Err("the announcement offers teammates nothing".into());
+    }
+    let mut json = serde_json::to_vec(a).map_err(|e| format!("the announcement does not encode: {e}"))?;
+    json.resize(json.len().div_ceil(PAD) * PAD, b' ');
+    e2e::seal_to_devices(e2e::LABEL_TEAMMATE_PRESENCE_V1, e2e::LABEL_TEAMMATE_PRESENCE_V1_KEY, me, signer, to, &json).map_err(|e| e.0)
+}
+
+/// A teammate's machine's announcement (`seal_for_teammates`), opened with
+/// this device's key `me`. `owner` is the machine's owner's device list,
+/// verified, whose root the people list this device pins names: the
+/// record must come from a device on it (not the recovery device), carry
+/// that device's signature, be about it, offer teammates something, name
+/// that root as its owner, and be within its bounds. The name and OS are
+/// the list's, as `open` takes them.
+pub fn open_from_teammate(sealed: &[u8], device: &DeviceId, owner: &Chain, me: &e2e::DeviceKey) -> Result<Announcement, String> {
+    let listed = owner.devices().iter().find(|d| d.id() == *device).ok_or_else(|| format!("device {device} is not on its owner's device list"))?;
+    if listed.kind == Kind::Recovery {
+        return Err(format!("device {device} is a recovery kit, which announces nothing"));
+    }
+    if sealed.len() > e2e::DEVICES_OVERHEAD + e2e::MAX_DEVICE_RECIPIENTS * e2e::DEVICE_RECIPIENT + MAX_JSON.div_ceil(PAD) * PAD {
+        return Err(format!("the announcement from {device} is longer than gruntas reads"));
+    }
+    let json = e2e::open_from_devices(sealed, e2e::LABEL_TEAMMATE_PRESENCE_V1, e2e::LABEL_TEAMMATE_PRESENCE_V1_KEY, device, &listed.signing, me).map_err(|e| e.0)?;
+    let mut a: Announcement = serde_json::from_slice(&json).map_err(|e| format!("the announcement from {device} does not decode: {}", e.to_string().escape_debug()))?;
+    a.check()?;
+    if a.device != device.to_string() {
+        return Err(format!("the announcement from {device} is about another device ({})", a.device));
+    }
+    match &a.teammates {
+        Some(t) if t.owner.eq_ignore_ascii_case(&e2e::hex(&owner.root())) => {}
+        Some(_) => return Err(format!("the announcement from {device} names another owner")),
+        None => return Err(format!("the announcement from {device} offers teammates nothing")),
+    }
+    a.name = listed.name.clone();
+    a.os = listed.os.clone();
+    Ok(a)
 }
 
 /// The announcement `device` sealed, opened. It must come from a device on

@@ -123,6 +123,11 @@ fn pins_bytes(pins: &BTreeMap<String, Head>) -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({ "pins": m })).expect("pins encode")
 }
 
+/// The workspaces this device pins a people list of.
+pub fn pinned_workspaces(home: &Path) -> Vec<String> {
+    std::fs::read(pins_file(home)).map(|b| pins_of(&b).into_keys().collect()).unwrap_or_default()
+}
+
 /// The head this device pinned for `ws`.
 pub fn local_pin(home: &Path, ws: &str) -> Option<Head> {
     std::fs::read(pins_file(home)).ok().and_then(|b| pins_of(&b).get(ws).copied())

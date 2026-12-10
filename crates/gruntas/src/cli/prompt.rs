@@ -30,6 +30,11 @@ pub(super) fn run(ctx: &mut Ctx, positionals: &[String]) -> Result<(), Error> {
     let format = OutputFormat::parse(&ctx.f.output_format).ok_or_else(|| {
         fail("bad_flag", format!("--output-format {} is not one gruntas -p writes — one of {}", ctx.f.output_format, OutputFormat::NAMES.join(", ")))
     })?;
+    for name in ["strict", "detach"] {
+        if ctx.f.given.contains(name) && !ctx.f.given.contains("on") {
+            return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas -p --on`")));
+        }
+    }
     let flag_mode = permission_flag(ctx)?;
     let prompt = prompt_text(positionals)?;
     // Refused before anything starts: the file named, no turn begun.
@@ -49,6 +54,15 @@ pub(super) fn run(ctx: &mut Ctx, positionals: &[String]) -> Result<(), Error> {
     let effort = effort_flag(ctx)?;
     let rollover = rollover_flag(ctx)?;
     let budget = budget_flag(ctx)?;
+    // Placed elsewhere, as gruntas_delegate places a task (R-CLU-16).
+    #[cfg(unix)]
+    if ctx.f.given.contains("on") {
+        return super::placed::run(ctx, &prompt, budget, flag_mode);
+    }
+    #[cfg(not(unix))]
+    if ctx.f.given.contains("on") {
+        return Err(fail("bad_flag", "--on places work on another machine, which gruntas does from macOS and Linux"));
+    }
     // Who the trust prompt names: the vendor of the model the turn will run
     // on — the flag, else a resumed session's last, else the default.
     let session_model = resume.as_ref().and_then(|id| log::read_events(&sessions_dir.join(id).join(log::EVENTS_FILE)).ok()).and_then(|events| {

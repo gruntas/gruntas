@@ -1,0 +1,122 @@
+//! `gruntas -p --on <place>` (the clusters spec, D19, D22, D23, R-CLU-16,
+//! R-CLU-19): the prompt placed as `gruntas_delegate` places a task — on a
+//! machine by name, `any`, `any:<os>`, or a cluster's machine,
+//! `cluster:<name>` or `cluster:<workspace>/<name>`, a teammate's shared
+//! one included — with this working tree's exact state, and its result
+//! landed here. It prints where it runs and how to follow it, then waits:
+//! `-d` returns at once, and Ctrl-C while it waits detaches, the task still
+//! running there. A full cluster runs here and says so; `--strict` refuses.
+
+use super::Ctx;
+use gruntas_api::{fail, Error};
+use gruntas_harness::protocol::{BudgetLimits, PermissionMode};
+use gruntas_harness::sync::placement::{lines, told, Failure, Here, HostPin, Progress, TaskSpec};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+/// How long placing may take before the wait is for the task itself: a
+/// `run`'s answer, twice, and its grace.
+const PLACING: Duration = Duration::from_secs(90);
+
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_interrupt(_: libc::c_int) {
+    INTERRUPTED.store(true, Ordering::SeqCst);
+}
+
+/// ^C noted rather than fatal while it lives.
+struct Interrupts;
+
+impl Interrupts {
+    fn catch() -> Interrupts {
+        INTERRUPTED.store(false, Ordering::SeqCst);
+        // SAFETY: the handler only stores to an atomic, which is
+        // async-signal-safe.
+        unsafe {
+            libc::signal(libc::SIGINT, on_interrupt as extern "C" fn(libc::c_int) as libc::sighandler_t);
+        }
+        Interrupts
+    }
+}
+
+impl Drop for Interrupts {
+    fn drop(&mut self) {
+        // SAFETY: restoring the default disposition.
+        unsafe {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+        }
+    }
+}
+
+/// Whether the working tree around `cwd` has changes not yet committed.
+fn uncommitted(cwd: &std::path::Path) -> bool {
+    gruntas_api::git::query(cwd).ok().and_then(|mut c| c.args(["status", "--porcelain"]).output().ok()).is_some_and(|o| o.status.success() && !o.stdout.is_empty())
+}
+
+fn failed(f: Failure) -> Error {
+    match f {
+        Failure::NoMachine(why) => fail("no_machine", why),
+        Failure::MachineLimit => fail("sync_machine_limit", f.to_string()),
+        f => fail("task_failed", f.to_string()),
+    }
+}
+
+pub(super) fn run(ctx: &mut Ctx, prompt: &str, budget: Option<BudgetLimits>, mode: Option<PermissionMode>) -> Result<(), Error> {
+    let pin = HostPin::parse(&ctx.f.host).map_err(|e| fail("bad_flag", format!("--on {e}")))?;
+    let ignored = ["resume", "image", "worktree", "daemon", "effort", "rollover", "toolset", "trust"];
+    if let Some(name) = ignored.iter().find(|n| ctx.f.given.contains(**n)) {
+        return Err(fail("bad_flag", format!("--on starts a task elsewhere, as gruntas_delegate does: it takes no --{name}")));
+    }
+    if !matches!(ctx.f.output_format.as_str(), "" | "text") {
+        return Err(fail("bad_flag", "--on prints the task's answer as text: --output-format text"));
+    }
+    let placer = super::delegate::placer().ok_or_else(|| fail("no_machines", "gruntas is not set up to sync on this machine, so --on has nowhere else to run it: `gruntas sync init` here, `gruntas sync join` on your others"))?;
+    let cwd = std::env::current_dir().map_err(|e| fail("no_directory", format!("the working directory cannot be read: {e}")))?;
+    let changes = uncommitted(&cwd);
+    let model = gruntas_client::host_command::ModelChoice { instance: None, model: Some(ctx.f.model.trim().to_string()).filter(|m| !m.is_empty()) };
+    let description: String = prompt.trim().lines().next().unwrap_or_default().chars().take(80).collect();
+    let cluster = match &pin {
+        HostPin::Cluster { name, .. } => Some(name.clone()),
+        _ => None,
+    };
+    let spec = TaskSpec { description, prompt: prompt.to_string(), cwd, host: Some(pin), model, budget: budget.unwrap_or_default(), permission_mode: mode, store: None, sending_session: None, strict: ctx.f.strict };
+    let h = placer.start(spec, Here::Worktree);
+    let machine = match placer.placed(&h, PLACING).map_err(failed)? {
+        Progress::Running { machine, child, why } if !child.is_empty() => {
+            let owner = placer.owner(&h);
+            let whose = owner.as_deref().map(|o| (o, cluster.as_deref().unwrap_or(gruntas_client::people_list::DEFAULT_CLUSTER)));
+            let _ = writeln!(ctx.io.stderr, "{}", lines::placed(&super::sync::printable(&machine), whose, &why, changes));
+            let _ = writeln!(ctx.io.stderr, "{}", lines::follow(&child));
+            Some(machine)
+        }
+        Progress::Running { why, .. } | Progress::Here { why } => {
+            let _ = writeln!(ctx.io.stderr, "{}", lines::placed("this machine", None, &why, false));
+            None
+        }
+        Progress::Done(o) => {
+            let _ = writeln!(ctx.io.stdout, "{}", told(&o));
+            return Ok(());
+        }
+        Progress::Placing => return Err(fail("no_answer", "no machine took the task in time — try again, or pin a machine: gruntas machines")),
+    };
+    if ctx.f.detach && machine.is_some() {
+        return Ok(());
+    }
+    // Ctrl-C detaches from a task on another machine; one here stops with us.
+    let _caught = machine.as_ref().map(|_| Interrupts::catch());
+    loop {
+        match placer.wait(&h, Duration::from_millis(500)).map_err(failed)? {
+            Progress::Done(o) => {
+                let _ = writeln!(ctx.io.stdout, "{}", told(&o));
+                return Ok(());
+            }
+            _ if INTERRUPTED.load(Ordering::SeqCst) => {
+                if let Some(m) = &machine {
+                    let _ = writeln!(ctx.io.stderr, "{}", lines::detached(&super::sync::printable(m)));
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
+}
