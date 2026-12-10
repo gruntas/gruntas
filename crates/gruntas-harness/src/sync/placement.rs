@@ -597,7 +597,7 @@ pub fn choose_with(candidates: &[Candidate], ask: &Ask<'_>, team: &Team) -> Resu
             if own.iter().any(|&i| candidates[i].announcement.name.eq_ignore_ascii_case(n)) {
                 return choose_in(candidates, &own, ask);
             }
-            let found = (0..candidates.len()).filter(theirs).find(|&i| candidates[i].announcement.name.eq_ignore_ascii_case(n) && team.workspace.as_deref().is_none_or(|ws| candidates[i].teammate.as_ref().is_some_and(|t| t.workspace == ws)));
+            let found = (0..candidates.len()).filter(theirs).find(|&i| candidates[i].announcement.name.eq_ignore_ascii_case(n) && team.workspace.as_deref().is_some_and(|ws| candidates[i].teammate.as_ref().is_some_and(|t| t.workspace == ws)));
             let Some(i) = found else { return choose_in(candidates, &own, ask) };
             match teammate_ruled_out(&candidates[i], ask, team, true) {
                 Some(why) => Err(format!("No machine can take this task:\n- {why}")),
