@@ -193,7 +193,7 @@ impl Fleet for Registry {
     fn team(&self, cwd: &Path) -> (super::placement::Team, Vec<super::placement::Candidate>) {
         let a = &self.announcer;
         let Ok(home) = gruntas_api::home::dir(&gruntas_api::home::process_env) else { return Default::default() };
-        super::teammates::team(&a.api, &a.chain, &a.keys, a.device, &home, cwd, false)
+        super::team::team(&a.api, &a.chain, &a.keys, a.device, &home, cwd, false)
     }
 
     fn repository(&self, cwd: &Path) -> Option<(String, String)> {

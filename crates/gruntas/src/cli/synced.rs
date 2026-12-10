@@ -271,7 +271,7 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
     // clusters spec, R-CLU-21), as placement would weigh them for this
     // repository: usable, or the reason and its fix.
     let (team, shared) = match super::chain::home(ctx) {
-        Ok(home) => gruntas_harness::sync::teammates::team(&api, &k.chain, &k.user, k.device, &home, std::path::Path::new("."), false),
+        Ok(home) => gruntas_harness::sync::team::team(&api, &k.chain, &k.user, k.device, &home, std::path::Path::new("."), false),
         Err(_) => Default::default(),
     };
     let no_model = gruntas_client::protocol::ModelRef { instance: String::new(), model: String::new() };

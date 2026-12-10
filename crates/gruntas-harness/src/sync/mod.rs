@@ -41,6 +41,7 @@ pub mod sharing;
 pub mod status_store;
 pub mod store;
 pub mod tailscale;
+pub mod team;
 pub mod teammates;
 pub mod triggers;
 pub mod viewer;

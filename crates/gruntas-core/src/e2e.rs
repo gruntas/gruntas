@@ -852,7 +852,7 @@ pub fn seal_to_devices(label: &[u8], key_label: &[u8], from: &DeviceId, signer: 
 /// opened with this device's key. Refused when the signature does not
 /// verify, when this device is not a recipient, or when any layer does not
 /// open; a refusal does not say which.
-pub fn open_from_device(blob: &[u8], label: &[u8], key_label: &[u8], from: &DeviceId, signing: &SigningPublic, me: &DeviceKey) -> Result<Vec<u8>, Error> {
+pub fn open_from_devices(blob: &[u8], label: &[u8], key_label: &[u8], from: &DeviceId, signing: &SigningPublic, me: &DeviceKey) -> Result<Vec<u8>, Error> {
     let refused = || err("the record does not open on this device: it was changed, or was not sealed to it");
     match blob.first() {
         Some(&DEVICES_V1) => {}

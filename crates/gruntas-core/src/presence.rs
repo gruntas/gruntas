@@ -538,7 +538,7 @@ pub fn open_from_teammate(sealed: &[u8], device: &DeviceId, owner: &Chain, me: &
     if sealed.len() > e2e::DEVICES_OVERHEAD + e2e::MAX_DEVICE_RECIPIENTS * e2e::DEVICE_RECIPIENT + MAX_JSON.div_ceil(PAD) * PAD {
         return Err(format!("the announcement from {device} is longer than gruntas reads"));
     }
-    let json = e2e::open_from_device(sealed, e2e::LABEL_TEAMMATE_PRESENCE_V1, e2e::LABEL_TEAMMATE_PRESENCE_V1_KEY, device, &listed.signing, me).map_err(|e| e.0)?;
+    let json = e2e::open_from_devices(sealed, e2e::LABEL_TEAMMATE_PRESENCE_V1, e2e::LABEL_TEAMMATE_PRESENCE_V1_KEY, device, &listed.signing, me).map_err(|e| e.0)?;
     let mut a: Announcement = serde_json::from_slice(&json).map_err(|e| format!("the announcement from {device} does not decode: {}", e.to_string().escape_debug()))?;
     a.check()?;
     if a.device != device.to_string() {

@@ -884,7 +884,7 @@ impl TeamCopies {
                 let key = a.api.verify_key().map_err(|e| words(&e))?;
                 let me = super::people::Me { api: &a.api, chain: &a.chain, epoch: 0, device: a.device, signing, keys: &a.keys, user: key.user_id, name: String::new(), home };
                 let read = match super::people::read(&me, ws) {
-                    Ok(super::people::State::Pinned(l)) => (super::teammates::recipients(&a.api, &l, &a.chain.root(), &offer.clusters), l.time()),
+                    Ok(super::people::State::Pinned(l)) => (super::team::recipients(&a.api, &l, &a.chain.root(), &offer.clusters), l.time()),
                     Ok(_) => (Vec::new(), 0),
                     Err(e) => {
                         failed.get_or_insert(e.message);
@@ -901,7 +901,7 @@ impl TeamCopies {
                 t.clusters.retain(|c| c.workspace == ws);
             }
             // One workspace failing doesn't keep the others' copies back.
-            if let Err(e) = super::teammates::publish(&a.api, ws, &copy, &a.device, signing, to, ttl) {
+            if let Err(e) = super::team::publish(&a.api, ws, &copy, &a.device, signing, to, ttl) {
                 failed.get_or_insert(e);
             }
         }
