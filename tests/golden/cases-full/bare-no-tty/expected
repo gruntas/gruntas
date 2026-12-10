@@ -1745,7 +1745,7 @@ stdout:
           "hidden": false
         }
       ],
-      "hidden": false
+      "hidden": true
     },
     {
       "name": "instance",
@@ -1770,7 +1770,7 @@ stdout:
           "hidden": false
         }
       ],
-      "hidden": false
+      "hidden": true
     },
     {
       "name": "run",
@@ -4510,7 +4510,7 @@ tty:
           "hidden": false
         }
       ],
-      "hidden": false
+      "hidden": true
     },
     {
       "name": "instance",
@@ -4535,7 +4535,7 @@ tty:
           "hidden": false
         }
       ],
-      "hidden": false
+      "hidden": true
     },
     {
       "name": "run",

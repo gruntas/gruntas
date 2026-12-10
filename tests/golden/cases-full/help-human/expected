@@ -182,6 +182,17 @@ More
   brief               Gruntas's latest brief: what changed and what waits on you
   focus               What Gruntas should keep in mind: your focus
   ok                  Approve a plan Gruntas proposed, on a terminal
+  cluster list        Each cluster you can use, its machines and how many have
+                      room
+  cluster show        A cluster's machines, their owners and states
+  cluster join        Share this machine with a cluster
+  cluster leave       Stop sharing this machine with a cluster, at once
+  cluster create      Business: make a named cluster (admins)
+  cluster add-person  Business: add a person to a named cluster (admins)
+  cluster remove-person
+                      Business: remove a person from a named cluster (admins)
+  instance share      Let teammates' tasks use an API-key or gateway instance,
+                      or not — a subscription is never shared
   pricing refresh     Refresh the models.dev price cache
   help                This, a command's help, or a topic
 
