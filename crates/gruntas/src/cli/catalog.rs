@@ -628,6 +628,8 @@ pub fn catalog(version: &str) -> Catalog {
     });
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(cmd("hosts", "gruntas hosts", "The same as gruntas machines"));
+    #[cfg(feature = "harness")]
+    c.commands.push(cmd("budget", "gruntas budget", "What teammates spent on this machine's shared keys"));
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(cluster_command());
     #[cfg(all(feature = "harness", unix))]
@@ -1693,6 +1695,8 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "remote",
             #[cfg(feature = "harness")]
             "telegram",
+            #[cfg(feature = "harness")]
+            "budget",
             #[cfg(all(feature = "harness", unix))]
             "host",
             #[cfg(all(feature = "harness", unix))]
@@ -1758,6 +1762,8 @@ pub const ALL_ONLY: &[&str] = &[
     "remote",
     #[cfg(feature = "harness")]
     "telegram",
+    #[cfg(feature = "harness")]
+    "budget",
     #[cfg(all(feature = "harness", unix))]
     "host",
     #[cfg(all(feature = "harness", unix))]

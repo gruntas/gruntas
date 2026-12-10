@@ -75,6 +75,8 @@ mod recovery;
 #[cfg(feature = "harness")]
 mod reseal;
 #[cfg(feature = "harness")]
+mod spend;
+#[cfg(feature = "harness")]
 mod sync;
 #[cfg(all(feature = "harness", unix))]
 mod synced;
@@ -407,6 +409,8 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["sessions", "show", ..] => sessions::show(ctx, rest(2)),
         #[cfg(feature = "sessions")]
         ["sessions", "budget", ..] => budget::budget(ctx, rest(2)),
+        #[cfg(feature = "harness")]
+        ["budget", ..] => spend::budget(ctx, rest(1)),
         #[cfg(feature = "sessions")]
         ["sessions", "import", ..] => sessions::import(ctx),
         #[cfg(feature = "sessions")]

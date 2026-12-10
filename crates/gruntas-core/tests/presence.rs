@@ -493,6 +493,7 @@ fn r_clu_10_an_announcement_without_the_teammate_fields_is_not_usable_by_teammat
             in_use: 0,
             total: 2,
         },
+        spend: Vec::new(),
     };
     let a = Announcement {
         teammates: Some(shared.clone()),

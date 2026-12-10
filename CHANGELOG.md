@@ -57,6 +57,13 @@ breaking changes may affect it without notice.
   - Agents get `gruntas_invite`, which returns the code. It works only for
     an admin, in a session someone is attending.
 
+- **See what teammates spent on your shared keys.** When teammates' tasks
+  run on a machine you share with a cluster, `gruntas budget` on that machine
+  shows, per teammate and per shared account, how many sessions they ran,
+  the tokens, and the cost priced from models.dev. Your `gruntas machines`
+  shows the same rows under each shared machine. Who and how much, never
+  what: their sessions stay sealed to them.
+
 ## [2026.12.11] - 2026-12-07
 
 **Your sessions, lists and decisions live in one sealed store.** Every
