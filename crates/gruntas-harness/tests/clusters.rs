@@ -1311,7 +1311,7 @@ mod cl05 {
         let mut cases: Vec<(Candidate, String)> = Vec::new();
         let mut no_account = base();
         no_account.announcement.teammates.as_mut().unwrap().shareable.clear();
-        cases.push((no_account, lines::no_account("rig", "Maya", "default", "claude-sonnet-5-5")));
+        cases.push((no_account, lines::no_account("rig", "Maya", "default", Some("claude-sonnet-5-5"))));
         let mut full = base();
         full.announcement.teammates.as_mut().unwrap().slots.in_use = 2;
         cases.push((full, "rig has no room for teammates (2 of 2 in use) — it frees up when a task ends".into()));
@@ -1340,7 +1340,7 @@ mod cl05 {
         let ask = Ask { origin: ORIGIN, clone_url: URL, model: &m, host: None };
         assert_eq!(teammate_ruled_out(&old, &ask, &t, false).as_deref(), Some("rig runs a gruntas older than clusters — Maya can update it: gruntas upgrade"));
         assert_eq!(pick(&[busy_here(), old], None, &t).unwrap().picks, vec![Pick::Here]);
-        assert_eq!(lines::no_account("rig", "Maya", "default", "claude-sonnet-5-5"), "rig has no account teammates can use for claude-sonnet-5-5 — Maya can add one: gruntas cluster join default --account <api-key account>");
+        assert_eq!(lines::no_account("rig", "Maya", "default", Some("claude-sonnet-5-5")), "rig has no account teammates can use for claude-sonnet-5-5 — Maya can add one: gruntas cluster join default --account <api-key account>");
         for (machine, why) in cases {
             // Unpinned, busy here: skipped, this machine runs it as today.
             let c = vec![busy_here(), machine.clone()];
@@ -1403,7 +1403,7 @@ mod cl05 {
         assert_eq!(lines::no_clone("rig", "Maya", "acme/app", "<url>"), "rig has no clone of acme/app — Maya can run: git clone <url>");
         assert_eq!(lines::not_yours("design"), "design isn't a cluster you're in — yours: gruntas cluster");
         assert_eq!(lines::full_and_busy("design"), "design is full and this machine is busy — try again, or pin a machine: gruntas machines");
-        assert_eq!(lines::no_account("desk", "Maya", "default", "claude-sonnet-5-5"), "desk has no account teammates can use for claude-sonnet-5-5 — Maya can add one: gruntas cluster join default --account <api-key account>");
+        assert_eq!(lines::no_account("desk", "Maya", "default", None), "desk has no account teammates can use — Maya can add one: gruntas cluster join default --account <api-key account>");
         // The grammar: one pin grammar, and a bare cluster name is a machine name.
         assert_eq!(HostPin::parse("cluster:default"), Ok(HostPin::Cluster { workspace: None, name: "default".into() }));
         assert_eq!(HostPin::parse("cluster:acme/design"), Ok(HostPin::Cluster { workspace: Some("acme".into()), name: "design".into() }));

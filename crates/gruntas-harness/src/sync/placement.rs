@@ -195,6 +195,8 @@ pub struct TaskSpec {
     /// as the `run`'s sending session, which the child records as the
     /// session that started it (its steering parent, D4).
     pub sending_session: Option<String>,
+    /// `--strict`: a full cluster refuses rather than running here (D23).
+    pub strict: bool,
 }
 
 /// One machine as placement sees it.
@@ -509,7 +511,7 @@ fn owner_of(c: &Candidate) -> &str {
 /// kind of the delegator's instance when its list was trimmed.
 fn shareable_for<'a>(c: &'a Candidate, ask: &Ask<'_>) -> Option<&'a AnnouncedInstance> {
     let shared = c.announcement.teammates.as_ref().map_or(&[][..], |t| &t.shareable[..]);
-    c.announcement.instances.iter().find(|i| i.ready && shared.contains(&i.name) && i.models.iter().any(|m| *m == ask.model.model))
+    c.announcement.instances.iter().find(|i| i.ready && shared.contains(&i.name) && i.models.contains(&ask.model.model))
 }
 
 /// Why a teammate's machine `c` cannot take `ask` (R-CLU-18), each reason
@@ -535,15 +537,17 @@ pub fn teammate_ruled_out(c: &Candidate, ask: &Ask<'_>, team: &Team, named: bool
         Some(NotAccepting::AcceptOff) => return Some(format!("{name} isn't taking work now — {owner} can turn it on: gruntas server accept on")),
         Some(NotAccepting::Other) => return Some(format!("{name} isn't taking work now — ask {owner}")),
     }
-    if shareable_for(c, ask).is_none() {
+    // No model asked (a listing): any ready shareable instance will do.
+    let serves = if ask.model.model.is_empty() { a.instances.iter().any(|i| i.ready && offer.shareable.contains(&i.name)) } else { shareable_for(c, ask).is_some() };
+    if !serves {
         let cluster = clusters_of(c).find(|(ws, _)| *ws == t.workspace).map_or(gruntas_client::people_list::DEFAULT_CLUSTER, |(_, n)| n);
-        return Some(lines::no_account(name, owner, cluster, &ask.model.model));
+        return Some(lines::no_account(name, owner, cluster, Some(ask.model.model.as_str()).filter(|m| !m.is_empty())));
     }
     let taken = offer.slots.in_use.saturating_add(c.placed_recently);
     if taken >= offer.slots.total || cap.agent_slots.in_use.saturating_add(c.placed_recently) >= cap.agent_slots.total {
         return Some(lines::no_room(name, taken.min(offer.slots.total), offer.slots.total));
     }
-    if !a.repositories.iter().any(|r| r.origin == ask.origin) {
+    if !ask.origin.is_empty() && !a.repositories.iter().any(|r| r.origin == ask.origin) {
         return Some(lines::no_clone(name, owner, ask.origin, &without_credentials(ask.clone_url)));
     }
     if !named && let Some((limit, counted)) = team.limit
@@ -724,8 +728,10 @@ pub mod lines {
         format!("{machine} hasn't heard from {workspace}'s people list in 7 days — an admin of {workspace} can fix it by starting any of their machines")
     }
 
-    pub fn no_account(machine: &str, owner: &str, cluster: &str, model: &str) -> String {
-        format!("{machine} has no account teammates can use for {model} — {owner} can add one: gruntas cluster join {cluster} --account <api-key account>")
+    /// None of its shareable accounts serves the model, or it shares none.
+    pub fn no_account(machine: &str, owner: &str, cluster: &str, model: Option<&str>) -> String {
+        let model = model.map_or_else(String::new, |m| format!(" for {m}"));
+        format!("{machine} has no account teammates can use{model} — {owner} can add one: gruntas cluster join {cluster} --account <api-key account>")
     }
 
     /// A machine of the person's own whose only login is a subscription,
@@ -1240,7 +1246,7 @@ impl Placer {
             // machine busy.
             if spec.host.is_some() || !room {
                 let (t, theirs) = f.team(&spec.cwd);
-                team = t;
+                team = Team { strict: spec.strict, ..t };
                 for mut c in theirs {
                     c.placed_recently = self.recently(&c.announcement.device);
                     all.push(c);
@@ -1938,7 +1944,7 @@ mod tests {
     }
 
     fn spec() -> TaskSpec {
-        TaskSpec { description: "fix it".into(), prompt: "fix the test".into(), cwd: "/work/app".into(), host: None, model: ModelChoice::default(), budget: BudgetLimits::default(), permission_mode: None, store: None, sending_session: None }
+        TaskSpec { description: "fix it".into(), prompt: "fix the test".into(), cwd: "/work/app".into(), host: None, model: ModelChoice::default(), budget: BudgetLimits::default(), permission_mode: None, store: None, sending_session: None, strict: false }
     }
 
     /// A fleet of `here` busy (all build slots in use) and the machines

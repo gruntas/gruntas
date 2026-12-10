@@ -1,0 +1,10 @@
+# The clusters spec, D19, R-CLU-16: `--on cluster:<name>` joins the pin
+# grammar, refused before anything is placed when it names no cluster, and
+# --strict and -d are only flags of `gruntas -p --on`.
+@env PATH=/var/empty
+gruntas -p --on cluster: "fix the flaky login test"
+gruntas -p --on cluster:acme/ "fix the flaky login test"
+gruntas -p --on "cluster:Bad Name" "fix the flaky login test"
+gruntas -p --strict "fix the flaky login test"
+gruntas machines -d
+gruntas sessions new --on cluster:default --cwd ~/code/app "fix it"
