@@ -227,22 +227,39 @@ impl std::fmt::Debug for PairingCode {
 ///
 /// The kind byte comes right after the label, before any other field, so
 /// each kind defines its own fields under `krowk/pair/v1` without two
-/// kinds ever encoding alike. Kind 2 is reserved for ticket 32's workspace
-/// invite, which binds the inviter's user id, the invitee's user id and the
-/// workspace id; it is not defined until then, since one user id cannot
-/// bind two people and a workspace.
+/// kinds ever encoding alike.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeerKind {
     /// Another device of the same person (`gruntas machines add`): kind 1.
     SamePersonDevice,
+    /// A person joining a workspace's people list by an admin's code
+    /// (`gruntas workspace join`, the clusters spec D6, R-CLU-2): kind 2.
+    /// `Binding::user_id` is the inviting admin's, and `Member` names the
+    /// workspace, the invitee and their device list's root. A machine only:
+    /// it pairs by v1.
+    WorkspaceMember,
 }
 
 impl PeerKind {
     fn byte(self) -> u8 {
         match self {
             PeerKind::SamePersonDevice => 1,
+            PeerKind::WorkspaceMember => 2,
         }
     }
+}
+
+/// What a workspace member pairing binds besides the two devices: the
+/// workspace, the invitee's user id, and the root of the invitee's device
+/// list (`Chain::root`), which B's hello carries and the identities bind, so
+/// a registry that serves the admin another device list holding B's keys
+/// makes the keys differ. Both identities are
+/// `LABEL ‖ 2 ‖ len ‖ workspace ‖ len ‖ inviter ‖ len ‖ invitee ‖ root ‖ device id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Member {
+    pub workspace: String,
+    pub invitee: String,
+    pub root: [u8; 32],
 }
 
 /// A user id is a UUID; anything longer is refused, never truncated.
@@ -266,7 +283,7 @@ impl Binding {
     /// `LABEL ‖ kind ‖ len ‖ user id ‖ device id`, one per side; v2 is
     /// `LABEL_V2 ‖ kind ‖ new device's kind ‖ len ‖ user id ‖ device id`.
     /// The user id is length-prefixed so no two bindings encode alike.
-    fn identity(&self, device: &DeviceId) -> Result<Vec<u8>, Error> {
+    fn identity(&self, member: Option<&Member>, device: &DeviceId) -> Result<Vec<u8>, Error> {
         let version = version_of(self.b_kind)?;
         let mut v = Vec::with_capacity(LABEL_V2.len() + 4 + self.user_id.len() + 16);
         v.extend_from_slice(label_of(version));
@@ -277,14 +294,23 @@ impl Binding {
         if self.user_id.is_empty() {
             return Err(failed());
         }
-        put_str(&mut v, &self.user_id, MAX_USER_ID)?;
+        match (self.kind, member) {
+            (PeerKind::SamePersonDevice, None) => put_str(&mut v, &self.user_id, MAX_USER_ID)?,
+            (PeerKind::WorkspaceMember, Some(m)) if version == V1 && !m.workspace.is_empty() && !m.invitee.is_empty() => {
+                put_str(&mut v, &m.workspace, MAX_USER_ID)?;
+                put_str(&mut v, &self.user_id, MAX_USER_ID)?;
+                put_str(&mut v, &m.invitee, MAX_USER_ID)?;
+                v.extend_from_slice(&m.root);
+            }
+            _ => return Err(failed()),
+        }
         v.extend_from_slice(&device.0);
         Ok(v)
     }
 
-    fn identities(&self) -> Result<(Identity, Identity, Vec<u8>), Error> {
-        let a = self.identity(&self.a_device)?;
-        let b = self.identity(&self.b_device)?;
+    fn identities(&self, member: Option<&Member>) -> Result<(Identity, Identity, Vec<u8>), Error> {
+        let a = self.identity(member, &self.a_device)?;
+        let b = self.identity(member, &self.b_device)?;
         let mut both = Vec::with_capacity(a.len() + b.len() + 4);
         put_bytes(&mut both, &a)?;
         put_bytes(&mut both, &b)?;
@@ -497,6 +523,8 @@ pub struct PairA {
     kind: PeerKind,
     user_id: String,
     a_device: DeviceId,
+    /// A workspace invite's workspace and invitee; B's hello names the root.
+    invite: Option<(String, String)>,
 }
 
 impl PairA {
@@ -507,7 +535,26 @@ impl PairA {
         if user_id.is_empty() || user_id.len() > MAX_USER_ID {
             return Err(Error(format!("a user id is 1 to {MAX_USER_ID} bytes")));
         }
-        Ok(PairA { code: PairingCode::generate(), kind, user_id, a_device })
+        if kind != PeerKind::SamePersonDevice {
+            return Err(Error("a workspace invite is opened by `PairA::invite`".into()));
+        }
+        Ok(PairA { code: PairingCode::generate(), kind, user_id, a_device, invite: None })
+    }
+
+    /// A workspace invite (kind 2): the admin `inviter`'s device `a_device`
+    /// lets `invitee` onto `workspace`'s people list. Refused for an id
+    /// that is empty or longer than `MAX_USER_ID`.
+    pub fn invite(workspace: &str, inviter: &str, invitee: &str, a_device: DeviceId) -> Result<PairA, Error> {
+        if [workspace, inviter, invitee].iter().any(|s| s.is_empty() || s.len() > MAX_USER_ID) {
+            return Err(Error(format!("a workspace or user id is 1 to {MAX_USER_ID} bytes")));
+        }
+        Ok(PairA {
+            code: PairingCode::generate(),
+            kind: PeerKind::WorkspaceMember,
+            user_id: inviter.into(),
+            a_device,
+            invite: Some((workspace.into(), invitee.into())),
+        })
     }
 
     /// The code to show, `XXXX-XXXX` when displayed.
@@ -520,25 +567,31 @@ impl PairA {
         // v1 is a machine's hello; v2 names the kind it binds, a browser.
         let (b_kind, mut r) = match hello {
             [V1, HELLO, rest @ ..] => (Kind::Device, Reader(rest)),
-            [V2, HELLO, k, rest @ ..] if *k == Kind::Browser as u8 => (Kind::Browser, Reader(rest)),
+            [V2, HELLO, k, rest @ ..] if *k == Kind::Browser as u8 && self.invite.is_none() => (Kind::Browser, Reader(rest)),
             _ => return Err(failed()),
         };
         let b_device = DeviceId(r.array()?);
+        // A workspace invite's hello carries the root B's identity binds.
+        let member = match self.invite {
+            Some((workspace, invitee)) => Some(Member { workspace, invitee, root: r.array()? }),
+            None => None,
+        };
         let msg_b = r.array::<SPAKE_MSG>()?;
         r.end()?;
         let binding = Binding { kind: self.kind, user_id: self.user_id, a_device: self.a_device, b_device, b_kind };
-        let (id_a, id_b, identities) = binding.identities()?;
+        let (id_a, id_b, identities) = binding.identities(member.as_ref())?;
         let (state, msg_a) =
             Spake2::<Ed25519Group>::start_a_with_rng(&Password::new(self.code.as_bytes()), &id_a, &id_b, OsRng);
         let shared = spake_key(state, &msg_b)?;
         let out = [&[version_of(b_kind)?, SPAKE_A][..], &msg_a].concat();
-        Ok((AwaitConfirm { binding, identities, msg_a, msg_b: msg_b.to_vec(), shared }, out))
+        Ok((AwaitConfirm { binding, member, identities, msg_a, msg_b: msg_b.to_vec(), shared }, out))
     }
 }
 
 /// A, waiting for B's confirmation.
 pub struct AwaitConfirm {
     binding: Binding,
+    member: Option<Member>,
     identities: Vec<u8>,
     msg_a: Vec<u8>,
     msg_b: Vec<u8>,
@@ -563,7 +616,7 @@ impl AwaitConfirm {
         if new.id() != self.binding.b_device {
             return Err(failed());
         }
-        Ok(Confirmed { binding: self.binding, new, keys })
+        Ok(Confirmed { binding: self.binding, member: self.member, new, keys })
     }
 }
 
@@ -571,6 +624,7 @@ impl AwaitConfirm {
 /// only what B's MAC covered.
 pub struct Confirmed {
     binding: Binding,
+    member: Option<Member>,
     new: NewDevice,
     keys: Keys,
 }
@@ -582,6 +636,11 @@ impl Confirmed {
 
     pub fn binding(&self) -> &Binding {
         &self.binding
+    }
+
+    /// A workspace invite's workspace, invitee and root, as B's MAC covered.
+    pub fn member(&self) -> Option<&Member> {
+        self.member.as_ref()
     }
 
     /// The person said yes: seals `payload` (opaque here — the signed chain
@@ -597,13 +656,14 @@ impl Confirmed {
             .map_err(|_| failed())?;
         let reply = [&[self.keys.version, REPLY][..], &nonce, &sealed].concat();
         let reply_hash: [u8; 32] = Sha256::digest(&reply).into();
-        Ok((AwaitAck { binding: self.binding, new: self.new, keys: self.keys, reply_hash }, reply))
+        Ok((AwaitAck { binding: self.binding, member: self.member, new: self.new, keys: self.keys, reply_hash }, reply))
     }
 }
 
 /// A, waiting for B to acknowledge the reply.
 pub struct AwaitAck {
     binding: Binding,
+    member: Option<Member>,
     new: NewDevice,
     keys: Keys,
     reply_hash: [u8; 32],
@@ -617,7 +677,7 @@ impl AwaitAck {
         let tag = r.array::<MAC>()?;
         r.end()?;
         self.keys.verify(MAC_B_ACK, &self.reply_hash, &tag)?;
-        Ok(Paired { binding: self.binding, device: self.new })
+        Ok(Paired { binding: self.binding, member: self.member, device: self.new })
     }
 }
 
@@ -626,6 +686,7 @@ impl AwaitAck {
 #[derive(Debug)]
 pub struct Paired {
     binding: Binding,
+    member: Option<Member>,
     device: NewDevice,
 }
 
@@ -638,6 +699,10 @@ impl Paired {
     pub fn device(&self) -> &NewDevice {
         &self.device
     }
+
+    pub fn member(&self) -> Option<&Member> {
+        self.member.as_ref()
+    }
 }
 
 // ------------------------------------------------------ B, the new device
@@ -646,6 +711,7 @@ impl Paired {
 /// message.
 pub struct PairB {
     binding: Binding,
+    member: Option<Member>,
     me: NewDevice,
     identities: Vec<u8>,
     msg_b: Vec<u8>,
@@ -665,16 +731,29 @@ impl PairB {
     /// A one more guess, since B's confirmation MAC lets it test one code
     /// offline. The caller must not keep the typed string to parse again.
     pub fn start(binding: Binding, code: PairingCode, me: NewDevice) -> Result<(PairB, Vec<u8>), Error> {
+        PairB::begin(binding, None, code, me)
+    }
+
+    /// `start` for a workspace invite (kind 2): `member` names the
+    /// workspace, this person's user id and their device list's root, and
+    /// `binding.user_id` the inviting admin. The same rules: the code is
+    /// consumed, and never started again.
+    pub fn join_workspace(binding: Binding, member: Member, code: PairingCode, me: NewDevice) -> Result<(PairB, Vec<u8>), Error> {
+        PairB::begin(binding, Some(member), code, me)
+    }
+
+    fn begin(binding: Binding, member: Option<Member>, code: PairingCode, me: NewDevice) -> Result<(PairB, Vec<u8>), Error> {
         if binding.b_device != me.id() || binding.b_kind != me.kind || !printable(&me.name, MAX_NAME) || !printable(&me.os, MAX_OS) {
             return Err(Error("the new device's name or OS cannot be sent: use printable text, 64 and 32 bytes at most".into()));
         }
-        let (id_a, id_b, identities) = binding.identities()?;
+        let (id_a, id_b, identities) = binding.identities(member.as_ref())?;
         let (state, msg_b) = Spake2::<Ed25519Group>::start_b_with_rng(&Password::new(code.as_bytes()), &id_a, &id_b, OsRng);
-        let hello = match version_of(binding.b_kind)? {
-            V1 => [&[V1, HELLO][..], &binding.b_device.0, &msg_b].concat(),
-            v => [&[v, HELLO, binding.b_kind as u8][..], &binding.b_device.0, &msg_b].concat(),
+        let hello = match (version_of(binding.b_kind)?, &member) {
+            (V1, Some(m)) => [&[V1, HELLO][..], &binding.b_device.0, &m.root, &msg_b].concat(),
+            (V1, None) => [&[V1, HELLO][..], &binding.b_device.0, &msg_b].concat(),
+            (v, _) => [&[v, HELLO, binding.b_kind as u8][..], &binding.b_device.0, &msg_b].concat(),
         };
-        Ok((PairB { binding, me, identities, msg_b, state }, hello))
+        Ok((PairB { binding, member, me, identities, msg_b, state }, hello))
     }
 
     /// Takes A's SPAKE2 message, and answers with B's confirmation.
@@ -691,13 +770,14 @@ impl PairB {
         put_str(&mut out, &self.me.name, MAX_NAME)?;
         put_str(&mut out, &self.me.os, MAX_OS)?;
         out.extend_from_slice(&keys.mac(MAC_B_CONFIRM, &[]));
-        Ok((AwaitReply { binding: self.binding, keys }, out))
+        Ok((AwaitReply { binding: self.binding, member: self.member, keys }, out))
     }
 }
 
 /// B, waiting for A's sealed reply.
 pub struct AwaitReply {
     binding: Binding,
+    member: Option<Member>,
     keys: Keys,
 }
 
@@ -720,7 +800,7 @@ impl AwaitReply {
         let (payload, tag) = plain.split_at(plain.len() - MAC);
         self.keys.verify(MAC_A_REPLY, &Sha256::digest(payload), tag)?;
         let reply_hash: [u8; 32] = Sha256::digest(reply).into();
-        Ok(Received { binding: self.binding, payload: Zeroizing::new(payload.to_vec()), keys: self.keys, reply_hash })
+        Ok(Received { binding: self.binding, member: self.member, payload: Zeroizing::new(payload.to_vec()), keys: self.keys, reply_hash })
     }
 }
 
@@ -728,6 +808,7 @@ impl AwaitReply {
 /// Refusing it is dropping this.
 pub struct Received {
     binding: Binding,
+    member: Option<Member>,
     payload: Zeroizing<Vec<u8>>,
     keys: Keys,
     reply_hash: [u8; 32],
@@ -745,6 +826,10 @@ impl Received {
 
     pub fn binding(&self) -> &Binding {
         &self.binding
+    }
+
+    pub fn member(&self) -> Option<&Member> {
+        self.member.as_ref()
     }
 
     /// The payload checked out: the ack for A, and the payload to keep.
@@ -775,14 +860,14 @@ mod tests {
     fn bc02_the_v1_and_v2_identities_and_transcripts_are_pinned() {
         let (msg_a, msg_b) = ([0x11u8; SPAKE_MSG], [0x22u8; SPAKE_MSG]);
         let (v1, me1) = fixed(Kind::Device);
-        let id_a = v1.identity(&v1.a_device).unwrap();
+        let id_a = v1.identity(None, &v1.a_device).unwrap();
         assert_eq!(hex(&id_a), format!("{}01{:04x}{}{}", hex(LABEL), 6, hex(b"user-1"), "a1".repeat(16)), "v1 is unchanged: label, peer kind, user id, device id");
-        let (_, _, both1) = v1.identities().unwrap();
+        let (_, _, both1) = v1.identities(None).unwrap();
         let t1 = transcript(&both1, &msg_a, &msg_b, &me1).unwrap();
         let (v2, me2) = fixed(Kind::Browser);
-        let id_a = v2.identity(&v2.a_device).unwrap();
+        let id_a = v2.identity(None, &v2.a_device).unwrap();
         assert_eq!(hex(&id_a), format!("{}0103{:04x}{}{}", hex(LABEL_V2), 6, hex(b"user-1"), "a1".repeat(16)), "v2 binds the new device's kind after the peer kind");
-        let (_, _, both2) = v2.identities().unwrap();
+        let (_, _, both2) = v2.identities(None).unwrap();
         let t2 = transcript(&both2, &msg_a, &msg_b, &me2).unwrap();
         assert_ne!(t1, t2);
         assert_eq!(hex(&t1), V1_TRANSCRIPT, "v1 transcript");

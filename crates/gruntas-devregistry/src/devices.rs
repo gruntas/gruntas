@@ -335,14 +335,26 @@ fn read_body(req: &mut Req) -> Result<Vec<u8>, Resp> {
 /// every device it has named, with its revocation state. Not signed: a
 /// machine recovering has no device to sign as yet.
 pub fn show(app: &App, req: &Req) -> Resp {
+    let person = {
+        let s = app.lock();
+        match caller_of(&s.sync, req) {
+            Ok(c) => c.person,
+            Err(r) => return r,
+        }
+    };
+    show_of(app, req, &person)
+}
+
+/// `person`'s device list, as their own read of it serves it: what a
+/// co-member's read gets too (`invites::device_list`).
+pub fn show_of(app: &App, req: &Req, person: &str) -> Resp {
     let run = || -> Result<Resp, Resp> {
         let s = app.lock();
-        let caller = caller_of(&s.sync, req)?;
         let after = match req.query_get("after").as_str() {
             "" => -1,
             a => a.parse::<i64>().map_err(|_| invalid("after", "must be a seq"))?,
         };
-        let person = s.sync.people.get(&caller.person).cloned().unwrap_or_default();
+        let person = s.sync.people.get(person).cloned().unwrap_or_default();
         let page: Vec<&Stored> = person.entries.iter().filter(|e| e.seq as i64 > after).take(PAGE).collect();
         let head = person.entries.last().map_or(Json::Null, |e| {
             Json::map([("seq", Json::Int(e.seq as i64)), ("hash", Json::str(sha256_hex(&e.bytes)))])

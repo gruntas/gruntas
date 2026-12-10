@@ -452,7 +452,7 @@ pub enum PairingStep {
 }
 
 impl PairingStep {
-    fn route(self) -> (&'static str, &'static str) {
+    pub(crate) fn route(self) -> (&'static str, &'static str) {
         match self {
             PairingStep::Join => ("join", "joiner_message"),
             PairingStep::Answer => ("answer", "initiator_message"),

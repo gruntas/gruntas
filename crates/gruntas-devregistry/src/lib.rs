@@ -35,6 +35,7 @@ mod moves;
 mod page;
 mod pairing_requests;
 mod pairings;
+mod invites;
 mod records;
 mod rings;
 mod runs;
@@ -254,6 +255,8 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
         // A workspace's people list and cluster records (the clusters
         // spec, R-CLU-26), signed by a device: `clusters.rs`.
         (_, ["v1", "workspaces", ws, rest @ ..]) => clusters::route(a, req, &m, ws, rest),
+        // A workspace invite's pairing, on either side (`invites.rs`).
+        (_, ["v1", "invite_pairings", rest @ ..]) => invites::route(a, req, &m, rest),
         // The Mini App's side of a pairing `gruntas telegram` opened, under
         // the pairing session's id alone (the Telegram spec, D6): a stand-in
         // for the registry train's route.
@@ -298,7 +301,7 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
             sync::signed(a, req, |a, req, by| sync::show_transport(a, req, slug, &site, by))
         }
         ("DELETE", ["v1", "transports", slug]) => sync::signed(a, req, |a, req, by| sync::spend_transport(a, req, slug, by)),
-        (_, ["_settings" | "_presences" | "_host_commands" | "_status_layer" | "_state_store" | "_pushes" | "_rings" | "_chat", ..]) => stand_in_route(a, req, &m, &segs),
+        (_, ["_settings" | "_presences" | "_host_commands" | "_status_layer" | "_state_store" | "_people_list" | "_pushes" | "_rings" | "_chat", ..]) => stand_in_route(a, req, &m, &segs),
         (_, ["a", slug]) if get => page::artifact_page(a, req, slug),
         _ => no_such_endpoint(),
     }
@@ -322,6 +325,7 @@ fn stand_in_route(a: &App, req: &mut Req, m: &str, segs: &[&str]) -> Resp {
         (_, ["_pushes"]) if get => state::pushes_seen(a),
         // The store misbehaving on purpose (central state CS10).
         ("POST", ["_state_store", "hostile"]) => state::hostile(a, req),
+        ("POST", ["_people_list", "inject"]) => clusters::inject(a, req),
         // The rings kept (the Telegram spec, D7).
         (_, ["_rings"]) if get => rings::seen(a),
         // The chat as the test plays the person (`chat.rs`).

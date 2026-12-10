@@ -49,6 +49,8 @@ mod launcher;
 pub mod account;
 #[cfg(feature = "harness")]
 mod pairing;
+#[cfg(all(feature = "harness", unix))]
+mod people;
 #[cfg(feature = "harness")]
 mod telegram;
 #[cfg(all(feature = "harness", unix))]
@@ -161,6 +163,8 @@ fn after_the_command_ran(err: &Error) -> Error {
 /// placed by, and `gruntas machines --json`.
 #[cfg(all(feature = "harness", unix))]
 pub use delegate::{clusters, machines, placer};
+#[cfg(all(feature = "harness", unix))]
+pub use delegate::invite_for_agent;
 /// gruntas-mcp's god agent tools: a question for the machine holding a session.
 #[cfg(all(feature = "harness", unix))]
 pub use agents::ask_holder;
@@ -389,6 +393,14 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["remote", ..] => workspace::config_set_remote(ctx, rest(1).first().map(String::as_str)),
         ["workspaces"] | ["workspaces", "list", ..] => workspace::workspaces_list(ctx),
         ["workspaces", "use", ..] => workspace::workspaces_use(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["workspace", "invite", ..] => people::invite(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["workspace", "join", ..] => people::join(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["workspace"] | ["workspace", "people", ..] => people::list(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["workspace", "admin", ..] => people::admin(ctx, rest(2)),
         #[cfg(feature = "sessions")]
         ["sessions"] => sessions::list(ctx),
         #[cfg(feature = "sessions")]

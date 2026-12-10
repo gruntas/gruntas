@@ -1620,6 +1620,68 @@ stdout:
       "hidden": false
     },
     {
+      "name": "workspace",
+      "summary": "Who's on your workspace's people list, and joining it",
+      "subcommands": [
+        {
+          "name": "invite",
+          "usage": "gruntas workspace invite <email | person>",
+          "summary": "Give someone a code to join the people list (admins)",
+          "args": [
+            {
+              "name": "email",
+              "summary": "Their email, or a member's name — a new email is invited to the workspace first",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "join",
+          "usage": "gruntas workspace join <code> [<workspace>]",
+          "summary": "Join the people list with an admin's code",
+          "args": [
+            {
+              "name": "code",
+              "summary": "The 8-character code an admin gave you, e.g. K7Q2-M9XD",
+              "required": true
+            },
+            {
+              "name": "workspace",
+              "summary": "Which workspace, when codes are open for you in several",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "people",
+          "usage": "gruntas workspace [people]",
+          "summary": "Members, admins, and who hasn't joined yet",
+          "hidden": false
+        },
+        {
+          "name": "admin",
+          "usage": "gruntas workspace admin <person> on|off",
+          "summary": "Make or unmake an admin (the owner)",
+          "args": [
+            {
+              "name": "person",
+              "summary": "Their name as `gruntas workspace people` shows it, or their user id",
+              "required": true
+            },
+            {
+              "name": "on|off",
+              "summary": "Make them an admin, or not",
+              "required": true
+            }
+          ],
+          "hidden": false
+        }
+      ],
+      "hidden": true
+    },
+    {
       "name": "hosts",
       "usage": "gruntas hosts",
       "summary": "The same as gruntas machines",
@@ -4383,6 +4445,68 @@ tty:
         }
       ],
       "hidden": false
+    },
+    {
+      "name": "workspace",
+      "summary": "Who's on your workspace's people list, and joining it",
+      "subcommands": [
+        {
+          "name": "invite",
+          "usage": "gruntas workspace invite <email | person>",
+          "summary": "Give someone a code to join the people list (admins)",
+          "args": [
+            {
+              "name": "email",
+              "summary": "Their email, or a member's name — a new email is invited to the workspace first",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "join",
+          "usage": "gruntas workspace join <code> [<workspace>]",
+          "summary": "Join the people list with an admin's code",
+          "args": [
+            {
+              "name": "code",
+              "summary": "The 8-character code an admin gave you, e.g. K7Q2-M9XD",
+              "required": true
+            },
+            {
+              "name": "workspace",
+              "summary": "Which workspace, when codes are open for you in several",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "people",
+          "usage": "gruntas workspace [people]",
+          "summary": "Members, admins, and who hasn't joined yet",
+          "hidden": false
+        },
+        {
+          "name": "admin",
+          "usage": "gruntas workspace admin <person> on|off",
+          "summary": "Make or unmake an admin (the owner)",
+          "args": [
+            {
+              "name": "person",
+              "summary": "Their name as `gruntas workspace people` shows it, or their user id",
+              "required": true
+            },
+            {
+              "name": "on|off",
+              "summary": "Make them an admin, or not",
+              "required": true
+            }
+          ],
+          "hidden": false
+        }
+      ],
+      "hidden": true
     },
     {
       "name": "hosts",

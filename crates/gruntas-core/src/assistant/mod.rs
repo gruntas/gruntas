@@ -98,6 +98,11 @@ pub enum RecordKind {
     /// name is the stand-in registry's (`id_key`).
     #[serde(rename = "id_key")]
     StoreIdKey,
+    /// The heads of the people lists the person pinned (the clusters spec,
+    /// R-CLU-2), for their other devices to pin without a code. Not the
+    /// assistant's either; its wire name is `people_pins`.
+    #[serde(rename = "people_pins")]
+    PeoplePins,
 }
 
 impl RecordKind {
@@ -109,6 +114,7 @@ impl RecordKind {
             RecordKind::ApprovalKeys => "approvalKeys",
             RecordKind::AssistantV2 => "assistantV2",
             RecordKind::StoreIdKey => "id_key",
+            RecordKind::PeoplePins => "people_pins",
         }
     }
 
@@ -119,6 +125,7 @@ impl RecordKind {
             RecordKind::ApprovalKeys => Label::ApprovalKeys,
             RecordKind::AssistantV2 => Label::AssistantRecordV2,
             RecordKind::StoreIdKey => Label::StoreIdKey,
+            RecordKind::PeoplePins => Label::PeoplePins,
         }
     }
 
@@ -129,6 +136,7 @@ impl RecordKind {
             RecordKind::ApprovalKeys => 3,
             RecordKind::AssistantV2 => 4,
             RecordKind::StoreIdKey => 5,
+            RecordKind::PeoplePins => 6,
         }
     }
 }

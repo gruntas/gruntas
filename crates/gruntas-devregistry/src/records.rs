@@ -20,7 +20,7 @@ use crate::sync::{blob, burst, caller};
 use jiff::Timestamp;
 
 /// The kinds there are.
-const KINDS: [&str; 5] = ["assistant", "notebook", "approvalKeys", "assistantV2", "id_key"];
+const KINDS: [&str; 6] = ["assistant", "notebook", "approvalKeys", "assistantV2", "id_key", "people_pins"];
 /// The most sealed bytes a record takes (`PersonRecord::SEALED_BYTES`).
 const SEALED_BYTES: usize = gruntas_client::assistant::MAX_SEALED;
 /// The highest revision: whole numbers a JSON client reads back exactly.

@@ -106,6 +106,10 @@ pub const LABEL_APPROVAL_KEYS_V1_KEY: &[u8] = b"gruntas/approval-keys/v1-key";
 /// Telegram spec D14): a record kind of its own, so no older build opens it.
 pub const LABEL_ASSISTANT_RECORD_V2: &[u8] = b"gruntas/assistant-record/v2";
 pub const LABEL_ASSISTANT_RECORD_V2_KEY: &[u8] = b"gruntas/assistant-record/v2-key";
+/// The heads of the workspaces' people lists the person pinned (the
+/// clusters spec, R-CLU-2): what their other devices pin without a code.
+pub const LABEL_PEOPLE_PINS_V1: &[u8] = b"gruntas/people-pins/v1";
+pub const LABEL_PEOPLE_PINS_V1_KEY: &[u8] = b"gruntas/people-pins/v1-key";
 /// What a device signs for one entry of the attributed assistant record
 /// (`assistant::attributed::entry_message`).
 pub const LABEL_RECORD_ENTRY_V1: &[u8] = b"gruntas/record-entry/v1";
@@ -610,6 +614,8 @@ pub enum Label {
     ApprovalKeys,
     /// The assistant record, attributed (`assistant::attributed`).
     AssistantRecordV2,
+    /// The person's pinned people-list heads (`people_list`).
+    PeoplePins,
 }
 
 impl Label {
@@ -626,6 +632,7 @@ impl Label {
             Label::StoreIdKey => LABEL_STORE_ID_KEY_V1,
             Label::ApprovalKeys => LABEL_APPROVAL_KEYS_V1,
             Label::AssistantRecordV2 => LABEL_ASSISTANT_RECORD_V2,
+            Label::PeoplePins => LABEL_PEOPLE_PINS_V1,
         }
     }
 
@@ -642,6 +649,7 @@ impl Label {
             Label::StoreIdKey => LABEL_STORE_ID_KEY_V1_KEY,
             Label::ApprovalKeys => LABEL_APPROVAL_KEYS_V1_KEY,
             Label::AssistantRecordV2 => LABEL_ASSISTANT_RECORD_V2_KEY,
+            Label::PeoplePins => LABEL_PEOPLE_PINS_V1_KEY,
         }
     }
 }
