@@ -41,7 +41,9 @@ pub fn recipients(api: &Client, l: &PeopleList, owner: &[u8; 32], clusters: &[Cl
     let ws = l.workspace();
     let mut to = Vec::new();
     for p in l.people() {
-        if p.root == *owner || !clusters.iter().any(|c| c.workspace == ws && in_cluster(l, &p.root, &c.cluster)) {
+        // Both in it by the pinned list: the owner's own word that the
+        // machine is in a cluster is not enough once the list says otherwise.
+        if p.root == *owner || !clusters.iter().any(|c| c.workspace == ws && in_cluster(l, owner, &c.cluster) && in_cluster(l, &p.root, &c.cluster)) {
             continue;
         }
         let Some(chain) = people::member_chain(api, ws, &p.user).filter(|c| c.root() == p.root) else { continue };
@@ -99,6 +101,12 @@ pub fn read(me: &Me, device_key: &DeviceKey, ws: &str, workspace_name: &str) -> 
             unopened += 1;
             continue;
         };
+        // A copy is for one workspace: one listed under another (a registry
+        // moving it) is refused, as is a device listed twice.
+        if a.teammates.as_ref().is_some_and(|t| t.clusters.iter().any(|c| c.workspace != ws)) || machines.iter().any(|m: &Candidate| m.announcement.device == a.device) {
+            unopened += 1;
+            continue;
+        }
         // Only the clusters of this workspace both people are in.
         if let Some(t) = a.teammates.as_mut() {
             t.clusters.retain(|c| c.workspace == ws && in_cluster(&l, &mine, &c.cluster) && in_cluster(&l, &person.root, &c.cluster));
@@ -144,12 +152,23 @@ pub fn team(api: &Client, chain: &Chain, keys: &gruntas_client::user_key::UserKe
     if key.workspace.is_empty() {
         return (t, Vec::new());
     }
-    let name = if key.workspace_name.is_empty() { key.workspace.clone() } else { key.workspace_name.clone() };
     let me = Me { api, chain, epoch: 0, device, signing: &signing, keys, user: key.user_id.clone(), name: String::new(), home };
-    let Ok(read) = read(&me, &device_key, &key.workspace, &name) else { return (t, Vec::new()) };
-    t.workspace = Some(key.workspace.clone());
-    if let Some(l) = &read.list {
-        t.clusters = clusters_of(l, &chain.root());
+    // The key's workspace (D21), then every other one this device pins, so
+    // `cluster:<workspace>/<name>` reaches it and an unqualified name in
+    // two is refused (R-CLU-17). Unpinned placement stays in the first.
+    let mut workspaces = vec![key.workspace.clone()];
+    workspaces.extend(people::pinned_workspaces(home).into_iter().filter(|w| *w != key.workspace));
+    let mut machines = Vec::new();
+    for ws in workspaces {
+        let name = if ws == key.workspace && !key.workspace_name.is_empty() { key.workspace_name.clone() } else { ws.clone() };
+        let Ok(r) = read(&me, &device_key, &ws, &name) else { continue };
+        if let Some(l) = &r.list {
+            t.clusters.extend(clusters_of(l, &chain.root()));
+            if ws == key.workspace {
+                t.workspace = Some(ws.clone());
+            }
+        }
+        machines.extend(r.machines);
     }
-    (t, read.machines)
+    (t, machines)
 }

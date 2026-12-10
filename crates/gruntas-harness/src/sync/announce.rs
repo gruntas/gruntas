@@ -878,21 +878,34 @@ impl TeamCopies {
         workspaces.sort_unstable();
         workspaces.dedup();
         self.to.retain(|ws, _| workspaces.contains(&ws.as_str()));
+        let mut failed = None;
         for ws in workspaces {
             if self.to.get(ws).is_none_or(|(at, _, _)| at.elapsed() >= Self::EVERY) {
                 let key = a.api.verify_key().map_err(|e| words(&e))?;
                 let me = super::people::Me { api: &a.api, chain: &a.chain, epoch: 0, device: a.device, signing, keys: &a.keys, user: key.user_id, name: String::new(), home };
-                let read = match super::people::read(&me, ws).map_err(|e| e.message)? {
-                    super::people::State::Pinned(l) => (super::teammates::recipients(&a.api, &l, &a.chain.root(), &offer.clusters), l.time()),
-                    _ => (Vec::new(), 0),
+                let read = match super::people::read(&me, ws) {
+                    Ok(super::people::State::Pinned(l)) => (super::teammates::recipients(&a.api, &l, &a.chain.root(), &offer.clusters), l.time()),
+                    Ok(_) => (Vec::new(), 0),
+                    Err(e) => {
+                        failed.get_or_insert(e.message);
+                        continue;
+                    }
                 };
                 self.to.insert(ws.to_string(), (Instant::now(), read.0, read.1));
             }
             let (_, to, at) = &self.to[ws];
-            let Some(copy) = record.for_teammates(*at).filter(|_| !to.is_empty()) else { continue };
-            super::teammates::publish(&a.api, ws, &copy, &a.device, signing, to, ttl)?;
+            let Some(mut copy) = record.for_teammates(*at).filter(|_| !to.is_empty()) else { continue };
+            // This workspace's clusters alone: teammates here learn nothing
+            // of the machine's other workspaces.
+            if let Some(t) = copy.teammates.as_mut() {
+                t.clusters.retain(|c| c.workspace == ws);
+            }
+            // One workspace failing doesn't keep the others' copies back.
+            if let Err(e) = super::teammates::publish(&a.api, ws, &copy, &a.device, signing, to, ttl) {
+                failed.get_or_insert(e);
+            }
         }
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 }
 

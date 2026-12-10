@@ -59,6 +59,10 @@ pub(super) fn run(ctx: &mut Ctx, positionals: &[String]) -> Result<(), Error> {
     if ctx.f.given.contains("on") {
         return super::placed::run(ctx, &prompt, budget, flag_mode);
     }
+    #[cfg(not(unix))]
+    if ctx.f.given.contains("on") {
+        return Err(fail("bad_flag", "--on places work on another machine, which gruntas does from macOS and Linux"));
+    }
     // Who the trust prompt names: the vendor of the model the turn will run
     // on — the flag, else a resumed session's last, else the default.
     let session_model = resume.as_ref().and_then(|id| log::read_events(&sessions_dir.join(id).join(log::EVENTS_FILE)).ok()).and_then(|events| {

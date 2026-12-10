@@ -63,8 +63,12 @@ fn failed(f: Failure) -> Error {
 
 pub(super) fn run(ctx: &mut Ctx, prompt: &str, budget: Option<BudgetLimits>, mode: Option<PermissionMode>) -> Result<(), Error> {
     let pin = HostPin::parse(&ctx.f.host).map_err(|e| fail("bad_flag", format!("--on {e}")))?;
-    if !ctx.f.resume.is_empty() || !ctx.f.image.is_empty() {
-        return Err(fail("bad_flag", "--on starts a new task elsewhere: it takes no --resume or --image"));
+    let ignored = ["resume", "image", "worktree", "daemon", "effort", "rollover", "toolset", "trust"];
+    if let Some(name) = ignored.iter().find(|n| ctx.f.given.contains(**n)) {
+        return Err(fail("bad_flag", format!("--on starts a task elsewhere, as gruntas_delegate does: it takes no --{name}")));
+    }
+    if !matches!(ctx.f.output_format.as_str(), "" | "text") {
+        return Err(fail("bad_flag", "--on prints the task's answer as text: --output-format text"));
     }
     let placer = super::delegate::placer().ok_or_else(|| fail("no_machines", "gruntas is not set up to sync on this machine, so --on has nowhere else to run it: `gruntas sync init` here, `gruntas sync join` on your others"))?;
     let cwd = std::env::current_dir().map_err(|e| fail("no_directory", format!("the working directory cannot be read: {e}")))?;

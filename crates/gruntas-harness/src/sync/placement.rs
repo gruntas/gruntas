@@ -507,8 +507,7 @@ fn owner_of(c: &Candidate) -> &str {
 }
 
 /// The shareable instance of a teammate's machine that can run `ask`'s
-/// model (R-CLU-12): ready, shareable, and serving that model id or of the
-/// kind of the delegator's instance when its list was trimmed.
+/// model (R-CLU-12): ready, shareable, and announcing that model id.
 fn shareable_for<'a>(c: &'a Candidate, ask: &Ask<'_>) -> Option<&'a AnnouncedInstance> {
     let shared = c.announcement.teammates.as_ref().map_or(&[][..], |t| &t.shareable[..]);
     c.announcement.instances.iter().find(|i| i.ready && shared.contains(&i.name) && i.models.contains(&ask.model.model))
@@ -974,6 +973,12 @@ pub trait Fleet: Send + Sync {
     fn team(&self, _cwd: &std::path::Path) -> (Team, Vec<Candidate>) {
         (Team::default(), Vec::new())
     }
+    /// Whether `send_teammate_run` can hand a teammate's machine a task:
+    /// until it can, unpinned placement never picks one, so a busy machine
+    /// runs its task here at once as before.
+    fn sends_to_teammates(&self) -> bool {
+        false
+    }
     /// Sends `task` to a teammate's shared machine `to` and waits up to
     /// `wait` for its answer, as `send_run` does for the person's own.
     fn send_teammate_run(&self, to: &Candidate, _task: &RunTask, _wait: Duration) -> Result<Option<HostAnswer>, String> {
@@ -1244,7 +1249,7 @@ impl Placer {
             // Teammates' machines (the clusters spec): read only when they
             // could be picked — pinned by name or cluster, or with this
             // machine busy.
-            if spec.host.is_some() || !room {
+            if spec.host.is_some() || (!room && f.sends_to_teammates()) {
                 let (t, theirs) = f.team(&spec.cwd);
                 team = Team { strict: spec.strict, ..t };
                 for mut c in theirs {
