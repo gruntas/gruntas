@@ -207,6 +207,17 @@ pub struct Launch {
     /// The names of gruntas's MCP servers: the bridge lists its MCP tools once,
     /// when the process starts, so a changed set needs a new process.
     pub mcp: Vec<String>,
+    /// What a fenced session is kept out of (`TurnContext::fence`): the
+    /// launcher's own sandbox block (`launch::claude_sandbox`) merged into
+    /// the process's settings, failing closed where Claude Code can't
+    /// sandbox.
+    pub fence: Option<Vec<std::path::PathBuf>>,
+    /// A teammate's session (`TurnContext::foreign`): no settings file
+    /// loads (`--setting-sources ""`, as the assistant's), so neither the
+    /// repository's hooks nor the owner's sandbox exceptions
+    /// (`excludedCommands`), which run outside the sandbox, apply; and no
+    /// credential is inherited from the environment.
+    pub foreign: bool,
 }
 
 /// The `--mcp-config` that injects gruntas's tools: one in-process (`sdk`)
@@ -241,7 +252,24 @@ pub fn args(l: &Launch, extra: &[String]) -> Vec<String> {
     .collect();
     a.push(mcp_config());
     a.push("--strict-mcp-config".into());
-    a.extend(["--settings".into(), SETTINGS.into()]);
+    let settings = match &l.fence {
+        Some(hidden) => {
+            let mut fence = crate::launch::claude_sandbox(hidden);
+            // A teammate's fence names files too (`.git-credentials`), which
+            // `/**` alone misses: each path itself is denied as well.
+            if l.foreign
+                && let Some(deny) = fence["permissions"]["deny"].as_array_mut()
+            {
+                deny.extend(hidden.iter().map(|p| Value::String(format!("Read(/{})", p.display()))));
+            }
+            crate::launch::merge(serde_json::from_str(SETTINGS).expect("SETTINGS is JSON"), fence).to_string()
+        }
+        None => SETTINGS.into(),
+    };
+    a.extend(["--settings".into(), settings]);
+    if l.foreign {
+        a.extend(["--setting-sources".into(), String::new()]);
+    }
     a.extend(["--model".into(), l.model.clone()]);
     if let Some(r) = &l.resume {
         a.extend(["--resume".into(), r.clone()]);
@@ -610,6 +638,8 @@ impl Engine for ClaudeEngine {
                 plan: ctx.permission_mode == PermissionMode::Plan,
                 disallowed: disallowed(&ctx.gate),
                 mcp: ctx.compat.mcp.servers().iter().map(|s| s.name.clone()).collect(),
+                fence: ctx.fence.clone(),
+                foreign: ctx.foreign,
             };
             let ask = Answers {
                 session_id: ctx.session_id.clone(),
@@ -654,7 +684,7 @@ impl Engine for ClaudeEngine {
                 // EnterPlanMode's plan). It is launched in one of two modes,
                 // and serves only a turn that wants the one it is in.
                 let mode_fits = p.mode.is_empty() || (want.plan == (p.mode == "plan") && !looser_than(&p.mode, ctx.permission_mode));
-                let fits = p.alive() && mode_fits && p.launch.plan == want.plan && p.launch.effort == want.effort && p.launch.disallowed == want.disallowed && p.launch.mcp == want.mcp;
+                let fits = p.alive() && mode_fits && p.launch.plan == want.plan && p.launch.effort == want.effort && p.launch.disallowed == want.disallowed && p.launch.mcp == want.mcp && p.launch.fence == want.fence && p.launch.foreign == want.foreign;
                 let switched = fits && (p.launch.model == want.model || (p.set_model && p.set_model(&want.model, &ask).await));
                 if !switched && let Some(old) = slot.take() {
                     // Its agents, and a turn it began, go with it; the
@@ -1138,6 +1168,12 @@ impl Proc {
         let (remove, set) = environment(b);
         for k in remove {
             cmd.env_remove(k);
+        }
+        // A teammate's session holds no credential the environment carries.
+        if launch.foreign {
+            for k in crate::launch::secret_env(std::env::vars_os().filter_map(|(k, _)| k.into_string().ok())) {
+                cmd.env_remove(k);
+            }
         }
         cmd.envs(set);
         // Its own process group: a Ctrl-C at the terminal is gruntas's to turn
@@ -2060,7 +2096,7 @@ mod tests {
 
     #[test]
     fn r_back_1_the_process_is_launched_with_the_stream_json_protocol_and_gruntas_mcp_server() {
-        let l = Launch { model: "haiku".into(), resume: Some("cc-1".into()), effort: Some("high"), plan: false, disallowed: Vec::new(), mcp: Vec::new() };
+        let l = Launch { model: "haiku".into(), resume: Some("cc-1".into()), effort: Some("high"), plan: false, disallowed: Vec::new(), mcp: Vec::new(), fence: None, foreign: false };
         let a = args(&l, &["--add-dir".into(), "/x".into()]);
         let s = a.join(" ");
         assert!(s.starts_with("-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --replay-user-messages --permission-prompt-tool stdio --mcp-config "), "{s}");
@@ -2071,6 +2107,11 @@ mod tests {
         assert_eq!(settings, json!({"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": false}));
         assert!(s.contains("--permission-mode default --add-dir"), "the mode is always named, so settings cannot loosen it: {s}");
         assert!(args(&Launch { plan: true, resume: None, effort: None, ..l.clone() }, &[]).join(" ").ends_with("--model haiku --permission-mode plan"));
+        // A teammate's session loads no settings file: no hook, and no
+        // command excluded from the sandbox, runs outside it.
+        let foreign = args(&Launch { foreign: true, ..l.clone() }, &[]);
+        assert!(foreign.windows(2).any(|w| w[0] == "--setting-sources" && w[1].is_empty()), "{foreign:?}");
+        assert!(!args(&l, &[]).join(" ").contains("--setting-sources"));
         // R-PERM-1: gruntas's deny rules reach what Claude Code allows by itself.
         let denied = args(&Launch { disallowed: vec!["Bash(rm:*)".into(), "Read(.env)".into()], ..l }, &[]).join(" ");
         assert!(denied.contains("--disallowedTools Bash(rm:*) Read(.env) --permission-mode default"), "{denied}");

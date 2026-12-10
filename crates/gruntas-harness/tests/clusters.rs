@@ -738,6 +738,8 @@ mod cl04 {
         eve: Who,
         sessions: PathBuf,
         root: PathBuf,
+        /// Each request the desk started: its session, instance and user.
+        started: Mutex<Vec<(String, String, String)>>,
     }
 
     impl Drop for World {
@@ -794,7 +796,7 @@ mod cl04 {
         sharing.save(&maya.d.home).unwrap();
         let sessions = maya.d.home.join("sessions");
         std::fs::create_dir_all(&sessions).unwrap();
-        World { _registry: registry, url, ws, maya, dana, eve, sessions, root }
+        World { _registry: registry, url, ws, maya, dana, eve, sessions, root, started: Mutex::default() }
     }
 
     fn instance(name: &str, kind: &str) -> AnnouncedInstance {
@@ -882,7 +884,11 @@ mod cl04 {
         fn judge(&self, d: &DeliveredCommand, now: &Now, revocations: &Mutex<Revocations>, deliver: teammates::Deliver<'_>) -> Option<(HostAnswer, Vec<u8>)> {
             let api = &self.maya.d.api;
             let sender = |ws: &str, user: &str| people::member_chain(api, ws, user);
-            teammates::answer(&self.host(), d, now, revocations, &sender, deliver)
+            let start = |h: &teammates::Hosting| {
+                self.started.lock().unwrap().push((h.run.grant.session.clone(), h.admitted.instance.clone(), h.user.clone()));
+                HostAnswer::Started { session_id: h.run.grant.session.clone() }
+            };
+            teammates::answer(&self.host(), d, now, revocations, &sender, deliver, &start)
         }
 
         /// Maya's desk signs `change` onto the list.
@@ -905,13 +911,6 @@ mod cl04 {
         }
     }
 
-    fn message(a: &HostAnswer) -> &str {
-        match a {
-            HostAnswer::Refused { message, .. } => message,
-            _ => "",
-        }
-    }
-
     #[test]
     fn cl04_a_teammates_delegated_task_runs_on_the_owners_shareable_instance_readable_by_the_teammate_not_the_owner()
      {
@@ -927,8 +926,8 @@ mod cl04 {
         assert_eq!((admitted.instance.as_str(), admitted.name.as_str(), admitted.root), ("work-api", named.as_str(), w.dana.chain.root()));
         // Over the link, through the stand-in, end to end.
         let answer = w.ask(&w.dana, &Request::Run(Box::new(task.clone())), &now, &Mutex::default(), &nobody).unwrap();
-        assert_eq!(code(&answer), teammates::PENDING, "{answer:?}");
-        assert!(message(&answer).contains("work-api"), "{answer:?}");
+        assert_eq!(answer, HostAnswer::Started { session_id: task.grant.session.clone() }, "started under the grant's session");
+        assert_eq!(*w.started.lock().unwrap(), [(task.grant.session.clone(), "work-api".to_string(), w.dana.user.clone())]);
 
         // The desk hosts the session under the grant: what it seals opens
         // under Dana's user key and never under Maya's.
@@ -947,7 +946,7 @@ mod cl04 {
         assert!(!format!("{:?}", task.grant).contains(&task.grant.key));
 
         // When the turn ends the owner's ledger has who and how much.
-        let hosted = Hosted { teammate: hex(&w.dana.chain.root()), user: w.dana.user.clone(), name: "dana".into(), workspace: w.ws.clone(), instance: admitted.instance.clone() };
+        let hosted = Hosted { teammate: hex(&w.dana.chain.root()), user: w.dana.user.clone(), name: "dana".into(), workspace: w.ws.clone(), instance: admitted.instance.clone(), reach: Vec::new() };
         teammates::host(&w.sessions, &task.grant.session, &hosted).unwrap();
         let mut spend = gruntas_harness::budget::Spend { known_usd: 0.25, ..Default::default() };
         spend.usage.input_tokens = 1200;
@@ -1083,7 +1082,8 @@ mod cl04 {
 
         // Untouched, the same request is admitted as far as hosting.
         let genuine = w.judge(&forged(&w.dana, &w.dana.user), &now, &Mutex::default(), &nobody).unwrap().0;
-        assert_eq!(code(&genuine), teammates::PENDING);
+        assert_eq!(code(&genuine), "", "started: {genuine:?}");
+        assert!(matches!(genuine, HostAnswer::Started { .. }));
     }
 
     #[test]
@@ -1093,7 +1093,7 @@ mod cl04 {
         let now = desk_now(T + 100);
         let session = |n: u8| format!("0000000{n}-0000-7000-8000-000000000000");
         let (hers, lees, owners) = (session(1), session(2), session(3));
-        let hosted = |root: &[u8; 32], name: &str| Hosted { teammate: hex(root), user: String::new(), name: name.into(), workspace: w.ws.clone(), instance: "work-api".into() };
+        let hosted = |root: &[u8; 32], name: &str| Hosted { teammate: hex(root), user: String::new(), name: name.into(), workspace: w.ws.clone(), instance: "work-api".into(), reach: Vec::new() };
         teammates::host(&w.sessions, &hers, &hosted(&w.dana.chain.root(), "dana")).unwrap();
         teammates::host(&w.sessions, &lees, &hosted(&[7; 32], "lee")).unwrap();
         let reached = RefCell::new(Vec::new());
@@ -1130,7 +1130,7 @@ mod cl04 {
      {
         let w = world("revoke");
         let session = "00000001-0000-7000-8000-000000000000".to_string();
-        teammates::host(&w.sessions, &session, &Hosted { teammate: hex(&w.dana.chain.root()), user: w.dana.user.clone(), name: "dana".into(), workspace: w.ws.clone(), instance: "work-api".into() }).unwrap();
+        teammates::host(&w.sessions, &session, &Hosted { teammate: hex(&w.dana.chain.root()), user: w.dana.user.clone(), name: "dana".into(), workspace: w.ws.clone(), instance: "work-api".into(), reach: Vec::new() }).unwrap();
         let running = vec![(Turn { session: session.clone(), teammate: w.dana.chain.root(), name: "dana".into() }, w.dana.user.clone())];
         let stopped = RefCell::new(Vec::new());
         let interrupt = |s: &str| stopped.borrow_mut().push(s.to_string());
@@ -1239,8 +1239,8 @@ mod cl04 {
         // refresh is delivered it.
         let job = JobRef { session: "s".into(), transport: "job-1".into(), key: "00".repeat(32) };
         let task = RunTask { origin: "github.com/acme/app".into(), model: model.clone(), job, budget: Default::default(), requested_by: d.d.device.id().to_string(), sending_session: None, permission_mode: None, not_after_ms: WAIT };
-        // Unpinned placement leaves it alone until it can host the task.
-        assert!(!f.sends_to_teammates());
+        // It hosts the task (CL04b), so unpinned placement sends to it too.
+        assert!(f.sends_to_teammates());
         // A device list the pinned people list does not root is never
         // sealed to: a registry swapping the desk's key gets nothing.
         let mut forged = machines[*i].clone();
@@ -1264,10 +1264,11 @@ mod cl04 {
             assert_eq!(opened, given, "the answer Dana opens is the one the desk gave");
             opened
         });
-        // Admitted on the shared account; the desk does not host a
-        // teammate's session yet (CL04), and says so.
-        assert_eq!(code(&answer), teammates::PENDING, "{answer:?}");
-        assert!(message(&answer).contains("work-api"), "{answer:?}");
+        // Admitted on the shared account, and started there as Dana's
+        // session under her grant (CL04b).
+        let HostAnswer::Started { session_id } = &answer else { panic!("{answer:?}") };
+        let started = w.started.lock().unwrap().clone();
+        assert_eq!(started.iter().map(|(s, i, u)| (s.as_str(), i.as_str(), u.as_str())).collect::<Vec<_>>(), vec![(session_id.as_str(), "work-api", w.dana.user.as_str())]);
     }
 }
 

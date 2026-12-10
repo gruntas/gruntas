@@ -602,6 +602,7 @@ pub(super) fn options(ctx: &mut Ctx, session: &str, cwd: &std::path::Path, hande
         tailnet: gruntas_harness::sync::tailscale::status(&gruntas_harness::sync::tailscale::socket(ctx.io.env)).ok().and_then(|s| s.tailnet()),
         handed,
         approval_wait: host::APPROVAL_WAIT,
+        grant: None,
         // Its own list reader: the host daemon's supervisor puts its one
         // reader's slot here for each bridge it starts.
         stale: None,

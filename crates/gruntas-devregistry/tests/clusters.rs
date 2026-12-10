@@ -165,3 +165,45 @@ fn cl01_the_stand_in_keeps_each_machines_newest_cluster_record_at_the_next_revis
         "invalid"
     );
 }
+
+/// CL04b (R-CLU-14): a shared machine writes a teammate's session as its
+/// holder, under `/workspaces/:ws/members/:user`, and it lands in the
+/// teammate's sessions, where their own calls read it and the holder's
+/// person's never do. Only a member holds for another member, only for a
+/// session it created so.
+#[test]
+fn cl04b_a_holder_writes_a_teammates_session_into_their_sessions_and_nowhere_else() {
+    let server = Server::new();
+    let (maya, dana, eve, mallory) = (person(&server, "maya"), person(&server, "dana"), person(&server, "eve"), person(&server, "mallory"));
+    let ws = maya.client.verify_key().unwrap().workspace;
+    for who in [&dana, &eve] {
+        let email = who.client.verify_key().unwrap().email;
+        maya.client.invite_member(&ws, &email).unwrap();
+    }
+    let dana_user = dana.client.verify_key().unwrap().user_id;
+    let id = "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
+    let wrapped = format!("01{}", "ab".repeat(73));
+    let desk = maya.client.holder_for(&ws, &dana_user);
+    desk.put_sync_session(id, &wrapped, None, None, None).unwrap();
+    let lease = desk.acquire_lease(id, &maya.device.to_string(), 60, "development").unwrap();
+    assert!(!lease.relay_ticket.is_empty(), "a host ticket for the holder's device");
+    // Dana's: read with her own calls, and nobody's else.
+    let s = dana.client.show_sync_session(id).unwrap();
+    assert_eq!((s.owner_user_id.as_str(), s.wrapped_key.as_str()), (dana_user.as_str(), wrapped.as_str()));
+    assert_eq!(maya.client.show_sync_session(id).unwrap_err().status, 404, "never in the holder's own sessions");
+    // Another member can't reach the session Maya's machine hosts, nor
+    // hold for Dana's own sessions; an outsider holds for no one; nobody
+    // holds for themselves.
+    let other = eve.client.holder_for(&ws, &dana_user);
+    assert_eq!(other.show_sync_session(id).unwrap_err().status, 404);
+    assert_eq!(other.acquire_lease(id, &eve.device.to_string(), 60, "development").unwrap_err().status, 404);
+    let own = "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5c";
+    dana.client.put_sync_session(own, &wrapped, None, None, None).unwrap();
+    assert_eq!(desk.acquire_lease(own, &maya.device.to_string(), 60, "development").unwrap_err().status, 404, "a teammate's own session is never a holder's");
+    assert_eq!(mallory.client.holder_for(&ws, &dana_user).put_sync_session("0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5d", &wrapped, None, None, None).unwrap_err().status, 404);
+    let maya_user = maya.client.verify_key().unwrap().user_id;
+    assert_eq!(dana.client.holder_for(&ws, &dana_user).show_sync_session(id).unwrap_err().status, 404);
+    assert_eq!(dana.client.holder_for(&ws, &maya_user).show_sync_session(own).unwrap_err().status, 404);
+    // Sessions alone: nothing else of Dana's is under it.
+    assert_eq!(desk.list_sync_sessions("", 10).unwrap_err().status, 404);
+}

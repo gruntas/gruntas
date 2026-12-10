@@ -593,6 +593,9 @@ async fn bridge(c: Arc<Config>, lists: Arc<Lists>, session: String, cwd: PathBuf
             Err(e) => return Err(e.to_string()),
         },
     };
+    // A teammate's session goes out as theirs, under their grant, or not
+    // at all (the clusters spec, R-CLU-14).
+    super::teammates::bridged(&c.sessions, &session, &mut o)?;
     o.supervised = Some(supervised);
     if *stop.borrow() {
         return Ok(());
@@ -677,7 +680,7 @@ impl Lists {
         }
         let id = l.next;
         l.next += 1;
-        l.bridges.insert(id, Reader { session: o.session.clone(), stale: stale.clone(), api: o.api.clone(), device: o.device, chain: o.chain.clone() });
+        l.bridges.insert(id, Reader { session: o.session.clone(), stale: stale.clone(), api: o.own_api().clone(), device: o.device, chain: o.chain.clone() });
         o.stale = Some(stale);
         Some(Listed(lists.clone(), id))
     }

@@ -443,6 +443,17 @@ impl Revocations {
         self.0.contains_key(root)
     }
 
+    /// Each person's loss, by root: what a machine keeps across restarts,
+    /// so a restart never gives a revoked turn a fresh 10 minutes.
+    pub fn entries(&self) -> impl Iterator<Item = (&[u8; 32], u64)> {
+        self.0.iter().map(|(r, at)| (r, *at))
+    }
+
+    /// Losses kept by `entries`.
+    pub fn from_entries(e: impl IntoIterator<Item = ([u8; 32], u64)>) -> Revocations {
+        Revocations(e.into_iter().collect())
+    }
+
     /// The turns in `running` to stop at `now`: their person's access ended
     /// `STOP_AFTER` or more ago.
     pub fn due<'a>(&self, running: &'a [Turn], now: u64) -> impl Iterator<Item = &'a Turn> + 'a {

@@ -596,13 +596,14 @@ impl Engine for CodexEngine {
                 cwd: ctx.cwd.clone(),
                 gruntas_version: self.gruntas_version.clone(),
                 evidence: ctx.evidence.clone(),
+                foreign: ctx.foreign,
                 gate: ctx.gate.protecting(self.backend().home.iter().chain(&self.backend().shared_home).cloned()),
             };
             // The running process serves this turn when it is alive and in
             // the same sandbox; another mode is another thread setting,
             // taken by a new process on `thread/resume`.
             if let Some(p) = slot.as_mut()
-                && (!p.alive() || p.bypass != bypass || p.fence != fence)
+                && (!p.alive() || p.bypass != bypass || p.fence != fence || p.foreign != ctx.foreign)
                 && let Some(old) = slot.take()
             {
                 old.shutdown().await;
@@ -614,7 +615,7 @@ impl Engine for CodexEngine {
                 if let (Some(home), Some(own)) = (&self.backend().config_dir, &self.backend().shared_home) {
                     let _ = share(home, own);
                 }
-                *slot = Some(Proc::spawn(self.backend(), &ctx.cwd, bypass, fence, &ask, &self.instance.name).await?);
+                *slot = Some(Proc::spawn(self.backend(), &ctx.cwd, (bypass, ctx.foreign), fence, &ask, &self.instance.name).await?);
             }
             let p = slot.as_mut().expect("spawned above");
             let (stopper, mut stops) = mpsc::unbounded_channel();
@@ -699,6 +700,9 @@ struct Answers {
     gate: Gate,
     /// Where a bridged `publish` sends files.
     evidence: Option<crate::evidence::Evidence>,
+    /// A teammate's session (`TurnContext::foreign`): no command runs
+    /// outside the permissions profile, whatever a rule allows.
+    foreign: bool,
 }
 
 /// Where a question for a person goes while a turn runs; outside one
@@ -781,6 +785,10 @@ impl Answers {
             }
         };
         match method {
+            // Codex asks of a command only to run it outside the profile (an
+            // escalation, or a retry after the sandbox refused it): never for
+            // a teammate's session, which runs inside its sandbox only.
+            "item/commandExecution/requestApproval" if self.foreign => Ok(decide(t, Err("gruntas declined it: a teammate's task on this shared machine runs inside its sandbox only".into()))),
             "item/commandExecution/requestApproval" => {
                 let command = str_of(params, "command").to_string();
                 let verdict = self.permit(Ok(command_call(&command)), "shell", params, asking).await;
@@ -870,6 +878,8 @@ struct Proc {
     bypass: bool,
     /// Started with gruntas's permissions profile, fencing off this home.
     fence: Option<Fence>,
+    /// Started for a teammate's session (`TurnContext::foreign`).
+    foreign: bool,
     next: u64,
     exited: bool,
     /// The process group: Codex and whatever it started.
@@ -1141,7 +1151,7 @@ fn text_input(input: &[Steer], session_dir: &Path) -> Value {
 }
 
 impl Proc {
-    async fn spawn(b: &Backend, cwd: &Path, bypass: bool, fence: Option<Fence>, ask: &Answers, instance: &str) -> Result<Proc, EngineError> {
+    async fn spawn(b: &Backend, cwd: &Path, (bypass, foreign): (bool, bool), fence: Option<Fence>, ask: &Answers, instance: &str) -> Result<Proc, EngineError> {
         let mut cmd = tokio::process::Command::new(b.path.as_deref().unwrap_or(Path::new(&b.binary)));
         // Unix only: how Codex runs a hook's command on Windows is not
         // known here, so it is not guessed at.
@@ -1155,6 +1165,12 @@ impl Proc {
         let (remove, set) = environment(b);
         for k in remove {
             cmd.env_remove(k);
+        }
+        // A teammate's session holds no credential the environment carries.
+        if foreign {
+            for k in launch::secret_env(std::env::vars_os().filter_map(|(k, _)| k.into_string().ok())) {
+                cmd.env_remove(k);
+            }
         }
         cmd.envs(set);
         // Its own process group: a Ctrl-C at the terminal is gruntas's to turn
@@ -1190,7 +1206,7 @@ impl Proc {
                 }
             });
         }
-        let mut p = Proc { child, stdin, out, stderr, binary: b.binary.clone(), bypass, fence, next: 0, exited: false, pid, group_done: false, billing: None, efforts: HashMap::new(), thread: None, transcript: None, kids: children::Children::default() };
+        let mut p = Proc { child, stdin, out, stderr, binary: b.binary.clone(), bypass, fence, foreign, next: 0, exited: false, pid, group_done: false, billing: None, efforts: HashMap::new(), thread: None, transcript: None, kids: children::Children::default() };
         p.request("initialize", initialize_params(&ask.gruntas_version), ask, INITIALIZE_TIMEOUT).await?;
         p.notify("initialized").await?;
         // Signed in, and to what, asked before a thread exists for a turn
@@ -1344,7 +1360,8 @@ impl Proc {
         // installed Codex plugin brings may not be listed there, and are
         // not reached by this — still open: the pinned protocol has no
         // thread setting gruntas can verify turns a plugin's server off.
-        if !ctx.permission_mode.asks_nothing() {
+        // Nor ever for a teammate's session, whatever its mode.
+        if !ctx.permission_mode.asks_nothing() || ctx.foreign {
             let config = self.request("config/read", json!({ "cwd": cwd }), ask, INITIALIZE_TIMEOUT).await.map_err(|e| EngineError::new(&e.code, format!("gruntas asks Codex which MCP servers its config names, to keep them off, and it did not say: {}", e.message)))?;
             if let Some(off) = mcp_off(&config) {
                 params["config"] = off;
@@ -1823,7 +1840,7 @@ mod tests {
         use crate::protocol::{ApprovalDecision, QuestionAnswer};
         let approvals = permissions::Approvals::default();
         let gate = Gate::new(permissions::Policy::modes_only(Path::new("/repo")), PermissionMode::Default, Default::default(), Some(approvals.clone()), None, "s-1", "t-1");
-        let ask = Answers { session_id: "s-1".into(), turn_id: "t-1".into(), model: ModelRef { instance: "codex:team".into(), model: "gpt-5.5".into() }, cwd: PathBuf::from("/repo"), gruntas_version: "test".into(), gate, evidence: None };
+        let ask = Answers { session_id: "s-1".into(), turn_id: "t-1".into(), model: ModelRef { instance: "codex:team".into(), model: "gpt-5.5".into() }, cwd: PathBuf::from("/repo"), gruntas_version: "test".into(), gate, evidence: None, foreign: false };
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
         let (_c, cancel) = tokio::sync::watch::channel(false);
         tokio::spawn(async move {
@@ -1860,6 +1877,7 @@ mod tests {
             gruntas_version: "test".into(),
             gate: Gate::modes_only(Path::new("/repo"), PermissionMode::Default),
             evidence: None,
+            foreign: false,
         };
         let mut t = Translator::default();
         let a = ask.answer("item/tool/call", &json!({"threadId": "th", "turnId": "tu", "callId": "c", "namespace": "gruntas", "tool": "session_info", "arguments": {}}), &mut t, None).await.unwrap();

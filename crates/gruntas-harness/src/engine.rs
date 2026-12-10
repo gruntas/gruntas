@@ -167,6 +167,12 @@ pub struct TurnContext {
     /// it is kept out of (`launch::hidden`). Codex runs it in gruntas's
     /// permissions profile.
     pub fence: Option<Vec<PathBuf>>,
+    /// A teammate's session on this shared machine (the clusters spec's
+    /// sandbox decision): its backend loads none of the repository's own
+    /// settings or hooks, starts no MCP server, and inherits no credential
+    /// from the environment — what would run outside its sandbox, or carry
+    /// the owner's logins into it.
+    pub foreign: bool,
     /// The session's own directory, beside its log: where the images its
     /// prompts carry are kept (`crate::images`).
     pub session_dir: PathBuf,

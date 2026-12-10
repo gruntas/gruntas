@@ -65,6 +65,10 @@ pub struct Session {
     /// The owner's chain epoch when it was created or last re-sealed: what
     /// says a session was sealed under a list since started over.
     pub sealed_epoch: u64,
+    /// The person whose shared machine created it as the holder for its
+    /// owner (`hold_for`), and the only one whose holder calls reach it;
+    /// empty for a person's own.
+    pub hosted_by: String,
 }
 
 /// The owner's current chain epoch; 0 for a person with no chain yet.
@@ -210,6 +214,11 @@ pub struct SyncStore {
     /// Each key, by its token's digest, and the device it speaks for
     /// (`keys.device_id`).
     pub bindings: HashMap<String, String>,
+    /// Each person whose key has called, and that key's workspace: where
+    /// their sessions are, so a holder's writes for them (`hold_for`) land
+    /// where their own calls read. The stand-in derives a workspace from a
+    /// token, so it learns a person's here.
+    pub homes: HashMap<String, String>,
     /// Keys revoked with the device they were bound to, by digest.
     pub revoked_keys: std::collections::HashSet<String>,
     pub pairings: HashMap<String, crate::pairings::Pairing>,
@@ -448,6 +457,10 @@ fn id_field(field: &str, value: &str) -> Result<String, Resp> {
 /// (`within_limit`).
 pub fn gate(req: &Req) -> Result<String, Resp> {
     let workspace = require_key(req)?;
+    // A holder's call is the teammate's sessions' (`hold_for`).
+    if let Some((home, _)) = req.header(HOLDER).and_then(|h| h.split_once(' ')) {
+        return Ok(home.to_owned());
+    }
     if service_key(req) {
         return Err(error(
             402,
@@ -719,9 +732,10 @@ pub fn put_session(app: &App, req: &mut Req, id: &str, signer: &str) -> Resp {
             if held >= cap {
                 return Err(error(422, "session_limit_reached", &format!("this workspace holds {cap} synced sessions, the most one may"), None));
             }
-            let owner = crate::store::person_for(&crate::auth::token(req).unwrap_or_default());
+            let owner = req.header(HOLDER).and_then(|h| h.split_once(' ')).map_or_else(|| person(req), |(_, user)| user.to_owned());
             let sealed_epoch = epoch_of(&s.sync.people, &owner);
-            let x = Session { id, wrapped_key: wrapped, record_signature, signer: record_signer, sealed_index: sealed, fence: 0, token_digest: String::new(), holder: String::new(), lease_expires_at: None, created_at: now, updated_at: now, last_written_at: now, seq, owner, sealed_epoch };
+            let hosted_by = if req.header(HOLDER).is_some() { person(req) } else { String::new() };
+            let x = Session { id, wrapped_key: wrapped, record_signature, signer: record_signer, sealed_index: sealed, fence: 0, token_digest: String::new(), holder: String::new(), lease_expires_at: None, created_at: now, updated_at: now, last_written_at: now, seq, owner, sealed_epoch, hosted_by };
             let resp = Resp::json(201, &serialize_session(&x, now, false));
             s.sync.sessions.insert(key, x);
             s.sync.seq = seq;
@@ -843,7 +857,7 @@ pub fn acquire_lease(app: &App, req: &mut Req, id: &str, signer: &str) -> Resp {
         x.updated_at = now;
         let token = mint(x);
         let x = x.clone();
-        let ticket = s.sync.people.get(&x.owner).and_then(|p| p.device(&device)).map(|d| relay_ticket(1, env, &key.1, d, &key.0, x.fence, now));
+        let ticket = listed(&s.sync, &device).map(|d| relay_ticket(1, env, &key.1, d, &key.0, x.fence, now));
         let resp = Resp::json(201, &serialize_lease_with(&x, Some(&token), ticket));
         touch(&mut s.sync, &x.owner, &device, now);
         Ok(resp)
@@ -886,7 +900,7 @@ pub fn renew_lease(app: &App, req: &mut Req, id: &str, signer: &str) -> Resp {
         x.lease_expires_at = Some(now + ttl);
         x.updated_at = now;
         let x = x.clone();
-        let ticket = s.sync.people.get(&x.owner).and_then(|p| p.device(&device)).map(|d| relay_ticket(1, env, &key.1, d, &key.0, x.fence, now));
+        let ticket = listed(&s.sync, &device).map(|d| relay_ticket(1, env, &key.1, d, &key.0, x.fence, now));
         let resp = Resp::json(200, &serialize_lease_with(&x, minted.as_deref(), ticket));
         touch(&mut s.sync, &x.owner, &device, now);
         Ok(resp)
@@ -993,7 +1007,49 @@ fn touch(s: &mut SyncStore, person: &str, device: &str, now: Timestamp) {
 /// removed, or the dashboard revoked: refused once its token is checked
 /// (SyncSession#refuse_unless_holder!), never on an acquire.
 fn revoked_holder(s: &SyncStore, x: &Session) -> Option<crate::devices::Listed> {
-    s.people.get(&x.owner).and_then(|p| p.device(&x.holder)).filter(|d| !d.active()).cloned()
+    listed(s, &x.holder).filter(|d| !d.active()).cloned()
+}
+
+/// `device` on whichever person's list names it: a session's owner's, or
+/// the holder's of a teammate's session (`hold_for`). Device ids are each
+/// device's own key, so no two lists name one.
+fn listed<'a>(s: &'a SyncStore, device: &str) -> Option<&'a crate::devices::Listed> {
+    s.people.values().find_map(|p| p.device(device))
+}
+
+/// The header the router sets on a holder's call (never a caller's):
+/// the teammate's sessions' workspace and their user id.
+pub const HOLDER: &str = "X-Devregistry-Holder";
+
+/// A shared machine's call as the holder of `user`'s session in `ws` (the
+/// clusters spec, R-CLU-14; `gruntas_api::clusters`): the registry's
+/// policy only — the caller is a member of `ws` with an active device,
+/// and `user` another member of it whom this registry has seen — then the
+/// call is marked to act on `user`'s sessions. Refused as not found.
+pub fn hold_for(app: &App, req: &mut Req, ws: &str, user: &str) -> Result<(), Resp> {
+    let mut s = app.lock();
+    let who = crate::devices::caller_of(&s.sync, req)?;
+    active_in(&s.sync, req)?;
+    if crate::invites::role(&mut s.sync, req, ws).is_none() || who.person == user {
+        return Err(not_found());
+    }
+    let member = s.sync.workspaces.get(ws).is_some_and(|w| w.members.iter().any(|m| m.user.as_deref() == Some(user)));
+    let Some(home) = s.sync.homes.get(user).filter(|_| member).cloned() else { return Err(not_found()) };
+    req.headers.push((HOLDER.to_owned(), format!("{home} {user}")));
+    Ok(())
+}
+
+/// A holder's call on session `id`, once `hold_for` has marked it: one
+/// that exists is reached only by the person whose machine created it as
+/// its holder, never a teammate's own session nor another member's
+/// hosting. Refused as not found.
+pub fn hosted_by_caller(app: &App, req: &Req, id: &str) -> Result<(), Resp> {
+    let workspace = gate(req)?;
+    let s = app.lock();
+    match session_id(id).and_then(|id| s.sync.sessions.get(&(workspace, id))) {
+        Some(x) if x.hosted_by != person(req) => Err(not_found()),
+        _ => Ok(()),
+    }
 }
 
 /// The dashboard's Revoke, stood in for (Device#revoke!): the person's
@@ -1835,7 +1891,7 @@ mod tests {
 
     fn session(sealed_epoch: u64) -> Session {
         let t = Timestamp::UNIX_EPOCH;
-        Session { id: String::new(), wrapped_key: "old".into(), record_signature: "aa".into(), signer: "me".into(), sealed_index: String::new(), fence: 0, token_digest: String::new(), holder: String::new(), lease_expires_at: None, created_at: t, updated_at: t, last_written_at: t, seq: 0, owner: "p".into(), sealed_epoch }
+        Session { id: String::new(), wrapped_key: "old".into(), record_signature: "aa".into(), signer: "me".into(), sealed_index: String::new(), fence: 0, token_digest: String::new(), holder: String::new(), lease_expires_at: None, created_at: t, updated_at: t, last_written_at: t, seq: 0, owner: "p".into(), sealed_epoch, hosted_by: String::new() }
     }
 
     /// The re-seal after a start-over, as the registry has it: a session

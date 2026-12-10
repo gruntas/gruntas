@@ -297,9 +297,11 @@ impl Fleet for Registry {
         }
     }
 
-    // Not yet: a teammate's machine admits a task and answers
-    // `teammate_hosting_pending` until it hosts the session (CL04), so an
-    // unpinned task would only wait on it, and hand it the job, for nothing.
+    /// A teammate's machine hosts the task it admits, as the teammate's
+    /// session (CL04b): unpinned placement sends to one too.
+    fn sends_to_teammates(&self) -> bool {
+        true
+    }
 
     fn send_teammate_run(&self, to: &super::placement::Candidate, task: &RunTask, wait: Duration) -> Result<Option<HostAnswer>, String> {
         let a = &self.announcer;

@@ -53,9 +53,21 @@ breaking changes may affect it without notice.
   running one that hasn't finished within 10 minutes, and logs it. A
   teammate's task runs in the sandbox, fenced to its worktree, with none of
   your git credentials and gruntas's home hidden; they push from their own
-  machine. This release checks and answers teammates' requests; running an
-  admitted task waits on the registry carrying a teammate's session, and
-  says so.
+  machine.
+- **A teammate's task now runs on your shared machine, as their session.**
+  An admitted task runs on your shareable account in a fresh worktree of
+  your clone, and its session is published as the teammate's: under the key
+  their device made, so they read it, steer it and collect it, and your own
+  devices and your user key can't open it. It always runs in Claude Code's
+  or Codex's own sandbox, failing closed where that isn't available, with
+  gruntas's home and your git credentials (`.gitconfig`,
+  `.git-credentials`, `.ssh`, git's and `gh`'s config, `.netrc`, the ssh
+  agent) out of its reach. Each running task holds a teammate slot until
+  its turn ends, and the machine announces how many are in use. A removed
+  teammate's running turn is stopped on a timer once 10 minutes have
+  passed, and a restart keeps both when their access ended and which
+  requests were already answered, so it neither restarts the window nor
+  runs a request twice.
 - **Share a machine with your team's cluster.** `gruntas cluster join
   default` asks which account teammates' tasks use and how many agent slots
   they may take (half, rounded up, by default), then shares the machine;
