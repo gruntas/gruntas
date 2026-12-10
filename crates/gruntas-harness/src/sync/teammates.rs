@@ -286,7 +286,7 @@ pub fn answer(h: &Host<'_>, d: &DeliveredCommand, now: &Now, revocations: &std::
 /// The highest head of each teammate's device list this machine has
 /// verified, by root, kept in `teammates/heads.json`: `chain` older than
 /// it is refused, and newer moves it up.
-fn seen_head(home: &Path, chain: &Chain) -> Result<(), String> {
+pub(crate) fn seen_head(home: &Path, chain: &Chain) -> Result<(), String> {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let path = home.join("teammates").join("heads.json");

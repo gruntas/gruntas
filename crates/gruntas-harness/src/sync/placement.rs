@@ -228,6 +228,10 @@ pub struct Teammate {
     /// root is not theirs.
     pub user: String,
     pub root: [u8; 32],
+    /// The floor of the owner's device list the pinned people list holds
+    /// (`Person::device_seq`): a cut of it below this is not theirs as the
+    /// list has it, so nothing is sealed to a device on it.
+    pub device_seq: u64,
     /// The workspace whose people list and clusters it is reached by, and
     /// what the workspace is called.
     pub workspace: String,

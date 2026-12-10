@@ -474,7 +474,10 @@ fn machine_now(c: &Config, a: &Announcer, ws: &str, user: Option<&str>) -> Optio
             return None;
         }
     };
-    let me = a.api.verify_key().ok()?;
+    // A registry that doesn't answer still has the machine look at its
+    // teammates: the list then can't be read, which stops their running
+    // turns at the window (`Revocations::observe`) and admits no one.
+    let me_user = a.api.verify_key().map(|k| k.user_id).unwrap_or_default();
     let (accepting, on_battery) = ((c.policy)().is_ok_and(|p| p.on && p.accepting), (o.on_battery)());
     let (registry, reports) = (o.instances)();
     let instances = super::announce::instances(&registry, &reports, None);
@@ -489,7 +492,7 @@ fn machine_now(c: &Config, a: &Announcer, ws: &str, user: Option<&str>) -> Optio
         _ => Vec::new(),
     };
     let now = super::teammates::Now { now: unix_now(), accepting, on_battery, instances, agent_slots: u32::try_from(agent_slots).unwrap_or(u32::MAX), in_use: running().in_use(), frozen, ended };
-    Some(((now, me.user_id), home, keys))
+    Some(((now, me_user), home, keys))
 }
 
 /// `d` answered by `super::teammates` with this machine read now.

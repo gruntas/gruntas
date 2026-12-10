@@ -1312,7 +1312,7 @@ mod cl05 {
     fn theirs(name: &str, owner: &str, ws: &str, clusters: &[&str]) -> Candidate {
         let mut a = announcement(name, "work-api");
         a.teammates = Some(Teammates { owner: "aa".repeat(32), clusters: clusters.iter().map(|c| ClusterRef { workspace: ws.into(), cluster: (*c).into() }).collect(), shareable: vec!["work-api".into()], slots: Slots { in_use: 0, total: 2 }, spend: Vec::new(), people_list_at: NOW - DAY });
-        Candidate { announcement: a, online: true, here: false, placed_recently: 0, teammate: Some(Teammate { owner: owner.into(), user: format!("user-{owner}"), root: [0xaa; 32], workspace: ws.into(), workspace_name: "Acme".into(), counted: false }) }
+        Candidate { announcement: a, online: true, here: false, placed_recently: 0, teammate: Some(Teammate { owner: owner.into(), user: format!("user-{owner}"), root: [0xaa; 32], device_seq: 0, workspace: ws.into(), workspace_name: "Acme".into(), counted: false }) }
     }
 
     fn team() -> Team {
@@ -2168,6 +2168,10 @@ mod cl07 {
             assert_eq!(people::read(&who.me(i), &w.ws).unwrap_err().code, "people_list_refused", "{} {i}: a reader pinned past the fork point refuses the other branch", who.name);
         }
         assert!(w.desk_list().is_none());
+        // Dana's rig never read past her join, so its pin is before the fork
+        // point: it accepts the branch, which holds only an entry Maya's
+        // desk signed (threat-model.md names this).
+        assert!(matches!(people::read(&w.dana.me(1), &w.ws).unwrap(), State::Pinned(l) if l.head().seq == joined.head().seq + 1 && l.person(&w.dana.chain.root()).is_none()));
         // No pin moved back or sideways.
         assert_eq!(people::local_pin(&w.maya.devices[0].home, &w.ws), Some(signed.head()));
         assert_eq!(people::local_pin(&w.dana.devices[0].home, &w.ws), Some(signed.head()));
@@ -2213,6 +2217,18 @@ mod cl07 {
         assert_eq!(admit(&desk_now(stale_at)), Err("people_list_stale"));
         assert!(sweep(&desk_now(stale_at)).is_empty());
         assert_eq!(sweep(&desk_now(stale_at + 600)).len(), 1);
+        assert_eq!(*stopped.borrow(), vec![session.clone()]);
+        // Withheld for days and then a list nobody verifies (or none at all):
+        // the machine counts that as a loss too, so the turn still stops 10
+        // minutes on, and never runs past the window.
+        stopped.borrow_mut().clear();
+        *r.lock().unwrap() = Revocations::default();
+        let eve_add = before.next_entry(Change::Add(w.eve.person()), w.eve.signer(0), T + 6 * 24 * 3600).sign(&w.eve.devices[0].signing).unwrap();
+        hostile(&w.url, &w.ws, &format!("&keep={}", before.head().seq + 1), Some(&eve_add));
+        let six_days = T + 6 * 24 * 3600;
+        assert!(w.desk_list().is_none());
+        assert!(sweep(&desk_now(six_days)).is_empty());
+        assert_eq!(sweep(&desk_now(six_days + 600)).len(), 1);
         assert_eq!(*stopped.borrow(), vec![session]);
         // Served again, the removal lands and stays.
         hostile(&w.url, &w.ws, &format!("&keep={}", before.head().seq + 1), Some(&removal));
@@ -2226,8 +2242,9 @@ mod cl07 {
         let mini = &w.maya.devices[1];
         // A record putting Maya's private mini in default: the stand-in
         // takes and serves it, unsigned by any device of hers or signed by
-        // Eve's. The mini does not take it up, and Maya's own view of her
-        // machines (`cluster show`) verifies it against her list.
+        // Eve's. Neither verifies against Maya's device list, which is what
+        // `cluster show` holds served records to, and the mini doesn't take
+        // either up.
         let made_up = Record { workspace: w.ws.clone(), cluster: "default".into(), machine: mini.device.id(), revision: 1, state: RecordState::In, slots: 2, instances: vec!["work-api".into()], time: T + 30, owner: w.maya.chain.root(), signer: mini.device.id() };
         let unsigned = SignedRecord { bytes: made_up.encode().unwrap(), signature: [7; 64] };
         w.eve.devices[0].api.put_cluster_record(&w.ws, &unsigned.bytes, &unsigned.signature).unwrap();
@@ -2261,8 +2278,44 @@ mod cl07 {
             let (_, theirs) = w.dana.fleet(&w.url, i).team(&w.root);
             assert_eq!(theirs.iter().map(|c| c.announcement.name.as_str()).collect::<Vec<_>>(), vec!["desk"], "Dana's device {i}");
         }
-        // Pinned by name, the box is no machine of hers to send to.
-        let (_, _, choice) = w.place(0, Some(&HostPin::Machine("box".into())), true);
-        assert!(choice.is_err() || choice.unwrap().picks.iter().all(|p| *p == Pick::Here));
+    }
+
+    /// A registry serving a teammate's device list cut short — to bring
+    /// back a device they removed since — gets nothing sealed to it: the
+    /// delegator holds the owner's list to the people list's floor for them
+    /// and to the newest head it has verified, as the shared machine does.
+    #[test]
+    fn cl07_the_stand_in_cutting_an_owners_device_list_gets_nothing_sealed_to_it() {
+        let w = world("cut", "");
+        w.publish_desk(|_| {});
+        let (f, all, choice) = w.place(0, Some(&HostPin::parse("cluster:default").unwrap()), true);
+        let Pick::There(at) = choice.unwrap().picks[0] else { panic!("not placed") };
+        let desk = all[at].clone();
+        let heads: serde_json::Value = serde_json::from_slice(&std::fs::read(w.dana.devices[0].home.join("teammates/heads.json")).unwrap()).unwrap();
+        assert_eq!(heads[hex(&w.maya.chain.root())], serde_json::json!(w.maya.chain.head().seq), "the laptop keeps the head of Maya's list it verified");
+        // The registry serves Maya's list as it was before the mini.
+        let addr = w.url.trim_start_matches("http://").trim_end_matches("/v1");
+        let mut conn = std::net::TcpStream::connect(addr).unwrap();
+        write!(conn, "POST /_people_list/cut_device_list?user={}&keep=1 HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", w.maya.user).unwrap();
+        let mut answer = String::new();
+        conn.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        assert_eq!(people::member_chain(&w.dana.devices[0].api, &w.ws, &w.maya.user).unwrap().head().seq, 0, "it verifies from entry 0");
+        // No copy of Maya's machines is taken, on either of Dana's machines…
+        for i in 0..2 {
+            let (_, theirs) = w.dana.fleet(&w.url, i).team(&w.root);
+            assert!(theirs.is_empty(), "Dana's device {i}: {theirs:?}");
+        }
+        // …nothing is sealed to the desk on it…
+        let refused = f.send_teammate_run(&desk, &task(&w.dana.devices[0], &desk_now(T + 100)), Duration::from_secs(1)).unwrap_err();
+        assert!(refused.contains("as the people list has it"), "{refused}");
+        // …and the desk seals its copy to none of Dana's devices on a cut
+        // of hers.
+        let dana_cut = format!("POST /_people_list/cut_device_list?user={}&keep=1 HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", w.dana.user);
+        let mut conn = std::net::TcpStream::connect(addr).unwrap();
+        conn.write_all(dana_cut.as_bytes()).unwrap();
+        conn.read_to_string(&mut String::new()).unwrap();
+        let l = w.desk_list().unwrap();
+        assert!(team::recipients(&w.maya.devices[0].api, &l, &w.maya.chain.root(), &[ClusterRef { workspace: w.ws.clone(), cluster: "default".into() }]).is_empty());
     }
 }

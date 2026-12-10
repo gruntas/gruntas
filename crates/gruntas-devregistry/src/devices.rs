@@ -348,13 +348,21 @@ pub fn show(app: &App, req: &Req) -> Resp {
 /// `person`'s device list, as their own read of it serves it: what a
 /// co-member's read gets too (`invites::device_list`).
 pub fn show_of(app: &App, req: &Req, person: &str) -> Resp {
+    show_cut(app, req, person, None)
+}
+
+/// `show_of`, the list cut to its first `cut` entries when given.
+pub fn show_cut(app: &App, req: &Req, person: &str, cut: Option<usize>) -> Resp {
     let run = || -> Result<Resp, Resp> {
         let s = app.lock();
         let after = match req.query_get("after").as_str() {
             "" => -1,
             a => a.parse::<i64>().map_err(|_| invalid("after", "must be a seq"))?,
         };
-        let person = s.sync.people.get(person).cloned().unwrap_or_default();
+        let mut person = s.sync.people.get(person).cloned().unwrap_or_default();
+        if let Some(n) = cut {
+            person.entries.truncate(n);
+        }
         let page: Vec<&Stored> = person.entries.iter().filter(|e| e.seq as i64 > after).take(PAGE).collect();
         let head = person.entries.last().map_or(Json::Null, |e| {
             Json::map([("seq", Json::Int(e.seq as i64)), ("hash", Json::str(sha256_hex(&e.bytes)))])

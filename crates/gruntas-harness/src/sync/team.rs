@@ -46,7 +46,9 @@ pub fn recipients(api: &Client, l: &PeopleList, owner: &[u8; 32], clusters: &[Cl
         if p.root == *owner || !clusters.iter().any(|c| c.workspace == ws && in_cluster(l, owner, &c.cluster) && in_cluster(l, &p.root, &c.cluster)) {
             continue;
         }
-        let Some(chain) = people::member_chain(api, ws, &p.user).filter(|c| c.root() == p.root) else { continue };
+        // Never a cut below the list's floor for them: it could bring back a
+        // device they removed since (as `teammate::member` holds requests).
+        let Some(chain) = people::member_chain(api, ws, &p.user).filter(|c| c.root() == p.root && c.head().seq >= p.device_seq) else { continue };
         to.extend(chain.devices().iter().filter(|d| d.kind != Kind::Recovery).map(|d| d.device));
     }
     to.truncate(gruntas_client::e2e::MAX_DEVICE_RECIPIENTS);
@@ -89,7 +91,10 @@ pub fn read(me: &Me, device_key: &DeviceKey, ws: &str, workspace_name: &str) -> 
         let chain = match chains.iter().find(|(u, _)| *u == p.user) {
             Some((_, c)) => c.clone(),
             None => {
-                let Some(c) = people::member_chain(me.api, ws, &p.user).filter(|c| c.root() == person.root) else {
+                // Held to the root the list pins, to its floor for them, and
+                // to the newest head of theirs this device has verified: a
+                // cut of their list could bring back a device they removed.
+                let Some(c) = people::member_chain(me.api, ws, &p.user).filter(|c| c.root() == person.root && c.head().seq >= person.device_seq && super::teammates::seen_head(me.home, c).is_ok()) else {
                     unopened += 1;
                     continue;
                 };
@@ -114,7 +119,7 @@ pub fn read(me: &Me, device_key: &DeviceKey, ws: &str, workspace_name: &str) -> 
                 continue;
             }
         }
-        let teammate = Teammate { owner: person.name.clone(), user: p.user.clone(), root: person.root, workspace: ws.to_string(), workspace_name: workspace_name.to_string(), counted: false };
+        let teammate = Teammate { owner: person.name.clone(), user: p.user.clone(), root: person.root, device_seq: person.device_seq, workspace: ws.to_string(), workspace_name: workspace_name.to_string(), counted: false };
         machines.push(Candidate { announcement: a, online: p.online, here: false, placed_recently: 0, teammate: Some(teammate) });
     }
     Ok(Read { list: Some(l), machines, unopened })

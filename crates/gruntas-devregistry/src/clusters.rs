@@ -401,5 +401,22 @@ pub fn inject(app: &App, req: &mut Req) -> Resp {
     run().unwrap_or_else(|r| r)
 }
 
+/// `POST /_people_list/cut_device_list?user=U&keep=N`: the stand-in
+/// playing a hostile registry, for a test — `U`'s device list is served to
+/// co-members (`/v1/workspaces/:ws/device_lists/U`) cut to its first `N`
+/// entries from then on; with no `keep`, whole again. Stand-in only.
+pub fn cut_device_list(app: &App, req: &mut Req) -> Resp {
+    let user = req.query_get("user");
+    let keep = req.query_get("keep");
+    let mut s = app.lock();
+    if keep.is_empty() {
+        s.sync.device_list_cuts.remove(&user);
+    } else {
+        let Ok(n) = keep.parse::<usize>() else { return invalid("keep", "must be a whole number") };
+        s.sync.device_list_cuts.insert(user, n);
+    }
+    Resp::json(200, &Json::map([]))
+}
+
 /// Workspaces by id.
 pub type Workspaces = HashMap<String, Workspace>;

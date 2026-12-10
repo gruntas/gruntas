@@ -132,6 +132,16 @@ breaking changes may affect it without notice.
   people list from your sealed state, but it didn't look for teammates'
   machines in that workspace until it had read the list once itself; it
   does now.
+- **A shared machine stops a teammate's running turn when its registry
+  stops answering.** A list that can't be read or doesn't verify now counts
+  as lost access, as a stale one does, so the turn stops 10 minutes on: a
+  registry can no longer withhold a removal and then go quiet to keep a
+  turn running past the 7-day window.
+- **Nothing is sealed to a machine on a cut-short device list.** Placing on
+  a teammate's machine now holds its owner's device list to the newest one
+  your machine has verified and to the people list's record of it, as the
+  shared machine already holds yours, so a registry can't bring back a
+  device its owner removed and have your task sent to it.
 
 ## [2026.12.11] - 2026-12-07
 
