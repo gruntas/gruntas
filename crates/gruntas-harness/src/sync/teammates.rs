@@ -286,10 +286,14 @@ pub fn answer(h: &Host<'_>, d: &DeliveredCommand, now: &Now, revocations: &std::
 /// The highest head of each teammate's device list this machine has
 /// verified, by root, kept in `teammates/heads.json`: `chain` older than
 /// it is refused, and newer moves it up.
-fn seen_head(home: &Path, chain: &Chain) -> Result<(), String> {
+pub(crate) fn seen_head(home: &Path, chain: &Chain) -> Result<(), String> {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let path = home.join("teammates").join("heads.json");
+    // Placement, the CLI and the host read and move it from processes of
+    // their own: one at a time, across them too.
+    crate::log::private_dir(path.parent().expect("a parent")).map_err(|e| e.to_string())?;
+    let _held = heads_lock(&path.with_extension("lock"))?;
     let mut heads: std::collections::BTreeMap<String, u64> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let (root, seq) = (e2e::hex(&chain.root()), chain.head().seq);
     match heads.get(&root) {
@@ -299,9 +303,27 @@ fn seen_head(home: &Path, chain: &Chain) -> Result<(), String> {
     }
     heads.insert(root, seq);
     let bytes = serde_json::to_vec(&heads).map_err(|e| e.to_string())?;
-    crate::log::private_dir(path.parent().expect("a parent")).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("tmp");
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &path)).map_err(|e| format!("{} could not be written: {e}", path.display()))
+}
+
+/// `flock` on `path`, held while the file lives.
+fn heads_lock(path: &Path) -> Result<std::fs::File, String> {
+    let mut o = std::fs::OpenOptions::new();
+    o.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    let f = o.open(path).map_err(|e| format!("{} could not be opened: {e}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: flock on a descriptor this function owns; released when
+        // the returned file closes.
+        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
+            return Err(format!("{} could not be locked: {}", path.display(), std::io::Error::last_os_error()));
+        }
+    }
+    Ok(f)
 }
 
 /// The furthest ahead a request's `not_after_ms` may be: the registry

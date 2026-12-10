@@ -370,6 +370,7 @@ fn stand_in_route(a: &App, req: &mut Req, m: &str, segs: &[&str]) -> Resp {
         // The store misbehaving on purpose (central state CS10).
         ("POST", ["_state_store", "hostile"]) => state::hostile(a, req),
         ("POST", ["_people_list", "inject"]) => clusters::inject(a, req),
+        ("POST", ["_people_list", "cut_device_list"]) => clusters::cut_device_list(a, req),
         // The rings kept (the Telegram spec, D7).
         (_, ["_rings"]) if get => rings::seen(a),
         // The chat as the test plays the person (`chat.rs`).

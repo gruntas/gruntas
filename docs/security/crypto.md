@@ -391,6 +391,16 @@ A hostile server can also deny service — refuse, delay, or drop. A dropped mes
 
 Anything the registry lists for a session — a title, a model, a cost, a working directory — is content, and is sealed like the rest; a field that is not sealed is a leak to name here before it ships.
 
+## Threats to the people list
+
+A hostile registry, played on purpose by the stand-in in CL07's tests (`crates/gruntas-harness/tests/clusters.rs`, `mod cl07`):
+
+- **Adding a person or an admin.** An entry not signed by an admin's device, put at the end of the list, refuses the whole list on every reader, and a shared machine reading it takes no teammate's work. The registry's own write path runs the same verifier, so an honest one never stores it.
+- **Rolling back or forking.** A list shorter than a reader's pin, or with another entry at the pinned seq, is refused, and no pin moves back or sideways. A reader that never pinned past the fork point accepts either branch, but a branch holds only entries an admin's device signed.
+- **Withholding a removal.** The admins' 3-day re-sign chains on the removal, so withholding one holds the head back; a machine whose head is more than 7 days old takes no teammate's work, and a running turn stops 10 minutes later. A list the machine can't read or verify at all counts as lost access in the same way, so turning a withheld list into an unreadable one doesn't stretch it. The bound is the window, never longer.
+- **Cutting a device list.** Served a person's device list cut before a device they removed, a reader would trust that device. A shared machine holds a teammate's list, and a delegator the machine owner's, to the people list's per-person floor and to the newest head it has verified (`teammates/heads.json`), so nothing is sealed to, or opened from, a device on a cut of it. A reader that never saw the newer head and whose floor is below the removal can still be served the cut.
+- **Putting a machine in a cluster.** A record is signed by a machine on its owner's verified device list about a machine on it; a machine admits by its own record, and a teammates' copy opens only from a device of a person on the reader's pinned list, signed by that device, so a record or copy the registry makes up, moves to another device, or takes from someone off the list is not used.
+
 ## Threats to the device list
 
 Two attackers matter here, and the defenses differ. A **hostile registry** can serve, withhold and store anything; the chain, the pins and the key ids are what stop it. A **thief** holds one of the person's devices — its keys, its API key, maybe its open browser — but not the person's password, their Google account or the kit; the fresh sign-in is aimed at the thief alone. What each can and can't do:
@@ -417,6 +427,7 @@ Every secret type in `krowk-client` — the account key, every user key generati
 
 ## Change log
 
+- **2026-12-10** — Clusters CL07: Threats to the people list — adding a person or an admin, rolling back or forking, withholding a removal (bounded by the 7-day window), and putting a machine in a cluster, each what CL07's hostile stand-in does and how readers refuse or bound it.
 - **2026-12-10** — Clusters CL05: a shared machine's announcement to its teammates — sealed to each teammate device by HPKE and signed by the machine (`seal_to_devices`), what it carries, and what the registry learns from it.
 - **2026-12-04** — Central state CS10 (R-CST-21): What the server side can and cannot see names the store's envelope and its leaks — counts per kind, write timing, bucketed sizes, which device answers for which list, the push hint, ids that outlive a rotation, and a removed device's id key.
 - **2026-11-26** — registry: 169: v1 signed registry requests are retired. v2 is the only version: a request without `X-Krowk-Signature-Version`, or with any value but `2`, is `signature_invalid` and told to upgrade. The `registry.signed_request.v1` count, the `signed_requests.v1_until` and `v2_release` settings and the `signature_version_retired` code are gone.

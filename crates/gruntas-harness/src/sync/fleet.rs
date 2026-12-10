@@ -315,7 +315,9 @@ impl Fleet for Registry {
         };
         // The machine's key from its owner's device list, held to the root
         // the pinned people list has for them (`team::read` did the same).
-        let owner = super::people::member_chain(&a.api, &tm.workspace, &tm.user).filter(|c| c.root() == tm.root).ok_or_else(|| format!("{}'s device list could not be read as the people list has it", tm.owner))?;
+        // Never a cut below the list's floor for them, nor older than one
+        // this device verified: either could bring back a removed device.
+        let owner = super::people::member_chain(&a.api, &tm.workspace, &tm.user).filter(|c| c.root() == tm.root && c.head().seq >= tm.device_seq && super::teammates::seen_head(home, c).is_ok()).ok_or_else(|| format!("{}'s device list could not be read as the people list has it", tm.owner))?;
         let target = owner.devices().iter().find(|d| d.kind == Kind::Device && d.id().to_string().eq_ignore_ascii_case(&to.announcement.device)).cloned().ok_or_else(|| format!("{name} is not on {}'s device list", tm.owner))?;
         // The harness of an instance it shares serving the model: the
         // machine picks the instance, never the teammate (R-CLU-12).

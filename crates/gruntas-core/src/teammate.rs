@@ -420,9 +420,18 @@ impl Revocations {
     /// and one who passes again (re-added) is not. A stale list is a loss
     /// for everyone it held: a registry that withholds a removal delays it
     /// by the staleness window at most (D8). A list not read at all (none
-    /// pinned, or one that did not verify) changes nothing.
+    /// pinned, one that did not verify, a registry that didn't answer) is a
+    /// loss too: otherwise a registry that withheld a removal and then
+    /// stopped serving a list that verifies would keep a running turn going
+    /// past the window. A list that verifies again with them on it restores
+    /// access, as a re-add does.
     pub fn observe(&mut self, m: &Machine<'_>, held: &[([u8; 32], String)]) {
-        let Some(list) = m.list else { return };
+        let Some(list) = m.list else {
+            for (root, _) in held {
+                self.0.entry(*root).or_insert(m.now);
+            }
+            return;
+        };
         let fresh = !list.stale(m.now);
         for (root, user) in held {
             let still = fresh && list.person(root).is_some_and(|p| p.user == *user) && !m.ended.iter().any(|u| u == user) && m.clusters.iter().any(|c| list.in_cluster(root, c));

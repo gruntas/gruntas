@@ -179,6 +179,10 @@ const MAX_CHUNKS: usize = 100_000;
 
 #[derive(Default)]
 pub struct SyncStore {
+    /// A person's device list served to their co-members cut to its first
+    /// entries (`/_people_list/cut_device_list`): the stand-in playing a
+    /// hostile registry that hides a removal.
+    pub device_list_cuts: HashMap<String, usize>,
     /// Workspace, session id and index → the chunk.
     pub chunks: HashMap<(String, String, u64), Chunk>,
     /// Workspace and session id → where its log starts once its oldest

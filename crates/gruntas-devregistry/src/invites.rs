@@ -174,7 +174,8 @@ pub fn device_list(app: &App, req: &Req, ws: &str, user: &str) -> Resp {
     if !known {
         return not_found();
     }
-    crate::devices::show_of(app, req, user)
+    let cut = app.lock().sync.device_list_cuts.get(user).copied();
+    crate::devices::show_cut(app, req, user, cut)
 }
 
 /// POST /v1/workspaces/:ws/invite_pairing, signed by `device`.

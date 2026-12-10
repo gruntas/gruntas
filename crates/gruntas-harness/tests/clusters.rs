@@ -1213,7 +1213,7 @@ mod cl04 {
         // to the devices of the people in it with Maya: Dana's laptop.
         let l = w.list();
         let clusters = vec![ClusterRef { workspace: w.ws.clone(), cluster: "default".into() }];
-        let to = team::recipients(&w.maya.d.api, &l, &w.maya.chain.root(), &clusters);
+        let to = team::recipients(&w.maya.d.api, &w.maya.d.home, &l, &w.maya.chain.root(), &clusters);
         assert_eq!(to.iter().map(|d| d.id()).collect::<Vec<_>>(), vec![w.dana.d.device.id()], "sealed to Dana's laptop alone");
         let capacity = Capacity { cores: 8, load_1m: 0.5, free_memory: 16 << 30, build_slots: Slots { in_use: 0, total: 4 }, agent_slots: Slots { in_use: 0, total: 4 } };
         let offer = Teammates { owner: hex(&w.maya.chain.root()), clusters, shareable: vec!["work-api".into()], slots: Slots { in_use: 0, total: 2 }, spend: Vec::new(), people_list_at: now };
@@ -1312,7 +1312,7 @@ mod cl05 {
     fn theirs(name: &str, owner: &str, ws: &str, clusters: &[&str]) -> Candidate {
         let mut a = announcement(name, "work-api");
         a.teammates = Some(Teammates { owner: "aa".repeat(32), clusters: clusters.iter().map(|c| ClusterRef { workspace: ws.into(), cluster: (*c).into() }).collect(), shareable: vec!["work-api".into()], slots: Slots { in_use: 0, total: 2 }, spend: Vec::new(), people_list_at: NOW - DAY });
-        Candidate { announcement: a, online: true, here: false, placed_recently: 0, teammate: Some(Teammate { owner: owner.into(), user: format!("user-{owner}"), root: [0xaa; 32], workspace: ws.into(), workspace_name: "Acme".into(), counted: false }) }
+        Candidate { announcement: a, online: true, here: false, placed_recently: 0, teammate: Some(Teammate { owner: owner.into(), user: format!("user-{owner}"), root: [0xaa; 32], device_seq: 0, workspace: ws.into(), workspace_name: "Acme".into(), counted: false }) }
     }
 
     fn team() -> Team {
@@ -1595,43 +1595,762 @@ mod cl06 {
     }
 }
 
-/// CL07 — Prove clusters end to end against a hostile registry; the
-/// stand-in misbehaves as CS10's does (`state::hostile`).
+
+/// CL07 — Prove clusters end to end against a hostile registry. Two
+/// people with two homes each — Maya (desk, mini), the workspace's owner,
+/// and Dana (laptop, rig) — and Eve (box), a member by the registry's word
+/// who never joins, on one stand-in that misbehaves on purpose
+/// (`/_people_list/inject`: an entry nobody verified, an older list, a
+/// fork), as CS10's does for the state store. Every device keeps its keys
+/// in its own home, and every step goes through the code the daemons run:
+/// `people` to join and pin, `sharing` and `announce` to share, `team` and
+/// `fleet` to see and send, `placement::choose_with` to pick, and
+/// `teammates` to admit, refuse and stop on the shared machine.
+#[cfg(unix)]
 mod cl07 {
-    #[test]
-    #[ignore = "pending CL07: prove clusters end to end against a hostile registry"]
-    fn cl07_the_stand_in_adding_a_person_is_refused() {
-        unimplemented!("CL07");
+    use gruntas_api::sync::{DeliveredCommand, ListPost};
+    use gruntas_api::Client;
+    use gruntas_client::cluster::{Record, SignedRecord, State as RecordState};
+    use gruntas_client::device_chain::{Chain, Change as DeviceChange, Kind, Subject};
+    use gruntas_client::e2e::{self, hex, DeviceKey, DeviceSigner, Label, SigningKey};
+    use gruntas_client::host_command::{HostAnswer, JobRef, RunTask};
+    use gruntas_client::pairing::PairingCode;
+    use gruntas_client::people_list::{Change, PeopleList, Person, SignedEntry, Signer, STALE_AFTER};
+    use gruntas_client::presence::{self, AnnouncedInstance, AnnouncedRepository, Announcement, Capacity, ClusterRef, Slots};
+    use gruntas_client::protocol::ModelRef;
+    use gruntas_client::teammate::{Revocations, Turn};
+    use gruntas_client::user_key::UserKeys;
+    use gruntas_harness::sync::announce::{teammates_offer, Announcer};
+    use gruntas_harness::sync::fleet::Registry;
+    use gruntas_harness::sync::people::{self, Me, State, Timing};
+    use gruntas_harness::sync::placement::{choose_with, lines, Ask, Candidate, Choice, Fleet, HostPin, Pick};
+    use gruntas_harness::sync::sharing::Sharing;
+    use gruntas_harness::sync::team;
+    use gruntas_harness::sync::teammates::{self, Host, Hosted, Now};
+    use std::collections::BTreeSet;
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    const T: u64 = 1_790_000_000;
+    const MODEL: &str = "claude-opus-5-5";
+    const ORIGIN: &str = "github.com/acme/app";
+    const URL: &str = "https://github.com/acme/app.git";
+
+    struct Device {
+        api: Client,
+        token: String,
+        device: DeviceKey,
+        signing: SigningKey,
+        home: PathBuf,
+    }
+
+    struct Who {
+        chain: Chain,
+        keys: UserKeys,
+        user: String,
+        name: &'static str,
+        devices: Vec<Device>,
+    }
+
+    impl Who {
+        fn me(&self, i: usize) -> Me<'_> {
+            let d = &self.devices[i];
+            Me { api: &d.api, chain: &self.chain, epoch: 1, device: d.device.id(), signing: &d.signing, keys: &self.keys, user: self.user.clone(), name: self.name.into(), home: &d.home }
+        }
+
+        fn signer(&self, i: usize) -> Signer {
+            Signer { root: self.chain.root(), device_seq: self.chain.head().seq, device: self.devices[i].device.id() }
+        }
+
+        fn person(&self) -> Person {
+            Person { root: self.chain.root(), epoch: 1, device_seq: self.chain.head().seq, user: self.user.clone(), name: self.name.into() }
+        }
+
+        /// Device `i`'s fleet, as its daemon builds it from its home.
+        fn fleet(&self, url: &str, i: usize) -> Registry {
+            let d = &self.devices[i];
+            let own = SigningKey::from_secret(&*d.signing.secret_bytes()).unwrap();
+            let api = Client::new(url, &d.token).signed_by(DeviceSigner::new(d.device.id(), own).shared());
+            Registry::new(Announcer { api: std::sync::Arc::new(api), keys: UserKeys::new(self.keys.newest().clone(), []).unwrap(), chain: self.chain.clone(), device: d.device.id() }).with_home(d.home.clone())
+        }
+    }
+
+    /// A person with machines `names`, each with its own home and keys, on
+    /// the stand-in at `url`; `plan` goes in their key (`free` is Free).
+    fn person(url: &str, root: &Path, plan: &str, name: &'static str, names: &[&str]) -> Who {
+        let keys: Vec<(PathBuf, DeviceKey, SigningKey)> = names
+            .iter()
+            .map(|n| {
+                let home = root.join(format!("{}-{n}", name.to_lowercase()));
+                std::fs::create_dir_all(&home).unwrap();
+                let store = gruntas_client::keystore::Keystore::new(&home);
+                (home, store.device_key().unwrap(), store.signing_key().unwrap())
+            })
+            .collect();
+        let subject = |n: &str, d: &DeviceKey, s: &SigningKey| Subject { kind: Kind::Device, name: n.into(), os: "linux".into(), device: d.public(), signing: s.public() };
+        let token = |m: &str| format!("krowk_sk_cl07{plan}{}#{m}", name.to_lowercase());
+        let client = |m: &str, d: &DeviceKey, s: &SigningKey| Client::new(url, &token(m)).signed_by(DeviceSigner::new(d.id(), SigningKey::from_secret(&*s.secret_bytes()).unwrap()).shared());
+        let entries = |b: &[gruntas_client::device_chain::SignedEntry]| b.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect();
+        let (_, d0, s0) = &keys[0];
+        let (chain, start) = Chain::start(subject(names[0], d0, s0), s0, None, T).unwrap();
+        let first = client(names[0], d0, s0);
+        first.init_device_list(&ListPost { entries: entries(&start.entries), links: Vec::new(), wraps: vec![(d0.id().to_string(), hex(&start.newest.wrap_to(&d0.public()).unwrap()))], start_over: false }).unwrap();
+        let (mut chain, mut newest) = (chain, start.newest.clone());
+        for (i, n) in names.iter().enumerate().skip(1) {
+            let (_, d, s) = &keys[i];
+            let (next, added) = chain.batch(&newest, vec![DeviceChange::Add(subject(n, d, s))], d0.id(), s0, T + i as u64).unwrap();
+            first.append_device_list(&ListPost { entries: entries(&added.entries), links: Vec::new(), wraps: vec![(d.id().to_string(), hex(&added.newest.wrap_to(&d.public()).unwrap()))], start_over: false }).unwrap();
+            client(n, d, s).claim_key_device().unwrap();
+            (chain, newest) = (next, added.newest);
+        }
+        let user = first.verify_key().unwrap().user_id;
+        let devices = names.iter().zip(keys).map(|(n, (home, d, s))| Device { api: client(n, &d, &s), token: token(n), device: d, signing: s, home }).collect();
+        Who { chain, keys: UserKeys::new(newest, []).unwrap(), user, name, devices }
+    }
+
+    struct World {
+        _registry: gruntas_devregistry::Running,
+        url: String,
+        ws: String,
+        maya: Who,
+        dana: Who,
+        eve: Who,
+        sessions: PathBuf,
+        root: PathBuf,
+        /// Each run the desk started: its session, instance and user.
+        started: Mutex<Vec<(String, String, String)>>,
+    }
+
+    impl Drop for World {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn fast() -> Timing {
+        Timing { poll: Duration::from_millis(20), wait: Duration::from_secs(20) }
+    }
+
+    /// The happy path's first half: Maya's desk opens the workspace, Eve
+    /// and Dana are invited (the registry's membership), Dana joins by a
+    /// code on her laptop, and Maya shares her desk with `default` on its
+    /// `work-api` account, signed by the desk and put on the registry.
+    fn world(test: &str, plan: &str) -> World {
+        let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+        let url = format!("{}/v1", registry.url());
+        let root = std::env::temp_dir().join(format!("gruntas-cl07-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let maya = person(&url, &root, plan, "Maya", &["desk", "mini"]);
+        let dana = person(&url, &root, plan, "Dana", &["laptop", "rig"]);
+        let eve = person(&url, &root, plan, "Eve", &["box"]);
+        let ws = maya.devices[0].api.verify_key().unwrap().workspace;
+        for who in [&dana, &eve] {
+            let email = who.devices[0].api.verify_key().unwrap().email;
+            maya.devices[0].api.invite_member(&ws, &email).unwrap();
+        }
+        // Invite → join.
+        assert!(matches!(people::open(&maya.me(0), &ws, "owner", T).unwrap(), State::Pinned(_)));
+        let member = maya.devices[0].api.members(&ws).unwrap().into_iter().find(|m| m.user_id == dana.user).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        std::thread::scope(|s| {
+            let admin = s.spawn(|| people::invite(&maya.me(0), &ws, &member, |c| tx.send(c.to_string()).unwrap(), &fast(), T + 10));
+            let code = PairingCode::parse(&rx.recv().unwrap()).unwrap();
+            let joined = people::join(&dana.me(0), code, None, &fast()).unwrap();
+            assert_eq!(joined.list.head(), admin.join().unwrap().unwrap().head());
+        });
+        // Share: `cluster join default` on the desk, signed by it.
+        let desk = &maya.devices[0];
+        let mut sharing = Sharing::default();
+        sharing.shareable.insert("work-api".into());
+        let record = sharing.record(&ws, "default", true, 2, &BTreeSet::from(["work-api".to_string()]), &maya.chain, desk.device.id(), desk.device.id(), &desk.signing, T + 20).unwrap();
+        assert_eq!(desk.api.put_cluster_record(&ws, &record.bytes, &record.signature).unwrap(), 1);
+        sharing.set(&ws, "default", 1, true);
+        sharing.save(&desk.home).unwrap();
+        let sessions = desk.home.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        World { _registry: registry, url, ws, maya, dana, eve, sessions, root, started: Mutex::default() }
+    }
+
+    fn instance(name: &str, kind: &str) -> AnnouncedInstance {
+        AnnouncedInstance { name: name.into(), kind: kind.into(), ready: true, state: "ready".into(), fix: None, models: vec![MODEL.into()], limit: None }
+    }
+
+    fn capacity(builds_in_use: u32) -> Capacity {
+        Capacity { cores: 8, load_1m: 0.5, free_memory: 16 << 30, build_slots: Slots { in_use: builds_in_use, total: 4 }, agent_slots: Slots { in_use: 0, total: 4 } }
+    }
+
+    /// A machine's own announcement: a clone of the origin, the API-key
+    /// account and the subscription login, accepting, `builds` in use.
+    fn announcement(device: &DeviceKey, name: &str, builds: u32) -> Announcement {
+        Announcement { device: device.id().to_string(), name: name.into(), os: "linux".into(), version: "dev".into(), online_since_ms: 0, instances: vec![instance("work-api", "claude"), instance("claude:personal", "claude")], directories: Vec::new(), sessions: Vec::new(), capacity: Some(capacity(builds)), repositories: vec![AnnouncedRepository { directory: "/src/app".into(), origin: ORIGIN.into() }], accepting: true, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None }
+    }
+
+    /// The desk as admission reads it at `now`.
+    fn desk_now(now: u64) -> Now {
+        Now { now, accepting: true, on_battery: false, instances: vec![instance("work-api", "claude"), instance("claude:personal", "claude")], agent_slots: 4, in_use: 0, frozen: Vec::new(), ended: Vec::new() }
+    }
+
+    fn model() -> ModelRef {
+        ModelRef { instance: "anthropic".into(), model: MODEL.into() }
+    }
+
+    fn task(by: &Device, now: &Now) -> RunTask {
+        let job = JobRef { session: "s".into(), transport: "job-1".into(), key: "00".repeat(32) };
+        RunTask { origin: ORIGIN.into(), model: model(), job, budget: Default::default(), requested_by: by.device.id().to_string(), sending_session: None, permission_mode: None, not_after_ms: (now.now as i64 + 300) * 1000 }
+    }
+
+    fn code(a: &HostAnswer) -> &str {
+        match a {
+            HostAnswer::Refused { code, .. } => code,
+            _ => "",
+        }
+    }
+
+    fn nobody(_: &str, _: gruntas_harness::sync::god::inbox::Steer) -> HostAnswer {
+        panic!("nothing is delivered to a session here")
+    }
+
+    /// The stand-in, playing a hostile registry: `query` on
+    /// `/_people_list/inject`, with `e` as the body when given.
+    fn hostile(url: &str, ws: &str, query: &str, e: Option<&SignedEntry>) {
+        let addr = url.trim_start_matches("http://").trim_end_matches("/v1");
+        let body = e.map_or_else(String::new, |e| format!(r#"{{"bytes":"{}","signature":"{}"}}"#, hex(&e.bytes), hex(&e.signature)));
+        let mut conn = std::net::TcpStream::connect(addr).unwrap();
+        write!(conn, "POST /_people_list/inject?ws={ws}{query} HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        let mut answer = String::new();
+        conn.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    }
+
+    impl World {
+        fn host(&self) -> Host<'_> {
+            let m = &self.maya;
+            let d = &m.devices[0];
+            Host { api: &d.api, home: &d.home, sessions: &self.sessions, device: &d.device, signing: &d.signing, chain: &m.chain, keys: &m.keys, user: &m.user, name: "desk", owner: "Maya" }
+        }
+
+        /// The desk's pinned list now, as it reads it: none when it
+        /// refuses what the registry serves.
+        fn desk_list(&self) -> Option<PeopleList> {
+            teammates::list(&self.host(), &self.ws)
+        }
+
+        /// Maya's device `i` signs `change` onto the list and posts it.
+        fn sign(&self, i: usize, change: Change, at: u64) -> PeopleList {
+            let l = match people::read(&self.maya.me(i), &self.ws).unwrap() {
+                State::Pinned(l) => l,
+                other => panic!("{other:?}"),
+            };
+            let e = l.next_entry(change, self.maya.signer(i), at).sign(&self.maya.devices[i].signing).unwrap();
+            self.maya.devices[i].api.append_people(&self.ws, &[(&e.bytes, &e.signature)]).unwrap();
+            match people::read(&self.maya.me(i), &self.ws).unwrap() {
+                State::Pinned(l) => l,
+                other => panic!("{other:?}"),
+            }
+        }
+
+        /// The desk's teammates' copy, as its announcer makes and publishes
+        /// it: its own announcement, the offer its sharing gives, sealed to
+        /// the devices of the people in a cluster with it.
+        fn publish_desk(&self, edit: impl FnOnce(&mut Announcement)) -> Vec<e2e::DeviceId> {
+            let d = &self.maya.devices[0];
+            let mut a = announcement(&d.device, "desk", 0);
+            a.teammates = teammates_offer(&d.home, &self.maya.chain.root(), &a, &["work-api".to_string()]);
+            let l = self.desk_list().expect("the desk pins the list");
+            let mut copy = a.for_teammates(jiff::Timestamp::now().as_second() as u64).expect("the desk offers teammates something");
+            edit(&mut copy);
+            let to = team::recipients(&d.api, &d.home, &l, &self.maya.chain.root(), &copy.teammates.as_ref().unwrap().clusters);
+            team::publish(&d.api, &self.ws, &copy, &d.device.id(), &d.signing, &to, 60).unwrap();
+            to.iter().map(|x| x.id()).collect()
+        }
+
+        /// Dana's device `i` places a task the way `Placer` does: this
+        /// machine (busy or not), her own other machines from their
+        /// announcements, and teammates' machines from their copies.
+        fn place(&self, i: usize, pin: Option<&HostPin>, busy_here: bool) -> (Registry, Vec<Candidate>, Result<Choice, String>) {
+            let f = self.dana.fleet(&self.url, i);
+            let mut here = Candidate { announcement: announcement(&self.dana.devices[i].device, "here", if busy_here { 4 } else { 0 }), online: true, here: true, placed_recently: 0, teammate: None };
+            here.announcement.instances.retain(|x| x.name == "work-api");
+            here.announcement.instances[0].name = "anthropic".into();
+            let mut all = vec![here];
+            all.extend(f.others().unwrap());
+            if pin.is_some() || busy_here {
+                assert!(f.sends_to_teammates(), "a teammate's machine hosts what it admits (CL04b), so unpinned placement sends there too");
+                let (mut t, theirs) = f.team(&self.root);
+                // Unpinned stays in the key's workspace (D21). The stand-in
+                // names every key's workspace after its own person, so Dana's
+                // reads as hers; a key of hers for Acme makes it Acme's.
+                assert_eq!(t.clusters, vec![(self.ws.clone(), "default".to_string())], "Acme's default, from her pinned list");
+                t.workspace = Some(self.ws.clone());
+                all.extend(theirs);
+                let m = model();
+                let choice = choose_with(&all, &Ask { origin: ORIGIN, clone_url: URL, model: &m, host: pin }, &t);
+                return (f, all, choice);
+            }
+            let m = model();
+            let choice = choose_with(&all, &Ask { origin: ORIGIN, clone_url: URL, model: &m, host: pin }, &Default::default());
+            (f, all, choice)
+        }
+
+        /// What the desk makes of `d` at `now`, as the registry delivers
+        /// it, its answer sent.
+        fn answer(&self, d: &DeliveredCommand, now: &Now, revocations: &Mutex<Revocations>) -> Option<HostAnswer> {
+            let api = &self.maya.devices[0].api;
+            let sender = |ws: &str, user: &str| people::member_chain(api, ws, user);
+            let start = |h: &teammates::Hosting| {
+                self.started.lock().unwrap().push((h.run.grant.session.clone(), h.admitted.instance.clone(), h.user.clone()));
+                HostAnswer::Started { session_id: h.run.grant.session.clone() }
+            };
+            let (answer, sealed) = teammates::answer(&self.host(), d, now, revocations, &sender, &nobody, &start)?;
+            api.answer_host_command(&d.id, &sealed).unwrap();
+            Some(answer)
+        }
+
+        /// `f` sends `task` to `to` over the link between the devices while
+        /// the desk, at `now`, answers what its presence refresh delivers:
+        /// the answer Dana's device opened, checked to be the one given.
+        fn send(&self, f: &Registry, to: &Candidate, task: &RunTask, now: &Now, revocations: &Mutex<Revocations>) -> HostAnswer {
+            std::thread::scope(|s| {
+                let sent = s.spawn(|| f.send_teammate_run(to, task, Duration::from_secs(20)));
+                let deadline = std::time::Instant::now() + Duration::from_secs(20);
+                let delivered = loop {
+                    let presence = e2e::seal_to_person(&self.maya.keys, 1, Label::Presence, b"cl07", b"{}").unwrap();
+                    if let Some(c) = self.maya.devices[0].api.put_presence(&presence, 30).unwrap().commands.into_iter().find(|c| !c.workspace.is_empty()) {
+                        break c;
+                    }
+                    assert!(std::time::Instant::now() < deadline, "the desk was never delivered the task");
+                    std::thread::sleep(Duration::from_millis(50));
+                };
+                assert_eq!((delivered.workspace.as_str(), delivered.user.as_str()), (self.ws.as_str(), self.dana.user.as_str()));
+                let given = self.answer(&delivered, now, revocations).expect("the desk answers");
+                let opened = sent.join().unwrap().unwrap().expect("Dana's device reads the answer");
+                assert_eq!(opened, given, "the answer Dana opens is the one the desk gave");
+                opened
+            })
+        }
+
+        /// Dana's device `i` delegates pinned to `cluster:default` and the
+        /// desk answers at `now`.
+        fn delegate(&self, i: usize, now: &Now) -> HostAnswer {
+            let pin = HostPin::parse("cluster:default").unwrap();
+            let (f, all, choice) = self.place(i, Some(&pin), true);
+            let Pick::There(at) = choice.unwrap().picks[0] else { panic!("not placed on a teammate's machine") };
+            self.send(&f, &all[at], &task(&self.dana.devices[i], now), now, &Mutex::default())
+        }
+    }
+
+    fn started(a: &HostAnswer) -> &str {
+        match a {
+            HostAnswer::Started { session_id } => session_id,
+            other => panic!("not started: {other:?}"),
+        }
     }
 
     #[test]
-    #[ignore = "pending CL07: prove clusters end to end against a hostile registry"]
-    fn cl07_the_stand_in_rolling_back_or_forking_the_people_list_is_refused() {
-        unimplemented!("CL07");
-    }
-
-    #[test]
-    #[ignore = "pending CL07: prove clusters end to end against a hostile registry"]
-    fn cl07_the_stand_in_withholding_a_removal_is_bounded_by_the_7_day_staleness() {
-        unimplemented!("CL07");
-    }
-
-    #[test]
-    #[ignore = "pending CL07: prove clusters end to end against a hostile registry"]
-    fn cl07_the_stand_in_adding_a_machine_to_a_cluster_is_refused() {
-        unimplemented!("CL07");
-    }
-
-    #[test]
-    #[ignore = "pending CL07: prove clusters end to end against a hostile registry"]
     fn cl07_two_people_with_two_homes_each_invite_join_share_and_delegate_pinned_and_unpinned() {
-        unimplemented!("CL07");
+        let w = world("happy", "");
+        // Join: the laptop typed the code; the rig, which never saw it,
+        // pins the same head from Dana's sealed state; Maya's mini too.
+        let head = people::local_pin(&w.dana.devices[0].home, &w.ws).unwrap();
+        for (who, i) in [(&w.dana, 1), (&w.maya, 1)] {
+            assert!(matches!(people::read(&who.me(i), &w.ws).unwrap(), State::Pinned(l) if l.head() == head), "{} {i}", who.name);
+        }
+        // Eve, a member by the registry's word alone, has joined nothing.
+        assert_eq!(people::read(&w.eve.me(0), &w.ws).unwrap(), State::NotJoined);
+
+        // Share: the record the registry serves is the desk's, signed by it.
+        let served = w.maya.devices[0].api.cluster_records(&w.ws).unwrap();
+        let r = SignedRecord::from_parts(served[0].bytes.clone(), &served[0].signature).unwrap().verify(&w.maya.chain).unwrap();
+        assert_eq!((r.state, r.machine, r.instances.clone()), (RecordState::In, w.maya.devices[0].device.id(), vec!["work-api".to_string()]));
+        // The desk's copy is sealed to both of Dana's machines and no one
+        // else's: not Eve's, not Maya's own.
+        let to = w.publish_desk(|_| {});
+        assert_eq!(to.iter().map(ToString::to_string).collect::<BTreeSet<_>>(), w.dana.devices.iter().map(|d| d.device.id().to_string()).collect::<BTreeSet<_>>());
+
+        // Delegate with --on cluster:default, from the laptop.
+        let now = desk_now(T + 100);
+        let pinned = w.delegate(0, &now);
+        assert_eq!(code(&pinned), "", "{pinned:?}");
+        let (f, all, choice) = w.place(0, Some(&HostPin::parse("cluster:default").unwrap()), true);
+        let choice = choice.unwrap();
+        let Pick::There(desk) = choice.picks[0] else { unreachable!() };
+        assert_eq!((all[desk].announcement.name.as_str(), choice.why.as_str()), ("desk", "you asked for cluster:default"));
+        let tm = all[desk].teammate.clone().unwrap();
+        assert_eq!(lines::placed("desk", Some((&tm.owner, "default")), &choice.why, false), "→ desk (Maya's, default) — you asked for cluster:default");
+        drop(f);
+
+        // Unpinned, from the rig: the laptop has room, so the rig's own
+        // machine takes it and no teammate is asked.
+        let d = &w.dana.devices[0];
+        // Busy, as another of her machines is: every agent slot taken.
+        let laptop = |busy: bool| {
+            let mut a = announcement(&d.device, "laptop", 0);
+            a.instances.push(instance("anthropic", "claude"));
+            if busy {
+                a.capacity.as_mut().unwrap().agent_slots.in_use = 4;
+            }
+            presence::seal(&a, &w.dana.keys, w.dana.chain.generation(), &d.device.id()).unwrap()
+        };
+        let own = laptop(false);
+        d.api.put_presence(&own, 60).unwrap();
+        let (_, all, choice) = w.place(1, None, true);
+        let choice = choice.unwrap();
+        let Pick::There(first) = choice.picks[0] else { panic!("{choice:?}") };
+        assert_eq!((all[first].announcement.name.as_str(), all[first].teammate.is_none()), ("laptop", true), "her own machine first");
+        // With the laptop busy too, the rig places on Maya's desk.
+        let own = laptop(true);
+        d.api.put_presence(&own, 60).unwrap();
+        let (f, all, choice) = w.place(1, None, true);
+        let choice = choice.unwrap();
+        let Pick::There(at) = choice.picks[0] else { panic!("{choice:?}") };
+        assert_eq!((all[at].announcement.name.as_str(), choice.why.as_str(), choice.picks.last()), ("desk", lines::BUSY, Some(&Pick::Here)));
+        assert_eq!(lines::placed("desk", Some(("Maya", "default")), &choice.why, false), format!("→ desk (Maya's, default) — {}", lines::BUSY));
+        let unpinned = w.send(&f, &all[at], &task(&w.dana.devices[1], &now), &now, &Mutex::default());
+        // Both ran on the desk's shareable API key as Dana's sessions,
+        // never on the subscription login serving the same model.
+        let ran = w.started.lock().unwrap().clone();
+        assert_eq!(ran.iter().map(|(s, i, u)| (s.as_str(), i.as_str(), u.as_str())).collect::<Vec<_>>(), vec![(started(&pinned), "work-api", w.dana.user.as_str()), (started(&unpinned), "work-api", w.dana.user.as_str())]);
+
+        // Removal: Maya's mini, an admin device too, takes Dana off the
+        // list. The desk starts no new turn of hers, and stops the running
+        // one 10 minutes after it saw the removal (a test clock).
+        let session = started(&unpinned).to_string();
+        teammates::host(&w.sessions, &session, &Hosted { teammate: hex(&w.dana.chain.root()), user: w.dana.user.clone(), name: "dana".into(), workspace: w.ws.clone(), instance: "work-api".into(), reach: Vec::new() }).unwrap();
+        let running = vec![(Turn { session: session.clone(), teammate: w.dana.chain.root(), name: "dana".into() }, w.dana.user.clone())];
+        let stopped = std::cell::RefCell::new(Vec::new());
+        let interrupt = |s: &str| stopped.borrow_mut().push(s.to_string());
+        let r = Mutex::default();
+        let sharing = Sharing::load(&w.maya.devices[0].home).unwrap();
+        let sweep = |now: &Now| {
+            let read = teammates::read(w.desk_list(), &sharing, &w.ws, now);
+            teammates::stop_due(&read.machine(&w.host(), &w.ws, now), &mut r.lock().unwrap(), &running, &interrupt)
+        };
+        assert!(sweep(&desk_now(T + 150)).is_empty());
+        let removed_at = T + 200;
+        let l = w.sign(1, Change::Remove(w.dana.chain.root()), removed_at);
+        assert!(l.person(&w.dana.chain.root()).is_none());
+        assert!(sweep(&desk_now(removed_at)).is_empty(), "the window starts");
+        let refused = w.send(&f, &all[at], &task(&w.dana.devices[1], &desk_now(removed_at)), &desk_now(removed_at), &r);
+        assert_eq!(code(&refused), "not_on_people_list", "no new turn: {refused:?}");
+        assert!(sweep(&desk_now(removed_at + 599)).is_empty());
+        let said = sweep(&desk_now(removed_at + 600));
+        assert_eq!(*stopped.borrow(), vec![session.clone()]);
+        assert_eq!(said, vec![format!("stopped dana's running turn in session {session}: their access to {} ended 10 minutes ago, and the turn had not finished", w.ws)]);
     }
 
     #[test]
-    #[ignore = "pending CL07: prove clusters end to end against a hostile registry"]
     fn cl07_every_decline_path_subscription_only_slot_cap_over_limit_stale_list_passes_end_to_end()
     {
-        unimplemented!("CL07");
+        let w = world("decline", "free");
+        let now = desk_now(T + 100);
+        let pin = HostPin::parse("cluster:default").unwrap();
+        let declined = |edit: fn(&mut Announcement), at: &Now, refusal: &str, line: &str| {
+            // Dana's side: placement reads the desk's copy and skips it
+            // with the reason; pinned with her laptop busy, it refuses.
+            w.publish_desk(edit);
+            let (_, _, choice) = w.place(0, Some(&pin), true);
+            let err = choice.unwrap_err();
+            assert_eq!(err, format!("{}\n- {line}", lines::full_and_busy("default")));
+            // The desk's side: a task that reaches it anyway is refused
+            // before it starts, with its reason.
+            w.publish_desk(|_| {});
+            let answer = w.delegate(0, at);
+            assert_eq!(code(&answer), refusal, "{answer:?}");
+        };
+
+        // Subscription only: `cluster join` refuses to share it, the desk
+        // offers teammates nothing, and a task asking is refused there.
+        let d = &w.maya.devices[0];
+        let mut only = announcement(&d.device, "desk", 0);
+        only.instances.retain(|i| i.name == "claude:personal");
+        assert_eq!(teammates_offer(&d.home, &w.maya.chain.root(), &only, &[]), None, "nothing to offer");
+        assert_eq!(lines::subscription_only("desk"), "desk has only a subscription login, which is never shared — add an API key: gruntas connect");
+        let subscription_only = Now { instances: vec![instance("claude:personal", "claude")], ..desk_now(T + 100) };
+        declined(|a| a.teammates.as_mut().unwrap().shareable.clear(), &subscription_only, "no_shareable_instance", &lines::no_account("desk", "Maya", "default", Some(MODEL)));
+
+        // Slot cap: half of 4, both in use.
+        let full = Now { in_use: 2, ..desk_now(T + 100) };
+        declined(|a| a.teammates.as_mut().unwrap().slots.in_use = 2, &full, "teammate_slots_full", "desk has no room for teammates (2 of 2 in use) — it frees up when a task ends");
+
+        // Stale list: the desk's pinned head is older than 7 days.
+        let stale = desk_now(T + 10 + STALE_AFTER + 1);
+        declined(|a| a.teammates.as_mut().unwrap().people_list_at -= 8 * 24 * 3600, &stale, "people_list_stale", &lines::stale("desk", &w.ws));
+        assert_eq!(w.started.lock().unwrap().len(), 0, "nothing started");
+        // ...and fresh again it runs (the same world).
+        assert_eq!(code(&w.delegate(0, &now)), "");
+
+        // Over limit: the lease for a teammate's session is held to the
+        // session owner's machine limit, never the host's (R-CLU-22). Dana
+        // is on Free's 2; once her laptop and rig both host, the desk's
+        // lease for a session of hers is refused 402 sync_machine_limit.
+        let wrapped = format!("01{}", "ab".repeat(73));
+        let lease = |api: &Client, id: &str, device: &DeviceKey| {
+            api.put_sync_session(id, &wrapped, None, None, None).unwrap();
+            api.acquire_lease(id, &device.id().to_string(), 60, "development")
+        };
+        let holder = d.api.holder_for(&w.ws, &w.dana.user);
+        lease(&w.dana.devices[0].api, "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a01", &w.dana.devices[0].device).unwrap();
+        lease(&holder, "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a02", &d.device).expect("within her limit: one machine of hers so far");
+        lease(&w.dana.devices[1].api, "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a03", &w.dana.devices[1].device).unwrap();
+        let over = lease(&holder, "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a04", &d.device).unwrap_err();
+        assert_eq!((over.status, over.code()), (402, "sync_machine_limit".to_string()), "{over:?}");
+        // Maya's own limit is untouched by hosting Dana's work.
+        lease(&d.api, "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a05", &d.device).expect("the host's own session");
+        // Placement's skip line for it, as R-CLU-20 words it.
+        assert_eq!(lines::over_limit("desk", 2), "desk is over your 2-machine limit — skipped. More machines: gruntas billing");
+    }
+
+    /// Readers' verdict on what the stand-in serves now: Maya's two
+    /// machines and Dana's two.
+    fn readers(w: &World) -> Vec<Result<State, String>> {
+        [(&w.maya, 0), (&w.maya, 1), (&w.dana, 0), (&w.dana, 1)].iter().map(|(who, i)| people::read(&who.me(*i), &w.ws).map_err(|e| e.code.to_string())).collect()
+    }
+
+    #[test]
+    fn cl07_the_stand_in_adding_a_person_is_refused() {
+        let w = world("add", "");
+        assert!(readers(&w).iter().all(|r| matches!(r, Ok(State::Pinned(_)))));
+        // Eve is a member by the registry's word: that admits her nowhere.
+        w.publish_desk(|_| {});
+        let (f, all, _) = w.place(0, Some(&HostPin::parse("cluster:default").unwrap()), true);
+        let desk = all.iter().find(|c| c.announcement.name == "desk").unwrap().clone();
+        let eve = w.eve.fleet(&w.url, 0);
+        let (_, theirs) = eve.team(&w.root);
+        assert!(theirs.is_empty(), "Eve sees no teammate's machine: she is on no list");
+        // The registry adds Eve: her add, signed by her own device, at the
+        // end of the list; and Dana made an admin, signed by Dana.
+        let l = w.desk_list().unwrap();
+        let eve_add = l.next_entry(Change::Add(w.eve.person()), w.eve.signer(0), T + 30).sign(&w.eve.devices[0].signing).unwrap();
+        assert_eq!(w.eve.devices[0].api.append_people(&w.ws, &[(&eve_add.bytes, &eve_add.signature)]).unwrap_err().code(), "people_list_refused", "the stand-in's write path refuses it, as the registry's does");
+        hostile(&w.url, &w.ws, "", Some(&eve_add));
+        // Every reader refuses the list whole: Eve is added nowhere, and the
+        // desk takes no teammate's work while it is served (deny service).
+        assert!(readers(&w).iter().all(|r| r.as_ref().err().map(String::as_str) == Some("people_list_refused")), "{:?}", readers(&w));
+        assert!(w.desk_list().is_none());
+        let answer = w.send(&f, &desk, &task(&w.dana.devices[0], &desk_now(T + 100)), &desk_now(T + 100), &Mutex::default());
+        assert_eq!(code(&answer), "no_people_list", "{answer:?}");
+        assert!(w.started.lock().unwrap().is_empty());
+        // The same for an admin the registry makes up.
+        hostile(&w.url, &w.ws, &format!("&keep={}", l.head().seq + 1), None);
+        let admin = l.next_entry(Change::AdminOn(w.dana.chain.root()), w.dana.signer(0), T + 30).sign(&w.dana.devices[0].signing).unwrap();
+        hostile(&w.url, &w.ws, "", Some(&admin));
+        assert!(readers(&w).iter().all(|r| r.is_err()));
+        // Served honestly again, the list is as the admins signed it.
+        hostile(&w.url, &w.ws, &format!("&keep={}", l.head().seq + 1), None);
+        let back = w.desk_list().unwrap();
+        assert_eq!((back.head(), back.person(&w.eve.chain.root()).is_none(), back.is_admin(&w.dana.chain.root())), (l.head(), true, false));
+    }
+
+    #[test]
+    fn cl07_the_stand_in_rolling_back_or_forking_the_people_list_is_refused() {
+        let w = world("fork", "");
+        let joined = w.desk_list().unwrap();
+        // Maya's mini re-signs the head; the desk and Dana's laptop read it.
+        let signed = w.sign(1, Change::Refresh, T + 3 * 24 * 3600);
+        assert_eq!(w.desk_list().unwrap().head(), signed.head());
+        assert!(matches!(people::read(&w.dana.me(0), &w.ws).unwrap(), State::Pinned(l) if l.head() == signed.head()));
+
+        // Rollback: the registry serves the list as it was before.
+        hostile(&w.url, &w.ws, &format!("&keep={}", joined.head().seq + 1), None);
+        for (who, i) in [(&w.maya, 0), (&w.maya, 1), (&w.dana, 0)] {
+            assert_eq!(people::read(&who.me(i), &w.ws).unwrap_err().code, "people_list_refused", "{} {i}", who.name);
+        }
+        assert!(w.desk_list().is_none(), "the desk takes no teammate's work on it");
+
+        // Fork: an entry the desk signed at the same seq, for a write that
+        // lost the race (here: Dana removed), served in the mini's place.
+        let fork = joined.next_entry(Change::Remove(w.dana.chain.root()), w.maya.signer(0), T + 3 * 24 * 3600 + 5).sign(&w.maya.devices[0].signing).unwrap();
+        hostile(&w.url, &w.ws, &format!("&keep={}", joined.head().seq + 1), Some(&fork));
+        for (who, i) in [(&w.maya, 0), (&w.maya, 1), (&w.dana, 0)] {
+            assert_eq!(people::read(&who.me(i), &w.ws).unwrap_err().code, "people_list_refused", "{} {i}: a reader pinned past the fork point refuses the other branch", who.name);
+        }
+        assert!(w.desk_list().is_none());
+        // Dana's rig never read past her join, so its pin is before the fork
+        // point: it accepts the branch, which holds only an entry Maya's
+        // desk signed (threat-model.md names this).
+        assert!(matches!(people::read(&w.dana.me(1), &w.ws).unwrap(), State::Pinned(l) if l.head().seq == joined.head().seq + 1 && l.person(&w.dana.chain.root()).is_none()));
+        // No pin moved back or sideways.
+        assert_eq!(people::local_pin(&w.maya.devices[0].home, &w.ws), Some(signed.head()));
+        assert_eq!(people::local_pin(&w.dana.devices[0].home, &w.ws), Some(signed.head()));
+    }
+
+    #[test]
+    fn cl07_the_stand_in_withholding_a_removal_is_bounded_by_the_7_day_staleness() {
+        let w = world("withhold", "");
+        let before = w.desk_list().unwrap();
+        // Dana's turn runs on the desk.
+        let session = "00000001-0000-7000-8000-000000000000".to_string();
+        teammates::host(&w.sessions, &session, &Hosted { teammate: hex(&w.dana.chain.root()), user: w.dana.user.clone(), name: "dana".into(), workspace: w.ws.clone(), instance: "work-api".into(), reach: Vec::new() }).unwrap();
+        let running = vec![(Turn { session: session.clone(), teammate: w.dana.chain.root(), name: "dana".into() }, w.dana.user.clone())];
+        let stopped = std::cell::RefCell::new(Vec::new());
+        let interrupt = |s: &str| stopped.borrow_mut().push(s.to_string());
+        let r = Mutex::default();
+        let sharing = Sharing::load(&w.maya.devices[0].home).unwrap();
+        let admit = |now: &Now| {
+            let read = teammates::read(w.desk_list(), &sharing, &w.ws, now);
+            let dana = people::member_chain(&w.maya.devices[0].api, &w.ws, &w.dana.user).unwrap();
+            let task = gruntas_client::teammate::TeammateRun { workspace: w.ws.clone(), origin: ORIGIN.into(), harness: "claude".into(), model: MODEL.into(), job: JobRef { session: "s".into(), transport: "t".into(), key: "00".repeat(32) }, budget: Default::default(), not_after_ms: 0, grant: gruntas_client::teammate::SessionGrant { session: "00000002-0000-7000-8000-000000000000".into(), key: "00".repeat(32), wrapped: String::new(), signature: String::new() } };
+            gruntas_client::teammate::admit(&read.machine(&w.host(), &w.ws, now), &gruntas_client::teammate::Asker { chain: &dana, user: &w.dana.user }, &task, false).map(|_| ()).map_err(|(r, _)| r.code())
+        };
+        let sweep = |now: &Now| {
+            let read = teammates::read(w.desk_list(), &sharing, &w.ws, now);
+            teammates::stop_due(&read.machine(&w.host(), &w.ws, now), &mut r.lock().unwrap(), &running, &interrupt)
+        };
+        // Maya's mini removes Dana, and re-signs the head days on; the
+        // registry withholds both from everyone, serving the list before.
+        w.sign(1, Change::Remove(w.dana.chain.root()), T + 200);
+        let served = w.maya.devices[1].api.people_list(&w.ws).unwrap().entries;
+        let removal = SignedEntry::from_parts(served.last().unwrap().bytes.clone(), &served.last().unwrap().signature).unwrap();
+        w.sign(1, Change::Refresh, T + 3 * 24 * 3600);
+        hostile(&w.url, &w.ws, &format!("&keep={}", before.head().seq + 1), None);
+        assert_eq!(w.desk_list().unwrap().head(), before.head(), "the desk never saw the removal");
+        assert_eq!(people::read(&w.maya.me(1), &w.ws).unwrap_err().code, "people_list_refused", "the mini, which signed it, refuses the withheld list");
+        // Within the window the desk still takes her work: the bound.
+        let stale_at = before.time() + STALE_AFTER + 1;
+        assert_eq!(admit(&desk_now(stale_at - 2)), Ok(()));
+        assert!(sweep(&desk_now(stale_at - 2)).is_empty());
+        // Past 7 days the list is stale: no new turn, and the running one
+        // stops 10 minutes on — never later, whatever the registry holds.
+        assert_eq!(admit(&desk_now(stale_at)), Err("people_list_stale"));
+        assert!(sweep(&desk_now(stale_at)).is_empty());
+        assert_eq!(sweep(&desk_now(stale_at + 600)).len(), 1);
+        assert_eq!(*stopped.borrow(), vec![session.clone()]);
+        // Withheld for days and then a list nobody verifies (or none at all):
+        // the machine counts that as a loss too, so the turn still stops 10
+        // minutes on, and never runs past the window.
+        stopped.borrow_mut().clear();
+        *r.lock().unwrap() = Revocations::default();
+        let eve_add = before.next_entry(Change::Add(w.eve.person()), w.eve.signer(0), T + 6 * 24 * 3600).sign(&w.eve.devices[0].signing).unwrap();
+        hostile(&w.url, &w.ws, &format!("&keep={}", before.head().seq + 1), Some(&eve_add));
+        let six_days = T + 6 * 24 * 3600;
+        assert!(w.desk_list().is_none());
+        assert!(sweep(&desk_now(six_days)).is_empty());
+        assert_eq!(sweep(&desk_now(six_days + 600)).len(), 1);
+        assert_eq!(*stopped.borrow(), vec![session]);
+        // Served again, the removal lands and stays.
+        hostile(&w.url, &w.ws, &format!("&keep={}", before.head().seq + 1), Some(&removal));
+        assert!(w.desk_list().unwrap().person(&w.dana.chain.root()).is_none());
+        assert_eq!(admit(&desk_now(T + 300)), Err("not_on_people_list"));
+    }
+
+    #[test]
+    fn cl07_the_stand_in_adding_a_machine_to_a_cluster_is_refused() {
+        let w = world("machine", "");
+        let mini = &w.maya.devices[1];
+        // A record putting Maya's private mini in default: the stand-in
+        // takes and serves it, unsigned by any device of hers or signed by
+        // Eve's. Neither verifies against Maya's device list, which is what
+        // `cluster show` holds served records to, and the mini doesn't take
+        // either up.
+        let made_up = Record { workspace: w.ws.clone(), cluster: "default".into(), machine: mini.device.id(), revision: 1, state: RecordState::In, slots: 2, instances: vec!["work-api".into()], time: T + 30, owner: w.maya.chain.root(), signer: mini.device.id() };
+        let unsigned = SignedRecord { bytes: made_up.encode().unwrap(), signature: [7; 64] };
+        w.eve.devices[0].api.put_cluster_record(&w.ws, &unsigned.bytes, &unsigned.signature).unwrap();
+        let by_eve = Record { signer: w.eve.devices[0].device.id(), revision: 2, ..made_up.clone() }.sign(&w.eve.devices[0].signing).unwrap();
+        w.eve.devices[0].api.put_cluster_record(&w.ws, &by_eve.bytes, &by_eve.signature).unwrap();
+        let reg = gruntas_harness::instances::Registry::resolve(&gruntas_harness::instances::from_config_json(&serde_json::json!({"instances": {"work-api": {"kind": "anthropic-api", "apiKeyEnv": "K"}}})).unwrap(), &|_| String::new());
+        let mut held = Sharing::default();
+        for s in w.maya.devices[1].api.cluster_records(&w.ws).unwrap() {
+            let s = SignedRecord::from_parts(s.bytes, &s.signature).unwrap();
+            if Record::decode(&s.bytes).unwrap().machine == mini.device.id() {
+                assert!(s.verify(&w.maya.chain).is_err());
+                assert!(held.take_up(&s, &w.maya.chain, mini.device.id(), &reg).is_err());
+            }
+        }
+        assert!(held.private(), "the mini is in no cluster");
+        assert!(teammates_offer(&mini.home, &w.maya.chain.root(), &announcement(&mini.device, "mini", 0), &["work-api".to_string()]).is_none(), "and offers teammates nothing");
+
+        // A teammates' copy for a machine the list doesn't make a teammate's:
+        // Eve's box, a member by the registry's word, says it is in default.
+        let eve = &w.eve.devices[0];
+        let mut boxed = announcement(&eve.device, "box", 0);
+        boxed.teammates = Some(presence::Teammates { owner: hex(&w.eve.chain.root()), clusters: vec![ClusterRef { workspace: w.ws.clone(), cluster: "default".into() }], shareable: vec!["work-api".into()], slots: Slots { in_use: 0, total: 2 }, spend: Vec::new(), people_list_at: jiff::Timestamp::now().as_second() as u64 });
+        let dana_devices: Vec<_> = w.dana.devices.iter().map(|d| d.device.public()).collect();
+        team::publish(&eve.api, &w.ws, &boxed, &eve.device.id(), &eve.signing, &dana_devices, 60).unwrap();
+        // And the desk's genuine copy replayed as the mini's.
+        w.publish_desk(|_| {});
+        let desk_copy = w.maya.devices[0].api.teammate_presences(&w.ws).unwrap().into_iter().find(|p| p.device.eq_ignore_ascii_case(&w.maya.devices[0].device.id().to_string())).unwrap();
+        mini.api.put_teammate_presence(&w.ws, &desk_copy.sealed, 60).unwrap();
+        // Dana's machines see the desk, and only the desk.
+        for i in 0..2 {
+            let (_, theirs) = w.dana.fleet(&w.url, i).team(&w.root);
+            assert_eq!(theirs.iter().map(|c| c.announcement.name.as_str()).collect::<Vec<_>>(), vec!["desk"], "Dana's device {i}");
+        }
+    }
+
+    /// `who` adds a machine to their device list from their first device:
+    /// their list's head moves past the people list's floor for them.
+    fn grow(who: &Who, name: &str) {
+        let (d, sk) = (DeviceKey::generate(), SigningKey::generate());
+        let first = &who.devices[0];
+        let subject = Subject { kind: Kind::Device, name: name.into(), os: "linux".into(), device: d.public(), signing: sk.public() };
+        let (_, added) = who.chain.batch(who.keys.newest(), vec![DeviceChange::Add(subject)], first.device.id(), &first.signing, T + 50).unwrap();
+        let entries = added.entries.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect();
+        first.api.append_device_list(&ListPost { entries, links: Vec::new(), wraps: vec![(d.id().to_string(), hex(&added.newest.wrap_to(&d.public()).unwrap()))], start_over: false }).unwrap();
+    }
+
+    /// The stand-in serves `user`'s device list to co-members cut to its
+    /// first `keep` entries.
+    fn cut(url: &str, user: &str, keep: usize) {
+        let addr = url.trim_start_matches("http://").trim_end_matches("/v1");
+        let mut conn = std::net::TcpStream::connect(addr).unwrap();
+        write!(conn, "POST /_people_list/cut_device_list?user={user}&keep={keep} HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        conn.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    }
+
+    /// A registry serving a teammate's device list cut short — to bring
+    /// back a device they removed since — gets nothing sealed to it: the
+    /// delegator holds the owner's list to the people list's floor for them
+    /// and to the newest head it has verified, as the shared machine does.
+    /// Each list here grows past its floor first, so a cut to the floor
+    /// passes the floor and only the newest head verified catches it.
+    #[test]
+    fn cl07_the_stand_in_cutting_an_owners_device_list_gets_nothing_sealed_to_it() {
+        let w = world("cut", "");
+        let floor = |who: &Who| w.desk_list().unwrap().person(&who.chain.root()).unwrap().device_seq;
+        assert_eq!((floor(&w.maya), floor(&w.dana)), (1, 1));
+        grow(&w.maya, "pad");
+        grow(&w.dana, "tab");
+        // The desk seals its copy to Dana's devices on her list as it is
+        // now (seq 2), and Dana's laptop places on the desk from Maya's.
+        let to = w.publish_desk(|_| {});
+        assert_eq!(to.len(), 3, "laptop, rig and tab");
+        let (f, all, choice) = w.place(0, Some(&HostPin::parse("cluster:default").unwrap()), true);
+        let Pick::There(at) = choice.unwrap().picks[0] else { panic!("not placed") };
+        let desk = all[at].clone();
+        let seen = |home: &Path, who: &Who| serde_json::from_slice::<serde_json::Value>(&std::fs::read(home.join("teammates/heads.json")).unwrap()).unwrap()[hex(&who.chain.root())].clone();
+        assert_eq!(seen(&w.dana.devices[0].home, &w.maya), serde_json::json!(2), "the laptop keeps the head of Maya's list it verified");
+        assert_eq!(seen(&w.maya.devices[0].home, &w.dana), serde_json::json!(2), "the desk keeps Dana's");
+
+        // The registry serves each list as it was before its newest device:
+        // at the floor, still from entry 0, and below the head seen.
+        cut(&w.url, &w.maya.user, 2);
+        cut(&w.url, &w.dana.user, 2);
+        assert_eq!(people::member_chain(&w.dana.devices[0].api, &w.ws, &w.maya.user).unwrap().head().seq, 1, "it verifies from entry 0");
+        // No copy of Maya's machines is taken on the laptop, which saw the
+        // newer list…
+        let (_, theirs) = w.dana.fleet(&w.url, 0).team(&w.root);
+        assert!(theirs.is_empty(), "{theirs:?}");
+        // …nothing is sealed to the desk on it…
+        let refused = f.send_teammate_run(&desk, &task(&w.dana.devices[0], &desk_now(T + 100)), Duration::from_secs(1)).unwrap_err();
+        assert!(refused.contains("as the people list has it"), "{refused}");
+        // …and the desk seals its copy to none of Dana's devices on a cut
+        // of hers.
+        let l = w.desk_list().unwrap();
+        assert!(team::recipients(&w.maya.devices[0].api, &w.maya.devices[0].home, &l, &w.maya.chain.root(), &[ClusterRef { workspace: w.ws.clone(), cluster: "default".into() }]).is_empty());
+        // Below the floor even a reader that never saw the newer list
+        // refuses it: the rig, with no heads of its own yet.
+        cut(&w.url, &w.maya.user, 1);
+        let (_, theirs) = w.dana.fleet(&w.url, 1).team(&w.root);
+        assert!(theirs.is_empty(), "{theirs:?}");
+        // Served whole again, it is taken.
+        cut(&w.url, &w.maya.user, 3);
+        cut(&w.url, &w.dana.user, 3);
+        let (_, theirs) = w.dana.fleet(&w.url, 0).team(&w.root);
+        assert_eq!(theirs.len(), 1);
     }
 }

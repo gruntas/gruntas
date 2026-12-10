@@ -128,6 +128,18 @@ pub fn pinned_workspaces(home: &Path) -> Vec<String> {
     std::fs::read(pins_file(home)).map(|b| pins_of(&b).into_keys().collect()).unwrap_or_default()
 }
 
+/// The workspaces this person pins a people list of: this device's, and
+/// those their other devices recorded in their sealed pins, which this
+/// device reads (and pins) without a code. The sealed ones are left out
+/// when they can't be read.
+pub fn workspaces(me: &Me) -> Vec<String> {
+    let mut out = pinned_workspaces(me.home);
+    if let Ok((sealed, _)) = sealed_pins(me) {
+        out.extend(sealed.into_keys().filter(|w| !out.contains(w)).collect::<Vec<_>>());
+    }
+    out
+}
+
 /// The head this device pinned for `ws`.
 pub fn local_pin(home: &Path, ws: &str) -> Option<Head> {
     std::fs::read(pins_file(home)).ok().and_then(|b| pins_of(&b).get(ws).copied())

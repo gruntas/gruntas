@@ -365,8 +365,10 @@ pub fn put_record(app: &App, req: &mut Req, ws: &str) -> Resp {
 /// `POST /_people_list/inject?ws=W` `{bytes, signature}`: the stand-in
 /// playing a hostile registry, for a test — the entry is put at the end of
 /// `W`'s list as it came, verified by nothing, and served from then on.
-/// With `&clear=1` and no body, `W`'s list is emptied instead. Stand-in
-/// only.
+/// With `&clear=1` and no body, `W`'s list is emptied instead. With
+/// `&keep=N`, only its first `N` entries are kept first: served alone, an
+/// older list (a rollback, a withheld entry); with a body after them, a
+/// fork. Stand-in only.
 pub fn inject(app: &App, req: &mut Req) -> Resp {
     let mut run = || -> Result<Resp, Resp> {
         let ws = req.query_get("ws");
@@ -375,13 +377,45 @@ pub fn inject(app: &App, req: &mut Req) -> Resp {
             s.sync.workspaces.entry(ws).or_default().people.clear();
             return Ok(Resp::json(200, &Json::map([("head", Json::Null)])));
         }
-        let given = Signed::of(&body(req)?)?;
+        let keep = match req.query_get("keep").as_str() {
+            "" => None,
+            n => Some(n.parse::<usize>().map_err(|_| invalid("keep", "must be a whole number"))?),
+        };
+        let raw = req
+            .read_body(1 << 20)
+            .map_err(|_| error(400, "bad_request", "the body could not be read", None))?;
+        let given = if raw.is_empty() && keep.is_some() {
+            None
+        } else {
+            let v = crate::json::parse(&raw).ok_or_else(crate::errors::bad_request)?;
+            Some(Signed::of(&v)?)
+        };
         let mut s = app.lock();
         let w = s.sync.workspaces.entry(ws).or_default();
-        w.people.push(given);
+        if let Some(n) = keep {
+            w.people.truncate(n);
+        }
+        w.people.extend(given);
         Ok(Resp::json(200, &Json::map([("head", head_of(&w.people))])))
     };
     run().unwrap_or_else(|r| r)
+}
+
+/// `POST /_people_list/cut_device_list?user=U&keep=N`: the stand-in
+/// playing a hostile registry, for a test — `U`'s device list is served to
+/// co-members (`/v1/workspaces/:ws/device_lists/U`) cut to its first `N`
+/// entries from then on; with no `keep`, whole again. Stand-in only.
+pub fn cut_device_list(app: &App, req: &mut Req) -> Resp {
+    let user = req.query_get("user");
+    let keep = req.query_get("keep");
+    let mut s = app.lock();
+    if keep.is_empty() {
+        s.sync.device_list_cuts.remove(&user);
+    } else {
+        let Ok(n) = keep.parse::<usize>() else { return invalid("keep", "must be a whole number") };
+        s.sync.device_list_cuts.insert(user, n);
+    }
+    Resp::json(200, &Json::map([]))
 }
 
 /// Workspaces by id.
