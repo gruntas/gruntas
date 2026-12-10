@@ -737,6 +737,8 @@ mod cl04 {
         eve: Who,
         sessions: PathBuf,
         root: PathBuf,
+        /// Each request the desk started: its session, instance and user.
+        started: Mutex<Vec<(String, String, String)>>,
     }
 
     impl Drop for World {
@@ -790,7 +792,7 @@ mod cl04 {
         sharing.save(&maya.d.home).unwrap();
         let sessions = maya.d.home.join("sessions");
         std::fs::create_dir_all(&sessions).unwrap();
-        World { _registry: registry, ws, maya, dana, eve, sessions, root }
+        World { _registry: registry, ws, maya, dana, eve, sessions, root, started: Mutex::default() }
     }
 
     fn instance(name: &str, kind: &str) -> AnnouncedInstance {
@@ -878,7 +880,11 @@ mod cl04 {
         fn judge(&self, d: &DeliveredCommand, now: &Now, revocations: &Mutex<Revocations>, deliver: teammates::Deliver<'_>) -> Option<(HostAnswer, Vec<u8>)> {
             let api = &self.maya.d.api;
             let sender = |ws: &str, user: &str| people::member_chain(api, ws, user);
-            teammates::answer(&self.host(), d, now, revocations, &sender, deliver)
+            let start = |h: &teammates::Hosting| {
+                self.started.lock().unwrap().push((h.run.grant.session.clone(), h.admitted.instance.clone(), h.user.clone()));
+                HostAnswer::Started { session_id: h.run.grant.session.clone() }
+            };
+            teammates::answer(&self.host(), d, now, revocations, &sender, deliver, &start)
         }
 
         /// Maya's desk signs `change` onto the list.
@@ -901,13 +907,6 @@ mod cl04 {
         }
     }
 
-    fn message(a: &HostAnswer) -> &str {
-        match a {
-            HostAnswer::Refused { message, .. } => message,
-            _ => "",
-        }
-    }
-
     #[test]
     fn cl04_a_teammates_delegated_task_runs_on_the_owners_shareable_instance_readable_by_the_teammate_not_the_owner()
      {
@@ -923,8 +922,8 @@ mod cl04 {
         assert_eq!((admitted.instance.as_str(), admitted.name.as_str(), admitted.root), ("work-api", named.as_str(), w.dana.chain.root()));
         // Over the link, through the stand-in, end to end.
         let answer = w.ask(&w.dana, &Request::Run(Box::new(task.clone())), &now, &Mutex::default(), &nobody).unwrap();
-        assert_eq!(code(&answer), teammates::PENDING, "{answer:?}");
-        assert!(message(&answer).contains("work-api"), "{answer:?}");
+        assert_eq!(answer, HostAnswer::Started { session_id: task.grant.session.clone() }, "started under the grant's session");
+        assert_eq!(*w.started.lock().unwrap(), [(task.grant.session.clone(), "work-api".to_string(), w.dana.user.clone())]);
 
         // The desk hosts the session under the grant: what it seals opens
         // under Dana's user key and never under Maya's.
@@ -1079,7 +1078,8 @@ mod cl04 {
 
         // Untouched, the same request is admitted as far as hosting.
         let genuine = w.judge(&forged(&w.dana, &w.dana.user), &now, &Mutex::default(), &nobody).unwrap().0;
-        assert_eq!(code(&genuine), teammates::PENDING);
+        assert_eq!(code(&genuine), "", "started: {genuine:?}");
+        assert!(matches!(genuine, HostAnswer::Started { .. }));
     }
 
     #[test]

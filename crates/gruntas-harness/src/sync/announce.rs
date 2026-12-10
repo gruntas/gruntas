@@ -357,12 +357,12 @@ pub fn fill(record: &mut Announcement, policy: &super::auto::Policy, capacity: p
 /// here (`sharing`): none while it is private, or when the file cannot be
 /// read. Only instances it has that may be shared now (`shareable`, as
 /// `sharing::shareable` judges them) are offered. Teammates' slots in use
-/// are counted by admission; none yet.
+/// are their turns running here now (`teammates::running`).
 pub fn teammates_offer(home: &Path, owner: &[u8; 32], record: &Announcement, shareable: &[String]) -> Option<presence::Teammates> {
     let sharing = super::sharing::Sharing::load(home).ok()?;
     let present: Vec<String> = record.instances.iter().map(|i| i.name.clone()).filter(|n| shareable.contains(n)).collect();
     let agent_slots = record.capacity.as_ref().map_or(0, |c| c.agent_slots.total);
-    sharing.teammates(owner, &present, agent_slots, 0)
+    sharing.teammates(owner, &present, agent_slots, super::teammates::running().in_use())
 }
 
 /// Why this machine takes no task another hands it, None when it takes

@@ -593,6 +593,9 @@ async fn bridge(c: Arc<Config>, lists: Arc<Lists>, session: String, cwd: PathBuf
             Err(e) => return Err(e.to_string()),
         },
     };
+    // A teammate's session goes out as theirs, under their grant, or not
+    // at all (the clusters spec, R-CLU-14).
+    super::teammates::bridged(&c.sessions, &session, &mut o)?;
     o.supervised = Some(supervised);
     if *stop.borrow() {
         return Ok(());

@@ -32,6 +32,32 @@
 //!   sender's `user`: the registry's word, which the machine checks
 //!   against its pinned people list and the sender's device list.
 //!
+//! A teammate's session hosted on a shared machine (R-CLU-14) is the
+//! teammate's: published in their sessions, under the key their device
+//! wrapped and the record signature their device made, which the request
+//! carried (`gruntas_core::teammate::SessionGrant`). The machine writes it
+//! as its holder, under `/v1/workspaces/{ws}/members/{user}` (`{user}` the
+//! teammate), with its own key and its own device signature, the bodies
+//! and answers exactly the person's own calls' (`Client::holder_for`):
+//!
+//! - `GET | PUT /sessions/{id}`: show it, create it (`wrapped_key`,
+//!   `record_signature` and `signer` as the teammate's device made them,
+//!   `sealed_index`), or write its index under the lease
+//! - `POST | PUT | DELETE /sessions/{id}/lease`: acquire, renew, release
+//! - `GET | POST /sessions/{id}/chunks`, `PUT …/chunks/{index}/finalization`
+//! - `POST /sessions/{id}/images`, `PUT …/images/{name}/finalization`
+//! - `POST /sessions/{id}/transports`, `PUT /transports/{slug}/finalization`
+//! - `GET /transports/{slug}`: the job the task carries, which the
+//!   teammate's device stored
+//!
+//! The registry's policy only: the caller's key and device are an active
+//! member's of `{ws}`, `{user}` is another member of it, and the session
+//! is stored as `{user}`'s, where their own devices read it with their
+//! own calls. A relay ticket for the lease names the holder's device. The
+//! holder's lease counts the machine toward `{user}`'s machine limit
+//! (R-CLU-22). Anything else is `404`. The registry never sees the key:
+//! what the machine seals opens under the teammate's user key alone.
+//!
 //! `Signed` is `{"bytes", "signature"}`, both hex.
 //!
 //! Joining the list by an admin's code (R-CLU-2) adds the registry's side

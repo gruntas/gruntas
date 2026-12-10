@@ -150,7 +150,8 @@ pub fn serve(listener: TcpListener, config: Config) -> io::Error {
 
 fn respond(app: &Arc<App>, rq: &conn::Head, body: &mut dyn Read) -> conn::Answer {
     let mut target = rq.target.clone();
-    let headers = rq.headers.clone();
+    // `sync::HOLDER` is set only by the holder's route, never by a caller.
+    let headers: Vec<(String, String)> = rq.headers.iter().filter(|(k, _)| !k.eq_ignore_ascii_case(sync::HOLDER)).cloned().collect();
     let mut host = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("Host")).map(|h| h.1.clone()).unwrap_or_default();
     // An absolute-form target names the host itself, and Go prefers it.
     if let Some(rest) = target.strip_prefix("http://").or_else(|| target.strip_prefix("https://")) {
@@ -160,11 +161,54 @@ fn respond(app: &Arc<App>, rq: &conn::Head, body: &mut dyn Read) -> conn::Answer
     }
     let (path, query) = target.split_once('?').map_or((target.clone(), String::new()), |(p, q)| (p.into(), q.into()));
     let mut req = Req { method: rq.method.clone(), path, query, headers, host, remote: rq.remote.ip().to_string(), body };
+    // Where a holder's writes for this key's person land (`sync::hold_for`).
+    if let Some(token) = auth::token(&req).filter(|t| !t.is_empty()) {
+        app.lock().sync.homes.insert(store::person_for(&token), store::workspace_for(&token));
+    }
     let resp = route(app, &mut req);
     conn::Answer { status: resp.status, headers: resp.headers, body: resp.body, undo: resp.undo }
 }
 
 /// The origin baked into links: `--site` when given, else the request's host.
+/// `/v1/workspaces/:ws/members/:user/…`: the calls a shared machine makes
+/// as the holder of `user`'s session (`gruntas_api::clusters`), each the
+/// person's own call, run once `sync::hold_for` has let the caller hold for
+/// `user` in `ws`. Anything else under it is no endpoint.
+pub(crate) fn holder_route(a: &App, req: &mut Req, m: &str, ws: &str, user: &str, rest: &[&str]) -> Resp {
+    let get = m == "GET" || m == "HEAD";
+    let site = site(req, &a.site);
+    let known = matches!(
+        (m, rest),
+        (_, ["sessions", _]) | (_, ["sessions", _, "lease"] | ["sessions", _, "chunks"] | ["sessions", _, "images"] | ["sessions", _, "transports"]) | (_, ["sessions", _, "chunks" | "images", _, "finalization"]) | (_, ["transports", _, "finalization"]) | (_, ["transports", _])
+    );
+    if !known {
+        return no_such_endpoint();
+    }
+    if let Err(r) = sync::hold_for(a, req, ws, user).and_then(|()| match rest {
+        ["sessions", id, ..] => sync::hosted_by_caller(a, req, id),
+        _ => Ok(()),
+    }) {
+        return r;
+    }
+    match (m, rest) {
+        (_, ["sessions", id]) if get => sync::signed(a, req, |a, req, _| sync::show_session(a, req, id)),
+        ("PUT" | "PATCH", ["sessions", id]) => sync::signed(a, req, |a, req, by| sync::put_session(a, req, id, by)),
+        ("POST", ["sessions", id, "lease"]) => sync::signed(a, req, |a, req, by| sync::acquire_lease(a, req, id, by)),
+        ("PUT" | "PATCH", ["sessions", id, "lease"]) => sync::signed(a, req, |a, req, by| sync::renew_lease(a, req, id, by)),
+        ("DELETE", ["sessions", id, "lease"]) => sync::signed(a, req, |a, req, by| sync::release_lease(a, req, id, by)),
+        ("POST", ["sessions", id, "chunks"]) => sync::signed(a, req, |a, req, by| sync::declare_chunk(a, req, id, &site, by)),
+        (_, ["sessions", id, "chunks"]) if get => sync::signed(a, req, |a, req, _| sync::list_chunks(a, req, id, &site)),
+        ("PUT" | "PATCH", ["sessions", id, "chunks", index, "finalization"]) => sync::signed(a, req, |a, req, by| sync::finalize_chunk(a, req, id, index, by)),
+        ("POST", ["sessions", id, "images"]) => sync::signed(a, req, |a, req, by| sync::declare_image(a, req, id, &site, by)),
+        ("PUT" | "PATCH", ["sessions", id, "images", name, "finalization"]) => sync::signed(a, req, |a, req, by| sync::finalize_image(a, req, id, name, by)),
+        ("POST", ["sessions", id, "transports"]) => sync::signed(a, req, |a, req, by| sync::declare_transport(a, req, id, &site, by)),
+        ("PUT" | "PATCH", ["transports", slug, "finalization"]) => sync::signed(a, req, |a, req, by| sync::finalize_transport(a, req, slug, by)),
+        // The job a teammate's task carries, which their device stored.
+        (_, ["transports", slug]) if get => sync::signed(a, req, |a, req, by| sync::show_transport(a, req, slug, &site, by)),
+        _ => no_such_endpoint(),
+    }
+}
+
 fn site(req: &Req, over: &str) -> String {
     if over.is_empty() { format!("http://{}", req.host) } else { over.trim_end_matches('/').to_owned() }
 }

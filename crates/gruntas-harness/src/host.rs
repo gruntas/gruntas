@@ -1361,14 +1361,30 @@ impl Shared {
         // D4: gruntas runs a turn only in Claude Code or Codex.
         let Some(backend) = &instance.backend else { return Err(crate::connect::no_direct_models()) };
         // Launcher D3: a session kept out of the gruntas home is held to it
-        // on Codex, by its permissions profile, and runs nowhere it would not be.
-        let fence = match past.fenced || (session_id.is_none() && begin.fenced) {
+        // by its backend's own sandbox — Codex's permissions profile, Claude
+        // Code's sandbox settings — and runs nowhere it would not be. A
+        // teammate's session on this shared machine is always fenced, and
+        // kept from the owner's git credentials too (the clusters spec's
+        // sandbox decision, `sync::teammates::sandbox`).
+        #[cfg(unix)]
+        let teammates = session_id.is_some_and(|id| crate::sync::teammates::hosted(&self.cfg.sessions_dir, id).is_some());
+        #[cfg(not(unix))]
+        let teammates = false;
+        let fence = match past.fenced || (session_id.is_none() && begin.fenced) || teammates {
             false => None,
-            true if wire != WireApi::CodexAppServer => return Err(staying(EngineError::new("fence_unsupported", format!("this session is kept out of the gruntas home, which gruntas holds on Codex only, and {} is not a Codex account", instance.name)))),
+            true if !matches!(wire, WireApi::CodexAppServer | WireApi::ClaudeCode) => return Err(staying(EngineError::new("fence_unsupported", format!("this session is kept out of the gruntas home, which gruntas holds on Claude Code and Codex only, and {} is neither", instance.name)))),
             true => {
                 let home = self.cfg.permissions.gruntas_dir.clone().ok_or_else(|| EngineError::new("fence_unsupported", "this session is kept out of the gruntas home, and this host does not know where that is"))?;
                 let user = self.cfg.permissions.home.as_ref().map(|h| h.display().to_string()).unwrap_or_default();
-                Some(crate::launch::hidden(&home, &|k| if k == "HOME" { user.clone() } else { gruntas_api::home::process_env(k) }))
+                let env = |k: &str| if k == "HOME" { user.clone() } else { gruntas_api::home::process_env(k) };
+                #[cfg(unix)]
+                if teammates {
+                    Some(crate::sync::teammates::sandbox(&home, self.cfg.permissions.home.as_deref(), &env))
+                } else {
+                    Some(crate::launch::hidden(&home, &env))
+                }
+                #[cfg(not(unix))]
+                Some(crate::launch::hidden(&home, &env))
             }
         };
         // A backend runs the repository's own hooks and MCP servers, so it

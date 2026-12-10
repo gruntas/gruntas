@@ -118,6 +118,9 @@ pub fn route(a: &App, req: &mut Req, m: &str, ws: &str, rest: &[&str]) -> Resp {
         // Who is a member, an invitation, a co-member's device list and
         // the invite pairing (`invites.rs`, R-CLU-2).
         (_, ["members"]) if get => crate::sync::signed(a, req, |a, req, _| crate::invites::members(a, req, ws)),
+        // A teammate's session, written by the shared machine hosting it
+        // (R-CLU-14): the person's own session calls, as the teammate's.
+        (_, ["members", user, rest @ ..]) if !rest.is_empty() => crate::holder_route(a, req, m, ws, user, rest),
         ("POST", ["invitations"]) => crate::sync::signed(a, req, |a, req, _| crate::invites::invite(a, req, ws)),
         (_, ["device_lists", user]) if get => crate::sync::signed(a, req, |a, req, _| crate::invites::device_list(a, req, ws, user)),
         ("POST", ["invite_pairing"]) => crate::sync::signed(a, req, |a, req, by| crate::invites::open(a, req, ws, by)),
