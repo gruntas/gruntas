@@ -595,6 +595,10 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     // `Rings::EVERY`, whether this refresh was published or not: a registry
     // that is down delays them, and loses none.
     let mut rings = Rings::default();
+    // Machines joining the list are announced (R-ONB-32), looked for with
+    // each refresh on the list it holds, which is read again every
+    // `FRESH_EVERY`.
+    let mut joins = super::joins::Watcher::new(c.gruntas_home.clone(), Box::new(super::introduce::desktop));
     let mut refresh_at = Instant::now();
     loop {
         if Instant::now() >= refresh_at {
@@ -608,6 +612,7 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
                 board.store.refreshed();
                 if let Some(a) = &last {
                     records.refresh(c, a);
+                    joins.look(&a.api, &a.keys, &a.chain, a.device);
                 }
             }
         }
@@ -710,6 +715,11 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         && !put.pairing_requests.is_empty()
     {
         i.deliver(&put.pairing_requests);
+    }
+    if let (Ok(put), Some(i)) = (&sent, &o.introductions)
+        && !put.pairing_codes.is_empty()
+    {
+        i.deliver_codes(&put.pairing_codes);
     }
     *last = Some(a);
     match sent {

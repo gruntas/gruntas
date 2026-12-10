@@ -385,12 +385,10 @@ fn connect_at_a_terminal_walks_vendor_method_and_account() {
     assert!(text.contains("claude:work (Claude subscription) — ready, reconnect"), "{text}");
     assert!(text.contains("claude (Claude subscription, your own Claude Code login) — not signed in, reconnect"), "{text}");
     t.write(b"\x1b[B\x1b[B\r");
-    assert!(t.wait_for("Name the new account", wait).is_some(), "{}", t.text());
-    t.write(b"team\r");
     let exit = t.wait(wait).expect("gruntas connect finished");
     assert!(exit.success(), "{}", t.text());
-    assert!(t.text().contains("Connected claude:team") && t.text().contains("Try it:"), "{}", t.text());
-    assert!(b.data().join("accounts/claude-team/fake-login").exists());
+    assert!(t.text().contains("Connected claude:account") && t.text().contains("Try it:"), "{}", t.text());
+    assert!(b.data().join("accounts/claude-account/fake-login").exists());
 }
 
 #[test]

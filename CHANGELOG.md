@@ -19,6 +19,154 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- Every machine that joins your account is announced on each of your
+  machines running the server: "studio joined (ssh, by Claude Code in session
+  …). Not you? gruntas machines remove studio", or "(code)" for one added
+  with a code. The machine that added it signs how and by whom into your
+  end-to-end encrypted store, so the registry can't forge it; when that is
+  missing the line says "how unknown". `gruntas status` shows the line until
+  you've seen it there.
+- The README's install section is now the install line, a copy prompt to paste
+  into Claude Code or Codex, "Add a machine" (`gruntas machines add <host>`),
+  and a line on `gruntas setup` being safe to re-run. The plugin blocks and the
+  other ways to install moved to the docs. `prompt.md` and `GEMINI.md` are the
+  same five-line prompt plus one paragraph. CI now holds every first-run path
+  to its budget (links, codes and questions per path, and no wait off a
+  terminal over 90 seconds), with golden transcripts.
+- Setup keeps the server running after you log out, without asking and
+  without sudo. It tries the user service with linger, then a passwordless
+  `sudo -n` for linger, then a detached server with one `@reboot` crontab
+  line, and says which is true: "Server on. It stays on after you log out." or
+  "Server on, but it stops when you log out. Keep it on: sudo loginctl
+  enable-linger <you>". The server's `PATH` now comes from your login shell
+  (plus `~/.local/bin`, Homebrew and the nvm default), so it finds `claude`
+  and `codex` even when started over ssh. `gruntas setup remove` also takes
+  out the crontab line and the detached server.
+- Setup, and bare `gruntas` once setup has run, end on a short screen of your
+  own sessions instead of the command catalog: who is signed in and this
+  machine's name, up to five agents running now across your machines (project,
+  tool, summary, machine, age) or "No agents running yet", anything that needs
+  attention, and the two next commands. `gruntas help` still shows the catalog.
+- `gruntas setup` says where this machine's setup stands and does the steps a
+  terminal asks about today. It exits 0 when ready, 3 while it waits on you,
+  and 1 if it failed, and `--json` prints versioned events (`found`, `state`)
+  a program can read. Bare `gruntas` on a terminal runs it. More of setup
+  moves behind it in the releases that follow.
+- `gruntas setup` adds the gruntas plugin to every harness it finds (Claude
+  Code, Codex and pi) through each one's own CLI, one line per harness: new
+  sessions pick it up, and Codex asks you to approve it once in `/hooks`. A
+  harness that refuses gets a line with the command to run by hand, and setup
+  carries on; `--no-plugins` skips the step. `gruntas setup status` (or
+  `--dry-run`) shows each plugin, the server and the account as current or
+  missing without changing anything, `gruntas setup remove` takes away the
+  plugins setup added, `gruntas upgrade` updates the plugin where it is
+  installed, and `gruntas doctor` has a line per harness for it.
+- The groundwork for adding a machine over your own ssh: a machine already on
+  your device list can now enrol a new one over a channel you trust, with no
+  code to read or type. The new machine proves it holds its new keys, is
+  added to your list first, and then collects its own sign-in key from the
+  registry, which hands it only to that listed machine — no key travels over
+  the connection.
+- **Add a machine over ssh with one command: `gruntas machines add <host>`.**
+  Run it on a machine you already have, naming the new one as ssh does (an
+  alias or `user@host`). It checks the host first (reachable, Linux or macOS,
+  no newer gruntas there), installs this machine's gruntas release into its
+  `~/.local/bin` (its own binaries, or the release download checked against
+  its signature), adds it to your machines and signs it in — no link, no
+  code, no question. Run it again after anything breaks and it finishes the
+  rest; a failure before the machine is added takes back what it installed.
+  ssh never forwards your agent, and off a terminal it refuses a host it has
+  never seen rather than asking. Native Windows hosts are refused (WSL
+  works). `gruntas machines add` with no host still shows a code.
+- **`gruntas machines add <host>` needs you, or an agent you're watching.**
+  Run from a script, or by an agent in a session nobody watches (a headless
+  or scheduled run), it stops before touching anything with "Adding a
+  machine needs you: run gruntas machines add <host> in a terminal, or from a
+  session you're watching." An agent in a Claude Code or Codex session you
+  have open may still run it, and gruntas tells the two apart by the session
+  the plugin registered, not by the agent's word. For anyone but a person at
+  a terminal, ssh refuses a host it has never connected to, with the fix. It
+  can't be started from an MCP tool, the server or another machine.
+- **The plugin's MCP server runs without Node.** The Claude Code, Codex and
+  Gemini plugins start the server through one launcher: `gruntas-mcp` when it
+  is on the PATH, and `npx -y @gruntas/mcp` only when it is not. A machine
+  with gruntas and no Node gets the server's tools.
+- **A new machine's pairing code shows on every machine of yours running the
+  server**, as a desktop notification: `<new machine> (<OS>) wants to join —
+  code <code>`. Your other machines receive it sealed to each of them and
+  signed by the machine that opened the pairing, so the registry can neither
+  read it nor plant one, and no browser ever receives it.
+- Connecting a model asks fewer questions. With one harness installed and not
+  signed in, `gruntas connect` and setup open its own login directly (the
+  pickers stay when there is a real choice), and a new account is named
+  `account` (`account-2`, …) with how to rename it said — no name prompt. Off a terminal, setup says a
+  harness isn't signed in here as a line to act on once (`claude`, `codex`)
+  and still ends ready; it never reads or copies the login.
+
+### Changed
+
+- Setup no longer shows the recovery kit before there is anything to lose.
+  `gruntas machines recovery` still makes one, and the reminder to make it
+  appears only once this machine has synced a session and while you have fewer
+  than two machines.
+- **Setup works locally first and asks you to sign in last — and never
+  blocks an agent.** `gruntas setup` (and bare `gruntas` on a terminal, until
+  setup has once run to its end) first shows what it found on this machine —
+  your harnesses, signed in or not, and how many sessions and projects —
+  before it contacts the gruntas registry, then the server and the model, and
+  only then sign-in. Everything before sign-in works on a machine that never
+  signs in. There is no "use gruntas locally" choice any more, and Ctrl-C
+  only stops; a home that chose it before keeps it until `gruntas login`.
+  Without a terminal, setup prints the one link for you to open and a line
+  telling an agent what to run next, then returns — at once under an agent,
+  after at most 90 seconds otherwise — with exit 3. The link is kept (0600)
+  so every run shows the same one until you confirm it, and an expired one
+  is replaced. A first machine whose registration was cut short is now
+  finished by the next `gruntas setup`, terminal or not.
+
+- **Errors and hints point at commands you can see.** Where a visible command
+  does the job, no error names a hidden one: `gruntas sync init` and
+  `gruntas sync join` become `gruntas` (on the new machine), `gruntas sync
+  take` becomes `gruntas sessions take`, `gruntas devices` becomes `gruntas
+  machines`, `gruntas host` becomes `gruntas server`, and `gruntas auth login`
+  becomes `gruntas login`. A check in the test suite holds this, and
+  `gruntas sync recover` and `gruntas sync init --start-over` stay, since no
+  visible command does those.
+- **The sign-in question takes one key.** A prompt whose answers are single
+  keys (the sign-in's `l` for "use gruntas locally", or Enter to open the
+  browser) answers as soon as the key is pressed, with no Enter. Yes-or-no
+  and typed answers still wait for a line.
+- **A new machine says at once when none of yours is online** to show a code,
+  instead of waiting 40 seconds: `None of your machines is online to show a
+  code. Wake one, or run gruntas on it. Then: gruntas setup`, and it names
+  `gruntas machines add <this host>` for a machine that can reach it.
+- **Adding a machine takes one code and nothing to answer on the old one.**
+  The machine showing the code shows it beside the new machine's name and
+  OS (`studio (Linux) wants to join — code K7QF-9M3X`) and adds it as soon as
+  the code checks — no more `Add …? [Y/n]` for a machine; a browser still
+  asks. If the machine that typed the code isn't the one named, the pairing
+  stops and nothing is added. The new machine says which of yours is showing
+  the code, asks again after a wrong one (up to three codes), and without a
+  terminal `gruntas setup` exits 3 telling an agent to ask you for the code
+  and pipe it in with `gruntas setup --code-stdin` — never as an argument. A
+  machine that was removed from your devices starts over as new without
+  asking when there is no terminal.
+
+### Changed
+
+- **The installer gives you the full build whenever a person is behind it, and
+  ends in `gruntas setup`.** Over `ssh box 'curl … | bash'` and from a coding
+  agent's shell (Claude Code, Codex, pi) the install used to pick the lean
+  build, which can only publish. Now a terminal, ssh's variables or a
+  harness's variable mean the full build; CI and containers still get the lean
+  one, and with no sign of a person at all it stays lean. The full build's
+  install finishes by running the installed `gruntas setup` instead of printing a list of commands: the
+  installer exits 1 if setup failed and 0 otherwise, including when setup is
+  waiting on a person. `GRUNTAS_NO_SETUP=1` restores the old ending, and
+  `--dry-run` prints what the installer would do and does none of it.
+
 ## [2026.12.11] - 2026-12-07
 
 **Your sessions, lists and decisions live in one sealed store.** Every

@@ -1092,7 +1092,7 @@ fn take(me: &Arc<Commands>, c: &Config, o: &Options, host: &str, session: &str, 
     };
     let (mut child, log) = match up(session, Path::new(cwd), from_log) {
         Ok(started) => started,
-        Err(e) => return tell(HostAnswer::refused("host_failed", format!("{host} couldn't run gruntas sync take: {e}"))),
+        Err(e) => return tell(HostAnswer::refused("host_failed", format!("{host} couldn't run gruntas sessions take: {e}"))),
     };
     let moved = moved_line(session);
     let read = {
@@ -1121,7 +1121,7 @@ fn take(me: &Arc<Commands>, c: &Config, o: &Options, host: &str, session: &str, 
                     // it): it moved here the first time.
                     Some((code, _)) if code == "already_here" => taken(),
                     Some((_, fix)) => HostAnswer::refused("take_refused", fix),
-                    None => HostAnswer::refused("take_refused", format!("gruntas sync take on {host} ended ({status}) and said nothing — the session stays on its host")),
+                    None => HostAnswer::refused("take_refused", format!("gruntas sessions take on {host} ended ({status}) and said nothing — the session stays on its host")),
                 });
             }
             if Instant::now() >= until {
@@ -1132,7 +1132,7 @@ fn take(me: &Arc<Commands>, c: &Config, o: &Options, host: &str, session: &str, 
         (answer, held)
     });
     let answer = answer.unwrap_or_else(|| {
-        HostAnswer::refused("take_unfinished", format!("gruntas sync take on {host} hasn't finished after {} minutes; it goes on, and the session may yet move — see {} there", TAKE_WAIT.as_secs() / 60, log.display()))
+        HostAnswer::refused("take_unfinished", format!("gruntas sessions take on {host} hasn't finished after {} minutes; it goes on, and the session may yet move — see {} there", TAKE_WAIT.as_secs() / 60, log.display()))
     });
     let unfinished = matches!(answer, HostAnswer::Refused { ref code, .. } if code == "take_unfinished");
     if !matches!(answer, HostAnswer::Refused { ref code, .. } if code == "take_refused") {

@@ -1,0 +1,31 @@
+#!/bin/sh
+# A stand-in for `pi`, the coding agent, as setup drives it: `pi --version`,
+# and `pi install <package>`, `pi list`, `pi remove <package>` against a
+# `fake-packages` file in PI_CODING_AGENT_DIR (else ~/.pi/agent). Every
+# argument list is appended to FAKE_PI_SETUP_LOG. With FAKE_PI_INSTALL_FAIL
+# set, `install` fails as npm does on a package it cannot fetch.
+
+LOG="${FAKE_PI_SETUP_LOG:-/dev/null}"
+DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
+printf 'argv %s\n' "$*" >>"$LOG"
+case "${1:-}" in
+--version)
+  echo "1.7.0"
+  ;;
+install)
+  if [ -n "${FAKE_PI_INSTALL_FAIL:-}" ]; then
+    echo "npm error 404 Not Found - GET https://registry.npmjs.org/@gruntas%2fpi" >&2
+    exit 1
+  fi
+  mkdir -p "$DIR"
+  printf '%s\n' "${2:-}" >>"$DIR/fake-packages"
+  ;;
+remove)
+  [ -f "$DIR/fake-packages" ] && grep -vxF -- "${2:-}" "$DIR/fake-packages" >"$DIR/fake-packages.new"
+  mv -f "$DIR/fake-packages.new" "$DIR/fake-packages" 2>/dev/null
+  ;;
+list)
+  cat "$DIR/fake-packages" 2>/dev/null
+  ;;
+esac
+exit 0

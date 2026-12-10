@@ -268,7 +268,7 @@ mkdir -p "$SHARED"
 
 # HOME is redirected so a failing test cannot write to the real one, and SHELL is
 # named so the PATH branch picks a file inside the redirected HOME.
-env -i PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
+env -i GRUNTAS_NO_SETUP=1 PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
   CLAUDE_CONFIG_DIR="$CLAUDE" GRUNTAS_INSTALL_TTY=/dev/null \
   GRUNTAS_INSTALL_BASE_URL="$BASE" GRUNTAS_VERSION="$VERSION" GRUNTAS_BIN_DIR="$BIN" \
   bash "$REPO_ROOT/scripts/install.sh" >"$WORK/install.log" 2>&1 \
@@ -334,7 +334,7 @@ printf '# my own skill\n' >"$MINE/skills/gruntas/SKILL.md"
 # Something the pre-marker installer never wrote, which is what makes this
 # somebody's own directory rather than an old install to adopt.
 printf 'mine\n' >"$MINE/skills/gruntas/notes.md"
-env -i PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
+env -i GRUNTAS_NO_SETUP=1 PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
   CLAUDE_CONFIG_DIR="$MINE" \
   GRUNTAS_INSTALL_BASE_URL="$BASE" GRUNTAS_VERSION="$VERSION" GRUNTAS_BIN_DIR="$BIN" \
   bash "$REPO_ROOT/scripts/install.sh" >"$WORK/unowned.log" 2>&1 \
@@ -350,7 +350,7 @@ pass "a populated skill directory gruntas did not write is left untouched, and s
 
 # And the one it did write is refreshed in place, marker and all.
 printf '# stale\n' >"$CLAUDE/skills/gruntas/SKILL.md"
-env -i PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
+env -i GRUNTAS_NO_SETUP=1 PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
   CLAUDE_CONFIG_DIR="$CLAUDE" \
   GRUNTAS_INSTALL_BASE_URL="$BASE" GRUNTAS_VERSION="$VERSION" GRUNTAS_BIN_DIR="$BIN" \
   bash "$REPO_ROOT/scripts/install.sh" >"$WORK/refresh.log" 2>&1 \
@@ -367,7 +367,7 @@ pass "a marked skill directory is refreshed in place"
 LINKED="$WORK/claude-linked"
 mkdir -p "$LINKED/skills" "$WORK/link-target"
 ln -s "$WORK/link-target" "$LINKED/skills/gruntas"
-env -i PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
+env -i GRUNTAS_NO_SETUP=1 PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
   CLAUDE_CONFIG_DIR="$LINKED" \
   GRUNTAS_INSTALL_BASE_URL="$BASE" GRUNTAS_VERSION="$VERSION" GRUNTAS_BIN_DIR="$BIN" \
   bash "$REPO_ROOT/scripts/install.sh" >"$WORK/linked.log" 2>&1 \
@@ -385,7 +385,7 @@ pass "a symlinked skill directory is left alone"
 printf 'do not touch\n' >"$WORK/victim"
 rm -f "$CLAUDE/skills/gruntas/.installed-version"
 ln -s "$WORK/victim" "$CLAUDE/skills/gruntas/.installed-version"
-env -i PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
+env -i GRUNTAS_NO_SETUP=1 PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
   CLAUDE_CONFIG_DIR="$CLAUDE" \
   GRUNTAS_INSTALL_BASE_URL="$BASE" GRUNTAS_VERSION="$VERSION" GRUNTAS_BIN_DIR="$BIN" \
   bash "$REPO_ROOT/scripts/install.sh" >"$WORK/victim.log" 2>&1 \
@@ -407,7 +407,7 @@ else
   mkdir -p "$BLIND/skills/gruntas"
   printf '# mine\n' >"$BLIND/skills/gruntas/SKILL.md"
   chmod 300 "$BLIND/skills/gruntas"
-  env -i PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
+  env -i GRUNTAS_NO_SETUP=1 PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
     CLAUDE_CONFIG_DIR="$BLIND" \
     GRUNTAS_INSTALL_BASE_URL="$BASE" GRUNTAS_VERSION="$VERSION" GRUNTAS_BIN_DIR="$BIN" \
     bash "$REPO_ROOT/scripts/install.sh" >"$WORK/blind.log" 2>&1 \
@@ -426,7 +426,7 @@ fi
 OLD="$WORK/claude-old"
 mkdir -p "$OLD/skills/gruntas"
 printf '# an older krowk wrote this\n' >"$OLD/skills/gruntas/SKILL.md"
-env -i PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
+env -i GRUNTAS_NO_SETUP=1 PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
   CLAUDE_CONFIG_DIR="$OLD" \
   GRUNTAS_INSTALL_BASE_URL="$BASE" GRUNTAS_VERSION="$VERSION" GRUNTAS_BIN_DIR="$BIN" \
   bash "$REPO_ROOT/scripts/install.sh" >"$WORK/old.log" 2>&1 \
@@ -444,7 +444,7 @@ mkdir -p "$RENAMED/skills/krowk"
 printf '# krowk\n' >"$RENAMED/skills/krowk/SKILL.md"
 printf '%s\n' "$OLD_MANAGED_MARKER_CONTENT" >"$RENAMED/skills/krowk/.managed-by-krowk-cli"
 printf '0.18.0\n' >"$RENAMED/skills/krowk/.installed-version"
-env -i PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
+env -i GRUNTAS_NO_SETUP=1 PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
   CLAUDE_CONFIG_DIR="$RENAMED" \
   GRUNTAS_INSTALL_BASE_URL="$BASE" GRUNTAS_VERSION="$VERSION" GRUNTAS_BIN_DIR="$BIN" \
   bash "$REPO_ROOT/scripts/install.sh" >"$WORK/renamed.log" 2>&1 \
@@ -463,7 +463,7 @@ for shape in unmarked extra; do
     printf '%s\n' "$OLD_MANAGED_MARKER_CONTENT" >"$KEPT/skills/krowk/.managed-by-krowk-cli"
     printf 'mine\n' >"$KEPT/skills/krowk/notes.md"
   fi
-  env -i PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
+  env -i GRUNTAS_NO_SETUP=1 PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
     CLAUDE_CONFIG_DIR="$KEPT" \
     GRUNTAS_INSTALL_BASE_URL="$BASE" GRUNTAS_VERSION="$VERSION" GRUNTAS_BIN_DIR="$BIN" \
     bash "$REPO_ROOT/scripts/install.sh" >"$WORK/kept.log" 2>&1 \
@@ -479,7 +479,7 @@ pass "an unmanaged krowk skill, or one holding files of its own, is left alone"
 LOOSE="$WORK/claude-loose"
 mkdir -p "$LOOSE/skills"
 ( umask 000
-  env -i PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
+  env -i GRUNTAS_NO_SETUP=1 PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
     CLAUDE_CONFIG_DIR="$LOOSE" \
     GRUNTAS_INSTALL_BASE_URL="$BASE" GRUNTAS_VERSION="$VERSION" GRUNTAS_BIN_DIR="$BIN" \
     bash "$REPO_ROOT/scripts/install.sh" >"$WORK/umask.log" 2>&1 ) \
@@ -496,7 +496,7 @@ mkdir -p "$BIG/skills/gruntas"
 { printf '%s\n' "$MANAGED_MARKER_CONTENT"; for _ in $(seq 1 1000); do printf '\n'; done; } \
   >"$BIG/skills/gruntas/.managed-by-gruntas-cli"
 printf '# mine\n' >"$BIG/skills/gruntas/SKILL.md"
-env -i PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
+env -i GRUNTAS_NO_SETUP=1 PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
   CLAUDE_CONFIG_DIR="$BIG" \
   GRUNTAS_INSTALL_BASE_URL="$BASE" GRUNTAS_VERSION="$VERSION" GRUNTAS_BIN_DIR="$BIN" \
   bash "$REPO_ROOT/scripts/install.sh" >"$WORK/big.log" 2>&1 \
@@ -516,7 +516,7 @@ else
   mkdir -p "$FIFO/skills/gruntas"
   printf '%s\n' "$MANAGED_MARKER_CONTENT" >"$FIFO/skills/gruntas/.managed-by-gruntas-cli"
   mkfifo "$FIFO/skills/gruntas/SKILL.md"
-  env -i PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
+  env -i GRUNTAS_NO_SETUP=1 PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
     CLAUDE_CONFIG_DIR="$FIFO" \
     GRUNTAS_INSTALL_BASE_URL="$BASE" GRUNTAS_VERSION="$VERSION" GRUNTAS_BIN_DIR="$BIN" \
     bash "$REPO_ROOT/scripts/install.sh" >"$WORK/fifo.log" 2>&1 \
@@ -533,7 +533,7 @@ fi
 DIRNAME="$WORK/claude-dirname"
 mkdir -p "$DIRNAME/skills/gruntas/SKILL.md"
 printf '%s\n' "$MANAGED_MARKER_CONTENT" >"$DIRNAME/skills/gruntas/.managed-by-gruntas-cli"
-env -i PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
+env -i GRUNTAS_NO_SETUP=1 PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
   CLAUDE_CONFIG_DIR="$DIRNAME" \
   GRUNTAS_INSTALL_BASE_URL="$BASE" GRUNTAS_VERSION="$VERSION" GRUNTAS_BIN_DIR="$BIN" \
   bash "$REPO_ROOT/scripts/install.sh" >"$WORK/dirname.log" 2>&1 \
@@ -559,7 +559,7 @@ else
   OTHER="$WORK/claude-other"
   mkdir -p "$OTHER/skills/gruntas"
   chown 65534:65534 "$OTHER/skills/gruntas"
-  env -i PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
+  env -i GRUNTAS_NO_SETUP=1 PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
     CLAUDE_CONFIG_DIR="$OTHER" \
     GRUNTAS_INSTALL_BASE_URL="$BASE" GRUNTAS_VERSION="$VERSION" GRUNTAS_BIN_DIR="$BIN" \
     bash "$REPO_ROOT/scripts/install.sh" >"$WORK/other.log" 2>&1 \
@@ -582,7 +582,7 @@ pass "NO_COLOR was honoured"
 # is what the environment says, the installer's arguments, and the build
 # that must land.
 echo
-echo "The full build for people, the lean one for CI and containers (R-PKG-3)"
+echo "The full build for people, the lean one for CI and containers (R-PKG-3, D11)"
 BUILD_BIN="$WORK/bin-build"
 mkdir -p "$WORK/docker-root" "$WORK/podman-root/run"
 : >"$WORK/docker-root/.dockerenv"
@@ -592,7 +592,7 @@ while IFS='|' read -r envs args want; do
   # shellcheck disable=SC2086  # envs and args are word lists on purpose.
   # A terminal stands in (/dev/null opens where /dev/tty would), so each
   # case is decided by what it sets, not by how this test was started.
-  env -i PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 GRUNTAS_SKIP_SKILL=1 GRUNTAS_INSTALL_TTY=/dev/null \
+  env -i GRUNTAS_NO_SETUP=1 PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 GRUNTAS_SKIP_SKILL=1 GRUNTAS_INSTALL_TTY=/dev/null \
     GRUNTAS_INSTALL_BASE_URL="$BASE" GRUNTAS_VERSION="$VERSION" GRUNTAS_BIN_DIR="$BUILD_BIN" $envs \
     bash "$REPO_ROOT/scripts/install.sh" $args >"$WORK/build.log" 2>&1 \
     || { cat "$WORK/build.log"; fail "the installer exited non-zero with [$envs] [$args]"; }
@@ -603,6 +603,13 @@ done <<CASES
 CI=true||lean
 CI=1||lean
 CI=false||full
+SSH_CONNECTION=1.2.3.4_22_5.6.7.8_22||full
+CLAUDECODE=1||full
+CODEX_THREAD_ID=abc||full
+PI_CODING_AGENT=true||full
+CLAUDECODE=1 CI=true||lean
+SSH_TTY=/dev/pts/1 container=podman||lean
+GRUNTAS_LEAN=1 SSH_CONNECTION=1.2.3.4_22_5.6.7.8_22||lean
 GITHUB_ACTIONS=true||lean
 GITLAB_CI=true||lean
 GRUNTAS_INSTALL_FS_ROOT=$WORK/docker-root||lean
@@ -626,11 +633,116 @@ pass "the lean build is the agent build: no session store"
 
 # A Dockerfile RUN under BuildKit: no /.dockerenv, no CI, and no terminal.
 rm -rf "$BUILD_BIN"
-env -i PATH="$PATH" HOME="$WORK/home" NO_COLOR=1 GRUNTAS_SKIP_SKILL=1 GRUNTAS_INSTALL_TTY="$WORK/no-such-tty" \
+env -i GRUNTAS_NO_SETUP=1 PATH="$PATH" HOME="$WORK/home" NO_COLOR=1 GRUNTAS_SKIP_SKILL=1 GRUNTAS_INSTALL_TTY="$WORK/no-such-tty" \
   GRUNTAS_INSTALL_BASE_URL="$BASE" GRUNTAS_VERSION="$VERSION" GRUNTAS_BIN_DIR="$BUILD_BIN" \
   bash "$REPO_ROOT/scripts/install.sh" >"$WORK/notty.log" 2>&1 || { cat "$WORK/notty.log"; fail "the installer failed with no terminal"; }
-grep -q "no terminal, so no person" "$WORK/notty.log" || { cat "$WORK/notty.log"; fail "a terminal-less install did not say why it is lean"; }
+grep -q "so no person" "$WORK/notty.log" || { cat "$WORK/notty.log"; fail "a terminal-less install did not say why it is lean"; }
 pass "no controlling terminal (a Dockerfile RUN under BuildKit): the lean build, and why"
+
+# No terminal, but a person behind it: ssh's markers or a harness's decide, and
+# the choice is lean again with neither.
+for envs in "SSH_CONNECTION=1.2.3.4_22_5.6.7.8_22" "SSH_CLIENT=1.2.3.4_5_22" "SSH_TTY=/dev/pts/1" "CLAUDECODE=1" "CODEX_THREAD_ID=abc" "CODEX_SANDBOX=seatbelt" "PI_CODING_AGENT=true" "CI=true SSH_TTY=/dev/pts/1"; do
+  rm -rf "$BUILD_BIN"
+  want=full
+  [[ "$envs" == CI=* ]] && want=lean
+  # shellcheck disable=SC2086
+  env -i GRUNTAS_NO_SETUP=1 PATH="$PATH" HOME="$WORK/home" NO_COLOR=1 GRUNTAS_SKIP_SKILL=1 GRUNTAS_INSTALL_TTY="$WORK/no-such-tty" \
+    GRUNTAS_INSTALL_BASE_URL="$BASE" GRUNTAS_VERSION="$VERSION" GRUNTAS_BIN_DIR="$BUILD_BIN" $envs \
+    bash "$REPO_ROOT/scripts/install.sh" >"$WORK/person.log" 2>&1 || { cat "$WORK/person.log"; fail "the installer failed with no terminal and [$envs]"; }
+  cmp -s "$BUILD_BIN/gruntas" "$WORK/$want/gruntas" || { cat "$WORK/person.log"; fail "no terminal and [$envs] did not install the $want build"; }
+  pass "no terminal, [$envs]: the $want build"
+done
+
+# The harness variables the installer looks for are ones the CLI knows as a
+# harness's own (HARNESS_ENV in hook.rs): one list, two readers.
+for var in $HARNESS_MARKERS; do
+  grep -q "\"$var\"" crates/gruntas-harness/src/hook.rs \
+    || fail "the installer reads $var as a harness marker, which the CLI's HARNESS_ENV does not list"
+done
+pass "the installer's harness markers are in the CLI's list"
+
+# The hand-off: a stub release whose gruntas records how setup was run and
+# exits as told. Built apart from the real archives, served by file://.
+STUB_REL="$WORK/stub-release"
+# Stands in for the terminal: what setup reads from it is what the stub reports.
+echo "a person" >"$WORK/fake-tty"
+mkdir -p "$STUB_REL/pkg"
+cat >"$STUB_REL/pkg/gruntas" <<'STUB'
+#!/bin/sh
+case "$1" in
+  --version) echo 9.9.9; exit 0 ;;
+  -p) exit 0 ;;
+  setup)
+    echo "setup stdin=$(cat)" >>"$STUB_LOG"
+    echo "$0" >>"$STUB_LOG"
+    exit "${STUB_EXIT:-0}" ;;
+esac
+exit 0
+STUB
+printf '#!/bin/sh\nexit 0\n' >"$STUB_REL/pkg/gruntas-mcp"
+chmod +x "$STUB_REL/pkg/gruntas" "$STUB_REL/pkg/gruntas-mcp"
+STUB_ARCHIVE=$(archive_for 9.9.9 "${host_os}_${host_arch}" full)
+STUB_LEAN=$(archive_for 9.9.9 "${host_os}_${host_arch}" lean)
+tar -czf "$STUB_REL/$STUB_ARCHIVE" -C "$STUB_REL/pkg" gruntas gruntas-mcp
+cp "$STUB_REL/$STUB_ARCHIVE" "$STUB_REL/$STUB_LEAN"
+(cd "$STUB_REL" && "${SHA256_CMD[@]}" "$STUB_ARCHIVE" "$STUB_LEAN" >checksums.txt)
+
+# stub_install runs the installer against the stub; $1 names the log, the rest
+# are environment words. Prints the installer's exit status.
+stub_install() {
+  local name="$1" rc=0
+  shift
+  rm -rf "$WORK/stub-bin" "$WORK/stub-home"
+  mkdir -p "$WORK/stub-home"
+  : >"$WORK/stub.log"
+  # shellcheck disable=SC2068
+  env -i PATH="$PATH" HOME="$WORK/stub-home" SHELL=/bin/bash NO_COLOR=1 GRUNTAS_SKIP_SKILL=1 STUB_LOG="$WORK/stub.log" \
+    GRUNTAS_INSTALL_BASE_URL="file://$STUB_REL" GRUNTAS_VERSION=9.9.9 GRUNTAS_BIN_DIR="$WORK/stub-bin" $@ \
+    bash "$REPO_ROOT/scripts/install.sh" >"$WORK/$name.log" 2>&1 || rc=$?
+  echo "$rc"
+}
+
+[[ "$(stub_install hand-0 GRUNTAS_INSTALL_TTY="$WORK/fake-tty" STUB_EXIT=0)" == 0 ]] || { cat "$WORK/hand-0.log"; fail "setup exiting 0 did not make the installer exit 0"; }
+grep -q "setup" "$WORK/stub.log" || fail "a terminal was attached and setup did not run"
+grep -qx "$WORK/stub-bin/gruntas" "$WORK/stub.log" || { cat "$WORK/stub.log"; fail "setup was not run by absolute path"; }
+grep -q "setup stdin=a person" "$WORK/stub.log" || { cat "$WORK/stub.log"; fail "setup did not get the terminal"; }
+if grep -q "Run gruntas:" "$WORK/hand-0.log"; then fail "the Run gruntas list is still printed after setup"; fi
+[[ "$(stub_install hand-3 GRUNTAS_INSTALL_TTY=/dev/null STUB_EXIT=3)" == 0 ]] || { cat "$WORK/hand-3.log"; fail "setup waiting on a person (3) did not become the installer's 0"; }
+[[ "$(stub_install hand-1 GRUNTAS_INSTALL_TTY=/dev/null STUB_EXIT=1)" == 1 ]] || { cat "$WORK/hand-1.log"; fail "setup failing (1) did not stay 1"; }
+[[ "$(stub_install hand-ssh GRUNTAS_INSTALL_TTY=$WORK/no-such-tty SSH_CONNECTION=1_2_3_4)" == 0 ]] || fail "an ssh install failed"
+grep -qx "setup stdin=" "$WORK/stub.log" || { cat "$WORK/stub.log"; fail "with ssh markers and no terminal, setup did not run"; }
+pass "a person behind the install: setup runs by absolute path; its 3 is 0 and its 1 stays 1"
+
+[[ "$(stub_install hand-nosetup GRUNTAS_INSTALL_TTY=/dev/null GRUNTAS_NO_SETUP=1)" == 0 ]] || fail "GRUNTAS_NO_SETUP=1 install failed"
+[[ ! -s "$WORK/stub.log" ]] || fail "GRUNTAS_NO_SETUP=1 still ran setup"
+grep -q "Run gruntas:" "$WORK/hand-nosetup.log" || fail "GRUNTAS_NO_SETUP=1 did not restore today's ending"
+pass "GRUNTAS_NO_SETUP=1 restores today's ending"
+
+
+[[ "$(stub_install hand-none GRUNTAS_INSTALL_TTY=$WORK/no-such-tty)" == 0 && ! -s "$WORK/stub.log" ]] || fail "no terminal, no markers: setup ran, or the install failed"
+grep -q "Run gruntas:" "$WORK/hand-none.log" || fail "the lean install did not end as today"
+[[ "$(stub_install hand-ci GRUNTAS_INSTALL_TTY=/dev/null CI=true)" == 0 && ! -s "$WORK/stub.log" ]] || fail "under CI setup ran, or the install failed"
+grep -q "Run gruntas:" "$WORK/hand-ci.log" || fail "the lean install under CI did not end as today"
+pass "no markers, or CI: lean, no setup, the same ending as ever"
+
+# The shell-profile line is held for the end and said only if setup did not finish.
+stub_install hand-path GRUNTAS_INSTALL_TTY=/dev/null STUB_EXIT=0 >/dev/null
+if grep -q "This shell has not read that yet" "$WORK/hand-path.log"; then fail "told to source the profile after setup finished"; fi
+stub_install hand-path3 GRUNTAS_INSTALL_TTY=/dev/null STUB_EXIT=3 >/dev/null
+grep -q "This shell has not read that yet" "$WORK/hand-path3.log" || { cat "$WORK/hand-path3.log"; fail "the new-shell line was lost when setup was still waiting"; }
+pass "the new-shell line prints only when the profile changed and setup did not finish"
+
+# --dry-run changes nothing on disk.
+rm -rf "$WORK/stub-bin" "$WORK/stub-home"; mkdir -p "$WORK/stub-home"
+before=$(find "$WORK/stub-home" "$WORK/stub-bin" 2>/dev/null | sort || true)
+: >"$WORK/stub.log"
+env -i PATH="$PATH" HOME="$WORK/stub-home" SHELL=/bin/bash NO_COLOR=1 STUB_LOG="$WORK/stub.log" GRUNTAS_INSTALL_TTY=/dev/null \
+  GRUNTAS_INSTALL_BASE_URL="file://$STUB_REL" GRUNTAS_VERSION=9.9.9 GRUNTAS_BIN_DIR="$WORK/stub-bin" \
+  bash "$REPO_ROOT/scripts/install.sh" --dry-run >"$WORK/dry.log" 2>&1 || { cat "$WORK/dry.log"; fail "--dry-run failed"; }
+after=$(find "$WORK/stub-home" "$WORK/stub-bin" 2>/dev/null | sort || true)
+[[ "$before" == "$after" && ! -s "$WORK/stub.log" ]] || { cat "$WORK/dry.log"; fail "--dry-run changed something on disk"; }
+grep -q "Would install" "$WORK/dry.log" && grep -q "Would run .* setup" "$WORK/dry.log" || { cat "$WORK/dry.log"; fail "--dry-run did not print its actions"; }
+pass "--dry-run prints every action and changes nothing"
 
 # A release from before the lean build: one archive, one checksum, and a
 # gruntas with no agent in it — stood in for by the lean binaries under the
@@ -642,7 +754,7 @@ tar -czf "$OLD_REL/$ARCHIVE" -C "$WORK/lean" gruntas gruntas-mcp
 cp "$RELEASE/SKILL.md" "$OLD_REL/"
 (cd "$OLD_REL" && "${SHA256_CMD[@]}" "$ARCHIVE" >checksums.txt)
 rm -rf "$BUILD_BIN"
-env -i PATH="$PATH" HOME="$WORK/home" NO_COLOR=1 GRUNTAS_SKIP_SKILL=1 CI=true \
+env -i GRUNTAS_NO_SETUP=1 PATH="$PATH" HOME="$WORK/home" NO_COLOR=1 GRUNTAS_SKIP_SKILL=1 CI=true \
   GRUNTAS_INSTALL_BASE_URL="$BASE/old" GRUNTAS_VERSION="$VERSION" GRUNTAS_BIN_DIR="$BUILD_BIN" \
   bash "$REPO_ROOT/scripts/install.sh" --lean >"$WORK/old-release.log" 2>&1 \
   || { cat "$WORK/old-release.log"; fail "a lean install of a release that predates the lean build failed"; }
@@ -651,12 +763,12 @@ grep -q "predates the lean build" "$WORK/old-release.log" || { cat "$WORK/old-re
 if grep -q "Open gruntas's agent" "$WORK/old-release.log"; then cat "$WORK/old-release.log"; fail "the next steps advertised an agent the installed gruntas does not have"; fi
 pass "a release that predates the lean build installs its one build, and says so"
 
-if env -i PATH="$PATH" HOME="$WORK/home" NO_COLOR=1 GRUNTAS_LEAN=maybe \
+if env -i GRUNTAS_NO_SETUP=1 PATH="$PATH" HOME="$WORK/home" NO_COLOR=1 GRUNTAS_LEAN=maybe \
   GRUNTAS_INSTALL_BASE_URL="$BASE" GRUNTAS_VERSION="$VERSION" GRUNTAS_BIN_DIR="$BUILD_BIN" \
   bash "$REPO_ROOT/scripts/install.sh" >"$WORK/lean-bad.log" 2>&1; then
   fail "the installer accepted GRUNTAS_LEAN=maybe"
 fi
-if env -i PATH="$PATH" HOME="$WORK/home" NO_COLOR=1 \
+if env -i GRUNTAS_NO_SETUP=1 PATH="$PATH" HOME="$WORK/home" NO_COLOR=1 \
   GRUNTAS_INSTALL_BASE_URL="$BASE" GRUNTAS_VERSION="$VERSION" GRUNTAS_BIN_DIR="$BUILD_BIN" \
   bash "$REPO_ROOT/scripts/install.sh" --tiny >"$WORK/arg-bad.log" 2>&1; then
   fail "the installer accepted --tiny"
@@ -682,7 +794,7 @@ chmod +x "$STUB/cosign"
 if signed_since "$VERSION"; then
 for says in ok refused; do
   rm -rf "${BIN:?}"/*
-  if env -i PATH="$STUB:$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
+  if env -i GRUNTAS_NO_SETUP=1 PATH="$STUB:$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
     COSIGN_SAYS="$says" COSIGN_ARGS="$WORK/cosign-$says.args" \
     GRUNTAS_SKIP_SKILL=1 GRUNTAS_INSTALL_TTY=/dev/null \
     GRUNTAS_INSTALL_BASE_URL="$BASE" GRUNTAS_VERSION="$VERSION" GRUNTAS_BIN_DIR="$BIN" \
@@ -706,7 +818,7 @@ for says in ok refused; do
   fi
 done
 # The old release laid out above has no bundle; at this version it should.
-if env -i PATH="$STUB:$PATH" HOME="$WORK/home" NO_COLOR=1 GRUNTAS_SKIP_SKILL=1 CI=true \
+if env -i GRUNTAS_NO_SETUP=1 PATH="$STUB:$PATH" HOME="$WORK/home" NO_COLOR=1 GRUNTAS_SKIP_SKILL=1 CI=true \
   COSIGN_SAYS=ok COSIGN_ARGS="$WORK/cosign-missing.args" \
   GRUNTAS_INSTALL_BASE_URL="$BASE/old" GRUNTAS_VERSION="$VERSION" GRUNTAS_BIN_DIR="$BIN" \
   bash "$REPO_ROOT/scripts/install.sh" --lean >"$WORK/cosign-missing.log" 2>&1; then
@@ -717,7 +829,7 @@ pass "R-OSS-3: with cosign, a signed release without its bundle is refused"
 # GRUNTAS_REQUIRE_SIGNATURE=1: no cosign, or a release from before signing, is
 # refused rather than installed on its checksum.
 rm -rf "${BIN:?}"/*
-if env -i PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 GRUNTAS_REQUIRE_SIGNATURE=1 \
+if env -i GRUNTAS_NO_SETUP=1 PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 GRUNTAS_REQUIRE_SIGNATURE=1 \
   GRUNTAS_SKIP_SKILL=1 GRUNTAS_INSTALL_TTY=/dev/null \
   GRUNTAS_INSTALL_BASE_URL="$BASE" GRUNTAS_VERSION="$VERSION" GRUNTAS_BIN_DIR="$BIN" \
   bash "$REPO_ROOT/scripts/install.sh" >"$WORK/strict-nocosign.log" 2>&1; then
@@ -740,7 +852,7 @@ rm -rf "${BIN:?}"/*
 # One byte of the archive changed, checksums.txt untouched: exactly the shape of
 # a tampered or truncated download.
 printf 'x' >>"$RELEASE/$ARCHIVE"
-if env -i PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
+if env -i GRUNTAS_NO_SETUP=1 PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
   GRUNTAS_SKIP_SKILL=1 GRUNTAS_INSTALL_TTY=/dev/null \
   GRUNTAS_INSTALL_BASE_URL="$BASE" GRUNTAS_VERSION="$VERSION" GRUNTAS_BIN_DIR="$BIN" \
   bash "$REPO_ROOT/scripts/install.sh" >"$WORK/bad.log" 2>&1; then
@@ -753,7 +865,7 @@ pass "a mismatched checksum stops the install, and installs nothing"
 
 echo
 echo "Refusing a missing version"
-if env -i PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
+if env -i GRUNTAS_NO_SETUP=1 PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLOR=1 \
   GRUNTAS_INSTALL_BASE_URL="$BASE" GRUNTAS_VERSION="not-a-version" GRUNTAS_BIN_DIR="$BIN" \
   bash "$REPO_ROOT/scripts/install.sh" >"$WORK/version.log" 2>&1; then
   fail "the installer accepted GRUNTAS_VERSION=not-a-version"

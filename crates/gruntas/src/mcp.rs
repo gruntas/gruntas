@@ -810,7 +810,7 @@ mod delegation {
     }
 
     fn no_sync() -> Error {
-        fail("no_machines", "gruntas is not set up to sync on this machine, so there is nowhere else to run a task: `gruntas sync init` on this machine, `gruntas sync join` on your others")
+        fail("no_machines", "gruntas is not set up to sync on this machine, so there is nowhere else to run a task: `gruntas` on this machine, then on each of your others")
     }
 
     pub fn delegate(args: &Value) -> Outcome {
@@ -918,6 +918,18 @@ mod session {
         let registry = Registry::load(&gruntas_harness::daemon::dir(env).ok()?);
         let line = starters(std::process::id(), parent, |_| true);
         line.iter().find_map(|pid| registry.sessions().find(|r| r.harness_pid == Some(*pid)).cloned())
+    }
+
+    /// Every registered session whose harness is an ancestor of this
+    /// process, nearest first: who started a command (`cli::origin`,
+    /// R-ONB-30) takes the most restricted of them.
+    pub fn enclosing_sessions(env: &dyn Fn(&str) -> String) -> Vec<gruntas_harness::protocol::Registration> {
+        let Ok(dir) = gruntas_harness::daemon::dir(env) else { return Vec::new() };
+        // Read quietly: a command's output is not the place to say the
+        // daemon's file did not read.
+        let registry = Registry::read(&dir);
+        let line = starters(std::process::id(), parent, |_| true);
+        line.iter().flat_map(|pid| registry.sessions().filter(move |r| r.harness_pid == Some(*pid))).cloned().collect()
     }
 
     pub fn session_info(env: &dyn Fn(&str) -> String) -> Outcome {
@@ -1148,7 +1160,7 @@ mod session {
 }
 
 #[cfg(all(feature = "harness", unix))]
-pub use session::enclosing_session;
+pub use session::{enclosing_session, enclosing_sessions};
 #[cfg(all(feature = "harness", unix))]
 use session::{registered, report, session_info, this_session};
 
@@ -1355,6 +1367,82 @@ mod tests {
         let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_collect", "gruntas_machines", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve"];
         want.sort_unstable();
         assert_eq!(names, want);
+    }
+
+    /// OB13a (R-ONB-31, D17 (1)): `gruntas machines add <host>` lives only
+    /// in the CLI process. Every MCP tool, every frame the daemon takes and
+    /// every command a host takes is listed here and none of them is an
+    /// add, an enrolment or an ssh; and in the source the way-A add is
+    /// reached only from `machines add`'s own dispatch. A session a tool or
+    /// a host command starts runs its agent unattended, and the gate refuses
+    /// that agent (`breaker_unattended_refused`).
+    #[test]
+    #[cfg(all(feature = "harness", unix))]
+    fn ob13_no_route_to_machines_add_from_mcp_daemon_or_host_commands() {
+        let (_, out) = serve(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n");
+        let listed: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
+        let tools: Vec<String> = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+        // The `type` tags of a schema's variants.
+        fn tags(v: &Value, into: &mut Vec<String>) {
+            match v {
+                Value::Object(o) => {
+                    if let Some(t) = o.get("properties").and_then(|p| p.get("type")) {
+                        into.extend(t.get("const").and_then(Value::as_str).map(String::from));
+                        into.extend(t.get("enum").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(String::from));
+                    }
+                    o.values().for_each(|v| tags(v, into));
+                }
+                Value::Array(a) => a.iter().for_each(|v| tags(v, into)),
+                _ => {}
+            }
+        }
+        let schemas = gruntas_harness::schema::files();
+        let schema = |file: &str| {
+            let text = &schemas.iter().find(|(f, _)| *f == file).unwrap_or_else(|| panic!("{file}")).1;
+            let mut found = Vec::new();
+            tags(&serde_json::from_str(text).unwrap(), &mut found);
+            found
+        };
+        for (what, names) in [("MCP tool", tools), ("daemon frame", schema("client-frame.schema.json")), ("host command", schema("host-command.schema.json"))] {
+            assert!(names.len() > 5, "{what}s were not all found: {names:?}");
+            for name in &names {
+                let n = name.to_ascii_lowercase();
+                assert!(!["add", "enrol", "ssh"].iter().any(|w| n.contains(w)), "the {what} {name} looks like a route to `machines add <host>`");
+            }
+        }
+
+        // In the source: who calls the way-A add, and who runs `machines add`.
+        fn sources(dir: &std::path::Path, into: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                let name = e.file_name();
+                // Tests and examples run it as a person would.
+                if p.is_dir() && !["tests", "examples", "target"].iter().any(|d| name == *d) {
+                    sources(&p, into);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    into.push(p);
+                }
+            }
+        }
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let mut files = Vec::new();
+        sources(crates, &mut files);
+        assert!(files.iter().any(|f| f.ends_with("gruntas-harness/src/daemon/server.rs")), "the daemon's sources were not found");
+        // Built here so this test's own text matches none of them.
+        let routes = [
+            (format!("{}::add(", "way_a"), "gruntas/src/cli/pairing.rs"),
+            (format!("{}::add(", "pairing"), "gruntas/src/cli/mod.rs"),
+            (format!("\"{}s\", \"add\"", "machine"), "gruntas/src/cli/mod.rs"),
+            (format!("\"{}s\", \"add\"", "device"), "gruntas/src/cli/mod.rs"),
+        ];
+        for f in &files {
+            let text = std::fs::read_to_string(f).unwrap();
+            for (needle, only) in &routes {
+                if text.contains(needle.as_str()) {
+                    assert!(f.ends_with(only), "{} reaches `machines add` ({needle}); only {only} may", f.display());
+                }
+            }
+        }
     }
 
     /// Slice 08 (R-ALLOC-11, D18): gruntas_delegate, gruntas_collect and

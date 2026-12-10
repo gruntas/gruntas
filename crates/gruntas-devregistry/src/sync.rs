@@ -250,6 +250,9 @@ pub struct SyncStore {
     pub host_commands: HashMap<String, HostCommand>,
     /// Slug → a new machine's request for a pairing (`pairing_requests`).
     pub pairing_requests: HashMap<String, crate::pairing_requests::PairingRequest>,
+    /// Device id → the sealed pairing code relayed to it (R-ONB-14), latest
+    /// only, until its pairing's ten minutes are up.
+    pub pairing_codes: HashMap<String, crate::pairing_codes::Relayed>,
 }
 
 /// A command as the registry keeps it: the two devices, the bytes sealed to
@@ -350,7 +353,7 @@ pub fn active_in(s: &SyncStore, req: &Req) -> Result<String, Resp> {
 /// A client from before devices belonged to a person calls an endpoint that
 /// is gone: 410, with the fix in the message (Api::V1::SyncResetsController).
 pub fn sync_reset() -> Resp {
-    error(410, "sync_reset", "sync was reset when devices moved to your account — update gruntas, sign in with `gruntas auth login` and run `gruntas sync init`", None)
+    error(410, "sync_reset", "sync was reset when devices moved to your account — update gruntas, sign in with `gruntas login` and run `gruntas`", None)
 }
 
 pub fn signature_headers(req: &Req) -> Result<(String, String, String), Resp> {

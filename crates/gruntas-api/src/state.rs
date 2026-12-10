@@ -16,8 +16,9 @@
 //!   none; a tombstone's is one above the version it removed, so a write
 //!   that has not seen the removal conflicts, and one that has is written
 //!   over it), `409 record_conflict` with the stored one in
-//!   `details.version` when it is not. An id keeps its kind (`409 kind_mismatch`); an answer
-//!   or retraction is written once, even after its tombstone (`409
+//!   `details.version` when it is not. An id keeps its kind (`409 kind_mismatch`); an answer,
+//!   retraction or machine_added is written once, even after its tombstone
+//!   (`409 record_written`), and a machine_added is never removed (`409
 //!   record_written`). Over `MAX_SEALED` is `413 record_too_large`.
 //! - **Remove**: `DELETE /v1/users/{user_id}/state/records/{id}`, signed,
 //!   `{"record": {"version"}}`, the live version: a tombstone one version
@@ -90,15 +91,19 @@ pub enum Kind {
     Retraction,
     Head,
     Changes,
+    /// A machine joined the person's device chain (onboarding R-ONB-32):
+    /// written once per added device, and never removed.
+    MachineAdded,
     #[default]
     #[serde(other)]
     Unknown,
 }
 
 impl Kind {
-    /// An answer intent and its retraction are written once (D11).
+    /// An answer intent, its retraction and a machine's announcement are
+    /// written once (D11, R-ONB-32).
     pub fn write_once(self) -> bool {
-        matches!(self, Kind::Answer | Kind::Retraction)
+        matches!(self, Kind::Answer | Kind::Retraction | Kind::MachineAdded)
     }
 }
 

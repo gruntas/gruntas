@@ -116,27 +116,27 @@ fn r_inst_2_the_account_picker_lists_each_account_with_its_readiness_and_a_new_o
     let env = b.env();
     let pa = auth(&b, &env);
     // The method (Claude subscription, the first), then "+ Add account…",
-    // then its name.
-    let mut ui = Script::new(true, vec![Answer::Choice(0), Answer::Choice(2), Answer::Text("team".into())]);
+    // which names itself: no name is asked (D8).
+    let mut ui = Script::new(true, vec![Answer::Choice(0), Answer::Choice(2)]);
     let req = pa.request(Some("anthropic"), None, Options::default(), &mut ui).unwrap();
     assert_eq!(ui.asked[0].1, ["Claude subscription (Pro, Max, Team) — Claude Code's own login", "Anthropic API key"]);
     assert_eq!(ui.asked[1].0, "Which account?");
     assert_eq!(ui.asked[1].1, ["claude (Claude subscription, your own Claude Code login) — not signed in, reconnect", "claude:work (Claude subscription) — ready, reconnect", "+ Add account…"]);
-    assert_eq!(req.instance.as_deref(), Some("claude:team"));
+    assert_eq!(req.instance.as_deref(), Some("claude:account"));
 
     let done = pa.connect(&req, &mut ui).unwrap();
-    assert_eq!((done.instance.as_str(), done.renewed), ("claude:team", false));
+    assert_eq!((done.instance.as_str(), done.renewed), ("claude:account", false));
     assert!(done.vendor.as_ref().is_some_and(|v| v.logged_in && v.ran), "Claude's own login ran");
     assert_eq!(ui.terminal_runs, 1, "the login ran inside the terminal hook, where an interactive client suspends itself");
-    assert!(ui.told.iter().any(|t| t.starts_with("Signing in to Claude Code as claude:team")), "{:?}", ui.told);
-    let dir = b.root.join("home/.gruntas/accounts/claude-team");
+    assert!(ui.told.iter().any(|t| t.starts_with("Signing in to Claude Code as claude:account")), "{:?}", ui.told);
+    let dir = b.root.join("home/.gruntas/accounts/claude-account");
     assert!(dir.join("fake-login").exists(), "signed in in its own directory");
 
-    // Picking an account there is reconnects it; a new name that is one
-    // already is refused rather than taken for it.
-    let mut ui = Script::new(true, vec![Answer::Choice(0), Answer::Choice(3), Answer::Text("work".into())]);
-    let e = pa.request(Some("anthropic"), None, Options::default(), &mut ui).err().expect("a name taken already");
-    assert!(e.message.contains("claude:work is connected already"), "{}", e.message);
+    // A second new account is named the same way, made unique with -2.
+    let mut ui = Script::new(true, vec![Answer::Choice(0), Answer::Choice(3)]);
+    let req = pa.request(Some("anthropic"), None, Options::default(), &mut ui).unwrap();
+    assert_eq!(req.instance.as_deref(), Some("claude:account-2"));
+    // Picking an account there is reconnects it.
     let mut ui = Script::new(true, vec![Answer::Choice(0), Answer::Choice(2)]);
     let req = pa.request(Some("anthropic"), None, Options::default(), &mut ui).unwrap();
     assert_eq!(req.instance.as_deref(), Some("claude:work"));

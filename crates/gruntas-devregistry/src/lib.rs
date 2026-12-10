@@ -32,6 +32,7 @@ mod image;
 mod json;
 mod moves;
 mod page;
+mod pairing_codes;
 mod pairing_requests;
 mod pairings;
 mod records;
@@ -236,7 +237,8 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
             let site = site(req, "");
             auth::create_cli_authorization(a, req, &site)
         }
-        (_, ["v1", "cli", "authorizations", slug]) if get => auth::show_cli_authorization(app, slug),
+        ("POST", ["v1", "cli", "authorizations", "approval"]) => auth::approve_cli_authorization(a, req),
+        (_, ["v1", "cli", "authorizations", slug]) if get => auth::show_cli_authorization(app, req, slug),
         (_, ["_approve", "cli", "authorizations", "new"]) if get => auth::cli_authorization_page(a, req),
         ("POST", ["_approve", "cli", "authorizations", code, "approval"]) => auth::decide_cli_authorization(a, code, true),
         ("POST", ["_approve", "cli", "authorizations", code, "denial"]) => auth::decide_cli_authorization(a, code, false),
@@ -294,7 +296,7 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
             sync::signed(a, req, |a, req, by| sync::show_transport(a, req, slug, &site, by))
         }
         ("DELETE", ["v1", "transports", slug]) => sync::signed(a, req, |a, req, by| sync::spend_transport(a, req, slug, by)),
-        (_, ["_settings" | "_presences" | "_host_commands" | "_status_layer" | "_state_store" | "_pushes" | "_rings" | "_chat", ..]) => stand_in_route(a, req, &m, &segs),
+        (_, ["_settings" | "_presences" | "_host_commands" | "_status_layer" | "_state_store" | "_pushes" | "_rings" | "_chat" | "_pairing_codes", ..]) => stand_in_route(a, req, &m, &segs),
         (_, ["a", slug]) if get => page::artifact_page(a, req, slug),
         _ => no_such_endpoint(),
     }
@@ -318,6 +320,10 @@ fn stand_in_route(a: &App, req: &mut Req, m: &str, segs: &[&str]) -> Resp {
         (_, ["_pushes"]) if get => state::pushes_seen(a),
         // The store misbehaving on purpose (central state CS10).
         ("POST", ["_state_store", "hostile"]) => state::hostile(a, req),
+        // The pairing codes held, and one planted as a hostile registry would
+        // (the onboarding spec, R-ONB-14).
+        (_, ["_pairing_codes"]) if get => pairing_codes::seen(a),
+        ("POST", ["_pairing_codes", device]) => pairing_codes::plant(a, req, device),
         // The rings kept (the Telegram spec, D7).
         (_, ["_rings"]) if get => rings::seen(a),
         // The chat as the test plays the person (`chat.rs`).
@@ -378,6 +384,8 @@ fn users_route(a: &App, req: &mut Req, m: &str, user: &str, rest: &[&str]) -> Re
         // A new machine's ask of the person's hosts to open a pairing, and its poll.
         ("POST", ["pairing_request"]) => pairing_requests::create(a, req),
         (_, ["pairing_request"]) if get => pairing_requests::show(a, req),
+        // The opener's sealed code for the person's other machines (R-ONB-14).
+        ("POST", ["pairing", "codes"]) => pairing_codes::relay(a, req),
         ("POST", ["pairing"]) => pairings::open(a, req),
         (_, ["pairing"]) if get => pairings::read(a, req),
         ("DELETE", ["pairing"]) => pairings::destroy(a, req, &pairings::latest(a, req)),

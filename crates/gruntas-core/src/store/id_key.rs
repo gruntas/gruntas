@@ -113,6 +113,13 @@ impl IdKey {
         RecordId(self.mac(RETRACTION_TAG, &[answer, &by.0]))
     }
 
+    /// The announcement that `device` joined the person's chain
+    /// (onboarding R-ONB-32): one per device, from the device alone, so
+    /// the registry, which cannot check it, holds it write-once.
+    pub fn machine_added(&self, device: &DeviceId) -> RecordId {
+        RecordId(self.mac(Kind::MachineAdded.byte(), &[&device.0]))
+    }
+
     /// A daemon's head (D8), by its device.
     pub fn head(&self, device: &DeviceId) -> RecordId {
         RecordId(self.mac(Kind::Head.byte(), &[&device.0]))

@@ -78,6 +78,9 @@ pub struct Flags {
     /// `-p`: run the turn in the host daemon.
     #[cfg(feature = "harness")]
     pub daemon: bool,
+    /// `enrol --stdio`: way A's enrolment over stdin and stdout.
+    #[cfg(feature = "harness")]
+    pub stdio: bool,
     /// `trust`: list every trusted directory, or forget one.
     #[cfg(feature = "harness")]
     pub list: bool,
@@ -174,6 +177,12 @@ pub struct Flags {
     /// `!command`) — never the key itself as an argument.
     #[cfg(feature = "harness")]
     pub key_stdin: bool,
+    /// `setup`: the pairing code, one line on stdin.
+    #[cfg(feature = "harness")]
+    pub code_stdin: bool,
+    /// `setup`: leave the harnesses' plugins as they are.
+    #[cfg(feature = "harness")]
+    pub no_plugins: bool,
     #[cfg(feature = "harness")]
     pub key_ref: String,
     /// `relay serve`: where it listens, whom it trusts, and the origin
@@ -452,6 +461,8 @@ impl Flags {
                     #[cfg(feature = "harness")]
                     "daemon" => &mut self.daemon,
                     #[cfg(feature = "harness")]
+                    "stdio" => &mut self.stdio,
+                    #[cfg(feature = "harness")]
                     "list" => &mut self.list,
                     #[cfg(feature = "harness")]
                     "revoke" => &mut self.revoke,
@@ -479,6 +490,10 @@ impl Flags {
                     "sign-out-vendor" => &mut self.sign_out_vendor,
                     #[cfg(feature = "harness")]
                     "key-stdin" => &mut self.key_stdin,
+                    #[cfg(feature = "harness")]
+                    "code-stdin" => &mut self.code_stdin,
+                    #[cfg(feature = "harness")]
+                    "no-plugins" => &mut self.no_plugins,
                     #[cfg(feature = "harness")]
                     "no-sandbox" => &mut self.no_sandbox,
                     #[cfg(feature = "harness")]

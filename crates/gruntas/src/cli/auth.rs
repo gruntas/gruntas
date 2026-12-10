@@ -137,6 +137,28 @@ fn login_in_browser(ctx: &mut Ctx) -> Result<(), Error> {
 /// stored, so a caller acts with the key just minted even where
 /// GRUNTAS_TOKEN would shadow it.
 pub(super) fn browser_login(ctx: &mut Ctx, action: gruntas_api::LoginAction) -> Result<(String, Login), Error> {
+    let (client, auth, page) = start_authorization(ctx, action)?;
+    let opened = !ctx.f.no_browser && !headless(ctx) && open_browser(&page);
+    super::journey::record(super::journey::Event::Link);
+    // stderr: the code and the page are what a person needs during the
+    // command, while stdout stays the one document a program parses.
+    let colour = output::colour_for(ctx.io.err_tty, ctx.io.env);
+    let notice = output::authorizing(&Authorization { code: auth.code.clone(), page, opened }, ctx.format, colour);
+    let _ = write!(ctx.io.stderr, "{notice}");
+
+    let granted = await_authorization(&client, &auth)?;
+    store_granted(ctx, granted)
+}
+
+/// Opens a browser login for this machine, `action` saying what it is for:
+/// the keyless client its key is collected with, the authorization (its slug
+/// a secret of this machine's), and the page a person approves it on.
+pub(super) fn start_authorization(ctx: &Ctx, action: gruntas_api::LoginAction) -> Result<(Client, CliAuthorization, String), Error> {
+    start_authorization_within(ctx, action, None)
+}
+
+/// `start_authorization`, the call given up after `limit` when there is one.
+pub(super) fn start_authorization_within(ctx: &Ctx, action: gruntas_api::LoginAction, limit: Option<std::time::Duration>) -> Result<(Client, CliAuthorization, String), Error> {
     if in_ci(ctx) && !ctx.f.no_browser {
         return Err(fail(
             "no_one_to_approve",
@@ -146,7 +168,11 @@ pub(super) fn browser_login(ctx: &mut Ctx, action: gruntas_api::LoginAction) -> 
     }
     // Keyless whatever the environment holds: the endpoint exists for a
     // machine with no key.
-    let client = Client::new(&gruntas_api::base_url_for(ctx.f.dev, ctx.io.env), "");
+    let client = keyless(ctx);
+    let client = match limit {
+        Some(limit) => client.keyless_within(limit),
+        None => client,
+    };
     // Named, so the approval page asks about this machine rather than "this
     // machine", and the key it mints is named after it.
     let auth = client.start_cli_authorization(action, &super::machine::name(ctx)).map_err(|mut e| {
@@ -159,14 +185,50 @@ pub(super) fn browser_login(ctx: &mut Ctx, action: gruntas_api::LoginAction) -> 
         e
     })?;
     let page = browsable_url(&auth.verification_url, client.insecure())?;
-    let opened = !ctx.f.no_browser && !headless(ctx) && open_browser(&page);
-    // stderr: the code and the page are what a person needs during the
-    // command, while stdout stays the one document a program parses.
-    let colour = output::colour_for(ctx.io.err_tty, ctx.io.env);
-    let notice = output::authorizing(&Authorization { code: auth.code.clone(), page, opened }, ctx.format, colour);
-    let _ = write!(ctx.io.stderr, "{notice}");
+    Ok((client, auth, page))
+}
 
-    let granted = await_authorization(&client, &auth)?;
+/// The keyless client a browser login is opened and collected with.
+pub(super) fn keyless(ctx: &Ctx) -> Client {
+    Client::new(&gruntas_api::base_url_for(ctx.f.dev, ctx.io.env), "")
+}
+
+/// Reads `auth` back now, then at the pace `LoginPoll` keeps (the
+/// registry's interval and Retry-After, inside its clamped window), for at
+/// most `cap` — each read itself given up when `cap` runs out: the approved
+/// authorization, `None` when nobody has answered yet, or why there will be
+/// no key (denied, expired, spent). A zero `cap` reads nothing.
+#[cfg(feature = "harness")]
+pub(super) fn collect_authorization(client: &Client, auth: &CliAuthorization, cap: std::time::Duration) -> Result<Option<CliAuthorization>, Error> {
+    if cap.is_zero() {
+        return Ok(None);
+    }
+    let _waited = super::journey::waiting();
+    let end = Instant::now() + cap;
+    let mut poll = LoginPoll::new(auth, Instant::now(), jiff::Timestamp::now());
+    loop {
+        let left = end.saturating_duration_since(Instant::now());
+        let read = client.keyless_within(left.max(std::time::Duration::from_millis(100))).read_cli_authorization_once(poll.slug());
+        if let Some(answer) = poll.answer(read) {
+            return answer.map(Some);
+        }
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            match poll.next(Instant::now()) {
+                Next::Sleep(wait) => std::thread::sleep(wait.min(left)),
+                Next::Read => break,
+                Next::Done(answer) => return answer.map(Some),
+            }
+        }
+    }
+}
+
+/// An approved login's key, stored as `gruntas login` stores one. Returns
+/// the key itself beside what was stored.
+pub(super) fn store_granted(ctx: &Ctx, granted: CliAuthorization) -> Result<(String, Login), Error> {
     let id = Identity {
         key_id: granted.key_id.clone(),
         workspace: granted.workspace.clone(),
@@ -197,6 +259,7 @@ pub(super) fn browser_login(ctx: &mut Ctx, action: gruntas_api::LoginAction) -> 
 /// Polls until somebody answers or the window closes, at the pace and on
 /// the terms `LoginPoll` keeps; here is only the sleeping and the reading.
 fn await_authorization(client: &Client, auth: &CliAuthorization) -> Result<CliAuthorization, Error> {
+    let _waited = super::journey::waiting();
     let mut poll = LoginPoll::new(auth, Instant::now(), jiff::Timestamp::now());
     loop {
         match poll.next(Instant::now()) {
@@ -241,6 +304,7 @@ pub(super) fn open_browser(target: &str) -> bool {
     };
     match cmd.arg(target).spawn() {
         Ok(mut child) => {
+            super::journey::record(super::journey::Event::Browser);
             std::thread::spawn(move || child.wait());
             true
         }

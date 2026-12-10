@@ -190,7 +190,7 @@ pub fn signed_device(s: &mut SyncStore, req: &Req, caller: &Caller, body: &[u8])
 /// (Api::Sync#refuse_key_without_an_active_device).
 pub fn key_device(s: &SyncStore, caller: &Caller) -> Result<String, Resp> {
     let Some(bound) = s.bindings.get(&caller.key) else {
-        return Err(error(403, "key_has_no_device", "this key speaks for no device yet — set sync up with `gruntas sync init`, or join with `gruntas sync join`", None));
+        return Err(error(403, "key_has_no_device", "this key speaks for no device yet — run `gruntas` on this machine to set sync up or join your devices", None));
     };
     match s.people.get(&caller.person).and_then(|p| p.device(bound)) {
         Some(d) if d.active() => Ok(bound.clone()),
@@ -263,7 +263,8 @@ pub fn presence(app: &App, req: &mut Req) -> Resp {
         // The commands waiting for the host ride along (R-HOST-4).
         let commands = crate::commands::waiting(&s.sync, &device, now);
         let requests = crate::pairing_requests::waiting(&s.sync, &who.person, now);
-        Ok(Resp::json(200, &Json::map([("presence", answer), ("pairing_requests", requests), ("commands", commands)])))
+        let codes = crate::pairing_codes::waiting(&s.sync, &device, now);
+        Ok(Resp::json(200, &Json::map([("presence", answer), ("pairing_requests", requests), ("commands", commands), ("pairing_codes", codes)])))
     };
     run().unwrap_or_else(|r| r)
 }
@@ -323,7 +324,7 @@ pub fn presences_seen(app: &App) -> Resp {
 }
 
 pub fn no_device_list() -> Resp {
-    error(409, "no_device_list", "you have no device list yet — set sync up with `gruntas sync init`", None)
+    error(409, "no_device_list", "you have no device list yet — set sync up with `gruntas`", None)
 }
 
 fn read_body(req: &mut Req) -> Result<Vec<u8>, Resp> {
@@ -441,9 +442,9 @@ pub fn create(app: &App, req: &mut Req, start_over: bool) -> Resp {
         let who = caller_of(&s.sync, req)?;
         burst(&mut s.sync, &caller(req), "device_list_inits", now)?;
         let p = Post { start_over, ..post(&body)? };
-        let first = p.entries.first().ok_or_else(|| refused("sync init posts the list's first entry, adding the device setting sync up"))?;
+        let first = p.entries.first().ok_or_else(|| refused("`gruntas` posts the list's first entry, adding the device setting sync up"))?;
         let e = Entry::decode(&first.bytes).map_err(|e| refused(&e.0))?;
-        let device = e.subjects.iter().find(|s| s.kind == Kind::Device).filter(|_| e.seq == 0).ok_or_else(|| refused("sync init posts the list's first entry, adding the device setting sync up"))?;
+        let device = e.subjects.iter().find(|s| s.kind == Kind::Device).filter(|_| e.seq == 0).ok_or_else(|| refused("`gruntas` posts the list's first entry, adding the device setting sync up"))?;
         let (signer, at, signature) = signature_headers(req)?;
         let fingerprint = device.id().to_string();
         check_signature(&mut s.sync, req, &signer, &at, &signature, &device.signing.0, &body)?;
@@ -520,7 +521,7 @@ fn append(s: &mut SyncStore, caller: &Caller, p: Post, signer: Option<String>, i
     let mut spare = false;
     if init && !person.entries.is_empty() {
         if !p.start_over {
-            return Err(error(409, "chain_exists", "you already have a device list — add this machine from one of your devices with `gruntas sync join`, or start over with `gruntas sync init --start-over` if every device and the kit are lost", None));
+            return Err(error(409, "chain_exists", "you already have a device list — add this machine from one of your other machines with `gruntas machines add` there, or start over with `gruntas sync init --start-over` if every device and the kit are lost", None));
         }
         // A new chain, never a shorter one: the old devices are refused and
         // their keys revoked, but for the key doing it.

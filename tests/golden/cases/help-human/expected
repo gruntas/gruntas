@@ -189,7 +189,7 @@ gruntas push — Upload files, get a link for each
 Usage
   gruntas push <file...> [flags]
 
-The short form of `gruntas artifacts create`.
+Upload files.
 
 Run metadata — the pull request, the links, the references, the session — is
 recorded on a run, and a run belongs to a workspace, so it needs an API key.

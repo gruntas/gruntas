@@ -516,7 +516,7 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<Option<Handover>, 
         opts,
         wake: wake.clone(),
     }));
-    eprintln!("gruntas host {} listening on {} (pid {}, idle exit {})", state.borrow().opts.gruntas_version, socket.display(), std::process::id(), state.borrow().opts.idle.map_or("never".into(), |d| format!("{d:?}")));
+    eprintln!("gruntas server {} listening on {} (pid {}, idle exit {})", state.borrow().opts.gruntas_version, socket.display(), std::process::id(), state.borrow().opts.idle.map_or("never".into(), |d| format!("{d:?}")));
     // The TLS configuration every engine shares, built off the thread
     // before any turn needs it, and never on it: an engine made here takes
     // what `warm` built, or fails with why there is none.
@@ -549,7 +549,7 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<Option<Handover>, 
     }
     tokio::task::spawn_local(sweep(state.clone()));
     if let Some((listener, _)) = websocket {
-        eprintln!("gruntas host WebSocket listening on ws://{}", listener.local_addr().map_err(|e| e.to_string())?);
+        eprintln!("gruntas server WebSocket listening on ws://{}", listener.local_addr().map_err(|e| e.to_string())?);
         tokio::task::spawn_local(super::ws::accept(listener, state.clone()));
     }
     let accepting = {

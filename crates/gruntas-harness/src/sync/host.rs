@@ -302,7 +302,7 @@ fn take(o: &Options) -> Result<(SessionKeys, Writer, Held), String> {
         None => o.api.acquire_lease(id, &o.device.to_string(), o.ttl, &o.env).map_err(|e| if e.code() == "sync_machine_limit" { over_limit(&e) } else { format!("{NOT_GRANTED} ({}): {}", e.code(), e.fix()) })?,
     };
     if lease.relay_ticket.is_empty() {
-        return Err("the registry issued no host ticket: this device has no signing key on record — pair it again with `gruntas sync join`".into());
+        return Err("the registry issued no host ticket: this device has no signing key on record — pair it again by running `gruntas` on it".into());
     }
     let (keys, wrapped) = rotate_if_behind(o, keys, wrapped, &index, &lease.token)?;
     let writer = Writer::take_up(o.api.clone(), keys.clone(), id, wrapped, index, lease.fence)?.with_images(o.sessions.join(id));
