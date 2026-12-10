@@ -223,6 +223,8 @@ pub struct Candidate {
 pub struct Teammate {
     /// The owner, as the people list names them: "Maya".
     pub owner: String,
+    /// The owner's user id, whose device list holds the machine's key.
+    pub user: String,
     /// The workspace whose people list and clusters it is reached by, and
     /// what the workspace is called.
     pub workspace: String,

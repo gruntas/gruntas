@@ -731,6 +731,7 @@ mod cl04 {
 
     struct World {
         _registry: gruntas_devregistry::Running,
+        url: String,
         ws: String,
         maya: Who,
         dana: Who,
@@ -747,7 +748,12 @@ mod cl04 {
 
     /// A person with one machine, `machine`, on the stand-in at `url`.
     fn person(url: &str, root: &std::path::Path, name: &'static str, machine: &str) -> Who {
-        let (device, signing) = (DeviceKey::generate(), SigningKey::generate());
+        // Kept in its home as gruntas keeps a device's keys, so what reads
+        // them there (`fleet::Registry`) finds them.
+        let home = root.join(format!("{name}-{machine}"));
+        std::fs::create_dir_all(&home).unwrap();
+        let store = gruntas_client::keystore::Keystore::new(&home);
+        let (device, signing) = (store.device_key().unwrap(), store.signing_key().unwrap());
         let subject = Subject { kind: Kind::Device, name: machine.into(), os: "linux".into(), device: device.public(), signing: signing.public() };
         let (chain, start) = Chain::start(subject, &signing, None, T).unwrap();
         let own = SigningKey::from_secret(&*signing.secret_bytes()).unwrap();
@@ -755,8 +761,6 @@ mod cl04 {
         let entries = start.entries.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect();
         api.init_device_list(&ListPost { entries, links: Vec::new(), wraps: vec![(device.id().to_string(), hex(&start.newest.wrap_to(&device.public()).unwrap()))], start_over: false }).unwrap();
         let key = api.verify_key().unwrap();
-        let home = root.join(format!("{name}-{machine}"));
-        std::fs::create_dir_all(&home).unwrap();
         Who { chain, keys: UserKeys::new(start.newest, []).unwrap(), user: key.user_id, name, email: key.email, d: Device { api, device, signing, home } }
     }
 
@@ -790,7 +794,7 @@ mod cl04 {
         sharing.save(&maya.d.home).unwrap();
         let sessions = maya.d.home.join("sessions");
         std::fs::create_dir_all(&sessions).unwrap();
-        World { _registry: registry, ws, maya, dana, eve, sessions, root }
+        World { _registry: registry, url, ws, maya, dana, eve, sessions, root }
     }
 
     fn instance(name: &str, kind: &str) -> AnnouncedInstance {
@@ -1186,6 +1190,77 @@ mod cl04 {
         assert_eq!(sweep(&withheld, before, &desk_now(stale_at + 600)).len(), 1);
         assert_eq!(*stopped.borrow(), vec![session]);
     }
+
+    /// CL05: Dana's `gruntas_delegate` with `host: "cluster:default"`, as
+    /// her machine's fleet reads the stand-in: Maya's desk's copy for its
+    /// teammates opened, placement picking the desk, and the task sent to
+    /// it over the link between their devices, sealed to the desk and
+    /// answered by it.
+    #[test]
+    fn cl05_gruntas_delegate_with_host_cluster_default_places_on_a_teammates_machine_on_the_stand_in()
+     {
+        use gruntas_client::host_command::RunTask;
+        use gruntas_client::presence::{AnnouncedRepository, Announcement, Capacity, ClusterRef, Slots, Teammates};
+        use gruntas_client::protocol::ModelRef;
+        use gruntas_harness::sync::announce::Announcer;
+        use gruntas_harness::sync::fleet::Registry;
+        use gruntas_harness::sync::placement::{choose_with, Ask, Fleet, HostPin, Pick};
+        use gruntas_harness::sync::team;
+
+        let w = world("cl05-delegate");
+        let now = jiff::Timestamp::now().as_second() as u64;
+        // The desk's copy for its teammates in its default cluster, sealed
+        // to the devices of the people in it with Maya: Dana's laptop.
+        let l = w.list();
+        let clusters = vec![ClusterRef { workspace: w.ws.clone(), cluster: "default".into() }];
+        let to = team::recipients(&w.maya.d.api, &l, &w.maya.chain.root(), &clusters);
+        assert_eq!(to.iter().map(|d| d.id()).collect::<Vec<_>>(), vec![w.dana.d.device.id()], "sealed to Dana's laptop alone");
+        let capacity = Capacity { cores: 8, load_1m: 0.5, free_memory: 16 << 30, build_slots: Slots { in_use: 0, total: 4 }, agent_slots: Slots { in_use: 0, total: 4 } };
+        let offer = Teammates { owner: hex(&w.maya.chain.root()), clusters, shareable: vec!["work-api".into()], slots: Slots { in_use: 0, total: 2 }, spend: Vec::new(), people_list_at: now };
+        let copy = Announcement { device: w.maya.d.device.id().to_string(), name: "desk".into(), os: "linux".into(), version: "dev".into(), online_since_ms: 0, instances: vec![instance("work-api", "claude")], directories: Vec::new(), sessions: Vec::new(), capacity: Some(capacity), repositories: vec![AnnouncedRepository { directory: String::new(), origin: "github.com/acme/app".into() }], accepting: true, not_accepting_reason: None, steer: None, form: None, capabilities: Vec::new(), assistant_record: 0, teammates: Some(offer) };
+        team::publish(&w.maya.d.api, &w.ws, &copy, &w.maya.d.device.id(), &w.maya.d.signing, &to, 60).unwrap();
+
+        // Dana's fleet, as her daemon builds it, with her home's keys and
+        // pinned people list.
+        let d = &w.dana;
+        let signer = SigningKey::from_secret(&*d.d.signing.secret_bytes()).unwrap();
+        let api = Client::new(&w.url, "krowk_sk_cl04dana#laptop").signed_by(DeviceSigner::new(d.d.device.id(), signer).shared());
+        let f = Registry::new(Announcer { api: std::sync::Arc::new(api), keys: UserKeys::new(d.keys.newest().clone(), []).unwrap(), chain: d.chain.clone(), device: d.d.device.id() }).with_home(d.d.home.clone());
+        let (t, machines) = f.team(&w.root);
+        assert_eq!(machines.iter().map(|m| (m.announcement.name.as_str(), m.teammate.as_ref().map(|t| t.user.as_str()))).collect::<Vec<_>>(), vec![("desk", Some(w.maya.user.as_str()))]);
+        let model = ModelRef { instance: "anthropic".into(), model: MODEL.into() };
+        let pin = HostPin::parse("cluster:default").unwrap();
+        let ask = Ask { origin: "github.com/acme/app", clone_url: "https://github.com/acme/app.git", model: &model, host: Some(&pin) };
+        let choice = choose_with(&machines, &ask, &t).unwrap();
+        let Some(Pick::There(i)) = choice.picks.first() else { panic!("{choice:?}") };
+        assert_eq!(machines[*i].announcement.name, "desk");
+
+        // Sent over the link while the desk answers it, as its presence
+        // refresh is delivered it.
+        let job = JobRef { session: "s".into(), transport: "job-1".into(), key: "00".repeat(32) };
+        let task = RunTask { origin: "github.com/acme/app".into(), model, job, budget: Default::default(), requested_by: d.d.device.id().to_string(), sending_session: None, permission_mode: None, not_after_ms: WAIT };
+        let answer = std::thread::scope(|s| {
+            let sent = s.spawn(|| f.send_teammate_run(&machines[*i], &task, Duration::from_secs(20)));
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            let delivered = loop {
+                let presence = e2e::seal_to_person(&w.maya.keys, 1, Label::Presence, b"cl05", b"{}").unwrap();
+                if let Some(c) = w.maya.d.api.put_presence(&presence, 30).unwrap().commands.into_iter().find(|c| !c.workspace.is_empty()) {
+                    break c;
+                }
+                assert!(std::time::Instant::now() < deadline, "the desk was never delivered Dana's task");
+                std::thread::sleep(Duration::from_millis(50));
+            };
+            assert_eq!((delivered.workspace.as_str(), delivered.user.as_str()), (w.ws.as_str(), w.dana.user.as_str()));
+            let given = w.answer(&delivered, &desk_now(T + 100), &Mutex::default(), &nobody).expect("the desk answers");
+            let opened = sent.join().unwrap().unwrap().expect("Dana's laptop reads the answer");
+            assert_eq!(opened, given, "the answer Dana opens is the one the desk gave");
+            opened
+        });
+        // Admitted on the shared account; the desk does not host a
+        // teammate's session yet (CL04), and says so.
+        assert_eq!(code(&answer), teammates::PENDING, "{answer:?}");
+        assert!(message(&answer).contains("work-api"), "{answer:?}");
+    }
 }
 
 /// CL05 — Place work on teammates' machines with `--on cluster:`. The
@@ -1228,7 +1303,7 @@ mod cl05 {
     fn theirs(name: &str, owner: &str, ws: &str, clusters: &[&str]) -> Candidate {
         let mut a = announcement(name, "work-api");
         a.teammates = Some(Teammates { owner: "aa".repeat(32), clusters: clusters.iter().map(|c| ClusterRef { workspace: ws.into(), cluster: (*c).into() }).collect(), shareable: vec!["work-api".into()], slots: Slots { in_use: 0, total: 2 }, spend: Vec::new(), people_list_at: NOW - DAY });
-        Candidate { announcement: a, online: true, here: false, placed_recently: 0, teammate: Some(Teammate { owner: owner.into(), workspace: ws.into(), workspace_name: "Acme".into(), counted: false }) }
+        Candidate { announcement: a, online: true, here: false, placed_recently: 0, teammate: Some(Teammate { owner: owner.into(), user: format!("user-{owner}"), workspace: ws.into(), workspace_name: "Acme".into(), counted: false }) }
     }
 
     fn team() -> Team {
@@ -1413,12 +1488,8 @@ mod cl05 {
         assert_eq!(HostPin::parse("cluster:acme/design").unwrap().written(), "cluster:acme/design");
     }
 
-    #[test]
-    #[ignore = "pending CL04: the stand-in delegation runs once a shared machine admits a teammate's task"]
-    fn cl05_gruntas_delegate_with_host_cluster_default_places_on_a_teammates_machine_on_the_stand_in()
-     {
-        unimplemented!("CL05, once CL04 lands");
-    }
+    // `cl05_gruntas_delegate_with_host_cluster_default_places_on_a_teammates_machine_on_the_stand_in`
+    // is in `cl04`, whose stand-in world of two people it uses.
 }
 
 /// CL06 — Show owners what teammates spent on their shared keys.

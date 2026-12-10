@@ -14,6 +14,7 @@ use gruntas_client::presence::{self, AnnouncedInstance, Announcement};
 use gruntas_client::protocol::ModelRef;
 use gruntas_client::session_record::{self, Signer};
 use gruntas_client::sync::store;
+use gruntas_client::teammate::{self, Request, SessionGrant, TeammateRun};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -60,6 +61,9 @@ pub struct Registry {
     /// This device's signing key: a job's session record is signed with it,
     /// as every session's is, or the registry refuses to make it.
     signing: Option<SigningKey>,
+    /// gruntas's home, whose people lists and keys reach teammates'
+    /// machines; none when there is no home directory.
+    home: Option<PathBuf>,
     /// The keys of each child session read, opened once.
     keys: Mutex<HashMap<String, SessionKeys>>,
 }
@@ -82,7 +86,7 @@ impl Registry {
             }
             (None, None) => Err("no model was named, and none is chosen for a task from here".to_string()),
         });
-        Registry { announcer, builds, agents, worktrees: gruntas_api::home::worktrees_root(&env), resolve, local: None, stop: None, signing: None, keys: Mutex::default() }
+        Registry { announcer, builds, agents, worktrees: gruntas_api::home::worktrees_root(&env), resolve, local: None, stop: None, signing: None, home: gruntas_api::home::dir(&gruntas_api::home::process_env).ok(), keys: Mutex::default() }
     }
 
     /// The pools this machine's capacity is read from, when the caller's
@@ -103,9 +107,28 @@ impl Registry {
         self
     }
 
+    /// gruntas's home other than the environment's.
+    pub fn with_home(mut self, home: PathBuf) -> Registry {
+        self.home = Some(home);
+        self
+    }
+
     pub fn with_stop(mut self, stop: Stop) -> Registry {
         self.stop = Some(stop);
         self
+    }
+
+    /// A session for a teammate's machine to host (R-CLU-14): the person's,
+    /// its key wrapped under their user key and signed by this device as a
+    /// bridge signs a session it makes.
+    fn grant(&self, signing: &SigningKey) -> Result<SessionGrant, String> {
+        let a = &self.announcer;
+        let id = gruntas_store::new_id();
+        let raw = crate::daemon::ws::uuid(&id);
+        let keys = SessionKeys::from(SessionKey::generate());
+        let wrapped = e2e::seal_session_keys(&keys, &raw, &a.keys, a.chain.generation()).map_err(|e| e.to_string())?;
+        let signature = session_record::sign(&raw, &wrapped, session_record::SEAL_USER, a.keys.newest(), signing).map_err(|e| e.to_string())?;
+        Ok(SessionGrant { session: id, key: e2e::hex(keys.current().as_bytes()), wrapped: e2e::hex(&wrapped), signature: e2e::hex(&signature) })
     }
 
     pub fn with_signing(mut self, signing: SigningKey) -> Registry {
@@ -192,8 +215,8 @@ impl Fleet for Registry {
 
     fn team(&self, cwd: &Path) -> (super::placement::Team, Vec<super::placement::Candidate>) {
         let a = &self.announcer;
-        let Ok(home) = gruntas_api::home::dir(&gruntas_api::home::process_env) else { return Default::default() };
-        super::team::team(&a.api, &a.chain, &a.keys, a.device, &home, cwd, false)
+        let Some(home) = self.home.as_deref() else { return Default::default() };
+        super::team::team(&a.api, &a.chain, &a.keys, a.device, home, cwd, false)
     }
 
     fn repository(&self, cwd: &Path) -> Option<(String, String)> {
@@ -266,6 +289,58 @@ impl Fleet for Registry {
                     return host_command::open_answer(&sealed, &id, &target, &a.device, &a.keys, &a.chain).map(Some);
                 }
                 _ => {}
+            }
+            if Instant::now() >= deadline {
+                return Ok(None);
+            }
+            std::thread::sleep(ANSWER_EVERY);
+        }
+    }
+
+    fn sends_to_teammates(&self) -> bool {
+        true
+    }
+
+    fn send_teammate_run(&self, to: &super::placement::Candidate, task: &RunTask, wait: Duration) -> Result<Option<HostAnswer>, String> {
+        let a = &self.announcer;
+        let name = &to.announcement.name;
+        let tm = to.teammate.as_ref().ok_or_else(|| format!("{name} is not a teammate's machine"))?;
+        let home = self.home.as_deref().ok_or("gruntas found no home directory: set HOME")?;
+        let store = gruntas_client::keystore::Keystore::new(home);
+        let (device_key, signing) = match (store.device_key(), store.signing_key()) {
+            (Ok(d), Ok(s)) => (d, s),
+            (Err(e), _) | (_, Err(e)) => return Err(format!("this machine's keys could not be read: {e}")),
+        };
+        // The machine's key from its owner's device list, held to the root
+        // the pinned people list has for them (`team::read` did the same).
+        let owner = super::people::member_chain(&a.api, &tm.workspace, &tm.user).ok_or_else(|| format!("{}'s device list could not be read", tm.owner))?;
+        let target = owner.devices().iter().find(|d| d.id().to_string().eq_ignore_ascii_case(&to.announcement.device)).cloned().ok_or_else(|| format!("{name} is not on {}'s device list", tm.owner))?;
+        // The harness of an instance it shares serving the model: the
+        // machine picks the instance, never the teammate (R-CLU-12).
+        let shared = to.announcement.teammates.as_ref().map_or(&[][..], |t| &t.shareable[..]);
+        let harness = to.announcement.instances.iter().find(|i| i.ready && shared.contains(&i.name) && i.models.contains(&task.model.model)).map(|i| i.kind.clone()).ok_or_else(|| format!("{name} shares no account serving {}", task.model.model))?;
+        let run = TeammateRun { workspace: tm.workspace.clone(), origin: task.origin.clone(), harness, model: task.model.model.clone(), job: task.job.clone(), budget: task.budget, not_after_ms: task.not_after_ms, grant: self.grant(&signing)? };
+        let id = command_id();
+        let sealed = teammate::seal_request(&Request::Run(Box::new(run)), &tm.workspace, &id, &a.device, &signing, &target.device)?;
+        let device = target.id().to_string();
+        let mut tries = 0;
+        loop {
+            match a.api.send_teammate_command(&tm.workspace, &device, &id, &sealed) {
+                Ok(_) => break,
+                Err(e) if e.status == 0 && tries < SEND_RETRIES => {
+                    tries += 1;
+                    std::thread::sleep(ANSWER_EVERY * tries);
+                }
+                Err(e) => return Err(format!("it could not be reached ({}): {}", e.code(), e.fix())),
+            }
+        }
+        let deadline = Instant::now() + wait;
+        loop {
+            if let Ok(s) = a.api.host_command(&device, &id)
+                && s.answered
+            {
+                let sealed = s.answer.ok_or_else(|| format!("{name} answered with nothing this gruntas reads"))?;
+                return teammate::open_answer(&sealed, &tm.workspace, &id, &target.id(), &device_key, &owner).map(Some);
             }
             if Instant::now() >= deadline {
                 return Ok(None);

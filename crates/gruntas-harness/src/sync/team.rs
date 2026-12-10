@@ -114,7 +114,7 @@ pub fn read(me: &Me, device_key: &DeviceKey, ws: &str, workspace_name: &str) -> 
                 continue;
             }
         }
-        let teammate = Teammate { owner: person.name.clone(), workspace: ws.to_string(), workspace_name: workspace_name.to_string(), counted: false };
+        let teammate = Teammate { owner: person.name.clone(), user: p.user.clone(), workspace: ws.to_string(), workspace_name: workspace_name.to_string(), counted: false };
         machines.push(Candidate { announcement: a, online: p.online, here: false, placed_recently: 0, teammate: Some(teammate) });
     }
     Ok(Read { list: Some(l), machines, unopened })
