@@ -5,7 +5,7 @@
 Gruntas is a coding agent orchestrator: it runs the agents you already use across every machine and account you have, as one pool, on the plans you already pay for.
 
 <a href="https://github.com/gruntas/gruntas/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/gruntas/gruntas?color=1a1a19"></a>
-<a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-1a1a19"></a>
+<a href="#license"><img alt="MIT or Apache-2.0" src="https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-1a1a19"></a>
 
 ---
 
@@ -74,7 +74,7 @@ A repository's own hooks and MCP servers run only once you trust it (`gruntas tr
 
 ## Pricing
 
-The CLI is free and MIT. Sync and publishing have a Free plan; Pro is $150/year or $15/month, and Business is $490/year or $49/month per workspace: [gruntas.com/pricing](https://gruntas.com/pricing).
+The CLI is free and open source: MIT or Apache-2.0. Sync and publishing have a Free plan; Pro is $150/year or $15/month, and Business is $490/year or $49/month per workspace: [gruntas.com/pricing](https://gruntas.com/pricing).
 
 ## Versions
 
@@ -84,4 +84,9 @@ Building from source: [development docs](https://gruntas.com/docs#development).
 
 ## License
 
-MIT
+At your option, either of:
+
+- the [MIT License](LICENSE-MIT)
+- the [Apache License, Version 2.0](LICENSE-APACHE)
+
+Unless you say otherwise, a contribution you submit is licensed under both, without any additional terms. The Gruntas name and logo are not covered by either: see [TRADEMARKS.md](TRADEMARKS.md).

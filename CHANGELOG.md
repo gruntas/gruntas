@@ -19,6 +19,14 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Changed
+
+- **gruntas is now MIT OR Apache-2.0, at your option.** Everything that was
+  MIT stays MIT: you can keep using it on exactly those terms. Apache-2.0 is a
+  second choice beside it, with an explicit patent grant, for anyone whose
+  legal team prefers it. `LICENSE` is now `LICENSE-MIT` and `LICENSE-APACHE`,
+  and `TRADEMARKS.md` says how the Gruntas name may be used by a fork.
+
 ## [2026.12.12] - 2026-12-10
 
 **One install line or one pasted prompt, one browser confirmation, no

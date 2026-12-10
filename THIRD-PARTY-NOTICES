@@ -1,6 +1,6 @@
 THIRD-PARTY NOTICES
 
-gruntas is MIT-licensed (see LICENSE). This file names the work of others gruntas's
+gruntas is licensed under MIT OR Apache-2.0 (see LICENSE-MIT and LICENSE-APACHE). This file names the work of others gruntas's
 source draws on beyond its declared Cargo dependencies, whose own licenses ship
 with them, and the npm packages the carried pi extension inlines.
 

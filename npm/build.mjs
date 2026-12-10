@@ -160,7 +160,7 @@ for (const platform of PLATFORMS) {
         description: "gruntas CLI + MCP binaries for " + platform.os + " " + platform.cpu + ".",
         homepage: "https://gruntas.com",
         repository: { type: "git", url: "git+https://github.com/gruntas/gruntas.git" },
-        license: "MIT",
+        license: "MIT OR Apache-2.0",
         os: [platform.os],
         cpu: [platform.cpu],
         preferUnplugged: true,
@@ -179,7 +179,7 @@ for (const platform of PLATFORMS) {
       "Do not install this directly. Install [`@gruntas/cli`](https://www.npmjs.com/package/@gruntas/cli)\n" +
       "or [`@gruntas/mcp`](https://www.npmjs.com/package/@gruntas/mcp) and npm will pick the\n" +
       "one that matches the machine.\n\n" +
-      "MIT.\n",
+      "MIT OR Apache-2.0.\n",
   );
 
   published.push({ name: platform.npm, dir });
