@@ -788,6 +788,8 @@ struct TurnPlan {
     env: Vec<(String, String)>,
     /// What a fenced session is kept out of.
     fence: Option<Vec<PathBuf>>,
+    /// A teammate's session (`TurnContext::foreign`).
+    foreign: bool,
     backend_session: Option<String>,
     budget: Budget,
     evidence: Option<Evidence>,
@@ -1367,7 +1369,9 @@ impl Shared {
         // kept from the owner's git credentials too (the clusters spec's
         // sandbox decision, `sync::teammates::sandbox`).
         #[cfg(unix)]
-        let teammates = session_id.is_some_and(|id| crate::sync::teammates::hosted(&self.cfg.sessions_dir, id).is_some());
+        let hosted = session_id.and_then(|id| crate::sync::teammates::hosted(&self.cfg.sessions_dir, id));
+        #[cfg(unix)]
+        let teammates = hosted.is_some();
         #[cfg(not(unix))]
         let teammates = false;
         let fence = match past.fenced || (session_id.is_none() && begin.fenced) || teammates {
@@ -1379,7 +1383,7 @@ impl Shared {
                 let env = |k: &str| if k == "HOME" { user.clone() } else { gruntas_api::home::process_env(k) };
                 #[cfg(unix)]
                 if teammates {
-                    Some(crate::sync::teammates::sandbox(&home, self.cfg.permissions.home.as_deref(), &env, &crate::sync::teammates::reach(&cwd)))
+                    Some(crate::sync::teammates::sandbox(&home, self.cfg.permissions.home.as_deref(), &env, &hosted.map(|h| h.reach).unwrap_or_default()))
                 } else {
                     Some(crate::launch::hidden(&home, &env))
                 }
@@ -1407,7 +1411,9 @@ impl Shared {
         // else a trusted repository's, else the global config's.
         let session_rollover = rollover.or(past.rollover);
         let rollover = session_rollover.or(policy.loaded.rollover).unwrap_or(registry.rollover);
-        let mut compat = compat::Compat::load(&self.cfg.permissions, &cwd);
+        // A teammate's session starts no MCP server: one runs outside the
+        // sandbox, as the owner, with the owner's logins.
+        let mut compat = if teammates { compat::Compat { skills: compat::Compat::load(&self.cfg.permissions, &cwd).skills, ..Default::default() } } else { compat::Compat::load(&self.cfg.permissions, &cwd) };
         policy.read_dirs = compat.skills.iter().map(|k| k.dir.clone()).collect();
         let (log, events) = match opened {
             Some(opened) => opened,
@@ -1472,6 +1478,7 @@ impl Shared {
             cwd,
             env: self.cfg.session.env.clone(),
             fence,
+            foreign: teammates,
             backend_session,
             budget,
             evidence,
@@ -1577,6 +1584,7 @@ impl Shared {
             cwd: plan.cwd.clone(),
             env: plan.env.clone(),
             fence: plan.fence.clone(),
+            foreign: plan.foreign,
             session_dir,
             permission_mode: plan.permission_mode,
             effort: plan.effort,
@@ -1628,6 +1636,19 @@ impl Shared {
             let spent = crate::budget::Spend { usage: tally.usage, known_usd: tally.cost, unpriced: if tally.unpriced { [format!("{}/{}", model.instance, model.model)].into() } else { Default::default() } };
             let home = self.cfg.sessions_dir.parent().unwrap_or(&self.cfg.sessions_dir);
             crate::sync::teammates::turn_ended(home, &self.cfg.sessions_dir, &session_id, &spent);
+        }
+        // Nothing of a teammate's outlives their turn: its agents and
+        // background commands would run on unslotted, past a revocation's
+        // sweep (R-CLU-15, R-SUB-7), so its backend goes with it.
+        // Let go of off the turn's way, once its registration is gone.
+        if plan.foreign && next.is_none() {
+            let gone = self.backends.lock().unwrap_or_else(|e| e.into_inner()).remove(&session_id);
+            if let Some(b) = gone {
+                tokio::spawn(async move {
+                    b.engine.shutdown().await;
+                    b.children.settle().await;
+                });
+            }
         }
         // An early offer is remembered once its turn is logged, so a log
         // that failed leaves no decline behind for an offer never made.

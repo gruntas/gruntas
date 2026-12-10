@@ -83,6 +83,11 @@ pub struct Hosted {
     pub workspace: String,
     /// The shareable instance the session runs on.
     pub instance: String,
+    /// What the session must still reach (`reach`), read when its worktree
+    /// was made, before anything of the teammate's ran in it: a worktree
+    /// they have written to is not asked where it is.
+    #[serde(default)]
+    pub reach: Vec<std::path::PathBuf>,
 }
 
 impl Hosted {
@@ -104,7 +109,7 @@ pub fn hosted(sessions: &Path, session: &str) -> Option<Hosted> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         Err(_) => Vec::new(),
     };
-    Some(serde_json::from_slice(&bytes).unwrap_or_else(|_| Hosted { teammate: String::new(), user: String::new(), name: "a teammate".into(), workspace: String::new(), instance: String::new() }))
+    Some(serde_json::from_slice(&bytes).unwrap_or_else(|_| Hosted { teammate: String::new(), user: String::new(), name: "a teammate".into(), workspace: String::new(), instance: String::new(), reach: Vec::new() }))
 }
 
 /// Writes `h` for `session`, all at once.
@@ -375,6 +380,26 @@ pub fn sandbox(gruntas_home: &Path, home: Option<&Path>, env: &dyn Fn(&str) -> S
         }
         more.extend(CREDENTIALS.iter().map(|c| h.join(c)));
     }
+    // In the clone's git directory, every other worktree's own directory.
+    // The rest git in the worktree reads and writes: its config is held to
+    // carrying no credential before a task starts (`config_credential`),
+    // and its objects are the clone's, shared.
+    for k in keep.iter().filter(|k| k.join("objects").is_dir()) {
+        for e in std::fs::read_dir(k.join("worktrees")).into_iter().flatten().flatten() {
+            if !keep.contains(&e.path()) {
+                more.push(e.path());
+            }
+        }
+    }
+    // Each under the home as the owner spells it too, where that is a link
+    // (`/home` → `/var/home`): a rule may be matched as either.
+    if let Some(h) = home {
+        let canon = h.canonicalize().unwrap_or_else(|_| h.to_path_buf());
+        if canon != h {
+            let lexical: Vec<std::path::PathBuf> = more.iter().filter_map(|p| p.strip_prefix(&canon).ok().map(|r| h.join(r))).collect();
+            more.extend(lexical);
+        }
+    }
     let agent = env("SSH_AUTH_SOCK");
     if Path::new(&agent).is_absolute() {
         more.push(agent.into());
@@ -410,15 +435,34 @@ fn home_but(dir: &Path, keep: &[std::path::PathBuf], out: &mut Vec<std::path::Pa
 }
 
 /// What a teammate's session at `cwd` must still reach: the top of its
-/// worktree, and the git directory it shares with the clone it was made
-/// from.
+/// worktree, the git directory it shares with the clone it was made from,
+/// and the worktree's own directory in it. Asked once, of the worktree the
+/// owner just made (`Hosted::reach`).
 pub fn reach(cwd: &Path) -> Vec<std::path::PathBuf> {
     let git = |args: &[&str]| {
         std::process::Command::new("git").arg("-C").arg(cwd).args(args).output().ok().filter(|o| o.status.success()).map(|o| std::path::PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
     };
-    let mut keep = vec![git(&["rev-parse", "--show-toplevel"]).unwrap_or_else(|| cwd.to_path_buf())];
-    keep.extend(git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]));
+    let canon = |p: std::path::PathBuf| p.canonicalize().unwrap_or(p);
+    let mut keep = vec![canon(git(&["rev-parse", "--show-toplevel"]).unwrap_or_else(|| cwd.to_path_buf()))];
+    keep.extend(git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).map(canon));
+    keep.extend(git(&["rev-parse", "--path-format=absolute", "--git-dir"]).map(canon));
+    keep.dedup();
     keep
+}
+
+/// What in the config of the clone at `common` (its git directory) is a
+/// credential a teammate's task could carry off: an extra header (a CI
+/// checkout's bearer token), or a login in a remote's web address. The
+/// config is hidden from the task (`sandbox`), but git in its worktree
+/// reads it all the same, so a clone holding one hosts no teammate.
+pub fn config_credential(common: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(common.join("config")).ok()?;
+    text.lines().map(str::trim).find_map(|l| {
+        let lower = l.to_ascii_lowercase();
+        let header = lower.starts_with("extraheader");
+        let login = ["http://", "https://"].iter().any(|s| lower.split(s).skip(1).any(|rest| rest.split('/').next().is_some_and(|host| host.contains('@'))));
+        (header || login).then(|| l.split('=').next().unwrap_or(l).trim().to_string())
+    })
 }
 
 /// Where a home keeps git's credentials and the keys it pushes with.
@@ -609,15 +653,16 @@ mod tests {
         };
         let worktree = home.join(".local/share/gruntas/worktrees/app-1");
         let (other, clone_git, aws) = (home.join(".local/share/gruntas/worktrees/app-2"), home.join("code/app/.git"), home.join(".aws"));
-        for d in [&worktree, &other, &clone_git, &home.join("code/app/src"), &aws, &home.join(".local/bin")] {
+        let (mine, theirs) = (clone_git.join("worktrees/app-1"), clone_git.join("worktrees/app-2"));
+        for d in [&worktree, &other, &clone_git.join("objects"), &mine, &theirs, &home.join("code/app/src"), &aws, &home.join(".local/bin")] {
             std::fs::create_dir_all(d).unwrap();
         }
-        let hidden = sandbox(&gruntas, Some(&home), &env, &[worktree.clone(), clone_git.clone()]);
+        let hidden = sandbox(&gruntas, Some(&home), &env, &[worktree.clone(), clone_git.clone(), mine.clone()]);
         let hides = |p: &std::path::Path| hidden.iter().any(|h| p.starts_with(h));
-        for h in [home.join(".gitconfig"), home.join(".git-credentials"), home.join(".ssh/id_ed25519"), home.join(".config/gh"), home.join(".gruntas"), gruntas.clone(), root.join("agent.sock"), aws.join("credentials"), other.join("src"), home.join("code/app/src"), home.join(".local/bin/tool")] {
+        for h in [home.join(".gitconfig"), home.join(".git-credentials"), home.join(".ssh/id_ed25519"), home.join(".config/gh"), home.join(".gruntas"), gruntas.clone(), root.join("agent.sock"), aws.join("credentials"), other.join("src"), home.join("code/app/src"), home.join(".local/bin/tool"), theirs.join("index")] {
             assert!(hides(&h), "{} is not hidden: {hidden:?}", h.display());
         }
-        for seen in [worktree.join("src/main.rs"), clone_git.join("objects")] {
+        for seen in [worktree.join("src/main.rs"), clone_git.join("objects"), mine.join("HEAD")] {
             assert!(!hides(&seen), "{} is hidden", seen.display());
         }
         // Each backend's own sandbox holds them: Claude Code's settings,
@@ -628,7 +673,21 @@ mod tests {
         assert!(claude["sandbox"]["filesystem"]["denyRead"].as_array().unwrap().iter().any(|p| p.as_str() == Some(&*creds)));
         assert!(claude["permissions"]["deny"].as_array().unwrap().iter().any(|p| p.as_str() == Some(&*format!("Read(/{creds})"))), "the file itself, not only what is under it");
         assert!(crate::launch::codex_profile(&hidden, true).join(" ").contains(&format!("{}\"=\"none\"", gruntas.display())));
+        // A clone whose config holds a login hosts no teammate.
+        std::fs::write(clone_git.join("config"), "[remote \"origin\"]\n\turl = git@github.com:acme/app.git\n").unwrap();
+        assert_eq!(config_credential(&clone_git), None);
+        std::fs::write(clone_git.join("config"), "[remote \"origin\"]\n\turl = https://x-access-token:ghs_1@github.com/acme/app\n").unwrap();
+        assert_eq!(config_credential(&clone_git).as_deref(), Some("url"));
+        std::fs::write(clone_git.join("config"), "[http \"https://github.com/\"]\n\textraheader = AUTHORIZATION: basic eA==\n").unwrap();
+        assert_eq!(config_credential(&clone_git).as_deref(), Some("extraheader"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_teammates_backend_inherits_no_credential_but_its_own_login() {
+        let vars = ["GH_TOKEN", "AWS_SECRET_ACCESS_KEY", "SSH_AUTH_SOCK", "DATABASE_URL", "OP_SESSION_acme", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "PATH", "HOME", "GRUNTAS_PORT_BASE"];
+        let gone = crate::launch::secret_env(vars.iter().map(|s| s.to_string()));
+        assert_eq!(gone, ["GH_TOKEN", "AWS_SECRET_ACCESS_KEY", "SSH_AUTH_SOCK", "DATABASE_URL", "OP_SESSION_acme"]);
     }
 
     #[test]
@@ -663,7 +722,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("gruntas-teammate-hosted-{}", std::process::id()));
         let id = "00000001-0000-7000-8000-000000000000";
         assert!(hosted(&root, id).is_none());
-        let h = Hosted { teammate: "ab".repeat(32), user: "u".into(), name: "Dana".into(), workspace: "w".into(), instance: "work-api".into() };
+        let h = Hosted { teammate: "ab".repeat(32), user: "u".into(), name: "Dana".into(), workspace: "w".into(), instance: "work-api".into(), reach: Vec::new() };
         host(&root, id, &h).unwrap();
         assert_eq!(hosted(&root, id), Some(h));
         // One that does not read is still a teammate's, whom no one reaches.

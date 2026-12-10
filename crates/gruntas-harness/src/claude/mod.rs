@@ -212,6 +212,11 @@ pub struct Launch {
     /// the process's settings, failing closed where Claude Code can't
     /// sandbox.
     pub fence: Option<Vec<std::path::PathBuf>>,
+    /// A teammate's session (`TurnContext::foreign`): the user's settings
+    /// only (`--setting-sources user`), so the repository's own hooks,
+    /// which run outside the sandbox, never load; and no credential
+    /// inherited from the environment.
+    pub foreign: bool,
 }
 
 /// The `--mcp-config` that injects gruntas's tools: one in-process (`sdk`)
@@ -251,6 +256,9 @@ pub fn args(l: &Launch, extra: &[String]) -> Vec<String> {
         None => SETTINGS.into(),
     };
     a.extend(["--settings".into(), settings]);
+    if l.foreign {
+        a.extend(["--setting-sources".into(), "user".into()]);
+    }
     a.extend(["--model".into(), l.model.clone()]);
     if let Some(r) = &l.resume {
         a.extend(["--resume".into(), r.clone()]);
@@ -620,6 +628,7 @@ impl Engine for ClaudeEngine {
                 disallowed: disallowed(&ctx.gate),
                 mcp: ctx.compat.mcp.servers().iter().map(|s| s.name.clone()).collect(),
                 fence: ctx.fence.clone(),
+                foreign: ctx.foreign,
             };
             let ask = Answers {
                 session_id: ctx.session_id.clone(),
@@ -664,7 +673,7 @@ impl Engine for ClaudeEngine {
                 // EnterPlanMode's plan). It is launched in one of two modes,
                 // and serves only a turn that wants the one it is in.
                 let mode_fits = p.mode.is_empty() || (want.plan == (p.mode == "plan") && !looser_than(&p.mode, ctx.permission_mode));
-                let fits = p.alive() && mode_fits && p.launch.plan == want.plan && p.launch.effort == want.effort && p.launch.disallowed == want.disallowed && p.launch.mcp == want.mcp && p.launch.fence == want.fence;
+                let fits = p.alive() && mode_fits && p.launch.plan == want.plan && p.launch.effort == want.effort && p.launch.disallowed == want.disallowed && p.launch.mcp == want.mcp && p.launch.fence == want.fence && p.launch.foreign == want.foreign;
                 let switched = fits && (p.launch.model == want.model || (p.set_model && p.set_model(&want.model, &ask).await));
                 if !switched && let Some(old) = slot.take() {
                     // Its agents, and a turn it began, go with it; the
@@ -1149,8 +1158,8 @@ impl Proc {
         for k in remove {
             cmd.env_remove(k);
         }
-        // A fenced session holds no credential the environment carries.
-        if launch.fence.is_some() {
+        // A teammate's session holds no credential the environment carries.
+        if launch.foreign {
             for k in crate::launch::secret_env(std::env::vars_os().filter_map(|(k, _)| k.into_string().ok())) {
                 cmd.env_remove(k);
             }
@@ -2076,7 +2085,7 @@ mod tests {
 
     #[test]
     fn r_back_1_the_process_is_launched_with_the_stream_json_protocol_and_gruntas_mcp_server() {
-        let l = Launch { model: "haiku".into(), resume: Some("cc-1".into()), effort: Some("high"), plan: false, disallowed: Vec::new(), mcp: Vec::new(), fence: None };
+        let l = Launch { model: "haiku".into(), resume: Some("cc-1".into()), effort: Some("high"), plan: false, disallowed: Vec::new(), mcp: Vec::new(), fence: None, foreign: false };
         let a = args(&l, &["--add-dir".into(), "/x".into()]);
         let s = a.join(" ");
         assert!(s.starts_with("-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --replay-user-messages --permission-prompt-tool stdio --mcp-config "), "{s}");
@@ -2087,6 +2096,10 @@ mod tests {
         assert_eq!(settings, json!({"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": false}));
         assert!(s.contains("--permission-mode default --add-dir"), "the mode is always named, so settings cannot loosen it: {s}");
         assert!(args(&Launch { plan: true, resume: None, effort: None, ..l.clone() }, &[]).join(" ").ends_with("--model haiku --permission-mode plan"));
+        // A teammate's session loads the user's settings only: no hook the
+        // repository names runs outside its sandbox.
+        assert!(args(&Launch { foreign: true, ..l.clone() }, &[]).join(" ").contains("--setting-sources user"));
+        assert!(!args(&l, &[]).join(" ").contains("--setting-sources"));
         // R-PERM-1: gruntas's deny rules reach what Claude Code allows by itself.
         let denied = args(&Launch { disallowed: vec!["Bash(rm:*)".into(), "Read(.env)".into()], ..l }, &[]).join(" ");
         assert!(denied.contains("--disallowedTools Bash(rm:*) Read(.env) --permission-mode default"), "{denied}");

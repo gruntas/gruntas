@@ -611,8 +611,15 @@ fn teammate_run(c: &Config, host: &str, admitted: &gruntas_client::teammate::Adm
     if now_ms() > run.not_after_ms {
         return tell(RunRefusal::BadJob.answer(format!("the task reached {host} after you stopped waiting for it, so it was not run — send it again")));
     }
+    // Where the task may reach, asked of the worktree just made, before
+    // anything of the teammate's runs in it; and a clone whose config
+    // holds a login, which git there would read, hosts none.
+    let reach = super::teammates::reach(&cwd);
+    if let Some(key) = reach.get(1).and_then(|common| super::teammates::config_credential(common)) {
+        return tell(HostAnswer::refused("host_refused", format!("the clone {} works from holds a credential in its git config ({key}), which a teammate's task would read — {host} runs teammates' tasks from a clone without one", directory.display())));
+    }
     let session = run.grant.session.to_ascii_lowercase();
-    let hosted = super::teammates::Hosted { teammate: gruntas_client::e2e::hex(&admitted.root), user: user.to_string(), name: admitted.name.clone(), workspace: run.workspace.clone(), instance: admitted.instance.clone() };
+    let hosted = super::teammates::Hosted { teammate: gruntas_client::e2e::hex(&admitted.root), user: user.to_string(), name: admitted.name.clone(), workspace: run.workspace.clone(), instance: admitted.instance.clone(), reach };
     let grant = gruntas_client::teammate::SessionGrant { session: session.clone(), ..run.grant.clone() };
     let begun = super::teammates::keep(&c.sessions, &hosted, &grant, signer).and_then(|()| {
         crate::log::SessionLog::create_as(&c.sessions, session.clone(), &cwd, &c.version, None, None, Some(Attendance::Unattended), None, true).map(|_| ()).map_err(|e| match e {

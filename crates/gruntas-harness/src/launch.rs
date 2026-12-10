@@ -372,19 +372,23 @@ pub fn claude_sandbox(hidden: &[PathBuf]) -> Value {
     })
 }
 
-/// The names among `vars` a fenced session's backend never inherits:
-/// what reads as a credential — a token, secret, password or key, git's
-/// and ssh's askpass and agent, git's config from the environment, and a
-/// cloud's credentials — so a session kept from the files holding them is
-/// kept from their copies in the environment too. The backend's own key,
-/// set for it, comes after.
+/// The names among `vars` a teammate's session's backend never inherits
+/// (`TurnContext::foreign`): what reads as a credential — a token, secret,
+/// password or key, a session of a password manager, a database's address,
+/// git's and ssh's askpass and agent, git's config from the environment,
+/// the desktop's bus, and a cloud's credentials — so a session kept from
+/// the files holding them is kept from their copies in the environment
+/// too. Left: the backend's own login (`ANTHROPIC_*`, `CLAUDE_CODE_*`,
+/// `OPENAI_*`, `CODEX_*`), which it runs on; the key an instance sets for
+/// it comes after.
 pub fn secret_env(vars: impl Iterator<Item = String>) -> Vec<String> {
-    const WORDS: [&str; 7] = ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "API_KEY", "_KEY"];
-    const PREFIXES: [&str; 8] = ["GIT_CONFIG", "GH_", "GITHUB_", "GITLAB_", "AWS_", "AZURE_", "GOOGLE_APPLICATION", "GRUNTAS_"];
-    const NAMES: [&str; 5] = ["GIT_ASKPASS", "SSH_ASKPASS", "SSH_AUTH_SOCK", "NETRC", "KUBECONFIG"];
+    const WORDS: [&str; 8] = ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "API_KEY", "_KEY", "_DSN"];
+    const PREFIXES: [&str; 9] = ["GIT_CONFIG", "GH_", "GITHUB_", "GITLAB_", "AWS_", "AZURE_", "GOOGLE_APPLICATION", "OP_SESSION_", "BW_SESSION"];
+    const NAMES: [&str; 7] = ["GIT_ASKPASS", "SSH_ASKPASS", "SSH_AUTH_SOCK", "NETRC", "KUBECONFIG", "DATABASE_URL", "DBUS_SESSION_BUS_ADDRESS"];
+    const BACKEND: [&str; 4] = ["ANTHROPIC_", "CLAUDE_CODE_", "OPENAI_", "CODEX_"];
     vars.filter(|k| {
         let u = k.to_ascii_uppercase();
-        WORDS.iter().any(|w| u.contains(w)) || PREFIXES.iter().any(|p| u.starts_with(p)) || NAMES.contains(&u.as_str())
+        !BACKEND.iter().any(|p| u.starts_with(p)) && (WORDS.iter().any(|w| u.contains(w)) || PREFIXES.iter().any(|p| u.starts_with(p)) || NAMES.contains(&u.as_str()))
     })
     .collect()
 }
