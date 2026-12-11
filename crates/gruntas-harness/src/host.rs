@@ -1383,7 +1383,8 @@ impl Shared {
                 let env = |k: &str| if k == "HOME" { user.clone() } else { gruntas_api::home::process_env(k) };
                 #[cfg(unix)]
                 if teammates {
-                    Some(crate::sync::teammates::sandbox(&home, self.cfg.permissions.home.as_deref(), &env, &hosted.map(|h| h.reach).unwrap_or_default()))
+                    let (reach, from) = hosted.map(|h| (h.reach, h.from)).unwrap_or_default();
+                    Some(crate::sync::teammates::sandbox(&home, self.cfg.permissions.home.as_deref(), &env, &reach, &from))
                 } else {
                     Some(crate::launch::hidden(&home, &env))
                 }

@@ -541,6 +541,9 @@ pub fn remove(root: &Path, key: &str, force: bool) -> Result<Removed, Refusal> {
     if l.missing {
         unregister(&l.common, &l.path)?;
         forget(&dir, &l.hex);
+        if let Some(root) = dir.parent() {
+            super::drop_apart(root, &l.common);
+        }
         return Ok(Removed { listed: l, snapshot: None, head });
     }
     let snapshot = match l.dirty {
@@ -550,6 +553,9 @@ pub fn remove(root: &Path, key: &str, force: bool) -> Result<Removed, Refusal> {
     let _ = read(git(&l.main)?.args(["worktree", "unlock"]).arg(&l.path), "worktree unlock");
     read(git(&l.main)?.args(["-c", "status.showUntrackedFiles=normal", "worktree", "remove", "--force", "--force"]).arg(&l.path), "worktree remove")?;
     forget(&dir, &l.hex);
+    if let Some(root) = dir.parent() {
+        super::drop_apart(root, &l.common);
+    }
     Ok(Removed { listed: l, snapshot, head })
 }
 
@@ -705,6 +711,7 @@ fn prune_repo(repo: &Repo, now: SystemTime, done: &mut Pruned) -> Result<(), Err
         return Ok(());
     };
     let _locked = lock(common)?;
+    let unregistered = done.registrations.len();
     // gruntas's own records whose directory is gone, and which no live
     // session holds: on its `gruntas/<hex>` branch, or locked by gruntas.
     for (hex, e) in ours(repo, &entries(common)?) {
@@ -757,6 +764,11 @@ fn prune_repo(repo: &Repo, now: SystemTime, done: &mut Pruned) -> Result<(), Err
             continue;
         }
         let _ = std::fs::remove_file(f.path());
+    }
+    // A repository of its own whose last worktree this prune cleared goes
+    // too: never one just made, whose first worktree is still to come.
+    if done.registrations.len() > unregistered && let Some(root) = repo.dir.parent() {
+        super::drop_apart(root, common);
     }
     Ok(())
 }

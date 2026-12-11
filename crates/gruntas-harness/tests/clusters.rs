@@ -946,7 +946,7 @@ mod cl04 {
         assert!(!format!("{:?}", task.grant).contains(&task.grant.key));
 
         // When the turn ends the owner's ledger has who and how much.
-        let hosted = Hosted { teammate: hex(&w.dana.chain.root()), user: w.dana.user.clone(), name: "dana".into(), workspace: w.ws.clone(), instance: admitted.instance.clone(), reach: Vec::new() };
+        let hosted = Hosted { teammate: hex(&w.dana.chain.root()), user: w.dana.user.clone(), name: "dana".into(), workspace: w.ws.clone(), instance: admitted.instance.clone(), reach: Vec::new(), from: Vec::new() };
         teammates::host(&w.sessions, &task.grant.session, &hosted).unwrap();
         let mut spend = gruntas_harness::budget::Spend { known_usd: 0.25, ..Default::default() };
         spend.usage.input_tokens = 1200;
@@ -1093,7 +1093,7 @@ mod cl04 {
         let now = desk_now(T + 100);
         let session = |n: u8| format!("0000000{n}-0000-7000-8000-000000000000");
         let (hers, lees, owners) = (session(1), session(2), session(3));
-        let hosted = |root: &[u8; 32], name: &str| Hosted { teammate: hex(root), user: String::new(), name: name.into(), workspace: w.ws.clone(), instance: "work-api".into(), reach: Vec::new() };
+        let hosted = |root: &[u8; 32], name: &str| Hosted { teammate: hex(root), user: String::new(), name: name.into(), workspace: w.ws.clone(), instance: "work-api".into(), reach: Vec::new(), from: Vec::new() };
         teammates::host(&w.sessions, &hers, &hosted(&w.dana.chain.root(), "dana")).unwrap();
         teammates::host(&w.sessions, &lees, &hosted(&[7; 32], "lee")).unwrap();
         let reached = RefCell::new(Vec::new());
@@ -1130,7 +1130,7 @@ mod cl04 {
      {
         let w = world("revoke");
         let session = "00000001-0000-7000-8000-000000000000".to_string();
-        teammates::host(&w.sessions, &session, &Hosted { teammate: hex(&w.dana.chain.root()), user: w.dana.user.clone(), name: "dana".into(), workspace: w.ws.clone(), instance: "work-api".into(), reach: Vec::new() }).unwrap();
+        teammates::host(&w.sessions, &session, &Hosted { teammate: hex(&w.dana.chain.root()), user: w.dana.user.clone(), name: "dana".into(), workspace: w.ws.clone(), instance: "work-api".into(), reach: Vec::new(), from: Vec::new() }).unwrap();
         let running = vec![(Turn { session: session.clone(), teammate: w.dana.chain.root(), name: "dana".into() }, w.dana.user.clone())];
         let stopped = RefCell::new(Vec::new());
         let interrupt = |s: &str| stopped.borrow_mut().push(s.to_string());
@@ -2018,7 +2018,7 @@ mod cl07 {
         // list. The desk starts no new turn of hers, and stops the running
         // one 10 minutes after it saw the removal (a test clock).
         let session = started(&unpinned).to_string();
-        teammates::host(&w.sessions, &session, &Hosted { teammate: hex(&w.dana.chain.root()), user: w.dana.user.clone(), name: "dana".into(), workspace: w.ws.clone(), instance: "work-api".into(), reach: Vec::new() }).unwrap();
+        teammates::host(&w.sessions, &session, &Hosted { teammate: hex(&w.dana.chain.root()), user: w.dana.user.clone(), name: "dana".into(), workspace: w.ws.clone(), instance: "work-api".into(), reach: Vec::new(), from: Vec::new() }).unwrap();
         let running = vec![(Turn { session: session.clone(), teammate: w.dana.chain.root(), name: "dana".into() }, w.dana.user.clone())];
         let stopped = std::cell::RefCell::new(Vec::new());
         let interrupt = |s: &str| stopped.borrow_mut().push(s.to_string());
@@ -2183,7 +2183,7 @@ mod cl07 {
         let before = w.desk_list().unwrap();
         // Dana's turn runs on the desk.
         let session = "00000001-0000-7000-8000-000000000000".to_string();
-        teammates::host(&w.sessions, &session, &Hosted { teammate: hex(&w.dana.chain.root()), user: w.dana.user.clone(), name: "dana".into(), workspace: w.ws.clone(), instance: "work-api".into(), reach: Vec::new() }).unwrap();
+        teammates::host(&w.sessions, &session, &Hosted { teammate: hex(&w.dana.chain.root()), user: w.dana.user.clone(), name: "dana".into(), workspace: w.ws.clone(), instance: "work-api".into(), reach: Vec::new(), from: Vec::new() }).unwrap();
         let running = vec![(Turn { session: session.clone(), teammate: w.dana.chain.root(), name: "dana".into() }, w.dana.user.clone())];
         let stopped = std::cell::RefCell::new(Vec::new());
         let interrupt = |s: &str| stopped.borrow_mut().push(s.to_string());

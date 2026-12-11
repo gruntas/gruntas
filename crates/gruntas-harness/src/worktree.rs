@@ -983,7 +983,73 @@ fn remove(wt: &Worktree, force: bool) -> Result<(), Error> {
     }
     read(c.arg(&wt.path), "worktree remove")?;
     manage::forget(wt.repo_dir(), &wt.hex);
-    read(git(&wt.main)?.args(["branch", "--quiet", "-D"]).arg(wt.branch()), "branch -D").map(drop)
+    let deleted = read(git(&wt.main)?.args(["branch", "--quiet", "-D"]).arg(wt.branch()), "branch -D").map(drop);
+    if let Some(root) = wt.repo_dir().parent() {
+        drop_apart(root, &wt.common);
+    }
+    deleted
+}
+
+/// Where repositories of their own (`apart`) are kept under the root.
+pub const APART: &str = "apart";
+
+/// A repository of its own for work that must reach nothing else of the
+/// repository `from` is in (a teammate's task, the clusters spec's sandbox
+/// decision): bare, at `<root>/apart/<16 hex>.git`, made without git's
+/// templates (no hook), holding exactly the objects reachable from `base`
+/// in `from`'s, copied as one pack — no alternates, no other ref, reflog or
+/// worktree of `from`'s — and its shallow boundary, when it has one. A
+/// worktree made from it (`create_at`) shares only these. It goes once no
+/// worktree of it is left (`drop_apart`). Blocking.
+pub fn apart(from: &Path, root: &Path, base: &str) -> Result<PathBuf, Error> {
+    let common = PathBuf::from(read(query(from)?.args(["rev-parse", "--path-format=absolute", "--git-common-dir"]), "rev-parse")?);
+    let format = read(query(from)?.args(["rev-parse", "--show-object-format"]), "rev-parse")?;
+    let dir = root.join(APART);
+    std::fs::create_dir_all(&dir).map_err(|e| Error::Failed(format!("create {}: {e}", dir.display())))?;
+    let at = std::iter::repeat_with(|| dir.join(format!("{}{}.git", random_hex(), random_hex()))).take(16).find(|p| !p.exists()).ok_or_else(|| Error::Failed(format!("no free name for a repository in {}", dir.display())))?;
+    read(git(&dir)?.args(["init", "--quiet", "--bare", "--template=", &format!("--object-format={format}")]).arg(&at), "init")?;
+    let gone = |e: Error| {
+        let _ = std::fs::remove_dir_all(&at);
+        e
+    };
+    let shallow = common.join("shallow");
+    if shallow.is_file() {
+        std::fs::copy(&shallow, at.join("shallow")).map_err(|e| gone(Error::Failed(format!("copy {}: {e}", shallow.display()))))?;
+    }
+    // `base`'s objects, piped from one repository's pack-objects to the
+    // other's index-pack: no copy of the pack is held in memory.
+    let copied = (|| {
+        let mut pack = git(from)?.args(["pack-objects", "--revs", "--stdout", "--quiet"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().map_err(|e| Error::Failed(format!("git pack-objects: {e}")))?;
+        {
+            use std::io::Write as _;
+            let mut stdin = pack.stdin.take().expect("piped");
+            stdin.write_all(format!("{base}\n").as_bytes()).map_err(|e| Error::Failed(format!("git pack-objects: {e}")))?;
+        }
+        let stdout = pack.stdout.take().expect("piped");
+        let index = git(&at)?.args(["index-pack", "--stdin", "--fix-thin"]).stdin(stdout).output().map_err(|e| Error::Failed(format!("git index-pack: {e}")))?;
+        let packed = pack.wait_with_output().map_err(|e| Error::Failed(format!("git pack-objects: {e}")))?;
+        if !packed.status.success() {
+            return Err(Error::Failed(format!("git pack-objects: {}", String::from_utf8_lossy(&packed.stderr).trim())));
+        }
+        if !index.status.success() {
+            return Err(Error::Failed(format!("git index-pack: {}", String::from_utf8_lossy(&index.stderr).trim())));
+        }
+        read(query(&at)?.args(["cat-file", "-e", &format!("{base}^{{commit}}")]), "cat-file").map(drop)
+    })();
+    copied.map_err(gone)?;
+    at.canonicalize().map_err(|e| gone(Error::Failed(format!("{}: {e}", at.display()))))
+}
+
+/// The repository of its own `common` is (`apart`) deleted, with its
+/// directory under `root`, once no worktree of it is left: nothing for
+/// any other repository.
+pub fn drop_apart(root: &Path, common: &Path) {
+    let (Ok(c), Ok(dir)) = (common.canonicalize(), root.join(APART).canonicalize()) else { return };
+    if c.parent() != Some(&dir) || std::fs::read_dir(c.join("worktrees")).is_ok_and(|mut w| w.next().is_some()) {
+        return;
+    }
+    let _ = std::fs::remove_dir_all(root.join(repo_id(&c)));
+    let _ = std::fs::remove_dir_all(&c);
 }
 
 /// The first 16 hex digits of the sha256 of `common`, the canonical common
