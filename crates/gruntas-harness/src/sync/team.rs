@@ -176,5 +176,21 @@ pub fn team(api: &Client, chain: &Chain, keys: &gruntas_client::user_key::UserKe
         }
         machines.extend(r.machines);
     }
+    limited(&mut t, &mut machines, key.machine_limit.as_ref());
     (t, machines)
+}
+
+/// The person's machine limit and 30-day set, as the registry's key
+/// self-check gives them, put where placement reads them (D17, R-CLU-18,
+/// R-CLU-23): the limit and how many machines count now, and which
+/// teammates' machines already count. A registry that does not say leaves
+/// both unset, and its lease is then the only fence.
+pub fn limited(t: &mut super::placement::Team, machines: &mut [Candidate], said: Option<&gruntas_api::MachineLimit>) {
+    let Some(m) = said else { return };
+    t.limit = m.limit.map(|n| (n, u32::try_from(m.counted.len()).unwrap_or(u32::MAX)));
+    for c in machines {
+        if let Some(tm) = c.teammate.as_mut() {
+            tm.counted = m.counts(&c.announcement.device);
+        }
+    }
 }

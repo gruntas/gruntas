@@ -1053,6 +1053,9 @@ struct Task {
     /// Placed on a teammate's machine: its owner, as the people list names
     /// them (R-CLU-21).
     owner: Mutex<Option<String>>,
+    /// Placed on a teammate's machine not yet in the person's 30-day set,
+    /// on a plan with a machine limit: that it now counts (R-CLU-23).
+    notice: Mutex<Option<String>>,
 }
 
 impl Task {
@@ -1163,6 +1166,14 @@ impl Placer {
     pub fn owner(&self, h: &Handle) -> Option<String> {
         let t = self.tasks.lock().unwrap_or_else(|e| e.into_inner()).get(&h.id).cloned()?;
         t.owner.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// What placing the task on a teammate's machine new to the person's
+    /// 30-day set says: `rig now counts as one of your 2 machines for 30
+    /// days.` (R-CLU-23); none otherwise. Taken: it is said once.
+    pub fn notice(&self, h: &Handle) -> Option<String> {
+        let t = self.tasks.lock().unwrap_or_else(|e| e.into_inner()).get(&h.id).cloned()?;
+        t.notice.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
     /// The caller no longer wants the task (its turn was interrupted): a
@@ -1332,6 +1343,7 @@ impl Placer {
                     }
                     if let Some(tm) = &all[i].teammate {
                         *task.owner.lock().unwrap_or_else(|e| e.into_inner()) = Some(tm.owner.clone());
+                        *task.notice.lock().unwrap_or_else(|e| e.into_inner()) = lines::counts(&name, team.limit.map(|(n, _)| n), tm.counted);
                     }
                     task.set(State::Running { machine: name.clone(), child: session_id.clone(), why: why.clone() });
                     if task.is_cancelled() {
@@ -1863,6 +1875,8 @@ mod tests {
         slow: Duration,
         /// Announcing every `.1` since `.0`: `seen` moves on each time.
         announcing: Option<(Instant, Duration)>,
+        /// What placing among teammates' machines reads, when it may.
+        team: Option<(Team, Vec<Candidate>)>,
     }
 
     struct Shared(Arc<Fake>);
@@ -1906,6 +1920,15 @@ mod tests {
         fn stop(&self, child: &str) -> Result<(), String> {
             self.0.stopped.lock().unwrap().push(child.to_string());
             Ok(())
+        }
+        fn team(&self, _: &std::path::Path) -> (Team, Vec<Candidate>) {
+            self.0.team.clone().unwrap_or_default()
+        }
+        fn sends_to_teammates(&self) -> bool {
+            self.0.team.is_some()
+        }
+        fn send_teammate_run(&self, to: &Candidate, task: &RunTask, wait: Duration) -> Result<Option<HostAnswer>, String> {
+            self.send_run(&to.announcement, task, wait)
         }
         fn send_run(&self, to: &Announcement, task: &RunTask, _: Duration) -> Result<Option<HostAnswer>, String> {
             std::thread::sleep(self.0.slow);
@@ -1983,6 +2006,29 @@ mod tests {
 
     fn placer(f: &Arc<Fake>) -> Arc<Placer> {
         Placer::with(Box::new(Shared(f.clone())), quick())
+    }
+
+    /// R-CLU-23: placed on a teammate's machine not yet in the person's
+    /// 30-day set, on a plan with a machine limit, the placer has the
+    /// notice that it now counts; one already in the set, or a plan without
+    /// a limit, has none.
+    #[test]
+    fn a_teammates_machine_new_to_the_30_day_set_says_it_now_counts() {
+        for (limit, counted, notice) in [(Some((2, 1)), false, Some("rig now counts as one of your 2 machines for 30 days.")), (Some((2, 2)), true, None), (None, false, None)] {
+            let mut f = Arc::try_unwrap(fleet(true, &[], &[("rig", vec![started()])])).ok().unwrap();
+            let mut rig = machine("rig", false);
+            rig.announcement.teammates = Some(gruntas_client::presence::Teammates { owner: "aa".repeat(32), clusters: vec![gruntas_client::presence::ClusterRef { workspace: "acme".into(), cluster: "default".into() }], shareable: vec!["anthropic".into()], slots: Slots { in_use: 0, total: 2 }, spend: Vec::new(), people_list_at: 1_000 });
+            rig.teammate = Some(Teammate { owner: "Maya".into(), user: "user-maya".into(), root: [0xaa; 32], device_seq: 0, workspace: "acme".into(), workspace_name: "Acme".into(), counted });
+            f.team = Some((Team { workspace: Some("acme".into()), limit, now: 1_000, ..Team::default() }, vec![rig]));
+            let f = Arc::new(f);
+            *f.events.lock().unwrap() = completed_child();
+            let p = placer(&f);
+            let h = p.start(spec(), Here::Caller);
+            let Ok(Progress::Running { machine, .. }) = p.placed(&h, Duration::from_secs(5)) else { panic!("not placed") };
+            assert_eq!((machine.as_str(), p.owner(&h).as_deref()), ("rig", Some("Maya")));
+            assert_eq!(p.notice(&h).as_deref(), notice, "{limit:?} counted {counted}");
+            assert_eq!(p.notice(&h), None, "said once");
+        }
     }
 
     /// D4: with room here, the task stays and the registry is never read.

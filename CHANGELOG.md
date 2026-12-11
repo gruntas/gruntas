@@ -19,6 +19,20 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Placement now knows your machine limit before it sends work to a
+  teammate's machine.** On a plan with a machine limit, a teammate's shared
+  machine that would go over it is skipped with the reason — `rig is over
+  your 2-machine limit — skipped. More machines: gruntas billing` — and the
+  work goes to your own machines instead, rather than being refused by the
+  registry after it was sent. Machines that already count toward your limit
+  are tried first. The first time work lands on a shared machine that
+  doesn't count yet, gruntas says so: `rig now counts as one of your 2
+  machines for 30 days.` A machine you name with `--on` is still sent the
+  work and refused `sync_machine_limit` if it's over. Needs a registry that
+  reports the limit; an older one leaves placement as before.
+
 ### Security
 
 - **A teammate's task on your shared machine can no longer read your
