@@ -996,7 +996,9 @@ pub fn machines<'a>(s: &'a SyncStore, person: &str, now: Timestamp) -> Vec<&'a c
 /// Whether `device` may start hosting a session of `person`'s (R-SYNC-11,
 /// D5, R-CLU-22): when fewer than the limit of their other machines hosted
 /// for them in the last 30 days, or it is among the limit's most recent.
-/// Held to the session owner's limit, never the host's. Refused
+/// Counted in the session owner's set, never the host's; the limit is the
+/// calling key's plan, as the stand-in knows no other (the registry takes
+/// the owner's). Refused
 /// `sync_machine_limit`, naming the plan, the limit and the other machines,
 /// most recent first.
 fn within_limit(s: &SyncStore, req: &Req, person: &str, device: &str, now: Timestamp) -> Result<(), Resp> {

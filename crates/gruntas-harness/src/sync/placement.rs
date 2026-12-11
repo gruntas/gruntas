@@ -1170,10 +1170,10 @@ impl Placer {
 
     /// What placing the task on a teammate's machine new to the person's
     /// 30-day set says: `rig now counts as one of your 2 machines for 30
-    /// days.` (R-CLU-23); none otherwise.
+    /// days.` (R-CLU-23); none otherwise. Taken: it is said once.
     pub fn notice(&self, h: &Handle) -> Option<String> {
         let t = self.tasks.lock().unwrap_or_else(|e| e.into_inner()).get(&h.id).cloned()?;
-        t.notice.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        t.notice.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
     /// The caller no longer wants the task (its turn was interrupted): a
@@ -2027,6 +2027,7 @@ mod tests {
             let Ok(Progress::Running { machine, .. }) = p.placed(&h, Duration::from_secs(5)) else { panic!("not placed") };
             assert_eq!((machine.as_str(), p.owner(&h).as_deref()), ("rig", Some("Maya")));
             assert_eq!(p.notice(&h).as_deref(), notice, "{limit:?} counted {counted}");
+            assert_eq!(p.notice(&h), None, "said once");
         }
     }
 

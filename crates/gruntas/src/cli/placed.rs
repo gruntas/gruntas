@@ -98,6 +98,9 @@ pub(super) fn run(ctx: &mut Ctx, prompt: &str, budget: Option<BudgetLimits>, mod
             None
         }
         Progress::Done(o) => {
+            if let Some(notice) = placer.notice(&h) {
+                let _ = writeln!(ctx.io.stderr, "{}", super::sync::printable(&notice));
+            }
             let _ = writeln!(ctx.io.stdout, "{}", told(&o));
             return Ok(());
         }
