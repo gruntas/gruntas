@@ -200,12 +200,10 @@ impl Joins {
             }
         };
         let Some(member) = members.into_iter().find(|m| !m.user_id.is_empty() && m.user_id == request.user) else { return Over::Done };
-        // Someone already on the list this machine pins is shown no code.
-        if let Ok(people::State::Pinned(l)) = people::read(&a.me(), &a.workspace)
-            && l.people().iter().any(|p| p.user == member.user_id)
-        {
-            return Over::Done;
-        }
+        // Someone already on the list is answered too, as `workspace invite`
+        // answers them: their code-holding device is handed the pin again (a
+        // new machine of theirs, a pin never kept). The registry delivers a
+        // request no more once a pairing has opened for it.
         let called = if member.name.is_empty() { member.email.clone() } else { member.name.clone() };
         let shown = |s: &str, max: usize| pairing_code::fits(s, max) && !s.starts_with('-');
         if !shown(&called, gruntas_client::pairing::MAX_NAME) || !shown(&member.email, MAX_EMAIL) || !shown(&a.workspace_name, gruntas_client::pairing::MAX_NAME) {

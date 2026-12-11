@@ -554,7 +554,9 @@ fn note(ctx: &Ctx, within: Option<std::time::Duration>) {
         return;
     }
     let Ok(h) = here_within(ctx, "gruntas server install", within) else { return };
-    let members = h.api.people_list(&h.ws).ok().map_or(0, |l| members(&l.entries));
+    // A list that could not be read says nothing: it is asked again later.
+    let Ok(list) = h.api.people_list(&h.ws) else { return };
+    let members = members(&list.entries);
     sharing.workspace = Some(sharing::Workspace { id: h.ws.clone(), name: h.ws_name.clone(), shared: members > 1 });
     let _ = save(&home, &sharing);
 }

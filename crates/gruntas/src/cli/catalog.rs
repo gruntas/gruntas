@@ -628,10 +628,7 @@ pub fn catalog(version: &str) -> Catalog {
     c.commands.push(Command {
         subcommands: vec![
             Command { args: vec![arg("email", "Their email, or a member's name — a new email is invited to the workspace first", true)], ..cmd("invite", "gruntas workspace invite <email | person>", "Give someone a code to join the people list (admins)") },
-            Command {
-                args: vec![arg("code", "The 8-character code an admin gave you, e.g. K7Q2-M9XD", true), arg("workspace", "Which workspace, when codes are open for you in several", false)],
-                ..cmd("join", "gruntas workspace join [--workspace <id>]", "Join the people list with the code an admin's gruntas shows (typed when asked, or on stdin)")
-            },
+            cmd("join", "gruntas workspace join [--workspace <id>]", "Join the people list with an admin's code"),
             cmd("people", "gruntas workspace [people]", "Members, admins, and who hasn't joined yet"),
             Command {
                 args: vec![arg("person", "Their name as `gruntas workspace people` shows it, or their user id", true), arg("on|off", "Make them an admin, or not", true)],
