@@ -843,6 +843,21 @@ mod tests {
         assert!(!denied(call("Edit", serde_json::json!({"file_path": "src/main.rs"}))));
         assert!(!denied(call("Grep", serde_json::json!({"pattern": "fn main"}))));
         assert!(!denied(call("Read", serde_json::json!({"file_path": m.home.join(".cargo/bin/cargo")}))));
+        // A `~`, which Claude Code takes from the home; a glob climbing out;
+        // any tool that names a path, not only the file tools.
+        assert!(denied(call("Read", serde_json::json!({"file_path": "~/.ssh/id_ed25519"}))));
+        assert!(denied(call("Glob", serde_json::json!({"pattern": "../../../../.ssh/*"}))));
+        assert!(denied(call("SomeNewTool", serde_json::json!({"path": m.home.join(".aws")}))));
+        // The toolchain is read, never written.
+        assert!(denied(call("Write", serde_json::json!({"file_path": m.home.join(".cargo/bin/cargo")}))));
+        assert!(!denied(call("Write", serde_json::json!({"file_path": "src/new.rs"}))));
+        // A dangling link the task made leads where a write through it lands.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(m.home.join(".cargo/config.toml"), m.worktree.join("x")).unwrap();
+            assert!(denied(call("Write", serde_json::json!({"file_path": "x"}))));
+            assert!(denied(call("Read", serde_json::json!({"file_path": "x"}))));
+        }
         // Codex: each hidden path `none`; the repository re-opened as a path
         // it writes, with everything in it read-only.
         let profile = crate::launch::codex_fence(&fence, &m.worktree, true).join(" ");
@@ -850,6 +865,7 @@ mod tests {
             assert!(profile.contains(&want), "{want} not in {profile}");
         }
         assert!(!profile.contains(".cargo/bin"), "a toolchain Codex could only write stays hidden: {profile}");
+        assert!(!profile.contains(&format!("\"{}\"=\"read\"", m.worktree.join("build.sh").display())), "the project is written whole where the mode writes: {profile}");
     }
 
     /// The allow list as Codex's own sandbox holds it, end to end: run
@@ -860,11 +876,21 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn codexs_sandbox_hides_what_is_made_mid_turn_and_runs_the_task() {
-        if std::process::Command::new("codex").arg("--version").output().is_err() {
-            eprintln!("codex is not installed: skipped");
+        let m = Machine::new("codex");
+        // Codex's own config kept out of it: a home of its own.
+        let codex_home = m.root.join("codex-home");
+        std::fs::create_dir_all(&codex_home).unwrap();
+        let codex = || {
+            let mut c = std::process::Command::new("codex");
+            c.env("CODEX_HOME", &codex_home).arg("sandbox");
+            c
+        };
+        // Where Codex or its sandbox can't run here (not installed, no user
+        // namespaces), there is nothing to hold it to.
+        if !codex().args(["--", "true"]).output().is_ok_and(|o| o.status.success()) {
+            eprintln!("codex's sandbox does not run here: skipped");
             return;
         }
-        let m = Machine::new("codex");
         std::fs::write(m.worktree.join("build.sh"), "printf 'built\\n' > out.txt && cat out.txt\n").unwrap();
         let fence = m.fence();
         // Made mid-turn, after the fence was drawn.
@@ -879,7 +905,7 @@ mod tests {
             next = next.join("config").display(),
             wts = m.wts.display()
         );
-        let out = std::process::Command::new("codex").arg("sandbox").args(crate::launch::codex_fence(&fence, &m.worktree, true)).args(["--", "sh", "-c", &script]).current_dir(&m.worktree).output().unwrap();
+        let out = codex().args(crate::launch::codex_fence(&fence, &m.worktree, true)).args(["--", "sh", "-c", &script]).current_dir(&m.worktree).output().unwrap();
         let said = String::from_utf8_lossy(&out.stdout);
         let lines: Vec<&str> = said.lines().collect();
         assert_eq!(lines[..5], ["built", "own-config", "config-read-only", "notes-hidden", "next-hidden"], "{said}{}", String::from_utf8_lossy(&out.stderr));
@@ -959,6 +985,13 @@ mod tests {
         }
         for p in [keep.clone(), link.join("wts/0123/app-1")] {
             assert!(fence.open.contains(&p), "{} is not read back: {fence:?}", p.display());
+        }
+        // Codex writes the project whole, whichever spelling the session's
+        // directory has.
+        std::fs::write(keep.join("main.rs"), "").unwrap();
+        for cwd in [keep.clone(), link.join("wts/0123/app-1")] {
+            let profile = crate::launch::codex_fence(&fence, &cwd, true).join(" ");
+            assert!(!profile.contains("main.rs"), "{profile}");
         }
         let _ = std::fs::remove_dir_all(&root);
     }

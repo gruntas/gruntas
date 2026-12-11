@@ -392,20 +392,32 @@ impl Fence {
         Fence { hidden, ..Fence::default() }
     }
 
-    /// Whether `path` (absolute) is within the fence: not under a hidden
-    /// path, or under one read back — as it is spelled, and as it leads,
-    /// every link followed (a path not there yet: its nearest existing
-    /// directory's), with its `..` taken as the kernel takes them and as a
-    /// tool that tidies the path first does — so a link inside the worktree
-    /// leads nowhere it could not go itself. What Claude Code's own file
-    /// tools are held to (`claude::fence_guard`), which run outside its
+    /// Whether `path` (absolute) is within the fence for reading: not under
+    /// a hidden path, or under one read back — as it is spelled, and as it
+    /// leads, every link followed, a dangling one to where a write through
+    /// it would land (`permissions::scope::real_path`), with its `..` taken
+    /// as the kernel takes them and as a tool that tidies the path first
+    /// does — so a link inside the worktree leads nowhere it could not go
+    /// itself. One that can't be resolved is out. What Claude Code's own
+    /// file tools are held to (`claude::fence_guard`), which run outside its
     /// sandbox.
     pub fn reaches(&self, path: &Path) -> bool {
-        use gruntas_api::home::{leads, lexical};
+        self.within(path, true)
+    }
+
+    /// `reaches`, for writing: the toolchain, read back read-only, is out.
+    pub fn writes(&self, path: &Path) -> bool {
+        self.within(path, false)
+    }
+
+    fn within(&self, path: &Path, read: bool) -> bool {
+        use gruntas_api::home::lexical;
         let tidy = lexical(path);
-        [lexical(&leads(path)), lexical(&leads(&tidy)), tidy].iter().all(|p| {
+        let resolved = |p: &Path| crate::permissions::scope::real_path(p, 0).ok().map(|r| lexical(&r));
+        let (Some(real), Some(real_tidy)) = (resolved(path), resolved(&tidy)) else { return false };
+        [real, real_tidy, tidy].iter().all(|p| {
             let under = |roots: &[PathBuf]| roots.iter().any(|r| p.starts_with(r) || r.canonicalize().is_ok_and(|c| p.starts_with(c)));
-            !under(&self.hidden) || under(&self.open) || under(&self.tools)
+            !under(&self.hidden) || under(&self.open) || (read && under(&self.tools))
         })
     }
 }
@@ -539,9 +551,13 @@ pub fn codex_fence(fence: &Fence, cwd: &Path, write: bool) -> Vec<String> {
     for p in &fence.hidden {
         put(p, "none", true);
     }
+    // Whether the project is in a path, by where both lead: the path read
+    // back may be spelled through a link the project's is not.
+    let real = |p: &Path| gruntas_api::home::lexical(&gruntas_api::home::leads(p));
+    let project_in = |p: &Path| cwd.starts_with(p) || real(cwd).starts_with(real(p));
     for p in &fence.open {
         put(p, "write", true);
-        if !(write && cwd.starts_with(p)) {
+        if !(write && project_in(p)) {
             for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
                 put(&e.path(), "read", false);
             }

@@ -891,43 +891,51 @@ const PASTE_GUARD: &str = "gruntas_paste_guard";
 /// The fence guard's callback id (`fence_guard`).
 const FENCE_GUARD: &str = "gruntas_fence_guard";
 
-/// The tools that read or write a path in Claude Code's own process,
-/// outside its sandbox.
-const FILE_TOOLS: &str = "Read|Write|Edit|MultiEdit|NotebookEdit|Glob|Grep|LS";
+/// The tools that write the path they name, in Claude Code's own process.
+const WRITE_TOOLS: [&str; 4] = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
 
 /// The hooks `initialize` registers: the paste guard and the tooling guard
 /// (`crate::tooling_guard`), before every Bash, `EnterWorktree` and `Agent`
 /// call; and, for a fence that reads anything back (a teammate's), the
-/// fence guard before every file tool's. A hook runs ahead of Claude
+/// fence guard before every tool's, whichever names a path. A hook runs ahead of Claude
 /// Code's own permission decision, so it sees the calls an allow rule in
 /// settings lets through without asking; and a deny rule could not do the
 /// fence guard's work, since it would win over the worktree's reads too.
 fn hooks(fence: Option<&crate::launch::Fence>) -> Value {
     let mut pre = vec![json!({"matcher": "Bash|EnterWorktree|Agent|Task", "hookCallbackIds": [PASTE_GUARD]})];
     if fence.is_some_and(|f| !f.open.is_empty() || !f.tools.is_empty()) {
-        pre.push(json!({"matcher": FILE_TOOLS, "hookCallbackIds": [FENCE_GUARD]}));
+        pre.push(json!({"matcher": "*", "hookCallbackIds": [FENCE_GUARD]}));
     }
     json!({"PreToolUse": pre})
 }
 
-/// The fence guard's answer to a file tool's `PreToolUse` (`input`, the
-/// hook's): a deny for any path the call names outside `fence`
-/// (`launch::Fence::reaches`) — its file, notebook or directory, and a
-/// glob's fixed start where it is absolute — each taken from `cwd` where
-/// relative; nothing where all are within.
+/// The fence guard's answer to a tool's `PreToolUse` (`input`, the
+/// hook's): a deny for any path the call names outside `fence` — its
+/// file, notebook or directory (`launch::Fence::reaches`; for a tool that
+/// writes it, `writes`, which leaves the toolchain out), and a glob's fixed
+/// start where it is absolute — each taken from `cwd` where relative; a
+/// path starting `~`, which Claude Code takes from the home, and a glob
+/// with a `..`, both refused whole; nothing where all are within.
 pub fn fence_guard(fence: &crate::launch::Fence, cwd: &std::path::Path, input: &Value) -> Value {
+    let refuse = |what: &str| crate::paste_guard::deny(&format!("{what} is outside what a teammate's task on this shared machine reaches: its own worktree and repository, and the toolchain"));
     let args = &input["tool_input"];
-    let at = |s: &str| cwd.join(s);
-    let mut paths: Vec<std::path::PathBuf> = ["file_path", "notebook_path", "path"].iter().filter_map(|k| args[k].as_str()).filter(|s| !s.is_empty()).map(at).collect();
-    if let Some(pattern) = args["pattern"].as_str().filter(|p| std::path::Path::new(p).is_absolute() && input["tool_name"] == "Glob") {
+    let tool = input["tool_name"].as_str().unwrap_or_default();
+    let named: Vec<&str> = ["file_path", "notebook_path", "path"].iter().filter_map(|k| args[k].as_str()).filter(|s| !s.is_empty()).collect();
+    let globs: Vec<&str> = ["pattern", "glob"].iter().filter(|k| **k != "pattern" || tool == "Glob").filter_map(|k| args[k].as_str()).collect();
+    if let Some(s) = named.iter().chain(&globs).find(|s| s.starts_with('~')) {
+        return refuse(s);
+    }
+    if let Some(g) = globs.iter().find(|g| std::path::Path::new(g).components().any(|c| c == std::path::Component::ParentDir)) {
+        return refuse(g);
+    }
+    let mut paths: Vec<std::path::PathBuf> = named.iter().map(|s| cwd.join(s)).collect();
+    if let Some(pattern) = args["pattern"].as_str().filter(|p| std::path::Path::new(p).is_absolute() && tool == "Glob") {
         let fixed: std::path::PathBuf = std::path::Path::new(pattern).components().take_while(|c| !c.as_os_str().to_string_lossy().contains(['*', '?', '[', '{'])).collect();
         paths.push(fixed);
     }
-    if paths.is_empty() {
-        paths.push(cwd.to_path_buf());
-    }
-    match paths.iter().find(|p| !fence.reaches(p)) {
-        Some(p) => crate::paste_guard::deny(&format!("{} is outside what a teammate's task on this shared machine reaches: its own worktree and repository, and the toolchain", p.display())),
+    let writes = WRITE_TOOLS.contains(&tool);
+    match paths.iter().find(|p| !if writes { fence.writes(p) } else { fence.reaches(p) }) {
+        Some(p) => refuse(&p.display().to_string()),
         None => json!({}),
     }
 }
