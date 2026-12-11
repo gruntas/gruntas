@@ -23,10 +23,47 @@ pub fn command(dir: &Path) -> std::io::Result<Command> {
     hooks.push(no_hooks()?);
     let mut c = Command::new("git");
     c.arg("-c").arg(hooks);
+    // Hooks a config names (`hook.<name>.command`), which git runs besides
+    // the hooks directory's: each event's switched off.
+    for event in HOOK_EVENTS {
+        c.arg("-c").arg(format!("hook.{event}.enabled=false"));
+    }
     c.args(["-c", "core.fsmonitor=false", "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false"]);
     c.current_dir(dir).stdin(Stdio::null());
     Ok(c)
 }
+
+/// Every event git runs hooks on (githooks(5)).
+const HOOK_EVENTS: [&str; 28] = [
+    "applypatch-msg",
+    "pre-applypatch",
+    "post-applypatch",
+    "pre-commit",
+    "pre-merge-commit",
+    "prepare-commit-msg",
+    "commit-msg",
+    "post-commit",
+    "pre-rebase",
+    "post-checkout",
+    "post-merge",
+    "pre-push",
+    "pre-receive",
+    "update",
+    "proc-receive",
+    "post-receive",
+    "post-update",
+    "reference-transaction",
+    "push-to-checkout",
+    "pre-auto-gc",
+    "post-rewrite",
+    "sendemail-validate",
+    "fsmonitor-watchman",
+    "p4-changelist",
+    "p4-prepare-changelist",
+    "p4-post-changelist",
+    "p4-pre-submit",
+    "post-index-change",
+];
 
 /// `command` for a call that only reads: no optional locks either, so a
 /// lookup never rewrites the index under a git the person is running.
@@ -34,6 +71,171 @@ pub fn query(dir: &Path) -> std::io::Result<Command> {
     let mut c = command(dir)?;
     c.arg("--no-optional-locks");
     Ok(c)
+}
+
+/// git in a repository another person's work could have written — a
+/// teammate's task's repository of its own, whose config, hooks, `.git`
+/// file and `commondir` the task could have set (the clusters spec's
+/// sandbox decision) — for a call that reads or changes refs and objects
+/// only, never a working tree's files (those through `Sealed`): its git
+/// directory `gitdir` (a worktree's own, or `common`) and `common` named,
+/// never found through a file the task could have written, and nothing its
+/// config could name run (`seal`). Run in `common`.
+pub fn foreign(gitdir: &Path, common: &Path) -> std::io::Result<Command> {
+    let mut c = command(common)?;
+    seal(&mut c);
+    c.env("GIT_DIR", gitdir).env("GIT_COMMON_DIR", common);
+    Ok(c)
+}
+
+/// What `foreign` and `Sealed` hold every call to: none of this process's
+/// `GIT_*` variables (an outer git's `GIT_CONFIG_PARAMETERS`,
+/// `GIT_EXTERNAL_DIFF`), no system or global config, nothing fetched — no
+/// transport at all, so no `core.sshCommand`, `remote.*.uploadpack` or
+/// `ext::` command — and no command a repository's config could name for
+/// what such a call does besides the hooks, fsmonitor and signing `command`
+/// switches off: an external diff, a pager or editor, a signature check, an
+/// automatic gc, a submodule recursed into. Filters and diff drivers, named
+/// freely, are not reachable by name: a call reading a working tree's
+/// files is `Sealed`'s, whose config has none.
+fn seal(c: &mut Command) {
+    for (k, _) in std::env::vars_os() {
+        if k.to_string_lossy().starts_with("GIT_") {
+            c.env_remove(k);
+        }
+    }
+    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    c.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", null).env("GIT_ATTR_NOSYSTEM", "1").env("GIT_NO_REPLACE_OBJECTS", "1");
+    c.env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "").env("GIT_TERMINAL_PROMPT", "0");
+    c.env("GIT_PAGER", "cat").env("GIT_EDITOR", ":").env("GIT_SEQUENCE_EDITOR", ":");
+    c.arg("-c").arg(format!("core.attributesFile={null}"));
+    c.args(["-c", "diff.external=", "-c", "log.showSignature=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "submodule.recurse=false", "-c", "core.splitIndex=false", "-c", "core.untrackedCache=false"]);
+}
+
+/// The working tree `top` of a repository another person's work could have
+/// written (`foreign`), seen through a git directory of gruntas's own:
+/// made under gruntas's home — out of a teammate's task's reach — with a
+/// config of gruntas's, holding only what git needs to read it (its format,
+/// and how the file system treats names and modes) from the repository's,
+/// and links to the repository's objects, refs and shallow boundary. So no
+/// filter, diff driver, hook, include or `core.worktree` of the
+/// repository's, nor its `info/attributes`, is read, whatever the task
+/// wrote, and while it writes; and no `.git` file or `commondir` leads git
+/// elsewhere. Its own git directory `gitdir` is read for HEAD and index
+/// alone; none (one git no longer knows) reads neither: name the revisions.
+/// Removed when dropped. For reading a working tree's files (`status`,
+/// `add` into a scratch index) and writing objects; refs are changed
+/// through `foreign`.
+#[derive(Debug)]
+pub struct Sealed {
+    view: PathBuf,
+    gitdir: Option<PathBuf>,
+    top: PathBuf,
+}
+
+impl Sealed {
+    /// The view of `common`'s working tree `top`, its own git directory
+    /// `gitdir`. An error when gruntas has no home to make it in.
+    pub fn new(common: &Path, gitdir: Option<&Path>, top: &Path) -> std::io::Result<Sealed> {
+        let home = crate::home::get().map_err(|e| std::io::Error::other(e.to_string()))?;
+        let dir = home.join(SEALED);
+        crate::home::make(&dir).map_err(std::io::Error::other)?;
+        let view = made(&dir, "view")?;
+        let sealed = Sealed { view, gitdir: gitdir.map(Path::to_path_buf), top: top.to_path_buf() };
+        sealed.fill(common)?;
+        Ok(sealed)
+    }
+
+    fn fill(&self, common: &Path) -> std::io::Result<()> {
+        let out = command(common)
+            .map(|mut c| {
+                seal(&mut c);
+                c.args(["config", "--no-includes", "-z", "--file"]).arg(common.join("config")).args(["--get-regexp", KEPT]);
+                c
+            })?
+            .output()?;
+        // 1 is no such key.
+        if !matches!(out.status.code(), Some(0 | 1)) {
+            return Err(std::io::Error::other(format!("git config: {}", String::from_utf8_lossy(&out.stderr).trim())));
+        }
+        let mut config = String::from("[core]\n\tbare = false\n");
+        let mut extensions = String::new();
+        let mut version = "0";
+        for entry in out.stdout.split(|b| *b == 0) {
+            let entry = String::from_utf8_lossy(entry);
+            let Some((key, value)) = entry.split_once('\n') else { continue };
+            let key = key.to_ascii_lowercase();
+            let value = value.trim().to_ascii_lowercase();
+            match key.strip_prefix("extensions.") {
+                Some(name) if matches!((name, value.as_str()), ("objectformat", "sha1" | "sha256") | ("refstorage", "files" | "reftable")) => {
+                    extensions.push_str(&format!("\t{name} = {value}\n"));
+                    version = "1";
+                }
+                Some(_) => {}
+                None if matches!(value.as_str(), "true" | "false") => {
+                    if let Some(name) = key.strip_prefix("core.") {
+                        config.push_str(&format!("\t{name} = {value}\n"));
+                    }
+                }
+                None => {}
+            }
+        }
+        config.push_str(&format!("\trepositoryformatversion = {version}\n"));
+        if !extensions.is_empty() {
+            config.push_str("[extensions]\n");
+            config.push_str(&extensions);
+        }
+        std::fs::write(self.view.join("config"), config)?;
+        // HEAD only for git to take this for a git directory: an unborn
+        // branch, as a worktree's own HEAD is read instead.
+        std::fs::write(self.view.join("HEAD"), "ref: refs/heads/gruntas-sealed\n")?;
+        for name in ["objects", "refs", "packed-refs", "shallow", "reftable"] {
+            link(&common.join(name), &self.view.join(name))?;
+        }
+        Ok(())
+    }
+
+    /// git in the working tree, sealed: for a call that writes objects or a
+    /// scratch index (`GIT_INDEX_FILE`), never a ref.
+    pub fn command(&self) -> std::io::Result<Command> {
+        let mut c = command(&self.top)?;
+        seal(&mut c);
+        c.env("GIT_DIR", self.gitdir.as_deref().unwrap_or(&self.view)).env("GIT_COMMON_DIR", &self.view).env("GIT_WORK_TREE", &self.top);
+        Ok(c)
+    }
+
+    /// `command` for a call that only reads.
+    pub fn query(&self) -> std::io::Result<Command> {
+        let mut c = self.command()?;
+        c.arg("--no-optional-locks");
+        Ok(c)
+    }
+}
+
+impl Drop for Sealed {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.view);
+    }
+}
+
+/// Where in gruntas's home `Sealed` makes its views.
+pub const SEALED: &str = "sealed";
+
+/// The keys of a repository's config `Sealed` keeps, when they hold a
+/// value it knows: booleans of `core`'s, and the two extensions that say
+/// how its objects and refs are stored.
+const KEPT: &str = r"^(core\.(filemode|symlinks|ignorecase|precomposeunicode)|extensions\.(objectformat|refstorage))$";
+
+/// A symlink at `at` to `to`, whether `to` is there yet or not.
+#[cfg(unix)]
+fn link(to: &Path, at: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(to, at)
+}
+
+/// Off unix a teammate's task is never hosted, so nothing is sealed.
+#[cfg(not(unix))]
+fn link(_to: &Path, _at: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::other("a sealed repository is made only on unix"))
 }
 
 /// A fallback made by this process, for when the home's will not do.
@@ -63,7 +265,7 @@ fn pick(home: Option<&Path>, tmp: &Path, fresh: &mut Option<PathBuf>) -> std::io
     if let Some(d) = fresh.as_ref().filter(|d| empty(d)) {
         return Ok(d.clone());
     }
-    let d = made(tmp)?;
+    let d = made(tmp, "gruntas-no-hooks")?;
     *fresh = Some(d.clone());
     Ok(d)
 }
@@ -89,22 +291,23 @@ fn empty(d: &Path) -> bool {
     crate::home::make(d).is_ok() && std::fs::read_dir(d).is_ok_and(|mut e| e.next().is_none())
 }
 
-/// A new `0700` directory in `tmp`, made by this call and no one else's:
-/// creating one that exists fails, and a new name is tried.
-fn made(tmp: &Path) -> std::io::Result<PathBuf> {
+/// A new `0700` directory in `tmp`, named from `prefix`, made by this call
+/// and no one else's: creating one that exists fails, and a new name is
+/// tried.
+fn made(tmp: &Path, prefix: &str) -> std::io::Result<PathBuf> {
     let mut b = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
     for attempt in 0..100u32 {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
-        let d = tmp.join(format!("gruntas-no-hooks-{}-{}", std::process::id(), nanos.wrapping_add(attempt.wrapping_mul(7919))));
+        let d = tmp.join(format!("{prefix}-{}-{}", std::process::id(), nanos.wrapping_add(attempt.wrapping_mul(7919))));
         match b.create(&d) {
             Ok(()) => return Ok(d),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
     }
-    Err(std::io::Error::other("could not make an empty directory for git's hooks"))
+    Err(std::io::Error::other(format!("could not make a directory in {}", tmp.display())))
 }
 
 #[cfg(test)]
