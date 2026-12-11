@@ -35,6 +35,7 @@ pub(crate) fn verify(_: &mut Ctx, _: &[String]) -> Result<(), Error> {
 #[cfg(feature = "harness")]
 mod full {
     use super::*;
+    use crate::termclean::cell;
     use gruntas_api::heads::{self, Seen};
     use gruntas_client::revision::{self, Head, Ledger, Refused};
     use serde_json::{json, Value};
@@ -43,8 +44,14 @@ mod full {
     /// their notes fit in a small fraction of it.
     const MAX_EXPORT: u64 = 64 << 20;
 
+    /// The most one revision's bytes are read back for: what the registry
+    /// says a revision weighs is not trusted to size a download.
+    const MAX_REVISION_BYTES: u64 = 1 << 30;
+
     fn refused(r: Refused) -> Error {
-        let mut e = fail("ledger_refused", format!("verification refused: {r}"));
+        // A reason's words can carry what the export said (a key id): folded
+        // to one terminal-safe row.
+        let mut e = fail("ledger_refused", format!("verification refused: {}", cell(&r.to_string())));
         e.body.insert("reason".into(), json!(r.code));
         if let Some(n) = r.n {
             e.body.insert("revision".into(), json!(n));
@@ -101,8 +108,11 @@ mod full {
             for r in &mut ledger.revisions {
                 let (Some(url), Some(md)) = (&r.url, &r.metadata) else { continue };
                 let n = md.byte_size;
-                let bytes = client.get_blob(url, n.saturating_add(1)).map_err(|e| {
-                    fail("revision_unreachable", format!("the bytes of {} could not be read, so the ledger is not verified: {} — {}", r.slug, e.code(), e.fix()))
+                if n > MAX_REVISION_BYTES {
+                    return Err(fail("revision_too_large", format!("{} says it is {n} bytes, more than the {} MiB verify reads back — check the signatures and chain alone with `gruntas history {} --json > ledger.json` then `gruntas verify --file ledger.json`", cell(&r.slug), MAX_REVISION_BYTES >> 20, cell(&r.slug))));
+                }
+                let bytes = client.get_blob(url, n + 1).map_err(|e| {
+                    fail("revision_unreachable", format!("the bytes of {} could not be read, so the ledger is not verified: {} — {}", cell(&r.slug), cell(&e.code()), cell(&e.fix())))
                 })?;
                 r.bytes = Some(bytes);
             }

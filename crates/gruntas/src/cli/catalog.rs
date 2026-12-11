@@ -158,8 +158,10 @@ refuses a ledger shorter than, or forking from, the highest head this machine
 has verified for the chain, which it keeps in gruntas's home.
 
 With `--file` it does the same for a saved export with no network, without the
-bytes. Exit codes: 0 verified; 4 refused, with the reason code (`bad_signature`,
-`head_older`, ...) in the output; 6 the registry or the bytes were unreachable.
+bytes. Ledger keys are the ones this release pins; the stand-in registry's only
+when --dev or GRUNTAS_API_URL points away from production. Exit codes: 0
+verified; 4 refused, with the reason code (`bad_signature`, `head_older`, ...)
+in the output; 6 the registry or the bytes were unreachable.
 ";
 
 const PUSH_ABOUT: &str = push_about!();
