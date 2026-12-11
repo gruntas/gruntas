@@ -151,7 +151,14 @@ pub(super) fn end_screen(ctx: &Ctx) -> Vec<String> {
         top.push("Running now".to_string());
         top.extend(now);
     }
-    let attention: Vec<String> = attention(ctx).into_iter().take(2).collect();
+    let mut attention: Vec<String> = attention(ctx).into_iter().take(2).collect();
+    // A workspace this person was invited to and hasn't joined, and this
+    // machine, private in a workspace of several, once (R-ONB-33, R-ONB-34).
+    #[cfg(unix)]
+    if signed_in {
+        attention.extend(super::people::invited_lines(ctx));
+        attention.extend(super::cluster::nudge_after_setup(ctx));
+    }
     if !attention.is_empty() {
         top.push(String::new());
         top.extend(attention);

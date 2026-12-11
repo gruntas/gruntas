@@ -428,7 +428,7 @@ pub(super) fn named(ctx: &mut Ctx, args: &[String], what: Named) -> Result<(), E
     }
     let h = here(ctx, &format!("gruntas {verb}"))?;
     check_cluster(&c).map_err(|why| fail("bad_argument", format!("{c:?} {why}")))?;
-    let list = h.people().ok_or_else(|| fail("people_list_unverified", format!("this device can't verify {}'s people list yet — an admin's device starts it, and a code from an admin pins it here: gruntas workspace join <code>", h.ws_name)))?;
+    let list = h.people().ok_or_else(|| fail("people_list_unverified", format!("this device can't verify {}'s people list yet — an admin's device starts it, and a code from an admin pins it here: gruntas workspace join", h.ws_name)))?;
     let me = h.me();
     if !list.is_admin(&me) {
         return Err(fail("not_admin", format!("only an admin of {} changes its clusters — ask one to run `gruntas {verb}`", h.ws_name)));
@@ -527,32 +527,26 @@ pub(super) fn teammate_slots(ctx: &mut Ctx, args: &[String]) -> Result<(), Error
     ctx.emit(&json!({"teammateSlots": cap, "agentSlots": agent_slots, "default": sharing.teammate_slots.is_none()}).to_string())
 }
 
-/// After `gruntas server install`, in a workspace with more than one
-/// member, once: whether to share this machine (R-CLU-11), no by default.
-pub(super) fn ask_at_install(ctx: &mut Ctx) {
-    if ctx.format != Format::Human || !super::chain::attended(ctx) {
-        return;
-    }
+/// After `gruntas server install` and on setup's end screen: whether this
+/// machine's workspace has more than one member, kept for `nudge`. Nothing
+/// is asked (the onboarding spec, R-ONB-33, D18): the machine stays private
+/// until `gruntas cluster join`.
+pub(super) fn note_workspace(ctx: &Ctx) {
     let Ok(home) = super::chain::home(ctx) else { return };
     let Ok(mut sharing) = Sharing::load(&home) else { return };
-    if sharing.asked || !sharing.private() {
+    if sharing.workspace.as_ref().is_some_and(|w| w.shared) || !sharing.private() {
         return;
     }
     let Ok(h) = here(ctx, "gruntas server install") else { return };
     let members = h.api.people_list(&h.ws).ok().map_or(0, |l| members(&l.entries));
     sharing.workspace = Some(sharing::Workspace { id: h.ws.clone(), name: h.ws_name.clone(), shared: members > 1 });
-    if members > 1 {
-        sharing.asked = true;
-        if matches!(super::chain::ask_key(ctx, &view::install_question(&h.ws_name), &[]).as_str(), "y" | "yes") {
-            let _ = save(&home, &sharing);
-            ctx.f.yes = true;
-            if let Err(e) = join(ctx, &[DEFAULT_CLUSTER.to_string()]) {
-                ctx.warn(&format!("{} — share it later: gruntas cluster join default", e.fix()));
-            }
-            return;
-        }
-    }
     let _ = save(&home, &sharing);
+}
+
+/// The end screen's `nudge`, the workspace noted first.
+pub(super) fn nudge_after_setup(ctx: &Ctx) -> Option<String> {
+    note_workspace(ctx);
+    nudge(ctx)
 }
 
 /// How many people a served list names, read without verifying: only to

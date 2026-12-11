@@ -548,7 +548,7 @@ pub fn join(me: &Me, code: PairingCode, ws: Option<&str>, timing: &Timing) -> Re
         [] => return Err(refused("no_invite", "no admin has a code open for you — ask an admin to run: gruntas workspace invite <you>")),
         many => {
             let names: Vec<_> = many.iter().map(|i| i.workspace.as_str()).collect();
-            return Err(refused("several_invites", format!("codes are open for you in {} — name one: gruntas workspace join <code> --workspace <id>", names.join(", "))));
+            return Err(refused("several_invites", format!("codes are open for you in {} — name one: gruntas workspace join --workspace <id>", names.join(", "))));
         }
     };
     let mine = me.chain.devices().iter().find(|d| d.id() == me.device).ok_or_else(|| refused("not_a_device", "this machine is not on your device list"))?;

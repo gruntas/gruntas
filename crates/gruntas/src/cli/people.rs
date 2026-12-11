@@ -93,6 +93,14 @@ pub(super) fn held(ctx: &Ctx, what: &str) -> Result<Held, Error> {
     })
 }
 
+/// What this machine's server answers a request to join with, as an
+/// admin's (R-ONB-34).
+pub(super) fn answering_admin(ctx: &Ctx) -> Result<gruntas_harness::sync::join_requests::Admin, Error> {
+    let h = held(ctx, "the server")?;
+    let (_, name) = h.role_and_name(&h.members()?);
+    Ok(gruntas_harness::sync::join_requests::Admin { api: h.client, chain: h.chain, keys: h.keys, epoch: h.epoch, device: h.device, signing: h.signing, user: h.user, name, home: h.home, workspace: h.workspace, workspace_name: h.workspace_name })
+}
+
 /// The member `who` names: an email, a name or a user id. An email that is
 /// not a member yet is invited first, as the dashboard's invite does.
 pub(super) fn member(h: &Held, members: &[Member], who: &str) -> Result<Member, Error> {
@@ -135,16 +143,105 @@ pub(super) fn invite(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     super::sessions::emit_data(ctx, json!({ "workspace": h.workspace, "user": m.user_id, "seq": list.head().seq }), summary)
 }
 
-/// `gruntas workspace join <code> [<workspace>]`: the invitee's side.
-pub(super) fn join(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
-    let (typed, ws) = match args {
-        [c] => (c, None),
-        [c, w] => (c, Some(w.as_str())),
-        _ => return Err(fail("bad_argument", "usage: gruntas workspace join <code> [<workspace>]")),
+/// What `gruntas workspace join` is refused with when a code comes as an
+/// argument (R-ONB-34): never one, so it stays out of shell history and
+/// process lists.
+pub(super) const CODE_NOT_AN_ARGUMENT: &str = "a code is never an argument — run gruntas workspace join and type it when asked, or pipe it in: echo <code> | gruntas workspace join";
+
+/// How long `gruntas workspace join` waits for an admin's machine to show
+/// a code: the pairing's ten minutes at a terminal, and at most 90 seconds
+/// off one (the onboarding spec, D14).
+fn code_wait(ctx: &Ctx) -> std::time::Duration {
+    let secs = if ctx.io.stdin_tty && ctx.io.err_tty { 10 * 60 } else { 90 };
+    std::time::Duration::from_secs(secs)
+}
+
+/// The code, typed at a prompt or one line on stdin: never an argument.
+fn typed_code(ctx: &Ctx) -> Result<PairingCode, Error> {
+    super::journey::record(super::journey::Event::Code);
+    let typed = if ctx.io.stdin_tty && ctx.io.err_tty {
+        gruntas_client::Zeroizing::new(inquire::Text::new("Code:").prompt().map_err(|_| fail("selection_cancelled", "no code was entered"))?)
+    } else {
+        // Room for the whole read up front, so no copy of the code is left
+        // behind by a reallocation; one line, and no more than a line's worth.
+        let mut line = gruntas_client::Zeroizing::new(String::with_capacity(257));
+        use std::io::{BufRead as _, Read as _};
+        let _ = std::io::stdin().lock().take(256).read_line(&mut line);
+        line
     };
-    let code = PairingCode::parse(typed).ok_or_else(|| fail("bad_argument", "a code is 8 letters and digits, like K7Q2-M9XD — check it with the admin who gave it"))?;
+    PairingCode::parse(&typed).ok_or_else(|| fail("bad_argument", "a code is 8 letters and digits, like K7Q2-M9XD — check it with the admin who gave it"))
+}
+
+/// The workspace to join: one with a code open for this person already (an
+/// admin ran `gruntas workspace invite`), else one they were invited to and
+/// hold no pin for, whose admins' machines are asked to show a code
+/// (R-ONB-34). Waits until a code is open, and says whom to ask.
+fn asked(ctx: &mut Ctx, h: &Held, ws: Option<&str>) -> Result<String, Error> {
+    let open: Vec<String> = h.client.invite_pairings()?.into_iter().map(|i| i.workspace).filter(|w| ws.is_none_or(|ws| ws == w)).collect();
+    if let [one] = open.as_slice() {
+        return Ok(one.clone());
+    }
+    if open.len() > 1 {
+        return Err(fail("several_invites", format!("codes are open for you in {} — name one: gruntas workspace join --workspace <id>", open.join(", "))));
+    }
+    let invited: Vec<_> = h.client.workspace_invitations()?.into_iter().filter(|i| ws.is_none_or(|ws| ws == i.workspace) && people::local_pin(&h.home, &i.workspace).is_none()).collect();
+    let inv = match invited.as_slice() {
+        [one] => one.clone(),
+        [] => return Err(fail("no_invite", "no workspace you haven't joined has invited you — ask an admin to invite you by email")),
+        many => {
+            let names: Vec<_> = many.iter().map(|i| i.workspace.as_str()).collect();
+            return Err(fail("several_invites", format!("you're invited to {} — name one: gruntas workspace join --workspace <id>", names.join(", "))));
+        }
+    };
+    h.client.request_to_join(&inv.workspace)?;
+    let _ = writeln!(ctx.io.stderr, "{}", join_line(&inv));
+    let _ = ctx.io.stderr.flush();
+    let deadline = std::time::Instant::now() + code_wait(ctx);
+    let _waited = super::journey::waiting();
+    loop {
+        if h.client.invite_pairings()?.iter().any(|i| i.workspace == inv.workspace) {
+            return Ok(inv.workspace);
+        }
+        if std::time::Instant::now() > deadline {
+            let who = if inv.admin.is_empty() { "an admin".to_string() } else { inv.admin.clone() };
+            return Err(fail("no_code_yet", format!("no machine of {who}'s has shown a code yet — run gruntas workspace join again once their gruntas is running, or ask them to run: gruntas workspace invite {}", h.email)));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
+/// What the invitee reads, on the end screen and while they wait
+/// (R-ONB-34).
+pub(super) fn join_line(inv: &gruntas_api::clusters::Invitation) -> String {
+    let ws = if inv.workspace_name.is_empty() { inv.workspace.as_str() } else { inv.workspace_name.as_str() };
+    let who = if inv.admin.is_empty() { "an admin" } else { inv.admin.as_str() };
+    format!("→ {ws}: ask {who} for the code their gruntas is showing, then: gruntas workspace join")
+}
+
+/// The end screen's lines for the workspaces this person was invited to and
+/// hasn't joined (R-ONB-34). Nothing when the registry does not answer.
+pub(super) fn invited_lines(ctx: &Ctx) -> Vec<String> {
+    let Ok(home) = super::chain::home(ctx) else { return Vec::new() };
+    let signed = keystore(ctx).ok().and_then(|store| {
+        let device = store.device().ok()??;
+        let signing = store.signing_key().ok()?;
+        Some(keyed_client(ctx, "the end screen").ok()?.signed_by(DeviceSigner::new(device.id(), signing).shared()))
+    });
+    let Some(client) = signed else { return Vec::new() };
+    client.workspace_invitations().unwrap_or_default().iter().filter(|i| people::local_pin(&home, &i.workspace).is_none()).map(join_line).collect()
+}
+
+/// `gruntas workspace join [--workspace <id>]`: the invitee's side, the
+/// code at a prompt or on stdin (R-CLU-2, R-ONB-34).
+pub(super) fn join(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
+    if !args.is_empty() {
+        return Err(fail("bad_argument", CODE_NOT_AN_ARGUMENT));
+    }
     let h = held(ctx, "`gruntas workspace join`")?;
-    let joined = people::join(&h.me(&h.email), code, ws, &Timing::default()).map_err(refusal)?;
+    let named = (!ctx.f.workspace.is_empty()).then(|| ctx.f.workspace.clone());
+    let ws = asked(ctx, &h, named.as_deref())?;
+    let code = typed_code(ctx)?;
+    let joined = people::join(&h.me(&h.email), code, Some(&ws), &Timing::default()).map_err(refusal)?;
     let name = if joined.workspace_name.is_empty() { joined.workspace.clone() } else { joined.workspace_name.clone() };
     let lines = people::joined_lines(&name, None);
     if ctx.format == Format::Human {

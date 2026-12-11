@@ -19,6 +19,34 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- **A teammate you invite asks for their code, and your machine shows it.**
+  Once they've signed in, setup's end screen says `→ Acme: ask Maya for the
+  code their gruntas is showing, then: gruntas workspace join`. When they run
+  it, an admin's running server shows a desktop notification, `Dana
+  (dana@acme.com) wants to join Acme — tell them: K7Q2-M9XD`. Dana types the
+  code when asked, or pipes it in. The pairing is the same as
+  `gruntas workspace invite`'s: the code is made on the admin's machine,
+  works once and lapses in 10 minutes, and the registry can't read it or
+  add anyone. `gruntas workspace invite <email>` still works as before.
+
+### Changed
+
+- **Setting up a machine never asks to share it.** `gruntas server install`
+  no longer asks `Share this machine with Acme?` in a workspace with
+  teammates. The machine stays private until you run
+  `gruntas cluster join default`. Setup's end screen and `gruntas status`
+  say so once.
+
+### Breaking change
+
+- **`gruntas workspace join` no longer takes the code as an argument.** Type
+  it when asked, or pipe it in: `echo K7Q2-M9XD | gruntas workspace join`.
+  An argument stays in your shell history and is visible to other processes.
+  `gruntas workspace join K7Q2-M9XD` is refused and says this. Pick a
+  workspace with `--workspace <id>`, not a second argument.
+
 ## [2026.12.13] - 2026-12-10
 
 **Clusters: your team's machines become one pool.** An admin gives you a

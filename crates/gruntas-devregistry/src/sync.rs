@@ -267,6 +267,8 @@ pub struct SyncStore {
     pub workspaces: crate::clusters::Workspaces,
     /// Id → a workspace invite's pairing (`invites.rs`).
     pub invites: crate::invites::Invites,
+    /// Members' asks for a code (`invites.rs`, R-ONB-34).
+    pub join_requests: Vec<crate::invites::JoinRequest>,
     /// Device id → the sealed pairing code relayed to it (R-ONB-14), latest
     /// only, until its pairing's ten minutes are up.
     pub pairing_codes: HashMap<String, crate::pairing_codes::Relayed>,

@@ -1,0 +1,241 @@
+//! A person asking to join a workspace, answered by an admin's running
+//! server (the onboarding spec, R-ONB-34, D18). The invitee runs `gruntas
+//! workspace join`, which asks the registry for a code; each of the
+//! owner's and admins' hosts reads the request in its presence refresh
+//! (`announce`), and one of them opens the invite pairing and shows its
+//! code: `<person> (<email>) wants to join <workspace> — tell them: <code>`.
+//! The registry's one-pairing-per-invitee rule decides which; the others'
+//! open is `pairing_open`, and they leave it be.
+//!
+//! **Nothing of the pairing changes.** The host runs the admin's side of
+//! `gruntas workspace invite` as it is (`people::invite`): the code is made
+//! here, SPAKE2 under the workspace member kind, one guess, ten minutes;
+//! this device must be an admin on the list it pins, the asker a member by
+//! the registry's word, and their code-holding device on the device list
+//! whose root the pairing named. A request carries no key and opens
+//! nothing, so a registry that forges one only makes an admin's machine
+//! show a code the admin never tells anyone. Its name and email are the
+//! registry's word, shown only once they pass the list's length and
+//! refused-character rules (`pairing_code::fits`).
+//!
+//! **The code goes to the admin alone**: the platform's notifier on this
+//! machine, never a file, a listing or an agent's command (D6, D16).
+
+use super::people::{self, Me, Timing};
+use gruntas_api::Client;
+use gruntas_api::clusters::JoinRequest;
+use gruntas_client::device_chain::Chain;
+use gruntas_client::e2e::{DeviceId, SigningKey};
+use gruntas_client::pairing::PairingCode;
+use gruntas_client::pairing_code;
+use gruntas_client::user_key::UserKeys;
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// How many request ids taken up are remembered.
+const KEEP: usize = 256;
+
+/// How long before a request is looked at again after this host could not
+/// read its own keys or list.
+const RETRY_AFTER: Duration = Duration::from_secs(30);
+
+/// The longest email shown beside a code.
+const MAX_EMAIL: usize = 254;
+
+/// What an admin's host answers with: its keys, its verified device list,
+/// and the workspace its key belongs to.
+pub struct Admin {
+    pub api: Client,
+    pub chain: Chain,
+    pub keys: UserKeys,
+    pub epoch: u64,
+    pub device: DeviceId,
+    pub signing: SigningKey,
+    pub user: String,
+    /// What the people list calls this person.
+    pub name: String,
+    /// gruntas's home, where the pins are kept.
+    pub home: PathBuf,
+    pub workspace: String,
+    pub workspace_name: String,
+}
+
+impl Admin {
+    fn me(&self) -> Me<'_> {
+        Me {
+            api: &self.api,
+            chain: &self.chain,
+            epoch: self.epoch,
+            device: self.device,
+            signing: &self.signing,
+            keys: &self.keys,
+            user: self.user.clone(),
+            name: self.name.clone(),
+            home: &self.home,
+        }
+    }
+}
+
+/// Builds an `Admin`, the list brought up to date first. Blocking.
+pub type Build = Box<dyn Fn() -> Result<Admin, String> + Send + Sync>;
+
+/// Shows a line on the desktop: `introduce::desktop`, or a test's seam.
+pub type Notify = Box<dyn Fn(&str) + Send + Sync>;
+
+/// The line an admin's machine shows (R-ONB-34).
+pub fn line(person: &str, email: &str, workspace: &str, code: &PairingCode) -> String {
+    format!("{person} ({email}) wants to join {workspace} — tell them: {code}")
+}
+
+/// The requests this host answers, one at a time.
+pub struct Joins {
+    build: Build,
+    timing: Timing,
+    notify: Notify,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    handled: VecDeque<String>,
+    busy: bool,
+    retry_at: Option<Instant>,
+}
+
+/// How one answer ended.
+enum Over {
+    /// Taken up, whatever came of it.
+    Done,
+    /// This host could not read its own keys: looked at again later.
+    Retry,
+}
+
+impl Joins {
+    pub fn new(build: Build) -> Arc<Joins> {
+        Joins::notifying(
+            build,
+            Timing::default(),
+            Box::new(super::introduce::desktop),
+        )
+    }
+
+    /// With `notify` in place of the desktop's notifier, and a test's timing.
+    pub fn notifying(build: Build, timing: Timing, notify: Notify) -> Arc<Joins> {
+        Arc::new(Joins {
+            build,
+            timing,
+            notify,
+            state: Mutex::default(),
+        })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The requests a presence refresh carried: the first not taken up is
+    /// answered on a thread of its own, unless one is under way.
+    pub fn deliver(self: &Arc<Self>, requests: &[JoinRequest]) {
+        let request = {
+            let mut s = self.lock();
+            if s.busy || s.retry_at.is_some_and(|at| Instant::now() < at) {
+                return;
+            }
+            let Some(r) = requests
+                .iter()
+                .find(|r| !r.id.is_empty() && !s.handled.contains(&r.id))
+            else {
+                return;
+            };
+            s.busy = true;
+            r.clone()
+        };
+        let this = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("gruntas-join-request".into())
+            .spawn(move || this.run(&request));
+        if spawned.is_err() {
+            self.lock().busy = false;
+        }
+    }
+
+    fn run(&self, request: &JoinRequest) {
+        let over = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.drive(request)))
+            .unwrap_or(Over::Done);
+        let mut s = self.lock();
+        s.busy = false;
+        match over {
+            Over::Retry => s.retry_at = Some(Instant::now() + RETRY_AFTER),
+            Over::Done => {
+                s.retry_at = None;
+                s.handled.push_back(request.id.clone());
+                while s.handled.len() > KEEP {
+                    s.handled.pop_front();
+                }
+            }
+        }
+    }
+
+    fn drive(&self, request: &JoinRequest) -> Over {
+        let a = match (self.build)() {
+            Ok(a) => a,
+            Err(e) => {
+                eprintln!(
+                    "gruntas: someone asked to join your workspace, and this machine could not read its keys: {e}"
+                );
+                return Over::Retry;
+            }
+        };
+        // Only the workspace this machine's key belongs to.
+        if request.workspace != a.workspace {
+            return Over::Done;
+        }
+        // The registry's word on who they are, as `workspace invite` takes it.
+        let Some(member) = a.api.members(&a.workspace).ok().and_then(|m| {
+            m.into_iter()
+                .find(|m| !m.user_id.is_empty() && m.user_id == request.user)
+        }) else {
+            return Over::Done;
+        };
+        let called = if member.name.is_empty() {
+            member.email.clone()
+        } else {
+            member.name.clone()
+        };
+        let shown = |s: &str, max: usize| pairing_code::fits(s, max) && !s.starts_with('-');
+        if !shown(&called, gruntas_client::pairing::MAX_NAME)
+            || !shown(&member.email, MAX_EMAIL)
+            || !shown(&a.workspace_name, gruntas_client::pairing::MAX_NAME)
+        {
+            eprintln!(
+                "gruntas: someone asked to join {} under a name or email that cannot be shown safely — nothing was opened",
+                a.workspace
+            );
+            return Over::Done;
+        }
+        let notify = &self.notify;
+        let now = jiff::Timestamp::now().as_second().max(0) as u64;
+        match people::invite(
+            &a.me(),
+            &a.workspace,
+            &member,
+            |code| notify(&line(&called, &member.email, &a.workspace_name, code)),
+            &self.timing,
+            now,
+        ) {
+            Ok(_) => eprintln!(
+                "gruntas: {called} joined {}'s people list",
+                a.workspace_name
+            ),
+            // Another of the admins' machines has it open, or this person is
+            // no admin on the list: nothing was shown here.
+            Err(r) => eprintln!(
+                "gruntas: {called}'s request to join {} ended: {}",
+                a.workspace_name, r.message
+            ),
+        }
+        Over::Done
+    }
+}

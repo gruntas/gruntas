@@ -25,6 +25,7 @@ pub mod handoff;
 pub mod host;
 pub mod hosts;
 pub mod introduce;
+pub mod join_requests;
 pub mod joins;
 pub mod list_outbox;
 pub mod lists;
