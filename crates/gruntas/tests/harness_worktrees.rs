@@ -343,7 +343,10 @@ fn add_runs_no_setup_for_a_ref_on_neither_the_checkout_nor_origin() {
 /// worktrees` list, apply and remove, and `gruntas trust` (which lists the
 /// worktrees to find a repository's), run as the owner, run none of it:
 /// they never follow that file. Plain `git status` there does. And the
-/// worktree is still removed.
+/// worktree is still removed. The filter is what tells: every git gruntas
+/// runs also switches the fsmonitor off by name, so that variant holds even
+/// if the file were followed; and `trust` is here for the worktree list it
+/// judges, its own git (`ls-files --cached`) reading no file's content.
 #[test]
 fn a_teammates_task_leading_its_git_file_elsewhere_runs_nothing_in_worktrees_or_trust() {
     use std::os::unix::fs::PermissionsExt;

@@ -908,6 +908,23 @@ mod tests {
             std::os::unix::fs::symlink(m.home.join(".cargo/config.toml"), m.worktree.join("x")).unwrap();
             assert!(denied(call("Write", serde_json::json!({"file_path": "x"}))));
             assert!(denied(call("Read", serde_json::json!({"file_path": "x"}))));
+            // A relative path is taken from where Claude Code's shell is
+            // now (the hook's `cwd`, after a `cd` in the worktree), not
+            // from where the session started: a link there to the home is
+            // refused, though the same name at the top is not there at all.
+            let sub = m.worktree.join("sub");
+            std::fs::create_dir_all(&sub).unwrap();
+            std::os::unix::fs::symlink(m.home.join("late.txt"), sub.join("y")).unwrap();
+            let at = |cwd: &std::path::Path, tool: &str, args: serde_json::Value| crate::claude::fence_guard(&fence, &m.worktree, &serde_json::json!({"tool_name": tool, "tool_input": args, "cwd": cwd}));
+            assert!(!denied(call("Read", serde_json::json!({"file_path": "y"}))), "nothing at the top: the case below proves the cwd");
+            assert!(denied(at(&sub, "Read", serde_json::json!({"file_path": "y"}))));
+            assert!(denied(at(&sub, "Write", serde_json::json!({"file_path": "y"}))));
+            assert!(!denied(at(&sub, "Write", serde_json::json!({"file_path": "new.rs"}))));
+            // A shell outside the fence (it can't be, but the input says so):
+            // refused, whatever the path.
+            assert!(denied(at(&m.home, "Read", serde_json::json!({"file_path": "late.txt"}))));
+            assert!(denied(at(&m.home, "Grep", serde_json::json!({"pattern": "x"}))));
+            assert!(denied(at(std::path::Path::new("rel"), "Read", serde_json::json!({"file_path": "src/main.rs"}))));
         }
     }
 

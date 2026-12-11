@@ -73,7 +73,7 @@ breaking changes may affect it without notice.
   and, on Claude Code, the toolchains in your home (`~/.cargo/bin`,
   `~/.rustup`, mise's installs and others, never their credentials), so it
   can still build and run its code. Claude Code's own file tools are held
-  to the same list. On Codex, which can't re-open a folder read-only inside
+  to the same list, a relative path taken from where its shell is. On Codex, which can't re-open a folder read-only inside
   a hidden one, toolchains in your home stay hidden, as before; ones
   installed system-wide work on both.
 

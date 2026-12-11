@@ -914,8 +914,9 @@ fn hooks(fence: Option<&crate::launch::Fence>) -> Value {
 /// hook's): a deny for any path the call names outside `fence` — its
 /// file, notebook or directory (`launch::Fence::reaches`; for a tool that
 /// writes it, `writes`, which leaves the toolchain out), and a glob's fixed
-/// start where it is absolute — each taken from `cwd` where relative, `cwd`
-/// itself where it names none; a path with blanks around it (Claude Code
+/// start where it is absolute — each taken from where Claude Code's shell
+/// is (the input's `cwd`, refused outside the fence; else `cwd`, the
+/// session's start) where relative, that itself where it names none; a path with blanks around it (Claude Code
 /// trims them, a byte-order mark too), or holding a control or invisible
 /// format character, one starting `~` (it takes that from the home) and a glob
 /// with a `..`, all refused whole; nothing where all are within.
@@ -935,6 +936,16 @@ pub fn fence_guard(fence: &crate::launch::Fence, cwd: &std::path::Path, input: &
     if let Some(g) = globs.iter().find(|g| std::path::Path::new(g).components().any(|c| c == std::path::Component::ParentDir)) {
         return refuse(g);
     }
+    // Claude Code takes a relative path from where its shell is now (a
+    // Bash `cd` inside the worktree sticks), which the hook's input names:
+    // from there, once that is within the fence itself; the session's
+    // start where it names none.
+    let here = match input["cwd"].as_str().filter(|c| !c.is_empty()) {
+        Some(c) if std::path::Path::new(c).is_absolute() && fence.reaches(std::path::Path::new(c)) => std::path::PathBuf::from(c),
+        Some(c) => return refuse(c),
+        None => cwd.to_path_buf(),
+    };
+    let cwd = here.as_path();
     let mut paths: Vec<std::path::PathBuf> = named.iter().map(|s| cwd.join(s)).collect();
     // An absolute glob from its fixed start: refused whole where that holds
     // a hidden path (`/hom?/…` starts at `/`).
