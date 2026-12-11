@@ -541,6 +541,7 @@ pub fn remove(root: &Path, key: &str, force: bool) -> Result<Removed, Refusal> {
     if l.missing {
         unregister(&l.common, &l.path)?;
         forget(&dir, &l.hex);
+        drop_if_apart(&dir, &l, head.is_none());
         return Ok(Removed { listed: l, snapshot: None, head });
     }
     let snapshot = match l.dirty {
@@ -550,7 +551,22 @@ pub fn remove(root: &Path, key: &str, force: bool) -> Result<Removed, Refusal> {
     let _ = read(git(&l.main)?.args(["worktree", "unlock"]).arg(&l.path), "worktree unlock");
     read(git(&l.main)?.args(["-c", "status.showUntrackedFiles=normal", "worktree", "remove", "--force", "--force"]).arg(&l.path), "worktree remove")?;
     forget(&dir, &l.hex);
+    drop_if_apart(&dir, &l, snapshot.is_none() && head.is_none());
     Ok(Removed { listed: l, snapshot, head })
+}
+
+/// A teammate's repository of its own (`super::apart`) whose worktree `l`
+/// was just removed, deleted when it kept nothing (`nothing_kept`, and no
+/// commit ahead of its base): its branch then holds only the base, so it
+/// goes with it. One that kept something stays, for `Removed::restore`.
+fn drop_if_apart(dir: &Path, l: &Listed, nothing_kept: bool) {
+    let Some(root) = dir.parent() else { return };
+    if !nothing_kept || l.ahead != Some(0) || !super::is_apart(root, &l.common) {
+        return;
+    }
+    if git(&l.main).and_then(|mut c| read(c.args(["branch", "--quiet", "-D"]).arg(l.own_branch()), "branch -D")).is_ok() {
+        super::drop_apart(root, &l.common);
+    }
 }
 
 /// Applies the changes of the worktree `key` names (`find`) to the
@@ -705,6 +721,7 @@ fn prune_repo(repo: &Repo, now: SystemTime, done: &mut Pruned) -> Result<(), Err
         return Ok(());
     };
     let _locked = lock(common)?;
+    let unregistered = done.registrations.len();
     // gruntas's own records whose directory is gone, and which no live
     // session holds: on its `gruntas/<hex>` branch, or locked by gruntas.
     for (hex, e) in ours(repo, &entries(common)?) {
@@ -757,6 +774,12 @@ fn prune_repo(repo: &Repo, now: SystemTime, done: &mut Pruned) -> Result<(), Err
             continue;
         }
         let _ = std::fs::remove_file(f.path());
+    }
+    // A repository of its own whose last worktree this prune cleared, and
+    // which keeps no branch or snapshot, goes too: never one just made,
+    // whose first worktree is still to come.
+    if done.registrations.len() > unregistered && let Some(root) = repo.dir.parent() {
+        super::drop_apart(root, common);
     }
     Ok(())
 }

@@ -983,7 +983,110 @@ fn remove(wt: &Worktree, force: bool) -> Result<(), Error> {
     }
     read(c.arg(&wt.path), "worktree remove")?;
     manage::forget(wt.repo_dir(), &wt.hex);
-    read(git(&wt.main)?.args(["branch", "--quiet", "-D"]).arg(wt.branch()), "branch -D").map(drop)
+    let deleted = read(git(&wt.main)?.args(["branch", "--quiet", "-D"]).arg(wt.branch()), "branch -D").map(drop);
+    if let Some(root) = wt.repo_dir().parent() {
+        drop_apart(root, &wt.common);
+    }
+    deleted
+}
+
+/// Where repositories of their own (`apart`) are kept under the root.
+pub const APART: &str = "apart";
+
+/// A repository of its own for work that must reach nothing else of the
+/// repository `from` is in (a teammate's task, the clusters spec's sandbox
+/// decision): bare, at `<root>/apart/<16 hex>.git`, made without git's
+/// templates (no hook), holding exactly the objects reachable from `tips`
+/// in `from`'s, copied as one pack — no alternates, no other ref, reflog or
+/// worktree of `from`'s — and its shallow boundary, when it has one. Git
+/// LFS's files stay pointers: their store is `from`'s, all of it.
+/// A partial clone, whose missing objects would be fetched into it, is
+/// refused. A worktree made from it (`create_at`) shares only these. It
+/// goes once no worktree of it and no ref is left (`drop_apart`). Blocking.
+pub fn apart(from: &Path, root: &Path, tips: &[String]) -> Result<PathBuf, Error> {
+    let common = PathBuf::from(read(query(from)?.args(["rev-parse", "--path-format=absolute", "--git-common-dir"]), "rev-parse")?);
+    if read(query(from)?.args(["config", "--get", "extensions.partialClone"]), "config").is_ok_and(|v| !v.is_empty()) {
+        return Err(Error::Failed("the clone is a partial clone, whose missing objects would be downloaded for the task — clone it whole to host teammates' tasks".into()));
+    }
+    let format = read(query(from)?.args(["rev-parse", "--show-object-format"]), "rev-parse")?;
+    let dir = root.join(APART);
+    std::fs::create_dir_all(&dir).map_err(|e| Error::Failed(format!("create {}: {e}", dir.display())))?;
+    let at = std::iter::repeat_with(|| dir.join(format!("{}{}.git", random_hex(), random_hex()))).take(16).find(|p| !p.exists()).ok_or_else(|| Error::Failed(format!("no free name for a repository in {}", dir.display())))?;
+    read(git(&dir)?.args(["init", "--quiet", "--bare", "--template=", &format!("--object-format={format}")]).arg(&at), "init")?;
+    let gone = |e: Error| {
+        let _ = std::fs::remove_dir_all(&at);
+        e
+    };
+    let shallow = common.join("shallow");
+    if shallow.is_file() {
+        std::fs::copy(&shallow, at.join("shallow")).map_err(|e| gone(Error::Failed(format!("copy {}: {e}", shallow.display()))))?;
+    }
+    // Git LFS's store is the clone's, which a pointer naming any object in
+    // it would read from: its files are left as their pointers instead.
+    if common.join("lfs").is_dir() {
+        for (key, value) in [("filter.lfs.smudge", "git-lfs smudge --skip -- %f"), ("filter.lfs.process", "git-lfs filter-process --skip"), ("filter.lfs.required", "false")] {
+            read(git(&at).map_err(gone)?.args(["config", key, value]), "config").map_err(gone)?;
+        }
+    }
+    if tips.is_empty() {
+        return at.canonicalize().map_err(|e| gone(Error::Failed(format!("{}: {e}", at.display()))));
+    }
+    // The objects, piped from one repository's pack-objects to the other's
+    // index-pack: no copy of the pack is held in memory.
+    let copied = (|| {
+        let mut pack = git(from)?.args(["pack-objects", "--revs", "--stdout", "--quiet"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().map_err(|e| Error::Failed(format!("git pack-objects: {e}")))?;
+        let mut stderr = pack.stderr.take().expect("piped");
+        let said = std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = std::io::Read::read_to_string(&mut stderr, &mut text);
+            text
+        });
+        let input = tips.iter().map(|t| format!("{t}\n")).collect::<String>();
+        let written = std::io::Write::write_all(&mut pack.stdin.take().expect("piped"), input.as_bytes());
+        let index = match (written, git(&at)) {
+            (Ok(()), Ok(mut c)) => c.args(["index-pack", "--stdin", "--fix-thin"]).stdin(pack.stdout.take().expect("piped")).output().map_err(|e| Error::Failed(format!("git index-pack: {e}"))),
+            (Err(e), _) => Err(Error::Failed(format!("git pack-objects: {e}"))),
+            (_, Err(e)) => Err(e),
+        };
+        if index.is_err() {
+            let _ = pack.kill();
+        }
+        let status = pack.wait().map_err(|e| Error::Failed(format!("git pack-objects: {e}")))?;
+        let said = said.join().unwrap_or_default();
+        let index = index?;
+        if !status.success() {
+            return Err(Error::Failed(format!("git pack-objects: {}", said.trim())));
+        }
+        if !index.status.success() {
+            return Err(Error::Failed(format!("git index-pack: {}", String::from_utf8_lossy(&index.stderr).trim())));
+        }
+        Ok(())
+    })();
+    copied.map_err(gone)?;
+    at.canonicalize().map_err(|e| gone(Error::Failed(format!("{}: {e}", at.display()))))
+}
+
+/// The repository of its own `common` is (`apart`) deleted, with its
+/// directory under `root`, once no worktree of it is left and no ref: a
+/// branch or snapshot `gruntas worktrees` kept stays with its repository.
+/// Nothing for any other repository.
+pub fn drop_apart(root: &Path, common: &Path) {
+    let Ok(c) = common.canonicalize() else { return };
+    if !is_apart(root, &c) || std::fs::read_dir(c.join("worktrees")).is_ok_and(|mut w| w.next().is_some()) {
+        return;
+    }
+    let refs = query(&c).and_then(|mut q| read(q.args(["for-each-ref", "--format=%(refname)"]), "for-each-ref"));
+    if !refs.is_ok_and(|r| r.is_empty()) {
+        return;
+    }
+    let _ = std::fs::remove_dir_all(root.join(repo_id(&c)));
+    let _ = std::fs::remove_dir_all(&c);
+}
+
+/// Whether `common` is a repository of its own (`apart`) under `root`.
+pub fn is_apart(root: &Path, common: &Path) -> bool {
+    let (Ok(c), Ok(dir)) = (common.canonicalize(), root.join(APART).canonicalize()) else { return false };
+    c.parent() == Some(&dir)
 }
 
 /// The first 16 hex digits of the sha256 of `common`, the canonical common
