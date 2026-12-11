@@ -2,6 +2,7 @@
 //! pasting into a pull request.
 
 pub mod fix;
+pub mod history;
 pub mod jq;
 pub mod spinner;
 pub mod workspace;

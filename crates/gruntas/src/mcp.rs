@@ -273,6 +273,7 @@ impl Server<'_> {
             "gruntas_push" => self.push(&args),
             "gruntas_list_artifacts" => self.list_artifacts(&args),
             "gruntas_get_artifact" => self.get_artifact(&args),
+            "gruntas_history" => self.history(&args),
             "gruntas_claim_artifact" => self.claim_artifact(&args),
             "gruntas_get_run" => self.get_run(),
             "gruntas_verify_key" => self.verify_key(),
@@ -627,6 +628,22 @@ impl Server<'_> {
         }
         let artifact = self.client.show_artifact(&parse_slug(KIND_ARTIFACT, &a.slug)?)?;
         Ok(render(&artifact))
+    }
+
+    /// The chain's ledger (R-REV-33): one row per revision for the text, and
+    /// the registry's export as the structured result.
+    fn history(&self, args: &Value) -> Outcome {
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Args {
+            slug: String,
+        }
+        let a: Args = arguments(args, "`slug` must be a string")?;
+        if a.slug.trim().is_empty() {
+            return Err(fail("missing_slug", "pass the artifact slug, e.g. art_..."));
+        }
+        let export = self.client.revisions(&parse_slug(KIND_ARTIFACT, &a.slug)?)?;
+        Ok((crate::output::history::lines(&export).join("\n"), export))
     }
 
     fn claim_artifact(&self, args: &Value) -> Outcome {
@@ -1282,6 +1299,11 @@ fn tool_schemas() -> Value {
             "inputSchema": { "type": "object", "required": ["slug"], "properties": { "slug": { "type": "string", "description": slug } }, "additionalProperties": false }
         },
         {
+            "name": "gruntas_history",
+            "description": "Read the change ledger of an artifact's revisions: one entry per revision of its chain, oldest first, each with its number, short hash, time, agent and model, note and whether it was deleted. Any link of the chain reads all of it, so pass the link you were given. The structured result is the registry's export, with each entry's hash, signature and key id, which `gruntas verify --file` checks offline. This shows what the registry says; it does not verify it. The head is the last entry: a new revision must name it as `revises`.",
+            "inputSchema": { "type": "object", "required": ["slug"], "properties": { "slug": { "type": "string", "description": slug } }, "additionalProperties": false }
+        },
+        {
             "name": "gruntas_claim_artifact",
             "description": "Spend a claim token to move an anonymous artifact into the key's workspace. A Pro or Business workspace keeps it; a free one restamps a fresh 24-hour expiry. Pass `run` to also group it under a run — an anonymous upload could not name one, so this is the only way it gets one. Needs an API key.",
             "inputSchema": { "type": "object", "required": ["slug", "claim_token"], "properties": {
@@ -1505,7 +1527,7 @@ mod tests {
         let listed: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
         let mut names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         names.sort_unstable();
-        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_collect", "gruntas_machines", "gruntas_clusters", "gruntas_invite", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve"];
+        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_history", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_collect", "gruntas_machines", "gruntas_clusters", "gruntas_invite", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve"];
         want.sort_unstable();
         assert_eq!(names, want);
     }

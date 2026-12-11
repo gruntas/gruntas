@@ -7,6 +7,7 @@ pub mod clusters;
 pub mod creds;
 pub mod error;
 pub mod git;
+pub mod heads;
 pub mod home;
 pub mod login;
 pub mod migrate;

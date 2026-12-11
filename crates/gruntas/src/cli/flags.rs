@@ -39,6 +39,8 @@ pub struct Flags {
     pub help: bool,
     pub version: bool,
     pub from: String,
+    /// `gruntas verify --file`: a saved ledger export to verify offline.
+    pub file: String,
     pub dry_run: bool,
     pub yes: bool,
     pub no_network: bool,
@@ -396,6 +398,7 @@ impl Flags {
             "format" => text(&mut self.format),
             "jq" => text(&mut self.jq),
             "from" => text(&mut self.from),
+            "file" => text(&mut self.file),
             "harness" => text(&mut self.harness),
             "worktree" => text(&mut self.worktree),
             "max-usd" => text(&mut self.max_usd),

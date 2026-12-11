@@ -16,7 +16,7 @@ pub const GONE: i32 = 8;
 /// Codes this client raises itself, whatever status rode along.
 fn client(code: &str) -> Option<i32> {
     Some(match code {
-        "network_unreachable" | "storage_unreachable" | "storage_rejected_upload" | "import_locked" | "store_unavailable" => {
+        "network_unreachable" | "revision_unreachable" | "storage_unreachable" | "storage_rejected_upload" | "import_locked" | "store_unavailable" => {
             UNREACHABLE
         }
         "unsupported_os" | "import_failed" | "confirmation_required" | "selection_cancelled" | "ambiguous_session" => USAGE,
@@ -24,7 +24,7 @@ fn client(code: &str) -> Option<i32> {
         "malformed_response" | "refused_verification_url" => SERVER,
         "not_authenticated" | "missing_claim" | "no_key_for_workspace" | "dangling_default" | "authorization_denied"
         | "no_one_to_approve" => AUTH,
-        "private_needs_key" | "shared_needs_key" | "visibility_not_applied" | "budget_exceeded" => REFUSED,
+        "ledger_refused" | "heads_unreadable" | "private_needs_key" | "shared_needs_key" | "visibility_not_applied" | "budget_exceeded" => REFUSED,
         // `gruntas upgrade` and a release whose checksums its workflow did not
         // sign: refused, not retried.
         "unverified_release" => REFUSED,

@@ -143,6 +143,24 @@ day."
     };
 }
 
+const HISTORY_ABOUT: &str = "\
+Prints the ledger of the chain the artifact is in, one row per revision: its
+number, short hash, time, agent and model, note, and `deleted` for a revision
+whose bytes and note were erased. Any link of the chain reads all of it.
+With `--json` it prints the registry's export, which `gruntas verify --file`
+takes back. It shows what the registry said; `gruntas verify` is what checks it.";
+
+const VERIFY_ABOUT: &str = "\
+Reads the chain's ledger and the bytes of every revision that still stands,
+and checks them: each entry commits to the one before it, is signed under a
+ledger key this release pins, and its bytes are the ones it signed. It also
+refuses a ledger shorter than, or forking from, the highest head this machine
+has verified for the chain, which it keeps in gruntas's home.
+
+With `--file` it does the same for a saved export with no network, without the
+bytes. Exit codes: 0 verified; 4 refused, with the reason code (`bad_signature`,
+`head_older`, ...) in the output; 6 the registry or the bytes could not be reached.";
+
 const PUSH_ABOUT: &str = push_about!();
 const PUSH_SHORTCUT_ABOUT: &str = concat!("Upload files.\n\n", push_about!());
 
@@ -457,6 +475,15 @@ pub fn catalog(version: &str) -> Catalog {
                 ..cmd("runs", "", "Group uploads under a run")
             },
             claim_command("claim", "gruntas claim <artifact> <token> [--run]", "Keep an anonymous upload past expiry"),
+            Command {
+                args: vec![arg("artifact", ARTIFACT_ARG, true)],
+                ..cmd("history", "gruntas history <artifact> [--json]", "Read the change ledger of an artifact's revisions")
+            },
+            Command {
+                args: vec![arg("artifact", ARTIFACT_ARG, false)],
+                flags: vec![flag("file", STRING, "A ledger export saved by `gruntas history --json` to verify with no network: the signatures, the chain and the heads seen, not the bytes")],
+                ..cmd("verify", "gruntas verify <artifact> | --file <ledger.json>", "Verify an artifact's revision ledger and its bytes")
+            },
             Command {
                 flags: login_flags(),
                 ..cmd("login", "gruntas login [--token <token>] [--no-browser]", "Sign in to your gruntas account")
@@ -1401,6 +1428,8 @@ pub fn about(name: &str) -> &'static str {
         "push" => PUSH_SHORTCUT_ABOUT,
         "artifacts create" => PUSH_ABOUT,
         "artifacts delete" => DELETE_ABOUT,
+        "history" => HISTORY_ABOUT,
+        "verify" => VERIFY_ABOUT,
         "claim" | "artifacts claim" => CLAIM_ABOUT,
         "artifacts" => "An artifact is a file published to a link. `gruntas push` and `gruntas claim`\nare the short forms of `create` and `claim`; `uploads` is an older name.",
         "login" | "auth login" => LOGIN_ABOUT,
