@@ -283,6 +283,47 @@ fn a_gh_post_with_a_bare_card_link_is_denied_by_gruntas_hook_in_every_mode() {
     }
 }
 
+/// A teammate's session (the clusters spec's sandbox decision): Claude's
+/// own file tools, which run outside its sandbox, are held to the
+/// teammate's allow list by gruntas's fence guard — a file made in the
+/// owner's home after the session started is refused, the worktree's is
+/// not — and Claude Code's sandbox gets the same list, the home denied
+/// whole.
+#[test]
+fn a_teammates_claude_reads_its_worktree_and_nothing_made_in_the_owners_home() {
+    let home = Home::new("fence-guard");
+    let dir = home.signed_in("cfg");
+    let mut cfg = home.config(vec![("claude", home.instance(&dir, Some("fence_guard.jsonl")))], trust::allow_all(), None);
+    cfg.permissions.gruntas_dir = Some(home.root.join("home/.gruntas"));
+    // The worktree inside the owner's home, as a teammate's task's is.
+    let repo = home.root.join("home/.local/share/gruntas/worktrees/0123/app");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join("src/main.rs"), "fn main() {}\n").unwrap();
+    cfg.cwd = repo.clone();
+    let sessions = cfg.sessions_dir.clone();
+    let id = "0193a1b2-0000-7000-8000-00000000f4ce".to_string();
+    let hosted = gruntas_harness::sync::teammates::Hosted { teammate: "ab".repeat(32), user: "dana".into(), name: "Dana".into(), workspace: "ws".into(), instance: "claude".into(), reach: vec![repo.clone()], from: Vec::new() };
+    gruntas_harness::sync::teammates::host(&sessions, &id, &hosted).unwrap();
+    log::SessionLog::create_as(&sessions, id.clone(), &repo, "test", None, None, Some(gruntas_harness::protocol::Attendance::Unattended), None, true).unwrap();
+    // Made after the session was, in the owner's home.
+    std::fs::write(home.root.join("home/notes.txt"), "the owner's").unwrap();
+    let host = Host::new(cfg);
+    let lines = rt().block_on(async {
+        let (lines, r) = run(&host, prompt(Some(&id), "read around", "claude/sonnet", PermissionMode::Default)).await;
+        assert_eq!(r.unwrap().unwrap().result, "Read the worktree.");
+        host.shutdown().await;
+        lines
+    });
+    let results: Vec<(bool, String)> = completed(&lines).into_iter().filter_map(|i| if let Item::ToolResult { is_error, output, .. } = i { Some((is_error, output)) } else { None }).collect();
+    let [(true, refused), (false, _)] = results.as_slice() else { panic!("the home's file is refused, the worktree's is not: {results:?}") };
+    assert!(refused.contains("notes.txt") && refused.contains("teammate"), "{refused}");
+    let fake = home.fake_log();
+    let argv = fake.lines().find(|l| l.starts_with("argv -p ")).unwrap();
+    let owners = home.root.join("home").display().to_string();
+    assert!(fake.contains("env CLAUDE_CODE_DISABLE_FILE_MENTIONS=1 CLAUDE_CODE_DISABLE_ATTACHMENTS=\n"), "no `@` reads a file for a teammate: {fake}");
+    assert!(argv.contains(r#""denyRead":["#) && argv.contains(&format!(r#""{owners}""#)) && argv.contains(&format!(r#""allowRead":["{}""#, repo.display())), "{argv}");
+}
+
 #[test]
 fn r_compat_1_a_slash_skill_claude_code_does_not_have_reaches_it_loaded_ahead_of_the_prompt() {
     let home = Home::new("slash-skill");

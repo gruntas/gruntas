@@ -47,7 +47,9 @@ breaking changes may affect it without notice.
   off, and the daemon doesn't read a teammate's session's git state at all.
   Hooks defined in git config (`hook.<name>.command`, newer git) are now
   switched off for every git command gruntas runs, as hook scripts already
-  were.
+  were. A task that points its worktree's `.git` file at a git directory
+  of its own doesn't change this either, and `gruntas worktrees remove`
+  now removes such a worktree instead of failing.
 
 - **A teammate's task on your shared machine can no longer read your
   unpushed commits.** Its worktree used to share your clone's git objects,
@@ -62,6 +64,18 @@ breaking changes may affect it without notice.
   made. A clone whose git config holds a credential can now host
   teammates, since the task no longer reads that config; a partial clone
   can't, and Git LFS files reach a teammate's task as their pointers.
+- **A teammate's task can no longer read files made after it started.**
+  Its sandbox listed what to hide when the task began, so a file you
+  created in your home during the task, or another task's worktree and
+  repository started meanwhile, was readable to it. The sandbox is now an
+  allow list: your whole home, your clone and the worktrees folder are
+  hidden, and the task reads back only its own worktree and repository
+  and, on Claude Code, the toolchains in your home (`~/.cargo/bin`,
+  `~/.rustup`, mise's installs and others, never their credentials), so it
+  can still build and run its code. Claude Code's own file tools are held
+  to the same list, a relative path taken from where its shell is. On Codex, which can't re-open a folder read-only inside
+  a hidden one, toolchains in your home stay hidden, as before; ones
+  installed system-wide work on both.
 
 ## [2026.12.13] - 2026-12-10
 
