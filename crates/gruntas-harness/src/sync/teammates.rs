@@ -415,15 +415,22 @@ pub fn sandbox(gruntas_home: &Path, home: Option<&Path>, env: &dyn Fn(&str) -> S
         more.extend(CREDENTIALS.iter().map(|c| h.join(c)));
     }
     // Each of `from`, wherever it is: whole, or, where it leads to a kept
-    // place, all of it but the way there.
+    // place, all of it but the way there; and each under `from` as it is
+    // spelled too, where that is a link (macOS's `/var` → `/private/var`).
     let canon_keep: Vec<std::path::PathBuf> = keep.iter().map(|k| k.canonicalize().unwrap_or_else(|_| k.clone())).collect();
-    for f in from {
-        let f = f.canonicalize().unwrap_or_else(|_| f.to_path_buf());
+    for given in from {
+        let f = given.canonicalize().unwrap_or_else(|_| given.to_path_buf());
+        let mut these = Vec::new();
         if canon_keep.iter().any(|k| k.starts_with(&f)) {
-            home_but(&f, &canon_keep, &mut more);
+            home_but(&f, &canon_keep, &mut these);
         } else {
-            more.push(f);
+            these.push(f.clone());
         }
+        if &f != given {
+            let lexical: Vec<std::path::PathBuf> = these.iter().filter_map(|p| p.strip_prefix(&f).ok().map(|r| given.join(r))).collect();
+            these.extend(lexical);
+        }
+        more.extend(these);
     }
     // In the kept git directory, every other worktree's own directory. The
     // rest git in the worktree reads and writes: a repository of the
@@ -821,6 +828,24 @@ mod tests {
         std::fs::write(root.join(id).join(HOSTED), "not json").unwrap();
         assert_eq!(hosted(&root, id).and_then(|h| h.root()), None);
         assert!(hosted(&root, "../etc").is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A clone reached through a link (macOS's `/var` is `/private/var`) is
+    /// hidden as it is spelled and as it resolves: a rule may match either.
+    #[cfg(unix)]
+    #[test]
+    fn a_clone_reached_through_a_link_is_hidden_under_both_spellings() {
+        let root = std::env::temp_dir().join(format!("gruntas-teammate-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (real, link) = (root.join("private/srv"), root.join("srv"));
+        std::fs::create_dir_all(real.join("app/.git/objects")).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let clone = link.join("app");
+        let hidden = sandbox(&root.join(".gruntas"), None, &|_: &str| String::new(), &[], &[clone.clone(), clone.join(".git")]);
+        for p in [clone.join(".git/objects/pack"), real.join("app/.git/objects/pack"), clone.join("src")] {
+            assert!(hidden.iter().any(|h| p.starts_with(h)), "{} is not hidden: {hidden:?}", p.display());
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }
