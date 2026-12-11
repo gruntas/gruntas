@@ -170,6 +170,10 @@ See [Lists and decisions](#lists-and-decisions).
 | Next page of a listing | `gruntas artifacts list --before <next> --json` |
 | Read one artifact back | `gruntas artifacts show art_2e1d --json` |
 | Read one back from a pasted link | `gruntas artifacts show https://gruntas.com/a/art_6jqi53mmiey1tuxpdo7bbknq --json` |
+| The ledger of an artifact's revisions (any link of its chain reads it all) | `gruntas history art_2e1d` |
+| Save the ledger, to verify it elsewhere | `gruntas history art_2e1d --json > ledger.json` |
+| Verify the ledger and every revision's bytes (exit 0 verified, 4 refused with a reason, 6 unreachable) | `gruntas verify art_2e1d` |
+| Verify a saved ledger with no network | `gruntas verify --file ledger.json` |
 | Keep an anonymous artifact | `gruntas claim art_2e1d <claim-token> --json` |
 | Keep it and group it at once | `gruntas claim art_2e1d <claim-token> --run run_8Kd2wq --json` |
 | Group an artifact afterwards | `gruntas artifacts attach art_2e1d --run run_8Kd2wq --json` |

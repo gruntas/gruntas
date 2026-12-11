@@ -19,6 +19,26 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- `gruntas push FILE --revises <slug|link> [--note "…"]` pushes a file as the
+  next revision of an artifact's chain instead of an unrelated new artifact:
+  `Pushed v3 of chn_… → <link>`. It takes exactly one file and an API key, and
+  refuses more before anything uploads. The revision must name the chain's
+  head; if it names an older one, the refusal is one line that says which
+  revision is the head and to push again with `--revises` set to it. The MCP
+  tool `gruntas_push` gains `revises` and `note`, returns the revision (`n`,
+  `of`, `chain`, `head`), and on a conflict returns the head as fields; its
+  description tells agents to write a one-line note and to revise the head.
+- `gruntas history <artifact>` prints the change ledger of an artifact's
+  revisions (number, hash, time, agent, note, and which were deleted), and the
+  `gruntas_history` MCP tool returns it. `gruntas verify <artifact>` checks that
+  ledger and every revision's bytes against the ledger keys your release pins,
+  and `gruntas verify --file ledger.json` does it offline. It remembers the
+  highest head it has verified for each chain in gruntas's home and refuses a
+  later ledger that is shorter or forks from it. A refused ledger exits 4 with
+  its reason code; an unreachable registry exits 6.
+
 ## [2026.12.13] - 2026-12-10
 
 **Clusters: your team's machines become one pool.** An admin gives you a
