@@ -39,6 +39,64 @@ breaking changes may affect it without notice.
   later ledger that is shorter or forks from it. A refused ledger exits 4 with
   its reason code; an unreachable registry exits 6.
 
+### Fixed
+
+- **Placement now knows your machine limit before it sends work to a
+  teammate's machine.** On a plan with a machine limit, a teammate's shared
+  machine that would go over it is skipped with the reason — `rig is over
+  your 2-machine limit — skipped. More machines: gruntas billing` — and the
+  work goes to your own machines instead, rather than being refused by the
+  registry after it was sent. Machines that already count toward your limit
+  are tried first. The first time work lands on a shared machine that
+  doesn't count yet, gruntas says so: `rig now counts as one of your 2
+  machines for 30 days.` A machine you name with `--on` is still sent the
+  work and refused `sync_machine_limit` if it's over. Needs a registry that
+  reports the limit; an older one leaves placement as before.
+
+### Security
+
+- **A teammate's task can no longer make gruntas run a command as you.**
+  A teammate's task can write its own repository's git config, and gruntas
+  later runs git there outside the sandbox, as you: when it packs the
+  task's result, lists, removes or prunes worktrees, and when the daemon
+  reads a session's branch. A clean filter, `core.fsmonitor`, a hooks path
+  or another command the task put in that config would have run then. Now
+  gruntas reads a teammate's working tree through a git directory of its
+  own, with none of the repository's config, hooks or attributes. Git that
+  only touches refs runs with every command a config could name switched
+  off, and the daemon doesn't read a teammate's session's git state at all.
+  Hooks defined in git config (`hook.<name>.command`, newer git) are now
+  switched off for every git command gruntas runs, as hook scripts already
+  were. A task that points its worktree's `.git` file at a git directory
+  of its own doesn't change this either, and `gruntas worktrees remove`
+  now removes such a worktree instead of failing.
+
+- **A teammate's task on your shared machine can no longer read your
+  unpushed commits.** Its worktree used to share your clone's git objects,
+  so a teammate's agent could read commits you hadn't pushed, and the
+  snapshots of other tasks that ran from the same clone. It now runs in a
+  repository of its own, holding only the task's starting commit with its
+  history as origin has it, the commits the teammate sent, and the task's
+  own state; the repository is deleted with the worktree. Your clone and
+  other tasks' worktrees stay hidden from the task wherever they live, a
+  task that names one of your unpushed commits as its start is refused,
+  and a task's result is read only from a repository it left as it was
+  made. A clone whose git config holds a credential can now host
+  teammates, since the task no longer reads that config; a partial clone
+  can't, and Git LFS files reach a teammate's task as their pointers.
+- **A teammate's task can no longer read files made after it started.**
+  Its sandbox listed what to hide when the task began, so a file you
+  created in your home during the task, or another task's worktree and
+  repository started meanwhile, was readable to it. The sandbox is now an
+  allow list: your whole home, your clone and the worktrees folder are
+  hidden, and the task reads back only its own worktree and repository
+  and, on Claude Code, the toolchains in your home (`~/.cargo/bin`,
+  `~/.rustup`, mise's installs and others, never their credentials), so it
+  can still build and run its code. Claude Code's own file tools are held
+  to the same list, a relative path taken from where its shell is. On Codex, which can't re-open a folder read-only inside
+  a hidden one, toolchains in your home stay hidden, as before; ones
+  installed system-wide work on both.
+
 ## [2026.12.13] - 2026-12-10
 
 **Clusters: your team's machines become one pool.** An admin gives you a

@@ -787,7 +787,7 @@ struct TurnPlan {
     /// own: a worktree's `GRUNTAS_PORT_BASE`.
     env: Vec<(String, String)>,
     /// What a fenced session is kept out of.
-    fence: Option<Vec<PathBuf>>,
+    fence: Option<crate::launch::Fence>,
     /// A teammate's session (`TurnContext::foreign`).
     foreign: bool,
     backend_session: Option<String>,
@@ -1383,12 +1383,13 @@ impl Shared {
                 let env = |k: &str| if k == "HOME" { user.clone() } else { gruntas_api::home::process_env(k) };
                 #[cfg(unix)]
                 if teammates {
-                    Some(crate::sync::teammates::sandbox(&home, self.cfg.permissions.home.as_deref(), &env, &hosted.map(|h| h.reach).unwrap_or_default()))
+                    let (reach, from) = hosted.map(|h| (h.reach, h.from)).unwrap_or_default();
+                    Some(crate::sync::teammates::sandbox(&home, self.cfg.permissions.home.as_deref(), &env, &reach, &from))
                 } else {
-                    Some(crate::launch::hidden(&home, &env))
+                    Some(crate::launch::Fence::of(crate::launch::hidden(&home, &env)))
                 }
                 #[cfg(not(unix))]
-                Some(crate::launch::hidden(&home, &env))
+                Some(crate::launch::Fence::of(crate::launch::hidden(&home, &env)))
             }
         };
         // A backend runs the repository's own hooks and MCP servers, so it

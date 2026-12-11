@@ -921,7 +921,19 @@ pub fn finish_into(wt: &Worktree, to: &Path) -> Result<Option<apply::Applied>, E
 /// status too, at any depth (`submodule_changes`).
 fn changes(wt: &Worktree) -> Result<(String, String), Error> {
     let head = read(query(&wt.path)?.args(["rev-parse", "HEAD"]), "rev-parse HEAD")?;
-    let mut status = read(query(&wt.path)?.args(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]), "status")?;
+    let mut status = match apart_of(&wt.path) {
+        // A teammate's: its files read sealed, and a submodule's own
+        // repository — git run in it would read the task's config — never
+        // looked into: a submodule moved to another commit counts, what is
+        // changed inside one does not (`--ignore-submodules=dirty`, which
+        // reads its HEAD without running git there).
+        Some(a) => {
+            let sealed = sealed(&a, &wt.path)?;
+            let status = read(sealed.query().map_err(|e| Error::Failed(format!("git: {e}")))?.args(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=dirty"]), "status")?;
+            return Ok((head, status));
+        }
+        None => read(query(&wt.path)?.args(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]), "status")?,
+    };
     if has_submodules(&wt.path) {
         status.push_str(&submodule_changes(&wt.path, "", 0)?);
     }
@@ -944,6 +956,11 @@ fn has_submodules(path: &Path) -> bool {
 /// its superproject's status; nesting past `SUBMODULE_DEPTH` is an error,
 /// so the worktree is kept.
 fn submodule_changes(dir: &Path, prefix: &str, depth: usize) -> Result<String, Error> {
+    // Each submodule's status is git run in its own repository, which in a
+    // teammate's is the task's to have made.
+    if in_apart(dir) {
+        return Err(Error::Failed(format!("{} holds submodules, which gruntas does not look into in a teammate's repository", dir.display())));
+    }
     if depth > SUBMODULE_DEPTH {
         return Err(Error::Failed(format!("{prefix}: submodules nested more than {SUBMODULE_DEPTH} deep")));
     }
@@ -972,7 +989,9 @@ fn remove(wt: &Worktree, force: bool) -> Result<(), Error> {
     // `worktree remove` judges "clean" by the same status config: held
     // to every untracked file, as `changes` is.
     c.args(["-c", "status.showUntrackedFiles=normal", "worktree", "remove"]);
-    if force {
+    // git's own clean check runs its status with the repository's config:
+    // never in a teammate's, which `changes` judged sealed.
+    if force || apart_of(&wt.common).is_some() {
         c.args(["--force", "--force"]);
     } else if has_submodules(&wt.path) {
         // git refuses to remove a worktree with submodules checked out
@@ -981,9 +1000,135 @@ fn remove(wt: &Worktree, force: bool) -> Result<(), Error> {
         // the lock.
         c.arg("--force");
     }
+    restore_git_file(&wt.path)?;
     read(c.arg(&wt.path), "worktree remove")?;
     manage::forget(wt.repo_dir(), &wt.hex);
-    read(git(&wt.main)?.args(["branch", "--quiet", "-D"]).arg(wt.branch()), "branch -D").map(drop)
+    let deleted = read(git(&wt.main)?.args(["branch", "--quiet", "-D"]).arg(wt.branch()), "branch -D").map(drop);
+    if let Some(root) = wt.repo_dir().parent() {
+        drop_apart(root, &wt.common);
+    }
+    deleted
+}
+
+/// Before git removes `top`, a worktree of a teammate's repository of its
+/// own (`apart_of`): its `.git` file leading to its registration again, as
+/// git made it. The task can lead that file elsewhere, and git then refuses
+/// to remove the worktree. A link or directory there is removed, never
+/// followed or written through, and the file made anew. Nothing for any
+/// other worktree.
+pub(crate) fn restore_git_file(top: &Path) -> Result<(), Error> {
+    use std::io::Write;
+    let Some(gitdir) = apart_of(top).filter(|a| a.gitdir != a.common).map(|a| a.gitdir) else { return Ok(()) };
+    let dot = top.join(".git");
+    let want = format!("gitdir: {}\n", gitdir.display());
+    let failed = |e: std::io::Error| Error::Failed(format!("{}: {e}", dot.display()));
+    match std::fs::symlink_metadata(&dot) {
+        Ok(m) if m.is_file() && std::fs::read_to_string(&dot).is_ok_and(|t| t == want) => return Ok(()),
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(&dot).map_err(failed)?,
+        Ok(_) => std::fs::remove_file(&dot).map_err(failed)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(failed(e)),
+    }
+    std::fs::File::options().write(true).create_new(true).open(&dot).and_then(|mut f| f.write_all(want.as_bytes())).map_err(failed)
+}
+
+/// Where repositories of their own (`apart`) are kept under the root.
+pub const APART: &str = "apart";
+
+/// A repository of its own for work that must reach nothing else of the
+/// repository `from` is in (a teammate's task, the clusters spec's sandbox
+/// decision): bare, at `<root>/apart/<16 hex>.git`, made without git's
+/// templates (no hook), holding exactly the objects reachable from `tips`
+/// in `from`'s, copied as one pack — no alternates, no other ref, reflog or
+/// worktree of `from`'s — and its shallow boundary, when it has one. Git
+/// LFS's files stay pointers: their store is `from`'s, all of it.
+/// A partial clone, whose missing objects would be fetched into it, is
+/// refused. A worktree made from it (`create_at`) shares only these. It
+/// goes once no worktree of it and no ref is left (`drop_apart`). Blocking.
+pub fn apart(from: &Path, root: &Path, tips: &[String]) -> Result<PathBuf, Error> {
+    let common = PathBuf::from(read(query(from)?.args(["rev-parse", "--path-format=absolute", "--git-common-dir"]), "rev-parse")?);
+    if read(query(from)?.args(["config", "--get", "extensions.partialClone"]), "config").is_ok_and(|v| !v.is_empty()) {
+        return Err(Error::Failed("the clone is a partial clone, whose missing objects would be downloaded for the task — clone it whole to host teammates' tasks".into()));
+    }
+    let format = read(query(from)?.args(["rev-parse", "--show-object-format"]), "rev-parse")?;
+    let dir = root.join(APART);
+    std::fs::create_dir_all(&dir).map_err(|e| Error::Failed(format!("create {}: {e}", dir.display())))?;
+    let at = std::iter::repeat_with(|| dir.join(format!("{}{}.git", random_hex(), random_hex()))).take(16).find(|p| !p.exists()).ok_or_else(|| Error::Failed(format!("no free name for a repository in {}", dir.display())))?;
+    read(git(&dir)?.args(["init", "--quiet", "--bare", "--template=", &format!("--object-format={format}")]).arg(&at), "init")?;
+    let gone = |e: Error| {
+        let _ = std::fs::remove_dir_all(&at);
+        e
+    };
+    let shallow = common.join("shallow");
+    if shallow.is_file() {
+        std::fs::copy(&shallow, at.join("shallow")).map_err(|e| gone(Error::Failed(format!("copy {}: {e}", shallow.display()))))?;
+    }
+    // Git LFS's store is the clone's, which a pointer naming any object in
+    // it would read from: its files are left as their pointers instead.
+    if common.join("lfs").is_dir() {
+        for (key, value) in [("filter.lfs.smudge", "git-lfs smudge --skip -- %f"), ("filter.lfs.process", "git-lfs filter-process --skip"), ("filter.lfs.required", "false")] {
+            read(git(&at).map_err(gone)?.args(["config", key, value]), "config").map_err(gone)?;
+        }
+    }
+    if tips.is_empty() {
+        return at.canonicalize().map_err(|e| gone(Error::Failed(format!("{}: {e}", at.display()))));
+    }
+    // The objects, piped from one repository's pack-objects to the other's
+    // index-pack: no copy of the pack is held in memory.
+    let copied = (|| {
+        let mut pack = git(from)?.args(["pack-objects", "--revs", "--stdout", "--quiet"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().map_err(|e| Error::Failed(format!("git pack-objects: {e}")))?;
+        let mut stderr = pack.stderr.take().expect("piped");
+        let said = std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = std::io::Read::read_to_string(&mut stderr, &mut text);
+            text
+        });
+        let input = tips.iter().map(|t| format!("{t}\n")).collect::<String>();
+        let written = std::io::Write::write_all(&mut pack.stdin.take().expect("piped"), input.as_bytes());
+        let index = match (written, git(&at)) {
+            (Ok(()), Ok(mut c)) => c.args(["index-pack", "--stdin", "--fix-thin"]).stdin(pack.stdout.take().expect("piped")).output().map_err(|e| Error::Failed(format!("git index-pack: {e}"))),
+            (Err(e), _) => Err(Error::Failed(format!("git pack-objects: {e}"))),
+            (_, Err(e)) => Err(e),
+        };
+        if index.is_err() {
+            let _ = pack.kill();
+        }
+        let status = pack.wait().map_err(|e| Error::Failed(format!("git pack-objects: {e}")))?;
+        let said = said.join().unwrap_or_default();
+        let index = index?;
+        if !status.success() {
+            return Err(Error::Failed(format!("git pack-objects: {}", said.trim())));
+        }
+        if !index.status.success() {
+            return Err(Error::Failed(format!("git index-pack: {}", String::from_utf8_lossy(&index.stderr).trim())));
+        }
+        Ok(())
+    })();
+    copied.map_err(gone)?;
+    at.canonicalize().map_err(|e| gone(Error::Failed(format!("{}: {e}", at.display()))))
+}
+
+/// The repository of its own `common` is (`apart`) deleted, with its
+/// directory under `root`, once no worktree of it is left and no ref: a
+/// branch or snapshot `gruntas worktrees` kept stays with its repository.
+/// Nothing for any other repository.
+pub fn drop_apart(root: &Path, common: &Path) {
+    let Ok(c) = common.canonicalize() else { return };
+    if !is_apart(root, &c) || std::fs::read_dir(c.join("worktrees")).is_ok_and(|mut w| w.next().is_some()) {
+        return;
+    }
+    let refs = query(&c).and_then(|mut q| read(q.args(["for-each-ref", "--format=%(refname)"]), "for-each-ref"));
+    if !refs.is_ok_and(|r| r.is_empty()) {
+        return;
+    }
+    let _ = std::fs::remove_dir_all(root.join(repo_id(&c)));
+    let _ = std::fs::remove_dir_all(&c);
+}
+
+/// Whether `common` is a repository of its own (`apart`) under `root`.
+pub fn is_apart(root: &Path, common: &Path) -> bool {
+    let (Ok(c), Ok(dir)) = (common.canonicalize(), root.join(APART).canonicalize()) else { return false };
+    c.parent() == Some(&dir)
 }
 
 /// The first 16 hex digits of the sha256 of `common`, the canonical common
@@ -1055,8 +1200,14 @@ pub fn lock(common: &Path) -> Result<RepoLock, Error> {
 
 /// git that changes something in `dir`, through `gruntas_api::git`, with no
 /// `GIT_DIR` and the like an outer git (a hook running gruntas) may have
-/// set: every call here names its repository by its directory.
+/// set: every call here names its repository by its directory. In a
+/// teammate's repository of its own (`apart_of`), `gruntas_api::git::foreign`:
+/// refs and objects only, nothing its config names run. A call there that
+/// reads the working tree's files goes through `sealed` instead.
 fn git(dir: &Path) -> Result<Command, Error> {
+    if let Some(a) = apart_of(dir) {
+        return gruntas_api::git::foreign(&a.gitdir, &a.common).map_err(|e| Error::Failed(format!("git: {e}")));
+    }
     let mut c = gruntas_api::git::command(dir).map_err(|e| Error::Failed(format!("git: {e}")))?;
     clean(&mut c);
     Ok(c)
@@ -1064,9 +1215,60 @@ fn git(dir: &Path) -> Result<Command, Error> {
 
 /// `git` for a call that only reads.
 fn query(dir: &Path) -> Result<Command, Error> {
-    let mut c = gruntas_api::git::query(dir).map_err(|e| Error::Failed(format!("git: {e}")))?;
-    clean(&mut c);
+    let mut c = git(dir)?;
+    c.arg("--no-optional-locks");
     Ok(c)
+}
+
+/// A teammate's repository of its own (`apart`) a directory is of: its
+/// common directory, and the git directory of the directory itself (the
+/// common one, or a worktree's own).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Apart {
+    pub common: PathBuf,
+    pub gitdir: PathBuf,
+}
+
+/// Whether `dir` is in a teammate's repository of its own (`apart`) — at
+/// `<root>/apart/<16 hex>.git` — or a worktree of one, at
+/// `<root>/<repo_id>/<8 hex>`, or in a directory of either: told by where
+/// it is and the repository's id alone, as either spelling of the path
+/// says, never by a file in it the task could have written (its `.git`
+/// file, a record in it). The worktree's own git directory is git's
+/// registration of it, else the one git names after it.
+pub(crate) fn apart_of(dir: &Path) -> Option<Apart> {
+    let lexical = std::path::absolute(dir).ok()?;
+    let canonical = dir.canonicalize().ok().or_else(|| Some(lexical.parent()?.canonicalize().ok()?.join(lexical.file_name()?)));
+    [Some(lexical), canonical].into_iter().flatten().find_map(|d| d.ancestors().find_map(apart_at))
+}
+
+fn apart_at(dir: &Path) -> Option<Apart> {
+    let name = dir.file_name()?.to_str()?;
+    let parent = dir.parent()?;
+    if parent.file_name().is_some_and(|n| n == APART) && name.strip_suffix(".git").is_some_and(|h| manage::hex_name(h, 16)) {
+        let common = dir.canonicalize().ok()?;
+        return Some(Apart { gitdir: common.clone(), common });
+    }
+    let id = parent.file_name()?.to_str()?;
+    if !manage::hex_name(name, 8) || !manage::hex_name(id, 16) {
+        return None;
+    }
+    let common = std::fs::read_dir(parent.parent()?.join(APART)).ok()?.flatten().filter(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".git")).is_some_and(|h| manage::hex_name(h, 16))).filter_map(|e| e.path().canonicalize().ok()).find(|c| repo_id(c) == id)?;
+    let gitdir = manage::registration(&common, dir).unwrap_or_else(|| common.join("worktrees").join(name));
+    Some(Apart { common, gitdir })
+}
+
+/// `top`, a worktree of the teammate's repository `a` (`apart_of`), as
+/// `gruntas_api::git::Sealed` shows it, for a call that reads its files.
+fn sealed(a: &Apart, top: &Path) -> Result<gruntas_api::git::Sealed, Error> {
+    let gitdir = (a.gitdir != a.common && a.gitdir.is_dir()).then_some(a.gitdir.as_path());
+    gruntas_api::git::Sealed::new(&a.common, gitdir, top).map_err(|e| Error::Failed(format!("git: {e}")))
+}
+
+/// Whether `dir` is in a teammate's repository of its own or a worktree of
+/// one (`apart_of`).
+pub fn in_apart(dir: &Path) -> bool {
+    apart_of(dir).is_some()
 }
 
 fn clean(c: &mut Command) {

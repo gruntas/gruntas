@@ -86,6 +86,10 @@ pub(super) fn run(ctx: &mut Ctx, prompt: &str, budget: Option<BudgetLimits>, mod
             let owner = placer.owner(&h);
             let whose = owner.as_deref().map(|o| (o, cluster.as_deref().unwrap_or(gruntas_client::people_list::DEFAULT_CLUSTER)));
             let _ = writeln!(ctx.io.stderr, "{}", lines::placed(&super::sync::printable(&machine), whose, &why, changes));
+            // A teammate's machine new to the person's 30-day set (R-CLU-23).
+            if let Some(notice) = placer.notice(&h) {
+                let _ = writeln!(ctx.io.stderr, "{}", super::sync::printable(&notice));
+            }
             let _ = writeln!(ctx.io.stderr, "{}", lines::follow(&child));
             Some(machine)
         }
@@ -94,6 +98,9 @@ pub(super) fn run(ctx: &mut Ctx, prompt: &str, budget: Option<BudgetLimits>, mod
             None
         }
         Progress::Done(o) => {
+            if let Some(notice) = placer.notice(&h) {
+                let _ = writeln!(ctx.io.stderr, "{}", super::sync::printable(&notice));
+            }
             let _ = writeln!(ctx.io.stdout, "{}", told(&o));
             return Ok(());
         }

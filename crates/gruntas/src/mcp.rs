@@ -880,18 +880,21 @@ mod delegation {
         // Whose machine it ran on (R-CLU-21): "you", or the teammate's name.
         let owner = placer.owner(&h);
         let whose = owner.as_deref().unwrap_or("you");
+        // A teammate's machine new to the person's 30-day set (R-CLU-23).
+        let notice = placer.notice(&h).map(|n| format!("\n{}", n.chars().filter(|c| !c.is_control()).collect::<String>())).unwrap_or_default();
         match progress {
             Progress::Done(o) => {
                 let mut text = gruntas_harness::sync::placement::told(&o);
                 if let Some(o) = &owner {
                     text.push_str(&format!("\n{} is {o}'s machine, shared with you.", o.chars().filter(|c| !c.is_control()).collect::<String>()));
                 }
+                text.push_str(&notice);
                 let u = o.usage;
                 let usage = json!({ "input_tokens": u.input_tokens, "output_tokens": u.output_tokens, "cache_read_tokens": u.cache_read_tokens, "cache_write_tokens": u.cache_write_tokens, "reasoning_tokens": u.reasoning_tokens });
                 Ok((text, json!({ "status": "done", "task_id": h.id, "machine": o.machine, "owner": whose, "summary": o.summary, "applied": o.applied, "kept": o.kept, "denied": o.denied, "usage": usage })))
             }
-            Progress::Running { machine, why, .. } => Ok((format!("Task {} is still running on {machine} ({why}). Call gruntas_collect again to keep waiting.", h.id), json!({ "status": "running", "task_id": h.id, "machine": machine, "owner": whose }))),
-            Progress::Placing | Progress::Here { .. } => Ok((format!("Task {} is still running: it is still being placed. Call gruntas_collect again to keep waiting.", h.id), json!({ "status": "running", "task_id": h.id }))),
+            Progress::Running { machine, why, .. } => Ok((format!("Task {} is still running on {machine} ({why}). Call gruntas_collect again to keep waiting.{notice}", h.id), json!({ "status": "running", "task_id": h.id, "machine": machine, "owner": whose }))),
+            Progress::Placing | Progress::Here { .. } => Ok((format!("Task {} is still running: it is still being placed. Call gruntas_collect again to keep waiting.{notice}", h.id), json!({ "status": "running", "task_id": h.id }))),
         }
     }
 

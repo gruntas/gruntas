@@ -235,9 +235,35 @@ pub struct Key {
     /// email addresses.
     #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Vec::is_empty")]
     pub billing_contacts: Vec<String>,
+    /// The key's person's machine limit and the machines counted toward it
+    /// (the clusters spec, D17, R-CLU-23): what placement skips a teammate's
+    /// machine by, and says a new one counts by. None from a registry that
+    /// does not say, or for a key with no person. Read, never printed.
+    #[serde(default, skip_serializing)]
+    pub machine_limit: Option<MachineLimit>,
     /// The HTTP status the read answered with. Transport detail, never rendered.
     #[serde(skip)]
     pub status: u16,
+}
+
+/// `machine_limit` in the key self-check: `{"limit": 2, "counted": ["<device
+/// id>", ...]}`. The limit is the person's, by the best plan among their
+/// workspaces (R-SYNC-13), null on a plan without one; `counted` is their
+/// 30-day set: the devices that held the lease of a session of theirs in the
+/// last 30 days, their own or a teammate's shared machine (R-CLU-22).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MachineLimit {
+    #[serde(default)]
+    pub limit: Option<u32>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub counted: Vec<String>,
+}
+
+impl MachineLimit {
+    /// Whether `device` (a device id) is in the 30-day set.
+    pub fn counts(&self, device: &str) -> bool {
+        self.counted.iter().any(|d| d.eq_ignore_ascii_case(device))
+    }
 }
 
 pub const AUTHORIZATION_PENDING: &str = "pending";

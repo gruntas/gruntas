@@ -1,0 +1,8 @@
+{"type": "assistant", "message": {"model": "claude-haiku-4-5-20251001", "id": "msg_fake_1", "type": "message", "role": "assistant", "content": [{"type": "tool_use", "id": "toolu_fake_out", "name": "Read", "input": {"file_path": "{{CWD}}/../../../../../../notes.txt"}}]}, "parent_tool_use_id": null, "session_id": "{{SESSION}}"}
+@ask {"subtype": "hook_callback", "callback_id": "gruntas_fence_guard", "input": {"session_id": "{{SESSION}}", "cwd": "{{CWD}}", "permission_mode": "default", "hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": "{{CWD}}/../../../../../../notes.txt"}, "tool_use_id": "toolu_fake_out"}, "tool_use_id": "toolu_fake_out"}
+@tool_result toolu_fake_out
+{"type": "assistant", "message": {"model": "claude-haiku-4-5-20251001", "id": "msg_fake_2", "type": "message", "role": "assistant", "content": [{"type": "tool_use", "id": "toolu_fake_in", "name": "Read", "input": {"file_path": "{{CWD}}/src/main.rs"}}]}, "parent_tool_use_id": null, "session_id": "{{SESSION}}"}
+@ask {"subtype": "hook_callback", "callback_id": "gruntas_fence_guard", "input": {"session_id": "{{SESSION}}", "cwd": "{{CWD}}", "permission_mode": "default", "hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": "{{CWD}}/src/main.rs"}, "tool_use_id": "toolu_fake_in"}, "tool_use_id": "toolu_fake_in"}
+@tool_result toolu_fake_in
+{"type": "assistant", "message": {"model": "claude-haiku-4-5-20251001", "id": "msg_fake_3", "type": "message", "role": "assistant", "content": [{"type": "text", "text": "Read the worktree."}]}, "parent_tool_use_id": null, "session_id": "{{SESSION}}"}
+{"type": "result", "subtype": "success", "is_error": false, "result": "Read the worktree.", "session_id": "{{SESSION}}"}

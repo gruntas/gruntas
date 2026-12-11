@@ -55,7 +55,10 @@
 //! process and named on `thread/start` and `thread/resume` as
 //! `permissions`, in place of `sandbox`. The thread is held to it: one Codex
 //! reports in another profile, or looser than the profile allows, is
-//! stopped before a turn runs.
+//! stopped before a turn runs. A teammate's session also reads back its own
+//! worktree and repository inside the hidden paths (`launch::codex_fence`),
+//! re-opened the one way Codex can, as paths it writes, so its sandbox
+//! reads as `workspace-write` in every mode.
 //!
 //! **Compliance** (R-BACK-3) is structural: gruntas starts the binary as the
 //! user installed it, as itself (client `gruntas`), sends it no system
@@ -258,22 +261,22 @@ fn sandbox_rank(kind: &str) -> u8 {
 
 /// The instance's arguments with gruntas's permissions profile defined and
 /// chosen after them, for a fenced session; as they are for another.
-pub fn fenced_args(mut args: Vec<String>, fence: Option<&Fence>) -> Vec<String> {
-    if let Some((hidden, write)) = fence {
-        args.extend(launch::codex_profile(hidden, *write));
+pub fn fenced_args(mut args: Vec<String>, fence: Option<&Fence>, cwd: &Path) -> Vec<String> {
+    if let Some((f, write)) = fence {
+        args.extend(launch::codex_fence(f, cwd, *write));
     }
     args
 }
 
-/// A fenced session's profile: the paths it hides, and whether it writes
-/// the project without asking.
-pub type Fence = (Vec<PathBuf>, bool);
+/// A fenced session's profile: what it hides and reads back, and whether
+/// it writes the project without asking.
+pub type Fence = (launch::Fence, bool);
 
 /// The profile a fenced turn runs in, by its mode: the project written
 /// without asking only where edits are accepted.
 fn fence_for(ctx: &TurnContext) -> Option<Fence> {
     let write = matches!(ctx.permission_mode, PermissionMode::AcceptEdits) || ctx.permission_mode.asks_nothing();
-    ctx.fence.clone().map(|hidden| (hidden, write))
+    ctx.fence.clone().map(|f| (f, write))
 }
 
 /// Whether a thread Codex opened runs in gruntas's profile: it names it as
@@ -1156,7 +1159,7 @@ impl Proc {
         // Unix only: how Codex runs a hook's command on Windows is not
         // known here, so it is not guessed at.
         let guard = std::env::current_exe().ok().filter(|_| cfg!(unix)).map(|exe| paste_guard_command(&exe));
-        let argv = fenced_args(b.args.clone(), fence.as_ref());
+        let argv = fenced_args(b.args.clone(), fence.as_ref(), cwd);
         let argv = match &guard {
             Some(command) => args(&with_paste_guard(argv, command)),
             None => args(&argv),
@@ -1376,9 +1379,11 @@ impl Proc {
         };
         let sandbox = r.pointer("/sandbox/type").and_then(Value::as_str).unwrap_or_default();
         let reviewer = str_of(&r, "approvalsReviewer");
-        let held = match self.fence {
+        let held = match &self.fence {
             None => sandbox_rank(sandbox) <= sandbox_rank(pol.sandbox),
-            Some((_, write)) => in_profile(&r, write),
+            // What is read back is re-opened as a path Codex writes
+            // (`launch::codex_fence`), so its sandbox reads as writing.
+            Some((f, write)) => in_profile(&r, *write || !f.open.is_empty()),
         };
         if !held || (!reviewer.is_empty() && reviewer != "user") {
             self.terminate().await;

@@ -78,7 +78,7 @@ const PLAN_DATE: &str = "2026-12-19T00:00:00Z";
 
 /// The key self-check. Any bearer token resolves to the workspace the
 /// artifact endpoints derive, so `auth verify` and a push agree.
-pub fn show_key(req: &Req) -> Resp {
+pub fn show_key(app: &App, req: &Req) -> Resp {
     let Some(token) = req.header("Authorization").and_then(bearer) else {
         return unauthorized();
     };
@@ -119,6 +119,14 @@ pub fn show_key(req: &Req) -> Resp {
         body.push(("can_manage_billing", Json::Raw("true".into())));
         body.push(("plan_renews_at", Json::opt(renews)));
         body.push(("plan_ends_at", Json::opt(ends)));
+    }
+    // The person's machine limit and their 30-day set (the clusters spec,
+    // D17, R-CLU-23), by device id; a service key has no person.
+    if !service_key(req) {
+        let s = app.lock();
+        let counted = crate::sync::machines(&s.sync, &person_for(&self::token(req).unwrap_or_default()), s.now()).into_iter().map(|d| Json::str(&d.id)).collect();
+        let limit = machine_limit(req).map_or(Json::Null, |(_, n)| Json::Int(i64::try_from(n).unwrap_or(i64::MAX)));
+        body.push(("machine_limit", Json::map([("limit", limit), ("counted", Json::Arr(counted))])));
     }
     Resp::json(200, &Json::map_of(body.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()))
 }
