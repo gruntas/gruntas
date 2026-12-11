@@ -758,6 +758,9 @@ mod tests {
             std::fs::write(m.home.join(".git-credentials"), "https://maya:token@github.com\n").unwrap();
             std::fs::write(m.home.join(".cargo/credentials.toml"), "token = \"x\"\n").unwrap();
             std::fs::write(m.own.join("config"), "[core]\n\tbare = true\n").unwrap();
+            std::fs::write(m.own.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+            std::fs::write(m.own.join("worktrees/app-1/HEAD"), "0000000000000000000000000000000000000000\n").unwrap();
+            std::fs::write(m.own.join("worktrees/app-1/commondir"), "../..\n").unwrap();
             m
         }
 
@@ -871,6 +874,17 @@ mod tests {
         assert!(denied(call("SomeNewTool", serde_json::json!({"path": m.home.join(".aws")}))));
         assert!(denied(call("Glob", serde_json::json!({"pattern": "/hom?/*/.ssh/*"}))));
         assert!(denied(call("Grep", serde_json::json!({"pattern": "x", "glob": "../../*"}))));
+        // Blanks Claude Code trims before it looks the path up.
+        assert!(denied(call("Grep", serde_json::json!({"pattern": "token", "path": format!(" {}", m.home.display())}))));
+        assert!(denied(call("Grep", serde_json::json!({"pattern": "token", "path": " ~/"}))));
+        // A file another tool reads itself.
+        assert!(denied(call("Workflow", serde_json::json!({"scriptPath": m.home.join("run.js")}))));
+        // Nothing writes the repository's git directory gruntas's own git
+        // reads later, nor, through a tool it doesn't know, the toolchain.
+        assert!(denied(call("Write", serde_json::json!({"file_path": m.own.join("config")}))));
+        assert!(denied(call("Write", serde_json::json!({"file_path": m.own.join("worktrees/app-1/commondir")}))));
+        assert!(denied(call("SomeNewTool", serde_json::json!({"path": m.home.join(".cargo/bin/cargo")}))));
+        assert!(!denied(call("Read", serde_json::json!({"file_path": m.own.join("config")}))));
         // The toolchain is read, never written.
         assert!(denied(call("Write", serde_json::json!({"file_path": m.home.join(".cargo/bin/cargo")}))));
         assert!(!denied(call("Write", serde_json::json!({"file_path": "src/new.rs"}))));
@@ -978,6 +992,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A home whose `.local/share` is a link elsewhere (a dotfiles setup):
+    /// the worktree under it is read back, not denied with the link.
+    #[cfg(unix)]
+    #[test]
+    fn a_worktree_under_a_linked_directory_in_the_home_stays_readable() {
+        let root = std::env::temp_dir().join(format!("gruntas-teammate-linked-share-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, data) = (root.join("home"), root.join("data/share"));
+        std::fs::create_dir_all(home.join(".local")).unwrap();
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        std::fs::create_dir_all(data.join("gruntas/worktrees/0123/app-1")).unwrap();
+        std::os::unix::fs::symlink(&data, home.join(".local/share")).unwrap();
+        let wts = home.join(".local/share/gruntas/worktrees");
+        let keep = wts.join("0123/app-1").canonicalize().unwrap();
+        let fence = sandbox(&root.join(".gruntas"), Some(&home), &|_: &str| String::new(), std::slice::from_ref(&keep), std::slice::from_ref(&wts));
+        let rules = crate::launch::claude_fence(&fence)["permissions"]["deny"].to_string();
+        for spelled in [home.join(".local/share"), wts.clone(), wts.join("0123")] {
+            assert!(!rules.contains(&format!("\"Read(/{}/**)\"", spelled.display())), "{} denied: {rules}", spelled.display());
+        }
+        assert!(rules.contains(&format!("\"Read(/{}/**)\"", home.join(".ssh").display())), "{rules}");
+        assert!(fence.reaches(&wts.join("0123/app-1/src/main.rs")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A clone reached through a link (macOS's `/var` is `/private/var`) is
     /// hidden as it is spelled and as it resolves, and the worktree read
     /// back under both: a rule may match either.
@@ -1001,6 +1039,10 @@ mod tests {
         for p in [keep.clone(), link.join("wts/0123/app-1")] {
             assert!(fence.open.contains(&p), "{} is not read back: {fence:?}", p.display());
         }
+        // Claude Code's own rules leave the worktree, reached through the
+        // link, alone.
+        let rules = crate::launch::claude_fence(&fence)["permissions"]["deny"].to_string();
+        assert!(!rules.contains(&format!("\"Read(/{}/**)\"", link.display())) && !rules.contains(&format!("\"Read(/{}/**)\"", link.join("wts").display())), "{rules}");
         // Codex writes the project whole, whichever spelling the session's
         // directory has.
         std::fs::write(keep.join("main.rs"), "").unwrap();

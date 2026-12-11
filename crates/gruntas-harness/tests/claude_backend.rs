@@ -320,7 +320,7 @@ fn a_teammates_claude_reads_its_worktree_and_nothing_made_in_the_owners_home() {
     let fake = home.fake_log();
     let argv = fake.lines().find(|l| l.starts_with("argv -p ")).unwrap();
     let owners = home.root.join("home").display().to_string();
-    assert!(fake.contains("env CLAUDE_CODE_DISABLE_FILE_MENTIONS=1\n"), "no `@` reads a file for a teammate: {fake}");
+    assert!(fake.contains("env CLAUDE_CODE_DISABLE_FILE_MENTIONS=1 CLAUDE_CODE_DISABLE_ATTACHMENTS=1\n"), "no `@` reads a file for a teammate: {fake}");
     assert!(argv.contains(r#""denyRead":["#) && argv.contains(&format!(r#""{owners}""#)) && argv.contains(&format!(r#""allowRead":["{}""#, repo.display())), "{argv}");
 }
 

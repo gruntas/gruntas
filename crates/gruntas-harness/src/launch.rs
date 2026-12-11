@@ -405,9 +405,14 @@ impl Fence {
         self.within(path, true)
     }
 
-    /// `reaches`, for writing: the toolchain, read back read-only, is out.
+    /// `reaches`, for writing: the toolchain, read back read-only, is out,
+    /// and so is a git directory read back (its config, attributes and
+    /// `commondir` are what gruntas's own git reads later).
     pub fn writes(&self, path: &Path) -> bool {
-        self.within(path, false)
+        let git_dir = |p: &PathBuf| p.join("HEAD").is_file() && (p.join("objects").is_dir() || p.join("commondir").is_file());
+        let gits: Vec<PathBuf> = self.open.iter().filter(|p| git_dir(p)).cloned().collect();
+        let outside_gits = Fence { hidden: gits, ..Fence::default() };
+        self.within(path, false) && outside_gits.within(path, true)
     }
 
     fn within(&self, path: &Path, read: bool) -> bool {
@@ -537,8 +542,8 @@ pub fn codex_profile(hidden: &[PathBuf], write: bool) -> Vec<String> {
 }
 
 /// Every entry of `dir` neither one of `keep` nor on the way to one, into
-/// `out`; each directory on the way looked into in turn. A link is never
-/// followed: one on the way goes in whole.
+/// `out`; each directory on the way looked into in turn, under the name it
+/// has here where it is a link (`keep` holds that spelling too).
 fn entries_but(dir: &Path, keep: &[PathBuf], out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.flatten() {
@@ -546,7 +551,7 @@ fn entries_but(dir: &Path, keep: &[PathBuf], out: &mut Vec<PathBuf>) {
         if keep.contains(&p) {
             continue;
         }
-        match e.file_type().is_ok_and(|t| t.is_dir()) && keep.iter().any(|k| k.starts_with(&p)) {
+        match p.is_dir() && keep.iter().any(|k| k.starts_with(&p)) {
             true => entries_but(&p, keep, out),
             false => out.push(p),
         }

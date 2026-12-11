@@ -891,8 +891,9 @@ const PASTE_GUARD: &str = "gruntas_paste_guard";
 /// The fence guard's callback id (`fence_guard`).
 const FENCE_GUARD: &str = "gruntas_fence_guard";
 
-/// The tools that write the path they name, in Claude Code's own process.
-const WRITE_TOOLS: [&str; 4] = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
+/// The tools that only read the path they name, in Claude Code's own
+/// process: any other is held to what the task may write.
+const READ_TOOLS: [&str; 5] = ["Read", "Glob", "Grep", "LS", "NotebookRead"];
 
 /// The hooks `initialize` registers: the paste guard and the tooling guard
 /// (`crate::tooling_guard`), before every Bash, `EnterWorktree` and `Agent`
@@ -913,16 +914,17 @@ fn hooks(fence: Option<&crate::launch::Fence>) -> Value {
 /// hook's): a deny for any path the call names outside `fence` — its
 /// file, notebook or directory (`launch::Fence::reaches`; for a tool that
 /// writes it, `writes`, which leaves the toolchain out), and a glob's fixed
-/// start where it is absolute — each taken from `cwd` where relative; a
-/// path starting `~`, which Claude Code takes from the home, and a glob
-/// with a `..`, both refused whole; nothing where all are within.
+/// start where it is absolute — each taken from `cwd` where relative, `cwd`
+/// itself where it names none; a path with blanks around it (Claude Code
+/// trims them), one starting `~` (it takes that from the home) and a glob
+/// with a `..`, all refused whole; nothing where all are within.
 pub fn fence_guard(fence: &crate::launch::Fence, cwd: &std::path::Path, input: &Value) -> Value {
     let refuse = |what: &str| crate::paste_guard::deny(&format!("{what} is outside what a teammate's task on this shared machine reaches: its own worktree and repository, and the toolchain"));
     let args = &input["tool_input"];
     let tool = input["tool_name"].as_str().unwrap_or_default();
-    let named: Vec<&str> = ["file_path", "notebook_path", "path"].iter().filter_map(|k| args[k].as_str()).filter(|s| !s.is_empty()).collect();
+    let named: Vec<&str> = ["file_path", "notebook_path", "path", "scriptPath"].iter().filter_map(|k| args[k].as_str()).filter(|s| !s.is_empty()).collect();
     let globs: Vec<&str> = ["pattern", "glob"].iter().filter(|k| **k != "pattern" || tool == "Glob").filter_map(|k| args[k].as_str()).collect();
-    if let Some(s) = named.iter().chain(&globs).find(|s| s.starts_with('~')) {
+    if let Some(s) = named.iter().chain(&globs).find(|s| s.starts_with('~') || s.trim() != **s) {
         return refuse(s);
     }
     if let Some(g) = globs.iter().find(|g| std::path::Path::new(g).components().any(|c| c == std::path::Component::ParentDir)) {
@@ -938,7 +940,10 @@ pub fn fence_guard(fence: &crate::launch::Fence, cwd: &std::path::Path, input: &
         }
         paths.push(fixed);
     }
-    let writes = WRITE_TOOLS.contains(&tool);
+    if paths.is_empty() {
+        paths.push(cwd.to_path_buf());
+    }
+    let writes = !READ_TOOLS.contains(&tool);
     match paths.iter().find(|p| !if writes { fence.writes(p) } else { fence.reaches(p) }) {
         Some(p) => refuse(&p.display().to_string()),
         None => json!({}),
@@ -1238,8 +1243,13 @@ impl Proc {
             }
         }
         cmd.envs(set);
+        // Each name Claude Code has used for it (2.1.340's, and the older
+        // switch for every attachment); and no workflow script it would read
+        // itself.
         if launch.foreign {
-            cmd.env("CLAUDE_CODE_DISABLE_FILE_MENTIONS", "1");
+            for k in ["CLAUDE_CODE_DISABLE_FILE_MENTIONS", "CLAUDE_CODE_DISABLE_ATTACHMENTS", "CLAUDE_CODE_DISABLE_WORKFLOWS"] {
+                cmd.env(k, "1");
+            }
         }
         // Its own process group: a Ctrl-C at the terminal is gruntas's to turn
         // into an interrupt, not a signal that kills Claude Code mid-write.
