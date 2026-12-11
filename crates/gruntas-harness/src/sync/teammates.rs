@@ -838,8 +838,22 @@ mod tests {
         let settings: serde_json::Value = serde_json::from_str(&args[args.iter().position(|a| a == "--settings").unwrap() + 1]).unwrap();
         let gruntas = m.gruntas.display().to_string();
         assert!(settings["permissions"]["deny"].as_array().unwrap().iter().any(|p| p.as_str() == Some(&*format!("Read(/{gruntas})"))), "the path itself, not only what is under it");
-        // Claude's own file tools, which run outside its sandbox, held to it
-        // by the fence guard.
+        // Codex: each hidden path `none`; the repository re-opened as a path
+        // it writes, with everything in it read-only.
+        let profile = crate::launch::codex_fence(&fence, &m.worktree, true).join(" ");
+        for want in [format!("\"{}\"=\"none\"", m.home.display()), format!("\"{}\"=\"write\"", m.own.display()), format!("\"{}\"=\"read\"", m.own.join("config").display())] {
+            assert!(profile.contains(&want), "{want} not in {profile}");
+        }
+        assert!(!profile.contains(".cargo/bin"), "a toolchain Codex could only write stays hidden: {profile}");
+        assert!(!profile.contains(&format!("\"{}\"=\"read\"", m.worktree.join("build.sh").display())), "the project is written whole where the mode writes: {profile}");
+    }
+
+    #[test]
+    fn claudes_own_tools_are_held_to_the_allow_list() {
+        let m = Machine::new("guard");
+        let fence = m.fence();
+        // Claude's own tools, which run outside its sandbox, held to it by
+        // the fence guard.
         let call = |tool: &str, args: serde_json::Value| crate::claude::fence_guard(&fence, &m.worktree, &serde_json::json!({"tool_name": tool, "tool_input": args}));
         let denied = |v: serde_json::Value| v["hookSpecificOutput"]["permissionDecision"] == "deny";
         std::fs::write(m.home.join("late.txt"), "made mid-turn").unwrap();
@@ -867,14 +881,6 @@ mod tests {
             assert!(denied(call("Write", serde_json::json!({"file_path": "x"}))));
             assert!(denied(call("Read", serde_json::json!({"file_path": "x"}))));
         }
-        // Codex: each hidden path `none`; the repository re-opened as a path
-        // it writes, with everything in it read-only.
-        let profile = crate::launch::codex_fence(&fence, &m.worktree, true).join(" ");
-        for want in [format!("\"{}\"=\"none\"", m.home.display()), format!("\"{}\"=\"write\"", m.own.display()), format!("\"{}\"=\"read\"", m.own.join("config").display())] {
-            assert!(profile.contains(&want), "{want} not in {profile}");
-        }
-        assert!(!profile.contains(".cargo/bin"), "a toolchain Codex could only write stays hidden: {profile}");
-        assert!(!profile.contains(&format!("\"{}\"=\"read\"", m.worktree.join("build.sh").display())), "the project is written whole where the mode writes: {profile}");
     }
 
     /// The allow list as Codex's own sandbox holds it, end to end: run
