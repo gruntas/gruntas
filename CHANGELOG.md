@@ -19,6 +19,14 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.15] - 2026-12-11
+
+**A teammate you invite joins with one code.** Once they've signed in,
+setup tells them whom to ask, and when they run `gruntas workspace join`
+your running server shows the code to tell them. Setting up a machine no
+longer asks to share it. `gruntas workspace join` now takes the code only
+when asked or on stdin, never as an argument: see Breaking change.
+
 ### Added
 
 - **A teammate you invite asks for their code, and your machine shows it.**
