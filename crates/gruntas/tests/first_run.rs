@@ -1297,6 +1297,115 @@ fn breaker_unattended_refused() {
     }
 }
 
+/// The admin's other machines show a teammate's code too (the follow-up to
+/// R-ONB-34; D6, R-ONB-14): the laptop's running server opens the invite
+/// pairing and notifies the line; the desk, another machine on the admin's
+/// verified chain that only reads relayed codes, notifies the same line from
+/// a record sealed to it and signed by the laptop. The stand-in holds it
+/// only sealed, and only for the desk. The teammate joins with the code the
+/// desk showed.
+#[test]
+fn teammate_code_on_every_admin_machine() {
+    use gruntas_client::device_chain::{Change, Kind, SignedEntry, Subject};
+    use gruntas_client::e2e::{hex, unhex, DeviceKey, SigningKey};
+    use gruntas_harness::sync::join_requests::{Admin, Joins};
+    const ADMIN: &str = "krowk_sk_fumaya#laptop";
+    const MATE: &str = "krowk_sk_fudana#laptop";
+    let (r, api) = registry(Default::default());
+    let admin = person_machine("fu-admin", &api, ADMIN);
+    let desk = Sandbox::new("fu-admin-desk");
+    let mate = person_machine("fu-mate", &api, MATE);
+    let run = |b: &Sandbox, token: &str, args: &[&str]| {
+        let mut c = b.without_terminal(&api, args);
+        c.env("GRUNTAS_TOKEN", token);
+        c
+    };
+    let started = run(&admin, ADMIN, &["workspace", "people", "--json"]).output().unwrap();
+    assert!(started.status.success(), "{}", said(&started));
+    let store = admin.keystore();
+    let laptop = Machine { token: ADMIN.into(), key: store.device().unwrap().unwrap(), signing: store.signing_key().unwrap().secret_bytes().to_vec() };
+    let key = laptop.client(&api).verify_key().unwrap();
+    let email = gruntas_api::Client::new(&api, MATE).verify_key().unwrap().email;
+    laptop.client(&api).invite_member(&key.workspace, &email).unwrap();
+
+    // The desk joins the admin's device list, as relay() adds one.
+    let user = store.user_keys().unwrap().unwrap().newest().clone();
+    let served: Vec<SignedEntry> = laptop.client(&api).device_list_all().unwrap().entries.iter().map(|e| SignedEntry::from_parts(unhex(&e.entry).unwrap(), &unhex(&e.signatures).unwrap()).unwrap()).collect();
+    let desk_machine = Machine { token: "krowk_sk_fumaya#desk".into(), key: DeviceKey::generate(), signing: SigningKey::generate().secret_bytes().to_vec() };
+    let desk_subject = Subject { kind: Kind::Device, name: "desk".into(), os: "Linux".into(), device: desk_machine.key.public(), signing: desk_machine.signing().public() };
+    let (chain, batch) = store.device_list().unwrap().unwrap().batch(&user, vec![Change::Add(desk_subject)], laptop.key.id(), &laptop.signing(), unix_now()).unwrap();
+    laptop.client(&api).append_device_list(&gruntas_api::sync::ListPost {
+        entries: batch.entries.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect(),
+        links: batch.links.iter().map(|l| hex(l)).collect(),
+        wraps: batch.wraps.iter().map(|(d, w)| (d.to_string(), hex(w))).collect(),
+        start_over: false,
+    }).unwrap();
+    desk_machine.client(&api).claim_key_device().unwrap();
+    let entries: Vec<SignedEntry> = served.into_iter().chain(batch.entries.iter().cloned()).collect();
+    let _desk_host = desk_machine.host(&api, &user, &chain, &entries, desk.root.join("bin/notify-send"), false);
+
+    // The laptop's running server, answering each refresh's requests, with
+    // the chain that lists the desk.
+    let shown = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let home = admin.root.join("home/.gruntas");
+    let build = {
+        let (api, chain) = (api.clone(), chain.clone());
+        let (id, secret) = (laptop.key.id(), laptop.signing.clone());
+        move || {
+            let store = gruntas_client::keystore::Keystore::new(&home);
+            let api = gruntas_api::Client::new(&api, ADMIN).signed_by(gruntas_client::e2e::DeviceSigner::new(id, SigningKey::from_secret(&secret).unwrap()).shared());
+            let key = api.verify_key().map_err(|e| e.to_string())?;
+            let epoch = api.device_list(None).map_err(|e| e.to_string())?.epoch;
+            Ok(Admin { chain: chain.clone(), keys: store.user_keys().unwrap().unwrap(), epoch, device: id, signing: SigningKey::from_secret(&secret).unwrap(), user: key.user_id, name: String::new(), home: home.clone(), workspace: key.workspace, workspace_name: key.workspace_name, api })
+        }
+    };
+    let notify = {
+        let shown = shown.clone();
+        Box::new(move |l: &str| shown.lock().unwrap().push(l.to_string()))
+    };
+    let joins = Joins::notifying(Box::new(build), gruntas_harness::sync::people::Timing { poll: Duration::from_millis(50), wait: Duration::from_secs(60) }, notify);
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let host = {
+        let (joins, stop, refresh) = (joins.clone(), stop.clone(), laptop.client(&api));
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                if let Ok(put) = refresh.put_presence(b"host", 30) {
+                    joins.deliver(&put.join_requests);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        })
+    };
+
+    let mut join = run(&mate, MATE, &["workspace", "join", "--format", "human"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let deadline = Instant::now() + WAIT;
+    let line = loop {
+        if let Some(l) = shown.lock().unwrap().first() {
+            break l.clone();
+        }
+        assert!(Instant::now() < deadline, "the laptop showed no code");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    notified(&desk, &line);
+    let code = line.rsplit_once(" — tell them: ").unwrap().1.to_string();
+
+    // Held sealed, for the desk alone.
+    let held: serde_json::Value = serde_json::from_str(&stand_in(&r, "GET", "/_pairing_codes", "")).unwrap();
+    let held = held["pairing_codes"].as_array().unwrap();
+    assert_eq!(held.iter().map(|h| h["device"].as_str().unwrap()).collect::<Vec<_>>(), [desk_machine.key.id().to_string()], "the desk alone, never the laptop");
+    assert!(held[0]["pairing"].as_str().unwrap().starts_with("inv_"), "the invite pairing's code: {held:?}");
+    let bytes = unhex(held[0]["sealed"].as_str().unwrap()).unwrap();
+    assert!(!bytes.windows(code.len()).any(|w| w == code.as_bytes()) && !bytes.windows(email.len()).any(|w| w == email.as_bytes()), "never in the clear");
+
+    // The teammate types the code the desk showed.
+    join.stdin.take().unwrap().write_all(format!("{code}\n").as_bytes()).unwrap();
+    let out = join.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    host.join().unwrap();
+    assert_eq!(desk.notifications(), [line], "once");
+}
+
 /// A person's first machine, set up as `gruntas sync init` does, under
 /// `token`; every command below passes the same key.
 fn person_machine(name: &str, api: &str, token: &str) -> Sandbox {

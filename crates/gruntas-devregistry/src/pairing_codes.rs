@@ -8,6 +8,10 @@
 //!   POST /v1/users/:user_id/pairing/codes   signed by the opening device:
 //!        { "pairing": id, "pairing_codes": [{ "device", "sealed" }] }
 //!
+//! The pairing is a new machine's, or the invite pairing an admin's machine
+//! opened for a teammate who asked to join (`inv_…`, R-ONB-34): that
+//! machine relays the code to its person's other machines the same way.
+//!
 //! The registry reads no code: it keeps the device, the bytes and the
 //! times, nothing else. A record for a device that is not another active
 //! machine of the person's is refused — a courtesy, as a receiver trusts

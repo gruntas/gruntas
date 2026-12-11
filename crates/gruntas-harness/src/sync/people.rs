@@ -480,6 +480,13 @@ fn wait_for(api: &Client, id: &str, field: Field, timing: &Timing) -> Option<Vec
 /// device signs their add entry and seals them the pin. Returns the list
 /// with them on it.
 pub fn invite(me: &Me, ws: &str, invitee: &Member, show: impl FnOnce(&PairingCode), timing: &Timing, now: u64) -> Result<PeopleList, Refused> {
+    invite_shown(me, ws, invitee, |code, _| show(code), timing, now)
+}
+
+/// `invite`, with `show` handed the invite pairing as well as its code: an
+/// admin's running server relays the code to its person's other machines
+/// under the pairing's id (`join_requests`).
+pub fn invite_shown(me: &Me, ws: &str, invitee: &Member, show: impl FnOnce(&PairingCode, &Pairing), timing: &Timing, now: u64) -> Result<PeopleList, Refused> {
     let l = pinned(me, ws)?;
     if !l.is_admin(&me.chain.root()) {
         return Err(refused("not_an_admin", "you're not an admin on this workspace's people list — an admin invites"));
@@ -494,7 +501,7 @@ pub fn invite(me: &Me, ws: &str, invitee: &Member, show: impl FnOnce(&PairingCod
     let old = l.people().iter().find(|p| p.user == invitee.user_id).map(|p| p.root);
     let a = PairA::invite(ws, &me.user, &invitee.user_id, me.device).map_err(|e| refused("invalid", e.0))?;
     let pairing = me.api.open_invite_pairing(ws, &invitee.user_id).map_err(api_err)?;
-    show(a.code());
+    show(a.code(), &pairing);
     let run = || -> Result<PeopleList, Refused> {
         let hello = wait_for(me.api, &pairing.id, Field::JoinerMessage, timing).ok_or_else(failed)?;
         let (a, spake) = a.receive_hello(&hello).map_err(|_| failed())?;

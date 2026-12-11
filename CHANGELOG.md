@@ -19,6 +19,16 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- **A teammate's code shows on every one of your machines.** When someone
+  you invited runs `gruntas workspace join`, the machine that opens their
+  code now also sends it to your other machines, sealed to each, and each
+  shows `Dana (dana@acme.com) wants to join Acme — tell them: K7Q2-M9XD`.
+  So you see it at whichever machine you're at, even when the server that
+  answered runs on a headless box. Only your own machines get it, as with
+  a new machine's code.
+
 ## [2026.12.15] - 2026-12-11
 
 **A teammate you invite joins with one code.** Once they've signed in,
