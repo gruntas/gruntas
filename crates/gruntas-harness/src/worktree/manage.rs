@@ -664,7 +664,9 @@ fn same_path(a: &Path, b: &Path) -> bool {
 /// A submodule's own changes are no change of the worktree's to stash, so
 /// a worktree with any is refused rather than removed without them.
 fn snapshot(l: &Listed, dir: &Path) -> Result<String, Error> {
-    if has_submodules(&l.path) && !submodule_changes(&l.path, "", 0)?.is_empty() {
+    // In a teammate's repository a submodule is not looked into (its own
+    // repository's git would run): a forced removal takes it as it is.
+    if has_submodules(&l.path) && !super::in_apart(&l.path) && !submodule_changes(&l.path, "", 0)?.is_empty() {
         return Err(Error::Failed(format!("{} has changes inside its submodules, which a snapshot cannot hold — commit them there first; nothing was removed", l.path.display())));
     }
     let index = Scratch(std::path::absolute(dir.join(format!(".index-{}", random_hex()))).map_err(|e| Error::Failed(format!("the snapshot's index: {e}")))?);
@@ -826,7 +828,8 @@ fn unchanged(repo: &Repo, common: &Path, hex: &str, path: &Path) -> Result<bool,
     read(at(false)?.args(["read-tree", &rev]), "read-tree")?;
     // Exits 1 when files need refreshing, which is what it is for.
     let _ = at(false)?.args(["update-index", "-q", "--refresh"]).output();
-    let differs = at(true)?.args(["diff-files", "--quiet", "--ignore-submodules=all"]).output().map_err(|e| Error::Failed(format!("git diff-files: {e}")))?;
+    // A submodule's own repository is never run git in for a teammate's.
+    let differs = at(true)?.args(["diff-files", "--quiet"]).args(view.as_ref().map(|_| "--ignore-submodules=all")).output().map_err(|e| Error::Failed(format!("git diff-files: {e}")))?;
     let untracked = read(at(true)?.args(["ls-files", "--others", "--exclude-standard"]), "ls-files")?;
     Ok(differs.status.success() && untracked.is_empty())
 }

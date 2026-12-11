@@ -1077,6 +1077,12 @@ mod tests {
         let pruned = crate::worktree::manage::prune(&wts, std::time::SystemTime::now());
         assert!(pruned.failures.is_empty(), "{pruned:?}");
         none();
+        // A submodule in it, which gruntas does not look into there.
+        std::fs::write(wt.join(".gitmodules"), "[submodule \"m\"]\n\tpath = m\n\turl = ./m\n").unwrap();
+        let view = gruntas_api::git::Sealed::new(&common, Some(&reach[2]), &wt).unwrap();
+        let added = view.command().unwrap().args(["update-index", "--add", "--cacheinfo", &format!("160000,{},m", job.base)]).output().unwrap();
+        assert!(added.status.success(), "{}", String::from_utf8_lossy(&added.stderr));
+        drop(view);
         // Its session over: kept, being changed.
         let crate::sync::handoff::Applied { worktree, held, .. } = landed.applied;
         drop(held);

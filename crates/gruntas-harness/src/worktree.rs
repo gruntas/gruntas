@@ -923,14 +923,18 @@ fn changes(wt: &Worktree) -> Result<(String, String), Error> {
     let head = read(query(&wt.path)?.args(["rev-parse", "HEAD"]), "rev-parse HEAD")?;
     let mut status = match apart_of(&wt.path) {
         // A teammate's: its files read sealed, and a submodule — whose own
-        // repository git would run in — is not looked into, so not judged.
+        // repository git would run in — not looked into: one there makes
+        // the worktree changed, so it is kept rather than judged clean.
         Some(a) => {
             let sealed = sealed(&a, &wt.path)?;
             let staged = read(sealed.query().map_err(|e| Error::Failed(format!("git: {e}")))?.args(["ls-files", "--stage", "-z"]), "ls-files")?;
-            if !gitlinks(&staged).is_empty() {
-                return Err(Error::Failed(format!("{} holds a submodule, which gruntas does not look into in a teammate's repository — remove it by hand", wt.path.display())));
+            let mut status = read(sealed.query().map_err(|e| Error::Failed(format!("git: {e}")))?.args(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all"]), "status")?;
+            let mut links: Vec<String> = gitlinks(&staged).into_iter().collect();
+            links.sort();
+            for l in links {
+                status.push_str(&format!("\n{l}/: a submodule, not looked into in a teammate's repository"));
             }
-            read(sealed.query().map_err(|e| Error::Failed(format!("git: {e}")))?.args(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all"]), "status")?
+            return Ok((head, status.trim_start_matches('\n').to_string()));
         }
         None => read(query(&wt.path)?.args(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]), "status")?,
     };

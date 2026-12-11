@@ -113,7 +113,9 @@ fn seal(c: &mut Command) {
     c.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", null).env("GIT_ATTR_NOSYSTEM", "1").env("GIT_NO_REPLACE_OBJECTS", "1");
     c.env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "").env("GIT_TERMINAL_PROMPT", "0");
     c.env("GIT_PAGER", "cat").env("GIT_EDITOR", ":").env("GIT_SEQUENCE_EDITOR", ":");
-    c.arg("-c").arg(format!("core.attributesFile={null}"));
+    // Nor the person's own ignore file, which git reads by default without
+    // any config: a file it names would be missing from what is read.
+    c.arg("-c").arg(format!("core.attributesFile={null}")).arg("-c").arg(format!("core.excludesFile={null}"));
     c.args(["-c", "diff.external=", "-c", "log.showSignature=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "submodule.recurse=false", "-c", "core.splitIndex=false", "-c", "core.untrackedCache=false"]);
 }
 
