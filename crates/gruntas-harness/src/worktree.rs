@@ -1000,6 +1000,7 @@ fn remove(wt: &Worktree, force: bool) -> Result<(), Error> {
         // the lock.
         c.arg("--force");
     }
+    restore_git_file(&wt.path)?;
     read(c.arg(&wt.path), "worktree remove")?;
     manage::forget(wt.repo_dir(), &wt.hex);
     let deleted = read(git(&wt.main)?.args(["branch", "--quiet", "-D"]).arg(wt.branch()), "branch -D").map(drop);
@@ -1007,6 +1008,28 @@ fn remove(wt: &Worktree, force: bool) -> Result<(), Error> {
         drop_apart(root, &wt.common);
     }
     deleted
+}
+
+/// Before git removes `top`, a worktree of a teammate's repository of its
+/// own (`apart_of`): its `.git` file leading to its registration again, as
+/// git made it. The task can lead that file elsewhere, and git then refuses
+/// to remove the worktree. A link or directory there is removed, never
+/// followed or written through, and the file made anew. Nothing for any
+/// other worktree.
+pub(crate) fn restore_git_file(top: &Path) -> Result<(), Error> {
+    use std::io::Write;
+    let Some(gitdir) = apart_of(top).filter(|a| a.gitdir != a.common).map(|a| a.gitdir) else { return Ok(()) };
+    let dot = top.join(".git");
+    let want = format!("gitdir: {}\n", gitdir.display());
+    let failed = |e: std::io::Error| Error::Failed(format!("{}: {e}", dot.display()));
+    match std::fs::symlink_metadata(&dot) {
+        Ok(m) if m.is_file() && std::fs::read_to_string(&dot).is_ok_and(|t| t == want) => return Ok(()),
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(&dot).map_err(failed)?,
+        Ok(_) => std::fs::remove_file(&dot).map_err(failed)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(failed(e)),
+    }
+    std::fs::File::options().write(true).create_new(true).open(&dot).and_then(|mut f| f.write_all(want.as_bytes())).map_err(failed)
 }
 
 /// Where repositories of their own (`apart`) are kept under the root.

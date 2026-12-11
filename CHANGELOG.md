@@ -47,7 +47,9 @@ breaking changes may affect it without notice.
   off, and the daemon doesn't read a teammate's session's git state at all.
   Hooks defined in git config (`hook.<name>.command`, newer git) are now
   switched off for every git command gruntas runs, as hook scripts already
-  were.
+  were. A task that points its worktree's `.git` file at a git directory
+  of its own doesn't change this either, and `gruntas worktrees remove`
+  now removes such a worktree instead of failing.
 
 - **A teammate's task on your shared machine can no longer read your
   unpushed commits.** Its worktree used to share your clone's git objects,

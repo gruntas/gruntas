@@ -549,6 +549,7 @@ pub fn remove(root: &Path, key: &str, force: bool) -> Result<Removed, Refusal> {
         _ => None,
     };
     let _ = read(git(&l.main)?.args(["worktree", "unlock"]).arg(&l.path), "worktree unlock");
+    super::restore_git_file(&l.path)?;
     read(git(&l.main)?.args(["-c", "status.showUntrackedFiles=normal", "worktree", "remove", "--force", "--force"]).arg(&l.path), "worktree remove")?;
     forget(&dir, &l.hex);
     drop_if_apart(&dir, &l, snapshot.is_none() && head.is_none());
