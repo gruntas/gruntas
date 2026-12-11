@@ -380,6 +380,9 @@ pub struct Fence {
     /// repository's git directory. Never written but where the session's
     /// mode writes its project (Codex: see `codex_fence`).
     pub open: Vec<PathBuf>,
+    /// Those of `open` that are git directories, which Claude's own tools
+    /// read and never write (`writes`).
+    pub gits: Vec<PathBuf>,
     /// The toolchain in a hidden home, read back read-only where the backend
     /// can say so (Claude Code); Codex re-opens a hidden path only to
     /// write it, so on Codex these stay hidden.
@@ -409,9 +412,7 @@ impl Fence {
     /// and so is a git directory read back (its config, attributes and
     /// `commondir` are what gruntas's own git reads later).
     pub fn writes(&self, path: &Path) -> bool {
-        let git_dir = |p: &PathBuf| p.join("HEAD").is_file() && (p.join("objects").is_dir() || p.join("commondir").is_file());
-        let gits: Vec<PathBuf> = self.open.iter().filter(|p| git_dir(p)).cloned().collect();
-        let outside_gits = Fence { hidden: gits, ..Fence::default() };
+        let outside_gits = Fence { hidden: self.gits.clone(), ..Fence::default() };
         self.within(path, false) && outside_gits.within(path, true)
     }
 

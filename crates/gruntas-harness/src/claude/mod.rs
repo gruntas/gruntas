@@ -916,15 +916,20 @@ fn hooks(fence: Option<&crate::launch::Fence>) -> Value {
 /// writes it, `writes`, which leaves the toolchain out), and a glob's fixed
 /// start where it is absolute — each taken from `cwd` where relative, `cwd`
 /// itself where it names none; a path with blanks around it (Claude Code
-/// trims them), one starting `~` (it takes that from the home) and a glob
+/// trims them, a byte-order mark too), or holding a control or invisible
+/// format character, one starting `~` (it takes that from the home) and a glob
 /// with a `..`, all refused whole; nothing where all are within.
 pub fn fence_guard(fence: &crate::launch::Fence, cwd: &std::path::Path, input: &Value) -> Value {
     let refuse = |what: &str| crate::paste_guard::deny(&format!("{what} is outside what a teammate's task on this shared machine reaches: its own worktree and repository, and the toolchain"));
     let args = &input["tool_input"];
     let tool = input["tool_name"].as_str().unwrap_or_default();
-    let named: Vec<&str> = ["file_path", "notebook_path", "path", "scriptPath"].iter().filter_map(|k| args[k].as_str()).filter(|s| !s.is_empty()).collect();
+    let named: Vec<&str> = ["file_path", "filePath", "notebook_path", "path", "scriptPath"].iter().filter_map(|k| args[k].as_str()).filter(|s| !s.is_empty()).collect();
     let globs: Vec<&str> = ["pattern", "glob"].iter().filter(|k| **k != "pattern" || tool == "Glob").filter_map(|k| args[k].as_str()).collect();
-    if let Some(s) = named.iter().chain(&globs).find(|s| s.starts_with('~') || s.trim() != **s) {
+    // What JavaScript's `trim` takes off (a byte-order mark too), and
+    // characters that show as nothing.
+    let edge = |c: char| c.is_whitespace() || c == '\u{feff}';
+    let unseen = |c: char| c.is_control() || matches!(c, '\u{feff}' | '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{2064}' | '\u{202a}'..='\u{202e}');
+    if let Some(s) = named.iter().chain(&globs).find(|s| s.starts_with('~') || s.trim_matches(edge) != **s || s.chars().any(unseen)) {
         return refuse(s);
     }
     if let Some(g) = globs.iter().find(|g| std::path::Path::new(g).components().any(|c| c == std::path::Component::ParentDir)) {
@@ -1243,11 +1248,11 @@ impl Proc {
             }
         }
         cmd.envs(set);
-        // Each name Claude Code has used for it (2.1.340's, and the older
-        // switch for every attachment); and no workflow script it would read
-        // itself.
+        // (2.1.340's switch; older versions have none but the one for every
+        // attachment, plan mode's included, which is not set); and no
+        // workflow script it would read itself.
         if launch.foreign {
-            for k in ["CLAUDE_CODE_DISABLE_FILE_MENTIONS", "CLAUDE_CODE_DISABLE_ATTACHMENTS", "CLAUDE_CODE_DISABLE_WORKFLOWS"] {
+            for k in ["CLAUDE_CODE_DISABLE_FILE_MENTIONS", "CLAUDE_CODE_DISABLE_WORKFLOWS"] {
                 cmd.env(k, "1");
             }
         }

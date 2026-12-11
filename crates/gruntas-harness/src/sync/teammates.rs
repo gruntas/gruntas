@@ -420,6 +420,9 @@ pub fn sandbox(gruntas_home: &Path, home: Option<&Path>, env: &dyn Fn(&str) -> S
         roots.push(agent.into());
     }
     let open = spellings(keep, &roots);
+    // All of `keep` but its first, the worktree's top, are git directories
+    // (`reach`).
+    let gits = spellings(keep.get(1..).unwrap_or_default(), &roots);
     // One inside another hidden one goes: the outer holds it, and Codex's
     // sandbox can't hide a path inside one it already hid.
     let hidden = spellings(&roots, &roots);
@@ -433,7 +436,7 @@ pub fn sandbox(gruntas_home: &Path, home: Option<&Path>, env: &dyn Fn(&str) -> S
         .filter(|t| !roots.iter().any(|r| Some(r.as_path()) != home && (r.starts_with(t) || t.starts_with(r))))
         .collect();
     let tools = spellings(&tools, &roots);
-    crate::launch::Fence { hidden, open, tools }
+    crate::launch::Fence { hidden, open, gits, tools }
 }
 
 /// Each of `paths` as given and as it leads; and, under each of `roots`
@@ -860,31 +863,42 @@ mod tests {
         let call = |tool: &str, args: serde_json::Value| crate::claude::fence_guard(&fence, &m.worktree, &serde_json::json!({"tool_name": tool, "tool_input": args}));
         let denied = |v: serde_json::Value| v["hookSpecificOutput"]["permissionDecision"] == "deny";
         std::fs::write(m.home.join("late.txt"), "made mid-turn").unwrap();
-        assert!(denied(call("Read", serde_json::json!({"file_path": m.home.join("late.txt")}))));
-        assert!(denied(call("Read", serde_json::json!({"file_path": "../../../../../.git-credentials"}))));
-        assert!(denied(call("Grep", serde_json::json!({"pattern": "token", "path": m.wts}))));
-        assert!(denied(call("Glob", serde_json::json!({"pattern": format!("{}/**/*.txt", m.home.display())}))));
-        assert!(!denied(call("Edit", serde_json::json!({"file_path": "src/main.rs"}))));
-        assert!(!denied(call("Grep", serde_json::json!({"pattern": "fn main"}))));
-        assert!(!denied(call("Read", serde_json::json!({"file_path": m.home.join(".cargo/bin/cargo")}))));
-        // A `~`, which Claude Code takes from the home; a glob climbing out;
-        // any tool that names a path, not only the file tools.
-        assert!(denied(call("Read", serde_json::json!({"file_path": "~/.ssh/id_ed25519"}))));
-        assert!(denied(call("Glob", serde_json::json!({"pattern": "../../../../.ssh/*"}))));
-        assert!(denied(call("SomeNewTool", serde_json::json!({"path": m.home.join(".aws")}))));
-        assert!(denied(call("Glob", serde_json::json!({"pattern": "/hom?/*/.ssh/*"}))));
-        assert!(denied(call("Grep", serde_json::json!({"pattern": "x", "glob": "../../*"}))));
-        // Blanks Claude Code trims before it looks the path up.
-        assert!(denied(call("Grep", serde_json::json!({"pattern": "token", "path": format!(" {}", m.home.display())}))));
-        assert!(denied(call("Grep", serde_json::json!({"pattern": "token", "path": " ~/"}))));
-        // A file another tool reads itself.
-        assert!(denied(call("Workflow", serde_json::json!({"scriptPath": m.home.join("run.js")}))));
-        // Nothing writes the repository's git directory gruntas's own git
-        // reads later, nor, through a tool it doesn't know, the toolchain.
-        assert!(denied(call("Write", serde_json::json!({"file_path": m.own.join("config")}))));
-        assert!(denied(call("Write", serde_json::json!({"file_path": m.own.join("worktrees/app-1/commondir")}))));
-        assert!(denied(call("SomeNewTool", serde_json::json!({"path": m.home.join(".cargo/bin/cargo")}))));
-        assert!(!denied(call("Read", serde_json::json!({"file_path": m.own.join("config")}))));
+        let cases: Vec<(bool, &str, serde_json::Value)> = vec![
+            (true, "Read", serde_json::json!({"file_path": m.home.join("late.txt")})),
+            (true, "Read", serde_json::json!({"file_path": "../../../../../.git-credentials"})),
+            (true, "Grep", serde_json::json!({"pattern": "token", "path": m.wts})),
+            (true, "Glob", serde_json::json!({"pattern": format!("{}/**/*.txt", m.home.display())})),
+            (false, "Edit", serde_json::json!({"file_path": "src/main.rs"})),
+            (false, "Grep", serde_json::json!({"pattern": "fn main"})),
+            (false, "Read", serde_json::json!({"file_path": m.home.join(".cargo/bin/cargo")})),
+            // A `~`, which Claude Code takes from the home; a glob climbing out;
+            // any tool that names a path, not only the file tools.
+            (true, "Read", serde_json::json!({"file_path": "~/.ssh/id_ed25519"})),
+            (true, "Glob", serde_json::json!({"pattern": "../../../../.ssh/*"})),
+            (true, "SomeNewTool", serde_json::json!({"path": m.home.join(".aws")})),
+            (true, "Glob", serde_json::json!({"pattern": "/hom?/*/.ssh/*"})),
+            (true, "Grep", serde_json::json!({"pattern": "x", "glob": "../../*"})),
+            // Blanks Claude Code trims before it looks the path up.
+            (true, "Grep", serde_json::json!({"pattern": "token", "path": format!(" {}", m.home.display())})),
+            (true, "Grep", serde_json::json!({"pattern": "token", "path": " ~/"})),
+            // A file another tool reads itself.
+            (true, "Workflow", serde_json::json!({"scriptPath": m.home.join("run.js")})),
+            // Nothing writes the repository's git directory gruntas's own git
+            // reads later, nor, through a tool it doesn't know, the toolchain.
+            (true, "Write", serde_json::json!({"file_path": m.own.join("config")})),
+            (true, "Write", serde_json::json!({"file_path": m.own.join("worktrees/app-1/commondir")})),
+            (true, "SomeNewTool", serde_json::json!({"path": m.home.join(".cargo/bin/cargo")})),
+            (false, "Read", serde_json::json!({"file_path": m.own.join("config")})),
+            (true, "Grep", serde_json::json!({"pattern": ".", "path": format!("\u{feff}{}", m.home.display())})),
+            (true, "LSP", serde_json::json!({"filePath": m.home.join(".ssh/id_ed25519")})),
+        ];
+        for (refused, tool, args) in cases {
+            assert_eq!(denied(call(tool, args.clone())), refused, "{tool} {args}");
+        }
+        // A worktree that looks like a git directory is still written.
+        std::fs::write(m.worktree.join("HEAD"), "").unwrap();
+        std::fs::create_dir_all(m.worktree.join("objects")).unwrap();
+        assert!(!denied(call("Write", serde_json::json!({"file_path": "src/new.rs"}))));
         // The toolchain is read, never written.
         assert!(denied(call("Write", serde_json::json!({"file_path": m.home.join(".cargo/bin/cargo")}))));
         assert!(!denied(call("Write", serde_json::json!({"file_path": "src/new.rs"}))));
