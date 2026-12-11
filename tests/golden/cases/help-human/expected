@@ -130,6 +130,8 @@ More
   artifacts delete       Take an artifact down — immediate, cannot be undone
   artifacts claim        The long form of `gruntas claim`
   claim                  Keep an anonymous upload past expiry
+  history                Read the change ledger of an artifact's revisions
+  verify                 Verify an artifact's revision ledger and its bytes
   pricing refresh        Refresh the models.dev price cache
   help                   This, a command's help, or a topic
 

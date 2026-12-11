@@ -159,7 +159,8 @@ has verified for the chain, which it keeps in gruntas's home.
 
 With `--file` it does the same for a saved export with no network, without the
 bytes. Exit codes: 0 verified; 4 refused, with the reason code (`bad_signature`,
-`head_older`, ...) in the output; 6 the registry or the bytes could not be reached.";
+`head_older`, ...) in the output; 6 the registry or the bytes were unreachable.
+";
 
 const PUSH_ABOUT: &str = push_about!();
 const PUSH_SHORTCUT_ABOUT: &str = concat!("Upload files.\n\n", push_about!());
@@ -1740,6 +1741,8 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "runs",
             "artifacts",
             "claim",
+            "history",
+            "verify",
             #[cfg(feature = "harness")]
             "setup",
             #[cfg(feature = "harness")]
@@ -1811,6 +1814,8 @@ pub const ALL_ONLY: &[&str] = &[
     "runs",
     "artifacts",
     "claim",
+    "history",
+    "verify",
     #[cfg(feature = "harness")]
     "setup",
     #[cfg(feature = "harness")]
