@@ -20,7 +20,7 @@ use crate::view::{declared, fresh_upload, markdown, serialize_artifact, share_ur
 
 /// The declare parameters the API permits, which is what the registry digests:
 /// a key it never reads must not make two requests different.
-const ARTIFACT_PARAMS: [&str; 7] = ["byte_size", "checksum", "content_type", "filename", "metadata", "run", "visibility"];
+const ARTIFACT_PARAMS: [&str; 9] = ["byte_size", "checksum", "content_type", "filename", "metadata", "note", "revises", "run", "visibility"];
 
 /// How many rows a listing serves, clamped rather than refused. A number too
 /// large to hold is still a number asked for, so it clamps like one; only
@@ -97,6 +97,8 @@ pub fn create(app: &App, req: &mut Req, site: &str) -> Resp {
     let (filename, content_type, byte_size) = (f.string("filename"), f.string("content_type"), f.int("byte_size"));
     let (checksum, run, visibility) = (f.string("checksum"), f.string("run"), f.string("visibility"));
     let metadata = f.raw("metadata").map(|r| artifact_raw[r].to_vec());
+    let (revises, note) = (f.string("revises"), f.string("note"));
+    let named_visibility = visibility.trim().to_owned();
     if f.mismatched || declared_blank(&decl) {
         return parameter_missing("artifact");
     }
@@ -153,6 +155,17 @@ pub fn create(app: &App, req: &mut Req, site: &str) -> Resp {
     if !run.is_empty() && s.runs.get(&run).is_none_or(|r| r.workspace != workspace) {
         return not_found();
     }
+    // A revision: refused as the registry refuses one, and of its chain's
+    // visibility, whatever the default would have been.
+    let visibility = if revises.is_empty() {
+        visibility
+    } else {
+        let r = crate::revisions::Revise { target: &revises, workspace: &workspace, anonymous, visibility: &named_visibility };
+        match crate::revisions::check_revise(&mut s, &r) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        }
+    };
 
     let slug = crate::store::generate_slug("art");
     let key = storage_key_for(&visibility, ARTIFACT_REGION, &workspace, &slug, &filename);
@@ -196,6 +209,9 @@ pub fn create(app: &App, req: &mut Req, site: &str) -> Resp {
         storage_key: key,
         share_token,
         seq: s.created,
+        note,
+        chain: String::new(),
+        revises,
     };
     let mut claim_token = String::new();
     if anonymous {
@@ -333,6 +349,11 @@ pub fn finalize(app: &App, req: &Req, slug: &str) -> Resp {
         // The size becomes what storage holds, and the upload token is spent:
         // a ready artifact's bytes are immutable.
         let slug = a.slug.clone();
+        // A revision lands only on the head it was declared against, checked
+        // again here under the same lock (R-REV-11).
+        if let Err(r) = crate::revisions::finalize_check(&s, &slug) {
+            return r;
+        }
         let a = s.artifacts.get_mut(&slug).unwrap();
         a.state = "ready";
         a.byte_size = a.stored_size;
@@ -341,6 +362,7 @@ pub fn finalize(app: &App, req: &Req, slug: &str) -> Resp {
             a.checksum = a.stored_sum.clone();
         }
         a.upload_tok.clear();
+        crate::revisions::on_finalize(&mut s, &slug);
     }
     Resp::json(200, &serialize_artifact(&s, &s.artifacts[slug]))
 }
