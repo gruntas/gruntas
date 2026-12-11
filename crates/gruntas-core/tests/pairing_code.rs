@@ -8,7 +8,7 @@
 use wasm_bindgen_test::wasm_bindgen_test as test;
 use gruntas_core::device_chain::{Chain, Change, Kind, Subject};
 use gruntas_core::e2e::{hex, unhex, DeviceKey, SigningKey};
-use gruntas_core::pairing_code::{open, recipients, seal, Notice, LABEL_PAIRING_CODE_SIGNATURE_V1, LABEL_PAIRING_CODE_V1};
+use gruntas_core::pairing_code::{open, open_relayed, recipients, seal, seal_teammate, Notice, Relayed, TeammateNotice, LABEL_PAIRING_CODE_SIGNATURE_V1, LABEL_PAIRING_CODE_V1};
 
 const TIME: u64 = 1_790_000_000;
 const EXPIRES: u64 = TIME + 600;
@@ -42,6 +42,13 @@ fn chain_with_opener(kind: Kind) -> Chain {
 fn notice() -> Notice {
     Notice { pairing: "pai_0123456789abcdef".into(), name: "studio".into(), os: "Linux".into(), code: "K7QF-9M3X".into(), expires_at: EXPIRES }
 }
+
+fn teammate() -> TeammateNotice {
+    TeammateNotice { pairing: "inv_0123456789abcdef".into(), name: "Dana".into(), email: "dana@acme.com".into(), workspace: "Acme".into(), code: "K7QF-9M3X".into(), expires_at: EXPIRES }
+}
+
+/// A teammate's record `seal_teammate` made once for the receiver.
+const TEAMMATE_VECTOR: &str = include_str!("fixtures/pairing_code_teammate_record.hex");
 
 /// A record `seal` made once for the receiver, with the opener's keys
 /// above: HPKE's ephemeral is random, so the bytes are fixed here.
@@ -113,11 +120,52 @@ fn ob10_a_fresh_seal_round_trips_and_goes_only_to_listed_machines() {
     assert!(recipients(&chain, key.id()).is_empty(), "never the opener itself");
 }
 
+#[test]
+fn a_teammates_vector_opens_to_its_notice_under_the_same_checks() {
+    let record = unhex(TEAMMATE_VECTOR.trim()).unwrap();
+    let chain = chain_with_opener(Kind::Device);
+    let got = open_relayed(&record, &receiver(), &chain, TIME).unwrap();
+    assert_eq!(got, Relayed::Teammate(teammate()));
+    assert_eq!(got.pairing(), "inv_0123456789abcdef");
+    assert_eq!(got.line(), "Dana (dana@acme.com) wants to join Acme — tell them: K7QF-9M3X");
+    assert!(open_relayed(&record, &receiver(), &chain, EXPIRES).is_err(), "refused at its expiry");
+    assert!(open_relayed(&record, &DeviceKey::generate(), &chain, TIME).is_err(), "only for its recipient");
+    assert!(open_relayed(&record, &receiver(), &chain_with_opener(Kind::Browser), TIME).is_err(), "signed by a machine only");
+    for at in [0, 1, 2, 40, record.len() - 1] {
+        let mut changed = record.clone();
+        changed[at] ^= 1;
+        assert!(open_relayed(&changed, &receiver(), &chain, TIME).is_err(), "byte {at}");
+    }
+}
+
+#[test]
+fn a_teammates_record_is_never_opened_as_a_machines_nor_a_machines_as_a_teammates() {
+    let chain = chain_with_opener(Kind::Device);
+    assert!(open(&unhex(TEAMMATE_VECTOR.trim()).unwrap(), &receiver(), &chain, TIME).is_err(), "open takes a new machine's code only");
+    assert_eq!(open_relayed(&unhex(VECTOR.trim()).unwrap(), &receiver(), &chain, TIME).unwrap(), Relayed::Machine(notice()));
+}
+
+#[test]
+fn a_teammates_fresh_seal_round_trips_and_its_texts_are_held_to_what_can_be_shown() {
+    let (key, signing) = opener();
+    let chain = chain_with_opener(Kind::Device);
+    let record = seal_teammate(&teammate(), (key.id(), &signing), &receiver().public()).unwrap();
+    assert_eq!(open_relayed(&record, &receiver(), &chain, TIME).unwrap(), Relayed::Teammate(teammate()));
+    assert!(!record.windows(9).any(|w| w == b"K7QF-9M3X"), "the code is never in the clear");
+    for bad in [TeammateNotice { email: "dana\u{202e}@acme.com".into(), ..teammate() }, TeammateNotice { workspace: String::new(), ..teammate() }, TeammateNotice { email: "d".repeat(255), ..teammate() }] {
+        assert!(seal_teammate(&bad, (key.id(), &signing), &receiver().public()).is_err(), "{bad:?}");
+    }
+    // A registry's forgery under the opener's id, signed by a key of its own.
+    let forged = seal_teammate(&teammate(), (key.id(), &SigningKey::generate()), &receiver().public()).unwrap();
+    assert!(open_relayed(&forged, &receiver(), &chain, TIME).is_err());
+}
+
 /// `cargo test -p gruntas-core --test pairing_code -- --ignored print` makes
-/// a new vector.
+/// new vectors: a new machine's, then a teammate's.
 #[test]
 #[ignore = "prints a new vector"]
 fn print_a_new_vector() {
     let (key, signing) = opener();
     println!("{}", hex(&seal(&notice(), (key.id(), &signing), &receiver().public()).unwrap()));
+    println!("{}", hex(&seal_teammate(&teammate(), (key.id(), &signing), &receiver().public()).unwrap()));
 }

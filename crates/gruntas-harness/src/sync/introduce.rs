@@ -300,17 +300,19 @@ impl Introductions {
         // a list not yet caught up), is tried again at the next refresh.
         let Ok(i) = (self.build)() else { return };
         for (hex, record) in records.iter().filter_map(|r| e2e::unhex(r).map(|b| (r, b))) {
-            let Ok(notice) = pairing_code::open(&record, &i.key, &i.chain, now()) else { continue };
+            // A new machine's code, or a teammate's an admin's machine of
+            // this person's opened (`join_requests`).
+            let Ok(notice) = pairing_code::open_relayed(&record, &i.key, &i.chain, now()) else { continue };
             {
                 let mut s = self.lock();
                 s.records.push_back(hex.clone());
                 while s.records.len() > KEEP {
                     s.records.pop_front();
                 }
-                if s.relayed.contains(&notice.pairing) {
+                if s.relayed.iter().any(|p| p == notice.pairing()) {
                     continue;
                 }
-                s.relayed.push_back(notice.pairing.clone());
+                s.relayed.push_back(notice.pairing().to_string());
                 while s.relayed.len() > KEEP {
                     s.relayed.pop_front();
                 }

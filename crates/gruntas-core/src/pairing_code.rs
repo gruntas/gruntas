@@ -7,6 +7,9 @@
 //! ```text
 //! body    = 0x01 | signer id (16) | recipient id (16) | expires (u64 BE, unix seconds)
 //!         | u8 len | pairing id | u8 len | name | u8 len | os | u8 len | code
+//! body    = 0x02 | signer id (16) | recipient id (16) | expires (u64 BE, unix seconds)
+//!         | u8 len | invite pairing id | u8 len | name | u8 len | email
+//!         | u8 len | workspace | u8 len | code
 //! signed  = "gruntas/pairing-code-signature/v1" | body
 //! record  = 0x01 | suite | enc (32) | HPKE(body | Ed25519(signed) (64))
 //!           info = "gruntas/pairing-code/v1" | recipient id, aad = 0x01 | suite
@@ -19,6 +22,11 @@
 //! that relays it can neither read a code nor plant one. A receiver also
 //! refuses it past its expiry, and remembers what it has shown (`open`
 //! checks the record; the replay set is the caller's).
+//!
+//! Body 0x01 is a new machine's code (`Notice`); body 0x02 a teammate's,
+//! the code of the invite pairing an admin's machine opened when they asked
+//! to join a workspace (`TeammateNotice`; R-ONB-34). The type byte is under
+//! the signature, so neither is ever shown as the other.
 //!
 //! Recipients come only from the verified chain (`recipients`): never a
 //! browser, the recovery device or a removed device, never the opener, and
@@ -34,14 +42,17 @@ pub const LABEL_PAIRING_CODE_V1: &[u8] = b"gruntas/pairing-code/v1";
 pub const LABEL_PAIRING_CODE_SIGNATURE_V1: &[u8] = b"gruntas/pairing-code-signature/v1";
 
 const BODY_V1: u8 = 1;
+const BODY_TEAMMATE_V1: u8 = 2;
+/// The longest email a teammate's record carries.
+pub const MAX_EMAIL: usize = 254;
 /// A pairing lives ten minutes; an expiry further off than this is refused
 /// (five minutes' room for the receiver's clock to run behind).
 pub const MAX_LIFETIME_SECS: u64 = 15 * 60;
 const MAX_PAIRING_ID: usize = 64;
 const MAX_CODE: usize = 16;
 /// The largest record `seal` makes: what a relay needs to hold at most.
-/// Each of its four texts is at most 255 bytes (`fits`).
-pub const MAX_RECORD: usize = 2 + 32 + 1 + 16 + 16 + 8 + 4 * (1 + 255) + 64 + 16;
+/// Each of its texts, five at most, is at most 255 bytes (`fits`).
+pub const MAX_RECORD: usize = 2 + 32 + 1 + 16 + 16 + 8 + 5 * (1 + 255) + 64 + 16;
 
 /// What a receiver shows: `<name> (<os>) wants to join — code <code>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +69,52 @@ impl Notice {
     /// The line a notification shows.
     pub fn line(&self) -> String {
         format!("{} ({}) wants to join — code {}", self.name, self.os, self.code)
+    }
+}
+
+/// What a receiver shows for a teammate asking to join a workspace, as the
+/// admin's machine that opened the pairing shows it:
+/// `<name> (<email>) wants to join <workspace> — tell them: <code>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeammateNotice {
+    pub pairing: String,
+    pub name: String,
+    pub email: String,
+    pub workspace: String,
+    pub code: String,
+    /// Unix seconds.
+    pub expires_at: u64,
+}
+
+impl TeammateNotice {
+    /// The line a notification shows.
+    pub fn line(&self) -> String {
+        format!("{} ({}) wants to join {} — tell them: {}", self.name, self.email, self.workspace, self.code)
+    }
+}
+
+/// A record opened: a new machine's code or a teammate's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Relayed {
+    Machine(Notice),
+    Teammate(TeammateNotice),
+}
+
+impl Relayed {
+    /// The pairing it is the code of.
+    pub fn pairing(&self) -> &str {
+        match self {
+            Relayed::Machine(n) => &n.pairing,
+            Relayed::Teammate(n) => &n.pairing,
+        }
+    }
+
+    /// The line a notification shows.
+    pub fn line(&self) -> String {
+        match self {
+            Relayed::Machine(n) => n.line(),
+            Relayed::Teammate(n) => n.line(),
+        }
     }
 }
 
@@ -85,14 +142,25 @@ fn body(notice: &Notice, signer: DeviceId, recipient: DeviceId) -> Result<Vec<u8
     if !fits(&notice.pairing, MAX_PAIRING_ID) || !fits(&notice.name, MAX_NAME) || !fits(&notice.os, MAX_OS) || !fits(&notice.code, MAX_CODE) {
         return Err(err("the pairing's id, name, OS or code is empty, too long, or has characters that cannot be shown"));
     }
-    let mut v = vec![BODY_V1];
+    Ok(body_of(BODY_V1, signer, recipient, notice.expires_at, &[&notice.pairing, &notice.name, &notice.os, &notice.code]))
+}
+
+fn teammate_body(notice: &TeammateNotice, signer: DeviceId, recipient: DeviceId) -> Result<Vec<u8>, Error> {
+    if !fits(&notice.pairing, MAX_PAIRING_ID) || !fits(&notice.name, MAX_NAME) || !fits(&notice.email, MAX_EMAIL) || !fits(&notice.workspace, MAX_NAME) || !fits(&notice.code, MAX_CODE) {
+        return Err(err("the pairing's id, the teammate's name or email, the workspace or the code is empty, too long, or has characters that cannot be shown"));
+    }
+    Ok(body_of(BODY_TEAMMATE_V1, signer, recipient, notice.expires_at, &[&notice.pairing, &notice.name, &notice.email, &notice.workspace, &notice.code]))
+}
+
+fn body_of(kind: u8, signer: DeviceId, recipient: DeviceId, expires_at: u64, texts: &[&String]) -> Vec<u8> {
+    let mut v = vec![kind];
     v.extend_from_slice(&signer.0);
     v.extend_from_slice(&recipient.0);
-    v.extend_from_slice(&notice.expires_at.to_be_bytes());
-    for s in [&notice.pairing, &notice.name, &notice.os, &notice.code] {
+    v.extend_from_slice(&expires_at.to_be_bytes());
+    for s in texts {
         put(&mut v, s);
     }
-    Ok(v)
+    v
 }
 
 fn signed_message(body: &[u8]) -> Vec<u8> {
@@ -114,9 +182,18 @@ pub fn recipients(chain: &Chain, opener: DeviceId) -> Vec<DevicePublic> {
 
 /// The record for `to`, signed by the opening device `signer`.
 pub fn seal(notice: &Notice, signer: (DeviceId, &SigningKey), to: &DevicePublic) -> Result<Vec<u8>, Error> {
-    let body = body(notice, signer.0, to.id())?;
-    let signature = signer.1.sign(&signed_message(&body));
-    let plain = zeroize::Zeroizing::new([&body[..], &signature[..]].concat());
+    seal_body(&body(notice, signer.0, to.id())?, signer.1, to)
+}
+
+/// A teammate's record for `to`, signed by the admin's device `signer` that
+/// opened the invite pairing.
+pub fn seal_teammate(notice: &TeammateNotice, signer: (DeviceId, &SigningKey), to: &DevicePublic) -> Result<Vec<u8>, Error> {
+    seal_body(&teammate_body(notice, signer.0, to.id())?, signer.1, to)
+}
+
+fn seal_body(body: &[u8], signer: &SigningKey, to: &DevicePublic) -> Result<Vec<u8>, Error> {
+    let signature = signer.sign(&signed_message(body));
+    let plain = zeroize::Zeroizing::new([body, &signature[..]].concat());
     let (enc, sealed) = e2e::hpke_seal(&plain, to, &info(to.id()), &HEAD)?;
     Ok([&HEAD[..], &enc, &sealed].concat())
 }
@@ -144,7 +221,17 @@ fn text(b: &mut &[u8], max_chars: usize) -> Result<String, Error> {
 /// chain, never one the registry served unverified), and not past its
 /// expiry at `now` (unix seconds) nor further off than a pairing lives.
 /// The replay set — records already shown — is the caller's.
+/// A new machine's record only; `open_relayed` opens either kind.
 pub fn open(record: &[u8], me: &DeviceKey, chain: &Chain, now: u64) -> Result<Notice, Error> {
+    match open_relayed(record, me, chain, now)? {
+        Relayed::Machine(n) => Ok(n),
+        Relayed::Teammate(_) => Err(refused()),
+    }
+}
+
+/// `open`, for a new machine's record or a teammate's, under the same
+/// checks.
+pub fn open_relayed(record: &[u8], me: &DeviceKey, chain: &Chain, now: u64) -> Result<Relayed, Error> {
     if record.len() < 2 + 32 || record[..2] != HEAD {
         return Err(refused());
     }
@@ -154,13 +241,18 @@ pub fn open(record: &[u8], me: &DeviceKey, chain: &Chain, now: u64) -> Result<No
     }
     let (body, signature) = plain.split_at(plain.len() - 64);
     let mut b = body;
-    if take(&mut b, 1)?[0] != BODY_V1 {
+    let kind = take(&mut b, 1)?[0];
+    if kind != BODY_V1 && kind != BODY_TEAMMATE_V1 {
         return Err(refused());
     }
     let signer = DeviceId(take(&mut b, 16)?.try_into().expect("16 bytes"));
     let recipient = DeviceId(take(&mut b, 16)?.try_into().expect("16 bytes"));
     let expires_at = u64::from_be_bytes(take(&mut b, 8)?.try_into().expect("8 bytes"));
-    let notice = Notice { pairing: text(&mut b, MAX_PAIRING_ID)?, name: text(&mut b, MAX_NAME)?, os: text(&mut b, MAX_OS)?, code: text(&mut b, MAX_CODE)?, expires_at };
+    let notice = if kind == BODY_V1 {
+        Relayed::Machine(Notice { pairing: text(&mut b, MAX_PAIRING_ID)?, name: text(&mut b, MAX_NAME)?, os: text(&mut b, MAX_OS)?, code: text(&mut b, MAX_CODE)?, expires_at })
+    } else {
+        Relayed::Teammate(TeammateNotice { pairing: text(&mut b, MAX_PAIRING_ID)?, name: text(&mut b, MAX_NAME)?, email: text(&mut b, MAX_EMAIL)?, workspace: text(&mut b, MAX_NAME)?, code: text(&mut b, MAX_CODE)?, expires_at })
+    };
     if !b.is_empty() || recipient != me.id() || signer == me.id() {
         return Err(refused());
     }

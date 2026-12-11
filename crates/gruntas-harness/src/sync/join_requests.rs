@@ -19,7 +19,14 @@
 //! refused-character rules (`pairing_code::fits`).
 //!
 //! **The code goes to the admin alone**: the platform's notifier on this
-//! machine, never a file, a listing or an agent's command (D6, D16).
+//! machine, never a file, a listing or an agent's command (D6, D16). The
+//! admin's other machines are shown it too, so an admin at another one, or
+//! whose server runs on a headless box, can tell them: it is relayed to
+//! each machine-kind device on this device's verified chain, sealed to that
+//! device and signed by this one, as a new machine's code is
+//! (`pairing_code::seal_teammate`, R-ONB-14), and each shows it on its
+//! own desktop (`introduce`). Never to another admin, and never under the
+//! user key, which browsers hold.
 
 use super::people::{self, Me, Timing};
 use gruntas_api::Client;
@@ -27,7 +34,7 @@ use gruntas_api::clusters::JoinRequest;
 use gruntas_client::device_chain::Chain;
 use gruntas_client::e2e::{DeviceId, SigningKey};
 use gruntas_client::pairing::PairingCode;
-use gruntas_client::pairing_code;
+use gruntas_client::pairing_code::{self, TeammateNotice};
 use gruntas_client::user_key::UserKeys;
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -87,6 +94,22 @@ pub type Notify = Box<dyn Fn(&str) + Send + Sync>;
 /// The line an admin's machine shows (R-ONB-34).
 pub fn line(person: &str, email: &str, workspace: &str, code: &PairingCode) -> String {
     format!("{person} ({email}) wants to join {workspace} — tell them: {code}")
+}
+
+/// Relays a teammate's code to `a`'s person's other machines, sealed to
+/// each and signed by this device. A relay that fails costs only their
+/// notification.
+fn relay(a: &Admin, pairing: &gruntas_api::sync::Pairing, notice: TeammateNotice) {
+    let records: Vec<(String, Vec<u8>)> = pairing_code::recipients(&a.chain, a.device)
+        .iter()
+        .filter_map(|to| pairing_code::seal_teammate(&notice, (a.device, &a.signing), to).ok().map(|r| (to.id().to_string(), r)))
+        .collect();
+    if records.is_empty() {
+        return;
+    }
+    if let Err(e) = a.api.relay_pairing_code(&pairing.id, &records) {
+        eprintln!("gruntas: the code for {} could not be relayed to your other machines: {}", notice.name, super::announce::words(&e));
+    }
 }
 
 /// The requests this host answers, one at a time.
@@ -215,7 +238,12 @@ impl Joins {
         // Whatever comes of it, the request is answered: the registry
         // delivers it no more, and a person who asks again (a mistyped
         // code, a lapsed one) makes a new one.
-        match people::invite(&a.me(), &a.workspace, &member, |code| notify(&line(&called, &member.email, &a.workspace_name, code)), &self.timing, now) {
+        let show = |code: &PairingCode, pairing: &gruntas_api::sync::Pairing| {
+            notify(&line(&called, &member.email, &a.workspace_name, code));
+            let expires_at = pairing.expires_at.parse::<jiff::Timestamp>().ok().and_then(|t| u64::try_from(t.as_second()).ok()).filter(|&t| t > now).unwrap_or(now + 10 * 60);
+            relay(&a, pairing, TeammateNotice { pairing: pairing.id.clone(), name: called.clone(), email: member.email.clone(), workspace: a.workspace_name.clone(), code: code.to_string(), expires_at });
+        };
+        match people::invite_shown(&a.me(), &a.workspace, &member, show, &self.timing, now) {
             Ok(_) => eprintln!("gruntas: {called} joined {}'s people list", a.workspace_name),
             // Another of the admins' machines has it open, or this person is
             // no admin on the list: nothing was shown here.
