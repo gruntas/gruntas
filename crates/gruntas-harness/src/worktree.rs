@@ -922,19 +922,15 @@ pub fn finish_into(wt: &Worktree, to: &Path) -> Result<Option<apply::Applied>, E
 fn changes(wt: &Worktree) -> Result<(String, String), Error> {
     let head = read(query(&wt.path)?.args(["rev-parse", "HEAD"]), "rev-parse HEAD")?;
     let mut status = match apart_of(&wt.path) {
-        // A teammate's: its files read sealed, and a submodule — whose own
-        // repository git would run in — not looked into: one there makes
-        // the worktree changed, so it is kept rather than judged clean.
+        // A teammate's: its files read sealed, and a submodule's own
+        // repository — git run in it would read the task's config — never
+        // looked into: a submodule moved to another commit counts, what is
+        // changed inside one does not (`--ignore-submodules=dirty`, which
+        // reads its HEAD without running git there).
         Some(a) => {
             let sealed = sealed(&a, &wt.path)?;
-            let staged = read(sealed.query().map_err(|e| Error::Failed(format!("git: {e}")))?.args(["ls-files", "--stage", "-z"]), "ls-files")?;
-            let mut status = read(sealed.query().map_err(|e| Error::Failed(format!("git: {e}")))?.args(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all"]), "status")?;
-            let mut links: Vec<String> = gitlinks(&staged).into_iter().collect();
-            links.sort();
-            for l in links {
-                status.push_str(&format!("\n{l}/: a submodule, not looked into in a teammate's repository"));
-            }
-            return Ok((head, status.trim_start_matches('\n').to_string()));
+            let status = read(sealed.query().map_err(|e| Error::Failed(format!("git: {e}")))?.args(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=dirty"]), "status")?;
+            return Ok((head, status));
         }
         None => read(query(&wt.path)?.args(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]), "status")?,
     };

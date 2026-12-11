@@ -664,8 +664,9 @@ fn same_path(a: &Path, b: &Path) -> bool {
 /// A submodule's own changes are no change of the worktree's to stash, so
 /// a worktree with any is refused rather than removed without them.
 fn snapshot(l: &Listed, dir: &Path) -> Result<String, Error> {
-    // In a teammate's repository a submodule is not looked into (its own
-    // repository's git would run): a forced removal takes it as it is.
+    // In a teammate's repository what is changed inside a submodule is not
+    // looked into (git would run in the submodule's own repository): a
+    // forced removal takes it as it is.
     if has_submodules(&l.path) && !super::in_apart(&l.path) && !submodule_changes(&l.path, "", 0)?.is_empty() {
         return Err(Error::Failed(format!("{} has changes inside its submodules, which a snapshot cannot hold — commit them there first; nothing was removed", l.path.display())));
     }

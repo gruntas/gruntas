@@ -1083,6 +1083,9 @@ mod tests {
         let added = view.command().unwrap().args(["update-index", "--add", "--cacheinfo", &format!("160000,{},m", job.base)]).output().unwrap();
         assert!(added.status.success(), "{}", String::from_utf8_lossy(&added.stderr));
         drop(view);
+        let row = crate::worktree::manage::list(&wts).into_iter().find(|l| l.path == wt).unwrap();
+        assert_eq!(row.dirty, Some(true), "a submodule moved counts as a change");
+        none();
         // Its session over: kept, being changed.
         let crate::sync::handoff::Applied { worktree, held, .. } = landed.applied;
         drop(held);
