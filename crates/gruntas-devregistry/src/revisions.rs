@@ -8,21 +8,24 @@
 //! ledger read — with the artifact as its v1, so an artifact never revised
 //! reads exactly as it did before revisions.
 
-use crate::auth::authenticate;
+use crate::auth::{authenticate, free_plan};
 use crate::encode::Json;
 use crate::errors::{error, not_found, refuse_if_gone};
 use crate::http::{Req, Resp};
 use crate::store::{
-    ANONYMOUS_WORKSPACE, App, Artifact, DEFAULT_VISIBILITY, Store, generate_slug, readable, rfc3339_nano,
+    ANONYMOUS_WORKSPACE, App, Artifact, DEFAULT_VISIBILITY, EPHEMERAL_LIFETIME, Store, generate_slug, readable, rfc3339_nano,
     share_readable,
 };
 use crate::view::{serialize_artifact, storage_key_for};
 use gruntas_client::e2e::{hex, unhex};
 use gruntas_client::revision::{DEV_SEED, Entry, Ledger, MAX_REVISIONS, Metadata, Revision, SignedEntry, Signer};
 
-/// One chain: its revisions' slugs and signed entries, in order.
+/// One chain: its revisions' slugs, signed entries and the metadata each
+/// signed, in order. The metadata is kept as signed, so a later change to
+/// the artifact (a run attached) never changes what the ledger shows
+/// (R-REV-12).
 pub struct Chain {
-    pub entries: Vec<(String, SignedEntry)>,
+    pub entries: Vec<(String, SignedEntry, Metadata)>,
 }
 
 /// What a revise asks for, checked before a slug is minted.
@@ -72,7 +75,7 @@ fn head_is(s: &Store, chain: &str, slug: &str) -> Result<(), Resp> {
     }
     let (head, n) = (&entries.last().expect("a chain has v1").0, entries.len());
     if head != slug {
-        let at = entries.iter().position(|(x, _)| x == slug).map_or(String::new(), |i| format!(" is v{}", i + 1));
+        let at = entries.iter().position(|(x, _, _)| x == slug).map_or(String::new(), |i| format!(" is v{}", i + 1));
         let m = format!("{slug}{at}; the head is {head} (v{n}). Look at it, then push with --revises {head}");
         let details = Json::map([("head", Json::map([("slug", Json::str(head)), ("n", Json::Int(n as i64))])), ("chain", Json::str(chain))]);
         return Err(error(409, "revision_conflict", &m, Some(details)));
@@ -107,17 +110,18 @@ fn metadata(a: &Artifact) -> Metadata {
 fn append(s: &mut Store, chain: &str, slug: &str) {
     let now = s.now().as_second() as u64;
     let a = &s.artifacts[slug];
+    let md = metadata(a);
     let entries = &s.chains[chain].entries;
     let entry = Entry {
         chain: chain.to_owned(),
         n: entries.len() as u32 + 1,
-        prev: entries.last().map_or([0; 32], |(_, e)| e.hash()),
+        prev: entries.last().map_or([0; 32], |(_, e, _)| e.hash()),
         content: unhex(&a.checksum).and_then(|b| b.try_into().ok()).unwrap_or([0; 32]),
-        metadata: metadata(a).digest().expect("the stand-in's metadata fits"),
+        metadata: md.digest().expect("the stand-in's metadata fits"),
         created: now,
     };
     let signed = Signer::from_seed(&DEV_SEED).sign(&entry).expect("the stand-in's chain ids fit");
-    s.chains.get_mut(chain).unwrap().entries.push((slug.to_owned(), signed));
+    s.chains.get_mut(chain).unwrap().entries.push((slug.to_owned(), signed, md));
     s.artifacts.get_mut(slug).unwrap().chain = chain.to_owned();
 }
 
@@ -150,7 +154,7 @@ pub fn on_finalize(s: &mut Store, slug: &str) {
 /// RFC 5829 relations, as API URLs. None for an artifact in no chain.
 pub fn serialize_revision(s: &Store, a: &Artifact) -> Option<Json> {
     let entries = &s.chains.get(&a.chain)?.entries;
-    let n = entries.iter().position(|(x, _)| x == &a.slug)? + 1;
+    let n = entries.iter().position(|(x, _, _)| x == &a.slug)? + 1;
     let api = format!("{}/v1/artifacts", &a.url[..a.url.len() - a.slug.len() - 3]);
     let head = &entries.last()?.0;
     let mut relations = vec![("latest-version".to_owned(), Json::str(format!("{api}/{head}"))), ("version-history".to_owned(), Json::str(format!("{api}/{}/revisions", a.slug)))];
@@ -209,14 +213,14 @@ pub fn ledger(app: &App, req: &Req, slug: &str) -> Resp {
     let revisions = s.chains[&chain]
         .entries
         .iter()
-        .map(|(slug, signed)| {
+        .map(|(slug, signed, md)| {
             let a = &s.artifacts[slug];
             let gone = a.deleted_at.is_some();
             Revision {
                 signed: signed.clone(),
                 slug: slug.clone(),
                 deleted_at: a.deleted_at.map(rfc3339_nano),
-                metadata: (!gone).then(|| metadata(a)),
+                metadata: (!gone).then(|| md.clone()),
                 url: (!gone).then(|| a.file_url.clone()),
                 bytes: None,
             }
@@ -247,7 +251,7 @@ pub fn restore(app: &App, req: &Req, slug: &str) -> Resp {
     }
     let chain = ensure_chain(&mut s, slug);
     let entries = &s.chains[&chain].entries;
-    let n = entries.iter().position(|(x, _)| x == slug).unwrap() + 1;
+    let n = entries.iter().position(|(x, _, _)| x == slug).unwrap() + 1;
     let head = entries.last().unwrap().0.clone();
     // A restore revises the head, whichever revision it copies: the limit is
     // the check that can refuse it.
@@ -276,6 +280,8 @@ pub fn restore(app: &App, req: &Req, slug: &str) -> Resp {
         storage_key: key.clone(),
         share_token: String::new(),
         seq: s.created,
+        // Its own clock on Free, as a push's (D11): never the source's.
+        expires_at: free_plan(req).then(|| now + EPHEMERAL_LIFETIME),
         ..src.clone()
     };
     if copy.visibility == crate::store::SHARED_VISIBILITY {

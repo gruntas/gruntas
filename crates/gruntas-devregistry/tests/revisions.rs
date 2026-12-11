@@ -244,3 +244,17 @@ fn r_rev_15_a_never_revised_artifact_is_a_chain_of_one() {
     assert_eq!(verify(&ledger(&s, TEST_KEY, &v1)).unwrap().revisions, 1);
     assert_eq!(request("GET", &s.at(&format!("/v1/artifacts/{v1}/revisions")), OTHER_KEY, "", "").status, 200, "a public chain reads for anyone");
 }
+
+/// What an entry signed is what the ledger shows, whatever changes on the
+/// artifact afterwards (R-REV-12): a run attached later breaks nothing.
+#[test]
+fn r_rev_12_the_ledger_shows_the_metadata_as_signed() {
+    let s = Server::new();
+    let v1 = str_of(&ready_artifact(&s, TEST_KEY, "one"), "slug").to_owned();
+    let v2 = revise(&s, TEST_KEY, &v1, "two");
+    let run = open_run(&s, TEST_KEY);
+    assert_eq!(attach(&s, TEST_KEY, str_of(&v2, "slug"), &run).status, 200);
+    let export = ledger(&s, TEST_KEY, &v1);
+    assert_eq!(export["revisions"][1]["metadata"]["run"], "");
+    verify(&export).unwrap();
+}
