@@ -41,12 +41,12 @@
 //!
 //! - `GET  /v1/workspace_invitations` → `{invitations: [{workspace,
 //!   workspace_name, admin}]}`: the workspaces the caller was invited to
-//! - `POST /v1/workspaces/:ws/join_requests` `{}`, by a member that is
-//!   neither owner nor admin → `{request: {id, workspace, expires_at}}`,
+//! - `POST /v1/workspaces/:ws/join_requests` `{}`, by an invited member
+//!   or admin, not the owner → `{request: {id, workspace, expires_at}}`,
 //!   one live per workspace and person for ten minutes
 //! - the presence refresh's `join_requests` (`waiting_joins`): to the
 //!   owner's and admins' devices, while a request lives and no invite
-//!   pairing is open for its person
+//!   pairing has opened for its person since
 
 use crate::encode::Json;
 use crate::errors::{error, invalid, not_found};
@@ -83,6 +83,9 @@ pub struct JoinRequest {
     pub workspace: String,
     pub person: String,
     pub expires_at: jiff::Timestamp,
+    /// An invite pairing opened for its person since: never delivered
+    /// again, and asking again makes a new request.
+    pub answered: bool,
 }
 
 fn email_of(person: &str) -> String {
@@ -237,6 +240,9 @@ pub fn open(app: &App, req: &mut Req, ws: &str, device: &str) -> Resp {
             order: 0,
         };
         let resp = Resp::json(201, &pairings::serialize(&p));
+        for r in s.sync.join_requests.iter_mut().filter(|r| r.workspace == ws && r.person == p.person) {
+            r.answered = true;
+        }
         s.sync.invites.insert(p.slug.clone(), Invite { pairing: p, workspace: ws.to_owned(), inviter });
         Ok(resp)
     };
@@ -253,6 +259,14 @@ fn membership<'a>(s: &'a crate::sync::SyncStore, ws: &str, person: &str) -> Opti
         .find(|m| m.email == email)
 }
 
+/// `/v1/workspace_invitations`: GET only, signed by a device.
+pub fn invitations_route(a: &App, req: &mut Req, m: &str) -> Resp {
+    if m != "GET" {
+        return error(404, "no_such_endpoint", "No such endpoint. Check the path and the method — GET / lists the versions this API serves.", None);
+    }
+    crate::sync::signed(a, req, |a, req, _| invitations(a, req))
+}
+
 /// GET /v1/workspace_invitations: the workspaces the caller was invited
 /// to, each with whom to ask.
 pub fn invitations(app: &App, req: &Req) -> Resp {
@@ -267,7 +281,7 @@ pub fn invitations(app: &App, req: &Req) -> Resp {
         .workspaces
         .iter()
         .filter(|(ws, _)| {
-            **ws != own && membership(&s.sync, ws, &person).is_some_and(|m| m.role == "member")
+            **ws != own && membership(&s.sync, ws, &person).is_some_and(|m| matches!(m.role, "member" | "admin"))
         })
         .map(|(ws, w)| {
             let admin = w
@@ -308,50 +322,31 @@ fn request_json(r: &JoinRequest) -> Json {
 pub fn request_join(app: &App, req: &Req, ws: &str) -> Resp {
     let mut s = app.lock();
     let now = s.now();
-    if role(&mut s.sync, req, ws) != Some("member") {
+    if !matches!(role(&mut s.sync, req, ws), Some("member" | "admin")) {
         return not_found();
     }
     let person = crate::store::person_for(&crate::auth::token(req).unwrap_or_default());
-    s.sync.join_requests.retain(|r| r.expires_at > now);
-    if let Some(r) = s
-        .sync
-        .join_requests
-        .iter()
-        .find(|r| r.workspace == ws && r.person == person)
-    {
+    // An answered request is over: a person asking again (a mistyped code,
+    // a lapsed one) gets a new one, which the admins' machines take up anew.
+    s.sync.join_requests.retain(|r| r.expires_at > now && !(r.answered && r.workspace == ws && r.person == person));
+    if let Some(r) = s.sync.join_requests.iter().find(|r| r.workspace == ws && r.person == person) {
         return Resp::json(200, &Json::map([("request", request_json(r))]));
     }
-    let r = JoinRequest {
-        id: generate_slug("jrq"),
-        workspace: ws.to_owned(),
-        person,
-        expires_at: now + pairings::LIFETIME,
-    };
+    let r = JoinRequest { id: generate_slug("jrq"), workspace: ws.to_owned(), person, expires_at: now + pairings::LIFETIME, answered: false };
     let resp = Resp::json(201, &Json::map([("request", request_json(&r))]));
     s.sync.join_requests.push(r);
     resp
 }
 
 /// The live requests `person` answers as an owner or admin of their
-/// workspace, for the presence refresh: none once an invite pairing is
-/// open for the asker.
+/// workspace, for the presence refresh: none once an invite pairing has
+/// opened for the asker.
 pub fn waiting_joins(s: &crate::sync::SyncStore, person: &str, now: jiff::Timestamp) -> Json {
     let out = s
         .join_requests
         .iter()
-        .filter(|r| r.expires_at > now)
-        .filter(|r| {
-            s.workspaces.get(&r.workspace).is_some_and(|w| {
-                w.members.iter().any(|m| {
-                    m.user.as_deref() == Some(person) && matches!(m.role, "owner" | "admin")
-                })
-            })
-        })
-        .filter(|r| {
-            !s.invites.values().any(|i| {
-                i.workspace == r.workspace && i.pairing.person == r.person && i.pairing.live_at(now)
-            })
-        })
+        .filter(|r| r.expires_at > now && !r.answered)
+        .filter(|r| s.workspaces.get(&r.workspace).is_some_and(|w| w.members.iter().any(|m| m.user.as_deref() == Some(person) && matches!(m.role, "owner" | "admin"))))
         .map(|r| {
             let email = email_of(&r.person);
             Json::map([

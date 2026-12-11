@@ -134,7 +134,8 @@ fn cl02_invite_join_and_people_from_the_command_line() {
     assert_eq!(pins["pins"][ws], maya_pins["pins"][ws], "both pin the same head");
     assert_eq!(pins["pins"][ws]["seq"], 1);
     assert_eq!(invited["data"]["seq"], 1);
-    // The code is spent: a second join finds nothing.
+    // Joined: a second join finds nothing to join (the code was spent,
+    // and her pin says she is in).
     let again = piped(gruntas(&dana, &api, DANA, &["workspace", "join"]), &code);
     assert!(!again.status.success());
     // The owner makes Dana an admin, and is never unmade herself.

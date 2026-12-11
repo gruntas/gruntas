@@ -49,8 +49,17 @@ struct Here {
 }
 
 fn here(ctx: &Ctx, what: &str) -> Result<Here, Error> {
+    here_within(ctx, what, None)
+}
+
+/// `here`, each registry call given up after `within` when one is given.
+fn here_within(ctx: &Ctx, what: &str, within: Option<std::time::Duration>) -> Result<Here, Error> {
     let k = keys(ctx)?;
     let api = signed(ctx, &k, what)?;
+    let api = match within {
+        Some(d) => api.deadline(d),
+        None => api,
+    };
     let key = api.verify_key()?;
     if key.workspace.is_empty() {
         return Err(fail("no_workspace", format!("{what} needs a key to a workspace — run `gruntas login`")));
@@ -527,25 +536,33 @@ pub(super) fn teammate_slots(ctx: &mut Ctx, args: &[String]) -> Result<(), Error
     ctx.emit(&json!({"teammateSlots": cap, "agentSlots": agent_slots, "default": sharing.teammate_slots.is_none()}).to_string())
 }
 
-/// After `gruntas server install` and on setup's end screen: whether this
-/// machine's workspace has more than one member, kept for `nudge`. Nothing
-/// is asked (the onboarding spec, R-ONB-33, D18): the machine stays private
-/// until `gruntas cluster join`.
+/// After `gruntas server install`: whether this machine's workspace has more
+/// than one member, kept for `nudge`. Nothing is asked (the onboarding
+/// spec, R-ONB-33, D18): the machine stays private until `gruntas cluster
+/// join`.
 pub(super) fn note_workspace(ctx: &Ctx) {
+    note(ctx, None);
+}
+
+/// `note_workspace`, or with `within`, once only and quickly: the end
+/// screen's.
+fn note(ctx: &Ctx, within: Option<std::time::Duration>) {
     let Ok(home) = super::chain::home(ctx) else { return };
     let Ok(mut sharing) = Sharing::load(&home) else { return };
-    if sharing.workspace.as_ref().is_some_and(|w| w.shared) || !sharing.private() {
+    let noted = if within.is_some() { sharing.workspace.is_some() || sharing.nudged } else { sharing.workspace.as_ref().is_some_and(|w| w.shared) };
+    if noted || !sharing.private() {
         return;
     }
-    let Ok(h) = here(ctx, "gruntas server install") else { return };
+    let Ok(h) = here_within(ctx, "gruntas server install", within) else { return };
     let members = h.api.people_list(&h.ws).ok().map_or(0, |l| members(&l.entries));
     sharing.workspace = Some(sharing::Workspace { id: h.ws.clone(), name: h.ws_name.clone(), shared: members > 1 });
     let _ = save(&home, &sharing);
 }
 
-/// The end screen's `nudge`, the workspace noted first.
+/// The end screen's `nudge`, the workspace noted first: once, and given up
+/// after two seconds, so the screen is not held up by the registry.
 pub(super) fn nudge_after_setup(ctx: &Ctx) -> Option<String> {
-    note_workspace(ctx);
+    note(ctx, Some(std::time::Duration::from_secs(2)));
     nudge(ctx)
 }
 

@@ -182,9 +182,7 @@ impl Joins {
         let a = match (self.build)() {
             Ok(a) => a,
             Err(e) => {
-                eprintln!(
-                    "gruntas: someone asked to join your workspace, and this machine could not read its keys: {e}"
-                );
+                eprintln!("gruntas: someone asked to join your workspace, and this machine could not read its keys: {e}");
                 return Over::Retry;
             }
         };
@@ -192,49 +190,38 @@ impl Joins {
         if request.workspace != a.workspace {
             return Over::Done;
         }
-        // The registry's word on who they are, as `workspace invite` takes it.
-        let Some(member) = a.api.members(&a.workspace).ok().and_then(|m| {
-            m.into_iter()
-                .find(|m| !m.user_id.is_empty() && m.user_id == request.user)
-        }) else {
-            return Over::Done;
+        // The registry's word on who they are, as `workspace invite` takes
+        // it; a registry that did not answer is asked again later.
+        let members = match a.api.members(&a.workspace) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("gruntas: someone asked to join {}, and the registry did not say who: {}", a.workspace, super::announce::words(&e));
+                return Over::Retry;
+            }
         };
-        let called = if member.name.is_empty() {
-            member.email.clone()
-        } else {
-            member.name.clone()
-        };
-        let shown = |s: &str, max: usize| pairing_code::fits(s, max) && !s.starts_with('-');
-        if !shown(&called, gruntas_client::pairing::MAX_NAME)
-            || !shown(&member.email, MAX_EMAIL)
-            || !shown(&a.workspace_name, gruntas_client::pairing::MAX_NAME)
+        let Some(member) = members.into_iter().find(|m| !m.user_id.is_empty() && m.user_id == request.user) else { return Over::Done };
+        // Someone already on the list this machine pins is shown no code.
+        if let Ok(people::State::Pinned(l)) = people::read(&a.me(), &a.workspace)
+            && l.people().iter().any(|p| p.user == member.user_id)
         {
-            eprintln!(
-                "gruntas: someone asked to join {} under a name or email that cannot be shown safely — nothing was opened",
-                a.workspace
-            );
+            return Over::Done;
+        }
+        let called = if member.name.is_empty() { member.email.clone() } else { member.name.clone() };
+        let shown = |s: &str, max: usize| pairing_code::fits(s, max) && !s.starts_with('-');
+        if !shown(&called, gruntas_client::pairing::MAX_NAME) || !shown(&member.email, MAX_EMAIL) || !shown(&a.workspace_name, gruntas_client::pairing::MAX_NAME) {
+            eprintln!("gruntas: someone asked to join {} under a name or email that cannot be shown safely — nothing was opened", a.workspace);
             return Over::Done;
         }
         let notify = &self.notify;
         let now = jiff::Timestamp::now().as_second().max(0) as u64;
-        match people::invite(
-            &a.me(),
-            &a.workspace,
-            &member,
-            |code| notify(&line(&called, &member.email, &a.workspace_name, code)),
-            &self.timing,
-            now,
-        ) {
-            Ok(_) => eprintln!(
-                "gruntas: {called} joined {}'s people list",
-                a.workspace_name
-            ),
+        // Whatever comes of it, the request is answered: the registry
+        // delivers it no more, and a person who asks again (a mistyped
+        // code, a lapsed one) makes a new one.
+        match people::invite(&a.me(), &a.workspace, &member, |code| notify(&line(&called, &member.email, &a.workspace_name, code)), &self.timing, now) {
+            Ok(_) => eprintln!("gruntas: {called} joined {}'s people list", a.workspace_name),
             // Another of the admins' machines has it open, or this person is
             // no admin on the list: nothing was shown here.
-            Err(r) => eprintln!(
-                "gruntas: {called}'s request to join {} ended: {}",
-                a.workspace_name, r.message
-            ),
+            Err(r) => eprintln!("gruntas: {called}'s request to join {} ended: {}", a.workspace_name, r.message),
         }
         Over::Done
     }

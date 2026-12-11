@@ -1445,45 +1445,31 @@ fn teammate_join_line() {
     };
 
     // The teammate asks; the admin's machine shows the line with the code;
-    // the teammate pipes it in.
-    let mut join = run(&mate, MATE, &["workspace", "join", "--format", "human"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + WAIT;
-    let code = loop {
-        if let Some(l) = shown.lock().unwrap().first() {
-            break l.clone();
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the admin's machine showed no code"
-        );
-        std::thread::sleep(Duration::from_millis(20));
+    // the teammate pipes in what they were told. The first time they get it
+    // wrong: the code is spent, and asking again shows a new one.
+    let attempt = |nth: usize, wrong: bool| {
+        let mut join = run(&mate, MATE, &["workspace", "join", "--format", "human"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let deadline = Instant::now() + WAIT;
+        let shown_line = loop {
+            if let Some(l) = shown.lock().unwrap().get(nth) {
+                break l.clone();
+            }
+            assert!(Instant::now() < deadline, "the admin's machine showed no code {nth}: {:?}", shown.lock().unwrap());
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let (person, code) = shown_line.split_once(" wants to join Local workspace — tell them: ").unwrap_or_else(|| panic!("{shown_line}"));
+        assert_eq!(person, format!("{} ({email})", named(&email)));
+        let typed = if wrong { if code == "K7Q2-M9XD" { "K7Q2-M9XF" } else { "K7Q2-M9XD" } } else { code };
+        join.stdin.take().unwrap().write_all(format!("{typed}\n").as_bytes()).unwrap();
+        let out = join.wait_with_output().unwrap();
+        assert!(String::from_utf8_lossy(&out.stderr).contains(line), "{}", said(&out));
+        out
     };
-    let (person, rest) = code
-        .split_once(" wants to join Local workspace — tell them: ")
-        .unwrap_or_else(|| panic!("{code}"));
-    assert_eq!(person, format!("{} ({email})", named(&email)));
-    join.stdin
-        .take()
-        .unwrap()
-        .write_all(format!("{rest}\n").as_bytes())
-        .unwrap();
-    let joined = join.wait_with_output().unwrap();
+    let mistyped = attempt(0, true);
+    assert!(!mistyped.status.success(), "{}", said(&mistyped));
+    let joined = attempt(1, false);
     assert!(joined.status.success(), "{}", said(&joined));
-    assert!(
-        String::from_utf8_lossy(&joined.stderr).contains(line),
-        "{}",
-        said(&joined)
-    );
-    assert!(
-        String::from_utf8_lossy(&joined.stdout).starts_with("You're in Local workspace."),
-        "{}",
-        said(&joined)
-    );
+    assert!(String::from_utf8_lossy(&joined.stdout).starts_with("You're in Local workspace."), "{}", said(&joined));
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     host.join().unwrap();
 

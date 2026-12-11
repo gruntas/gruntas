@@ -203,7 +203,7 @@ fn asked(ctx: &mut Ctx, h: &Held, ws: Option<&str>) -> Result<String, Error> {
             return Ok(inv.workspace);
         }
         if std::time::Instant::now() > deadline {
-            let who = if inv.admin.is_empty() { "an admin".to_string() } else { inv.admin.clone() };
+            let who = if inv.admin.is_empty() { "an admin".to_string() } else { super::sync::printable(&inv.admin) };
             return Err(fail("no_code_yet", format!("no machine of {who}'s has shown a code yet — run gruntas workspace join again once their gruntas is running, or ask them to run: gruntas workspace invite {}", h.email)));
         }
         std::thread::sleep(std::time::Duration::from_millis(500));
@@ -213,19 +213,21 @@ fn asked(ctx: &mut Ctx, h: &Held, ws: Option<&str>) -> Result<String, Error> {
 /// What the invitee reads, on the end screen and while they wait
 /// (R-ONB-34).
 pub(super) fn join_line(inv: &gruntas_api::clusters::Invitation) -> String {
-    let ws = if inv.workspace_name.is_empty() { inv.workspace.as_str() } else { inv.workspace_name.as_str() };
-    let who = if inv.admin.is_empty() { "an admin" } else { inv.admin.as_str() };
+    // The registry's words, shown as text and never as terminal codes.
+    let ws = super::sync::printable(if inv.workspace_name.is_empty() { &inv.workspace } else { &inv.workspace_name });
+    let who = if inv.admin.is_empty() { "an admin".to_string() } else { super::sync::printable(&inv.admin) };
     format!("→ {ws}: ask {who} for the code their gruntas is showing, then: gruntas workspace join")
 }
 
 /// The end screen's lines for the workspaces this person was invited to and
-/// hasn't joined (R-ONB-34). Nothing when the registry does not answer.
+/// hasn't joined (R-ONB-34). Nothing when the registry does not answer
+/// within two seconds: the screen is not held up by it.
 pub(super) fn invited_lines(ctx: &Ctx) -> Vec<String> {
     let Ok(home) = super::chain::home(ctx) else { return Vec::new() };
     let signed = keystore(ctx).ok().and_then(|store| {
         let device = store.device().ok()??;
         let signing = store.signing_key().ok()?;
-        Some(keyed_client(ctx, "the end screen").ok()?.signed_by(DeviceSigner::new(device.id(), signing).shared()))
+        Some(keyed_client(ctx, "the end screen").ok()?.signed_by(DeviceSigner::new(device.id(), signing).shared()).deadline(std::time::Duration::from_secs(2)))
     });
     let Some(client) = signed else { return Vec::new() };
     client.workspace_invitations().unwrap_or_default().iter().filter(|i| people::local_pin(&home, &i.workspace).is_none()).map(join_line).collect()
@@ -241,7 +243,8 @@ pub(super) fn join(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let named = (!ctx.f.workspace.is_empty()).then(|| ctx.f.workspace.clone());
     let ws = asked(ctx, &h, named.as_deref())?;
     let code = typed_code(ctx)?;
-    let joined = people::join(&h.me(&h.email), code, Some(&ws), &Timing::default()).map_err(refusal)?;
+    // Each step waits no longer than the code did (D14).
+    let joined = people::join(&h.me(&h.email), code, Some(&ws), &Timing { wait: code_wait(ctx), ..Timing::default() }).map_err(refusal)?;
     let name = if joined.workspace_name.is_empty() { joined.workspace.clone() } else { joined.workspace_name.clone() };
     let lines = people::joined_lines(&name, None);
     if ctx.format == Format::Human {

@@ -92,11 +92,12 @@
 //!   is the caller's own pin to say.
 //! - `POST /v1/workspaces/{ws}/join_requests` `{}`, by a member's device →
 //!   `{"request": {"id", "expires_at"}}`: one live per workspace and
-//!   person for ten minutes; asked again, the same one.
+//!   person for ten minutes. Asked again, the same one, until an invite
+//!   pairing opens for that person; after that, a new one.
 //! - The presence refresh's answer carries `join_requests`
 //!   (`[JoinRequest]`) to every device of the workspace's owner and
-//!   admins, while the request lives and no invite pairing is open for
-//!   that person. It carries no key and opens nothing: an admin's device
+//!   admins, while the request lives and no invite pairing has opened for
+//!   that person since it was made. It carries no key and opens nothing: an admin's device
 //!   that answers it opens an invite pairing as above, and the code is
 //!   made there.
 
