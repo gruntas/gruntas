@@ -138,6 +138,10 @@ fn other_refusals_are_one_plain_line_each() {
     assert!(refused(&["push", &file, "--revises", &anonymous], false).contains("Revising needs an API key"));
     // An anonymous artifact must be claimed first (D7).
     assert!(refused(&["push", &file, "--revises", &anonymous], true).contains(&format!("Claim {anonymous} first")));
+    // A blank --revises (an unset variable) is not "no --revises": it would push a plain new artifact.
+    let before = g.count();
+    assert!(refused(&["push", &file, "--revises", ""], true).contains("Pass the artifact to revise"));
+    assert_eq!(g.count(), before);
     // --private is the chain's to decide.
     assert!(refused(&["push", &file, "--revises", &anonymous, "--private"], true).contains("leave --private out"));
     assert!(refused(&["push", &file, "--revises", "art_zzzzzzzzzzzzzzzzzzzzzzzz"], true).contains("No artifact art_zzzzzzzzzzzzzzzzzzzzzzzz"));

@@ -37,14 +37,18 @@ pub struct Spec {
 /// carries it) of the head. Returns that slug, or "" when no revision was
 /// asked for — a note alone is refused, since it would be dropped silently.
 /// Shared by the CLI and the MCP server so both refuse in the same words.
-pub fn revision_target(files: usize, revises: &str, note: &str, private: bool, keyed: bool) -> Result<String, Error> {
+///
+/// `revises` is `None` when it was not given at all: given but blank (an unset
+/// shell variable, say) is refused, since pushing a plain new artifact instead
+/// would be the opposite of what was asked.
+pub fn revision_target(files: usize, revises: Option<&str>, note: &str, private: bool, keyed: bool) -> Result<String, Error> {
     use crate::slug::{parse_slug, KIND_ARTIFACT};
-    if revises.is_empty() {
+    let Some(revises) = revises else {
         if note.is_empty() {
             return Ok(String::new());
         }
         return Err(fail("note_needs_revises", "a note belongs to a revision: pass --revises <slug|url> with it, or drop the note"));
-    }
+    };
     let target = parse_slug(KIND_ARTIFACT, revises)?;
     if target.is_empty() {
         return Err(fail("bad_revises", "pass the artifact to revise: --revises art_... (or a link that carries it)"));

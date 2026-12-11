@@ -367,7 +367,9 @@ impl Client {
             "revision_conflict" => {
                 let details = e.body.get("details").cloned().unwrap_or(Value::Null);
                 let head = details["head"]["slug"].as_str().unwrap_or_default().to_string();
-                if head.is_empty() {
+                // The line tells the caller what to type next, so a head that is not
+                // a slug is not repeated: the registry's refusal stands as it came.
+                if !head.starts_with("art_") || head.len() > 64 || !head.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
                     return e;
                 }
                 let n = details["head"]["n"].as_i64().unwrap_or(0);

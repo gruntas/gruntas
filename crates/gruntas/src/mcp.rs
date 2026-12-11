@@ -452,7 +452,7 @@ struct PushArgs {
     agent: String,
     metadata: BTreeMap<String, String>,
     private: bool,
-    revises: String,
+    revises: Option<String>,
     note: String,
 }
 
@@ -495,7 +495,7 @@ impl Server<'_> {
         let note = a.note.trim().to_string();
         // Before anything is measured or sent: more than one file never
         // uploads the first.
-        let revises = gruntas_api::spec::revision_target(a.files.len(), a.revises.trim(), &note, a.private, self.authenticated())?;
+        let revises = gruntas_api::spec::revision_target(a.files.len(), a.revises.as_deref().map(str::trim), &note, a.private, self.authenticated())?;
         let named_run = parse_slug(KIND_RUN, &a.run)?;
         let root = self.resolve_root()?;
         let files = a.files.iter().map(|p| permit(&root, base, p)).collect::<Result<Vec<_>, _>>()?;

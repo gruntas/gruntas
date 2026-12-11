@@ -200,14 +200,14 @@ pub(crate) fn upload(ctx: &mut Ctx, files: &[String]) -> Result<(), Error> {
     // A revision is checked before anything is measured or sent, so more than
     // one file never uploads the first.
     let note = ctx.f.note.trim().to_string();
-    let revises = gruntas_api::spec::revision_target(files.len(), ctx.f.revises.trim(), &note, ctx.f.private, true)?;
+    let revises = gruntas_api::spec::revision_target(files.len(), ctx.f.revises_given.then_some(ctx.f.revises.trim()), &note, ctx.f.private, true)?;
 
     // Every file is measured before anything is sent, so a typo in the last
     // path fails before the first upload.
     let specs = files.iter().map(|p| gruntas_api::spec::inspect(p)).collect::<Result<Vec<_>, _>>()?;
     let client = new_client(ctx)?;
     if !revises.is_empty() && !client.authenticated() {
-        gruntas_api::spec::revision_target(files.len(), &revises, &note, ctx.f.private, false)?;
+        gruntas_api::spec::revision_target(files.len(), Some(&revises), &note, ctx.f.private, false)?;
     }
     // A keyless --private push cannot be given what it asked for, and the one
     // outcome to head off is publishing the file anyway.

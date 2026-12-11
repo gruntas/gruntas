@@ -57,12 +57,14 @@ fn the_conflict_names_the_head_in_one_line_and_in_fields() {
 
 #[test]
 fn a_revision_is_one_file_with_a_key_and_a_slug_or_a_link() {
-    let ok = |files, revises: &str, note: &str, private, keyed| revision_target(files, revises, note, private, keyed);
-    assert_eq!(ok(1, "", "", false, true).unwrap(), "", "no revision asked for");
+    let ok = |files, revises: &str, note: &str, private, keyed| revision_target(files, Some(revises).filter(|r| *r != "<none>"), note, private, keyed);
+    assert_eq!(ok(1, "<none>", "", false, true).unwrap(), "", "no revision asked for");
+    assert_eq!(ok(1, "", "", false, true).unwrap_err().code(), "bad_revises", "given but blank is not absent");
+    assert!(ok(1, "  ", "", false, true).is_err());
     assert_eq!(ok(1, "art_abcdefghijklmnopqrstuvwx", "", false, true).unwrap(), "art_abcdefghijklmnopqrstuvwx");
     assert_eq!(ok(1, "https://gruntas.com/a/art_abcdefghijklmnopqrstuvwx", "n", false, true).unwrap(), "art_abcdefghijklmnopqrstuvwx");
     assert_eq!(ok(2, "art_x", "", false, true).unwrap_err().code(), "revise_one_file");
     assert_eq!(ok(1, "art_x", "", false, false).unwrap_err().code(), "revision_needs_key");
     assert_eq!(ok(1, "art_x", "", true, true).unwrap_err().code(), "revision_visibility");
-    assert_eq!(ok(1, "", "note", false, true).unwrap_err().code(), "note_needs_revises");
+    assert_eq!(ok(1, "<none>", "note", false, true).unwrap_err().code(), "note_needs_revises");
 }

@@ -12,6 +12,8 @@ pub struct Flags {
     pub before: String,
     pub limit: i64,
     pub revises: String,
+    /// `--revises` was typed, even if blank: a blank slug is a refusal, not a plain push.
+    pub revises_given: bool,
     pub note: String,
     pub pull_request: String,
     pub links: Vec<Link>,
@@ -366,7 +368,10 @@ impl Flags {
             "limit" => {
                 self.limit = parse_int(v).ok_or_else(|| format!("--limit takes a whole number, not {v:?}"))?;
             }
-            "revises" => text(&mut self.revises),
+            "revises" => {
+                self.revises_given = true;
+                text(&mut self.revises)
+            }
             "note" => text(&mut self.note),
             "pull-request" => text(&mut self.pull_request),
             "link" => self.links.push(Link { url: v.into(), ..Link::default() }),
