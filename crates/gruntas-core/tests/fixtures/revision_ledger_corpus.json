@@ -1,0 +1,3610 @@
+{
+  "generator": "crates/gruntas-core/tests/revision_ledger_corpus.rs (gruntas)",
+  "about": "Revision-ledger verifier cases (artifact-revisions spec, R-REV-1 to R-REV-6). `ledger` is the export GET /v1/artifacts/:slug/revisions serves; `bytes` the revision bytes a verifier fetched, hex by n; `head` the head it remembers, or null; `keys` the pinned ledger keys; expect is Ledger::from_json then Ledger::verify. Codes and n are the contract; see the generator's module doc.",
+  "keys": [
+    {
+      "id": "lk_23553219d534818c",
+      "public_key": "e8da63a40ca687c87cfce05cb24a786c7e75cc49c70db5573f026f1c6a86ceaa"
+    },
+    {
+      "id": "lk_be5b8ca2239ff88e",
+      "public_key": "5b8649c0cfcdbe78a5ff962edfa48914dfd45af22afe358de1f4dd7e4567d5ca"
+    }
+  ],
+  "cases": [
+    {
+      "name": "chain_of_one",
+      "rule": "an artifact never revised is a chain of one",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {
+            "n": 1,
+            "slug": "art_000000000000000000000001",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000010000000000000000000000000000000000000000000000000000000000000000a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c931291cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a000000006ab13bbc",
+            "hash": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "signature": "7f2647e1128e0e462d7ba8d906c1cafc45c4dda6454d9241b9f5b8afa395fe1cb0dc1c3ef14dfd479d6717a520eac4e8cab7da000266ef682648d29fbc84a60f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "sha256": "a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c93129",
+            "metadata_digest": "1cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a",
+            "created_at": 1790000060,
+            "deleted_at": null,
+            "note": "",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000001",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000001/chart.txt"
+          }
+        ]
+      },
+      "bytes": {},
+      "head": null,
+      "expect": {
+        "accept": {
+          "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+          "head": {
+            "n": 1,
+            "hash": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b"
+          },
+          "revisions": 1,
+          "tombstones": 0,
+          "key_ids": [
+            "lk_23553219d534818c"
+          ]
+        }
+      }
+    },
+    {
+      "name": "chain_of_five_one_tombstone",
+      "rule": "a tombstone keeps its entry, digests and signature; the chain still verifies",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {
+            "n": 1,
+            "slug": "art_000000000000000000000001",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000010000000000000000000000000000000000000000000000000000000000000000a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c931291cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a000000006ab13bbc",
+            "hash": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "signature": "7f2647e1128e0e462d7ba8d906c1cafc45c4dda6454d9241b9f5b8afa395fe1cb0dc1c3ef14dfd479d6717a520eac4e8cab7da000266ef682648d29fbc84a60f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "sha256": "a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c93129",
+            "metadata_digest": "1cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a",
+            "created_at": 1790000060,
+            "deleted_at": null,
+            "note": "",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000001",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000001/chart.txt"
+          },
+          {
+            "n": 2,
+            "slug": "art_000000000000000000000002",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f3063306666656530633066666565306330666665653063300000000251f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7bf3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f708290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee000000006ab13bf8",
+            "hash": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "signature": "01a1eda40edb0900868f8875a40a458ed36c60d4ea0627c2740f937a54f639c3807331342d405cff01f51f7f5bd1814f9ddab506c6bc6a9e0b802f0a26ec4d0e",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "sha256": "f3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f7",
+            "metadata_digest": "08290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee",
+            "created_at": 1790000120,
+            "deleted_at": null,
+            "note": "Fix the legend, take 2",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000002",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000002",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000002/chart.txt"
+          },
+          {
+            "n": 3,
+            "slug": "art_000000000000000000000003",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f30633066666565306330666665653063306666656530633000000003a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd4920828a4a2bbeefe46e86bf47b63002988457a7c9c2b3cb61d621b2cf93fb6a9e5b5577001a493ced7d6a0f383dec94bc689fdf04eb0215e2445b056d1bf47f868ef000000006ab13c34",
+            "hash": "77b9830e319077ea3dc1dd120a42cee6b5147023ad1870f08f4a8e2bc0d8e93e",
+            "signature": "f46280dc0562e8f7f535fcfc7aa3fd673b84d3a210c714e2c5feb34ca7b60d0c33a11c4b8ed93b06d684d4d5ed75c862e371e57657892291a5abeefd95c63805",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "sha256": "28a4a2bbeefe46e86bf47b63002988457a7c9c2b3cb61d621b2cf93fb6a9e5b5",
+            "metadata_digest": "577001a493ced7d6a0f383dec94bc689fdf04eb0215e2445b056d1bf47f868ef",
+            "created_at": 1790000180,
+            "deleted_at": "2026-12-11T09:00:00Z"
+          },
+          {
+            "n": 4,
+            "slug": "art_000000000000000000000004",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f3063306666656530633066666565306330666665653063300000000477b9830e319077ea3dc1dd120a42cee6b5147023ad1870f08f4a8e2bc0d8e93ee6a48292a07ac0b7f83cc69bc411e8b2f0ddd2657c8fdf87a011cc8be3aee1e57cfaeb58434ed01dbe0191a1d047fed30ee9dcb53981b66a93040b6e19a60961000000006ab13c70",
+            "hash": "7ab848babc87e1f6848b4564647410fca0420f7c840e5ce05b4433144debe7b4",
+            "signature": "df43fd579ed87a73215a807e16431fe51d6c77aa5a51ad46a47c46256fcb782ee81eaf2b0f91da4b5220c39c1ed267ceeedc05010a994e48e17ff50872dc920f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "77b9830e319077ea3dc1dd120a42cee6b5147023ad1870f08f4a8e2bc0d8e93e",
+            "sha256": "e6a48292a07ac0b7f83cc69bc411e8b2f0ddd2657c8fdf87a011cc8be3aee1e5",
+            "metadata_digest": "7cfaeb58434ed01dbe0191a1d047fed30ee9dcb53981b66a93040b6e19a60961",
+            "created_at": 1790000240,
+            "deleted_at": null,
+            "note": "Fix the legend, take 4",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000004",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000004",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000004/chart.txt"
+          },
+          {
+            "n": 5,
+            "slug": "art_000000000000000000000005",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000057ab848babc87e1f6848b4564647410fca0420f7c840e5ce05b4433144debe7b4fbcd21ba4ff8bd6ecdd9b358280ceb0b663ed7168d1187f9e31534d692ebae65c08e2e895cb4714a47734c9f7c20187fcd2d568a78be3ec720b6fe19c3c215a0000000006ab13cac",
+            "hash": "db00c11f5c3e83d8f7f1e27b3e2d0ca5d5ec14af5d21f0a73d71eee55f628f20",
+            "signature": "919c94fb742017085fbb9bcd998d4a8e6fb11b81ed6c33c7d3ae70b9c78717e8ff6890c7b68ba05c5bffd0944fe5d305352e84494d3c9408205f88f7642fef0e",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "7ab848babc87e1f6848b4564647410fca0420f7c840e5ce05b4433144debe7b4",
+            "sha256": "fbcd21ba4ff8bd6ecdd9b358280ceb0b663ed7168d1187f9e31534d692ebae65",
+            "metadata_digest": "c08e2e895cb4714a47734c9f7c20187fcd2d568a78be3ec720b6fe19c3c215a0",
+            "created_at": 1790000300,
+            "deleted_at": null,
+            "note": "Fix the legend, take 5",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000005",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000005/chart.txt"
+          }
+        ]
+      },
+      "bytes": {},
+      "head": null,
+      "expect": {
+        "accept": {
+          "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+          "head": {
+            "n": 5,
+            "hash": "db00c11f5c3e83d8f7f1e27b3e2d0ca5d5ec14af5d21f0a73d71eee55f628f20"
+          },
+          "revisions": 5,
+          "tombstones": 1,
+          "key_ids": [
+            "lk_23553219d534818c"
+          ]
+        }
+      }
+    },
+    {
+      "name": "bytes_match",
+      "rule": "bytes a verifier fetched match their entry's content digest",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {
+            "n": 1,
+            "slug": "art_000000000000000000000001",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000010000000000000000000000000000000000000000000000000000000000000000a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c931291cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a000000006ab13bbc",
+            "hash": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "signature": "7f2647e1128e0e462d7ba8d906c1cafc45c4dda6454d9241b9f5b8afa395fe1cb0dc1c3ef14dfd479d6717a520eac4e8cab7da000266ef682648d29fbc84a60f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "sha256": "a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c93129",
+            "metadata_digest": "1cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a",
+            "created_at": 1790000060,
+            "deleted_at": null,
+            "note": "",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000001",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000001/chart.txt"
+          },
+          {
+            "n": 2,
+            "slug": "art_000000000000000000000002",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f3063306666656530633066666565306330666665653063300000000251f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7bf3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f708290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee000000006ab13bf8",
+            "hash": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "signature": "01a1eda40edb0900868f8875a40a458ed36c60d4ea0627c2740f937a54f639c3807331342d405cff01f51f7f5bd1814f9ddab506c6bc6a9e0b802f0a26ec4d0e",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "sha256": "f3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f7",
+            "metadata_digest": "08290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee",
+            "created_at": 1790000120,
+            "deleted_at": null,
+            "note": "Fix the legend, take 2",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000002",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000002",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000002/chart.txt"
+          }
+        ]
+      },
+      "bytes": {
+        "1": "7265766973696f6e2031206f66207468652063686172740a",
+        "2": "7265766973696f6e2032206f66207468652063686172740a"
+      },
+      "head": null,
+      "expect": {
+        "accept": {
+          "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+          "head": {
+            "n": 2,
+            "hash": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208"
+          },
+          "revisions": 2,
+          "tombstones": 0,
+          "key_ids": [
+            "lk_23553219d534818c"
+          ]
+        }
+      }
+    },
+    {
+      "name": "rotated_key",
+      "rule": "entries under two pinned keys verify, each under its own",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {
+            "n": 1,
+            "slug": "art_000000000000000000000001",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000010000000000000000000000000000000000000000000000000000000000000000a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c931291cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a000000006ab13bbc",
+            "hash": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "signature": "7f2647e1128e0e462d7ba8d906c1cafc45c4dda6454d9241b9f5b8afa395fe1cb0dc1c3ef14dfd479d6717a520eac4e8cab7da000266ef682648d29fbc84a60f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "sha256": "a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c93129",
+            "metadata_digest": "1cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a",
+            "created_at": 1790000060,
+            "deleted_at": null,
+            "note": "",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000001",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000001/chart.txt"
+          },
+          {
+            "n": 2,
+            "slug": "art_000000000000000000000002",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f3063306666656530633066666565306330666665653063300000000251f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7bf3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f708290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee000000006ab13bf8",
+            "hash": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "signature": "01a1eda40edb0900868f8875a40a458ed36c60d4ea0627c2740f937a54f639c3807331342d405cff01f51f7f5bd1814f9ddab506c6bc6a9e0b802f0a26ec4d0e",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "sha256": "f3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f7",
+            "metadata_digest": "08290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee",
+            "created_at": 1790000120,
+            "deleted_at": null,
+            "note": "Fix the legend, take 2",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000002",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000002",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000002/chart.txt"
+          },
+          {
+            "n": 3,
+            "slug": "art_000000000000000000000003",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f30633066666565306330666665653063306666656530633000000003a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd4920828a4a2bbeefe46e86bf47b63002988457a7c9c2b3cb61d621b2cf93fb6a9e5b5577001a493ced7d6a0f383dec94bc689fdf04eb0215e2445b056d1bf47f868ef000000006ab13c34",
+            "hash": "77b9830e319077ea3dc1dd120a42cee6b5147023ad1870f08f4a8e2bc0d8e93e",
+            "signature": "19e93f1284780ac9a3de721691cf19242e16208db581cd212b5a508a3e85f11fb96037decc422789fd06c16395ac0e95cfd690d271bc1382ac0afd0ecdeb1607",
+            "key_id": "lk_be5b8ca2239ff88e",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "sha256": "28a4a2bbeefe46e86bf47b63002988457a7c9c2b3cb61d621b2cf93fb6a9e5b5",
+            "metadata_digest": "577001a493ced7d6a0f383dec94bc689fdf04eb0215e2445b056d1bf47f868ef",
+            "created_at": 1790000180,
+            "deleted_at": null,
+            "note": "Fix the legend, take 3",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000003",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000003/chart.txt"
+          }
+        ]
+      },
+      "bytes": {},
+      "head": null,
+      "expect": {
+        "accept": {
+          "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+          "head": {
+            "n": 3,
+            "hash": "77b9830e319077ea3dc1dd120a42cee6b5147023ad1870f08f4a8e2bc0d8e93e"
+          },
+          "revisions": 3,
+          "tombstones": 0,
+          "key_ids": [
+            "lk_23553219d534818c",
+            "lk_be5b8ca2239ff88e"
+          ]
+        }
+      }
+    },
+    {
+      "name": "head_same",
+      "rule": "a machine takes the head it remembers",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {
+            "n": 1,
+            "slug": "art_000000000000000000000001",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000010000000000000000000000000000000000000000000000000000000000000000a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c931291cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a000000006ab13bbc",
+            "hash": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "signature": "7f2647e1128e0e462d7ba8d906c1cafc45c4dda6454d9241b9f5b8afa395fe1cb0dc1c3ef14dfd479d6717a520eac4e8cab7da000266ef682648d29fbc84a60f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "sha256": "a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c93129",
+            "metadata_digest": "1cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a",
+            "created_at": 1790000060,
+            "deleted_at": null,
+            "note": "",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000001",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000001/chart.txt"
+          },
+          {
+            "n": 2,
+            "slug": "art_000000000000000000000002",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f3063306666656530633066666565306330666665653063300000000251f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7bf3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f708290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee000000006ab13bf8",
+            "hash": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "signature": "01a1eda40edb0900868f8875a40a458ed36c60d4ea0627c2740f937a54f639c3807331342d405cff01f51f7f5bd1814f9ddab506c6bc6a9e0b802f0a26ec4d0e",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "sha256": "f3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f7",
+            "metadata_digest": "08290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee",
+            "created_at": 1790000120,
+            "deleted_at": null,
+            "note": "Fix the legend, take 2",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000002",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000002",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000002/chart.txt"
+          },
+          {
+            "n": 3,
+            "slug": "art_000000000000000000000003",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f30633066666565306330666665653063306666656530633000000003a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd4920828a4a2bbeefe46e86bf47b63002988457a7c9c2b3cb61d621b2cf93fb6a9e5b5577001a493ced7d6a0f383dec94bc689fdf04eb0215e2445b056d1bf47f868ef000000006ab13c34",
+            "hash": "77b9830e319077ea3dc1dd120a42cee6b5147023ad1870f08f4a8e2bc0d8e93e",
+            "signature": "f46280dc0562e8f7f535fcfc7aa3fd673b84d3a210c714e2c5feb34ca7b60d0c33a11c4b8ed93b06d684d4d5ed75c862e371e57657892291a5abeefd95c63805",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "sha256": "28a4a2bbeefe46e86bf47b63002988457a7c9c2b3cb61d621b2cf93fb6a9e5b5",
+            "metadata_digest": "577001a493ced7d6a0f383dec94bc689fdf04eb0215e2445b056d1bf47f868ef",
+            "created_at": 1790000180,
+            "deleted_at": "2026-12-11T09:00:00Z"
+          },
+          {
+            "n": 4,
+            "slug": "art_000000000000000000000004",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f3063306666656530633066666565306330666665653063300000000477b9830e319077ea3dc1dd120a42cee6b5147023ad1870f08f4a8e2bc0d8e93ee6a48292a07ac0b7f83cc69bc411e8b2f0ddd2657c8fdf87a011cc8be3aee1e57cfaeb58434ed01dbe0191a1d047fed30ee9dcb53981b66a93040b6e19a60961000000006ab13c70",
+            "hash": "7ab848babc87e1f6848b4564647410fca0420f7c840e5ce05b4433144debe7b4",
+            "signature": "df43fd579ed87a73215a807e16431fe51d6c77aa5a51ad46a47c46256fcb782ee81eaf2b0f91da4b5220c39c1ed267ceeedc05010a994e48e17ff50872dc920f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "77b9830e319077ea3dc1dd120a42cee6b5147023ad1870f08f4a8e2bc0d8e93e",
+            "sha256": "e6a48292a07ac0b7f83cc69bc411e8b2f0ddd2657c8fdf87a011cc8be3aee1e5",
+            "metadata_digest": "7cfaeb58434ed01dbe0191a1d047fed30ee9dcb53981b66a93040b6e19a60961",
+            "created_at": 1790000240,
+            "deleted_at": null,
+            "note": "Fix the legend, take 4",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000004",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000004",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000004/chart.txt"
+          },
+          {
+            "n": 5,
+            "slug": "art_000000000000000000000005",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000057ab848babc87e1f6848b4564647410fca0420f7c840e5ce05b4433144debe7b4fbcd21ba4ff8bd6ecdd9b358280ceb0b663ed7168d1187f9e31534d692ebae65c08e2e895cb4714a47734c9f7c20187fcd2d568a78be3ec720b6fe19c3c215a0000000006ab13cac",
+            "hash": "db00c11f5c3e83d8f7f1e27b3e2d0ca5d5ec14af5d21f0a73d71eee55f628f20",
+            "signature": "919c94fb742017085fbb9bcd998d4a8e6fb11b81ed6c33c7d3ae70b9c78717e8ff6890c7b68ba05c5bffd0944fe5d305352e84494d3c9408205f88f7642fef0e",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "7ab848babc87e1f6848b4564647410fca0420f7c840e5ce05b4433144debe7b4",
+            "sha256": "fbcd21ba4ff8bd6ecdd9b358280ceb0b663ed7168d1187f9e31534d692ebae65",
+            "metadata_digest": "c08e2e895cb4714a47734c9f7c20187fcd2d568a78be3ec720b6fe19c3c215a0",
+            "created_at": 1790000300,
+            "deleted_at": null,
+            "note": "Fix the legend, take 5",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000005",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000005/chart.txt"
+          }
+        ]
+      },
+      "bytes": {},
+      "head": {
+        "n": 5,
+        "hash": "db00c11f5c3e83d8f7f1e27b3e2d0ca5d5ec14af5d21f0a73d71eee55f628f20"
+      },
+      "expect": {
+        "accept": {
+          "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+          "head": {
+            "n": 5,
+            "hash": "db00c11f5c3e83d8f7f1e27b3e2d0ca5d5ec14af5d21f0a73d71eee55f628f20"
+          },
+          "revisions": 5,
+          "tombstones": 1,
+          "key_ids": [
+            "lk_23553219d534818c"
+          ]
+        }
+      }
+    },
+    {
+      "name": "head_extended",
+      "rule": "a machine takes a ledger that extends the head it remembers",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {
+            "n": 1,
+            "slug": "art_000000000000000000000001",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000010000000000000000000000000000000000000000000000000000000000000000a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c931291cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a000000006ab13bbc",
+            "hash": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "signature": "7f2647e1128e0e462d7ba8d906c1cafc45c4dda6454d9241b9f5b8afa395fe1cb0dc1c3ef14dfd479d6717a520eac4e8cab7da000266ef682648d29fbc84a60f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "sha256": "a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c93129",
+            "metadata_digest": "1cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a",
+            "created_at": 1790000060,
+            "deleted_at": null,
+            "note": "",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000001",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000001/chart.txt"
+          },
+          {
+            "n": 2,
+            "slug": "art_000000000000000000000002",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f3063306666656530633066666565306330666665653063300000000251f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7bf3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f708290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee000000006ab13bf8",
+            "hash": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "signature": "01a1eda40edb0900868f8875a40a458ed36c60d4ea0627c2740f937a54f639c3807331342d405cff01f51f7f5bd1814f9ddab506c6bc6a9e0b802f0a26ec4d0e",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "sha256": "f3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f7",
+            "metadata_digest": "08290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee",
+            "created_at": 1790000120,
+            "deleted_at": null,
+            "note": "Fix the legend, take 2",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000002",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000002",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000002/chart.txt"
+          },
+          {
+            "n": 3,
+            "slug": "art_000000000000000000000003",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f30633066666565306330666665653063306666656530633000000003a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd4920828a4a2bbeefe46e86bf47b63002988457a7c9c2b3cb61d621b2cf93fb6a9e5b5577001a493ced7d6a0f383dec94bc689fdf04eb0215e2445b056d1bf47f868ef000000006ab13c34",
+            "hash": "77b9830e319077ea3dc1dd120a42cee6b5147023ad1870f08f4a8e2bc0d8e93e",
+            "signature": "f46280dc0562e8f7f535fcfc7aa3fd673b84d3a210c714e2c5feb34ca7b60d0c33a11c4b8ed93b06d684d4d5ed75c862e371e57657892291a5abeefd95c63805",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "sha256": "28a4a2bbeefe46e86bf47b63002988457a7c9c2b3cb61d621b2cf93fb6a9e5b5",
+            "metadata_digest": "577001a493ced7d6a0f383dec94bc689fdf04eb0215e2445b056d1bf47f868ef",
+            "created_at": 1790000180,
+            "deleted_at": "2026-12-11T09:00:00Z"
+          },
+          {
+            "n": 4,
+            "slug": "art_000000000000000000000004",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f3063306666656530633066666565306330666665653063300000000477b9830e319077ea3dc1dd120a42cee6b5147023ad1870f08f4a8e2bc0d8e93ee6a48292a07ac0b7f83cc69bc411e8b2f0ddd2657c8fdf87a011cc8be3aee1e57cfaeb58434ed01dbe0191a1d047fed30ee9dcb53981b66a93040b6e19a60961000000006ab13c70",
+            "hash": "7ab848babc87e1f6848b4564647410fca0420f7c840e5ce05b4433144debe7b4",
+            "signature": "df43fd579ed87a73215a807e16431fe51d6c77aa5a51ad46a47c46256fcb782ee81eaf2b0f91da4b5220c39c1ed267ceeedc05010a994e48e17ff50872dc920f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "77b9830e319077ea3dc1dd120a42cee6b5147023ad1870f08f4a8e2bc0d8e93e",
+            "sha256": "e6a48292a07ac0b7f83cc69bc411e8b2f0ddd2657c8fdf87a011cc8be3aee1e5",
+            "metadata_digest": "7cfaeb58434ed01dbe0191a1d047fed30ee9dcb53981b66a93040b6e19a60961",
+            "created_at": 1790000240,
+            "deleted_at": null,
+            "note": "Fix the legend, take 4",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000004",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000004",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000004/chart.txt"
+          },
+          {
+            "n": 5,
+            "slug": "art_000000000000000000000005",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000057ab848babc87e1f6848b4564647410fca0420f7c840e5ce05b4433144debe7b4fbcd21ba4ff8bd6ecdd9b358280ceb0b663ed7168d1187f9e31534d692ebae65c08e2e895cb4714a47734c9f7c20187fcd2d568a78be3ec720b6fe19c3c215a0000000006ab13cac",
+            "hash": "db00c11f5c3e83d8f7f1e27b3e2d0ca5d5ec14af5d21f0a73d71eee55f628f20",
+            "signature": "919c94fb742017085fbb9bcd998d4a8e6fb11b81ed6c33c7d3ae70b9c78717e8ff6890c7b68ba05c5bffd0944fe5d305352e84494d3c9408205f88f7642fef0e",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "7ab848babc87e1f6848b4564647410fca0420f7c840e5ce05b4433144debe7b4",
+            "sha256": "fbcd21ba4ff8bd6ecdd9b358280ceb0b663ed7168d1187f9e31534d692ebae65",
+            "metadata_digest": "c08e2e895cb4714a47734c9f7c20187fcd2d568a78be3ec720b6fe19c3c215a0",
+            "created_at": 1790000300,
+            "deleted_at": null,
+            "note": "Fix the legend, take 5",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000005",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000005/chart.txt"
+          }
+        ]
+      },
+      "bytes": {},
+      "head": {
+        "n": 3,
+        "hash": "77b9830e319077ea3dc1dd120a42cee6b5147023ad1870f08f4a8e2bc0d8e93e"
+      },
+      "expect": {
+        "accept": {
+          "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+          "head": {
+            "n": 5,
+            "hash": "db00c11f5c3e83d8f7f1e27b3e2d0ca5d5ec14af5d21f0a73d71eee55f628f20"
+          },
+          "revisions": 5,
+          "tombstones": 1,
+          "key_ids": [
+            "lk_23553219d534818c"
+          ]
+        }
+      }
+    },
+    {
+      "name": "empty",
+      "rule": "a ledger has at least one revision",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": []
+      },
+      "bytes": {},
+      "head": null,
+      "expect": {
+        "refuse": {
+          "code": "empty",
+          "n": null
+        }
+      }
+    },
+    {
+      "name": "too_long",
+      "rule": "a chain holds at most 1,000 revisions; counted before any entry is read",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {}
+        ]
+      },
+      "bytes": {},
+      "head": null,
+      "expect": {
+        "refuse": {
+          "code": "too_long",
+          "n": null
+        }
+      }
+    },
+    {
+      "name": "unknown_format",
+      "rule": "the export's format is gruntas/revision-ledger/v1",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v2",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {
+            "n": 1,
+            "slug": "art_000000000000000000000001",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000010000000000000000000000000000000000000000000000000000000000000000a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c931291cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a000000006ab13bbc",
+            "hash": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "signature": "7f2647e1128e0e462d7ba8d906c1cafc45c4dda6454d9241b9f5b8afa395fe1cb0dc1c3ef14dfd479d6717a520eac4e8cab7da000266ef682648d29fbc84a60f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "sha256": "a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c93129",
+            "metadata_digest": "1cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a",
+            "created_at": 1790000060,
+            "deleted_at": null,
+            "note": "",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000001",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000001/chart.txt"
+          }
+        ]
+      },
+      "bytes": {},
+      "head": null,
+      "expect": {
+        "refuse": {
+          "code": "malformed",
+          "n": null
+        }
+      }
+    },
+    {
+      "name": "byte_changed",
+      "rule": "any byte of an entry changed is refused: its hash no longer matches",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {
+            "n": 1,
+            "slug": "art_000000000000000000000001",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000010000000000000000000000000000000000000000000000000000000000000000a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c931291cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a000000006ab13bbc",
+            "hash": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "signature": "7f2647e1128e0e462d7ba8d906c1cafc45c4dda6454d9241b9f5b8afa395fe1cb0dc1c3ef14dfd479d6717a520eac4e8cab7da000266ef682648d29fbc84a60f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "sha256": "a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c93129",
+            "metadata_digest": "1cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a",
+            "created_at": 1790000060,
+            "deleted_at": null,
+            "note": "",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000001",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000001/chart.txt"
+          },
+          {
+            "n": 2,
+            "slug": "art_000000000000000000000002",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f3063306666656530633066666565306330666665653063300010000251f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7bf3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f708290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee000000006ab13bf8",
+            "hash": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "signature": "01a1eda40edb0900868f8875a40a458ed36c60d4ea0627c2740f937a54f639c3807331342d405cff01f51f7f5bd1814f9ddab506c6bc6a9e0b802f0a26ec4d0e",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "sha256": "f3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f7",
+            "metadata_digest": "08290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee",
+            "created_at": 1790000120,
+            "deleted_at": null,
+            "note": "Fix the legend, take 2",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000002",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000002",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000002/chart.txt"
+          }
+        ]
+      },
+      "bytes": {},
+      "head": null,
+      "expect": {
+        "refuse": {
+          "code": "hash_mismatch",
+          "n": 2
+        }
+      }
+    },
+    {
+      "name": "byte_changed_hash_recomputed",
+      "rule": "an entry changed with its hash recomputed fails its signature",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {
+            "n": 1,
+            "slug": "art_000000000000000000000001",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000010000000000000000000000000000000000000000000000000000000000000000a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c931291cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a000000006ab13bbc",
+            "hash": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "signature": "7f2647e1128e0e462d7ba8d906c1cafc45c4dda6454d9241b9f5b8afa395fe1cb0dc1c3ef14dfd479d6717a520eac4e8cab7da000266ef682648d29fbc84a60f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "sha256": "a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c93129",
+            "metadata_digest": "1cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a",
+            "created_at": 1790000060,
+            "deleted_at": null,
+            "note": "",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000001",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000001/chart.txt"
+          },
+          {
+            "n": 2,
+            "slug": "art_000000000000000000000002",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f3063306666656530633066666565306330666665653063300000000251f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7bf3440891e57d2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f708290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee000000006ab13bf8",
+            "hash": "043a112645b8cccb2c49182dd7611fd30eafd90103312ac2b2b671cfe510d4ed",
+            "signature": "01a1eda40edb0900868f8875a40a458ed36c60d4ea0627c2740f937a54f639c3807331342d405cff01f51f7f5bd1814f9ddab506c6bc6a9e0b802f0a26ec4d0e",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "sha256": "f3440891e57d2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f7",
+            "metadata_digest": "08290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee",
+            "created_at": 1790000120,
+            "deleted_at": null,
+            "note": "Fix the legend, take 2",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000002",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000002",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000002/chart.txt"
+          }
+        ]
+      },
+      "bytes": {},
+      "head": null,
+      "expect": {
+        "refuse": {
+          "code": "bad_signature",
+          "n": 2
+        }
+      }
+    },
+    {
+      "name": "fields_mismatch",
+      "rule": "the fields an export shows are its entry's",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {
+            "n": 1,
+            "slug": "art_000000000000000000000001",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000010000000000000000000000000000000000000000000000000000000000000000a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c931291cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a000000006ab13bbc",
+            "hash": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "signature": "7f2647e1128e0e462d7ba8d906c1cafc45c4dda6454d9241b9f5b8afa395fe1cb0dc1c3ef14dfd479d6717a520eac4e8cab7da000266ef682648d29fbc84a60f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "sha256": "a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c93129",
+            "metadata_digest": "1cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a",
+            "created_at": 1790000060,
+            "deleted_at": null,
+            "note": "",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000001",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000001/chart.txt"
+          },
+          {
+            "n": 2,
+            "slug": "art_000000000000000000000002",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f3063306666656530633066666565306330666665653063300000000251f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7bf3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f708290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee000000006ab13bf8",
+            "hash": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "signature": "01a1eda40edb0900868f8875a40a458ed36c60d4ea0627c2740f937a54f639c3807331342d405cff01f51f7f5bd1814f9ddab506c6bc6a9e0b802f0a26ec4d0e",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "sha256": "0707070707070707070707070707070707070707070707070707070707070707",
+            "metadata_digest": "08290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee",
+            "created_at": 1790000120,
+            "deleted_at": null,
+            "note": "Fix the legend, take 2",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000002",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000002",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000002/chart.txt"
+          }
+        ]
+      },
+      "bytes": {},
+      "head": null,
+      "expect": {
+        "refuse": {
+          "code": "fields_mismatch",
+          "n": 2
+        }
+      }
+    },
+    {
+      "name": "unknown_version",
+      "rule": "an entry's version is 1",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {
+            "n": null,
+            "slug": "art_000000000000000000000001",
+            "entry": "6772756e7461732f7265766973696f6e2f7631021c63686e5f306330666665653063306666656530633066666565306330000000010000000000000000000000000000000000000000000000000000000000000000a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c931291cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a000000006ab13bbc",
+            "hash": "27b72635410609971ef54f580fd7067195a7e281aa8adf2ed4d88388f8f8efa9",
+            "signature": "7f2647e1128e0e462d7ba8d906c1cafc45c4dda6454d9241b9f5b8afa395fe1cb0dc1c3ef14dfd479d6717a520eac4e8cab7da000266ef682648d29fbc84a60f",
+            "key_id": "lk_23553219d534818c",
+            "deleted_at": null,
+            "note": "",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000001",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000001/chart.txt"
+          }
+        ]
+      },
+      "bytes": {},
+      "head": null,
+      "expect": {
+        "refuse": {
+          "code": "unknown_version",
+          "n": 1
+        }
+      }
+    },
+    {
+      "name": "trailing_bytes",
+      "rule": "an entry has no trailing bytes",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {
+            "n": null,
+            "slug": "art_000000000000000000000001",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000010000000000000000000000000000000000000000000000000000000000000000a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c931291cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a000000006ab13bbc00",
+            "hash": "dd84f647ef7aeedca67563cd39d167db30ed06ab934e279122fc3d0ecb6d2598",
+            "signature": "7f2647e1128e0e462d7ba8d906c1cafc45c4dda6454d9241b9f5b8afa395fe1cb0dc1c3ef14dfd479d6717a520eac4e8cab7da000266ef682648d29fbc84a60f",
+            "key_id": "lk_23553219d534818c",
+            "deleted_at": null,
+            "note": "",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000001",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000001/chart.txt"
+          }
+        ]
+      },
+      "bytes": {},
+      "head": null,
+      "expect": {
+        "refuse": {
+          "code": "malformed",
+          "n": 1
+        }
+      }
+    },
+    {
+      "name": "n_gap",
+      "rule": "n is one more than the entry before it",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {
+            "n": 1,
+            "slug": "art_000000000000000000000001",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000010000000000000000000000000000000000000000000000000000000000000000a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c931291cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a000000006ab13bbc",
+            "hash": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "signature": "7f2647e1128e0e462d7ba8d906c1cafc45c4dda6454d9241b9f5b8afa395fe1cb0dc1c3ef14dfd479d6717a520eac4e8cab7da000266ef682648d29fbc84a60f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "sha256": "a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c93129",
+            "metadata_digest": "1cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a",
+            "created_at": 1790000060,
+            "deleted_at": null,
+            "note": "",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000001",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000001/chart.txt"
+          },
+          {
+            "n": 2,
+            "slug": "art_000000000000000000000002",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f3063306666656530633066666565306330666665653063300000000251f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7bf3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f708290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee000000006ab13bf8",
+            "hash": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "signature": "01a1eda40edb0900868f8875a40a458ed36c60d4ea0627c2740f937a54f639c3807331342d405cff01f51f7f5bd1814f9ddab506c6bc6a9e0b802f0a26ec4d0e",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "sha256": "f3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f7",
+            "metadata_digest": "08290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee",
+            "created_at": 1790000120,
+            "deleted_at": null,
+            "note": "Fix the legend, take 2",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000002",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000002",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000002/chart.txt"
+          },
+          {
+            "n": 4,
+            "slug": "art_000000000000000000000003",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f30633066666565306330666665653063306666656530633000000004a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd4920828a4a2bbeefe46e86bf47b63002988457a7c9c2b3cb61d621b2cf93fb6a9e5b5577001a493ced7d6a0f383dec94bc689fdf04eb0215e2445b056d1bf47f868ef000000006ab13c34",
+            "hash": "1ac77f98d11d5ca2d75aa3c0b1c8ffb363470e0f0dc0dac92913d1c01ee4b8fd",
+            "signature": "f20618a3061eb4e0bcc8d5e54d6f04d1d7eb65e0c6e65e7921e24b1c7a83af4b5ca400af1eb56c44eb449f5472bbbc9736f26d3cb2b052c4be2a27a07f1ba803",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "sha256": "28a4a2bbeefe46e86bf47b63002988457a7c9c2b3cb61d621b2cf93fb6a9e5b5",
+            "metadata_digest": "577001a493ced7d6a0f383dec94bc689fdf04eb0215e2445b056d1bf47f868ef",
+            "created_at": 1790000180,
+            "deleted_at": null,
+            "note": "Fix the legend, take 3",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000003",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000003/chart.txt"
+          }
+        ]
+      },
+      "bytes": {},
+      "head": null,
+      "expect": {
+        "refuse": {
+          "code": "n_gap",
+          "n": 3
+        }
+      }
+    },
+    {
+      "name": "n_repeat",
+      "rule": "no n appears twice",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {
+            "n": 1,
+            "slug": "art_000000000000000000000001",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000010000000000000000000000000000000000000000000000000000000000000000a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c931291cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a000000006ab13bbc",
+            "hash": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "signature": "7f2647e1128e0e462d7ba8d906c1cafc45c4dda6454d9241b9f5b8afa395fe1cb0dc1c3ef14dfd479d6717a520eac4e8cab7da000266ef682648d29fbc84a60f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "sha256": "a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c93129",
+            "metadata_digest": "1cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a",
+            "created_at": 1790000060,
+            "deleted_at": null,
+            "note": "",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000001",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000001/chart.txt"
+          },
+          {
+            "n": 2,
+            "slug": "art_000000000000000000000002",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f3063306666656530633066666565306330666665653063300000000251f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7bf3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f708290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee000000006ab13bf8",
+            "hash": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "signature": "01a1eda40edb0900868f8875a40a458ed36c60d4ea0627c2740f937a54f639c3807331342d405cff01f51f7f5bd1814f9ddab506c6bc6a9e0b802f0a26ec4d0e",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "sha256": "f3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f7",
+            "metadata_digest": "08290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee",
+            "created_at": 1790000120,
+            "deleted_at": null,
+            "note": "Fix the legend, take 2",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000002",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000002",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000002/chart.txt"
+          },
+          {
+            "n": 2,
+            "slug": "art_000000000000000000000003",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f30633066666565306330666665653063306666656530633000000002a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208f3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f708290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee000000006ab13bf8",
+            "hash": "5cef2c33749208c741c2dbefc15b55b89dfcf2b46aa6b8f5bf495005ffcc4531",
+            "signature": "383ba3dc02f7b8cd35b09f0d8b1ad39166acabc34ad70ea6e878609c38357d854e732275a174fa2b51d1db11dbb0b4267ca1b99fe0ca47a401cc8e0dcc61b70b",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "sha256": "f3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f7",
+            "metadata_digest": "08290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee",
+            "created_at": 1790000120,
+            "deleted_at": null,
+            "note": "Fix the legend, take 3",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000003",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000003/chart.txt"
+          }
+        ]
+      },
+      "bytes": {},
+      "head": null,
+      "expect": {
+        "refuse": {
+          "code": "n_gap",
+          "n": 3
+        }
+      }
+    },
+    {
+      "name": "starts_at_two",
+      "rule": "a ledger starts at n = 1",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {
+            "n": 2,
+            "slug": "art_000000000000000000000001",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000020000000000000000000000000000000000000000000000000000000000000000f3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f708290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee000000006ab13bf8",
+            "hash": "dddc3c43c035ae7f7c5fb7c30b6384699da60ead903205ca905e82fc5650a2ef",
+            "signature": "c7b406e229e15e756ef0ea344eb33b049ce765f1ba954d68e4ec6b731a6a7f07364bd8e928130d711f1ea11e0f75edde319f7ada7533bc88fd55061d551a8d08",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "sha256": "f3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f7",
+            "metadata_digest": "08290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee",
+            "created_at": 1790000120,
+            "deleted_at": null,
+            "note": "",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000001",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000001/chart.txt"
+          }
+        ]
+      },
+      "bytes": {},
+      "head": null,
+      "expect": {
+        "refuse": {
+          "code": "n_gap",
+          "n": 1
+        }
+      }
+    },
+    {
+      "name": "prev_mismatch",
+      "rule": "prev is the previous entry's hash",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {
+            "n": 1,
+            "slug": "art_000000000000000000000001",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000010000000000000000000000000000000000000000000000000000000000000000a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c931291cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a000000006ab13bbc",
+            "hash": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "signature": "7f2647e1128e0e462d7ba8d906c1cafc45c4dda6454d9241b9f5b8afa395fe1cb0dc1c3ef14dfd479d6717a520eac4e8cab7da000266ef682648d29fbc84a60f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "sha256": "a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c93129",
+            "metadata_digest": "1cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a",
+            "created_at": 1790000060,
+            "deleted_at": null,
+            "note": "",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000001",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000001/chart.txt"
+          },
+          {
+            "n": 2,
+            "slug": "art_000000000000000000000002",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000020909090909090909090909090909090909090909090909090909090909090909f3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f708290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee000000006ab13bf8",
+            "hash": "8d68d971325c766c32a0e80dd67842ba1e0c444ea6d8db7eae574cb080c99ad3",
+            "signature": "a3ecc72ee2131c68c18e258e9e637aec451bd252ad74e119c36261b7117b30e0d8eea931e17103f3d7ccfd72938c225c55399547dedf3662e59b80a2cdf34d0e",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "0909090909090909090909090909090909090909090909090909090909090909",
+            "sha256": "f3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f7",
+            "metadata_digest": "08290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee",
+            "created_at": 1790000120,
+            "deleted_at": null,
+            "note": "Fix the legend, take 2",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000002",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000002",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000002/chart.txt"
+          }
+        ]
+      },
+      "bytes": {},
+      "head": null,
+      "expect": {
+        "refuse": {
+          "code": "prev_mismatch",
+          "n": 2
+        }
+      }
+    },
+    {
+      "name": "genesis_prev",
+      "rule": "n = 1 names no previous entry",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {
+            "n": 1,
+            "slug": "art_000000000000000000000001",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000010101010101010101010101010101010101010101010101010101010101010101a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c931291cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a000000006ab13bbc",
+            "hash": "a30009d10e80a96e1dddc5a4cfd70c840bbc9a4ec97f78544a8d310613067cf4",
+            "signature": "c5d4b1f5ec7524c35b0f6314285851e974072117f6e14da96a07bf4a162195c9616568c7a0fb066fb32f2e436d287141f053804b187bc677bffb624b68d37108",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "0101010101010101010101010101010101010101010101010101010101010101",
+            "sha256": "a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c93129",
+            "metadata_digest": "1cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a",
+            "created_at": 1790000060,
+            "deleted_at": null,
+            "note": "",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000001",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000001/chart.txt"
+          }
+        ]
+      },
+      "bytes": {},
+      "head": null,
+      "expect": {
+        "refuse": {
+          "code": "prev_mismatch",
+          "n": 1
+        }
+      }
+    },
+    {
+      "name": "chain_mismatch",
+      "rule": "every entry is in the export's chain",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {
+            "n": 1,
+            "slug": "art_000000000000000000000001",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000010000000000000000000000000000000000000000000000000000000000000000a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c931291cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a000000006ab13bbc",
+            "hash": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "signature": "7f2647e1128e0e462d7ba8d906c1cafc45c4dda6454d9241b9f5b8afa395fe1cb0dc1c3ef14dfd479d6717a520eac4e8cab7da000266ef682648d29fbc84a60f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "sha256": "a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c93129",
+            "metadata_digest": "1cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a",
+            "created_at": 1790000060,
+            "deleted_at": null,
+            "note": "",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000001",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000001/chart.txt"
+          },
+          {
+            "n": 2,
+            "slug": "art_000000000000000000000002",
+            "entry": "6772756e7461732f7265766973696f6e2f7631010b63686e5f616e6f746865720000000251f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7bf3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f708290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee000000006ab13bf8",
+            "hash": "da6656f4031adc79485f498f24bc2789a63f8b9bd2e6ce85cc0c0e8deddeee39",
+            "signature": "8efbb63d0a91b3220e69b46d2f1aac09b1f22f5cba5bb1abd45f123d717ff559c6e834207f28e89adc1d17eda0ccb2cead90ad70046b582bc31cf7466af4f200",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_another",
+            "prev": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "sha256": "f3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f7",
+            "metadata_digest": "08290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee",
+            "created_at": 1790000120,
+            "deleted_at": null,
+            "note": "Fix the legend, take 2",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000002",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000002",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000002/chart.txt"
+          }
+        ]
+      },
+      "bytes": {},
+      "head": null,
+      "expect": {
+        "refuse": {
+          "code": "chain_mismatch",
+          "n": 2
+        }
+      }
+    },
+    {
+      "name": "bad_signature",
+      "rule": "every signature verifies, strictly",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {
+            "n": 1,
+            "slug": "art_000000000000000000000001",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000010000000000000000000000000000000000000000000000000000000000000000a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c931291cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a000000006ab13bbc",
+            "hash": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "signature": "7f2647e1128e0e462d7ba8d906c1cafc45c4dda6454d9241b9f5b8afa395fe1cb0dc1c3ef14dfd479d6717a520eac4e8cab7da000266ef682648d29fbc84a60f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "sha256": "a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c93129",
+            "metadata_digest": "1cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a",
+            "created_at": 1790000060,
+            "deleted_at": null,
+            "note": "",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000001",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000001/chart.txt"
+          },
+          {
+            "n": 2,
+            "slug": "art_000000000000000000000002",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f3063306666656530633066666565306330666665653063300000000251f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7bf3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f708290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee000000006ab13bf8",
+            "hash": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "signature": "00a1eda40edb0900868f8875a40a458ed36c60d4ea0627c2740f937a54f639c3807331342d405cff01f51f7f5bd1814f9ddab506c6bc6a9e0b802f0a26ec4d0e",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "sha256": "f3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f7",
+            "metadata_digest": "08290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee",
+            "created_at": 1790000120,
+            "deleted_at": null,
+            "note": "Fix the legend, take 2",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000002",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000002",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000002/chart.txt"
+          }
+        ]
+      },
+      "bytes": {},
+      "head": null,
+      "expect": {
+        "refuse": {
+          "code": "bad_signature",
+          "n": 2
+        }
+      }
+    },
+    {
+      "name": "key_id_swapped",
+      "rule": "a signature verifies under the key its id names, not another pinned one",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {
+            "n": 1,
+            "slug": "art_000000000000000000000001",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000010000000000000000000000000000000000000000000000000000000000000000a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c931291cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a000000006ab13bbc",
+            "hash": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "signature": "7f2647e1128e0e462d7ba8d906c1cafc45c4dda6454d9241b9f5b8afa395fe1cb0dc1c3ef14dfd479d6717a520eac4e8cab7da000266ef682648d29fbc84a60f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "sha256": "a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c93129",
+            "metadata_digest": "1cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a",
+            "created_at": 1790000060,
+            "deleted_at": null,
+            "note": "",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000001",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000001/chart.txt"
+          },
+          {
+            "n": 2,
+            "slug": "art_000000000000000000000002",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f3063306666656530633066666565306330666665653063300000000251f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7bf3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f708290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee000000006ab13bf8",
+            "hash": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "signature": "01a1eda40edb0900868f8875a40a458ed36c60d4ea0627c2740f937a54f639c3807331342d405cff01f51f7f5bd1814f9ddab506c6bc6a9e0b802f0a26ec4d0e",
+            "key_id": "lk_be5b8ca2239ff88e",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "sha256": "f3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f7",
+            "metadata_digest": "08290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee",
+            "created_at": 1790000120,
+            "deleted_at": null,
+            "note": "Fix the legend, take 2",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000002",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000002",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000002/chart.txt"
+          }
+        ]
+      },
+      "bytes": {},
+      "head": null,
+      "expect": {
+        "refuse": {
+          "code": "bad_signature",
+          "n": 2
+        }
+      }
+    },
+    {
+      "name": "unknown_key",
+      "rule": "an entry under a key id this release does not pin is refused",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {
+            "n": 1,
+            "slug": "art_000000000000000000000001",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000010000000000000000000000000000000000000000000000000000000000000000a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c931291cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a000000006ab13bbc",
+            "hash": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "signature": "09b531754efd5c1f65be8c86dcdd582cefbd1d4f9293a7f60de7a41caa69f05593d37b0132d99b228f77ffc9cec1490f3cc1cd3a83acc65a39dbdb6eb6054d03",
+            "key_id": "lk_8fe65e99bda96d1a",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "sha256": "a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c93129",
+            "metadata_digest": "1cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a",
+            "created_at": 1790000060,
+            "deleted_at": null,
+            "note": "",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000001",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000001/chart.txt"
+          },
+          {
+            "n": 2,
+            "slug": "art_000000000000000000000002",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f3063306666656530633066666565306330666665653063300000000251f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7bf3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f708290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee000000006ab13bf8",
+            "hash": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "signature": "4075f243805a6a521e696a16531a8a2eba0c5054935029cf00e6f7152c4516aa27ff2b0226d1bd6e3b1fc1dd9d4921bfb17811b90ba1281961cd7f61706e5f09",
+            "key_id": "lk_8fe65e99bda96d1a",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "sha256": "f3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f7",
+            "metadata_digest": "08290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee",
+            "created_at": 1790000120,
+            "deleted_at": null,
+            "note": "Fix the legend, take 2",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000002",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000002",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000002/chart.txt"
+          }
+        ]
+      },
+      "bytes": {},
+      "head": null,
+      "expect": {
+        "refuse": {
+          "code": "unknown_key",
+          "n": 1
+        }
+      }
+    },
+    {
+      "name": "note_changed",
+      "rule": "a note is the one its entry's metadata digest signed",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {
+            "n": 1,
+            "slug": "art_000000000000000000000001",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000010000000000000000000000000000000000000000000000000000000000000000a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c931291cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a000000006ab13bbc",
+            "hash": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "signature": "7f2647e1128e0e462d7ba8d906c1cafc45c4dda6454d9241b9f5b8afa395fe1cb0dc1c3ef14dfd479d6717a520eac4e8cab7da000266ef682648d29fbc84a60f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "sha256": "a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c93129",
+            "metadata_digest": "1cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a",
+            "created_at": 1790000060,
+            "deleted_at": null,
+            "note": "",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000001",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000001/chart.txt"
+          },
+          {
+            "n": 2,
+            "slug": "art_000000000000000000000002",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f3063306666656530633066666565306330666665653063300000000251f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7bf3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f708290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee000000006ab13bf8",
+            "hash": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "signature": "01a1eda40edb0900868f8875a40a458ed36c60d4ea0627c2740f937a54f639c3807331342d405cff01f51f7f5bd1814f9ddab506c6bc6a9e0b802f0a26ec4d0e",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "sha256": "f3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f7",
+            "metadata_digest": "08290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee",
+            "created_at": 1790000120,
+            "deleted_at": null,
+            "note": "Something else",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000002",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000002",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000002/chart.txt"
+          }
+        ]
+      },
+      "bytes": {},
+      "head": null,
+      "expect": {
+        "refuse": {
+          "code": "metadata_mismatch",
+          "n": 2
+        }
+      }
+    },
+    {
+      "name": "record_changed",
+      "rule": "the production record is the one its entry signed",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {
+            "n": 1,
+            "slug": "art_000000000000000000000001",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000010000000000000000000000000000000000000000000000000000000000000000a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c931291cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a000000006ab13bbc",
+            "hash": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "signature": "7f2647e1128e0e462d7ba8d906c1cafc45c4dda6454d9241b9f5b8afa395fe1cb0dc1c3ef14dfd479d6717a520eac4e8cab7da000266ef682648d29fbc84a60f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "sha256": "a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c93129",
+            "metadata_digest": "1cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a",
+            "created_at": 1790000060,
+            "deleted_at": null,
+            "note": "",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000001",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000001/chart.txt"
+          },
+          {
+            "n": 2,
+            "slug": "art_000000000000000000000002",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f3063306666656530633066666565306330666665653063300000000251f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7bf3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f708290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee000000006ab13bf8",
+            "hash": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "signature": "01a1eda40edb0900868f8875a40a458ed36c60d4ea0627c2740f937a54f639c3807331342d405cff01f51f7f5bd1814f9ddab506c6bc6a9e0b802f0a26ec4d0e",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "sha256": "f3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f7",
+            "metadata_digest": "08290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee",
+            "created_at": 1790000120,
+            "deleted_at": null,
+            "note": "Fix the legend, take 2",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000002",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000002",
+                "model": "another"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000002/chart.txt"
+          }
+        ]
+      },
+      "bytes": {},
+      "head": null,
+      "expect": {
+        "refuse": {
+          "code": "metadata_mismatch",
+          "n": 2
+        }
+      }
+    },
+    {
+      "name": "content_mismatch",
+      "rule": "bytes a verifier fetched that are not the entry's are refused",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {
+            "n": 1,
+            "slug": "art_000000000000000000000001",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000010000000000000000000000000000000000000000000000000000000000000000a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c931291cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a000000006ab13bbc",
+            "hash": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "signature": "7f2647e1128e0e462d7ba8d906c1cafc45c4dda6454d9241b9f5b8afa395fe1cb0dc1c3ef14dfd479d6717a520eac4e8cab7da000266ef682648d29fbc84a60f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "sha256": "a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c93129",
+            "metadata_digest": "1cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a",
+            "created_at": 1790000060,
+            "deleted_at": null,
+            "note": "",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000001",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000001/chart.txt"
+          },
+          {
+            "n": 2,
+            "slug": "art_000000000000000000000002",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f3063306666656530633066666565306330666665653063300000000251f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7bf3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f708290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee000000006ab13bf8",
+            "hash": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "signature": "01a1eda40edb0900868f8875a40a458ed36c60d4ea0627c2740f937a54f639c3807331342d405cff01f51f7f5bd1814f9ddab506c6bc6a9e0b802f0a26ec4d0e",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "sha256": "f3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f7",
+            "metadata_digest": "08290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee",
+            "created_at": 1790000120,
+            "deleted_at": null,
+            "note": "Fix the legend, take 2",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000002",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000002",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000002/chart.txt"
+          }
+        ]
+      },
+      "bytes": {
+        "2": "74616d7065726564"
+      },
+      "head": null,
+      "expect": {
+        "refuse": {
+          "code": "content_mismatch",
+          "n": 2
+        }
+      }
+    },
+    {
+      "name": "tombstone_note",
+      "rule": "a tombstone carries no note",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {
+            "n": 1,
+            "slug": "art_000000000000000000000001",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000010000000000000000000000000000000000000000000000000000000000000000a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c931291cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a000000006ab13bbc",
+            "hash": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "signature": "7f2647e1128e0e462d7ba8d906c1cafc45c4dda6454d9241b9f5b8afa395fe1cb0dc1c3ef14dfd479d6717a520eac4e8cab7da000266ef682648d29fbc84a60f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "sha256": "a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c93129",
+            "metadata_digest": "1cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a",
+            "created_at": 1790000060,
+            "deleted_at": null,
+            "note": "",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000001",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000001/chart.txt"
+          },
+          {
+            "n": 2,
+            "slug": "art_000000000000000000000002",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f3063306666656530633066666565306330666665653063300000000251f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7bf3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f708290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee000000006ab13bf8",
+            "hash": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "signature": "01a1eda40edb0900868f8875a40a458ed36c60d4ea0627c2740f937a54f639c3807331342d405cff01f51f7f5bd1814f9ddab506c6bc6a9e0b802f0a26ec4d0e",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "sha256": "f3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f7",
+            "metadata_digest": "08290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee",
+            "created_at": 1790000120,
+            "deleted_at": null,
+            "note": "Fix the legend, take 2",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000002",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000002",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000002/chart.txt"
+          },
+          {
+            "n": 3,
+            "slug": "art_000000000000000000000003",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f30633066666565306330666665653063306666656530633000000003a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd4920828a4a2bbeefe46e86bf47b63002988457a7c9c2b3cb61d621b2cf93fb6a9e5b5577001a493ced7d6a0f383dec94bc689fdf04eb0215e2445b056d1bf47f868ef000000006ab13c34",
+            "hash": "77b9830e319077ea3dc1dd120a42cee6b5147023ad1870f08f4a8e2bc0d8e93e",
+            "signature": "f46280dc0562e8f7f535fcfc7aa3fd673b84d3a210c714e2c5feb34ca7b60d0c33a11c4b8ed93b06d684d4d5ed75c862e371e57657892291a5abeefd95c63805",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "sha256": "28a4a2bbeefe46e86bf47b63002988457a7c9c2b3cb61d621b2cf93fb6a9e5b5",
+            "metadata_digest": "577001a493ced7d6a0f383dec94bc689fdf04eb0215e2445b056d1bf47f868ef",
+            "created_at": 1790000180,
+            "deleted_at": "2026-12-11T09:00:00Z",
+            "note": "Fix the legend, take 3",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000003",
+                "model": "claude-opus-5-5"
+              }
+            }
+          },
+          {
+            "n": 4,
+            "slug": "art_000000000000000000000004",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f3063306666656530633066666565306330666665653063300000000477b9830e319077ea3dc1dd120a42cee6b5147023ad1870f08f4a8e2bc0d8e93ee6a48292a07ac0b7f83cc69bc411e8b2f0ddd2657c8fdf87a011cc8be3aee1e57cfaeb58434ed01dbe0191a1d047fed30ee9dcb53981b66a93040b6e19a60961000000006ab13c70",
+            "hash": "7ab848babc87e1f6848b4564647410fca0420f7c840e5ce05b4433144debe7b4",
+            "signature": "df43fd579ed87a73215a807e16431fe51d6c77aa5a51ad46a47c46256fcb782ee81eaf2b0f91da4b5220c39c1ed267ceeedc05010a994e48e17ff50872dc920f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "77b9830e319077ea3dc1dd120a42cee6b5147023ad1870f08f4a8e2bc0d8e93e",
+            "sha256": "e6a48292a07ac0b7f83cc69bc411e8b2f0ddd2657c8fdf87a011cc8be3aee1e5",
+            "metadata_digest": "7cfaeb58434ed01dbe0191a1d047fed30ee9dcb53981b66a93040b6e19a60961",
+            "created_at": 1790000240,
+            "deleted_at": null,
+            "note": "Fix the legend, take 4",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000004",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000004",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000004/chart.txt"
+          },
+          {
+            "n": 5,
+            "slug": "art_000000000000000000000005",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000057ab848babc87e1f6848b4564647410fca0420f7c840e5ce05b4433144debe7b4fbcd21ba4ff8bd6ecdd9b358280ceb0b663ed7168d1187f9e31534d692ebae65c08e2e895cb4714a47734c9f7c20187fcd2d568a78be3ec720b6fe19c3c215a0000000006ab13cac",
+            "hash": "db00c11f5c3e83d8f7f1e27b3e2d0ca5d5ec14af5d21f0a73d71eee55f628f20",
+            "signature": "919c94fb742017085fbb9bcd998d4a8e6fb11b81ed6c33c7d3ae70b9c78717e8ff6890c7b68ba05c5bffd0944fe5d305352e84494d3c9408205f88f7642fef0e",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "7ab848babc87e1f6848b4564647410fca0420f7c840e5ce05b4433144debe7b4",
+            "sha256": "fbcd21ba4ff8bd6ecdd9b358280ceb0b663ed7168d1187f9e31534d692ebae65",
+            "metadata_digest": "c08e2e895cb4714a47734c9f7c20187fcd2d568a78be3ec720b6fe19c3c215a0",
+            "created_at": 1790000300,
+            "deleted_at": null,
+            "note": "Fix the legend, take 5",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000005",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000005/chart.txt"
+          }
+        ]
+      },
+      "bytes": {},
+      "head": null,
+      "expect": {
+        "refuse": {
+          "code": "tombstone_content",
+          "n": 3
+        }
+      }
+    },
+    {
+      "name": "tombstone_link",
+      "rule": "a tombstone carries no byte link",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {
+            "n": 1,
+            "slug": "art_000000000000000000000001",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000010000000000000000000000000000000000000000000000000000000000000000a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c931291cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a000000006ab13bbc",
+            "hash": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "signature": "7f2647e1128e0e462d7ba8d906c1cafc45c4dda6454d9241b9f5b8afa395fe1cb0dc1c3ef14dfd479d6717a520eac4e8cab7da000266ef682648d29fbc84a60f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "sha256": "a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c93129",
+            "metadata_digest": "1cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a",
+            "created_at": 1790000060,
+            "deleted_at": null,
+            "note": "",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000001",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000001/chart.txt"
+          },
+          {
+            "n": 2,
+            "slug": "art_000000000000000000000002",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f3063306666656530633066666565306330666665653063300000000251f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7bf3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f708290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee000000006ab13bf8",
+            "hash": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "signature": "01a1eda40edb0900868f8875a40a458ed36c60d4ea0627c2740f937a54f639c3807331342d405cff01f51f7f5bd1814f9ddab506c6bc6a9e0b802f0a26ec4d0e",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "sha256": "f3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f7",
+            "metadata_digest": "08290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee",
+            "created_at": 1790000120,
+            "deleted_at": null,
+            "note": "Fix the legend, take 2",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000002",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000002",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000002/chart.txt"
+          },
+          {
+            "n": 3,
+            "slug": "art_000000000000000000000003",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f30633066666565306330666665653063306666656530633000000003a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd4920828a4a2bbeefe46e86bf47b63002988457a7c9c2b3cb61d621b2cf93fb6a9e5b5577001a493ced7d6a0f383dec94bc689fdf04eb0215e2445b056d1bf47f868ef000000006ab13c34",
+            "hash": "77b9830e319077ea3dc1dd120a42cee6b5147023ad1870f08f4a8e2bc0d8e93e",
+            "signature": "f46280dc0562e8f7f535fcfc7aa3fd673b84d3a210c714e2c5feb34ca7b60d0c33a11c4b8ed93b06d684d4d5ed75c862e371e57657892291a5abeefd95c63805",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "sha256": "28a4a2bbeefe46e86bf47b63002988457a7c9c2b3cb61d621b2cf93fb6a9e5b5",
+            "metadata_digest": "577001a493ced7d6a0f383dec94bc689fdf04eb0215e2445b056d1bf47f868ef",
+            "created_at": 1790000180,
+            "deleted_at": "2026-12-11T09:00:00Z",
+            "url": "https://gruntas.com/a/x/chart.txt"
+          },
+          {
+            "n": 4,
+            "slug": "art_000000000000000000000004",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f3063306666656530633066666565306330666665653063300000000477b9830e319077ea3dc1dd120a42cee6b5147023ad1870f08f4a8e2bc0d8e93ee6a48292a07ac0b7f83cc69bc411e8b2f0ddd2657c8fdf87a011cc8be3aee1e57cfaeb58434ed01dbe0191a1d047fed30ee9dcb53981b66a93040b6e19a60961000000006ab13c70",
+            "hash": "7ab848babc87e1f6848b4564647410fca0420f7c840e5ce05b4433144debe7b4",
+            "signature": "df43fd579ed87a73215a807e16431fe51d6c77aa5a51ad46a47c46256fcb782ee81eaf2b0f91da4b5220c39c1ed267ceeedc05010a994e48e17ff50872dc920f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "77b9830e319077ea3dc1dd120a42cee6b5147023ad1870f08f4a8e2bc0d8e93e",
+            "sha256": "e6a48292a07ac0b7f83cc69bc411e8b2f0ddd2657c8fdf87a011cc8be3aee1e5",
+            "metadata_digest": "7cfaeb58434ed01dbe0191a1d047fed30ee9dcb53981b66a93040b6e19a60961",
+            "created_at": 1790000240,
+            "deleted_at": null,
+            "note": "Fix the legend, take 4",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000004",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000004",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000004/chart.txt"
+          },
+          {
+            "n": 5,
+            "slug": "art_000000000000000000000005",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000057ab848babc87e1f6848b4564647410fca0420f7c840e5ce05b4433144debe7b4fbcd21ba4ff8bd6ecdd9b358280ceb0b663ed7168d1187f9e31534d692ebae65c08e2e895cb4714a47734c9f7c20187fcd2d568a78be3ec720b6fe19c3c215a0000000006ab13cac",
+            "hash": "db00c11f5c3e83d8f7f1e27b3e2d0ca5d5ec14af5d21f0a73d71eee55f628f20",
+            "signature": "919c94fb742017085fbb9bcd998d4a8e6fb11b81ed6c33c7d3ae70b9c78717e8ff6890c7b68ba05c5bffd0944fe5d305352e84494d3c9408205f88f7642fef0e",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "7ab848babc87e1f6848b4564647410fca0420f7c840e5ce05b4433144debe7b4",
+            "sha256": "fbcd21ba4ff8bd6ecdd9b358280ceb0b663ed7168d1187f9e31534d692ebae65",
+            "metadata_digest": "c08e2e895cb4714a47734c9f7c20187fcd2d568a78be3ec720b6fe19c3c215a0",
+            "created_at": 1790000300,
+            "deleted_at": null,
+            "note": "Fix the legend, take 5",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000005",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000005/chart.txt"
+          }
+        ]
+      },
+      "bytes": {},
+      "head": null,
+      "expect": {
+        "refuse": {
+          "code": "tombstone_content",
+          "n": 3
+        }
+      }
+    },
+    {
+      "name": "tombstone_bytes",
+      "rule": "a tombstone has no bytes to fetch",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {
+            "n": 1,
+            "slug": "art_000000000000000000000001",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000010000000000000000000000000000000000000000000000000000000000000000a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c931291cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a000000006ab13bbc",
+            "hash": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "signature": "7f2647e1128e0e462d7ba8d906c1cafc45c4dda6454d9241b9f5b8afa395fe1cb0dc1c3ef14dfd479d6717a520eac4e8cab7da000266ef682648d29fbc84a60f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "sha256": "a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c93129",
+            "metadata_digest": "1cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a",
+            "created_at": 1790000060,
+            "deleted_at": null,
+            "note": "",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000001",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000001/chart.txt"
+          },
+          {
+            "n": 2,
+            "slug": "art_000000000000000000000002",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f3063306666656530633066666565306330666665653063300000000251f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7bf3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f708290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee000000006ab13bf8",
+            "hash": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "signature": "01a1eda40edb0900868f8875a40a458ed36c60d4ea0627c2740f937a54f639c3807331342d405cff01f51f7f5bd1814f9ddab506c6bc6a9e0b802f0a26ec4d0e",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "sha256": "f3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f7",
+            "metadata_digest": "08290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee",
+            "created_at": 1790000120,
+            "deleted_at": null,
+            "note": "Fix the legend, take 2",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000002",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000002",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000002/chart.txt"
+          },
+          {
+            "n": 3,
+            "slug": "art_000000000000000000000003",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f30633066666565306330666665653063306666656530633000000003a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd4920828a4a2bbeefe46e86bf47b63002988457a7c9c2b3cb61d621b2cf93fb6a9e5b5577001a493ced7d6a0f383dec94bc689fdf04eb0215e2445b056d1bf47f868ef000000006ab13c34",
+            "hash": "77b9830e319077ea3dc1dd120a42cee6b5147023ad1870f08f4a8e2bc0d8e93e",
+            "signature": "f46280dc0562e8f7f535fcfc7aa3fd673b84d3a210c714e2c5feb34ca7b60d0c33a11c4b8ed93b06d684d4d5ed75c862e371e57657892291a5abeefd95c63805",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "sha256": "28a4a2bbeefe46e86bf47b63002988457a7c9c2b3cb61d621b2cf93fb6a9e5b5",
+            "metadata_digest": "577001a493ced7d6a0f383dec94bc689fdf04eb0215e2445b056d1bf47f868ef",
+            "created_at": 1790000180,
+            "deleted_at": "2026-12-11T09:00:00Z"
+          },
+          {
+            "n": 4,
+            "slug": "art_000000000000000000000004",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f3063306666656530633066666565306330666665653063300000000477b9830e319077ea3dc1dd120a42cee6b5147023ad1870f08f4a8e2bc0d8e93ee6a48292a07ac0b7f83cc69bc411e8b2f0ddd2657c8fdf87a011cc8be3aee1e57cfaeb58434ed01dbe0191a1d047fed30ee9dcb53981b66a93040b6e19a60961000000006ab13c70",
+            "hash": "7ab848babc87e1f6848b4564647410fca0420f7c840e5ce05b4433144debe7b4",
+            "signature": "df43fd579ed87a73215a807e16431fe51d6c77aa5a51ad46a47c46256fcb782ee81eaf2b0f91da4b5220c39c1ed267ceeedc05010a994e48e17ff50872dc920f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "77b9830e319077ea3dc1dd120a42cee6b5147023ad1870f08f4a8e2bc0d8e93e",
+            "sha256": "e6a48292a07ac0b7f83cc69bc411e8b2f0ddd2657c8fdf87a011cc8be3aee1e5",
+            "metadata_digest": "7cfaeb58434ed01dbe0191a1d047fed30ee9dcb53981b66a93040b6e19a60961",
+            "created_at": 1790000240,
+            "deleted_at": null,
+            "note": "Fix the legend, take 4",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000004",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000004",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000004/chart.txt"
+          },
+          {
+            "n": 5,
+            "slug": "art_000000000000000000000005",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000057ab848babc87e1f6848b4564647410fca0420f7c840e5ce05b4433144debe7b4fbcd21ba4ff8bd6ecdd9b358280ceb0b663ed7168d1187f9e31534d692ebae65c08e2e895cb4714a47734c9f7c20187fcd2d568a78be3ec720b6fe19c3c215a0000000006ab13cac",
+            "hash": "db00c11f5c3e83d8f7f1e27b3e2d0ca5d5ec14af5d21f0a73d71eee55f628f20",
+            "signature": "919c94fb742017085fbb9bcd998d4a8e6fb11b81ed6c33c7d3ae70b9c78717e8ff6890c7b68ba05c5bffd0944fe5d305352e84494d3c9408205f88f7642fef0e",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "7ab848babc87e1f6848b4564647410fca0420f7c840e5ce05b4433144debe7b4",
+            "sha256": "fbcd21ba4ff8bd6ecdd9b358280ceb0b663ed7168d1187f9e31534d692ebae65",
+            "metadata_digest": "c08e2e895cb4714a47734c9f7c20187fcd2d568a78be3ec720b6fe19c3c215a0",
+            "created_at": 1790000300,
+            "deleted_at": null,
+            "note": "Fix the legend, take 5",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000005",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000005/chart.txt"
+          }
+        ]
+      },
+      "bytes": {
+        "3": "7265766973696f6e2033206f66207468652063686172740a"
+      },
+      "head": null,
+      "expect": {
+        "refuse": {
+          "code": "tombstone_content",
+          "n": 3
+        }
+      }
+    },
+    {
+      "name": "head_older",
+      "rule": "a machine refuses a ledger shorter than the head it remembers",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {
+            "n": 1,
+            "slug": "art_000000000000000000000001",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000010000000000000000000000000000000000000000000000000000000000000000a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c931291cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a000000006ab13bbc",
+            "hash": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "signature": "7f2647e1128e0e462d7ba8d906c1cafc45c4dda6454d9241b9f5b8afa395fe1cb0dc1c3ef14dfd479d6717a520eac4e8cab7da000266ef682648d29fbc84a60f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "sha256": "a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c93129",
+            "metadata_digest": "1cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a",
+            "created_at": 1790000060,
+            "deleted_at": null,
+            "note": "",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000001",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000001/chart.txt"
+          },
+          {
+            "n": 2,
+            "slug": "art_000000000000000000000002",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f3063306666656530633066666565306330666665653063300000000251f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7bf3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f708290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee000000006ab13bf8",
+            "hash": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "signature": "01a1eda40edb0900868f8875a40a458ed36c60d4ea0627c2740f937a54f639c3807331342d405cff01f51f7f5bd1814f9ddab506c6bc6a9e0b802f0a26ec4d0e",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "sha256": "f3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f7",
+            "metadata_digest": "08290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee",
+            "created_at": 1790000120,
+            "deleted_at": null,
+            "note": "Fix the legend, take 2",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000002",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000002",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000002/chart.txt"
+          },
+          {
+            "n": 3,
+            "slug": "art_000000000000000000000003",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f30633066666565306330666665653063306666656530633000000003a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd4920828a4a2bbeefe46e86bf47b63002988457a7c9c2b3cb61d621b2cf93fb6a9e5b5577001a493ced7d6a0f383dec94bc689fdf04eb0215e2445b056d1bf47f868ef000000006ab13c34",
+            "hash": "77b9830e319077ea3dc1dd120a42cee6b5147023ad1870f08f4a8e2bc0d8e93e",
+            "signature": "f46280dc0562e8f7f535fcfc7aa3fd673b84d3a210c714e2c5feb34ca7b60d0c33a11c4b8ed93b06d684d4d5ed75c862e371e57657892291a5abeefd95c63805",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "sha256": "28a4a2bbeefe46e86bf47b63002988457a7c9c2b3cb61d621b2cf93fb6a9e5b5",
+            "metadata_digest": "577001a493ced7d6a0f383dec94bc689fdf04eb0215e2445b056d1bf47f868ef",
+            "created_at": 1790000180,
+            "deleted_at": "2026-12-11T09:00:00Z"
+          }
+        ]
+      },
+      "bytes": {},
+      "head": {
+        "n": 5,
+        "hash": "db00c11f5c3e83d8f7f1e27b3e2d0ca5d5ec14af5d21f0a73d71eee55f628f20"
+      },
+      "expect": {
+        "refuse": {
+          "code": "head_older",
+          "n": 3
+        }
+      }
+    },
+    {
+      "name": "head_forked",
+      "rule": "a machine refuses a ledger with another entry at the head it remembers",
+      "ledger": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {
+            "n": 1,
+            "slug": "art_000000000000000000000001",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000010000000000000000000000000000000000000000000000000000000000000000a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c931291cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a000000006ab13bbc",
+            "hash": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "signature": "7f2647e1128e0e462d7ba8d906c1cafc45c4dda6454d9241b9f5b8afa395fe1cb0dc1c3ef14dfd479d6717a520eac4e8cab7da000266ef682648d29fbc84a60f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "sha256": "a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c93129",
+            "metadata_digest": "1cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a",
+            "created_at": 1790000060,
+            "deleted_at": null,
+            "note": "",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000001",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000001/chart.txt"
+          },
+          {
+            "n": 2,
+            "slug": "art_000000000000000000000002",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f3063306666656530633066666565306330666665653063300000000251f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7bf3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f708290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee000000006ab13bf8",
+            "hash": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "signature": "01a1eda40edb0900868f8875a40a458ed36c60d4ea0627c2740f937a54f639c3807331342d405cff01f51f7f5bd1814f9ddab506c6bc6a9e0b802f0a26ec4d0e",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "sha256": "f3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f7",
+            "metadata_digest": "08290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee",
+            "created_at": 1790000120,
+            "deleted_at": null,
+            "note": "Fix the legend, take 2",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000002",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000002",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000002/chart.txt"
+          },
+          {
+            "n": 3,
+            "slug": "art_000000000000000000000003",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f30633066666565306330666665653063306666656530633000000003a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd4920828a4a2bbeefe46e86bf47b63002988457a7c9c2b3cb61d621b2cf93fb6a9e5b5577001a493ced7d6a0f383dec94bc689fdf04eb0215e2445b056d1bf47f868ef000000006ab13c35",
+            "hash": "74b47f847c2c7d2f19dc57bb76c5a0b8d3dde9d003ea258b15359a6fb7f8e8db",
+            "signature": "fb7aa4169f75072710f0432041359dd940083971dc2039457f49311a8d57a970ce5364647b42838933718b61dce1a1f05743f9c497ad8b7b8ebf8efcb04bce02",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "sha256": "28a4a2bbeefe46e86bf47b63002988457a7c9c2b3cb61d621b2cf93fb6a9e5b5",
+            "metadata_digest": "577001a493ced7d6a0f383dec94bc689fdf04eb0215e2445b056d1bf47f868ef",
+            "created_at": 1790000181,
+            "deleted_at": null,
+            "note": "Fix the legend, take 3",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000003",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000003/chart.txt"
+          }
+        ]
+      },
+      "bytes": {},
+      "head": {
+        "n": 3,
+        "hash": "77b9830e319077ea3dc1dd120a42cee6b5147023ad1870f08f4a8e2bc0d8e93e"
+      },
+      "expect": {
+        "refuse": {
+          "code": "head_forked",
+          "n": 3
+        }
+      }
+    }
+  ]
+}
