@@ -412,7 +412,9 @@ pub fn claim_crumb(a: &Artifact) -> Breadcrumb {
 
 fn human_result(r: &UploadResult, quiet: bool, colour: bool, now: &jiff::Zoned) -> String {
     let mut lines = Vec::new();
-    if let [a] = r.artifacts.as_slice() {
+    if let [a @ Artifact { revision: Some(rev), .. }] = r.artifacts.as_slice() {
+        lines.push(success(colour, &format!("Pushed v{} of {} → {}", rev.n, rev.chain, card_for(a))));
+    } else if let [a] = r.artifacts.as_slice() {
         lines.push(success(colour, &format!("Uploaded {} → {}", a.filename, card_for(a))));
     } else {
         lines.push(success(colour, &format!("Uploaded {} files", r.artifacts.len())));
@@ -939,6 +941,10 @@ pub fn error(err: &Error, f: Format, quiet: bool, colour: bool) -> String {
     for (k, v) in &body {
         // `billing_contacts` is for a parser: the fix already names them.
         if matches!(k.as_str(), "error" | "fix" | "retryable" | "status" | "stalled" | "billing_contacts") {
+            continue;
+        }
+        // A conflict's head and chain are for a parser: the fix names the head.
+        if code == "revision_conflict" && matches!(k.as_str(), "head" | "chain") {
             continue;
         }
         // A fix that is the registry's message whole says it once.

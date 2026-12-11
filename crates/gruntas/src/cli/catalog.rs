@@ -320,6 +320,12 @@ fn run_flag(usage: &str) -> Flag {
 fn upload_flags() -> Vec<Flag> {
     let mut flags = vec![
         run_flag("Attach to an existing run instead of opening one"),
+        flag(
+            "revises",
+            STRING,
+            "Push this file as the next revision of an artifact's chain: the chain's head slug, or any link carrying it. Takes exactly one file and an API key; when it is not the head, the refusal names the head",
+        ),
+        flag("note", STRING, "With --revises: one line on what changed in this revision. Always write one — it is what the ledger shows"),
         repeatable(
             "caption",
             "What this file shows, recorded on the artifact as `krowk.caption` and used wherever it is pasted. Repeat to caption several files, in the order they are given",

@@ -19,6 +19,18 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- `gruntas push FILE --revises <slug|link> [--note "…"]` pushes a file as the
+  next revision of an artifact's chain instead of an unrelated new artifact:
+  `Pushed v3 of chn_… → <link>`. It takes exactly one file and an API key, and
+  refuses more before anything uploads. The revision must name the chain's
+  head; if it names an older one, the refusal is one line that says which
+  revision is the head and to push again with `--revises` set to it. The MCP
+  tool `gruntas_push` gains `revises` and `note`, returns the revision (`n`,
+  `of`, `chain`, `head`), and on a conflict returns the head as fields; its
+  description tells agents to write a one-line note and to revise the head.
+
 ## [2026.12.13] - 2026-12-10
 
 **Clusters: your team's machines become one pool.** An admin gives you a
