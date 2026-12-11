@@ -19,6 +19,12 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.16] - 2026-12-11
+
+**A teammate's code shows on every machine of yours.** When someone you
+invited asks to join, whichever of your machines you're at shows their
+code, not only the one whose server answered.
+
 ### Added
 
 - **A teammate's code shows on every one of your machines.** When someone
