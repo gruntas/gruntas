@@ -19,8 +19,21 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.14] - 2026-12-11
+
+**Shared machines hold a teammate's task to its own worktree.** On a
+machine you share with your team, a teammate's task can no longer read
+your unpushed commits or files made after it started, or make gruntas run
+a command as you through its git config. Update any machine you share
+before a teammate uses it. Placement also learns your machine limit before
+it sends work to a teammate's machine.
+
 ### Added
 
+- **Artifact revisions, not switched on yet.** gruntas.com doesn't sign
+  revision ledgers until a later release pins its ledger key, so until then
+  `gruntas push --revises` is refused `ledger_unconfigured` and `gruntas
+  verify` accepts no production ledger. What arrives with them:
 - `gruntas push FILE --revises <slug|link> [--note "…"]` pushes a file as the
   next revision of an artifact's chain instead of an unrelated new artifact:
   `Pushed v3 of chn_… → <link>`. It takes exactly one file and an API key, and
