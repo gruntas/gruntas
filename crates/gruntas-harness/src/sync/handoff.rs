@@ -1062,6 +1062,11 @@ mod tests {
         std::fs::write(&alternates, format!("{}\n", canon_maya.join(".git/objects").display())).unwrap();
         assert!(crate::sync::teammates::untampered(&reach).is_err());
         std::fs::remove_file(&alternates).unwrap();
+        // Nor to the clone itself, through a `commondir` it plants.
+        let commondir = common.join("commondir");
+        std::fs::write(&commondir, format!("{}\n", canon_maya.join(".git").display())).unwrap();
+        assert!(crate::sync::teammates::untampered(&reach).unwrap_err().contains("commondir"));
+        std::fs::remove_file(&commondir).unwrap();
         #[cfg(unix)]
         {
             let link = common.join("objects/pack/borrowed");

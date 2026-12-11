@@ -533,7 +533,9 @@ pub fn untampered(reach: &[std::path::PathBuf]) -> Result<(), String> {
     if pointed(&gitdir.join("commondir"), "", gitdir).as_ref() != canon(common).as_ref() {
         return bad("commondir");
     }
-    for f in ["objects/info/alternates", "objects/info/http-alternates", "info/grafts", "refs/replace"] {
+    // A `commondir` in the repository itself would lead git run there
+    // (`worktree::drop_apart`) to another one, the owner's clone included.
+    for f in ["commondir", "objects/info/alternates", "objects/info/http-alternates", "info/grafts", "refs/replace"] {
         if std::fs::symlink_metadata(common.join(f)).is_ok() {
             return bad(f);
         }
@@ -826,6 +828,11 @@ mod tests {
         assert!(has(&fs["denyRead"], &m.home) && has(&fs["allowRead"], &m.worktree) && has(&fs["allowRead"], &m.own) && has(&fs["allowRead"], &m.home.join(".cargo/bin")), "{claude}");
         let rules: Vec<&str> = claude["permissions"]["deny"].as_array().unwrap().iter().filter_map(|r| r.as_str()).collect();
         assert!(!rules.iter().any(|r| r.contains(&*format!("/{}/**", m.home.display()))), "{rules:?}");
+        // Claude Code's own check (its file tools, an `@` mention) still
+        // meets a rule for each entry there at launch off the way in.
+        for p in [m.home.join(".ssh"), m.home.join(".cargo/credentials.toml"), m.wts.join("fedcba9876543210"), m.wts.join("apart/bb.git")] {
+            assert!(rules.contains(&&*format!("Read(/{}/**)", p.display())), "{} has no rule: {rules:?}", p.display());
+        }
         let launch = crate::claude::Launch { model: "m".into(), resume: None, effort: None, plan: false, disallowed: Vec::new(), mcp: Vec::new(), fence: Some(fence.clone()), foreign: true };
         let args = crate::claude::args(&launch, &[]);
         let settings: serde_json::Value = serde_json::from_str(&args[args.iter().position(|a| a == "--settings").unwrap() + 1]).unwrap();
@@ -848,6 +855,8 @@ mod tests {
         assert!(denied(call("Read", serde_json::json!({"file_path": "~/.ssh/id_ed25519"}))));
         assert!(denied(call("Glob", serde_json::json!({"pattern": "../../../../.ssh/*"}))));
         assert!(denied(call("SomeNewTool", serde_json::json!({"path": m.home.join(".aws")}))));
+        assert!(denied(call("Glob", serde_json::json!({"pattern": "/hom?/*/.ssh/*"}))));
+        assert!(denied(call("Grep", serde_json::json!({"pattern": "x", "glob": "../../*"}))));
         // The toolchain is read, never written.
         assert!(denied(call("Write", serde_json::json!({"file_path": m.home.join(".cargo/bin/cargo")}))));
         assert!(!denied(call("Write", serde_json::json!({"file_path": "src/new.rs"}))));

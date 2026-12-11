@@ -425,13 +425,22 @@ impl Fence {
 /// Claude Code's block for `fence` (`claude_sandbox`): every hidden path
 /// unreadable to commands, and what is read back in them readable
 /// (`allowRead`, which wins over `denyRead`); and a `Read` deny rule for
-/// each hidden path nothing is read back in — a rule would win over the
-/// worktree's reads too, so where something is, `claude::fence_guard`
-/// holds Claude's file tools instead.
+/// each hidden path nothing is read back in. A rule would win over the
+/// worktree's reads too, so in one something is read back in, each entry
+/// there at launch not on the way to it gets one instead
+/// (Claude Code's own check, which `@` mentions and its file tools meet),
+/// and `claude::fence_guard` holds Claude's tools to what is made later.
 pub fn claude_fence(fence: &Fence) -> Value {
     let paths: Vec<String> = fence.hidden.iter().map(|p| p.display().to_string()).collect();
-    let back: Vec<&PathBuf> = fence.open.iter().chain(&fence.tools).collect();
-    let deny: Vec<String> = fence.hidden.iter().filter(|h| !back.iter().any(|b| b.starts_with(h))).map(|p| format!("Read(/{}/**)", p.display())).collect();
+    let back: Vec<PathBuf> = fence.open.iter().chain(&fence.tools).cloned().collect();
+    let mut denied: Vec<PathBuf> = Vec::new();
+    for h in &fence.hidden {
+        match back.iter().any(|b| b.starts_with(h)) {
+            false => denied.push(h.clone()),
+            true => entries_but(h, &back, &mut denied),
+        }
+    }
+    let deny: Vec<String> = denied.iter().map(|p| format!("Read(/{}/**)", p.display())).collect();
     let mut filesystem = json!({ "denyRead": paths });
     if !back.is_empty() {
         filesystem["allowRead"] = json!(back.iter().map(|p| p.display().to_string()).collect::<Vec<_>>());
@@ -525,6 +534,23 @@ pub const CODEX_PROFILE: &str = "gruntas";
 /// spike). Codex 0.171 has no `-P`; `default_permissions` picks the profile.
 pub fn codex_profile(hidden: &[PathBuf], write: bool) -> Vec<String> {
     codex_fence(&Fence::of(hidden.to_vec()), Path::new("/"), write)
+}
+
+/// Every entry of `dir` neither one of `keep` nor on the way to one, into
+/// `out`; each directory on the way looked into in turn. A link is never
+/// followed: one on the way goes in whole.
+fn entries_but(dir: &Path, keep: &[PathBuf], out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let p = e.path();
+        if keep.contains(&p) {
+            continue;
+        }
+        match e.file_type().is_ok_and(|t| t.is_dir()) && keep.iter().any(|k| k.starts_with(&p)) {
+            true => entries_but(&p, keep, out),
+            false => out.push(p),
+        }
+    }
 }
 
 /// `codex_profile` for `fence`, in a session at `cwd`: each hidden path

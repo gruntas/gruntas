@@ -929,8 +929,13 @@ pub fn fence_guard(fence: &crate::launch::Fence, cwd: &std::path::Path, input: &
         return refuse(g);
     }
     let mut paths: Vec<std::path::PathBuf> = named.iter().map(|s| cwd.join(s)).collect();
-    if let Some(pattern) = args["pattern"].as_str().filter(|p| std::path::Path::new(p).is_absolute() && tool == "Glob") {
-        let fixed: std::path::PathBuf = std::path::Path::new(pattern).components().take_while(|c| !c.as_os_str().to_string_lossy().contains(['*', '?', '[', '{'])).collect();
+    // An absolute glob from its fixed start: refused whole where that holds
+    // a hidden path (`/hom?/…` starts at `/`).
+    for g in globs.iter().filter(|g| std::path::Path::new(g).is_absolute()) {
+        let fixed: std::path::PathBuf = std::path::Path::new(g).components().take_while(|c| !c.as_os_str().to_string_lossy().contains(['*', '?', '[', '{'])).collect();
+        if fence.hidden.iter().any(|h| h.starts_with(&fixed)) {
+            return refuse(g);
+        }
         paths.push(fixed);
     }
     let writes = WRITE_TOOLS.contains(&tool);
@@ -1224,13 +1229,18 @@ impl Proc {
         for k in remove {
             cmd.env_remove(k);
         }
-        // A teammate's session holds no credential the environment carries.
+        // A teammate's session holds no credential the environment carries;
+        // and Claude Code reads no file an `@` in its text names, which it
+        // would do itself, outside its sandbox and every hook.
         if launch.foreign {
             for k in crate::launch::secret_env(std::env::vars_os().filter_map(|(k, _)| k.into_string().ok())) {
                 cmd.env_remove(k);
             }
         }
         cmd.envs(set);
+        if launch.foreign {
+            cmd.env("CLAUDE_CODE_DISABLE_FILE_MENTIONS", "1");
+        }
         // Its own process group: a Ctrl-C at the terminal is gruntas's to turn
         // into an interrupt, not a signal that kills Claude Code mid-write.
         #[cfg(unix)]
