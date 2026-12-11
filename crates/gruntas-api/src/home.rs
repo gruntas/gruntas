@@ -253,7 +253,7 @@ pub fn lexical(p: &Path) -> PathBuf {
 
 /// Where `p` leads: its nearest part that exists, every symlink followed,
 /// and the rest as written.
-fn leads(p: &Path) -> PathBuf {
+pub fn leads(p: &Path) -> PathBuf {
     let mut rest = Vec::new();
     let mut at = p;
     loop {

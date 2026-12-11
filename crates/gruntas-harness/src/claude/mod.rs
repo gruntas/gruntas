@@ -208,10 +208,11 @@ pub struct Launch {
     /// when the process starts, so a changed set needs a new process.
     pub mcp: Vec<String>,
     /// What a fenced session is kept out of (`TurnContext::fence`): the
-    /// launcher's own sandbox block (`launch::claude_sandbox`) merged into
+    /// launcher's own sandbox block (`launch::claude_fence`) merged into
     /// the process's settings, failing closed where Claude Code can't
-    /// sandbox.
-    pub fence: Option<Vec<std::path::PathBuf>>,
+    /// sandbox; and, where it reads anything back, Claude's own file tools
+    /// held to it too (`fence_guard`).
+    pub fence: Option<crate::launch::Fence>,
     /// A teammate's session (`TurnContext::foreign`): no settings file
     /// loads (`--setting-sources ""`, as the assistant's), so neither the
     /// repository's hooks nor the owner's sandbox exceptions
@@ -253,14 +254,15 @@ pub fn args(l: &Launch, extra: &[String]) -> Vec<String> {
     a.push(mcp_config());
     a.push("--strict-mcp-config".into());
     let settings = match &l.fence {
-        Some(hidden) => {
-            let mut fence = crate::launch::claude_sandbox(hidden);
-            // A teammate's fence names files too (`.git-credentials`), which
-            // `/**` alone misses: each path itself is denied as well.
+        Some(f) => {
+            let mut fence = crate::launch::claude_fence(f);
+            // A teammate's fence names files too (the ssh agent's socket),
+            // which `/**` alone misses: each path itself is denied as well.
             if l.foreign
                 && let Some(deny) = fence["permissions"]["deny"].as_array_mut()
             {
-                deny.extend(hidden.iter().map(|p| Value::String(format!("Read(/{})", p.display()))));
+                let files: Vec<Value> = deny.iter().filter_map(|r| r.as_str()?.strip_suffix("/**)").map(|p| Value::String(format!("{p})")))).collect();
+                deny.extend(files);
             }
             crate::launch::merge(serde_json::from_str(SETTINGS).expect("SETTINGS is JSON"), fence).to_string()
         }
@@ -646,6 +648,7 @@ impl Engine for ClaudeEngine {
                 turn_id: ctx.turn_id.clone(),
                 model: ctx.model.clone(),
                 cwd: ctx.cwd.clone(),
+                fence: ctx.fence.clone(),
                 mode: ctx.permission_mode,
                 gruntas_version: self.gruntas_version.clone(),
                 gate: ctx.gate.protecting(self.backend().home.iter().cloned()),
@@ -885,12 +888,48 @@ async fn idle(proc: Arc<tokio::sync::Mutex<Option<Proc>>>, mut stop: oneshot::Re
 /// The paste guard's callback id (`crate::paste_guard`).
 const PASTE_GUARD: &str = "gruntas_paste_guard";
 
+/// The fence guard's callback id (`fence_guard`).
+const FENCE_GUARD: &str = "gruntas_fence_guard";
+
+/// The tools that read or write a path in Claude Code's own process,
+/// outside its sandbox.
+const FILE_TOOLS: &str = "Read|Write|Edit|MultiEdit|NotebookEdit|Glob|Grep|LS";
+
 /// The hooks `initialize` registers: the paste guard and the tooling guard
 /// (`crate::tooling_guard`), before every Bash, `EnterWorktree` and `Agent`
-/// call. A hook runs ahead of Claude Code's own permission decision, so it
-/// sees the calls an allow rule in settings lets through without asking.
-fn hooks() -> Value {
-    json!({"PreToolUse": [{"matcher": "Bash|EnterWorktree|Agent|Task", "hookCallbackIds": [PASTE_GUARD]}]})
+/// call; and, for a fence that reads anything back (a teammate's), the
+/// fence guard before every file tool's. A hook runs ahead of Claude
+/// Code's own permission decision, so it sees the calls an allow rule in
+/// settings lets through without asking; and a deny rule could not do the
+/// fence guard's work, since it would win over the worktree's reads too.
+fn hooks(fence: Option<&crate::launch::Fence>) -> Value {
+    let mut pre = vec![json!({"matcher": "Bash|EnterWorktree|Agent|Task", "hookCallbackIds": [PASTE_GUARD]})];
+    if fence.is_some_and(|f| !f.open.is_empty() || !f.tools.is_empty()) {
+        pre.push(json!({"matcher": FILE_TOOLS, "hookCallbackIds": [FENCE_GUARD]}));
+    }
+    json!({"PreToolUse": pre})
+}
+
+/// The fence guard's answer to a file tool's `PreToolUse` (`input`, the
+/// hook's): a deny for any path the call names outside `fence`
+/// (`launch::Fence::reaches`) — its file, notebook or directory, and a
+/// glob's fixed start where it is absolute — each taken from `cwd` where
+/// relative; nothing where all are within.
+pub fn fence_guard(fence: &crate::launch::Fence, cwd: &std::path::Path, input: &Value) -> Value {
+    let args = &input["tool_input"];
+    let at = |s: &str| cwd.join(s);
+    let mut paths: Vec<std::path::PathBuf> = ["file_path", "notebook_path", "path"].iter().filter_map(|k| args[k].as_str()).filter(|s| !s.is_empty()).map(at).collect();
+    if let Some(pattern) = args["pattern"].as_str().filter(|p| std::path::Path::new(p).is_absolute() && input["tool_name"] == "Glob") {
+        let fixed: std::path::PathBuf = std::path::Path::new(pattern).components().take_while(|c| !c.as_os_str().to_string_lossy().contains(['*', '?', '[', '{'])).collect();
+        paths.push(fixed);
+    }
+    if paths.is_empty() {
+        paths.push(cwd.to_path_buf());
+    }
+    match paths.iter().find(|p| !fence.reaches(p)) {
+        Some(p) => crate::paste_guard::deny(&format!("{} is outside what a teammate's task on this shared machine reaches: its own worktree and repository, and the toolchain", p.display())),
+        None => json!({}),
+    }
 }
 
 /// What a control request is answered with: the turn it arrived in.
@@ -899,6 +938,8 @@ struct Answers {
     turn_id: String,
     model: ModelRef,
     cwd: PathBuf,
+    /// The turn's fence, which `fence_guard` holds Claude's file tools to.
+    fence: Option<crate::launch::Fence>,
     mode: PermissionMode,
     gruntas_version: String,
     /// The turn's permissions, with the instance's config directory kept
@@ -1008,6 +1049,12 @@ impl Answers {
                 success(json!({"mcp_response": bridge::handle(req.get("message").unwrap_or(&Value::Null), &env).await}))
             }
             "hook_callback" if req.get("callback_id").and_then(Value::as_str) == Some(PASTE_GUARD) => success(crate::paste_guard::pre_tool_use(req.get("input").unwrap_or(&Value::Null))),
+            // No fence on this turn's answers with the guard registered (a
+            // process started for one): every call is refused, never let by.
+            "hook_callback" if req.get("callback_id").and_then(Value::as_str) == Some(FENCE_GUARD) => success(match &self.fence {
+                Some(f) => fence_guard(f, &self.cwd, req.get("input").unwrap_or(&Value::Null)),
+                None => crate::paste_guard::deny("gruntas has no fence for this call, so it is refused"),
+            }),
             // The paste guard is the only hook registered.
             "hook_callback" => success(json!({})),
             other => json!({"type": "control_response", "response": {"subtype": "error", "request_id": request_id, "error": format!("gruntas does not answer the control request {other:?}")}}),
@@ -1258,7 +1305,7 @@ impl Proc {
         };
         // An agent's own text is forwarded too, not only its tool calls:
         // its transcript is a child session's (R-SUB-7).
-        let init = p.request(json!({"subtype": "initialize", "hooks": hooks(), "forwardSubagentText": true}), ask, INITIALIZE_TIMEOUT).await?;
+        let init = p.request(json!({"subtype": "initialize", "hooks": hooks(p.launch.fence.as_ref()), "forwardSubagentText": true}), ask, INITIALIZE_TIMEOUT).await?;
         p.set_model = init.get("models").is_some_and(Value::is_array);
         p.models = init.get("models").and_then(Value::as_array).map(|m| m.iter().filter_map(|m| m.get("value").and_then(Value::as_str)).map(String::from).collect()).unwrap_or_default();
         let text = |k: &str| init.pointer(&format!("/account/{k}")).and_then(Value::as_str).unwrap_or_default().to_string();
@@ -2061,7 +2108,7 @@ mod tests {
         use crate::protocol::{ApprovalDecision, QuestionAnswer};
         let approvals = permissions::Approvals::default();
         let gate = Gate::new(permissions::Policy::modes_only(Path::new("/repo")), PermissionMode::Plan, Default::default(), Some(approvals.clone()), None, "s", "t");
-        let ask = Answers { session_id: "s".into(), turn_id: "t".into(), model: ModelRef { instance: "claude:me".into(), model: "claude-opus-5-5".into() }, cwd: PathBuf::from("/repo"), mode: PermissionMode::Plan, gruntas_version: "test".into(), gate, evidence: None, mcp: Arc::default(), approved: Arc::default(), session_dir: PathBuf::new(), images: Arc::default() };
+        let ask = Answers { session_id: "s".into(), turn_id: "t".into(), model: ModelRef { instance: "claude:me".into(), model: "claude-opus-5-5".into() }, cwd: PathBuf::from("/repo"), fence: None, mode: PermissionMode::Plan, gruntas_version: "test".into(), gate, evidence: None, mcp: Arc::default(), approved: Arc::default(), session_dir: PathBuf::new(), images: Arc::default() };
         let input = json!({"questions": [
             {"question": "Which database?", "header": "DB", "multiSelect": false, "options": [{"label": "Postgres", "description": "x"}, {"label": "SQLite", "description": "y"}]},
             {"question": "Which tests?", "header": "Tests", "multiSelect": true, "options": [{"label": "unit", "description": ""}, {"label": "e2e", "description": ""}]},

@@ -48,6 +48,18 @@ breaking changes may affect it without notice.
   made. A clone whose git config holds a credential can now host
   teammates, since the task no longer reads that config; a partial clone
   can't, and Git LFS files reach a teammate's task as their pointers.
+- **A teammate's task can no longer read files made after it started.**
+  Its sandbox listed what to hide when the task began, so a file you
+  created in your home during the task, or another task's worktree and
+  repository started meanwhile, was readable to it. The sandbox is now an
+  allow list: your whole home, your clone and the worktrees folder are
+  hidden, and the task reads back only its own worktree and repository
+  and, on Claude Code, the toolchains in your home (`~/.cargo/bin`,
+  `~/.rustup`, mise's installs and others, never their credentials), so it
+  can still build and run its code. Claude Code's own file tools are held
+  to the same list. On Codex, which can't re-open a folder read-only inside
+  a hidden one, toolchains in your home stay hidden, as before; ones
+  installed system-wide work on both.
 
 ## [2026.12.13] - 2026-12-10
 
