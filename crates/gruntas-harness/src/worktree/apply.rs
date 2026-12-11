@@ -180,10 +180,16 @@ fn top_level(dir: &Path) -> Result<PathBuf, Error> {
 /// `super::working_state` builds a parent's.
 fn snapshot(wt: &Worktree) -> Result<String, Error> {
     let index = Scratch(std::path::absolute(wt.repo_dir().join(format!(".index-{}", random_hex()))).map_err(|e| Error::Failed(format!("the snapshot's index: {e}")))?);
-    let staged = || git(&wt.path).map(|mut c| {
+    // A teammate's worktree's files are read sealed (`super::sealed`).
+    let view = super::apart_of(&wt.path).map(|a| super::sealed(&a, &wt.path)).transpose()?;
+    let staged = || -> Result<std::process::Command, Error> {
+        let mut c = match &view {
+            Some(v) => v.command().map_err(|e| Error::Failed(format!("git: {e}")))?,
+            None => git(&wt.path)?,
+        };
         c.env("GIT_INDEX_FILE", &index.0).args(["-c", "core.splitIndex=false"]);
-        c
-    });
+        Ok(c)
+    };
     let own = PathBuf::from(read(query(&wt.path)?.args(["rev-parse", "--path-format=absolute", "--git-path", "index"]), "rev-parse")?);
     match copy_index(&own, &index.0) {
         Ok(()) => {}

@@ -270,7 +270,7 @@ struct Repo {
 
 /// Whether `name` is `len` lowercase hex digits: a repository's directory
 /// (16) or a worktree's (8). Nothing else under the root is either.
-fn hex_name(name: &str, len: usize) -> bool {
+pub(super) fn hex_name(name: &str, len: usize) -> bool {
     name.len() == len && name.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
@@ -578,6 +578,11 @@ fn drop_if_apart(dir: &Path, l: &Listed, nothing_kept: bool) {
 /// Blocking.
 pub fn apply(root: &Path, key: &str, to: Option<&Path>) -> Result<(Listed, super::apply::Applied), Refusal> {
     let found = find(root, key)?;
+    // A teammate's task's: its changes are the teammate's, collected on
+    // their machine, and its repository's config the task's.
+    if super::apart_of(&found.common).is_some() {
+        return Err(Refusal::Failed(Error::Failed(format!("{} is a teammate's task's worktree: its changes go back to them, not into a checkout here", found.path.display()))));
+    }
     let _locked = lock(&found.common)?;
     let dir = found.path.parent().unwrap_or(&found.path).to_path_buf();
     let _claimed = match claim(&dir, &found.hex) {
@@ -659,14 +664,23 @@ fn same_path(a: &Path, b: &Path) -> bool {
 /// A submodule's own changes are no change of the worktree's to stash, so
 /// a worktree with any is refused rather than removed without them.
 fn snapshot(l: &Listed, dir: &Path) -> Result<String, Error> {
-    if has_submodules(&l.path) && !submodule_changes(&l.path, "", 0)?.is_empty() {
+    // In a teammate's repository what is changed inside a submodule is not
+    // looked into (git would run in the submodule's own repository): a
+    // forced removal takes it as it is.
+    if has_submodules(&l.path) && !super::in_apart(&l.path) && !submodule_changes(&l.path, "", 0)?.is_empty() {
         return Err(Error::Failed(format!("{} has changes inside its submodules, which a snapshot cannot hold — commit them there first; nothing was removed", l.path.display())));
     }
     let index = Scratch(std::path::absolute(dir.join(format!(".index-{}", random_hex()))).map_err(|e| Error::Failed(format!("the snapshot's index: {e}")))?);
-    let staged = || git(&l.path).map(|mut c| {
+    // A teammate's worktree's files are read sealed (`super::sealed`).
+    let view = super::apart_of(&l.path).map(|a| super::sealed(&a, &l.path)).transpose()?;
+    let staged = || -> Result<Command, Error> {
+        let mut c = match &view {
+            Some(v) => v.command().map_err(|e| Error::Failed(format!("git: {e}")))?,
+            None => git(&l.path)?,
+        };
         c.env("GIT_INDEX_FILE", &index.0).args(["-c", "core.splitIndex=false"]);
-        c
-    });
+        Ok(c)
+    };
     let own = PathBuf::from(read(query(&l.path)?.args(["rev-parse", "--path-format=absolute", "--git-path", "index"]), "rev-parse")?);
     match copy_index(&own, &index.0) {
         Ok(()) => {}
@@ -796,15 +810,28 @@ fn unchanged(repo: &Repo, common: &Path, hex: &str, path: &Path) -> Result<bool,
         Err(_) => read_record(&repo.dir, hex).map(|r| r.base).ok_or_else(|| Error::Failed(format!("neither {BRANCH_PREFIX}{hex} nor a recorded base is there to compare it with")))?,
     };
     let index = Scratch(std::path::absolute(repo.dir.join(format!(".index-{}", random_hex()))).map_err(|e| Error::Failed(format!("the index: {e}")))?);
-    let at = |c: Result<Command, Error>| c.map(|mut c| {
-        c.arg(format!("--git-dir={}", common.display())).arg(format!("--work-tree={}", path.display())).env("GIT_INDEX_FILE", &index.0);
-        c
-    });
-    read(at(git(path))?.args(["read-tree", &rev]), "read-tree")?;
+    // A teammate's repository's files are read sealed (`super::sealed`).
+    let view = super::apart_of(common).map(|a| super::sealed(&a, path)).transpose()?;
+    let at = |read_only: bool| -> Result<Command, Error> {
+        let mut c = match &view {
+            Some(v) if read_only => v.query(),
+            Some(v) => v.command(),
+            None => {
+                let mut c = if read_only { query(path)? } else { git(path)? };
+                c.arg(format!("--git-dir={}", common.display())).arg(format!("--work-tree={}", path.display()));
+                Ok(c)
+            }
+        }
+        .map_err(|e| Error::Failed(format!("git: {e}")))?;
+        c.env("GIT_INDEX_FILE", &index.0);
+        Ok(c)
+    };
+    read(at(false)?.args(["read-tree", &rev]), "read-tree")?;
     // Exits 1 when files need refreshing, which is what it is for.
-    let _ = at(git(path))?.args(["update-index", "-q", "--refresh"]).output();
-    let differs = at(query(path))?.args(["diff-files", "--quiet"]).output().map_err(|e| Error::Failed(format!("git diff-files: {e}")))?;
-    let untracked = read(at(query(path))?.args(["ls-files", "--others", "--exclude-standard"]), "ls-files")?;
+    let _ = at(false)?.args(["update-index", "-q", "--refresh"]).output();
+    // A submodule's own repository is never run git in for a teammate's.
+    let differs = at(true)?.args(["diff-files", "--quiet"]).args(view.as_ref().map(|_| "--ignore-submodules=all")).output().map_err(|e| Error::Failed(format!("git diff-files: {e}")))?;
+    let untracked = read(at(true)?.args(["ls-files", "--others", "--exclude-standard"]), "ls-files")?;
     Ok(differs.status.success() && untracked.is_empty())
 }
 

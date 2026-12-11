@@ -921,7 +921,19 @@ pub fn finish_into(wt: &Worktree, to: &Path) -> Result<Option<apply::Applied>, E
 /// status too, at any depth (`submodule_changes`).
 fn changes(wt: &Worktree) -> Result<(String, String), Error> {
     let head = read(query(&wt.path)?.args(["rev-parse", "HEAD"]), "rev-parse HEAD")?;
-    let mut status = read(query(&wt.path)?.args(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]), "status")?;
+    let mut status = match apart_of(&wt.path) {
+        // A teammate's: its files read sealed, and a submodule's own
+        // repository — git run in it would read the task's config — never
+        // looked into: a submodule moved to another commit counts, what is
+        // changed inside one does not (`--ignore-submodules=dirty`, which
+        // reads its HEAD without running git there).
+        Some(a) => {
+            let sealed = sealed(&a, &wt.path)?;
+            let status = read(sealed.query().map_err(|e| Error::Failed(format!("git: {e}")))?.args(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=dirty"]), "status")?;
+            return Ok((head, status));
+        }
+        None => read(query(&wt.path)?.args(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]), "status")?,
+    };
     if has_submodules(&wt.path) {
         status.push_str(&submodule_changes(&wt.path, "", 0)?);
     }
@@ -944,6 +956,11 @@ fn has_submodules(path: &Path) -> bool {
 /// its superproject's status; nesting past `SUBMODULE_DEPTH` is an error,
 /// so the worktree is kept.
 fn submodule_changes(dir: &Path, prefix: &str, depth: usize) -> Result<String, Error> {
+    // Each submodule's status is git run in its own repository, which in a
+    // teammate's is the task's to have made.
+    if in_apart(dir) {
+        return Err(Error::Failed(format!("{} holds submodules, which gruntas does not look into in a teammate's repository", dir.display())));
+    }
     if depth > SUBMODULE_DEPTH {
         return Err(Error::Failed(format!("{prefix}: submodules nested more than {SUBMODULE_DEPTH} deep")));
     }
@@ -972,7 +989,9 @@ fn remove(wt: &Worktree, force: bool) -> Result<(), Error> {
     // `worktree remove` judges "clean" by the same status config: held
     // to every untracked file, as `changes` is.
     c.args(["-c", "status.showUntrackedFiles=normal", "worktree", "remove"]);
-    if force {
+    // git's own clean check runs its status with the repository's config:
+    // never in a teammate's, which `changes` judged sealed.
+    if force || apart_of(&wt.common).is_some() {
         c.args(["--force", "--force"]);
     } else if has_submodules(&wt.path) {
         // git refuses to remove a worktree with submodules checked out
@@ -1158,8 +1177,14 @@ pub fn lock(common: &Path) -> Result<RepoLock, Error> {
 
 /// git that changes something in `dir`, through `gruntas_api::git`, with no
 /// `GIT_DIR` and the like an outer git (a hook running gruntas) may have
-/// set: every call here names its repository by its directory.
+/// set: every call here names its repository by its directory. In a
+/// teammate's repository of its own (`apart_of`), `gruntas_api::git::foreign`:
+/// refs and objects only, nothing its config names run. A call there that
+/// reads the working tree's files goes through `sealed` instead.
 fn git(dir: &Path) -> Result<Command, Error> {
+    if let Some(a) = apart_of(dir) {
+        return gruntas_api::git::foreign(&a.gitdir, &a.common).map_err(|e| Error::Failed(format!("git: {e}")));
+    }
     let mut c = gruntas_api::git::command(dir).map_err(|e| Error::Failed(format!("git: {e}")))?;
     clean(&mut c);
     Ok(c)
@@ -1167,9 +1192,60 @@ fn git(dir: &Path) -> Result<Command, Error> {
 
 /// `git` for a call that only reads.
 fn query(dir: &Path) -> Result<Command, Error> {
-    let mut c = gruntas_api::git::query(dir).map_err(|e| Error::Failed(format!("git: {e}")))?;
-    clean(&mut c);
+    let mut c = git(dir)?;
+    c.arg("--no-optional-locks");
     Ok(c)
+}
+
+/// A teammate's repository of its own (`apart`) a directory is of: its
+/// common directory, and the git directory of the directory itself (the
+/// common one, or a worktree's own).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Apart {
+    pub common: PathBuf,
+    pub gitdir: PathBuf,
+}
+
+/// Whether `dir` is in a teammate's repository of its own (`apart`) — at
+/// `<root>/apart/<16 hex>.git` — or a worktree of one, at
+/// `<root>/<repo_id>/<8 hex>`, or in a directory of either: told by where
+/// it is and the repository's id alone, as either spelling of the path
+/// says, never by a file in it the task could have written (its `.git`
+/// file, a record in it). The worktree's own git directory is git's
+/// registration of it, else the one git names after it.
+pub(crate) fn apart_of(dir: &Path) -> Option<Apart> {
+    let lexical = std::path::absolute(dir).ok()?;
+    let canonical = dir.canonicalize().ok().or_else(|| Some(lexical.parent()?.canonicalize().ok()?.join(lexical.file_name()?)));
+    [Some(lexical), canonical].into_iter().flatten().find_map(|d| d.ancestors().find_map(apart_at))
+}
+
+fn apart_at(dir: &Path) -> Option<Apart> {
+    let name = dir.file_name()?.to_str()?;
+    let parent = dir.parent()?;
+    if parent.file_name().is_some_and(|n| n == APART) && name.strip_suffix(".git").is_some_and(|h| manage::hex_name(h, 16)) {
+        let common = dir.canonicalize().ok()?;
+        return Some(Apart { gitdir: common.clone(), common });
+    }
+    let id = parent.file_name()?.to_str()?;
+    if !manage::hex_name(name, 8) || !manage::hex_name(id, 16) {
+        return None;
+    }
+    let common = std::fs::read_dir(parent.parent()?.join(APART)).ok()?.flatten().filter(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".git")).is_some_and(|h| manage::hex_name(h, 16))).filter_map(|e| e.path().canonicalize().ok()).find(|c| repo_id(c) == id)?;
+    let gitdir = manage::registration(&common, dir).unwrap_or_else(|| common.join("worktrees").join(name));
+    Some(Apart { common, gitdir })
+}
+
+/// `top`, a worktree of the teammate's repository `a` (`apart_of`), as
+/// `gruntas_api::git::Sealed` shows it, for a call that reads its files.
+fn sealed(a: &Apart, top: &Path) -> Result<gruntas_api::git::Sealed, Error> {
+    let gitdir = (a.gitdir != a.common && a.gitdir.is_dir()).then_some(a.gitdir.as_path());
+    gruntas_api::git::Sealed::new(&a.common, gitdir, top).map_err(|e| Error::Failed(format!("git: {e}")))
+}
+
+/// Whether `dir` is in a teammate's repository of its own or a worktree of
+/// one (`apart_of`).
+pub fn in_apart(dir: &Path) -> bool {
+    apart_of(dir).is_some()
 }
 
 fn clean(c: &mut Command) {

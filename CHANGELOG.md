@@ -35,6 +35,20 @@ breaking changes may affect it without notice.
 
 ### Security
 
+- **A teammate's task can no longer make gruntas run a command as you.**
+  A teammate's task can write its own repository's git config, and gruntas
+  later runs git there outside the sandbox, as you: when it packs the
+  task's result, lists, removes or prunes worktrees, and when the daemon
+  reads a session's branch. A clean filter, `core.fsmonitor`, a hooks path
+  or another command the task put in that config would have run then. Now
+  gruntas reads a teammate's working tree through a git directory of its
+  own, with none of the repository's config, hooks or attributes. Git that
+  only touches refs runs with every command a config could name switched
+  off, and the daemon doesn't read a teammate's session's git state at all.
+  Hooks defined in git config (`hook.<name>.command`, newer git) are now
+  switched off for every git command gruntas runs, as hook scripts already
+  were.
+
 - **A teammate's task on your shared machine can no longer read your
   unpushed commits.** Its worktree used to share your clone's git objects,
   so a teammate's agent could read commits you hadn't pushed, and the

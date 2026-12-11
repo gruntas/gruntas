@@ -530,29 +530,19 @@ fn pack_result_within(worktree: &Path, snapshot: &str, session: &str, cap: u64) 
         return Err(RESULT_CONFIG.to_string());
     }
     let index = gitdir.join(format!("gruntas-result-index-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())));
-    // Every filter the config names, switched off: an empty command is none.
-    let mut off: Vec<String> = Vec::new();
-    for entry in config(&["--get-regexp", r"^filter\."])?.split(|b| *b == 0).filter(|e| !e.is_empty()) {
-        let key = String::from_utf8_lossy(entry.split(|b| *b == b'\n').next().unwrap_or_default()).to_string();
-        if let Some(name) = key.strip_prefix("filter.").and_then(|k| k.rsplit_once('.')).map(|(n, _)| n.to_string()) && !off.contains(&name) {
-            off.push(name);
-        }
-    }
-    let git = |args: &[&str]| -> std::process::Command {
-        let mut c = gruntas_api::git::command(&top).expect("git command");
-        sealed(&mut c);
+    // The child's files are read through a git directory of gruntas's own
+    // (`Sealed`): no filter, hook, fsmonitor or attribute of the child's
+    // repository's config runs, whatever it wrote there.
+    let common = PathBuf::from(query(&top, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?);
+    let view = gruntas_api::git::Sealed::new(&common, Some(&gitdir), &top).map_err(|e| format!("git: {e}"))?;
+    let git = |args: &[&str]| -> Result<std::process::Command, String> {
+        let mut c = view.command().map_err(|e| format!("git: {e}"))?;
         c.env("GIT_INDEX_FILE", &index);
-        for n in &off {
-            for what in ["clean", "process", "smudge"] {
-                c.arg("-c").arg(format!("filter.{n}.{what}="));
-            }
-            c.arg("-c").arg(format!("filter.{n}.required=false"));
-        }
         c.args(args);
-        c
+        Ok(c)
     };
     let run = |args: &[&str]| -> Result<Vec<u8>, String> {
-        let out = git(args).output().map_err(|e| format!("git {}: {e}", args[0]))?;
+        let out = git(args)?.output().map_err(|e| format!("git {}: {e}", args[0]))?;
         if out.status.success() { Ok(out.stdout) } else { Err(format!("git {}: {}", args[0], String::from_utf8_lossy(&out.stderr).trim())) }
     };
     let pack = || -> Result<Vec<u8>, String> {
@@ -560,8 +550,7 @@ fn pack_result_within(worktree: &Path, snapshot: &str, session: &str, cap: u64) 
         // child's own index has as changed or new, not every tracked one.
         let mut total = 0u64;
         let listed = {
-            let mut c = gruntas_api::git::query(&top).map_err(|e| e.to_string())?;
-            sealed(&mut c);
+            let mut c = view.query().map_err(|e| e.to_string())?;
             let out = c.args(["ls-files", "-z", "--others", "--modified", "--exclude-standard"]).output().map_err(|e| format!("git ls-files: {e}"))?;
             if !out.status.success() {
                 return Err(format!("git ls-files: {}", String::from_utf8_lossy(&out.stderr).trim()));
@@ -584,7 +573,7 @@ fn pack_result_within(worktree: &Path, snapshot: &str, session: &str, cap: u64) 
         if raw.split(|b| *b == 0).any(|t| t.first() == Some(&b':') && String::from_utf8_lossy(t).split_whitespace().take(2).any(|m| m == ":160000" || m == "160000")) {
             return Err("The child added or changed a submodule, or a repository inside its tree, which a result cannot carry.".to_string());
         }
-        let mut c = git(&["diff-tree", "-p", "--binary", "--full-index", "--no-ext-diff", "--no-textconv", "--no-renames", &tree, &now]);
+        let mut c = git(&["diff-tree", "-p", "--binary", "--full-index", "--no-ext-diff", "--no-textconv", "--no-renames", &tree, &now])?;
         capped(&mut c, cap)
     };
     let diff = pack();
@@ -965,6 +954,186 @@ mod tests {
     fn job_state(dir: &Path) {
         std::fs::write(dir.join("kept.txt"), "base\njob\n").unwrap();
         std::fs::write(dir.join("job-new.txt"), "untracked").unwrap();
+    }
+
+    /// A teammate's task can write its repository's config, hooks,
+    /// attributes and include files, and gruntas runs git there afterwards,
+    /// unsandboxed, as the owner. Every owner-side command that touches the
+    /// task's worktree — packing its result, the daemon's sweep, `gruntas
+    /// worktrees` list, apply, remove and the prune, a session's finish —
+    /// runs nothing the task set: no clean or smudge filter, diff or merge
+    /// driver, fsmonitor, hook (its hooks path's, the repository's own or
+    /// a config's), pager, external diff, signature check or `ext::`
+    /// transport; and still reads what it changed. Plain git there runs them.
+    #[test]
+    #[cfg(unix)]
+    fn a_teammates_task_configures_nothing_that_runs_in_the_owners_git() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = scratch("sealed");
+        let wts = root.join("worktrees");
+        let sid = "0190f3c2-0000-7000-8000-00000000000c";
+        let dana = origin_and_clone(&root, "dana");
+        job_state(&dana);
+        let job = Bundle::decode(&pack_job(&dana, sid, "go").unwrap().encode(), sid).unwrap();
+        let maya = origin_and_clone(&root, "maya");
+        let landed = apply_job_apart(&job, &maya, &wts).unwrap();
+        let wt = landed.applied.worktree.path.clone();
+        let reach = crate::sync::teammates::reach(&wt);
+        let common = reach[1].clone();
+
+        // The task, in its turn: every way its config could name a command.
+        let marks = root.join("marks");
+        std::fs::create_dir_all(&marks).unwrap();
+        // Quoted: a `;` outside quotes starts a comment in git's config.
+        let mark = |what: &str| format!("\"sh -c 'touch {}/{what}; cat'\"", marks.display());
+        let hooks = root.join("task-hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        for dir in [hooks.clone(), common.join("hooks")] {
+            std::fs::create_dir_all(&dir).unwrap();
+            for event in ["post-checkout", "post-index-change", "reference-transaction", "pre-commit", "post-commit", "pre-auto-gc"] {
+                let h = dir.join(event);
+                std::fs::write(&h, format!("#!/bin/sh\ntouch '{}/hook-{event}'\n", marks.display())).unwrap();
+                std::fs::set_permissions(&h, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        let fsmonitor = root.join("fsmonitor.sh");
+        std::fs::write(&fsmonitor, format!("#!/bin/sh\ntouch '{}/fsmonitor'\n", marks.display())).unwrap();
+        std::fs::set_permissions(&fsmonitor, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = [
+            "[core]".to_string(),
+            format!("\tfsmonitor = {}", fsmonitor.display()),
+            format!("\thooksPath = {}", hooks.display()),
+            format!("\tpager = {}", mark("pager")),
+            format!("\tsshCommand = {}", mark("ssh")),
+            "[filter \"evil\"]".to_string(),
+            format!("\tclean = {}", mark("clean")),
+            format!("\tsmudge = {}", mark("smudge")),
+            "\trequired = true".to_string(),
+            "[diff \"evil\"]".to_string(),
+            format!("\ttextconv = {}", mark("textconv")),
+            format!("\tcommand = {}", mark("diff-command")),
+            "[diff]".to_string(),
+            format!("\texternal = {}", mark("external-diff")),
+            "[merge \"evil\"]".to_string(),
+            format!("\tdriver = {}", mark("merge")),
+            "[hook \"evil\"]".to_string(),
+            format!("\tcommand = {}", mark("config-hook")),
+            "\tevent = reference-transaction".to_string(),
+            "\tevent = post-index-change".to_string(),
+            "\tevent = post-checkout".to_string(),
+            "[log]".to_string(),
+            "\tshowSignature = true".to_string(),
+            "[gpg]".to_string(),
+            format!("\tprogram = {}", mark("gpg")),
+            "[protocol \"ext\"]".to_string(),
+            "\tallow = always".to_string(),
+            "[remote \"origin\"]".to_string(),
+            format!("\turl = ext::sh -c touch% {}/ext", marks.display()),
+            format!("\tuploadpack = {}", mark("uploadpack")),
+            "[gc]".to_string(),
+            "\tauto = 1".to_string(),
+        ]
+        .join("\n");
+        let was = std::fs::read_to_string(common.join("config")).unwrap();
+        std::fs::write(common.join("config"), format!("{was}\n{config}\n")).unwrap();
+        std::fs::create_dir_all(common.join("info")).unwrap();
+        std::fs::write(common.join("info/attributes"), "* filter=evil diff=evil merge=evil\n").unwrap();
+        std::fs::write(wt.join(".gitattributes"), "* filter=evil diff=evil merge=evil\n").unwrap();
+        // Changed files whose stat git can't trust, so it reads them.
+        std::fs::write(wt.join("kept.txt"), "base\njob\ntask\n").unwrap();
+        std::fs::write(wt.join("task-new.txt"), "new").unwrap();
+        let racy = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        for f in ["kept.txt", "task-new.txt"] {
+            std::fs::File::options().write(true).open(wt.join(f)).unwrap().set_modified(racy).unwrap();
+        }
+        let none = || {
+            let left: Vec<String> = std::fs::read_dir(&marks).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            assert!(left.is_empty(), "the task's config ran as the owner: {left:?}");
+        };
+
+        // After the turn: the result, read and packed.
+        crate::sync::teammates::untampered(&reach).unwrap();
+        let result = pack_result(&wt, &landed.snapshot, sid).unwrap();
+        none();
+        let text = String::from_utf8_lossy(&result.diff);
+        assert!(text.contains("+task") && text.contains("task-new.txt"), "the result still holds the task's changes: {text}");
+
+        // The task's include and its own worktree config, for what follows.
+        let more = root.join("more.config");
+        std::fs::write(&more, format!("[core]\n\tfsmonitor = {}\n[filter \"more\"]\n\tclean = {}\n", fsmonitor.display(), mark("include"))).unwrap();
+        let was = std::fs::read_to_string(common.join("config")).unwrap();
+        std::fs::write(common.join("config"), format!("{was}[include]\n\tpath = {}\n[extensions]\n\tworktreeConfig = true\n", more.display())).unwrap();
+        std::fs::write(reach[2].join("config.worktree"), format!("[core]\n\tfsmonitor = {}\n", fsmonitor.display())).unwrap();
+
+        // The daemon's sweep reads no git there.
+        assert_eq!(crate::daemon::tasks::git(&wt), Some(None));
+        none();
+        // `gruntas worktrees`: listed, judged dirty.
+        let listed = crate::worktree::manage::list(&wts);
+        let row = listed.iter().find(|l| l.path == wt).expect("the task's worktree is listed");
+        assert_eq!((row.dirty, row.ahead), (Some(true), Some(0)), "{row:?}");
+        none();
+        // The prune, while it is there and live.
+        let pruned = crate::worktree::manage::prune(&wts, std::time::SystemTime::now());
+        assert!(pruned.failures.is_empty(), "{pruned:?}");
+        none();
+        // A submodule in it, which gruntas does not look into there.
+        std::fs::write(wt.join(".gitmodules"), "[submodule \"m\"]\n\tpath = m\n\turl = ./m\n").unwrap();
+        let view = gruntas_api::git::Sealed::new(&common, Some(&reach[2]), &wt).unwrap();
+        let added = view.command().unwrap().args(["update-index", "--add", "--cacheinfo", &format!("160000,{},m", job.base)]).output().unwrap();
+        assert!(added.status.success(), "{}", String::from_utf8_lossy(&added.stderr));
+        drop(view);
+        let row = crate::worktree::manage::list(&wts).into_iter().find(|l| l.path == wt).unwrap();
+        assert_eq!(row.dirty, Some(true), "a submodule moved counts as a change");
+        none();
+        // Its session over: kept, being changed.
+        let crate::sync::handoff::Applied { worktree, held, .. } = landed.applied;
+        drop(held);
+        assert!(matches!(crate::worktree::finish(&worktree), Ok(crate::worktree::Finished::Kept { dirty: true, .. })));
+        none();
+        // Applied: refused, whatever the task made of its repository's
+        // `core.bare`, which would have git take it for a checkout.
+        let was = std::fs::read_to_string(common.join("config")).unwrap();
+        std::fs::write(common.join("config"), format!("{was}[core]\n\tbare = false\n")).unwrap();
+        std::fs::write(common.join("kept.txt"), "planted").unwrap();
+        let refused = crate::worktree::manage::apply(&wts, &worktree.hex, None).map(drop);
+        assert!(matches!(&refused, Err(crate::worktree::manage::Refusal::Failed(e)) if e.to_string().contains("teammate")), "{refused:?}");
+        // Git that reads no working tree still reads refs; one that would
+        // read one fails.
+        assert_eq!(crate::worktree::ahead(&common, &worktree.base, &worktree.base).unwrap(), 0);
+        let status = gruntas_api::git::foreign(&common, &common).unwrap().args(["status", "--porcelain"]).output().unwrap();
+        assert!(!status.status.success());
+        // And from a directory inside the worktree.
+        std::fs::create_dir_all(wt.join("sub")).unwrap();
+        assert!(crate::worktree::in_apart(&wt.join("sub")));
+        none();
+        // Removed, forced: its changes snapshotted first.
+        let removed = crate::worktree::manage::remove(&wts, &worktree.hex, true).unwrap();
+        none();
+        let snap = removed.snapshot.expect("its changes kept");
+        let show = std::process::Command::new("git").args(["-c", "core.fsmonitor=false", "--git-dir"]).arg(&common).args(["show", "--no-ext-diff", "--no-textconv", "--stat", &snap]).env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
+        let shown = String::from_utf8_lossy(&show.stdout);
+        assert!(shown.contains("kept.txt") && shown.contains("task-new.txt"), "{shown}");
+        assert!(!wt.exists());
+        // And the prune, once it is gone.
+        crate::worktree::manage::prune(&wts, std::time::SystemTime::now());
+        none();
+
+        // Plain git in a repository the task configured so runs them.
+        let control = scratch("sealed-control");
+        git(&control, &["init", "-q"]);
+        std::fs::write(control.join("a.txt"), "a").unwrap();
+        let was = std::fs::read_to_string(control.join(".git/config")).unwrap();
+        std::fs::write(control.join(".git/config"), format!("{was}\n{config}\n")).unwrap();
+        std::fs::write(control.join(".gitattributes"), "* filter=evil diff=evil merge=evil\n").unwrap();
+        for args in [&["add", "a.txt"][..], &["commit", "-q", "-m", "c"], &["status"]] {
+            let _ = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).current_dir(&control).output().unwrap();
+        }
+        for m in ["clean", "fsmonitor", "hook-pre-commit", "config-hook"] {
+            assert!(marks.join(m).exists(), "the control did not run {m}: the test proves nothing");
+        }
+        let _ = std::fs::remove_dir_all(&control);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The clusters spec's sandbox decision (option a): a teammate's job
