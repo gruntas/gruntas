@@ -109,7 +109,7 @@ exit: 1
 
 $ gruntas help push --jq '.flags | map(.name) | join(",")'
 stdout:
-run,caption,destination,private,pull-request,link,link-title,link-rel,reference,session,title,repo,commit,agent,metadata
+run,revises,note,caption,destination,private,pull-request,link,link-title,link-rel,reference,session,title,repo,commit,agent,metadata
 exit: 0
 
 $ gruntas help --jq 'halt_error'

@@ -24,6 +24,48 @@ pub struct Spec {
     pub visibility: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Value>,
+    /// The chain's head this upload revises; empty for a plain upload.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub revises: String,
+    /// One line on what changed, for a revision.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+/// What a push asking for a revision must satisfy before anything is sent:
+/// one file, a key, no visibility of its own, and the slug (or any link that
+/// carries it) of the head. Returns that slug, or "" when no revision was
+/// asked for — a note alone is refused, since it would be dropped silently.
+/// Shared by the CLI and the MCP server so both refuse in the same words.
+///
+/// `revises` is `None` when it was not given at all: given but blank (an unset
+/// shell variable, say) is refused, since pushing a plain new artifact instead
+/// would be the opposite of what was asked.
+pub fn revision_target(files: usize, revises: Option<&str>, note: &str, private: bool, keyed: bool) -> Result<String, Error> {
+    use crate::slug::{parse_slug, KIND_ARTIFACT};
+    let Some(revises) = revises else {
+        if note.is_empty() {
+            return Ok(String::new());
+        }
+        return Err(fail("note_needs_revises", "a note belongs to a revision: pass --revises <slug|url> with it, or drop the note"));
+    };
+    let target = parse_slug(KIND_ARTIFACT, revises)?;
+    if target.is_empty() {
+        return Err(fail("bad_revises", "pass the artifact to revise: --revises art_... (or a link that carries it)"));
+    }
+    if files != 1 {
+        return Err(fail(
+            "revise_one_file",
+            format!("a revision is one file: {files} were given. Push one file per --revises, one after another, each naming the head the last one made"),
+        ));
+    }
+    if !keyed {
+        return Err(fail("revision_needs_key", "revising needs an API key of the workspace that owns the artifact: run `gruntas login`"));
+    }
+    if private {
+        return Err(fail("revision_visibility", "a revision takes its chain's visibility, so leave --private out"));
+    }
+    Ok(target)
 }
 
 /// Go's wording for an operating-system failure, `open <path>: permission

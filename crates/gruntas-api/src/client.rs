@@ -320,9 +320,11 @@ impl Client {
         Ok(self.call("GET", &format!("/cli/authorizations/{}", slug_path(slug)), None, 1, None)?.0)
     }
 
-    /// Declares, uploads and finalizes one file.
+    /// Declares, uploads and finalizes one file. A spec that `revises` an
+    /// artifact appends to its chain, and every refusal of that comes back as
+    /// one plain line (`revision_refusal`).
     pub fn push(&self, spec: &Spec) -> Result<Artifact, Error> {
-        let mut prepared = self.prepare_artifact(spec)?;
+        let mut prepared = self.prepare_artifact(spec).map_err(|e| self.revision_refusal(e, spec))?;
         // Checked before the bytes move — the only moment it can be. A registry
         // that ignored the field would publish what the caller asked to keep in.
         if !spec.visibility.is_empty() && prepared.visibility != spec.visibility {
@@ -337,9 +339,65 @@ impl Client {
             ));
         }
         self.put_bytes(&mut prepared, spec)?;
-        let mut done = self.finalize_artifact(&prepared.slug)?;
+        let mut done = self.finalize_artifact(&prepared.slug).map_err(|e| self.revision_refusal(e, spec))?;
+        // A registry that predates revisions ignores `revises` and makes an
+        // unrelated artifact; saying so beats a "Pushed v2" that is not true.
+        if !spec.revises.is_empty() && done.revision.is_none() {
+            return Err(fail(
+                "revision_not_applied",
+                format!(
+                    "this registry did not put {} in {}'s chain — it made a separate artifact, so the link is not a revision. Check GRUNTAS_API_URL points at a registry that supports revisions",
+                    done.slug, spec.revises
+                ),
+            ));
+        }
         done.claim_token = prepared.claim_token;
         Ok(done)
+    }
+
+    /// A refusal of a revision, turned into the one line that says what to do
+    /// next. A conflict names the head both in that line and as `head` (slug,
+    /// n) and `chain`, for a caller that reads fields rather than prose.
+    fn revision_refusal(&self, mut e: Error, spec: &Spec) -> Error {
+        if spec.revises.is_empty() {
+            return e;
+        }
+        let target = &spec.revises;
+        let fix = match e.code().as_str() {
+            "revision_conflict" => {
+                let details = e.body.get("details").cloned().unwrap_or(Value::Null);
+                let head = details["head"]["slug"].as_str().unwrap_or_default().to_string();
+                // The line tells the caller what to type next, so a head that is not
+                // a slug is not repeated: the registry's refusal stands as it came.
+                if !head.starts_with("art_") || head.len() > 64 || !head.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+                    return e;
+                }
+                let n = details["head"]["n"].as_i64().unwrap_or(0);
+                // Which revision the caller named is a read away; the line is
+                // still true without it.
+                let named = match self.show_artifact(target).ok().and_then(|a| a.revision) {
+                    Some(r) => format!("Revising {target} failed: it is v{} and the head", r.n),
+                    None => format!("Revising {target} failed: it is not the head, and the head"),
+                };
+                let at = if n > 0 { format!(" (v{n})") } else { String::new() };
+                e.body.insert("head".into(), json!({ "slug": head, "n": n }));
+                if let Some(chain) = details.get("chain") {
+                    e.body.insert("chain".into(), chain.clone());
+                }
+                format!("{named} is {head}{at}. Look at it, then push with --revises {head}")
+            }
+            "revision_forbidden" => format!("Only an API key of the workspace that owns {target} can revise it, check the key matches the workspace it was pushed to"),
+            "revision_needs_claim" => format!("Claim {target} first, then revise it: it was pushed without a key, so run `gruntas claim {target} <token>`"),
+            "revision_visibility" => "A revision takes its chain's visibility, so leave --private out or change the whole chain's".into(),
+            "revision_limit" => "That chain holds as many revisions as one may (1,000), push without --revises to start a new chain".into(),
+            "not_found" => format!("No artifact {target} that this key can revise, check the slug and that the key matches the workspace it was pushed to"),
+            _ => return e,
+        };
+        e.body.remove("message");
+        e.body.remove("details");
+        e.body.insert("fix".into(), json!(fix));
+        e.body.insert("retryable".into(), json!(false));
+        e
     }
 
     /// Records the artifact and returns the presigned upload, under an
