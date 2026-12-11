@@ -1756,20 +1756,8 @@ stdout:
         },
         {
           "name": "join",
-          "usage": "gruntas workspace join <code> [<workspace>]",
+          "usage": "gruntas workspace join [--workspace <id>]",
           "summary": "Join the people list with an admin's code",
-          "args": [
-            {
-              "name": "code",
-              "summary": "The 8-character code an admin gave you, e.g. K7Q2-M9XD",
-              "required": true
-            },
-            {
-              "name": "workspace",
-              "summary": "Which workspace, when codes are open for you in several",
-              "required": false
-            }
-          ],
           "hidden": false
         },
         {
@@ -4728,20 +4716,8 @@ tty:
         },
         {
           "name": "join",
-          "usage": "gruntas workspace join <code> [<workspace>]",
+          "usage": "gruntas workspace join [--workspace <id>]",
           "summary": "Join the people list with an admin's code",
-          "args": [
-            {
-              "name": "code",
-              "summary": "The 8-character code an admin gave you, e.g. K7Q2-M9XD",
-              "required": true
-            },
-            {
-              "name": "workspace",
-              "summary": "Which workspace, when codes are open for you in several",
-              "required": false
-            }
-          ],
           "hidden": false
         },
         {

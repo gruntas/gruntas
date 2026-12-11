@@ -264,7 +264,8 @@ pub fn presence(app: &App, req: &mut Req) -> Resp {
         let commands = crate::commands::waiting(&s.sync, &device, now);
         let requests = crate::pairing_requests::waiting(&s.sync, &who.person, now);
         let codes = crate::pairing_codes::waiting(&s.sync, &device, now);
-        Ok(Resp::json(200, &Json::map([("presence", answer), ("pairing_requests", requests), ("commands", commands), ("pairing_codes", codes)])))
+        let joins = crate::invites::waiting_joins(&s.sync, &who.person, now);
+        Ok(Resp::json(200, &Json::map([("presence", answer), ("pairing_requests", requests), ("commands", commands), ("pairing_codes", codes), ("join_requests", joins)])))
     };
     run().unwrap_or_else(|r| r)
 }

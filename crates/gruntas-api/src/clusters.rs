@@ -82,6 +82,24 @@
 //!   waiting for the caller
 //! - `GET | DELETE /v1/invite_pairings/{id}`, `PUT …/{id}/{step}`: the
 //!   device pairing's steps and states, each call signed by a device
+//!
+//! The invitee starts it (the onboarding spec, R-ONB-34, D18): they ask,
+//! and an admin's machine opens the pairing above and shows its code.
+//!
+//! - `GET  /v1/workspace_invitations` → `{"invitations": [Invitation]}`:
+//!   the workspaces the caller is a member of by invitation, other than
+//!   their own. The registry's word: whether they are on its people list
+//!   is the caller's own pin to say.
+//! - `POST /v1/workspaces/{ws}/join_requests` `{}`, by a member's device →
+//!   `{"request": {"id", "expires_at"}}`: one live per workspace and
+//!   person for ten minutes. Asked again, the same one, until an invite
+//!   pairing opens for that person; after that, a new one.
+//! - The presence refresh's answer carries `join_requests`
+//!   (`[JoinRequest]`) to every device of the workspace's owner and
+//!   admins, while the request lives and no invite pairing has opened for
+//!   that person since it was made. It carries no key and opens nothing: an admin's device
+//!   that answers it opens an invite pairing as above, and the code is
+//!   made there.
 
 use crate::client::{Client, hex};
 use crate::error::Error;
@@ -176,6 +194,51 @@ pub struct Invite {
     /// The inviting admin's user id.
     pub inviter: String,
     pub initiator_device: PairingDevice,
+}
+
+/// A workspace the caller was invited to, as the registry says.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Invitation {
+    pub workspace: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub workspace_name: String,
+    /// Who to ask for a code: the admin who invited them, else the owner.
+    #[serde(default, deserialize_with = "nullable")]
+    pub admin: String,
+}
+
+#[derive(Deserialize)]
+struct Invitations {
+    #[serde(default)]
+    invitations: Vec<Invitation>,
+}
+
+/// A person asking to join a workspace, as an admin's device reads it in
+/// its presence refresh. Plaintext and the registry's word: a hint to show
+/// beside a code once it passes the name rules, never a fact. What the
+/// pairing binds is the user id, checked against the registry's members
+/// and the person's device list.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct JoinRequest {
+    #[serde(default, deserialize_with = "nullable")]
+    pub id: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub workspace: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub workspace_name: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub user: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub email: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub name: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub expires_at: String,
+}
+
+#[derive(Deserialize)]
+struct JoinRequestAnswer {
+    request: JoinRequest,
 }
 
 #[derive(Deserialize)]
@@ -310,6 +373,21 @@ impl Client {
         let (p, _): (Pairing, u16) =
             self.call_as_device("POST", &path(ws, "invite_pairing"), Some(json!({ "invitee": invitee })), 1, None)?;
         Ok(p)
+    }
+
+    /// The workspaces this person was invited to (R-ONB-34).
+    pub fn workspace_invitations(&self) -> Result<Vec<Invitation>, Error> {
+        Ok(self
+            .get_as_device::<Invitations>("/workspace_invitations")?
+            .invitations)
+    }
+
+    /// Asks `ws`'s admins' machines for a code (R-ONB-34). Asked again
+    /// while it lives, the same request.
+    pub fn request_to_join(&self, ws: &str) -> Result<JoinRequest, Error> {
+        let (a, _): (JoinRequestAnswer, u16) =
+            self.call_as_device("POST", &path(ws, "join_requests"), Some(json!({})), 1, None)?;
+        Ok(a.request)
     }
 
     /// The invite pairings waiting for this person to join.

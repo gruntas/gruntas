@@ -307,6 +307,7 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
         (_, ["v1", "workspaces", ws, rest @ ..]) => clusters::route(a, req, &m, ws, rest),
         // A workspace invite's pairing, on either side (`invites.rs`).
         (_, ["v1", "invite_pairings", rest @ ..]) => invites::route(a, req, &m, rest),
+        (_, ["v1", "workspace_invitations"]) => invites::invitations_route(a, req, &m),
         // The Mini App's side of a pairing `gruntas telegram` opened, under
         // the pairing session's id alone (the Telegram spec, D6): a stand-in
         // for the registry train's route.

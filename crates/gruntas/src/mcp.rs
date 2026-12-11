@@ -1384,7 +1384,7 @@ fn delegation_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "gruntas_invite",
-            "description": "Give someone a code to join your workspace's people list, which lets their agents use teammates' shared machines. Only for an admin of the workspace, and only in a session a person is attending. Returns the line with the code for you to pass on to them; it lapses in 10 minutes, and this session must stay open until they run `gruntas workspace join <code>`.",
+            "description": "Give someone a code to join your workspace's people list, which lets their agents use teammates' shared machines. Only for an admin of the workspace, and only in a session a person is attending. Returns the line with the code for you to pass on to them; it lapses in 10 minutes, and this session must stay open until they run `gruntas workspace join` and type it (or pipe it on stdin).",
             "inputSchema": { "type": "object", "required": ["email"], "properties": {
                 "email": { "type": "string", "description": "Their email (a new one is invited to the workspace first), or an existing member's name." }
             }, "additionalProperties": false }

@@ -353,7 +353,7 @@ pub fn admit(m: &Machine<'_>, who: &Asker<'_>, run: &TeammateRun, revoked: bool)
 /// (`reaches`) is held to these too, so a person removed reaches nothing.
 pub fn member(m: &Machine<'_>, who: &Asker<'_>) -> Result<crate::people_list::Person, (Refusal, String)> {
     let Some(list) = m.list else {
-        return Err((Refusal::NoList, format!("{} has no people list for {} — it takes only {}'s work. {} can join: gruntas workspace join <code>", m.name, m.workspace, m.owner, m.owner)));
+        return Err((Refusal::NoList, format!("{} has no people list for {} — it takes only {}'s work. {} can join: gruntas workspace join", m.name, m.workspace, m.owner, m.owner)));
     };
     if list.stale(m.now) {
         return Err((Refusal::ListStale, format!("{} hasn't heard from {}'s people list in 7 days. It's taking only {}'s work until it does — an admin of {} starts any of their machines", m.name, m.workspace, m.owner, m.workspace)));
@@ -367,7 +367,7 @@ pub fn member(m: &Machine<'_>, who: &Asker<'_>) -> Result<crate::people_list::Pe
     // a registry serving a cut of it would bring back a device removed
     // since (the people list's per-person floor).
     if person.root != who.chain.root() || who.chain.head().seq < person.device_seq {
-        return Err((Refusal::DeviceNotListed, format!("the request was signed on a device list that isn't the one {}'s people list pins for {} — start it from one of your devices, or re-join: gruntas workspace join <code>", m.workspace, person.name)));
+        return Err((Refusal::DeviceNotListed, format!("the request was signed on a device list that isn't the one {}'s people list pins for {} — start it from one of your devices, or re-join: gruntas workspace join", m.workspace, person.name)));
     }
     if !m.clusters.iter().any(|c| list.in_cluster(&person.root, c)) {
         return Err((Refusal::NotInCluster, format!("{} isn't in a cluster you're in — yours: gruntas cluster", m.name)));

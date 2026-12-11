@@ -668,7 +668,6 @@ mod cl03 {
         );
         assert_eq!(view::joined("desk", "default"), "desk is shared. Undo: gruntas cluster leave default");
         assert_eq!(view::nudge("desk", "Acme"), "desk is private. Share it with Acme: gruntas cluster join default");
-        assert_eq!(view::install_question("Acme"), "Share this machine with Acme? Teammates can start agents on it. [y/N]");
         assert_eq!(view::not_yours("design"), "design isn't a cluster you're in — yours: gruntas cluster");
     }
 }

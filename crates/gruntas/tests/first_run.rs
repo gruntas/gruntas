@@ -1209,21 +1209,6 @@ fn setup_remove() {
     assert!(said.contains("Setup installed nothing here that is still here to remove."), "{said}");
 }
 
-// The pending tests: each is built by the ticket named, which removes its
-// `#[ignore]` and fills the body in.
-
-macro_rules! pending {
-    ($ticket:literal: $($name:ident),+ $(,)?) => {
-        $(
-            #[test]
-            #[ignore = $ticket]
-            fn $name() {
-                todo!(concat!($ticket, ": ", stringify!($name)));
-            }
-        )+
-    };
-}
-
 /// D8, R-ONB-11: with one harness installed and not signed in, setup's model
 /// step opens its login directly: no question of gruntas's is asked (the
 /// fake's own "Press Enter" is the vendor's). With two there is a real
@@ -1311,7 +1296,227 @@ fn breaker_unattended_refused() {
         assert!(!b.root.join("home2/.local").exists(), "{who}");
     }
 }
-pending!("OB14": teammate_join_line);
+
+/// A person's first machine, set up as `gruntas sync init` does, under
+/// `token`; every command below passes the same key.
+fn person_machine(name: &str, api: &str, token: &str) -> Sandbox {
+    let b = Sandbox::new(name);
+    let out = b
+        .without_terminal(
+            api,
+            &[
+                "sync",
+                "init",
+                "--save",
+                b.root.join("kit").to_str().unwrap(),
+            ],
+        )
+        .env("GRUNTAS_TOKEN", token)
+        .env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    b
+}
+
+/// R-ONB-33, R-ONB-34, D18, against the stand-in with CL02's people list:
+/// an admin's list started and a teammate invited by email. The teammate's
+/// end screen says whom to ask; a code as an argument is refused with the
+/// stdin form; `gruntas workspace join` asks, the admin's running server
+/// opens the invite pairing and notifies `<person> (<email>) wants to join
+/// <workspace> — tell them: <code>`, and the code piped in joins the list.
+#[test]
+fn teammate_join_line() {
+    use gruntas_harness::sync::join_requests::{Admin, Joins};
+    const ADMIN: &str = "krowk_sk_ob14maya#desk";
+    const MATE: &str = "krowk_sk_ob14dana#laptop";
+    let (_r, api) = registry(Default::default());
+    let admin = person_machine("ob14-admin", &api, ADMIN);
+    let mate = person_machine("ob14-mate", &api, MATE);
+    let run = |b: &Sandbox, token: &str, args: &[&str]| {
+        let mut c = b.without_terminal(&api, args);
+        c.env("GRUNTAS_TOKEN", token);
+        c
+    };
+    // The admin's list, started at entry 0 on first open (CL02), and the
+    // teammate invited by email, as the dashboard's invite does.
+    let started = run(&admin, ADMIN, &["workspace", "people", "--json"])
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{}", said(&started));
+    let store = admin.keystore();
+    let (device, signing) = (
+        store.device().unwrap().unwrap(),
+        store.signing_key().unwrap(),
+    );
+    let signed = {
+        let (api, id, secret) = (api.clone(), device.id(), signing.secret_bytes().to_vec());
+        move || {
+            gruntas_api::Client::new(&api, ADMIN).signed_by(
+                gruntas_client::e2e::DeviceSigner::new(
+                    id,
+                    gruntas_client::e2e::SigningKey::from_secret(&secret).unwrap(),
+                )
+                .shared(),
+            )
+        }
+    };
+    let key = signed().verify_key().unwrap();
+    let email = gruntas_api::Client::new(&api, MATE)
+        .verify_key()
+        .unwrap()
+        .email;
+    signed().invite_member(&key.workspace, &email).unwrap();
+    // The stand-in's names: an email's local part, capitalized.
+    let named = |email: &str| {
+        let l = email.split('@').next().unwrap();
+        l[..1].to_uppercase() + &l[1..]
+    };
+
+    // The teammate's end screen, once setup has run: whom to ask.
+    mate.begun("{\"completed\": true}\n");
+    let screen = run(&mate, MATE, &[]).output().unwrap();
+    let line = format!(
+        "→ Local workspace: ask {} for the code their gruntas is showing, then: gruntas workspace join",
+        named(&key.email)
+    );
+    let line = line.as_str();
+    assert!(said(&screen).contains(line), "{}", said(&screen));
+
+    // A code is never an argument.
+    let refused = run(&mate, MATE, &["workspace", "join", "K7Q2-M9XD"])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(said(&refused).contains("a code is never an argument — run gruntas workspace join and type it when asked, or pipe it in: echo <code> | gruntas workspace join"), "{}", said(&refused));
+
+    // The admin's running server: it answers each refresh's requests.
+    let shown = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let home = admin.root.join("home/.gruntas");
+    let build = {
+        let signed = signed.clone();
+        move || {
+            let store = gruntas_client::keystore::Keystore::new(&home);
+            let api = signed();
+            let key = api.verify_key().map_err(|e| e.to_string())?;
+            let epoch = api.device_list(None).map_err(|e| e.to_string())?.epoch;
+            Ok(Admin {
+                chain: store.device_list().unwrap().unwrap(),
+                keys: store.user_keys().unwrap().unwrap(),
+                epoch,
+                device: store.device().unwrap().unwrap().id(),
+                signing: store.signing_key().unwrap(),
+                user: key.user_id,
+                name: String::new(),
+                home: home.clone(),
+                workspace: key.workspace,
+                workspace_name: key.workspace_name,
+                api,
+            })
+        }
+    };
+    let notify = {
+        let shown = shown.clone();
+        Box::new(move |l: &str| shown.lock().unwrap().push(l.to_string()))
+    };
+    let joins = Joins::notifying(
+        Box::new(build),
+        gruntas_harness::sync::people::Timing {
+            poll: Duration::from_millis(50),
+            wait: Duration::from_secs(60),
+        },
+        notify,
+    );
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let host = {
+        let (joins, stop, refresh) = (joins.clone(), stop.clone(), signed());
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                if let Ok(put) = refresh.put_presence(b"host", 30) {
+                    joins.deliver(&put.join_requests);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        })
+    };
+
+    // The teammate asks; the admin's machine shows the line with the code;
+    // the teammate pipes in what they were told. The first time they get it
+    // wrong: the code is spent, and asking again shows a new one.
+    let attempt = |nth: usize, wrong: bool| {
+        let mut join = run(&mate, MATE, &["workspace", "join", "--format", "human"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let deadline = Instant::now() + WAIT;
+        let shown_line = loop {
+            if let Some(l) = shown.lock().unwrap().get(nth) {
+                break l.clone();
+            }
+            assert!(Instant::now() < deadline, "the admin's machine showed no code {nth}: {:?}", shown.lock().unwrap());
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let (person, code) = shown_line.split_once(" wants to join Local workspace — tell them: ").unwrap_or_else(|| panic!("{shown_line}"));
+        assert_eq!(person, format!("{} ({email})", named(&email)));
+        let typed = if wrong { if code == "K7Q2-M9XD" { "K7Q2-M9XF" } else { "K7Q2-M9XD" } } else { code };
+        join.stdin.take().unwrap().write_all(format!("{typed}\n").as_bytes()).unwrap();
+        let out = join.wait_with_output().unwrap();
+        assert!(String::from_utf8_lossy(&out.stderr).contains(line), "{}", said(&out));
+        out
+    };
+    let mistyped = attempt(0, true);
+    assert!(!mistyped.status.success(), "{}", said(&mistyped));
+    let joined = attempt(1, false);
+    assert!(joined.status.success(), "{}", said(&joined));
+    assert!(String::from_utf8_lossy(&joined.stdout).starts_with("You're in Local workspace."), "{}", said(&joined));
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    host.join().unwrap();
+
+    // Both read the teammate on the list; the end screen asks no more.
+    let after = run(&admin, ADMIN, &["workspace", "people", "--json"])
+        .output()
+        .unwrap();
+    let after: serde_json::Value = serde_json::from_slice(&after.stdout).unwrap();
+    assert_eq!(
+        after["data"]["people"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["joined"] == true)
+            .count(),
+        2,
+        "{after}"
+    );
+    let screen = run(&mate, MATE, &[]).output().unwrap();
+    assert!(
+        !said(&screen).contains("for the code their gruntas is showing"),
+        "{}",
+        said(&screen)
+    );
+
+    // R-ONB-33: in a workspace of two, `gruntas server install` at a
+    // terminal asks nothing, and `gruntas status` says once that the machine
+    // is private.
+    let mut c = admin.command(&api, &["server", "install"]);
+    c.env("GRUNTAS_TOKEN", ADMIN);
+    let mut t = wide(c);
+    ends(&mut t);
+    assert!(
+        !t.text().contains("Share this machine") && !t.text().contains("[y/N]"),
+        "{:?}",
+        t.text()
+    );
+    let status = run(&admin, ADMIN, &["status", "--format", "human"])
+        .output()
+        .unwrap();
+    assert!(
+        said(&status)
+            .contains("is private. Share it with Local workspace: gruntas cluster join default"),
+        "{}",
+        said(&status)
+    );
+}
 
 // ---------------------------------------------------------------------------
 // The end screen (OB07; R-ONB-16, R-ONB-35, D19): setup, and bare `gruntas`

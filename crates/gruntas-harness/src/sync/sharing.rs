@@ -50,7 +50,8 @@ pub struct Sharing {
     /// status`'s nudge to name without asking the registry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<Workspace>,
-    /// `gruntas server install` asked whether to share, once.
+    /// An older `gruntas server install` asked whether to share, once; none
+    /// asks now (R-ONB-33). Kept so its file still reads.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asked: bool,
     /// `gruntas status` nudged, once.
@@ -399,12 +400,6 @@ pub mod view {
         } else {
             format!("{machine} left {cluster_label}.")
         }
-    }
-
-    /// `gruntas server install`'s question, in a workspace with more than
-    /// one member (R-CLU-11).
-    pub fn install_question(workspace: &str) -> String {
-        format!("Share this machine with {workspace}? Teammates can start agents on it. [y/N]")
     }
 
     /// `gruntas status`'s nudge, once (R-CLU-11).

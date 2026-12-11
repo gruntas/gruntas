@@ -2,7 +2,8 @@
 //! people's scratch homes against the stand-in (the clusters spec, R-CLU-2,
 //! R-CLU-3, R-CLU-5, CL02): Maya, who owns the workspace, runs `gruntas
 //! workspace invite` and is shown a code; Dana runs `gruntas workspace join`
-//! with it; `gruntas workspace people` then reads the same list on both.
+//! and pipes it in on stdin, never as an argument (R-ONB-34); `gruntas
+//! workspace people` then reads the same list on both.
 //! Each person's device list is made here with gruntas-client, as `gruntas
 //! sync init` makes it, so this tests joining alone.
 
@@ -13,7 +14,7 @@ use gruntas_client::e2e::{self, DeviceSigner};
 use gruntas_client::keystore::Keystore;
 use gruntas_client::user_key::UserKeys;
 use serde_json::Value;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -69,6 +70,13 @@ fn set_up(home: &Path, api: &str, token: &str) {
     store.save_device_list(&batch.entries).unwrap();
 }
 
+/// `c` run with `code` as one line on its stdin.
+fn piped(mut c: Command, code: &str) -> std::process::Output {
+    let mut child = c.stdin(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(format!("{code}\n").as_bytes()).unwrap();
+    child.wait_with_output().unwrap()
+}
+
 fn json(out: &std::process::Output) -> Value {
     assert!(out.status.success(), "stdout {}\nstderr {}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     serde_json::from_slice(&out.stdout).unwrap()
@@ -87,10 +95,14 @@ fn cl02_invite_join_and_people_from_the_command_line() {
     // Before: Maya's people list is started on first open, with her alone.
     let before = json(&gruntas(&maya, &api, MAYA, &["workspace", "people", "--json"]).output().unwrap());
     assert_eq!(before["data"]["people"].as_array().unwrap().len(), 1, "{before}");
-    // Dana, not a member, is refused a join: nobody has a code open for her.
-    let none = gruntas(&dana, &api, DANA, &["workspace", "join", "K7Q2-M9XD"]).output().unwrap();
+    // Dana, not a member, is refused a join: nobody invited her.
+    let none = gruntas(&dana, &api, DANA, &["workspace", "join"]).output().unwrap();
     assert!(!none.status.success());
-    assert!(String::from_utf8_lossy(&none.stderr).contains("no admin has a code open for you"), "{}", String::from_utf8_lossy(&none.stderr));
+    assert!(String::from_utf8_lossy(&none.stderr).contains("no workspace you haven't joined has invited you"), "{}", String::from_utf8_lossy(&none.stderr));
+    // A code is never an argument (R-ONB-34).
+    let argued = gruntas(&dana, &api, DANA, &["workspace", "join", "K7Q2-M9XD"]).output().unwrap();
+    assert!(!argued.status.success());
+    assert!(String::from_utf8_lossy(&argued.stderr).contains("echo <code> | gruntas workspace join"), "{}", String::from_utf8_lossy(&argued.stderr));
 
     let mut invite = gruntas(&maya, &api, MAYA, &["workspace", "invite", &email, "--json"]).spawn().unwrap();
     let mut err = BufReader::new(invite.stderr.take().unwrap());
@@ -99,7 +111,7 @@ fn cl02_invite_join_and_people_from_the_command_line() {
     assert!(line.starts_with("Tell ") && line.contains("(10 minutes). Admins of "), "{line}");
     let code = line.split("code: ").nth(1).unwrap().split_whitespace().next().unwrap().to_owned();
 
-    let joined = gruntas(&dana, &api, DANA, &["workspace", "join", &code, "--format", "human"]).output().unwrap();
+    let joined = piped(gruntas(&dana, &api, DANA, &["workspace", "join", "--format", "human"]), &code);
     let said = String::from_utf8_lossy(&joined.stdout).into_owned();
     assert!(joined.status.success(), "{said}\n{}", String::from_utf8_lossy(&joined.stderr));
     assert!(said.starts_with("You're in ") && said.contains("See them: gruntas machines · Share yours: gruntas cluster join default"), "{said}");
@@ -122,8 +134,9 @@ fn cl02_invite_join_and_people_from_the_command_line() {
     assert_eq!(pins["pins"][ws], maya_pins["pins"][ws], "both pin the same head");
     assert_eq!(pins["pins"][ws]["seq"], 1);
     assert_eq!(invited["data"]["seq"], 1);
-    // The code is spent: a second join finds nothing.
-    let again = gruntas(&dana, &api, DANA, &["workspace", "join", &code]).output().unwrap();
+    // Joined: a second join finds nothing to join (the code was spent,
+    // and her pin says she is in).
+    let again = piped(gruntas(&dana, &api, DANA, &["workspace", "join"]), &code);
     assert!(!again.status.success());
     // The owner makes Dana an admin, and is never unmade herself.
     // By the names the signed list holds (the stand-in's: the email's
@@ -136,6 +149,6 @@ fn cl02_invite_join_and_people_from_the_command_line() {
     assert!(String::from_utf8_lossy(&last.stderr).contains("the owner is always an admin"), "{}", String::from_utf8_lossy(&last.stderr));
     // The transcript a person reads, for `--nocapture`.
     let human = gruntas(&maya, &api, MAYA, &["workspace", "people", "--format", "human"]).output().unwrap();
-    eprintln!("$ gruntas workspace invite {email}\n{line}$ gruntas workspace join {code}\n{said}$ gruntas workspace people\n{}", String::from_utf8_lossy(&human.stdout));
+    eprintln!("$ gruntas workspace invite {email}\n{line}$ echo {code} | gruntas workspace join\n{said}$ gruntas workspace people\n{}", String::from_utf8_lossy(&human.stdout));
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -190,6 +190,9 @@ pub struct PresencePut {
     /// (the onboarding spec, R-ONB-14): records the host opens and checks
     /// itself (`gruntas_core::pairing_code::open`), hex as relayed.
     pub pairing_codes: Vec<DeliveredPairingCode>,
+    /// People asking to join a workspace this person is an owner or admin
+    /// of (the onboarding spec, R-ONB-34): `crate::clusters::JoinRequest`.
+    pub join_requests: Vec<crate::clusters::JoinRequest>,
 }
 
 /// A sealed pairing-code record relayed to this device. The relay is
@@ -336,6 +339,8 @@ struct PresencePutAnswer {
     pairing_requests: Vec<DeliveredPairingRequest>,
     #[serde(default, deserialize_with = "nullable")]
     pairing_codes: Vec<DeliveredPairingCode>,
+    #[serde(default, deserialize_with = "nullable")]
+    join_requests: Vec<crate::clusters::JoinRequest>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -966,7 +971,7 @@ impl Client {
     pub fn put_presence(&self, sealed: &[u8], ttl_seconds: u64) -> Result<PresencePut, Error> {
         let body = json!({ "presence": { "sealed": crate::client::hex(sealed), "ttl": ttl_seconds } });
         let (answer, _): (PresencePutAnswer, u16) = self.call_as_device("PUT", "/key/device/presence", Some(body), ATTEMPTS, None)?;
-        Ok(PresencePut { expires_at: answer.presence.expires_at, commands: answer.commands, pairing_requests: answer.pairing_requests, pairing_codes: answer.pairing_codes })
+        Ok(PresencePut { expires_at: answer.presence.expires_at, commands: answer.commands, pairing_requests: answer.pairing_requests, pairing_codes: answer.pairing_codes, join_requests: answer.join_requests })
     }
 
     /// Sends `device`, another of the person's devices, a command sealed to

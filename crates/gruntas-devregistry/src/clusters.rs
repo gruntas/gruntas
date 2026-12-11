@@ -140,6 +140,7 @@ pub fn route(a: &App, req: &mut Req, m: &str, ws: &str, rest: &[&str]) -> Resp {
         ("POST", ["invitations"]) => crate::sync::signed(a, req, |a, req, _| crate::invites::invite(a, req, ws)),
         (_, ["device_lists", user]) if get => crate::sync::signed(a, req, |a, req, _| crate::invites::device_list(a, req, ws, user)),
         ("POST", ["invite_pairing"]) => crate::sync::signed(a, req, |a, req, by| crate::invites::open(a, req, ws, by)),
+        ("POST", ["join_requests"]) => crate::sync::signed(a, req, |a, req, _| crate::invites::request_join(a, req, ws)),
         // A teammate's command to another member's machine (R-CLU-13,
         // `commands.rs`).
         ("POST", ["devices", target, "commands"]) => crate::sync::signed(a, req, |a, req, by| crate::commands::send_teammate(a, req, ws, target, by)),

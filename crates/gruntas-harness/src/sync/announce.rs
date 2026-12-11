@@ -135,6 +135,9 @@ pub struct Options {
     /// hosts for one (R-EASE-5): handed each refresh's requests. None
     /// opens none.
     pub introductions: Option<Arc<super::introduce::Introductions>>,
+    /// The requests to join the person's workspace this host answers as an
+    /// admin's (R-ONB-34): handed each refresh's. None answers none.
+    pub joins: Option<Arc<super::join_requests::Joins>>,
     /// When the announcement was last put, in milliseconds since the Unix
     /// epoch, 0 once it is taken down: what `gruntas server status` says
     /// of whether other machines can see this one (R-SRV-1). None keeps no
@@ -761,6 +764,11 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         && !put.pairing_codes.is_empty()
     {
         i.deliver_codes(&put.pairing_codes);
+    }
+    if let (Ok(put), Some(j)) = (&sent, &o.joins)
+        && !put.join_requests.is_empty()
+    {
+        j.deliver(&put.join_requests);
     }
     // A shared machine's copy for its teammates (CL05), beside its own.
     if sent.is_ok()

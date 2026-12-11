@@ -49,8 +49,17 @@ struct Here {
 }
 
 fn here(ctx: &Ctx, what: &str) -> Result<Here, Error> {
+    here_within(ctx, what, None)
+}
+
+/// `here`, each registry call given up after `within` when one is given.
+fn here_within(ctx: &Ctx, what: &str, within: Option<std::time::Duration>) -> Result<Here, Error> {
     let k = keys(ctx)?;
     let api = signed(ctx, &k, what)?;
+    let api = match within {
+        Some(d) => api.deadline(d),
+        None => api,
+    };
     let key = api.verify_key()?;
     if key.workspace.is_empty() {
         return Err(fail("no_workspace", format!("{what} needs a key to a workspace — run `gruntas login`")));
@@ -428,7 +437,7 @@ pub(super) fn named(ctx: &mut Ctx, args: &[String], what: Named) -> Result<(), E
     }
     let h = here(ctx, &format!("gruntas {verb}"))?;
     check_cluster(&c).map_err(|why| fail("bad_argument", format!("{c:?} {why}")))?;
-    let list = h.people().ok_or_else(|| fail("people_list_unverified", format!("this device can't verify {}'s people list yet — an admin's device starts it, and a code from an admin pins it here: gruntas workspace join <code>", h.ws_name)))?;
+    let list = h.people().ok_or_else(|| fail("people_list_unverified", format!("this device can't verify {}'s people list yet — an admin's device starts it, and a code from an admin pins it here: gruntas workspace join", h.ws_name)))?;
     let me = h.me();
     if !list.is_admin(&me) {
         return Err(fail("not_admin", format!("only an admin of {} changes its clusters — ask one to run `gruntas {verb}`", h.ws_name)));
@@ -527,32 +536,36 @@ pub(super) fn teammate_slots(ctx: &mut Ctx, args: &[String]) -> Result<(), Error
     ctx.emit(&json!({"teammateSlots": cap, "agentSlots": agent_slots, "default": sharing.teammate_slots.is_none()}).to_string())
 }
 
-/// After `gruntas server install`, in a workspace with more than one
-/// member, once: whether to share this machine (R-CLU-11), no by default.
-pub(super) fn ask_at_install(ctx: &mut Ctx) {
-    if ctx.format != Format::Human || !super::chain::attended(ctx) {
-        return;
-    }
+/// After `gruntas server install`: whether this machine's workspace has more
+/// than one member, kept for `nudge`. Nothing is asked (the onboarding
+/// spec, R-ONB-33, D18): the machine stays private until `gruntas cluster
+/// join`.
+pub(super) fn note_workspace(ctx: &Ctx) {
+    note(ctx, None);
+}
+
+/// `note_workspace`, or with `within`, once only and quickly: the end
+/// screen's.
+fn note(ctx: &Ctx, within: Option<std::time::Duration>) {
     let Ok(home) = super::chain::home(ctx) else { return };
     let Ok(mut sharing) = Sharing::load(&home) else { return };
-    if sharing.asked || !sharing.private() {
+    let noted = if within.is_some() { sharing.workspace.is_some() || sharing.nudged } else { sharing.workspace.as_ref().is_some_and(|w| w.shared) };
+    if noted || !sharing.private() {
         return;
     }
-    let Ok(h) = here(ctx, "gruntas server install") else { return };
-    let members = h.api.people_list(&h.ws).ok().map_or(0, |l| members(&l.entries));
+    let Ok(h) = here_within(ctx, "gruntas server install", within) else { return };
+    // A list that could not be read says nothing: it is asked again later.
+    let Ok(list) = h.api.people_list(&h.ws) else { return };
+    let members = members(&list.entries);
     sharing.workspace = Some(sharing::Workspace { id: h.ws.clone(), name: h.ws_name.clone(), shared: members > 1 });
-    if members > 1 {
-        sharing.asked = true;
-        if matches!(super::chain::ask_key(ctx, &view::install_question(&h.ws_name), &[]).as_str(), "y" | "yes") {
-            let _ = save(&home, &sharing);
-            ctx.f.yes = true;
-            if let Err(e) = join(ctx, &[DEFAULT_CLUSTER.to_string()]) {
-                ctx.warn(&format!("{} — share it later: gruntas cluster join default", e.fix()));
-            }
-            return;
-        }
-    }
     let _ = save(&home, &sharing);
+}
+
+/// The end screen's `nudge`, the workspace noted first: once, and given up
+/// after two seconds, so the screen is not held up by the registry.
+pub(super) fn nudge_after_setup(ctx: &Ctx) -> Option<String> {
+    note(ctx, Some(std::time::Duration::from_secs(2)));
+    nudge(ctx)
 }
 
 /// How many people a served list names, read without verifying: only to
