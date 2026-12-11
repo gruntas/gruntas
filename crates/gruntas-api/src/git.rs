@@ -80,11 +80,16 @@ pub fn query(dir: &Path) -> std::io::Result<Command> {
 /// only, never a working tree's files (those through `Sealed`): its git
 /// directory `gitdir` (a worktree's own, or `common`) and `common` named,
 /// never found through a file the task could have written, and nothing its
-/// config could name run (`seal`). Run in `common`.
+/// config could name run (`seal`). Run in `common`, bare whatever its
+/// config says, with a working tree that is never there (in the empty
+/// hooks directory): a call that would read one fails rather than read
+/// files with the repository's filters.
 pub fn foreign(gitdir: &Path, common: &Path) -> std::io::Result<Command> {
+    let nowhere = no_hooks()?.join("no-working-tree");
     let mut c = command(common)?;
     seal(&mut c);
-    c.env("GIT_DIR", gitdir).env("GIT_COMMON_DIR", common);
+    c.args(["-c", "core.bare=true"]);
+    c.env("GIT_DIR", gitdir).env("GIT_COMMON_DIR", common).env("GIT_WORK_TREE", nowhere);
     Ok(c)
 }
 

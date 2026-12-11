@@ -1206,17 +1206,17 @@ pub(crate) struct Apart {
     pub gitdir: PathBuf,
 }
 
-/// Whether `dir` is a teammate's repository of its own (`apart`) — at
+/// Whether `dir` is in a teammate's repository of its own (`apart`) — at
 /// `<root>/apart/<16 hex>.git` — or a worktree of one, at
-/// `<root>/<repo_id>/<8 hex>`: told by where it is and the repository's id
-/// alone, as either spelling of the path says, never by a file in it the
-/// task could have written (its `.git` file, a record in it). The
-/// worktree's own git directory is git's registration of it, else the one
-/// git names after it.
+/// `<root>/<repo_id>/<8 hex>`, or in a directory of either: told by where
+/// it is and the repository's id alone, as either spelling of the path
+/// says, never by a file in it the task could have written (its `.git`
+/// file, a record in it). The worktree's own git directory is git's
+/// registration of it, else the one git names after it.
 pub(crate) fn apart_of(dir: &Path) -> Option<Apart> {
     let lexical = std::path::absolute(dir).ok()?;
     let canonical = dir.canonicalize().ok().or_else(|| Some(lexical.parent()?.canonicalize().ok()?.join(lexical.file_name()?)));
-    [Some(lexical), canonical].into_iter().flatten().find_map(|d| apart_at(&d))
+    [Some(lexical), canonical].into_iter().flatten().find_map(|d| d.ancestors().find_map(apart_at))
 }
 
 fn apart_at(dir: &Path) -> Option<Apart> {
@@ -1243,11 +1243,9 @@ fn sealed(a: &Apart, top: &Path) -> Result<gruntas_api::git::Sealed, Error> {
 }
 
 /// Whether `dir` is in a teammate's repository of its own or a worktree of
-/// one (`apart_of` of it, or of a directory it is in).
+/// one (`apart_of`).
 pub fn in_apart(dir: &Path) -> bool {
-    let lexical = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let canonical = dir.canonicalize().ok();
-    [Some(lexical), canonical].into_iter().flatten().any(|d| d.ancestors().any(|a| apart_at(a).is_some()))
+    apart_of(dir).is_some()
 }
 
 fn clean(c: &mut Command) {

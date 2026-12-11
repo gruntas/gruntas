@@ -1082,8 +1082,21 @@ mod tests {
         drop(held);
         assert!(matches!(crate::worktree::finish(&worktree), Ok(crate::worktree::Finished::Kept { dirty: true, .. })));
         none();
-        // Applied to the checkout it came from, which is another repository.
-        assert!(crate::worktree::manage::apply(&wts, &worktree.hex, None).is_err());
+        // Applied: refused, whatever the task made of its repository's
+        // `core.bare`, which would have git take it for a checkout.
+        let was = std::fs::read_to_string(common.join("config")).unwrap();
+        std::fs::write(common.join("config"), format!("{was}[core]\n\tbare = false\n")).unwrap();
+        std::fs::write(common.join("kept.txt"), "planted").unwrap();
+        let refused = crate::worktree::manage::apply(&wts, &worktree.hex, None).map(drop);
+        assert!(matches!(&refused, Err(crate::worktree::manage::Refusal::Failed(e)) if e.to_string().contains("teammate")), "{refused:?}");
+        // Git that reads no working tree still reads refs; one that would
+        // read one fails.
+        assert_eq!(crate::worktree::ahead(&common, &worktree.base, &worktree.base).unwrap(), 0);
+        let status = gruntas_api::git::foreign(&common, &common).unwrap().args(["status", "--porcelain"]).output().unwrap();
+        assert!(!status.status.success());
+        // And from a directory inside the worktree.
+        std::fs::create_dir_all(wt.join("sub")).unwrap();
+        assert!(crate::worktree::in_apart(&wt.join("sub")));
         none();
         // Removed, forced: its changes snapshotted first.
         let removed = crate::worktree::manage::remove(&wts, &worktree.hex, true).unwrap();

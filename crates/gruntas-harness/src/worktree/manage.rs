@@ -578,6 +578,11 @@ fn drop_if_apart(dir: &Path, l: &Listed, nothing_kept: bool) {
 /// Blocking.
 pub fn apply(root: &Path, key: &str, to: Option<&Path>) -> Result<(Listed, super::apply::Applied), Refusal> {
     let found = find(root, key)?;
+    // A teammate's task's: its changes are the teammate's, collected on
+    // their machine, and its repository's config the task's.
+    if super::apart_of(&found.common).is_some() {
+        return Err(Refusal::Failed(Error::Failed(format!("{} is a teammate's task's worktree: its changes go back to them, not into a checkout here", found.path.display()))));
+    }
     let _locked = lock(&found.common)?;
     let dir = found.path.parent().unwrap_or(&found.path).to_path_buf();
     let _claimed = match claim(&dir, &found.hex) {
