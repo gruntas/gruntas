@@ -1053,7 +1053,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_clone_reached_through_a_link_is_hidden_and_the_worktree_read_back_under_both_spellings() {
-        let root = std::env::temp_dir().join(format!("gruntas-teammate-link-{}", std::process::id()));
+        // The temp directory resolved first (macOS's is under `/var`, itself
+        // a link), so the only link here is the one this test makes.
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!("gruntas-teammate-link-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let (real, link) = (root.join("private/srv"), root.join("srv"));
         std::fs::create_dir_all(real.join("app/.git/objects")).unwrap();
