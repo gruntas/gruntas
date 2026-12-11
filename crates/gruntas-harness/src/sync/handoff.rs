@@ -330,6 +330,43 @@ pub const JOB_REFS: &str = "refs/krowk/jobs/";
 /// worktree's files, whatever the person's git config and the worktree's
 /// index say.
 pub fn apply_job(b: &Bundle, repo: &Path, worktrees: &Path) -> Result<JobApplied, String> {
+    take_job(b, repo)?;
+    job_state(b, repo, worktrees)
+}
+
+/// A teammate's job (the clusters spec's sandbox decision): as
+/// `apply_job`, but its worktree is one of a repository of its own
+/// (`worktree::apart`) holding only the job's base, with its history, and
+/// the snapshot, never the clone's other objects: the owner's unpushed
+/// commits, other jobs' commits and snapshots. It is filled from two
+/// sources only: the clone's objects reachable from what origin has of the
+/// base's history (as the clone last fetched it), and the job's own commits, read from
+/// its bundle. A base those two do not make whole — one whose history holds
+/// a commit only the clone has, whoever knows its id — is refused.
+pub fn apply_job_apart(b: &Bundle, repo: &Path, worktrees: &Path) -> Result<JobApplied, String> {
+    take_job(b, repo)?;
+    // Where the base's history meets what a remote has: the base itself
+    // when a remote has it, else the boundary of its unpushed commits.
+    let walk = git_text(repo, &["rev-list", "--boundary", &b.base, "--not", "--remotes=origin"])?;
+    let tips: Vec<String> = if walk.is_empty() { vec![b.base.clone()] } else { walk.lines().filter_map(|l| l.strip_prefix('-')).map(str::to_string).collect() };
+    let own = crate::worktree::apart(repo, worktrees, &tips).map_err(|e| format!("the job's repository could not be made: {e}"))?;
+    let undo = |e: String| {
+        crate::worktree::drop_apart(worktrees, &own);
+        e
+    };
+    if !b.commits.is_empty() {
+        // Refused or not, what matters is whether the base is whole after.
+        let _ = git_run(&own, &["-c", "transfer.fsckObjects=true", "bundle", "unbundle", "-"], Some(&b.commits));
+    }
+    if git_run(&own, &["rev-list", "--objects", "--quiet", &b.base], None).is_err() {
+        return Err(undo(format!("the job starts from commit {}, whose history holds commits this machine's clone has that origin does not, and the job did not carry them — push the base, or run the task on your own machine", b.base)));
+    }
+    job_state(b, &own, worktrees).map_err(undo)
+}
+
+/// The first half of `apply_job`: the job checked, and its base read into
+/// the clone at `repo` from its commits, else origin.
+fn take_job(b: &Bundle, repo: &Path) -> Result<(), String> {
     git_text(repo, &["rev-parse", "--show-toplevel"]).map_err(|_| format!("{} is not in a git repository", repo.display()))?;
     // Everything here came from another machine: a full commit id, nothing
     // git could read as an option or a name, and nothing pack_job leaves out.
@@ -386,7 +423,14 @@ pub fn apply_job(b: &Bundle, repo: &Path, worktrees: &Path) -> Result<JobApplied
         let _ = git_run(repo, &["update-ref", "-d", &job_ref], None);
         return Err("the job's commits change a directory or submodule gruntas never hands to another machine".to_string());
     }
-    let applied = apply(b, repo, worktrees)?;
+    Ok(())
+}
+
+/// The second half of `apply_job`: a fresh worktree of the repository at
+/// `repo`, which has the job's base, with the job's changes, and its state
+/// recorded as the snapshot.
+fn job_state(b: &Bundle, repo: &Path, worktrees: &Path) -> Result<JobApplied, String> {
+    let applied = apply_at(b, repo, worktrees)?;
     // The state recorded as a commit on top of the base, written from the
     // worktree's files: everything staged (the worktree is this job's own),
     // gruntas's own identity. HEAD stays the base, so the job's changes show
@@ -441,7 +485,7 @@ fn pack_result_within(worktree: &Path, snapshot: &str, session: &str, cap: u64) 
         return Err(format!("{snapshot:?} is not a commit id"));
     }
     let sealed = |c: &mut std::process::Command| {
-        c.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_ATTR_NOSYSTEM", "1");
+        c.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_ATTR_NOSYSTEM", "1").env("GIT_NO_REPLACE_OBJECTS", "1");
         for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"] {
             c.env_remove(var);
         }
@@ -651,6 +695,11 @@ pub fn apply(b: &Bundle, repo: &Path, worktrees: &Path) -> Result<Applied, Strin
         let _ = gruntas_api::git::command(repo).and_then(|mut c| c.env("GIT_TERMINAL_PROMPT", "0").args(["fetch", "--quiet", "origin"]).output());
         git_text(repo, &["cat-file", "-e", &commit]).map_err(|_| format!("this clone does not have commit {} the session was at, and `git fetch origin` did not bring it — push it from the other machine, or run `gruntas sessions take` from a clone that has it", b.base))?;
     }
+    apply_at(b, repo, worktrees)
+}
+
+/// `apply` in a repository, bare or not, that has the bundle's base.
+fn apply_at(b: &Bundle, repo: &Path, worktrees: &Path) -> Result<Applied, String> {
     let (worktree, held) = crate::worktree::create_at(repo, worktrees, &b.session, &b.base).map_err(|e| format!("the session's worktree could not be made: {e}"))?;
     let undo = |e: String| {
         let _ = crate::worktree::discard(&worktree);
@@ -916,6 +965,118 @@ mod tests {
     fn job_state(dir: &Path) {
         std::fs::write(dir.join("kept.txt"), "base\njob\n").unwrap();
         std::fs::write(dir.join("job-new.txt"), "untracked").unwrap();
+    }
+
+    /// The clusters spec's sandbox decision (option a): a teammate's job
+    /// runs in a worktree of a repository of its own. It holds the job's
+    /// base, its commits and its snapshot, and none of what else the clone
+    /// has — the owner's unpushed commit, another job's commits and
+    /// snapshot — by any path git has (no alternates, no shared object
+    /// store, no other ref). A job starting from the owner's unpushed work
+    /// is refused, whether named as its base or as its commits'
+    /// prerequisite. The repository goes with its worktree.
+    #[test]
+    fn a_teammates_job_reaches_none_of_the_owners_unpushed_commits_or_other_jobs_snapshots() {
+        let root = scratch("apart");
+        let wts = root.join("worktrees");
+        let commit = |dir: &Path, file: &str| {
+            std::fs::write(dir.join(file), file).unwrap();
+            git(dir, &["add", "."]);
+            git(dir, &["commit", "-q", "-m", file]);
+            git(dir, &["rev-parse", "HEAD"])
+        };
+        let sid = "0190f3c2-0000-7000-8000-00000000000a";
+        // Dana's job: a commit no remote has, and uncommitted work.
+        let dana = origin_and_clone(&root, "dana");
+        git(&dana, &["checkout", "-q", "-b", "dana"]);
+        let danas = commit(&dana, "dana.txt");
+        job_state(&dana);
+        let job = Bundle::decode(&pack_job(&dana, sid, "go").unwrap().encode(), sid).unwrap();
+        // Maya's clone: her own unpushed commit, and another job applied
+        // there, with its own unpushed commit and its snapshot.
+        let maya = origin_and_clone(&root, "maya");
+        let secret = commit(&maya, "maya-secret.txt");
+        let secret_blob = git(&maya, &["rev-parse", "HEAD:maya-secret.txt"]);
+        let other = origin_and_clone(&root, "other");
+        git(&other, &["checkout", "-q", "-b", "other"]);
+        let others = commit(&other, "other.txt");
+        std::fs::write(other.join("other-state.txt"), "theirs").unwrap();
+        let other_job = Bundle::decode(&pack_job(&other, "0190f3c2-0000-7000-8000-00000000000b", "x").unwrap().encode(), "0190f3c2-0000-7000-8000-00000000000b").unwrap();
+        let theirs = apply_job(&other_job, &maya, &wts).unwrap();
+        for c in [&secret, &others, &theirs.snapshot] {
+            assert!(git(&maya, &["cat-file", "-t", c]) == "commit", "the clone holds {c}");
+        }
+
+        let landed = apply_job_apart(&job, &maya, &wts).unwrap();
+        let wt = &landed.applied.worktree.path;
+        assert_eq!(std::fs::read_to_string(wt.join("dana.txt")).unwrap(), "dana.txt");
+        assert_eq!(std::fs::read_to_string(wt.join("kept.txt")).unwrap(), "base\njob\n");
+        for c in [&job.base, &danas, &landed.snapshot] {
+            assert_eq!(git(wt, &["cat-file", "-t", c]), "commit", "the task has {c}");
+        }
+        // Not by id, and not among every object its repository has.
+        let all = git(wt, &["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]);
+        for gone in [&secret, &secret_blob, &others, &theirs.snapshot] {
+            let found = std::process::Command::new("git").args(["cat-file", "-e", gone]).current_dir(wt).status().unwrap();
+            assert!(!found.success(), "{gone} is readable from the teammate's worktree");
+            assert!(!all.contains(gone.as_str()), "{gone} is in the teammate's repository");
+        }
+        // Nothing of the clone's is on any path its git reads.
+        let common = PathBuf::from(git(wt, &["rev-parse", "--path-format=absolute", "--git-common-dir"]));
+        assert!(common.starts_with(wts.join(crate::worktree::APART).canonicalize().unwrap()), "{}", common.display());
+        assert!(!common.join("objects/info/alternates").exists() && !common.join("hooks").exists());
+        assert!(git(wt, &["for-each-ref", "--format=%(refname)"]).lines().all(|r| r.starts_with("refs/heads/gruntas/")), "no ref of the clone's");
+        let canon_maya = maya.canonicalize().unwrap();
+        let worktree_list = git(wt, &["worktree", "list", "--porcelain"]);
+        assert!(!worktree_list.contains(&*canon_maya.display().to_string()), "{worktree_list}");
+        // The result is packed against the snapshot in its own repository.
+        std::fs::write(wt.join("result.txt"), "r").unwrap();
+        assert!(pack_result(wt, &landed.snapshot, sid).unwrap().untracked.is_empty(), "a result is all diff");
+
+        // A job starting from Maya's unpushed commit: named as its base, or
+        // as the prerequisite of commits it carries.
+        let named = Bundle { base: secret.clone(), diff: Vec::new(), untracked: Vec::new(), commits: Vec::new(), ..job.clone() };
+        assert!(apply_job_apart(&named, &maya, &wts).unwrap_err().contains("origin does not"));
+        git(&root, &["clone", "-q", "maya", "thief"]);
+        let thief = root.join("thief");
+        let on_top = commit(&thief, "on-top.txt");
+        git(&thief, &["bundle", "create", "-q", "../on-top.bundle", "HEAD", &format!("^{secret}")]);
+        let bundle = std::fs::read(root.join("on-top.bundle")).unwrap();
+        let carried = Bundle { base: on_top.clone(), diff: Vec::new(), untracked: Vec::new(), commits: bundle.clone(), ..job.clone() };
+        assert!(apply_job_apart(&carried, &maya, &wts).unwrap_err().contains("origin does not"));
+        // Nor by a header that lies: one naming the secret as a head it
+        // never packed, or the same commits with their prerequisite left out.
+        let lying = Bundle { commits: format!("# v2 git bundle\n{secret} refs/heads/x\n\n").into_bytes(), ..named.clone() };
+        assert!(apply_job_apart(&lying, &maya, &wts).unwrap_err().contains("origin does not"));
+        let text = String::from_utf8_lossy(&bundle[..bundle.windows(2).position(|w| w == b"\n\n").unwrap()]).to_string();
+        let header: String = text.lines().filter(|l| !l.starts_with('-')).map(|l| format!("{l}\n")).collect();
+        let unprerequisited = [header.as_bytes(), &bundle[text.len() + 1..]].concat();
+        assert!(apply_job_apart(&Bundle { commits: unprerequisited, ..carried.clone() }, &maya, &wts).unwrap_err().contains("origin does not"));
+        assert_eq!(std::fs::read_dir(wts.join(crate::worktree::APART)).unwrap().count(), 1, "a refused job leaves no repository");
+
+        // After the turn, gruntas reads the repository only as it was made:
+        // the task can't lead it to the clone's objects.
+        let reach = crate::sync::teammates::reach(wt);
+        crate::sync::teammates::untampered(&reach).unwrap();
+        let alternates = common.join("objects/info/alternates");
+        std::fs::write(&alternates, format!("{}\n", canon_maya.join(".git/objects").display())).unwrap();
+        assert!(crate::sync::teammates::untampered(&reach).is_err());
+        std::fs::remove_file(&alternates).unwrap();
+        #[cfg(unix)]
+        {
+            let link = common.join("objects/pack/borrowed");
+            std::os::unix::fs::symlink(canon_maya.join(".git/objects/pack"), &link).unwrap();
+            assert!(crate::sync::teammates::untampered(&reach).unwrap_err().contains("link"));
+            std::fs::remove_file(&link).unwrap();
+        }
+
+        // Discarded, the worktree takes its repository with it.
+        let crate::sync::handoff::Applied { worktree, held, .. } = landed.applied;
+        crate::worktree::discard(&worktree).unwrap();
+        drop(held);
+        assert!(!common.exists(), "{} is left", common.display());
+        assert_eq!(std::fs::read_dir(wts.join(crate::worktree::APART)).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Slice 04 (R-ALLOC-4, D8): a job packed on a branch with two commits
