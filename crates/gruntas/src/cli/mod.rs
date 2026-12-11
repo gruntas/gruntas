@@ -13,6 +13,7 @@ mod billing;
 pub mod catalog;
 mod doctor;
 mod health;
+mod ledger;
 pub mod exit;
 pub mod flags;
 pub mod help;
@@ -408,6 +409,8 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["runs", "show", ..] => agent::runs_show(ctx, rest(2)),
         ["runs", "finish", ..] => agent::runs_finish(ctx, rest(2)),
         ["claim", ..] => agent::claim(ctx, rest(1)),
+        ["history", ..] => ledger::history(ctx, rest(1)),
+        ["verify", ..] => ledger::verify(ctx, rest(1)),
         ["auth", "login", ..] => auth::login(ctx, rest(2)),
         ["auth", "logout", ..] => auth::logout(ctx, rest(2)),
         ["auth", "token", ..] => auth::token(ctx),
@@ -884,6 +887,7 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
     );
     let owners = [
         ("dry-run", DRY_RUN_OWNERS, import || (cfg!(feature = "harness") && words.first() == Some(&"setup"))),
+        ("file", "`gruntas verify`", words.first() == Some(&"verify")),
         ("from", "`gruntas sessions import`, `gruntas sessions restore`, `gruntas worktrees add` and `gruntas providers next`", import || words.starts_with(&["sessions", "restore"]) || words.starts_with(&["worktrees", "add"]) || words.starts_with(&["providers", "next"])),
         ("harness", HARNESS_OWNERS, list || (cfg!(all(feature = "harness", unix)) && (words.starts_with(&["assistant", "on"]) || words.starts_with(&["assistant", "move"])))),
         ("worktree", WORKTREE_OWNERS, list),

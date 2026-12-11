@@ -11,6 +11,10 @@ pub struct Flags {
     pub run: String,
     pub before: String,
     pub limit: i64,
+    pub revises: String,
+    /// `--revises` was typed, even if blank: a blank slug is a refusal, not a plain push.
+    pub revises_given: bool,
+    pub note: String,
     pub pull_request: String,
     pub links: Vec<Link>,
     pub references: Vec<String>,
@@ -35,6 +39,8 @@ pub struct Flags {
     pub help: bool,
     pub version: bool,
     pub from: String,
+    /// `gruntas verify --file`: a saved ledger export to verify offline.
+    pub file: String,
     pub dry_run: bool,
     pub yes: bool,
     pub no_network: bool,
@@ -364,6 +370,11 @@ impl Flags {
             "limit" => {
                 self.limit = parse_int(v).ok_or_else(|| format!("--limit takes a whole number, not {v:?}"))?;
             }
+            "revises" => {
+                self.revises_given = true;
+                text(&mut self.revises)
+            }
+            "note" => text(&mut self.note),
             "pull-request" => text(&mut self.pull_request),
             "link" => self.links.push(Link { url: v.into(), ..Link::default() }),
             "link-title" | "link-rel" => self.describe_link(name, v)?,
@@ -387,6 +398,7 @@ impl Flags {
             "format" => text(&mut self.format),
             "jq" => text(&mut self.jq),
             "from" => text(&mut self.from),
+            "file" => text(&mut self.file),
             "harness" => text(&mut self.harness),
             "worktree" => text(&mut self.worktree),
             "max-usd" => text(&mut self.max_usd),
@@ -614,7 +626,7 @@ mod tests {
 
     #[test]
     fn mistakes_are_named() {
-        assert_eq!(run("push --nope").2.unwrap_err(), "unknown flag --nope");
+        assert_eq!(run("push --zzzz").2.unwrap_err(), "unknown flag --zzzz");
         assert_eq!(run("push --pirvate").2.unwrap_err(), "unknown flag --pirvate; did you mean --private?");
         assert_eq!(run("-x").2.unwrap_err(), "unknown flag -x");
         assert_eq!(run("--pirvate push").2.unwrap_err(), "unknown flag --pirvate; did you mean --private?");

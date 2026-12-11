@@ -273,6 +273,7 @@ impl Server<'_> {
             "gruntas_push" => self.push(&args),
             "gruntas_list_artifacts" => self.list_artifacts(&args),
             "gruntas_get_artifact" => self.get_artifact(&args),
+            "gruntas_history" => self.history(&args),
             "gruntas_claim_artifact" => self.claim_artifact(&args),
             "gruntas_get_run" => self.get_run(),
             "gruntas_verify_key" => self.verify_key(),
@@ -452,6 +453,8 @@ struct PushArgs {
     agent: String,
     metadata: BTreeMap<String, String>,
     private: bool,
+    revises: Option<String>,
+    note: String,
 }
 
 /// Strict where the top level is lenient, as Go's checkLinkFields is: a
@@ -490,6 +493,10 @@ impl Server<'_> {
         if a.private && !self.authenticated() {
             return Err(gruntas_api::private_needs_key());
         }
+        let note = a.note.trim().to_string();
+        // Before anything is measured or sent: more than one file never
+        // uploads the first.
+        let revises = gruntas_api::spec::revision_target(a.files.len(), a.revises.as_deref().map(str::trim), &note, a.private, self.authenticated())?;
         let named_run = parse_slug(KIND_RUN, &a.run)?;
         let root = self.resolve_root()?;
         let files = a.files.iter().map(|p| permit(&root, base, p)).collect::<Result<Vec<_>, _>>()?;
@@ -548,12 +555,15 @@ impl Server<'_> {
         let mut artifacts: Vec<Artifact> = Vec::new();
         for mut spec in specs {
             spec.run = run_slug.clone();
+            spec.revises = revises.clone();
+            spec.note = note.clone();
             if a.private {
                 spec.visibility = VISIBILITY_PRIVATE.into();
             }
             spec.metadata = stamp.clone();
             match self.client.push(&spec) {
                 Ok(artifact) => artifacts.push(artifact),
+                Err(e) if !revises.is_empty() && own_run && self.client.finish_run(&run_slug).is_ok() => return Err(e),
                 Err(mut e) => {
                     if !artifacts.is_empty() {
                         e.body.insert("uploaded_before_failure".into(), json!(artifacts.iter().map(|x| x.url.clone()).collect::<Vec<_>>()));
@@ -618,6 +628,22 @@ impl Server<'_> {
         }
         let artifact = self.client.show_artifact(&parse_slug(KIND_ARTIFACT, &a.slug)?)?;
         Ok(render(&artifact))
+    }
+
+    /// The chain's ledger (R-REV-33): one row per revision for the text, and
+    /// the registry's export as the structured result.
+    fn history(&self, args: &Value) -> Outcome {
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Args {
+            slug: String,
+        }
+        let a: Args = arguments(args, "`slug` must be a string")?;
+        if a.slug.trim().is_empty() {
+            return Err(fail("missing_slug", "pass the artifact slug, e.g. art_..."));
+        }
+        let export = self.client.revisions(&parse_slug(KIND_ARTIFACT, &a.slug)?)?;
+        Ok((crate::output::history::lines(&export).join("\n"), export))
     }
 
     fn claim_artifact(&self, args: &Value) -> Outcome {
@@ -757,6 +783,9 @@ fn render_push(artifacts: &[Artifact], run: Option<&Run>, notes: &[String]) -> (
             lines.push(String::new());
         }
         let paste = paste_of(a);
+        if let Some(rev) = &a.revision {
+            lines.push(format!("Pushed v{} of {} (head {}).", rev.n, rev.chain, rev.head));
+        }
         lines.extend(artifact_lines(a, &paste));
         pastes.push(paste);
     }
@@ -767,6 +796,9 @@ fn render_push(artifacts: &[Artifact], run: Option<&Run>, notes: &[String]) -> (
         lines.extend([String::new(), format!("Note: {note}")]);
     }
     let mut structured = json!({ "artifacts": artifacts, "pastes": pastes });
+    if let [Artifact { revision: Some(rev), .. }] = artifacts {
+        structured["revision"] = json!({ "n": rev.n, "of": rev.of, "chain": rev.chain, "head": rev.head });
+    }
     if let Some(run) = run {
         structured["run"] = json!(run);
     }
@@ -1220,7 +1252,7 @@ fn tool_schemas() -> Value {
     let mut tools = json!([
         {
             "name": "gruntas_push",
-            "description": "Upload one or more local files; every file becomes its own artifact with a permalink, grouped under a run when an API key is configured. Returns both paste-ready forms per artifact: the markdown image embed for GitHub, Linear and Notion, and the bare URL for Slack and Basecamp. Repo, commit, branch and agent are detected automatically. Uploads are public unless `private` says otherwise, and each artifact reports its own `visibility`.",
+            "description": "Upload one or more local files; every file becomes its own artifact with a permalink, grouped under a run when an API key is configured. To improve an artifact you already pushed, pass `revises` (one file only): the result is a new revision appended to its chain, with its own link, and carries `revision` (n, of, chain, head). `revises` must be the chain's current head, which `gruntas_history` gives; when it is not, the call fails naming the head (`head` slug and n, `chain`) — look at the head, then push again with `revises` set to it. Always write `note`, a one-line statement of what changed in this revision; the ledger shows it to everyone who opens the link. Returns both paste-ready forms per artifact: the markdown image embed for GitHub, Linear and Notion, and the bare URL for Slack and Basecamp. Repo, commit, branch and agent are detected automatically. Uploads are public unless `private` says otherwise, and each artifact reports its own `visibility`.",
             "inputSchema": {
                 "type": "object",
                 "required": ["files"],
@@ -1228,6 +1260,8 @@ fn tool_schemas() -> Value {
                     "files": { "type": "array", "items": { "type": "string" }, "minItems": 1,
                         "description": "Paths to upload, resolved from the working directory. Must be inside it — paths outside are refused, symlinks included, and credential files are refused even inside it, because an artifact is readable by anyone with the link." },
                     "run": { "type": "string", "description": "Attach to an existing run instead of opening one. Its slug, or any link carrying it." },
+                    "revises": { "type": "string", "description": "Make this file the next revision of an existing artifact's chain: the slug of the chain's head, or any link carrying it. It must be the head (`gruntas_history` gives it), exactly one file, and needs an API key of the workspace that owns the chain. A revision takes its chain's visibility, so do not pass `private`." },
+                    "note": { "type": "string", "description": "With `revises`: always write one line saying what changed in this revision, e.g. \"Fix the legend colours\". It is recorded in the chain's signed ledger and shown on the card." },
                     "private": { "type": "boolean", "description": "Upload where only this workspace can read it. The image still embeds anywhere — a private artifact's byte URL is itself the authorization — but the card page it links to opens only for a signed-in workspace member, reads as not found to everyone else, and unfurls nowhere. Needs an API key: a keyless upload has no workspace to be private to and is refused rather than published." },
                     "title": { "type": "string", "description": "Title for the run this push opens, e.g. the pull request's." },
                     "pull_request": { "type": "string", "description": "URL of the pull request this work belongs to." },
@@ -1265,6 +1299,11 @@ fn tool_schemas() -> Value {
         {
             "name": "gruntas_get_artifact",
             "description": "Look up an artifact already uploaded, by its slug. Returns the same paste-ready forms as a push.",
+            "inputSchema": { "type": "object", "required": ["slug"], "properties": { "slug": { "type": "string", "description": slug } }, "additionalProperties": false }
+        },
+        {
+            "name": "gruntas_history",
+            "description": "Read the change ledger of an artifact's revisions: one entry per revision of its chain, oldest first, each with its number, short hash, time, agent and model, note and whether it was deleted. Any link of the chain reads all of it, so pass the link you were given. The structured result is the registry's export, with each entry's hash, signature and key id, which `gruntas verify --file` checks offline. This shows what the registry says; it does not verify it. The head is the last entry: a new revision must name it as `revises`.",
             "inputSchema": { "type": "object", "required": ["slug"], "properties": { "slug": { "type": "string", "description": slug } }, "additionalProperties": false }
         },
         {
@@ -1408,6 +1447,69 @@ mod tests {
         (res, String::from_utf8(out).unwrap())
     }
 
+    /// RV04 (R-REV-30 to R-REV-32): `gruntas_push` with `revises` and `note`
+    /// against the stand-in — the result's `revision`, the conflict's head as
+    /// structured fields, and one file only, refused before an upload.
+    #[test]
+    fn rv04_gruntas_push_revises_carries_the_revision_and_a_conflicts_head() {
+        let registry = gruntas_devregistry::start(std::net::TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+        let root = std::env::temp_dir().join(format!("gruntas-rv04-mcp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        for f in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(root.join(f), format!("body of {f}")).unwrap();
+        }
+        let env = |_: &str| String::new();
+        let client = Client::new(&format!("{}/v1", registry.url()), "krowk_sk_test");
+        let server = Server { client, env: &env, version: "t".into(), root: root.display().to_string(), workspace_err: None };
+        let push = |args: Value| server.push_from(&root, &args);
+
+        let (_, v1) = push(json!({ "files": ["a.txt"] })).unwrap();
+        assert!(v1.get("revision").is_none(), "a plain push is not a revision");
+        let v1 = v1["artifacts"][0]["slug"].as_str().unwrap().to_string();
+
+        let (text, v2) = push(json!({ "files": ["b.txt"], "revises": v1, "note": "Fix the legend" })).unwrap();
+        let rev = &v2["revision"];
+        let v2_slug = v2["artifacts"][0]["slug"].as_str().unwrap().to_string();
+        assert_eq!((rev["n"].as_i64(), rev["of"].as_i64()), (Some(2), Some(2)));
+        assert!(rev["chain"].as_str().unwrap().starts_with("chn_"));
+        assert_eq!(rev["head"], json!(v2_slug));
+        assert!(text.contains("Pushed v2 of chn_"), "{text}");
+
+        // A link stands for a slug; naming a revision that is no longer the head conflicts.
+        let e = push(json!({ "files": ["c.txt"], "revises": format!("https://gruntas.com/a/{v1}"), "note": "late" })).unwrap_err();
+        assert_eq!(e.code(), "revision_conflict");
+        assert_eq!(e.body["head"], json!({ "slug": v2_slug, "n": 2 }));
+        assert_eq!(e.body["chain"], rev["chain"]);
+        assert!(e.fix().contains(&format!("push with --revises {v2_slug}")), "{}", e.fix());
+        assert!(!e.fix().contains("still open"), "the refused push's run is closed: {}", e.fix());
+
+        let before = Client::new(&format!("{}/v1", registry.url()), "krowk_sk_test").list_artifacts("", 0).unwrap().artifacts.len();
+        let e = push(json!({ "files": ["a.txt", "b.txt"], "revises": v2_slug })).unwrap_err();
+        assert_eq!(e.code(), "revise_one_file");
+        let after = Client::new(&format!("{}/v1", registry.url()), "krowk_sk_test").list_artifacts("", 0).unwrap().artifacts.len();
+        assert_eq!(before, after, "nothing was uploaded");
+        assert_eq!(push(json!({ "files": ["a.txt"], "note": "x" })).unwrap_err().code(), "note_needs_revises");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// RV04 (R-REV-32): the tool's description tells agents to write a note
+    /// and that `revises` must be the head, which `gruntas_history` gives.
+    #[test]
+    fn rv04_gruntas_push_describes_revises_and_note_for_agents() {
+        let push = tool_schemas()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "gruntas_push")
+            .cloned()
+            .unwrap();
+        let d = push["description"].as_str().unwrap();
+        assert!(d.contains("Always write `note`") && d.contains("`revises` must be the chain's current head") && d.contains("gruntas_history"), "{d}");
+        assert!(push["inputSchema"]["properties"]["revises"].is_object() && push["inputSchema"]["properties"]["note"].is_object());
+    }
+
     #[test]
     fn an_unterminated_message_is_refused_at_the_cap_and_a_numeric_version_is_invalid() {
         let (res, _) = serve(&vec![b'x'; MAX_LINE + 10]);
@@ -1428,7 +1530,7 @@ mod tests {
         let listed: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
         let mut names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         names.sort_unstable();
-        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_collect", "gruntas_machines", "gruntas_clusters", "gruntas_invite", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve"];
+        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_history", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_collect", "gruntas_machines", "gruntas_clusters", "gruntas_invite", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve"];
         want.sort_unstable();
         assert_eq!(names, want);
     }

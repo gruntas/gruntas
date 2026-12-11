@@ -45,6 +45,8 @@
 //!   answer, each sealed and bound to its id and both devices.
 //! - `relay_ticket`, `relay_link`: the registry's signed word that a device
 //!   may join a relay channel, and the sealed frames sent over one.
+//! - `revision`: artifact revisions' ledger — the signed, hash-chained
+//!   entries, their JSON export and the verifier.
 //! - `protocol`: the typed commands, events and log lines every client
 //!   speaks, and the daemon's frame-envelope layout (`protocol::frame`).
 //!
@@ -97,6 +99,7 @@ pub mod recovery;
 pub mod relay_link;
 pub mod relay_ticket;
 pub mod remote;
+pub mod revision;
 pub mod ring;
 pub mod session_record;
 pub mod status;

@@ -10,6 +10,7 @@
 //! accounts/<name>/   a named Claude Code or Codex account's own home
 //! sessions/          gruntas.db and each session's log
 //! usage.json         each login's last known usage and each instance's model list
+//! revision-heads.json  the highest head of each artifact revision chain `gruntas verify` has checked
 //! cache/             the models.dev listing, the update check
 //! readiness/         where a vendor is asked whether it is signed in
 //! no-hooks/          empty: where gruntas's own git looks for hooks

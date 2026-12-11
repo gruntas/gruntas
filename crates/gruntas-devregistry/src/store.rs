@@ -61,6 +61,7 @@ pub const ENDING_PLAN_KEY_MARKER: &str = "ending";
 /// 15-minute upload window are not going to elapse inside a test otherwise.
 pub type Clock = Arc<dyn Fn() -> Timestamp + Send + Sync>;
 
+#[derive(Clone)]
 pub struct Artifact {
     pub slug: String,
     pub state: &'static str,
@@ -104,6 +105,12 @@ pub struct Artifact {
     pub share_token: String,
     /// Orders a listing; a timestamp would tie.
     pub seq: usize,
+    /// The revision's note (R-REV-30), empty for none.
+    pub note: String,
+    /// The chain it is a revision in, empty for none yet (`revisions.rs`).
+    pub chain: String,
+    /// The head a pending revision was declared against, empty for none.
+    pub revises: String,
 }
 
 pub struct Run {
@@ -162,6 +169,8 @@ pub struct Store {
     /// Sync's records (`sync.rs`), each keyed by workspace and its own id so
     /// one tenant's id is never another's.
     pub sync: crate::sync::SyncStore,
+    /// Artifact revisions' chains, by id (`revisions.rs`).
+    pub chains: HashMap<String, crate::revisions::Chain>,
     pub created: usize,
     pub runs_open: usize,
     clock: Clock,
@@ -188,6 +197,7 @@ impl App {
                 authorizations: HashMap::new(),
                 idempotent: HashMap::new(),
                 sync: crate::sync::SyncStore::default(),
+                chains: HashMap::new(),
                 created: 0,
                 runs_open: 0,
                 clock,

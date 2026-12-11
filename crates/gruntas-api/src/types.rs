@@ -104,8 +104,27 @@ pub struct Artifact {
     /// Shown exactly once, by the call that created an anonymous artifact.
     #[serde(default, deserialize_with = "nullable", skip_serializing_if = "empty")]
     pub claim_token: String,
+    /// Where this artifact sits in its chain, once it is in one (finalize and
+    /// reads carry it; the declare does not).
+    #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+    pub revision: Option<Revision>,
 }
 
+/// An artifact's place in its revision chain: its number, the chain's length,
+/// the chain id and the head's slug.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Revision {
+    #[serde(default, deserialize_with = "nullable")]
+    pub n: i64,
+    #[serde(default, deserialize_with = "nullable")]
+    pub of: i64,
+    #[serde(default, deserialize_with = "nullable")]
+    pub chain: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub head: String,
+    #[serde(default, deserialize_with = "nullable", skip_serializing_if = "empty")]
+    pub note: String,
+}
 
 impl Artifact {
     /// Whether this is the open kind. An unset visibility — an older registry —

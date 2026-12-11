@@ -143,6 +143,8 @@ More
   artifacts delete       Take an artifact down — immediate, cannot be undone
   artifacts claim        The long form of `gruntas claim`
   claim                  Keep an anonymous upload past expiry
+  history                Read the change ledger of an artifact's revisions
+  verify                 Verify an artifact's revision ledger and its bytes
   setup                  Set this machine up, or say where setup stands
   enrol                  The new machine's side of `gruntas machines add <host>`
   providers add          Add an instance, or sign one in

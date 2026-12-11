@@ -1,22 +1,22 @@
-$ gruntas push --nope a.txt
+$ gruntas push --zzzz a.txt
 stderr:
 {
   "ok": false,
   "error": {
     "error": "bad_flag",
-    "fix": "unknown flag --nope; run `gruntas help push`",
+    "fix": "unknown flag --zzzz; run `gruntas help push`",
     "retryable": false
   }
 }
 exit: 1
 
-$ gruntas --nope
+$ gruntas --zzzz
 stderr:
 {
   "ok": false,
   "error": {
     "error": "bad_flag",
-    "fix": "unknown flag --nope; run `gruntas --help`",
+    "fix": "unknown flag --zzzz; run `gruntas --help`",
     "retryable": false
   }
 }
