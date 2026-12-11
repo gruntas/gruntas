@@ -494,6 +494,57 @@ pub fn reach(cwd: &Path) -> Vec<std::path::PathBuf> {
     keep
 }
 
+/// Whether the teammate's task left its repository as gruntas can read it
+/// after the turn, unsandboxed (`handoff::pack_result`), without being led
+/// outside it: `reach` (top, repository, git directory, as `reach` read
+/// them when it was made) still what the worktree's `.git` file leads to;
+/// no link anywhere in its repository, whose objects a link could take from
+/// the owner's; and no alternates, grafts or replace refs, which would
+/// read the owner's objects or stand others in for the snapshot.
+pub fn untampered(reach: &[std::path::PathBuf]) -> Result<(), String> {
+    let [top, common, gitdir] = reach else { return Err("the task's repository is not recorded".into()) };
+    let bad = |what: &str| Err(format!("the task changed its repository's {what}, so gruntas does not read it"));
+    let canon = |p: &Path| p.canonicalize().ok();
+    let dot_git = top.join(".git");
+    if !std::fs::symlink_metadata(&dot_git).is_ok_and(|m| m.is_file()) {
+        return bad(".git");
+    }
+    let pointed = |file: &Path, key: &str, base: &Path| -> Option<std::path::PathBuf> {
+        let text = std::fs::read_to_string(file).ok()?;
+        let at = std::path::PathBuf::from(text.trim().strip_prefix(key).unwrap_or(text.trim()).trim());
+        canon(&if at.is_absolute() { at } else { base.join(at) })
+    };
+    if pointed(&dot_git, "gitdir:", top).as_ref() != canon(gitdir).as_ref() || canon(gitdir).is_none() {
+        return bad(".git file");
+    }
+    if pointed(&gitdir.join("commondir"), "", gitdir).as_ref() != canon(common).as_ref() {
+        return bad("commondir");
+    }
+    for f in ["objects/info/alternates", "objects/info/http-alternates", "info/grafts", "refs/replace"] {
+        if std::fs::symlink_metadata(common.join(f)).is_ok() {
+            return bad(f);
+        }
+    }
+    if std::fs::read_to_string(common.join("packed-refs")).is_ok_and(|r| r.contains("refs/replace/")) {
+        return bad("replace refs");
+    }
+    let mut dirs = vec![common.clone()];
+    while let Some(d) = dirs.pop() {
+        let entries = std::fs::read_dir(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+        for e in entries {
+            let e = e.map_err(|e| format!("{}: {e}", d.display()))?;
+            let t = e.file_type().map_err(|e| format!("{}: {e}", e))?;
+            if t.is_symlink() {
+                return bad(&format!("files ({} is a link)", e.path().display()));
+            }
+            if t.is_dir() {
+                dirs.push(e.path());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Where a home keeps git's credentials and the keys it pushes with.
 const CREDENTIALS: [&str; 7] = [".gitconfig", ".git-credentials", ".config/git", ".config/gh", ".ssh", ".netrc", ".gnupg"];
 
@@ -706,7 +757,7 @@ mod tests {
         for d in [&keep, &out_own.join("objects"), &out_other, &out.join("apart/dd.git/objects")] {
             std::fs::create_dir_all(d).unwrap();
         }
-        let hidden = sandbox(&gruntas, Some(&home), &env, &[keep.clone(), out_own.clone()], &[out.clone()]);
+        let hidden = sandbox(&gruntas, Some(&home), &env, &[keep.clone(), out_own.clone()], std::slice::from_ref(&out));
         let hides = |p: &std::path::Path| hidden.iter().any(|h| p.starts_with(h));
         assert!(hides(&out_other.join("src")) && hides(&out.join("apart/dd.git/objects")), "{hidden:?}");
         assert!(!hides(&keep.join("src")) && !hides(&out_own.join("objects")), "{hidden:?}");

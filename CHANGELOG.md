@@ -26,11 +26,14 @@ breaking changes may affect it without notice.
   so a teammate's agent could read commits you hadn't pushed, and the
   snapshots of other tasks that ran from the same clone. It now runs in a
   repository of its own, holding only the task's starting commit with its
-  history, the commits the teammate sent, and the task's own state; the
-  repository is deleted with the worktree. Your clone stays hidden from the
-  task wherever it lives, and a task that names one of your unpushed commits
-  as its start is refused. A clone whose git config holds a credential can
-  now host teammates, since the task no longer reads that config.
+  history as origin has it, the commits the teammate sent, and the task's
+  own state; the repository is deleted with the worktree. Your clone and
+  other tasks' worktrees stay hidden from the task wherever they live, a
+  task that names one of your unpushed commits as its start is refused,
+  and a task's result is read only from a repository it left as it was
+  made. A clone whose git config holds a credential can now host
+  teammates, since the task no longer reads that config; a partial clone
+  can't.
 
 ## [2026.12.13] - 2026-12-10
 
