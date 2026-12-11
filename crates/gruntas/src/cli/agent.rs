@@ -43,7 +43,7 @@ fn run_flag(ctx: &mut Ctx) -> Result<(), Error> {
 /// The positional naming one record. Blank counts as absent: `"$SLUG"` with
 /// the variable unset is one empty word, and the answer is the command's own
 /// "pass the artifact".
-fn slug_arg(kind: &str, args: &[String], missing: &str, fix: &str) -> Result<String, Error> {
+pub(crate) fn slug_arg(kind: &str, args: &[String], missing: &str, fix: &str) -> Result<String, Error> {
     match args.first() {
         Some(a) if !a.trim().is_empty() => parse_slug(kind, a),
         _ => Err(fail(missing, fix)),

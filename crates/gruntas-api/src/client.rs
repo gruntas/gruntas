@@ -426,6 +426,12 @@ impl Client {
         self.get(&format!("/artifacts/{}", slug_path(slug)))
     }
 
+    /// The chain's ledger as the registry serves it (R-REV-15), as received:
+    /// the verifier reads it, and `gruntas history --json` prints it.
+    pub fn revisions(&self, slug: &str) -> Result<Value, Error> {
+        self.get(&format!("/artifacts/{}/revisions", slug_path(slug)))
+    }
+
     pub fn list_artifacts(&self, before: &str, limit: i64) -> Result<Page, Error> {
         self.get(&paged("/artifacts", before, limit))
     }

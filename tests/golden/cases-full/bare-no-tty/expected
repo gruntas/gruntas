@@ -575,6 +575,40 @@ stdout:
       "hidden": true
     },
     {
+      "name": "history",
+      "usage": "gruntas history <artifact> [--json]",
+      "summary": "Read the change ledger of an artifact's revisions",
+      "args": [
+        {
+          "name": "artifact",
+          "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+          "required": true
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "verify",
+      "usage": "gruntas verify <artifact> | --file <ledger.json>",
+      "summary": "Verify an artifact's revision ledger and its bytes",
+      "args": [
+        {
+          "name": "artifact",
+          "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+          "required": false
+        }
+      ],
+      "flags": [
+        {
+          "name": "file",
+          "type": "string",
+          "default": "",
+          "usage": "A ledger export saved by `gruntas history --json` to verify with no network: the signatures, the chain and the heads seen, not the bytes"
+        }
+      ],
+      "hidden": true
+    },
+    {
       "name": "login",
       "usage": "gruntas login [--token <token>] [--no-browser]",
       "summary": "Sign in to your gruntas account",
@@ -3508,6 +3542,40 @@ tty:
           "type": "string",
           "default": "",
           "usage": "The run to group it under while claiming — a claimed upload has none otherwise. Its slug, or a link carrying it"
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "history",
+      "usage": "gruntas history <artifact> [--json]",
+      "summary": "Read the change ledger of an artifact's revisions",
+      "args": [
+        {
+          "name": "artifact",
+          "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+          "required": true
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "verify",
+      "usage": "gruntas verify <artifact> | --file <ledger.json>",
+      "summary": "Verify an artifact's revision ledger and its bytes",
+      "args": [
+        {
+          "name": "artifact",
+          "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+          "required": false
+        }
+      ],
+      "flags": [
+        {
+          "name": "file",
+          "type": "string",
+          "default": "",
+          "usage": "A ledger export saved by `gruntas history --json` to verify with no network: the signatures, the chain and the heads seen, not the bytes"
         }
       ],
       "hidden": true
