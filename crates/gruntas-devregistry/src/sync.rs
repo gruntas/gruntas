@@ -215,6 +215,10 @@ pub struct SyncStore {
     /// A person's device list, user key and the devices it names, by
     /// person (`devices.rs`): a person's, not a workspace's.
     pub people: HashMap<String, crate::devices::Person>,
+    /// Person and device id → when the device last held the lease of a
+    /// session of theirs (the registry's MachineHosting; the clusters spec,
+    /// D17, R-CLU-22): their own machine or a teammate's shared one.
+    pub hostings: HashMap<(String, String), Timestamp>,
     /// Each key, by its token's digest, and the device it speaks for
     /// (`keys.device_id`).
     pub bindings: HashMap<String, String>,
@@ -974,18 +978,30 @@ pub fn release_lease(app: &App, req: &mut Req, id: &str, signer: &str) -> Resp {
 /// (R-SYNC-12).
 const MACHINE_WINDOW: SignedDuration = SignedDuration::from_hours(30 * 24);
 
-/// Whether `device` may start hosting (R-SYNC-11, D5): when fewer than the
-/// limit of its person's other machines hosted in the last 30 days, or it
-/// is among the limit's most recently active. A machine is a device whose
-/// last lease call (`touch`) is that recent: removed ones never count,
-/// revoked ones do. Refused `sync_machine_limit`, naming the plan, the
-/// limit and the other machines, most recent first.
+/// `person`'s machines (R-SYNC-12, R-CLU-22): the devices that held the
+/// lease of a session of theirs in the last 30 days, their own or a
+/// teammate's shared one, most recent first. Removed devices never count,
+/// revoked ones do (`User#machines`).
+pub fn machines<'a>(s: &'a SyncStore, person: &str, now: Timestamp) -> Vec<&'a crate::devices::Listed> {
+    let mut recent: Vec<(Timestamp, &crate::devices::Listed)> = s
+        .hostings
+        .iter()
+        .filter(|((p, _), at)| p == person && now.duration_since(**at) < MACHINE_WINDOW)
+        .filter_map(|((_, d), at)| listed(s, d).filter(|d| d.removed_seq.is_none()).map(|d| (*at, d)))
+        .collect();
+    recent.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.id.cmp(&a.1.id)));
+    recent.into_iter().map(|(_, d)| d).collect()
+}
+
+/// Whether `device` may start hosting a session of `person`'s (R-SYNC-11,
+/// D5, R-CLU-22): when fewer than the limit of their other machines hosted
+/// for them in the last 30 days, or it is among the limit's most recent.
+/// Held to the session owner's limit, never the host's. Refused
+/// `sync_machine_limit`, naming the plan, the limit and the other machines,
+/// most recent first.
 fn within_limit(s: &SyncStore, req: &Req, person: &str, device: &str, now: Timestamp) -> Result<(), Resp> {
     let Some((plan, limit)) = machine_limit(req) else { return Ok(()) };
-    let mut counted: Vec<&crate::devices::Listed> = s.people.get(person).map_or_else(Vec::new, |p| {
-        p.devices.iter().filter(|d| d.removed_seq.is_none() && d.last_seen_at.is_some_and(|t| now.duration_since(t) < MACHINE_WINDOW)).collect()
-    });
-    counted.sort_by_key(|d| std::cmp::Reverse(d.last_seen_at));
+    let counted = machines(s, person, now);
     let others: Vec<&str> = counted.iter().filter(|d| d.id != device).map(|d| d.name.as_str()).collect();
     if others.len() < limit || counted.iter().take(limit).any(|d| d.id == device) {
         return Ok(());
@@ -1003,11 +1019,13 @@ fn within_limit(s: &SyncStore, req: &Req, person: &str, device: &str, now: Times
     ))
 }
 
-/// A lease call is the holder being seen, as the registry records it.
+/// A lease call is the holder being seen, and hosting for the session's
+/// owner, as the registry records both.
 fn touch(s: &mut SyncStore, person: &str, device: &str, now: Timestamp) {
     if let Some(d) = s.people.get_mut(person).and_then(|p| p.devices.iter_mut().find(|d| d.id == device)) {
         d.last_seen_at = Some(now);
     }
+    s.hostings.insert((person.to_owned(), device.to_owned()), now);
 }
 
 /// The session's lease holder, when it is a device its owner's list

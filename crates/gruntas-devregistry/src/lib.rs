@@ -261,7 +261,7 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
             let site = site(req, &a.site);
             moves::update_visibility(a, req, slug, &site)
         }
-        (_, ["v1", "key"]) if get => auth::show_key(req),
+        (_, ["v1", "key"]) if get => auth::show_key(a, req),
         ("PUT" | "PATCH", ["v1", "key", "device"]) => devices::claim(a, req),
         // The device's sealed announcement to the person's others (R-HOST-3),
         // signed by it.
