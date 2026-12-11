@@ -1,3 +1,3 @@
-gruntas push --nope a.txt
-gruntas --nope
+gruntas push --zzzz a.txt
+gruntas --zzzz
 gruntas sessions --limit notanumber
