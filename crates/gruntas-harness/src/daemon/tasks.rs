@@ -637,12 +637,14 @@ const MOST_GIT_OUT: u64 = 64 << 10;
 /// worktree's top, branch, HEAD and whether anything is changed or
 /// untracked. `Some(None)` outside a repository; None when git could not
 /// say (it failed, or ran past `GIT_DEADLINE`), so what was read before
-/// stands.
+/// stands. A teammate's task's repository (`worktree::in_apart`) reads as
+/// none: git is never run there as the owner, while its task may be
+/// writing its config, and its state is the teammate's to see.
 // blocking: the daemon runs it on the blocking pool.
 pub fn git(cwd: &Path) -> Option<Option<Git>> {
     // A directory gone (a worktree removed under the session) is no
     // repository any more.
-    if !cwd.is_dir() {
+    if !cwd.is_dir() || crate::worktree::in_apart(cwd) {
         return Some(None);
     }
     let deadline = std::time::Instant::now() + GIT_DEADLINE;

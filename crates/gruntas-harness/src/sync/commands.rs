@@ -575,7 +575,8 @@ fn start_teammate(c: &Arc<Config>, host: &str, h: &super::teammates::Hosting) ->
 }
 
 /// A teammate's task, run (R-CLU-14): as `run_task` runs a person's own,
-/// in a fresh worktree of this machine's trusted clone of its origin, its
+/// in a fresh worktree of a repository of its own made from this machine's
+/// trusted clone of its origin (`handoff::apply_job_apart`), its
 /// job read through the holder's calls, on the admitted shareable instance;
 /// in a session at the grant's id, its teammate record and grant written
 /// before its log, so the daemon fences its turn (`teammates::sandbox`) and
@@ -608,7 +609,9 @@ fn teammate_run(c: &Config, host: &str, admitted: &gruntas_client::teammate::Adm
         Err(e) => return bad(e),
     };
     let Some(worktrees) = gruntas_api::home::worktrees_root(&gruntas_api::home::process_env) else { return tell(HostAnswer::refused("host_failed", format!("{host} found no home directory to make worktrees under"))) };
-    let handoff::JobApplied { applied: handoff::Applied { worktree, held, cwd }, snapshot } = match handoff::apply_job(&bundle, &directory, &worktrees) {
+    // A worktree of a repository of its own, which holds the job's base and
+    // snapshot and nothing else of the clone's (`apply_job_apart`).
+    let handoff::JobApplied { applied: handoff::Applied { worktree, held, cwd }, snapshot } = match handoff::apply_job_apart(&bundle, &directory, &worktrees) {
         Ok(j) => j,
         Err(e) => return bad(e),
     };
@@ -621,14 +624,14 @@ fn teammate_run(c: &Config, host: &str, admitted: &gruntas_client::teammate::Adm
         return tell(RunRefusal::BadJob.answer(format!("the task reached {host} after you stopped waiting for it, so it was not run — send it again")));
     }
     // Where the task may reach, asked of the worktree just made, before
-    // anything of the teammate's runs in it; and a clone whose config
-    // holds a login, which git there would read, hosts none.
+    // anything of the teammate's runs in it; and what it never reaches
+    // wherever that is: the clone it came through, and other tasks'
+    // worktrees.
     let reach = super::teammates::reach(&cwd);
-    if let Some(key) = reach.get(1).and_then(|common| super::teammates::config_credential(common)) {
-        return tell(HostAnswer::refused("host_refused", format!("the clone {} works from holds a credential in its git config ({key}), which a teammate's task would read — {host} runs teammates' tasks from a clone without one", directory.display())));
-    }
+    let mut from = super::teammates::reach(&directory);
+    from.push(worktrees.canonicalize().unwrap_or_else(|_| worktrees.clone()));
     let session = run.grant.session.to_ascii_lowercase();
-    let hosted = super::teammates::Hosted { teammate: gruntas_client::e2e::hex(&admitted.root), user: user.to_string(), name: admitted.name.clone(), workspace: run.workspace.clone(), instance: admitted.instance.clone(), reach };
+    let hosted = super::teammates::Hosted { teammate: gruntas_client::e2e::hex(&admitted.root), user: user.to_string(), name: admitted.name.clone(), workspace: run.workspace.clone(), instance: admitted.instance.clone(), reach, from };
     let grant = gruntas_client::teammate::SessionGrant { session: session.clone(), ..run.grant.clone() };
     let begun = super::teammates::keep(&c.sessions, &hosted, &grant, signer).and_then(|()| {
         crate::log::SessionLog::create_as(&c.sessions, session.clone(), &cwd, &c.version, None, None, Some(Attendance::Unattended), None, true).map(|_| ()).map_err(|e| match e {

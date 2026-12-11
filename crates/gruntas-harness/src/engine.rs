@@ -164,9 +164,10 @@ pub struct TurnContext {
     /// own, in the sandbox too: a gruntas worktree's `GRUNTAS_PORT_BASE`.
     pub env: Vec<(String, String)>,
     /// For a session kept out of the gruntas home (Launcher D3): every path
-    /// it is kept out of (`launch::hidden`). Codex runs it in gruntas's
-    /// permissions profile.
-    pub fence: Option<Vec<PathBuf>>,
+    /// it is kept out of (`launch::hidden`) and, for a teammate's, what it
+    /// still reaches in them (`sync::teammates::sandbox`). Codex runs it in
+    /// gruntas's permissions profile.
+    pub fence: Option<crate::launch::Fence>,
     /// A teammate's session on this shared machine (the clusters spec's
     /// sandbox decision): its backend loads none of the repository's own
     /// settings or hooks, starts no MCP server, and inherits no credential

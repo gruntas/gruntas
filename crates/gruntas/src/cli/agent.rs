@@ -43,7 +43,7 @@ fn run_flag(ctx: &mut Ctx) -> Result<(), Error> {
 /// The positional naming one record. Blank counts as absent: `"$SLUG"` with
 /// the variable unset is one empty word, and the answer is the command's own
 /// "pass the artifact".
-fn slug_arg(kind: &str, args: &[String], missing: &str, fix: &str) -> Result<String, Error> {
+pub(crate) fn slug_arg(kind: &str, args: &[String], missing: &str, fix: &str) -> Result<String, Error> {
     match args.first() {
         Some(a) if !a.trim().is_empty() => parse_slug(kind, a),
         _ => Err(fail(missing, fix)),
@@ -197,11 +197,18 @@ pub(crate) fn upload(ctx: &mut Ctx, files: &[String]) -> Result<(), Error> {
     let captions = captions_for(&ctx.f.caption, files.len())?;
     runctx::validate_links(&ctx.f.links).map_err(|e| fail("bad_flag", e))?;
     run_flag(ctx)?;
+    // A revision is checked before anything is measured or sent, so more than
+    // one file never uploads the first.
+    let note = ctx.f.note.trim().to_string();
+    let revises = gruntas_api::spec::revision_target(files.len(), ctx.f.revises_given.then_some(ctx.f.revises.trim()), &note, ctx.f.private, true)?;
 
     // Every file is measured before anything is sent, so a typo in the last
     // path fails before the first upload.
     let specs = files.iter().map(|p| gruntas_api::spec::inspect(p)).collect::<Result<Vec<_>, _>>()?;
     let client = new_client(ctx)?;
+    if !revises.is_empty() && !client.authenticated() {
+        gruntas_api::spec::revision_target(files.len(), Some(&revises), &note, ctx.f.private, false)?;
+    }
     // A keyless --private push cannot be given what it asked for, and the one
     // outcome to head off is publishing the file anyway.
     if ctx.f.private && !client.authenticated() {
@@ -232,6 +239,8 @@ pub(crate) fn upload(ctx: &mut Ctx, files: &[String]) -> Result<(), Error> {
     let stamp = client.authenticated().then(|| metadata_for(ctx).artifact());
     for (i, mut spec) in specs.into_iter().enumerate() {
         spec.run = run.clone();
+        spec.revises = revises.clone();
+        spec.note = note.clone();
         if ctx.f.private {
             spec.visibility = VISIBILITY_PRIVATE.into();
         }
@@ -241,6 +250,14 @@ pub(crate) fn upload(ctx: &mut Ctx, files: &[String]) -> Result<(), Error> {
         spin.say(&uploading(&paths, i));
         match client.push(&spec) {
             Ok(a) => result.artifacts.push(a),
+            Err(e) if !revises.is_empty() && own_run => {
+                // A refused revision is one line to act on: the run it opened
+                // closes quietly rather than adding a second line about itself.
+                return Err(match client.finish_run(&run) {
+                    Ok(_) => e,
+                    Err(_) => with_progress(e, &result.artifacts, &run, own_run),
+                });
+            }
             Err(e) => return Err(with_progress(e, &result.artifacts, &run, own_run)),
         }
     }

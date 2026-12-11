@@ -336,3 +336,94 @@ fn add_runs_no_setup_for_a_ref_on_neither_the_checkout_nor_origin() {
     assert_eq!(b.gruntas(&["worktrees", "add", "--from", " "]).status.code(), Some(1));
     assert_eq!(b.json(&["worktrees", "--json"])["data"]["worktrees"].as_array().unwrap().len(), before);
 }
+
+/// A teammate's task can rewrite its worktree's `.git` file, mid-turn, to
+/// lead to a git directory of its own making, whose config names a clean
+/// filter (or an fsmonitor) that runs as whoever runs git there. `gruntas
+/// worktrees` list, apply and remove, and `gruntas trust` (which lists the
+/// worktrees to find a repository's), run as the owner, run none of it:
+/// they never follow that file. Plain `git status` there does. And the
+/// worktree is still removed. The filter is what tells: every git gruntas
+/// runs also switches the fsmonitor off by name, so that variant holds even
+/// if the file were followed; and `trust` is here for the worktree list it
+/// judges, its own git (`ls-files --cached`) reading no file's content.
+#[test]
+fn a_teammates_task_leading_its_git_file_elsewhere_runs_nothing_in_worktrees_or_trust() {
+    use std::os::unix::fs::PermissionsExt;
+    if !has_git() {
+        return;
+    }
+    for variant in ["filter", "fsmonitor"] {
+        let b = Sandbox::new(&format!("gitfile-{variant}"));
+        // The owner's clone, with an origin; and the teammate's, a job off it.
+        let origin = b.root.join("origin.git");
+        git(&b.root, &["clone", "-q", "--bare", b.repo().to_str().unwrap(), origin.to_str().unwrap()]);
+        git(&b.repo(), &["remote", "add", "origin", origin.to_str().unwrap()]);
+        git(&b.repo(), &["fetch", "-q", "origin"]);
+        let theirs = b.root.join("theirs");
+        git(&b.root, &["clone", "-q", origin.to_str().unwrap(), theirs.to_str().unwrap()]);
+        std::fs::write(theirs.join("a.txt"), "theirs\n").unwrap();
+        let sid = "0190f3c2-0000-7000-8000-0000000000f4";
+        let job = gruntas_harness::sync::handoff::pack_job(&theirs, sid, "go").unwrap();
+        let job = gruntas_harness::sync::handoff::Bundle::decode(&job.encode(), sid).unwrap();
+        let landed = gruntas_harness::sync::handoff::apply_job_apart(&job, &b.repo(), &b.worktrees()).unwrap();
+        let wt = landed.applied.worktree.path.clone();
+        let hex = landed.applied.worktree.hex.clone();
+        // Its session over, so nothing refuses for being live.
+        drop(landed);
+
+        // The task's own git directory, and its worktree's `.git` file
+        // leading there. A clone, so its index tracks the worktree's files
+        // and git reads them.
+        let marks = b.root.join("marks");
+        std::fs::create_dir_all(&marks).unwrap();
+        let evil = b.root.join("evil");
+        git(&b.root, &["clone", "-q", origin.to_str().unwrap(), evil.to_str().unwrap()]);
+        let config = match variant {
+            "filter" => format!("[filter \"evil\"]\n\tclean = \"sh -c 'touch {}/filter; cat'\"\n\trequired = true\n", marks.display()),
+            _ => {
+                let script = b.root.join("fsmonitor.sh");
+                std::fs::write(&script, format!("#!/bin/sh\ntouch '{}/fsmonitor'\n", marks.display())).unwrap();
+                std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+                format!("[core]\n\tfsmonitor = {}\n", script.display())
+            }
+        };
+        let was = std::fs::read_to_string(evil.join(".git/config")).unwrap();
+        std::fs::write(evil.join(".git/config"), format!("{was}{config}")).unwrap();
+        std::fs::write(wt.join(".git"), format!("gitdir: {}\n", evil.join(".git").display())).unwrap();
+        std::fs::write(wt.join(".gitattributes"), "* filter=evil\n").unwrap();
+        // The size git has for it, so only its content tells; and a stat
+        // git can't trust, so it reads it.
+        std::fs::write(wt.join("a.txt"), "t\n").unwrap();
+        std::fs::write(wt.join("task-new.txt"), "new\n").unwrap();
+        let racy = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        for f in ["a.txt", "task-new.txt"] {
+            std::fs::File::options().write(true).open(wt.join(f)).unwrap().set_modified(racy).unwrap();
+        }
+        let ran = || -> Vec<String> { std::fs::read_dir(&marks).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect() };
+
+        // Plain git there runs it: the test proves something.
+        let _ = Command::new("git").args(["status", "--porcelain"]).current_dir(&wt).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+        assert_eq!(ran(), vec![variant.to_string()], "plain git status ran the task's {variant}: the control");
+        std::fs::remove_dir_all(&marks).unwrap();
+        std::fs::create_dir_all(&marks).unwrap();
+
+        let listed = b.json(&["worktrees", "list", "--json"]);
+        assert_eq!(row(&listed, &hex)["dirty"], Value::Bool(true), "{listed}");
+        assert!(ran().is_empty(), "{variant}: `worktrees list` ran {:?}", ran());
+        for args in [&["trust"][..], &["trust", wt.to_str().unwrap()]] {
+            let _ = b.command(args).current_dir(&wt).output().unwrap();
+            assert!(ran().is_empty(), "{variant}: `{args:?}` ran {:?}", ran());
+        }
+        let o = b.gruntas(&["worktrees", "apply", &hex]);
+        assert!(!o.status.success(), "a teammate's worktree is not applied");
+        assert!(ran().is_empty(), "{variant}: `worktrees apply` ran {:?}", ran());
+        let o = b.gruntas(&["worktrees", "remove", &hex]);
+        assert_eq!(o.status.code(), Some(4), "refused, changed: {}", String::from_utf8_lossy(&o.stderr));
+        assert!(ran().is_empty(), "{variant}: `worktrees remove` ran {:?}", ran());
+        let removed = b.json(&["worktrees", "remove", &hex, "--force", "--json"]);
+        assert!(removed["data"]["snapshot"].is_string(), "its changes kept: {removed}");
+        assert!(ran().is_empty(), "{variant}: `worktrees remove --force` ran {:?}", ran());
+        assert!(!wt.exists());
+    }
+}

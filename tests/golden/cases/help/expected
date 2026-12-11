@@ -151,6 +151,18 @@ stdout:
           "usage": "Attach to an existing run instead of opening one. Its slug, or a link carrying it"
         },
         {
+          "name": "revises",
+          "type": "string",
+          "default": "",
+          "usage": "Push this file as the next revision of an artifact's chain: the chain's head slug, or any link carrying it. Takes exactly one file and an API key; when it is not the head, the refusal names the head"
+        },
+        {
+          "name": "note",
+          "type": "string",
+          "default": "",
+          "usage": "With --revises: one line on what changed in this revision. Always write one — it is what the ledger shows"
+        },
+        {
           "name": "caption",
           "type": "string",
           "default": "",
@@ -265,6 +277,18 @@ stdout:
               "type": "string",
               "default": "",
               "usage": "Attach to an existing run instead of opening one. Its slug, or a link carrying it"
+            },
+            {
+              "name": "revises",
+              "type": "string",
+              "default": "",
+              "usage": "Push this file as the next revision of an artifact's chain: the chain's head slug, or any link carrying it. Takes exactly one file and an API key; when it is not the head, the refusal names the head"
+            },
+            {
+              "name": "note",
+              "type": "string",
+              "default": "",
+              "usage": "With --revises: one line on what changed in this revision. Always write one — it is what the ledger shows"
             },
             {
               "name": "caption",
@@ -620,6 +644,40 @@ stdout:
           "type": "string",
           "default": "",
           "usage": "The run to group it under while claiming — a claimed upload has none otherwise. Its slug, or a link carrying it"
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "history",
+      "usage": "gruntas history <artifact> [--json]",
+      "summary": "Read the change ledger of an artifact's revisions",
+      "args": [
+        {
+          "name": "artifact",
+          "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+          "required": true
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "verify",
+      "usage": "gruntas verify <artifact> | --file <ledger.json>",
+      "summary": "Verify an artifact's revision ledger and its bytes",
+      "args": [
+        {
+          "name": "artifact",
+          "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+          "required": false
+        }
+      ],
+      "flags": [
+        {
+          "name": "file",
+          "type": "string",
+          "default": "",
+          "usage": "A ledger export saved by `gruntas history --json` to verify with no network: the signatures, the chain and the heads seen, not the bytes"
         }
       ],
       "hidden": true

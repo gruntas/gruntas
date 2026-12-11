@@ -38,6 +38,7 @@ mod pairing_requests;
 mod pairings;
 mod invites;
 mod records;
+mod revisions;
 mod rings;
 mod runs;
 mod state;
@@ -255,13 +256,16 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
         ("DELETE", ["v1", "artifacts", slug]) => artifacts::destroy(a, req, slug),
         ("POST", ["v1", "artifacts", slug, "upload"]) => uploads::presign(a, req, slug),
         ("PUT" | "PATCH", ["v1", "artifacts", slug, "finalization"]) => artifacts::finalize(a, req, slug),
+        // Artifact revisions: the chain's ledger, a restore, and the ledger
+        // keys, keyless as the registry's are (`revisions.rs`).
+        (_, ["v1", "artifacts", _, "revisions" | "restorations"] | ["v1", "ledger_keys"]) => revisions::route(a, req, &m, &segs[1..]),
         ("POST", ["v1", "artifacts", slug, "claim"]) => moves::claim(a, req, slug),
         ("PUT" | "PATCH", ["v1", "artifacts", slug, "run"]) => moves::attach_run(a, req, slug),
         ("PUT" | "PATCH", ["v1", "artifacts", slug, "visibility"]) => {
             let site = site(req, &a.site);
             moves::update_visibility(a, req, slug, &site)
         }
-        (_, ["v1", "key"]) if get => auth::show_key(req),
+        (_, ["v1", "key"]) if get => auth::show_key(a, req),
         ("PUT" | "PATCH", ["v1", "key", "device"]) => devices::claim(a, req),
         // The device's sealed announcement to the person's others (R-HOST-3),
         // signed by it.
@@ -461,7 +465,7 @@ fn users_route(a: &App, req: &mut Req, m: &str, user: &str, rest: &[&str]) -> Re
 /// Not `not_found`: an unknown slug and an unknown path are different mistakes,
 /// and telling them apart keeps someone from hunting a typo in a slug when the
 /// base URL is wrong.
-fn no_such_endpoint() -> Resp {
+pub(crate) fn no_such_endpoint() -> Resp {
     errors::error(
         404,
         "no_such_endpoint",

@@ -19,7 +19,7 @@ The tools, over stdio:
   `gruntas_machines` to hand work to a machine with room; `gruntas_report` and
   `gruntas_session_info` for the agent's own session.
 - **Publishing**, everywhere: `gruntas_push`, `gruntas_list_artifacts`,
-  `gruntas_get_artifact`, `gruntas_claim_artifact`, `gruntas_get_run` and
+  `gruntas_get_artifact`, `gruntas_history`, `gruntas_claim_artifact`, `gruntas_get_run` and
   `gruntas_verify_key`. Anonymous uploads expire in 24 hours; an API key
   (`GRUNTAS_TOKEN`) makes them permanent and adds runs and listings.
 

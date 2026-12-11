@@ -5070,7 +5070,7 @@ async fn cl04b_a_teammates_session_runs_here_and_is_readable_by_the_teammate_not
 
     // As the machine starts it: the record and grant, then the log, fenced.
     let sessions = log::sessions_dir(&w.env()).unwrap();
-    let hosted = teammates::Hosted { teammate: e2e::hex(&dana_chain.root()), user: dana_user.user_id.clone(), name: "Dana".into(), workspace: ws.clone(), instance: "claude".into(), reach: teammates::reach(&w.repo()) };
+    let hosted = teammates::Hosted { teammate: e2e::hex(&dana_chain.root()), user: dana_user.user_id.clone(), name: "Dana".into(), workspace: ws.clone(), instance: "claude".into(), reach: teammates::reach(&w.repo()), from: Vec::new() };
     teammates::keep(&sessions, &hosted, &grant, &dana.key.id().to_string()).unwrap();
     log::SessionLog::create_as(&sessions, id.clone(), &w.repo(), "test", None, None, Some(gruntas_harness::protocol::Attendance::Unattended), None, true).unwrap();
     w.serve();

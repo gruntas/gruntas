@@ -945,7 +945,7 @@ mod cl04 {
         assert!(!format!("{:?}", task.grant).contains(&task.grant.key));
 
         // When the turn ends the owner's ledger has who and how much.
-        let hosted = Hosted { teammate: hex(&w.dana.chain.root()), user: w.dana.user.clone(), name: "dana".into(), workspace: w.ws.clone(), instance: admitted.instance.clone(), reach: Vec::new() };
+        let hosted = Hosted { teammate: hex(&w.dana.chain.root()), user: w.dana.user.clone(), name: "dana".into(), workspace: w.ws.clone(), instance: admitted.instance.clone(), reach: Vec::new(), from: Vec::new() };
         teammates::host(&w.sessions, &task.grant.session, &hosted).unwrap();
         let mut spend = gruntas_harness::budget::Spend { known_usd: 0.25, ..Default::default() };
         spend.usage.input_tokens = 1200;
@@ -1092,7 +1092,7 @@ mod cl04 {
         let now = desk_now(T + 100);
         let session = |n: u8| format!("0000000{n}-0000-7000-8000-000000000000");
         let (hers, lees, owners) = (session(1), session(2), session(3));
-        let hosted = |root: &[u8; 32], name: &str| Hosted { teammate: hex(root), user: String::new(), name: name.into(), workspace: w.ws.clone(), instance: "work-api".into(), reach: Vec::new() };
+        let hosted = |root: &[u8; 32], name: &str| Hosted { teammate: hex(root), user: String::new(), name: name.into(), workspace: w.ws.clone(), instance: "work-api".into(), reach: Vec::new(), from: Vec::new() };
         teammates::host(&w.sessions, &hers, &hosted(&w.dana.chain.root(), "dana")).unwrap();
         teammates::host(&w.sessions, &lees, &hosted(&[7; 32], "lee")).unwrap();
         let reached = RefCell::new(Vec::new());
@@ -1129,7 +1129,7 @@ mod cl04 {
      {
         let w = world("revoke");
         let session = "00000001-0000-7000-8000-000000000000".to_string();
-        teammates::host(&w.sessions, &session, &Hosted { teammate: hex(&w.dana.chain.root()), user: w.dana.user.clone(), name: "dana".into(), workspace: w.ws.clone(), instance: "work-api".into(), reach: Vec::new() }).unwrap();
+        teammates::host(&w.sessions, &session, &Hosted { teammate: hex(&w.dana.chain.root()), user: w.dana.user.clone(), name: "dana".into(), workspace: w.ws.clone(), instance: "work-api".into(), reach: Vec::new(), from: Vec::new() }).unwrap();
         let running = vec![(Turn { session: session.clone(), teammate: w.dana.chain.root(), name: "dana".into() }, w.dana.user.clone())];
         let stopped = RefCell::new(Vec::new());
         let interrupt = |s: &str| stopped.borrow_mut().push(s.to_string());
@@ -2017,7 +2017,7 @@ mod cl07 {
         // list. The desk starts no new turn of hers, and stops the running
         // one 10 minutes after it saw the removal (a test clock).
         let session = started(&unpinned).to_string();
-        teammates::host(&w.sessions, &session, &Hosted { teammate: hex(&w.dana.chain.root()), user: w.dana.user.clone(), name: "dana".into(), workspace: w.ws.clone(), instance: "work-api".into(), reach: Vec::new() }).unwrap();
+        teammates::host(&w.sessions, &session, &Hosted { teammate: hex(&w.dana.chain.root()), user: w.dana.user.clone(), name: "dana".into(), workspace: w.ws.clone(), instance: "work-api".into(), reach: Vec::new(), from: Vec::new() }).unwrap();
         let running = vec![(Turn { session: session.clone(), teammate: w.dana.chain.root(), name: "dana".into() }, w.dana.user.clone())];
         let stopped = std::cell::RefCell::new(Vec::new());
         let interrupt = |s: &str| stopped.borrow_mut().push(s.to_string());
@@ -2092,7 +2092,6 @@ mod cl07 {
         };
         let holder = d.api.holder_for(&w.ws, &w.dana.user);
         lease(&w.dana.devices[0].api, "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a01", &w.dana.devices[0].device).unwrap();
-        lease(&holder, "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a02", &d.device).expect("within her limit: one machine of hers so far");
         lease(&w.dana.devices[1].api, "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a03", &w.dana.devices[1].device).unwrap();
         let over = lease(&holder, "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a04", &d.device).unwrap_err();
         assert_eq!((over.status, over.code()), (402, "sync_machine_limit".to_string()), "{over:?}");
@@ -2100,6 +2099,74 @@ mod cl07 {
         lease(&d.api, "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a05", &d.device).expect("the host's own session");
         // Placement's skip line for it, as R-CLU-20 words it.
         assert_eq!(lines::over_limit("desk", 2), "desk is over your 2-machine limit — skipped. More machines: gruntas billing");
+    }
+
+    /// The delegator's machine limit and 30-day set, read from the
+    /// registry's key self-check, drive placement (D17, R-CLU-18,
+    /// R-CLU-23): a teammate's machine new to the set is picked under the
+    /// limit and says it now counts; over it, automatic and cluster
+    /// placement skip it with the reason, and only a machine named by
+    /// `--on` is still sent to, for the registry's lease to refuse; one
+    /// already in the set is preferred, says nothing, and is never over.
+    #[test]
+    fn fu1_placement_skips_a_teammates_machine_over_the_delegators_limit_and_says_a_new_one_counts() {
+        let w = world("limit", "free");
+        w.publish_desk(|_| {});
+        let d = &w.maya.devices[0];
+        let desk = d.device.id().to_string();
+        let said = w.dana.devices[0].api.verify_key().unwrap().machine_limit.expect("the stand-in says the limit");
+        assert_eq!((said.limit, said.counted.len()), (Some(2), 0), "Free's 2, nothing hosted yet");
+
+        // Under the limit, new to the set: picked, and it now counts.
+        let (_, all, choice) = w.place(0, None, true);
+        let Pick::There(at) = choice.unwrap().picks[0] else { panic!("not placed on the desk") };
+        let tm = all[at].teammate.as_ref().unwrap();
+        assert!(!tm.counted);
+        assert_eq!(lines::counts("desk", Some(2), tm.counted).as_deref(), Some("desk now counts as one of your 2 machines for 30 days."));
+
+        // Her laptop and rig host: two of two.
+        let wrapped = format!("01{}", "ab".repeat(73));
+        let lease = |api: &Client, id: &str, device: &DeviceKey| {
+            api.put_sync_session(id, &wrapped, None, None, None).unwrap();
+            api.acquire_lease(id, &device.id().to_string(), 60, "development")
+        };
+        lease(&w.dana.devices[0].api, "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4b01", &w.dana.devices[0].device).unwrap();
+        lease(&w.dana.devices[1].api, "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4b02", &w.dana.devices[1].device).unwrap();
+        let said = w.dana.devices[0].api.verify_key().unwrap().machine_limit.unwrap();
+        assert_eq!(said.counted.len(), 2);
+        assert!(!said.counts(&desk));
+        // Maya's own set is hers: Dana's machines are not in it.
+        assert!(d.api.verify_key().unwrap().machine_limit.unwrap().counted.is_empty());
+
+        // Over the limit: unpinned, the desk is skipped and it runs here.
+        let (_, _, choice) = w.place(0, None, true);
+        assert_eq!(choice.unwrap().picks, vec![Pick::Here], "skipped, on to this machine");
+        // Pinned to the cluster with this machine busy: refused, saying why.
+        let pin = HostPin::parse("cluster:default").unwrap();
+        let (_, _, choice) = w.place(0, Some(&pin), true);
+        assert_eq!(choice.unwrap_err(), format!("{}\n- desk is over your 2-machine limit — skipped. More machines: gruntas billing", lines::full_and_busy("default")));
+        // Named by --on: sent, and the registry's lease refuses it.
+        let (_, all, choice) = w.place(0, Some(&HostPin::Machine("desk".into())), true);
+        assert_eq!(choice.unwrap().picks, vec![Pick::There(all.iter().position(|c| c.announcement.device == desk).unwrap())]);
+        let holder = d.api.holder_for(&w.ws, &w.dana.user);
+        let over = lease(&holder, "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4b03", &d.device).unwrap_err();
+        assert_eq!((over.status, over.code()), (402, "sync_machine_limit".to_string()), "{over:?}");
+
+        // In a fresh world, the desk hosts for Dana first: it is in her
+        // set, preferred, never over, and says nothing more.
+        drop(w);
+        let w = world("limit-counted", "free");
+        w.publish_desk(|_| {});
+        let d = &w.maya.devices[0];
+        let holder = d.api.holder_for(&w.ws, &w.dana.user);
+        lease(&holder, "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4b04", &d.device).unwrap();
+        lease(&w.dana.devices[0].api, "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4b05", &w.dana.devices[0].device).unwrap();
+        assert!(w.dana.devices[0].api.verify_key().unwrap().machine_limit.unwrap().counts(&d.device.id().to_string()));
+        let (_, all, choice) = w.place(0, None, true);
+        let Pick::There(at) = choice.unwrap().picks[0] else { panic!("not placed on the desk") };
+        let tm = all[at].teammate.as_ref().unwrap();
+        assert!(tm.counted, "in her 30-day set");
+        assert_eq!(lines::counts("desk", Some(2), tm.counted), None, "already counted: nothing to say");
     }
 
     /// Readers' verdict on what the stand-in serves now: Maya's two
@@ -2182,7 +2249,7 @@ mod cl07 {
         let before = w.desk_list().unwrap();
         // Dana's turn runs on the desk.
         let session = "00000001-0000-7000-8000-000000000000".to_string();
-        teammates::host(&w.sessions, &session, &Hosted { teammate: hex(&w.dana.chain.root()), user: w.dana.user.clone(), name: "dana".into(), workspace: w.ws.clone(), instance: "work-api".into(), reach: Vec::new() }).unwrap();
+        teammates::host(&w.sessions, &session, &Hosted { teammate: hex(&w.dana.chain.root()), user: w.dana.user.clone(), name: "dana".into(), workspace: w.ws.clone(), instance: "work-api".into(), reach: Vec::new(), from: Vec::new() }).unwrap();
         let running = vec![(Turn { session: session.clone(), teammate: w.dana.chain.root(), name: "dana".into() }, w.dana.user.clone())];
         let stopped = std::cell::RefCell::new(Vec::new());
         let interrupt = |s: &str| stopped.borrow_mut().push(s.to_string());

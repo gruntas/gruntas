@@ -1,0 +1,427 @@
+{
+  "about": "The artifact-revisions spec's registry wire shapes (R-REV-10, R-REV-11, R-REV-13 to R-REV-16, R-REV-19), which the registry copies through cli.pin and gruntas-devregistry serves (its tests/revisions.rs holds each response's shape to these). Values in <angle brackets> and slugs, times and URLs are examples; keys, codes, statuses and nesting are the contract. The ledger shown is revision_ledger_corpus.json's chain_of_five_one_tombstone, verifiable under `ledger_keys`. An artifact in no chain has no `revision` key; `GET /revisions` answers it as a chain of one.",
+  "declare_revision": {
+    "rule": "POST /v1/artifacts with `revises`, the chain's head, and an optional one-line `note`; the response is the usual declare, pending. A revision takes its chain's visibility: leave `visibility` out.",
+    "request": {
+      "method": "POST",
+      "path": "/v1/artifacts",
+      "body": {
+        "artifact": {
+          "filename": "chart.txt",
+          "content_type": "text/plain",
+          "byte_size": 26,
+          "checksum": "<sha-256 hex>",
+          "revises": "art_000000000000000000000004",
+          "note": "Fix the legend colours"
+        }
+      }
+    },
+    "response": {
+      "status": 201,
+      "body_is": "the declare response every artifact gets (slug, state pending, upload, …), with no `revision` until finalize"
+    }
+  },
+  "finalize_revision": {
+    "rule": "PUT /v1/artifacts/:slug/finalization re-checks the head under the chain's lock; the ready artifact reads with its `revision`.",
+    "request": {
+      "method": "PUT",
+      "path": "/v1/artifacts/art_000000000000000000000005/finalization"
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "slug": "art_000000000000000000000005",
+        "state": "ready",
+        "filename": "chart.txt",
+        "content_type": "text/plain",
+        "byte_size": 26,
+        "width": null,
+        "height": null,
+        "checksum": "<sha-256 hex>",
+        "region": "weur",
+        "visibility": "public",
+        "run": null,
+        "url": "https://gruntas.com/a/art_000000000000000000000005",
+        "file_url": "https://gruntas.com/_storage/<key>",
+        "share_url": null,
+        "markdown": "<markdown>",
+        "paste": {
+          "destinations": {
+            "_default": "<paste for it>",
+            "asana": "<paste for it>",
+            "basecamp": "<paste for it>",
+            "github": "<paste for it>",
+            "gitlab": "<paste for it>",
+            "linear": "<paste for it>",
+            "notion": "<paste for it>",
+            "slack": "<paste for it>"
+          },
+          "markdown": "<markdown>",
+          "url": "https://gruntas.com/a/art_000000000000000000000005"
+        },
+        "expires_at": null,
+        "created_at": "2026-12-11T09:00:00Z",
+        "metadata": null,
+        "revision": {
+          "n": 5,
+          "of": 5,
+          "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+          "head": "art_000000000000000000000005",
+          "note": "Fix the legend, take 5",
+          "relations": {
+            "latest-version": "https://api.gruntas.com/v1/artifacts/art_000000000000000000000005",
+            "predecessor-version": "https://api.gruntas.com/v1/artifacts/art_000000000000000000000004",
+            "version-history": "https://api.gruntas.com/v1/artifacts/art_000000000000000000000005/revisions"
+          }
+        }
+      }
+    }
+  },
+  "artifact_read": {
+    "rule": "GET /v1/artifacts/:slug for an artifact in a chain carries `revision`: its n, its note, the chain's length (`of`), the chain id, the head's slug, and RFC 5829 relations as API URLs; predecessor-version is absent at n = 1, successor-version at the head.",
+    "request": {
+      "method": "GET",
+      "path": "/v1/artifacts/art_000000000000000000000002"
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "slug": "art_000000000000000000000002",
+        "state": "ready",
+        "filename": "chart.txt",
+        "content_type": "text/plain",
+        "byte_size": 26,
+        "width": null,
+        "height": null,
+        "checksum": "<sha-256 hex>",
+        "region": "weur",
+        "visibility": "public",
+        "run": null,
+        "url": "https://gruntas.com/a/art_000000000000000000000002",
+        "file_url": "https://gruntas.com/_storage/<key>",
+        "share_url": null,
+        "markdown": "<markdown>",
+        "paste": {
+          "destinations": {
+            "_default": "<paste for it>",
+            "asana": "<paste for it>",
+            "basecamp": "<paste for it>",
+            "github": "<paste for it>",
+            "gitlab": "<paste for it>",
+            "linear": "<paste for it>",
+            "notion": "<paste for it>",
+            "slack": "<paste for it>"
+          },
+          "markdown": "<markdown>",
+          "url": "https://gruntas.com/a/art_000000000000000000000002"
+        },
+        "expires_at": null,
+        "created_at": "2026-12-11T09:00:00Z",
+        "metadata": null,
+        "revision": {
+          "n": 2,
+          "of": 5,
+          "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+          "head": "art_000000000000000000000005",
+          "note": "Fix the legend, take 2",
+          "relations": {
+            "latest-version": "https://api.gruntas.com/v1/artifacts/art_000000000000000000000005",
+            "predecessor-version": "https://api.gruntas.com/v1/artifacts/art_000000000000000000000001",
+            "successor-version": "https://api.gruntas.com/v1/artifacts/art_000000000000000000000003",
+            "version-history": "https://api.gruntas.com/v1/artifacts/art_000000000000000000000002/revisions"
+          }
+        }
+      }
+    }
+  },
+  "revisions": {
+    "rule": "GET /v1/artifacts/:slug/revisions: the chain's ledger export (R-REV-6), to any reader who may read the slug. A tombstone keeps n, slug, entry, hash, signature, key_id and the fields, with deleted_at set and no note, metadata or url.",
+    "request": {
+      "method": "GET",
+      "path": "/v1/artifacts/art_000000000000000000000002/revisions"
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "format": "gruntas/revision-ledger/v1",
+        "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+        "visibility": "public",
+        "revisions": [
+          {
+            "n": 1,
+            "slug": "art_000000000000000000000001",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000010000000000000000000000000000000000000000000000000000000000000000a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c931291cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a000000006ab13bbc",
+            "hash": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "signature": "7f2647e1128e0e462d7ba8d906c1cafc45c4dda6454d9241b9f5b8afa395fe1cb0dc1c3ef14dfd479d6717a520eac4e8cab7da000266ef682648d29fbc84a60f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+            "sha256": "a008a6a88ca7ebf54edd8e350b807fe77366946a20c74e23eff39f8a40c93129",
+            "metadata_digest": "1cb3d3c151a7b419fb33a98818254104036b5517fabc69163f1effbc1d51c10a",
+            "created_at": 1790000060,
+            "deleted_at": null,
+            "note": "",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000001",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000001/chart.txt"
+          },
+          {
+            "n": 2,
+            "slug": "art_000000000000000000000002",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f3063306666656530633066666565306330666665653063300000000251f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7bf3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f708290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee000000006ab13bf8",
+            "hash": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "signature": "01a1eda40edb0900868f8875a40a458ed36c60d4ea0627c2740f937a54f639c3807331342d405cff01f51f7f5bd1814f9ddab506c6bc6a9e0b802f0a26ec4d0e",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "51f971fdc1a8f5c6d38ac58171ab4770cac792b21b970ec2da8b5f5acf794a7b",
+            "sha256": "f3440891e57c2b6cbedca388762d51e769fd0370b8223d8aef93876ba0c3b6f7",
+            "metadata_digest": "08290cdfe1e13e85f7a94664add730d390885e2901c9ffdfb4cde1d6f15f79ee",
+            "created_at": 1790000120,
+            "deleted_at": null,
+            "note": "Fix the legend, take 2",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000002",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000002",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000002/chart.txt"
+          },
+          {
+            "n": 3,
+            "slug": "art_000000000000000000000003",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f30633066666565306330666665653063306666656530633000000003a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd4920828a4a2bbeefe46e86bf47b63002988457a7c9c2b3cb61d621b2cf93fb6a9e5b5577001a493ced7d6a0f383dec94bc689fdf04eb0215e2445b056d1bf47f868ef000000006ab13c34",
+            "hash": "77b9830e319077ea3dc1dd120a42cee6b5147023ad1870f08f4a8e2bc0d8e93e",
+            "signature": "f46280dc0562e8f7f535fcfc7aa3fd673b84d3a210c714e2c5feb34ca7b60d0c33a11c4b8ed93b06d684d4d5ed75c862e371e57657892291a5abeefd95c63805",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "a6fedd2a619fe7bca8a7e383d9179046559da163f5f62d3a72b2c3879bd49208",
+            "sha256": "28a4a2bbeefe46e86bf47b63002988457a7c9c2b3cb61d621b2cf93fb6a9e5b5",
+            "metadata_digest": "577001a493ced7d6a0f383dec94bc689fdf04eb0215e2445b056d1bf47f868ef",
+            "created_at": 1790000180,
+            "deleted_at": "2026-12-11T09:00:00Z"
+          },
+          {
+            "n": 4,
+            "slug": "art_000000000000000000000004",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f3063306666656530633066666565306330666665653063300000000477b9830e319077ea3dc1dd120a42cee6b5147023ad1870f08f4a8e2bc0d8e93ee6a48292a07ac0b7f83cc69bc411e8b2f0ddd2657c8fdf87a011cc8be3aee1e57cfaeb58434ed01dbe0191a1d047fed30ee9dcb53981b66a93040b6e19a60961000000006ab13c70",
+            "hash": "7ab848babc87e1f6848b4564647410fca0420f7c840e5ce05b4433144debe7b4",
+            "signature": "df43fd579ed87a73215a807e16431fe51d6c77aa5a51ad46a47c46256fcb782ee81eaf2b0f91da4b5220c39c1ed267ceeedc05010a994e48e17ff50872dc920f",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "77b9830e319077ea3dc1dd120a42cee6b5147023ad1870f08f4a8e2bc0d8e93e",
+            "sha256": "e6a48292a07ac0b7f83cc69bc411e8b2f0ddd2657c8fdf87a011cc8be3aee1e5",
+            "metadata_digest": "7cfaeb58434ed01dbe0191a1d047fed30ee9dcb53981b66a93040b6e19a60961",
+            "created_at": 1790000240,
+            "deleted_at": null,
+            "note": "Fix the legend, take 4",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "run_000000000000000000000004",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000004",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000004/chart.txt"
+          },
+          {
+            "n": 5,
+            "slug": "art_000000000000000000000005",
+            "entry": "6772756e7461732f7265766973696f6e2f7631011c63686e5f306330666665653063306666656530633066666565306330000000057ab848babc87e1f6848b4564647410fca0420f7c840e5ce05b4433144debe7b4fbcd21ba4ff8bd6ecdd9b358280ceb0b663ed7168d1187f9e31534d692ebae65c08e2e895cb4714a47734c9f7c20187fcd2d568a78be3ec720b6fe19c3c215a0000000006ab13cac",
+            "hash": "db00c11f5c3e83d8f7f1e27b3e2d0ca5d5ec14af5d21f0a73d71eee55f628f20",
+            "signature": "919c94fb742017085fbb9bcd998d4a8e6fb11b81ed6c33c7d3ae70b9c78717e8ff6890c7b68ba05c5bffd0944fe5d305352e84494d3c9408205f88f7642fef0e",
+            "key_id": "lk_23553219d534818c",
+            "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+            "prev": "7ab848babc87e1f6848b4564647410fca0420f7c840e5ce05b4433144debe7b4",
+            "sha256": "fbcd21ba4ff8bd6ecdd9b358280ceb0b663ed7168d1187f9e31534d692ebae65",
+            "metadata_digest": "c08e2e895cb4714a47734c9f7c20187fcd2d568a78be3ec720b6fe19c3c215a0",
+            "created_at": 1790000300,
+            "deleted_at": null,
+            "note": "Fix the legend, take 5",
+            "metadata": {
+              "filename": "chart.txt",
+              "content_type": "text/plain",
+              "byte_size": 24,
+              "run": "",
+              "record": {
+                "agent": "claude-code",
+                "commit": "0000000000000000000000000000000000000005",
+                "model": "claude-opus-5-5"
+              }
+            },
+            "url": "https://gruntas.com/a/art_000000000000000000000005/chart.txt"
+          }
+        ]
+      }
+    }
+  },
+  "ledger_keys": {
+    "rule": "GET /v1/ledger_keys, keyless: every ledger public key by id; a new id is published before anything is signed under it (R-REV-16).",
+    "request": {
+      "method": "GET",
+      "path": "/v1/ledger_keys"
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "ledger_keys": [
+          {
+            "id": "lk_23553219d534818c",
+            "public_key": "e8da63a40ca687c87cfce05cb24a786c7e75cc49c70db5573f026f1c6a86ceaa"
+          }
+        ]
+      }
+    }
+  },
+  "restoration": {
+    "rule": "POST /v1/artifacts/:slug/restorations, no body: a new head whose bytes are a server-side copy of :slug's, noted `Restored v<n>`, ready at once; the same lock, limit and metering as a push (R-REV-19). Only the owning workspace.",
+    "request": {
+      "method": "POST",
+      "path": "/v1/artifacts/art_000000000000000000000002/restorations"
+    },
+    "response": {
+      "status": 201,
+      "body": {
+        "slug": "art_<new>",
+        "state": "ready",
+        "filename": "chart.txt",
+        "content_type": "text/plain",
+        "byte_size": 26,
+        "width": null,
+        "height": null,
+        "checksum": "<sha-256 hex>",
+        "region": "weur",
+        "visibility": "public",
+        "run": null,
+        "url": "https://gruntas.com/a/art_<new>",
+        "file_url": "https://gruntas.com/_storage/<key>",
+        "share_url": null,
+        "markdown": "<markdown>",
+        "paste": {
+          "destinations": {
+            "_default": "<paste for it>",
+            "asana": "<paste for it>",
+            "basecamp": "<paste for it>",
+            "github": "<paste for it>",
+            "gitlab": "<paste for it>",
+            "linear": "<paste for it>",
+            "notion": "<paste for it>",
+            "slack": "<paste for it>"
+          },
+          "markdown": "<markdown>",
+          "url": "https://gruntas.com/a/art_<new>"
+        },
+        "expires_at": null,
+        "created_at": "2026-12-11T09:00:00Z",
+        "metadata": null,
+        "revision": {
+          "n": 6,
+          "of": 6,
+          "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+          "head": "art_<new>",
+          "note": "Restored v2",
+          "relations": {
+            "latest-version": "https://api.gruntas.com/v1/artifacts/art_<new>",
+            "predecessor-version": "https://api.gruntas.com/v1/artifacts/art_000000000000000000000005",
+            "version-history": "https://api.gruntas.com/v1/artifacts/art_<new>/revisions"
+          }
+        }
+      }
+    }
+  },
+  "errors": [
+    {
+      "name": "revision_conflict",
+      "rule": "`revises` is not the head, at declare or at finalize (R-REV-11). details.head is the head's slug and n; the message says how to revise it.",
+      "response": {
+        "status": 409,
+        "body": {
+          "error": {
+            "code": "revision_conflict",
+            "message": "art_000000000000000000000002 is v2; the head is art_000000000000000000000005 (v5). Look at it, then push with --revises art_000000000000000000000005",
+            "details": {
+              "chain": "chn_0c0ffee0c0ffee0c0ffee0c0",
+              "head": {
+                "n": 5,
+                "slug": "art_000000000000000000000005"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "revision_forbidden",
+      "rule": "a keyless caller, or a key of another workspace, revising or restoring a public chain (R-REV-10). For a private or shared chain the same caller gets 404 not_found.",
+      "response": {
+        "status": 403,
+        "body": {
+          "error": {
+            "code": "revision_forbidden",
+            "message": "only an API key of the workspace that owns an artifact can revise it"
+          }
+        }
+      }
+    },
+    {
+      "name": "revision_needs_claim",
+      "rule": "revising an anonymous artifact not yet claimed (D7).",
+      "response": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "revision_needs_claim",
+            "message": "art_<anonymous> was pushed without a key — claim it first, then revise it"
+          }
+        }
+      }
+    },
+    {
+      "name": "revision_visibility",
+      "rule": "a declare naming a visibility other than its chain's (R-REV-13). details.visibility is the chain's.",
+      "response": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "revision_visibility",
+            "message": "a revision takes its chain's visibility (public); leave visibility out, or change the whole chain's",
+            "details": {
+              "visibility": "public"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "revision_limit",
+      "rule": "a chain at 1,000 revisions refuses another, by push or restore (R-REV-14).",
+      "response": {
+        "status": 422,
+        "body": {
+          "error": {
+            "code": "revision_limit",
+            "message": "chn_0c0ffee0c0ffee0c0ffee0c0 holds 1000 revisions, the most a chain holds"
+          }
+        }
+      }
+    }
+  ]
+}

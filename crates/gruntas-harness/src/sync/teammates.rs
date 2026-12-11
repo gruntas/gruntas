@@ -24,8 +24,8 @@
 //!
 //! **Hosting.** Admission is answered for real: every refusal reaches the
 //! teammate before anything starts. A request admitted is handed to the
-//! machine's `Start`, which runs it as a `run` is run (a fresh worktree of
-//! the trusted clone, the job applied, one turn) in a session at the
+//! machine's `Start`, which runs it as a `run` is run (the job applied in
+//! a fresh worktree, one turn) in a session at the
 //! grant's id, its `teammate.json` and `grant.json` written first. The
 //! bridge then publishes it as the teammate's (`bridged`): through the
 //! holder's calls (`Client::holder_for`), under the key, wrap and record
@@ -40,11 +40,19 @@
 //! **Sandbox** (the build decision on the spec's Risks, option a). A
 //! teammate's session is always fenced (`sandbox`): it runs in the
 //! launcher's sandbox — Codex's permissions profile, Claude Code's sandbox
-//! settings, failing closed where it can't — with gruntas's home hidden
-//! wherever it is and the owner's git credentials (`.gitconfig`,
-//! `.git-credentials`, git's and `gh`'s config, `.ssh`, `.netrc`, the ssh
-//! agent's socket) hidden too. So the task holds none of them: the
-//! teammate pushes from their own machine after collecting.
+//! settings, failing closed where it can't — as an allow list: gruntas's
+//! home wherever it is, the owner's whole home (git credentials, `.ssh`,
+//! the ssh agent's socket and all), the clone and the worktrees root each
+//! hidden whole, and only the task's own worktree and repository, and the
+//! home's toolchain where the backend can read it back read-only, read
+//! back inside them. So what is made in them after the turn starts is
+//! hidden too, and Claude Code's own file tools are held to the same list
+//! (`claude::fence_guard`). So the task holds none of them: the
+//! teammate pushes from their own machine after collecting. Its worktree is
+//! one of a repository of its own (`worktree::apart`), holding the job's
+//! base and snapshot and nothing else of the clone's — not the owner's
+//! unpushed commits, nor other jobs' commits and snapshots — and the clone
+//! itself is hidden wherever it is (`Hosted::from`).
 //!
 //! **Revocation.** `stop_due` is the machine's sweep, run on a timer: each
 //! person whose work it holds looked at again (`Revocations::observe`), and
@@ -88,6 +96,11 @@ pub struct Hosted {
     /// they have written to is not asked where it is.
     #[serde(default)]
     pub reach: Vec<std::path::PathBuf>,
+    /// What it is kept from wherever that is, in the home or not, but the
+    /// way to `reach`: the clone its repository was made from (`reach` of
+    /// it) and the worktrees root, other tasks' worktrees in it.
+    #[serde(default)]
+    pub from: Vec<std::path::PathBuf>,
 }
 
 impl Hosted {
@@ -109,7 +122,7 @@ pub fn hosted(sessions: &Path, session: &str) -> Option<Hosted> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         Err(_) => Vec::new(),
     };
-    Some(serde_json::from_slice(&bytes).unwrap_or_else(|_| Hosted { teammate: String::new(), user: String::new(), name: "a teammate".into(), workspace: String::new(), instance: String::new(), reach: Vec::new() }))
+    Some(serde_json::from_slice(&bytes).unwrap_or_else(|_| Hosted { teammate: String::new(), user: String::new(), name: "a teammate".into(), workspace: String::new(), instance: String::new(), reach: Vec::new(), from: Vec::new() }))
 }
 
 /// Writes `h` for `session`, all at once.
@@ -380,81 +393,106 @@ pub fn stop_due(m: &Machine<'_>, revocations: &mut Revocations, running: &[(Turn
     said
 }
 
-/// What a teammate's session is kept out of (option a): what every
-/// fenced session is (`launch::hidden`: gruntas's home wherever it is, and
-/// the daemon's runtime directory); the owner's whole `home` but the way to
-/// each of `keep` (its worktree, and the clone's git directory its commits
-/// need) — every other entry along that way hidden, so no other login,
-/// repository or teammate's worktree is in reach, the owner's git
-/// credentials named too in case `keep` leads through them; and the ssh
-/// agent's socket `env` names. The backend's own sandbox holds it to these
-/// (`TurnContext::fence`).
-pub fn sandbox(gruntas_home: &Path, home: Option<&Path>, env: &dyn Fn(&str) -> String, keep: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
-    let mut hidden = crate::launch::hidden(gruntas_home, env);
-    let mut more: Vec<std::path::PathBuf> = Vec::new();
+/// What a teammate's session reaches (option a), as an allow list: kept
+/// out of what every fenced session is (`launch::hidden`: gruntas's home
+/// wherever it is, and the daemon's runtime directory), the owner's whole
+/// `home`, each of `from` (the clone the job came through, and the
+/// worktrees root, where every task's worktree and repository is made)
+/// and the ssh agent's socket `env` names — each whole, so what is made
+/// in one after the turn starts (another task's worktree, a file in the
+/// home) is hidden as well — and inside them reading back only `keep`
+/// (its worktree and the git directories of the repository of its own it
+/// was made from, `worktree::apart`) and the toolchain the home holds
+/// (`TOOLCHAIN`). Each path as spelled and as it leads, where a link is on
+/// the way (`/home` → `/var/home`, macOS's `/var` → `/private/var`): a
+/// rule may be matched as either. The backend's own sandbox holds it to
+/// these (`TurnContext::fence`); its own process, which runs outside that,
+/// keeps its state where it always does.
+pub fn sandbox(gruntas_home: &Path, home: Option<&Path>, env: &dyn Fn(&str) -> String, keep: &[std::path::PathBuf], from: &[std::path::PathBuf]) -> crate::launch::Fence {
+    let mut roots: Vec<std::path::PathBuf> = crate::launch::hidden(gruntas_home, env);
     if let Some(h) = home {
-        let h = h.canonicalize().unwrap_or_else(|_| h.to_path_buf());
-        let keep: Vec<std::path::PathBuf> = keep.iter().map(|k| k.canonicalize().unwrap_or_else(|_| k.clone())).filter(|k| k.starts_with(&h)).collect();
-        if keep.is_empty() {
-            more.push(h.clone());
-        } else {
-            home_but(&h, &keep, &mut more);
-        }
-        more.extend(CREDENTIALS.iter().map(|c| h.join(c)));
+        roots.push(h.to_path_buf());
+        roots.extend(CREDENTIALS.iter().map(|c| h.join(c)));
     }
-    // In the clone's git directory, every other worktree's own directory.
-    // The rest git in the worktree reads and writes: its config is held to
-    // carrying no credential before a task starts (`config_credential`),
-    // and its objects are the clone's, shared.
-    for k in keep.iter().filter(|k| k.join("objects").is_dir()) {
-        for e in std::fs::read_dir(k.join("worktrees")).into_iter().flatten().flatten() {
-            if !keep.contains(&e.path()) {
-                more.push(e.path());
+    roots.extend(from.iter().cloned());
+    let agent = env("SSH_AUTH_SOCK");
+    if Path::new(&agent).is_absolute() {
+        roots.push(agent.into());
+    }
+    let open = spellings(keep, &roots);
+    // All of `keep` but its first, the worktree's top, are git directories
+    // (`reach`).
+    let gits = spellings(keep.get(1..).unwrap_or_default(), &roots);
+    // One inside another hidden one goes: the outer holds it, and Codex's
+    // sandbox can't hide a path inside one it already hid.
+    let hidden = spellings(&roots, &roots);
+    let hidden: Vec<std::path::PathBuf> = hidden.iter().filter(|h| !hidden.iter().any(|o| o != *h && h.starts_with(o))).cloned().collect();
+    // The toolchain in the home: none that is, or holds, something hidden
+    // but the home itself.
+    let tools: Vec<std::path::PathBuf> = home
+        .map(|h| TOOLCHAIN.iter().map(|t| h.join(t)).filter(|t| t.is_dir()).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| !roots.iter().any(|r| Some(r.as_path()) != home && (r.starts_with(t) || t.starts_with(r))))
+        .collect();
+    let tools = spellings(&tools, &roots);
+    crate::launch::Fence { hidden, open, gits, tools }
+}
+
+/// Each of `paths` as given and as it leads; and, under each of `roots`
+/// spelled through a link, as spelled through it too.
+fn spellings(paths: &[std::path::PathBuf], roots: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+    let mut out: Vec<std::path::PathBuf> = Vec::new();
+    let mut add = |p: std::path::PathBuf| {
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    };
+    for p in paths {
+        let real = p.canonicalize().unwrap_or_else(|_| p.clone());
+        add(p.clone());
+        add(real.clone());
+        for r in roots {
+            let r_real = r.canonicalize().unwrap_or_else(|_| r.clone());
+            if &r_real != r
+                && let Ok(rest) = real.strip_prefix(&r_real)
+            {
+                add(r.join(rest));
             }
         }
     }
-    // Each under the home as the owner spells it too, where that is a link
-    // (`/home` → `/var/home`): a rule may be matched as either.
-    if let Some(h) = home {
-        let canon = h.canonicalize().unwrap_or_else(|_| h.to_path_buf());
-        if canon != h {
-            let lexical: Vec<std::path::PathBuf> = more.iter().filter_map(|p| p.strip_prefix(&canon).ok().map(|r| h.join(r))).collect();
-            more.extend(lexical);
-        }
-    }
-    let agent = env("SSH_AUTH_SOCK");
-    if Path::new(&agent).is_absolute() {
-        more.push(agent.into());
-    }
-    for p in more.into_iter().flat_map(|p| [p.canonicalize().ok(), Some(p)]).flatten() {
-        if !hidden.contains(&p) {
-            hidden.push(p);
-        }
-    }
-    hidden
+    out
 }
 
-/// Every entry of `dir` that is not on the way to one of `keep`, nor one of
-/// them, into `out`; each directory on the way looked into in turn. A link
-/// is never followed: one on the way is hidden whole.
-fn home_but(dir: &Path, keep: &[std::path::PathBuf], out: &mut Vec<std::path::PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        out.push(dir.to_path_buf());
-        return;
-    };
-    for e in entries.flatten() {
-        let p = e.path();
-        if keep.contains(&p) {
-            continue;
-        }
-        let real_dir = e.file_type().is_ok_and(|t| t.is_dir());
-        if real_dir && keep.iter().any(|k| k.starts_with(&p)) {
-            home_but(&p, keep, out);
-        } else {
-            out.push(p);
-        }
-    }
-}
+/// Where a home keeps the toolchain a task builds and runs its code with,
+/// and nothing of the owner's logins: compilers, interpreters, version
+/// managers' installs and shims, and the packages they fetched — never
+/// `.cargo` whole (`credentials.toml`), nor a version manager's own
+/// config, which may hold secrets in its environment.
+const TOOLCHAIN: [&str; 22] = [
+    ".cargo/bin",
+    ".cargo/registry",
+    ".cargo/git",
+    ".rustup",
+    ".local/bin",
+    ".local/share/mise/installs",
+    ".local/share/mise/shims",
+    ".local/state/mise",
+    ".nvm/versions",
+    ".volta/bin",
+    ".volta/tools",
+    ".bun/bin",
+    ".deno/bin",
+    ".pyenv/versions",
+    ".pyenv/shims",
+    ".rbenv/versions",
+    ".rbenv/shims",
+    ".asdf/installs",
+    ".asdf/shims",
+    "go/bin",
+    "go/pkg/mod",
+    ".sdkman/candidates",
+];
 
 /// What a teammate's session at `cwd` must still reach: the top of its
 /// worktree, the git directory it shares with the clone it was made from,
@@ -472,34 +510,57 @@ pub fn reach(cwd: &Path) -> Vec<std::path::PathBuf> {
     keep
 }
 
-/// What in the repository config of the clone at `common` (its git
-/// directory, with `config.worktree` and every file they include) is, or
-/// leads to, a credential a teammate's task could carry off: an extra
-/// header (a CI checkout's bearer token), a login in a remote's web
-/// address, or a credential helper of the repository's own. That config
-/// stays readable to the task — git in its worktree reads it — so a clone
-/// holding one hosts no teammate. Read by git, never past a config it
-/// can't read (which counts as one).
-pub fn config_credential(common: &Path) -> Option<String> {
-    let mut found = None;
-    for file in ["config", "config.worktree"].map(|f| common.join(f)).into_iter().filter(|f| f.exists()) {
-        let out = gruntas_api::git::query(common).and_then(|mut g| g.args(["config", "--includes", "--null", "--list", "--file"]).arg(&file).env("GIT_CONFIG_NOSYSTEM", "1").output());
-        let values = match out {
-            Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
-            _ => return Some(format!("{} (unreadable)", file.display())),
-        };
-        found = values.split('\0').filter(|e| !e.is_empty()).find_map(|entry| {
-            let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
-            let key = key.to_ascii_lowercase();
-            let leaf = key.rsplit('.').next().unwrap_or(&key).to_string();
-            let login = ["http://", "https://"].iter().any(|s| value.to_ascii_lowercase().split(s).skip(1).any(|rest| rest.split('/').next().is_some_and(|host| host.contains('@'))));
-            (leaf == "extraheader" || (key.starts_with("credential.") && leaf == "helper") || login).then_some(leaf)
-        });
-        if found.is_some() {
-            break;
+/// Whether the teammate's task left its repository as gruntas can read it
+/// after the turn, unsandboxed (`handoff::pack_result`), without being led
+/// outside it: `reach` (top, repository, git directory, as `reach` read
+/// them when it was made) still what the worktree's `.git` file leads to;
+/// no link anywhere in its repository, whose objects a link could take from
+/// the owner's; and no alternates, grafts or replace refs, which would
+/// read the owner's objects or stand others in for the snapshot.
+pub fn untampered(reach: &[std::path::PathBuf]) -> Result<(), String> {
+    let [top, common, gitdir] = reach else { return Err("the task's repository is not recorded".into()) };
+    let bad = |what: &str| Err(format!("the task changed its repository's {what}, so gruntas does not read it"));
+    let canon = |p: &Path| p.canonicalize().ok();
+    let dot_git = top.join(".git");
+    if !std::fs::symlink_metadata(&dot_git).is_ok_and(|m| m.is_file()) {
+        return bad(".git");
+    }
+    let pointed = |file: &Path, key: &str, base: &Path| -> Option<std::path::PathBuf> {
+        let text = std::fs::read_to_string(file).ok()?;
+        let at = std::path::PathBuf::from(text.trim().strip_prefix(key).unwrap_or(text.trim()).trim());
+        canon(&if at.is_absolute() { at } else { base.join(at) })
+    };
+    if pointed(&dot_git, "gitdir:", top).as_ref() != canon(gitdir).as_ref() || canon(gitdir).is_none() {
+        return bad(".git file");
+    }
+    if pointed(&gitdir.join("commondir"), "", gitdir).as_ref() != canon(common).as_ref() {
+        return bad("commondir");
+    }
+    // A `commondir` in the repository itself would lead git run there
+    // (`worktree::drop_apart`) to another one, the owner's clone included.
+    for f in ["commondir", "objects/info/alternates", "objects/info/http-alternates", "info/grafts", "refs/replace"] {
+        if std::fs::symlink_metadata(common.join(f)).is_ok() {
+            return bad(f);
         }
     }
-    found
+    if std::fs::read_to_string(common.join("packed-refs")).is_ok_and(|r| r.contains("refs/replace/")) {
+        return bad("replace refs");
+    }
+    let mut dirs = vec![common.clone()];
+    while let Some(d) = dirs.pop() {
+        let entries = std::fs::read_dir(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+        for e in entries {
+            let e = e.map_err(|e| format!("{}: {e}", d.display()))?;
+            let t = e.file_type().map_err(|e| format!("{}: {e}", e))?;
+            if t.is_symlink() {
+                return bad(&format!("files ({} is a link)", e.path().display()));
+            }
+            if t.is_dir() {
+                dirs.push(e.path());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Where a home keeps git's credentials and the keys it pushes with.
@@ -673,56 +734,244 @@ pub fn turn_ended(home: &Path, sessions: &Path, session: &str, spend: &crate::bu
 mod tests {
     use super::*;
 
+    /// An owner's machine as a teammate's task finds it: a home with git
+    /// credentials, a toolchain and a clone in it, gruntas's home elsewhere,
+    /// the task's worktree and repository of its own in the worktrees root
+    /// and another task's beside them, and an owner's clone outside the home.
+    struct Machine {
+        root: std::path::PathBuf,
+        home: std::path::PathBuf,
+        gruntas: std::path::PathBuf,
+        wts: std::path::PathBuf,
+        worktree: std::path::PathBuf,
+        own: std::path::PathBuf,
+        clone: std::path::PathBuf,
+    }
+
+    impl Machine {
+        fn new(name: &str) -> Machine {
+            let root = std::env::temp_dir().join(format!("gruntas-teammate-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let home = root.join("home");
+            let wts = home.join(".local/share/gruntas/worktrees");
+            let m = Machine { gruntas: root.join("elsewhere/.gruntas"), worktree: wts.join("0123456789abcdef/app-1"), own: wts.join("apart/aa.git"), clone: root.join("srv/app"), wts, home, root };
+            for d in [&m.home.join(".ssh"), &m.gruntas, &m.worktree, &m.own.join("objects"), &m.own.join("worktrees/app-1"), &m.wts.join("fedcba9876543210/app-2"), &m.wts.join("apart/bb.git/objects"), &m.clone.join(".git/objects"), &m.home.join("code/app/.git/objects"), &m.home.join(".aws"), &m.home.join(".cargo/bin"), &m.home.join(".rustup/toolchains")] {
+                std::fs::create_dir_all(d).unwrap();
+            }
+            std::fs::write(m.home.join(".git-credentials"), "https://maya:token@github.com\n").unwrap();
+            std::fs::write(m.home.join(".cargo/credentials.toml"), "token = \"x\"\n").unwrap();
+            std::fs::write(m.own.join("config"), "[core]\n\tbare = true\n").unwrap();
+            std::fs::write(m.own.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+            std::fs::write(m.own.join("worktrees/app-1/HEAD"), "0000000000000000000000000000000000000000\n").unwrap();
+            std::fs::write(m.own.join("worktrees/app-1/commondir"), "../..\n").unwrap();
+            m
+        }
+
+        fn env(&self) -> impl Fn(&str) -> String + use<> {
+            let (user, agent) = (self.home.display().to_string(), self.root.join("agent.sock").display().to_string());
+            move |k: &str| match k {
+                "HOME" => user.clone(),
+                "SSH_AUTH_SOCK" => agent.clone(),
+                _ => String::new(),
+            }
+        }
+
+        fn fence(&self) -> crate::launch::Fence {
+            let keep = [self.worktree.clone(), self.own.clone(), self.own.join("worktrees/app-1")];
+            sandbox(&self.gruntas, Some(&self.home), &self.env(), &keep, &[self.clone.clone(), self.clone.join(".git"), self.wts.clone()])
+        }
+    }
+
+    impl Drop for Machine {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
     #[test]
-    fn a_teammates_session_is_kept_from_the_owners_git_credentials_and_the_gruntas_home() {
-        let root = std::env::temp_dir().join(format!("gruntas-teammate-sandbox-{}", std::process::id()));
-        let (home, gruntas) = (root.join("home"), root.join("elsewhere/.gruntas"));
-        for d in [&home.join(".ssh"), &gruntas] {
-            std::fs::create_dir_all(d).unwrap();
+    fn a_teammates_session_reaches_its_own_worktree_and_the_toolchain_and_nothing_else_of_the_owners() {
+        let m = Machine::new("sandbox");
+        let fence = m.fence();
+        let (home, wts) = (&m.home, &m.wts);
+        for h in [home.join(".gitconfig"), home.join(".git-credentials"), home.join(".ssh/id_ed25519"), home.join(".config/gh"), home.join(".gruntas"), m.gruntas.clone(), m.root.join("agent.sock"), home.join(".aws/credentials"), wts.join("fedcba9876543210/app-2/src"), wts.join("apart/bb.git/objects"), home.join("code/app/.git/objects/pack"), m.clone.join(".git/objects/pack"), m.clone.join("src"), home.join(".cargo/credentials.toml"), home.join(".cargo/config.toml")] {
+            assert!(!fence.reaches(&h), "{} is in reach: {fence:?}", h.display());
         }
-        std::fs::write(home.join(".git-credentials"), "https://maya:token@github.com\n").unwrap();
-        let agent = root.join("agent.sock").display().to_string();
-        let user = home.display().to_string();
-        let env = |k: &str| match k {
-            "HOME" => user.clone(),
-            "SSH_AUTH_SOCK" => agent.clone(),
-            _ => String::new(),
-        };
-        let worktree = home.join(".local/share/gruntas/worktrees/app-1");
-        let (other, clone_git, aws) = (home.join(".local/share/gruntas/worktrees/app-2"), home.join("code/app/.git"), home.join(".aws"));
-        let (mine, theirs) = (clone_git.join("worktrees/app-1"), clone_git.join("worktrees/app-2"));
-        for d in [&worktree, &other, &clone_git.join("objects"), &mine, &theirs, &home.join("code/app/src"), &aws, &home.join(".local/bin")] {
-            std::fs::create_dir_all(d).unwrap();
+        for seen in [m.worktree.join("src/main.rs"), m.own.join("objects"), m.own.join("worktrees/app-1/HEAD"), home.join(".cargo/bin/cargo"), home.join(".rustup/toolchains/stable"), std::path::PathBuf::from("/usr/bin/sh")] {
+            assert!(fence.reaches(&seen), "{} is not in reach: {fence:?}", seen.display());
         }
-        let hidden = sandbox(&gruntas, Some(&home), &env, &[worktree.clone(), clone_git.clone(), mine.clone()]);
-        let hides = |p: &std::path::Path| hidden.iter().any(|h| p.starts_with(h));
-        for h in [home.join(".gitconfig"), home.join(".git-credentials"), home.join(".ssh/id_ed25519"), home.join(".config/gh"), home.join(".gruntas"), gruntas.clone(), root.join("agent.sock"), aws.join("credentials"), other.join("src"), home.join("code/app/src"), home.join(".local/bin/tool"), theirs.join("index")] {
-            assert!(hides(&h), "{} is not hidden: {hidden:?}", h.display());
+        // What is made after the turn starts is hidden too: the fence holds
+        // the home and the worktrees root whole, and names nothing in them
+        // but what it reads back.
+        let (late, next) = (home.join("notes.txt"), wts.join("apart/cc.git"));
+        std::fs::write(&late, "made mid-turn").unwrap();
+        std::fs::create_dir_all(next.join("objects")).unwrap();
+        std::fs::create_dir_all(wts.join("9999999999999999/app-3")).unwrap();
+        for h in [late.clone(), next.join("objects"), wts.join("9999999999999999/app-3/src")] {
+            assert!(!fence.reaches(&h), "{} is in reach", h.display());
         }
-        for seen in [worktree.join("src/main.rs"), clone_git.join("objects"), mine.join("HEAD")] {
-            assert!(!hides(&seen), "{} is hidden", seen.display());
+        // A link in the worktree leads only where the task could go itself,
+        // its `..` taken either way.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&late, m.worktree.join("notes")).unwrap();
+            std::os::unix::fs::symlink(home, m.worktree.join("home")).unwrap();
+            for h in [m.worktree.join("notes"), m.worktree.join("home/.ssh"), m.worktree.join("home/new-file"), m.worktree.join("src/../home/.aws")] {
+                assert!(!fence.reaches(&h), "{} is in reach", h.display());
+            }
         }
-        // Each backend's own sandbox holds them: Claude Code's settings,
-        // failing closed, and Codex's profile.
-        let claude = crate::launch::claude_sandbox(&hidden);
+    }
+
+    #[test]
+    fn each_backends_sandbox_holds_the_allow_list() {
+        let m = Machine::new("backends");
+        let fence = m.fence();
+        // Claude Code: the home denied whole, the worktree and the toolchain
+        // read back; no `Read` rule that would win over the worktree's.
+        let claude = crate::launch::claude_fence(&fence);
         assert_eq!(claude["sandbox"]["failIfUnavailable"], true);
-        let creds = home.canonicalize().unwrap().join(".git-credentials").display().to_string();
-        assert!(claude["sandbox"]["filesystem"]["denyRead"].as_array().unwrap().iter().any(|p| p.as_str() == Some(&*creds)));
-        let launch = crate::claude::Launch { model: "m".into(), resume: None, effort: None, plan: false, disallowed: Vec::new(), mcp: Vec::new(), fence: Some(hidden.clone()), foreign: true };
+        let fs = &claude["sandbox"]["filesystem"];
+        let has = |v: &serde_json::Value, p: &std::path::Path| v.as_array().unwrap().iter().any(|x| x.as_str() == Some(&*p.display().to_string()));
+        assert!(has(&fs["denyRead"], &m.home) && has(&fs["allowRead"], &m.worktree) && has(&fs["allowRead"], &m.own) && has(&fs["allowRead"], &m.home.join(".cargo/bin")), "{claude}");
+        let rules: Vec<&str> = claude["permissions"]["deny"].as_array().unwrap().iter().filter_map(|r| r.as_str()).collect();
+        assert!(!rules.iter().any(|r| r.contains(&*format!("/{}/**", m.home.display()))), "{rules:?}");
+        // Claude Code's own check (its file tools, an `@` mention) still
+        // meets a rule for each entry there at launch off the way in.
+        for p in [m.home.join(".ssh"), m.home.join(".cargo/credentials.toml"), m.wts.join("fedcba9876543210"), m.wts.join("apart/bb.git")] {
+            assert!(rules.contains(&&*format!("Read(/{}/**)", p.display())), "{} has no rule: {rules:?}", p.display());
+        }
+        let launch = crate::claude::Launch { model: "m".into(), resume: None, effort: None, plan: false, disallowed: Vec::new(), mcp: Vec::new(), fence: Some(fence.clone()), foreign: true };
         let args = crate::claude::args(&launch, &[]);
         let settings: serde_json::Value = serde_json::from_str(&args[args.iter().position(|a| a == "--settings").unwrap() + 1]).unwrap();
-        assert!(settings["permissions"]["deny"].as_array().unwrap().iter().any(|p| p.as_str() == Some(&*format!("Read(/{creds})"))), "the file itself, not only what is under it");
-        assert!(crate::launch::codex_profile(&hidden, true).join(" ").contains(&format!("{}\"=\"none\"", gruntas.display())));
-        // A clone whose config holds a login hosts no teammate.
-        std::fs::write(clone_git.join("config"), "[remote \"origin\"]\n\turl = git@github.com:acme/app.git\n").unwrap();
-        assert_eq!(config_credential(&clone_git), None);
-        std::fs::write(clone_git.join("config"), "[remote \"origin\"]\n\turl = https://x-access-token:ghs_1@github.com/acme/app\n").unwrap();
-        assert_eq!(config_credential(&clone_git).as_deref(), Some("url"));
-        std::fs::write(clone_git.join("config"), "[credential]\n\thelper = store --file=/srv/creds\n").unwrap();
-        assert_eq!(config_credential(&clone_git).as_deref(), Some("helper"));
-        std::fs::write(clone_git.join("config"), "[http \"https://github.com/\"]\n\textraheader = AUTHORIZATION: basic eA==\n").unwrap();
-        assert_eq!(config_credential(&clone_git).as_deref(), Some("extraheader"));
-        let _ = std::fs::remove_dir_all(&root);
+        let gruntas = m.gruntas.display().to_string();
+        assert!(settings["permissions"]["deny"].as_array().unwrap().iter().any(|p| p.as_str() == Some(&*format!("Read(/{gruntas})"))), "the path itself, not only what is under it");
+        // Codex: each hidden path `none`; the repository re-opened as a path
+        // it writes, with everything in it read-only.
+        let profile = crate::launch::codex_fence(&fence, &m.worktree, true).join(" ");
+        for want in [format!("\"{}\"=\"none\"", m.home.display()), format!("\"{}\"=\"write\"", m.own.display()), format!("\"{}\"=\"read\"", m.own.join("config").display())] {
+            assert!(profile.contains(&want), "{want} not in {profile}");
+        }
+        assert!(!profile.contains(".cargo/bin"), "a toolchain Codex could only write stays hidden: {profile}");
+        assert!(!profile.contains(&format!("\"{}\"=\"read\"", m.worktree.join("build.sh").display())), "the project is written whole where the mode writes: {profile}");
+    }
+
+    #[test]
+    fn claudes_own_tools_are_held_to_the_allow_list() {
+        let m = Machine::new("guard");
+        let fence = m.fence();
+        // Claude's own tools, which run outside its sandbox, held to it by
+        // the fence guard.
+        let call = |tool: &str, args: serde_json::Value| crate::claude::fence_guard(&fence, &m.worktree, &serde_json::json!({"tool_name": tool, "tool_input": args}));
+        let denied = |v: serde_json::Value| v["hookSpecificOutput"]["permissionDecision"] == "deny";
+        std::fs::write(m.home.join("late.txt"), "made mid-turn").unwrap();
+        let cases: Vec<(bool, &str, serde_json::Value)> = vec![
+            (true, "Read", serde_json::json!({"file_path": m.home.join("late.txt")})),
+            (true, "Read", serde_json::json!({"file_path": "../../../../../.git-credentials"})),
+            (true, "Grep", serde_json::json!({"pattern": "token", "path": m.wts})),
+            (true, "Glob", serde_json::json!({"pattern": format!("{}/**/*.txt", m.home.display())})),
+            (false, "Edit", serde_json::json!({"file_path": "src/main.rs"})),
+            (false, "Grep", serde_json::json!({"pattern": "fn main"})),
+            (false, "Read", serde_json::json!({"file_path": m.home.join(".cargo/bin/cargo")})),
+            // A `~`, which Claude Code takes from the home; a glob climbing out;
+            // any tool that names a path, not only the file tools.
+            (true, "Read", serde_json::json!({"file_path": "~/.ssh/id_ed25519"})),
+            (true, "Glob", serde_json::json!({"pattern": "../../../../.ssh/*"})),
+            (true, "SomeNewTool", serde_json::json!({"path": m.home.join(".aws")})),
+            (true, "Glob", serde_json::json!({"pattern": "/hom?/*/.ssh/*"})),
+            (true, "Grep", serde_json::json!({"pattern": "x", "glob": "../../*"})),
+            // Blanks Claude Code trims before it looks the path up.
+            (true, "Grep", serde_json::json!({"pattern": "token", "path": format!(" {}", m.home.display())})),
+            (true, "Grep", serde_json::json!({"pattern": "token", "path": " ~/"})),
+            // A file another tool reads itself.
+            (true, "Workflow", serde_json::json!({"scriptPath": m.home.join("run.js")})),
+            // Nothing writes the repository's git directory gruntas's own git
+            // reads later, nor, through a tool it doesn't know, the toolchain.
+            (true, "Write", serde_json::json!({"file_path": m.own.join("config")})),
+            (true, "Write", serde_json::json!({"file_path": m.own.join("worktrees/app-1/commondir")})),
+            (true, "SomeNewTool", serde_json::json!({"path": m.home.join(".cargo/bin/cargo")})),
+            (false, "Read", serde_json::json!({"file_path": m.own.join("config")})),
+            (true, "Grep", serde_json::json!({"pattern": ".", "path": format!("\u{feff}{}", m.home.display())})),
+            (true, "LSP", serde_json::json!({"filePath": m.home.join(".ssh/id_ed25519")})),
+        ];
+        for (refused, tool, args) in cases {
+            assert_eq!(denied(call(tool, args.clone())), refused, "{tool} {args}");
+        }
+        // A worktree that looks like a git directory is still written.
+        std::fs::write(m.worktree.join("HEAD"), "").unwrap();
+        std::fs::create_dir_all(m.worktree.join("objects")).unwrap();
+        assert!(!denied(call("Write", serde_json::json!({"file_path": "src/new.rs"}))));
+        // The toolchain is read, never written.
+        assert!(denied(call("Write", serde_json::json!({"file_path": m.home.join(".cargo/bin/cargo")}))));
+        assert!(!denied(call("Write", serde_json::json!({"file_path": "src/new.rs"}))));
+        // A dangling link the task made leads where a write through it lands.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(m.home.join(".cargo/config.toml"), m.worktree.join("x")).unwrap();
+            assert!(denied(call("Write", serde_json::json!({"file_path": "x"}))));
+            assert!(denied(call("Read", serde_json::json!({"file_path": "x"}))));
+            // A relative path is taken from where Claude Code's shell is
+            // now (the hook's `cwd`, after a `cd` in the worktree), not
+            // from where the session started: a link there to the home is
+            // refused, though the same name at the top is not there at all.
+            let sub = m.worktree.join("sub");
+            std::fs::create_dir_all(&sub).unwrap();
+            std::os::unix::fs::symlink(m.home.join("late.txt"), sub.join("y")).unwrap();
+            let at = |cwd: &std::path::Path, tool: &str, args: serde_json::Value| crate::claude::fence_guard(&fence, &m.worktree, &serde_json::json!({"tool_name": tool, "tool_input": args, "cwd": cwd}));
+            assert!(!denied(call("Read", serde_json::json!({"file_path": "y"}))), "nothing at the top: the case below proves the cwd");
+            assert!(denied(at(&sub, "Read", serde_json::json!({"file_path": "y"}))));
+            assert!(denied(at(&sub, "Write", serde_json::json!({"file_path": "y"}))));
+            assert!(!denied(at(&sub, "Write", serde_json::json!({"file_path": "new.rs"}))));
+            // A shell outside the fence (it can't be, but the input says so):
+            // refused, whatever the path.
+            assert!(denied(at(&m.home, "Read", serde_json::json!({"file_path": "late.txt"}))));
+            assert!(denied(at(&m.home, "Grep", serde_json::json!({"pattern": "x"}))));
+            assert!(denied(at(std::path::Path::new("rel"), "Read", serde_json::json!({"file_path": "src/main.rs"}))));
+        }
+    }
+
+    /// The allow list as Codex's own sandbox holds it, end to end: run
+    /// where Codex is installed (`codex sandbox`, Linux), else skipped. A
+    /// file and a second task's repository made after the fence is drawn
+    /// are unreadable; the task still reads its repository and builds and
+    /// runs its code.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn codexs_sandbox_hides_what_is_made_mid_turn_and_runs_the_task() {
+        let m = Machine::new("codex");
+        // Codex's own config kept out of it: a home of its own.
+        let codex_home = m.root.join("codex-home");
+        std::fs::create_dir_all(&codex_home).unwrap();
+        let codex = || {
+            let mut c = std::process::Command::new("codex");
+            c.env("CODEX_HOME", &codex_home).arg("sandbox");
+            c
+        };
+        // Where Codex or its sandbox can't run here (not installed, no user
+        // namespaces), there is nothing to hold it to.
+        if !codex().args(["--", "true"]).output().is_ok_and(|o| o.status.success()) {
+            eprintln!("codex's sandbox does not run here: skipped");
+            return;
+        }
+        std::fs::write(m.worktree.join("build.sh"), "printf 'built\\n' > out.txt && cat out.txt\n").unwrap();
+        let fence = m.fence();
+        // Made mid-turn, after the fence was drawn.
+        std::fs::write(m.home.join("notes.txt"), "secret").unwrap();
+        let next = m.wts.join("apart/cc.git");
+        std::fs::create_dir_all(next.join("objects")).unwrap();
+        std::fs::write(next.join("config"), "theirs").unwrap();
+        let script = format!(
+            "sh build.sh; cat {cfg} >/dev/null && echo own-config; echo x >> {cfg} 2>/dev/null || echo config-read-only; cat {notes} 2>/dev/null || echo notes-hidden; cat {next} 2>/dev/null || echo next-hidden; ls -a {wts} {wts}/apart 2>&1",
+            cfg = m.own.join("config").display(),
+            notes = m.home.join("notes.txt").display(),
+            next = next.join("config").display(),
+            wts = m.wts.display()
+        );
+        let out = codex().args(crate::launch::codex_fence(&fence, &m.worktree, true)).args(["--", "sh", "-c", &script]).current_dir(&m.worktree).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        let lines: Vec<&str> = said.lines().collect();
+        assert_eq!(lines[..5], ["built", "own-config", "config-read-only", "notes-hidden", "next-hidden"], "{said}{}", String::from_utf8_lossy(&out.stderr));
+        // In the worktrees root, only the way to the task's own: no other
+        // task's, made before the turn or during it.
+        assert!(!said.contains("fedcba9876543210") && !said.contains("bb.git") && !said.contains("cc.git") && said.contains("aa.git"), "{said}");
     }
 
     #[test]
@@ -764,13 +1013,76 @@ mod tests {
         let root = std::env::temp_dir().join(format!("gruntas-teammate-hosted-{}", std::process::id()));
         let id = "00000001-0000-7000-8000-000000000000";
         assert!(hosted(&root, id).is_none());
-        let h = Hosted { teammate: "ab".repeat(32), user: "u".into(), name: "Dana".into(), workspace: "w".into(), instance: "work-api".into(), reach: Vec::new() };
+        let h = Hosted { teammate: "ab".repeat(32), user: "u".into(), name: "Dana".into(), workspace: "w".into(), instance: "work-api".into(), reach: Vec::new(), from: Vec::new() };
         host(&root, id, &h).unwrap();
         assert_eq!(hosted(&root, id), Some(h));
         // One that does not read is still a teammate's, whom no one reaches.
         std::fs::write(root.join(id).join(HOSTED), "not json").unwrap();
         assert_eq!(hosted(&root, id).and_then(|h| h.root()), None);
         assert!(hosted(&root, "../etc").is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A home whose `.local/share` is a link elsewhere (a dotfiles setup):
+    /// the worktree under it is read back, not denied with the link.
+    #[cfg(unix)]
+    #[test]
+    fn a_worktree_under_a_linked_directory_in_the_home_stays_readable() {
+        let root = std::env::temp_dir().join(format!("gruntas-teammate-linked-share-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, data) = (root.join("home"), root.join("data/share"));
+        std::fs::create_dir_all(home.join(".local")).unwrap();
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        std::fs::create_dir_all(data.join("gruntas/worktrees/0123/app-1")).unwrap();
+        std::os::unix::fs::symlink(&data, home.join(".local/share")).unwrap();
+        let wts = home.join(".local/share/gruntas/worktrees");
+        let keep = wts.join("0123/app-1").canonicalize().unwrap();
+        let fence = sandbox(&root.join(".gruntas"), Some(&home), &|_: &str| String::new(), std::slice::from_ref(&keep), std::slice::from_ref(&wts));
+        let rules = crate::launch::claude_fence(&fence)["permissions"]["deny"].to_string();
+        for spelled in [home.join(".local/share"), wts.clone(), wts.join("0123")] {
+            assert!(!rules.contains(&format!("\"Read(/{}/**)\"", spelled.display())), "{} denied: {rules}", spelled.display());
+        }
+        assert!(rules.contains(&format!("\"Read(/{}/**)\"", home.join(".ssh").display())), "{rules}");
+        assert!(fence.reaches(&wts.join("0123/app-1/src/main.rs")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A clone reached through a link (macOS's `/var` is `/private/var`) is
+    /// hidden as it is spelled and as it resolves, and the worktree read
+    /// back under both: a rule may match either.
+    #[cfg(unix)]
+    #[test]
+    fn a_clone_reached_through_a_link_is_hidden_and_the_worktree_read_back_under_both_spellings() {
+        // The temp directory resolved first (macOS's is under `/var`, itself
+        // a link), so the only link here is the one this test makes.
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!("gruntas-teammate-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (real, link) = (root.join("private/srv"), root.join("srv"));
+        std::fs::create_dir_all(real.join("app/.git/objects")).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let clone = link.join("app");
+        // The task's worktree, as `reach` reads it (resolved), in a
+        // worktrees root named through the link.
+        std::fs::create_dir_all(real.join("wts/0123/app-1")).unwrap();
+        let keep = real.canonicalize().unwrap().join("wts/0123/app-1");
+        let fence = sandbox(&root.join(".gruntas"), None, &|_: &str| String::new(), std::slice::from_ref(&keep), &[clone.clone(), clone.join(".git"), link.join("wts")]);
+        for p in [clone.join(".git/objects/pack"), real.join("app/.git/objects/pack"), clone.join("src"), link.join("wts/9999/app-2"), real.join("wts/9999/app-2")] {
+            assert!(fence.hidden.iter().any(|h| p.starts_with(h)), "{} is not hidden: {fence:?}", p.display());
+        }
+        for p in [keep.clone(), link.join("wts/0123/app-1")] {
+            assert!(fence.open.contains(&p), "{} is not read back: {fence:?}", p.display());
+        }
+        // Claude Code's own rules leave the worktree, reached through the
+        // link, alone.
+        let rules = crate::launch::claude_fence(&fence)["permissions"]["deny"].to_string();
+        assert!(!rules.contains(&format!("\"Read(/{}/**)\"", link.display())) && !rules.contains(&format!("\"Read(/{}/**)\"", link.join("wts").display())), "{rules}");
+        // Codex writes the project whole, whichever spelling the session's
+        // directory has.
+        std::fs::write(keep.join("main.rs"), "").unwrap();
+        for cwd in [keep.clone(), link.join("wts/0123/app-1")] {
+            let profile = crate::launch::codex_fence(&fence, &cwd, true).join(" ");
+            assert!(!profile.contains("main.rs"), "{profile}");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }
