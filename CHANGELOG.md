@@ -33,7 +33,7 @@ breaking changes may affect it without notice.
   and a task's result is read only from a repository it left as it was
   made. A clone whose git config holds a credential can now host
   teammates, since the task no longer reads that config; a partial clone
-  can't.
+  can't, and Git LFS files reach a teammate's task as their pointers.
 
 ## [2026.12.13] - 2026-12-10
 

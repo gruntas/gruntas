@@ -999,7 +999,7 @@ pub const APART: &str = "apart";
 /// templates (no hook), holding exactly the objects reachable from `tips`
 /// in `from`'s, copied as one pack — no alternates, no other ref, reflog or
 /// worktree of `from`'s — and its shallow boundary, when it has one. Git
-/// LFS's objects are read from `from`'s store when a checkout needs them.
+/// LFS's files stay pointers: their store is `from`'s, all of it.
 /// A partial clone, whose missing objects would be fetched into it, is
 /// refused. A worktree made from it (`create_at`) shares only these. It
 /// goes once no worktree of it and no ref is left (`drop_apart`). Blocking.
@@ -1021,8 +1021,12 @@ pub fn apart(from: &Path, root: &Path, tips: &[String]) -> Result<PathBuf, Error
     if shallow.is_file() {
         std::fs::copy(&shallow, at.join("shallow")).map_err(|e| gone(Error::Failed(format!("copy {}: {e}", shallow.display()))))?;
     }
+    // Git LFS's store is the clone's, which a pointer naming any object in
+    // it would read from: its files are left as their pointers instead.
     if common.join("lfs").is_dir() {
-        read(git(&at).map_err(gone)?.args(["config", "lfs.storage"]).arg(common.join("lfs")), "config").map_err(gone)?;
+        for (key, value) in [("filter.lfs.smudge", "git-lfs smudge --skip -- %f"), ("filter.lfs.process", "git-lfs filter-process --skip"), ("filter.lfs.required", "false")] {
+            read(git(&at).map_err(gone)?.args(["config", key, value]), "config").map_err(gone)?;
+        }
     }
     if tips.is_empty() {
         return at.canonicalize().map_err(|e| gone(Error::Failed(format!("{}: {e}", at.display()))));
