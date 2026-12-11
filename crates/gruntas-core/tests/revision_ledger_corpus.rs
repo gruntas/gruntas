@@ -62,7 +62,7 @@ fn metadata(n: u32) -> Metadata {
         filename: "chart.txt".into(),
         content_type: "text/plain".into(),
         byte_size: content(n).len() as u64,
-        run: if n % 2 == 0 {
+        run: if n.is_multiple_of(2) {
             format!("run_{n:024}")
         } else {
             String::new()

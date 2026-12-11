@@ -15,7 +15,7 @@ fn nullable(v: i64) -> Json {
 }
 
 pub fn serialize_artifact(s: &Store, a: &Artifact) -> Json {
-    Json::map([
+    let out = Json::map([
         ("slug", Json::str(&a.slug)),
         ("state", Json::str(a.state)),
         ("filename", Json::str(&a.filename)),
@@ -37,7 +37,16 @@ pub fn serialize_artifact(s: &Store, a: &Artifact) -> Json {
         ("expires_at", Json::opt(a.expires_at.map(rfc3339_nano))),
         ("created_at", Json::str(&a.created_at)),
         ("metadata", a.metadata.as_deref().map_or(Json::Null, |m| Json::Raw(encode::compact(m)))),
-    ])
+    ]);
+    // Only an artifact in a chain says where it stands in it: one never
+    // revised reads as it did before revisions.
+    match (out, crate::revisions::serialize_revision(s, a)) {
+        (Json::Obj(mut m), Some(r)) => {
+            m.push(("revision".to_owned(), r));
+            Json::map_of(m)
+        }
+        (out, _) => out,
+    }
 }
 
 /// The run nested in an artifact, so a reader learns what produced it without
