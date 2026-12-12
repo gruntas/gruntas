@@ -233,7 +233,11 @@ impl Server<'_> {
                     "error": rpc_error(-32600, "the message is JSON but not a Request object"),
                 })),
                 Ok(req) => {
-                    let result = self.dispatch(&req);
+                    // A tool that waits says how it goes meanwhile:
+                    // notifications written as they come, before its answer.
+                    let result = self.dispatch(&req, &mut |note| {
+                        let _ = writeln!(out, "{note}").and_then(|()| out.flush());
+                    });
                     req.id.filter(|id| !id.is_null()).map(|id| match result {
                         Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
                         Err(error) => json!({ "jsonrpc": "2.0", "id": id, "error": error }),
@@ -248,7 +252,7 @@ impl Server<'_> {
         Ok(())
     }
 
-    fn dispatch(&self, req: &Request) -> Result<Value, Value> {
+    fn dispatch(&self, req: &Request, notify: &mut dyn FnMut(Value)) -> Result<Value, Value> {
         match req.method.as_str() {
             "initialize" => {
                 let requested = req.params.as_ref().and_then(|p| p.get("protocolVersion")).and_then(Value::as_str).unwrap_or_default();
@@ -267,12 +271,12 @@ impl Server<'_> {
             "notifications/initialized" => Ok(Value::Null),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": tool_schemas() })),
-            "tools/call" => self.call(req.params.as_ref()),
+            "tools/call" => self.call(req.params.as_ref(), notify),
             other => Err(rpc_error(-32601, &format!("unknown method {other}"))),
         }
     }
 
-    fn call(&self, params: Option<&Value>) -> Result<Value, Value> {
+    fn call(&self, params: Option<&Value>, notify: &mut dyn FnMut(Value)) -> Result<Value, Value> {
         let name = params.and_then(|p| p.get("name")).and_then(Value::as_str).ok_or_else(|| rpc_error(-32602, "tools/call needs a name and arguments"))?;
         let args = params.and_then(|p| p.get("arguments")).cloned().unwrap_or(Value::Null);
         let outcome = match name {
@@ -286,7 +290,7 @@ impl Server<'_> {
             #[cfg(all(feature = "harness", unix))]
             "gruntas_delegate" => delegate(&args),
             #[cfg(all(feature = "harness", unix))]
-            "gruntas_collect" => collect(&args),
+            "gruntas_collect" => collect(&args, progress_sink(params, notify).as_mut().map(|s| s as &mut dyn FnMut(f64, u64, String))),
             #[cfg(all(feature = "harness", unix))]
             "gruntas_machines" => machines(),
             #[cfg(all(feature = "harness", unix))]
@@ -426,6 +430,17 @@ fn workspace_reason(e: &Error) -> String {
 }
 
 type Outcome = Result<(String, Value), Error>;
+
+/// Where a long tool call says how it goes, when its request asked to be
+/// told (`_meta.progressToken`): each `(done, total, message)` becomes an
+/// MCP `notifications/progress` for that token. None when it did not ask.
+#[cfg_attr(not(all(feature = "harness", unix)), allow(dead_code))]
+fn progress_sink<'a>(params: Option<&Value>, notify: &'a mut dyn FnMut(Value)) -> Option<impl FnMut(f64, u64, String) + 'a> {
+    let token = params?.get("_meta")?.get("progressToken").filter(|t| t.is_string() || t.is_number())?.clone();
+    Some(move |done: f64, total: u64, message: String| {
+        notify(json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": { "progressToken": token, "progress": done, "total": total, "message": message } }));
+    })
+}
 
 /// Arguments in the shape a tool's schema names, and nothing else: an
 /// unexpected field is a misunderstanding, not something to drop silently.
@@ -824,12 +839,18 @@ fn render_push(artifacts: &[Artifact], run: Option<&Run>, notes: &[String]) -> (
 mod delegation {
     use super::*;
     use gruntas_harness::sync::placement::{Failure, Handle, HostPin, Progress};
-    use std::time::Duration;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
 
     /// How long gruntas_collect waits when it is not told, and the most it
-    /// will: under what an MCP client gives one call.
-    const WAIT: u64 = 300;
-    const WAIT_MOST: u64 = 600;
+    /// will: under the 1800 s Claude Code gives one tool call.
+    const WAIT: u64 = 540;
+    const WAIT_MOST: u64 = 1500;
+    /// How often a wait says how it goes, to a caller that asked.
+    const PROGRESS_EVERY: Duration = Duration::from_secs(30);
+    /// The tasks this connection delegated, oldest first, with when.
+    static DELEGATED: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
+    const DELEGATED_KEPT: usize = 256;
 
     #[derive(Deserialize, Default)]
     #[serde(default)]
@@ -870,16 +891,77 @@ mod delegation {
         let description: String = a.task.trim().lines().next().unwrap_or_default().chars().take(80).collect();
         let spec = gruntas_harness::sync::placement::TaskSpec { description, prompt: a.task, cwd, host, model, budget: Default::default(), permission_mode: None, store: None, sending_session: std::env::var("GRUNTAS_SESSION").ok().filter(|s| gruntas_harness::log::valid_id(s)), strict: false };
         let h = placer.start(spec, gruntas_harness::sync::placement::Here::Worktree);
+        {
+            let mut started = DELEGATED.lock().unwrap_or_else(|e| e.into_inner());
+            if started.len() >= DELEGATED_KEPT {
+                started.remove(0);
+            }
+            started.push((h.id.clone(), Instant::now()));
+        }
         Ok((format!("Started task {}. It is being placed on a machine with room; call gruntas_collect with this task_id to wait for it. Its changes land in this working tree when it finishes.", h.id), json!({ "task_id": h.id })))
     }
 
-    pub fn collect(args: &Value) -> Outcome {
+    /// How long a collect waits: `WAIT` untold, never more than `WAIT_MOST`.
+    fn how_long(asked: Option<u64>) -> Duration {
+        Duration::from_secs(asked.unwrap_or(WAIT).min(WAIT_MOST))
+    }
+
+    /// `0m40s`, `4m12s`.
+    fn minutes(d: Duration) -> String {
+        let s = d.as_secs();
+        format!("{}m{:02}s", s / 60, s % 60)
+    }
+
+    /// Up to `most` for the task, `wait`ed on a slice of `every` at a
+    /// time; after each slice it is still going, `tick` is told how long
+    /// this has waited and where the task is.
+    fn waiting(most: Duration, every: Duration, mut wait: impl FnMut(Duration) -> Result<Progress, Failure>, mut tick: impl FnMut(Duration, &Progress)) -> Result<Progress, Failure> {
+        let start = Instant::now();
+        loop {
+            let left = most.saturating_sub(start.elapsed());
+            let p = wait(left.min(every))?;
+            // Done, or placed here: nothing more comes of waiting.
+            if matches!(p, Progress::Done(_) | Progress::Here { .. }) || start.elapsed() >= most {
+                return Ok(p);
+            }
+            tick(start.elapsed(), &p);
+        }
+    }
+
+    /// The newest task this connection delegated that has not finished,
+    /// for a collect that names none.
+    fn newest_unfinished(started: &[(String, Instant)], unfinished: impl Fn(&str) -> bool) -> Option<String> {
+        started.iter().rev().map(|(id, _)| id).find(|id| unfinished(id)).cloned()
+    }
+
+    pub fn collect(args: &Value, mut progress: Option<&mut dyn FnMut(f64, u64, String)>) -> Outcome {
         let a: CollectArgs = arguments(args, "gruntas_collect takes a task_id, and optionally wait_seconds")?;
-        let h = handle(a.task_id.trim())?;
+        let none_running = || fail("bad_arguments", "gruntas_collect needs a task_id: no task delegated from this connection is still running. Pass the task_id gruntas_delegate returned.");
+        let (id, picked) = match a.task_id.trim() {
+            "" => {
+                let placer = crate::cli::placer().ok_or_else(none_running)?;
+                let started = DELEGATED.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let unfinished = |id: &str| handle(id).is_ok_and(|h| matches!(placer.wait(&h, Duration::ZERO), Ok(Progress::Placing | Progress::Running { .. })));
+                (newest_unfinished(&started, unfinished).ok_or_else(none_running)?, true)
+            }
+            id => (id.to_string(), false),
+        };
+        let h = handle(&id)?;
         let unknown = || fail("unknown_task", Failure::Unknown(h.id.clone()).to_string() + " Tasks live in the gruntas-mcp process that started them, so a restart forgets them (the child keeps running on its machine, and its work stays in that machine's worktree).");
         let placer = crate::cli::placer().ok_or_else(unknown)?;
-        let most = Duration::from_secs(a.wait_seconds.unwrap_or(WAIT).min(WAIT_MOST));
-        let progress = placer.wait(&h, most).map_err(|f| match f {
+        let most = how_long(a.wait_seconds);
+        let since = DELEGATED.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(i, _)| *i == h.id).map(|(_, at)| *at);
+        let begun = Instant::now();
+        let tick = |waited: Duration, p: &Progress| {
+            let Some(say) = progress.as_mut() else { return };
+            let age = minutes(since.unwrap_or(begun).elapsed());
+            let message = match p {
+                Progress::Running { machine, .. } => format!("running on {}, {age}", machine.chars().filter(|c| !c.is_control()).collect::<String>()),
+                _ => format!("being placed, {age}"),
+            };
+            say(waited.as_millis() as f64 / 1000.0, most.as_secs(), message);
+        };
+        let progress = waiting(most, PROGRESS_EVERY, |slice| placer.wait(&h, slice), tick).map_err(|f| match f {
             Failure::Unknown(_) => unknown(),
             f => fail("task_failed", f.to_string()),
         })?;
@@ -889,7 +971,8 @@ mod delegation {
         let whose = owner.as_deref().unwrap_or("you");
         // A teammate's machine new to the person's 30-day set (R-CLU-23).
         let notice = placer.notice(&h).map(|n| format!("\n{}", n.chars().filter(|c| !c.is_control()).collect::<String>())).unwrap_or_default();
-        match progress {
+        let lead = if picked { format!("No task_id given: waited for task {}, the newest you delegated that had not finished.\n", h.id) } else { String::new() };
+        let answer: Outcome = match progress {
             Progress::Done(o) => {
                 let mut text = gruntas_harness::sync::placement::told(&o);
                 if let Some((teammate, cluster)) = &placed {
@@ -903,7 +986,8 @@ mod delegation {
             }
             Progress::Running { machine, why, .. } => Ok((format!("Task {} is still running on {machine} ({why}). Call gruntas_collect again to keep waiting.{notice}", h.id), json!({ "status": "running", "task_id": h.id, "machine": machine, "owner": whose }))),
             Progress::Placing | Progress::Here { .. } => Ok((format!("Task {} is still running: it is still being placed. Call gruntas_collect again to keep waiting.{notice}", h.id), json!({ "status": "running", "task_id": h.id }))),
-        }
+        };
+        answer.map(|(text, data)| (lead + &text, data))
     }
 
     pub fn machines() -> Outcome {
@@ -921,6 +1005,53 @@ mod delegation {
         };
         let data = crate::cli::clusters(cluster.as_deref()).map_err(|why| fail("clusters_unavailable", why))?;
         Ok((serde_json::to_string_pretty(&data).unwrap_or_default(), data))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// FL04: 540 s untold, 1500 taken, more clamped to 1500.
+        #[test]
+        fn fl04_collect_waits_540_untold_and_1500_at_most() {
+            assert_eq!(how_long(None), Duration::from_secs(540));
+            assert_eq!(how_long(Some(1500)), Duration::from_secs(1500));
+            assert_eq!(how_long(Some(1501)), Duration::from_secs(1500));
+            assert_eq!(how_long(Some(0)), Duration::ZERO);
+        }
+
+        /// FL04: a long wait is told how it goes after every slice the task
+        /// is still going, and not after the last; a task placed here or finished ends it.
+        #[test]
+        fn fl04_a_long_wait_ticks_each_slice_and_stops_when_done() {
+            let running = || Progress::Running { machine: "mac-mini".into(), child: "c".into(), why: "w".into() };
+            let mut ticks = Vec::new();
+            let p = waiting(Duration::from_millis(50), Duration::from_millis(10), |s| { std::thread::sleep(s); Ok(running()) }, |waited, _| ticks.push(waited)).unwrap();
+            assert_eq!(p, running());
+            assert!((3..=5).contains(&ticks.len()), "{ticks:?}");
+            assert!(ticks.windows(2).all(|w| w[0] < w[1]), "{ticks:?}");
+            let mut ticks = 0;
+            let mut calls = 0;
+            let p = waiting(Duration::from_secs(60), Duration::from_millis(1), |_| { calls += 1; Ok(if calls < 3 { Progress::Placing } else { Progress::Here { why: "here".into() } }) }, |_, _| ticks += 1).unwrap();
+            assert!(matches!(p, Progress::Here { .. }));
+            assert_eq!((calls, ticks), (3, 2));
+            // 0 only asks where it is.
+            let mut asked = Vec::new();
+            waiting(Duration::ZERO, PROGRESS_EVERY, |s| { asked.push(s); Ok(Progress::Placing) }, |_, _| panic!("no tick")).unwrap();
+            assert_eq!(asked, [Duration::ZERO]);
+        }
+
+        /// FL04: without a task_id, the newest delegated task still going.
+        #[test]
+        fn fl04_collect_without_a_task_id_picks_the_newest_unfinished() {
+            let now = Instant::now();
+            let started = vec![("a".to_string(), now), ("b".to_string(), now), ("c".to_string(), now)];
+            assert_eq!(newest_unfinished(&started, |id| id != "c").as_deref(), Some("b"));
+            assert_eq!(newest_unfinished(&started, |_| true).as_deref(), Some("c"));
+            assert_eq!(newest_unfinished(&started, |_| false), None);
+            assert_eq!(newest_unfinished(&[], |_| true), None);
+            assert_eq!(minutes(Duration::from_secs(252)), "4m12s");
+        }
     }
 }
 #[cfg(all(feature = "harness", unix))]
@@ -1386,10 +1517,10 @@ fn delegation_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "gruntas_collect",
-            "description": "Wait for a task started with gruntas_delegate. Returns its summary once it has finished, with the changes applied to this working tree (or kept in a named worktree on a conflict), the approvals a task on another machine was denied, its token usage and the machine it ran on. If it has not finished when the wait is over, it says the task is still running, and you call gruntas_collect again with the same task_id. A task still being placed reads as still running too. A task that failed says why and on which machine.",
-            "inputSchema": { "type": "object", "required": ["task_id"], "properties": {
-                "task_id": { "type": "string", "description": "The task_id gruntas_delegate returned." },
-                "wait_seconds": { "type": "integer", "minimum": 0, "maximum": 600, "description": "How long to wait for it, at most (default 300, the most 600). Pass less if your client gives a tool call less time. 0 only asks where it is." }
+            "description": "Wait for a task started with gruntas_delegate. Returns its summary once it has finished, with the changes applied to this working tree (or kept in a named worktree on a conflict), the approvals a task on another machine was denied, its token usage and the machine it ran on. If it has not finished when the wait is over, it says the task is still running, and you call gruntas_collect again with the same task_id. A task still being placed reads as still running too. A task that failed says why and on which machine. It waits 540 s unless told otherwise and 1500 s at most, under the 1800 s Claude Code gives a tool call, so pass less in wait_seconds if your client gives less; a request with a progressToken is sent progress about every 30 s meanwhile. Without a task_id it waits for the newest task you delegated that has not finished, and names it.",
+            "inputSchema": { "type": "object", "properties": {
+                "task_id": { "type": "string", "description": "The task_id gruntas_delegate returned. Without it, the newest task you delegated that has not finished." },
+                "wait_seconds": { "type": "integer", "minimum": 0, "maximum": 1500, "description": "How long to wait for it, at most (default 540, the most 1500: under the 1800 s Claude Code gives a tool call). Pass less if your client gives a tool call less time. 0 only asks where it is." }
             }, "additionalProperties": false }
         }),
         json!({
@@ -1687,12 +1818,36 @@ mod tests {
             assert!(delegate["inputSchema"]["properties"].get(optional).is_some(), "{optional}");
         }
         let collect = tool("gruntas_collect");
-        assert_eq!(collect["inputSchema"]["required"], json!(["task_id"]));
-        assert!(collect["inputSchema"]["properties"].get("wait_seconds").is_some(), "how long to wait, bounded; 0 asks where it is");
+        assert!(collect["inputSchema"].get("required").is_none(), "task_id is optional (FL04)");
+        assert_eq!(collect["inputSchema"]["properties"]["wait_seconds"]["maximum"], 1500, "how long to wait, bounded; 0 asks where it is");
+        let said = collect["description"].as_str().unwrap();
+        assert!(said.contains("540") && said.contains("1800") && said.contains("progressToken"), "{said}");
         tool("gruntas_machines");
         let (_, out) = serve(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"gruntas_collect\",\"arguments\":{\"task_id\":\"0190f3c2-0000-7000-8000-000000000009\"}}}\n");
         let called: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
         assert_eq!(called["result"]["isError"], true, "{called}");
+        // FL04: `{}` with no task delegated here says to pass a task_id.
+        let (_, out) = serve(b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"gruntas_collect\",\"arguments\":{}}}\n");
+        let called: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
+        assert_eq!(called["result"]["isError"], true, "{called}");
+        assert!(called["result"]["content"][0]["text"].as_str().unwrap().contains("needs a task_id"), "{called}");
+    }
+
+    /// FL04: a request with a progressToken gets `notifications/progress`
+    /// for that token; one without gets none.
+    #[test]
+    fn fl04_progress_goes_only_to_a_request_that_asked() {
+        let mut sent = Vec::new();
+        let mut notify = |v: Value| sent.push(v);
+        let params = json!({ "name": "gruntas_collect", "_meta": { "progressToken": 7 } });
+        let mut sink = progress_sink(Some(&params), &mut notify).expect("asked");
+        sink(30.25, 540, "running on mac-mini, 4m12s".into());
+        drop(sink);
+        assert_eq!(sent, [json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": { "progressToken": 7, "progress": 30.25, "total": 540, "message": "running on mac-mini, 4m12s" } })]);
+        let mut notify = |_: Value| panic!("not asked");
+        assert!(progress_sink(Some(&json!({ "name": "gruntas_collect" })), &mut notify).is_none());
+        assert!(progress_sink(Some(&json!({ "_meta": { "progressToken": null } })), &mut notify).is_none());
+        assert!(progress_sink(None, &mut notify).is_none());
     }
 
     #[test]
