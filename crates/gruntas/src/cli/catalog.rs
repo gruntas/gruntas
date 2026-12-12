@@ -1156,8 +1156,8 @@ fn project_command() -> Command {
             Command { args: vec![arg("project", "This repo's when left out", false)], ..cmd("mute", "gruntas project mute [<project>]", "Mute it here: it sorts last") },
             Command { args: vec![arg("on|off", "Publish this machine's work to the project's readers, or keep it personal", true), arg("project", "This repo's when left out", false)], ..cmd("publish", "gruntas project publish on|off [<project>]", "Publish this machine's work, or keep it") },
             Command { args: vec![arg("cluster", "A named cluster, e.g. design", true), arg("project", "This repo's when left out", false)], ..cmd("restrict", "gruntas project restrict <cluster> [<project>]", "Business: only a cluster's people read it") },
-            Command { args: vec![arg("project", "This repo's when left out", false)], ..cmd("open", "gruntas project open [<project>]", "Open a restricted project to everyone again") },
-            Command { args: vec![arg("project", "This repo's when left out", false)], ..cmd("leave", "gruntas project leave [<project>]", "Leave it: unfollow an open one, or stop reading a restricted one") },
+            Command { args: vec![arg("project", "This repo's when left out", false)], ..cmd("open", "gruntas project open [<project>]", "Open a restricted one to everyone again") },
+            Command { args: vec![arg("project", "This repo's when left out", false)], ..cmd("leave", "gruntas project leave [<project>]", "Unfollow an open one, or stop reading a restricted one") },
         ],
         ..cmd("project", "", "The project this repo is part of")
     }

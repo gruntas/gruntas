@@ -21,6 +21,18 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **A shared project can be closed to one cluster, and people can leave
+  it.** On Business, `gruntas project restrict <cluster>` lets only that
+  named cluster's people read a project. Everyone else in the workspace
+  still sees its name, and working in its repo tells them once to ask an
+  admin to add them to the cluster. Their work stays their own until an
+  admin does, and then their unfinished lists for the repo move in.
+  `gruntas project open` lifts the restriction. Taking someone out of the
+  cluster, or `gruntas project leave`, stops their machines publishing to
+  the project at once. An admin's next machine online makes the project a
+  new key, so nothing written after that is readable by them. Leaving an
+  open project just unfollows it. Below Business, `restrict` says so and
+  changes nothing.
 - **Every repo you work in resolves to one project, however you cloned
   it.** `git@github-work:trip1/gruntas` (an ssh Host alias),
   `https://github.com/Trip1/Gruntas.git`,

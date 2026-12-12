@@ -995,7 +995,10 @@ pub fn rotate_and_wrap(me: &Me, w: &Workspace) -> (usize, Option<Refused>) {
             if last.is_some_and(|(since, kid): (u64, [u8; 16])| since >= sp.rotate_after && wrapped_all(&kid, &done)) {
                 continue;
             }
-            let since = w.list.head().seq;
+            // Made again for a reader the last key can't reach from here (a
+            // new machine, while this admin doesn't read the project): past
+            // the last, so every reader takes the new one.
+            let since = last.map_or(w.list.head().seq, |(since, _)| w.list.head().seq.max(since + 1));
             let keys = p.keys.at_share().rotate(since);
             made.push(format!("{ws}:{}:{since}:{}", p.hex(), e2e::hex(&keys.key_id(&ws, &p.id))));
             (keys, since)
