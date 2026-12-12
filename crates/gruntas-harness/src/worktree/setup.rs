@@ -24,9 +24,11 @@
 //!   (`port_slot`), which the agent's own commands see too, so servers
 //!   started in two worktrees at once do not fight over a port.
 //! - **A build slot** (`crate::builds`) when the command is a heavy one,
-//!   waited for within the timeout, and its share of the cores in
-//!   `CARGO_BUILD_JOBS`, `MAKEFLAGS`, `GOMAXPROCS` and the rest of
-//!   `builds::SHARE`, `GRUNTAS_CORES` among them.
+//!   and the memory free to run it (`builds::wait_for_slot`), waited for
+//!   within the timeout, its output's first lines saying why it waited,
+//!   and its share of the cores in `CARGO_BUILD_JOBS`, `MAKEFLAGS`,
+//!   `GOMAXPROCS` and the rest of `builds::SHARE`, `GRUNTAS_CORES` among
+//!   them.
 //! - **Its output** goes to `<admin dir>/gruntas-setup.log`, the worktree's
 //!   own directory in the repository's git directory, written by gruntas
 //!   once the command is over — and so once nothing it started is left
@@ -151,29 +153,25 @@ fn run_setup(p: &Prepare<'_>, command: &str, from: &str, timeout: Duration) -> O
     let mut ended = None;
     let builds = p.builds.filter(|_| crate::builds::heavy(command));
     env.extend(builds.into_iter().flat_map(|b| b.share.iter().cloned()));
+    // Why it waited, each reason once, at the top of its output.
+    let mut waited = String::new();
     let _slot = match builds.and_then(|b| b.pool.as_ref()) {
-        Some(pool) => loop {
-            match pool.try_take() {
-                Ok(Some(slot)) => break Some(slot),
-                // A pool that cannot be had runs it anyway, as bash does.
-                Err(_) => break None,
-                Ok(None) if stopped() => {
-                    ended = Some(Ended::Interrupted);
-                    break None;
-                }
-                Ok(None) if Instant::now() >= deadline => {
-                    ended = Some(Ended::TimedOut);
-                    break None;
-                }
-                Ok(None) => std::thread::sleep(crate::slots::RETRY),
+        Some(pool) => match crate::builds::wait_for_slot(pool, &crate::builds::Memory::now, &|| stopped() || Instant::now() >= deadline, &mut |why| waited.push_str(&why)) {
+            Ok(Some(slot)) => Some(slot),
+            Ok(None) => {
+                ended = Some(if stopped() { Ended::Interrupted } else { Ended::TimedOut });
+                None
             }
+            // A pool that cannot be had runs it anyway, as bash does.
+            Err(_) => None,
         },
         None => None,
     };
-    let (ended, output, removed) = match ended {
-        Some(e) => (e, b"(it was still waiting for a build slot)\n".to_vec(), Vec::new()),
+    let (ended, mut output, removed) = match ended {
+        Some(e) => (e, b"(it was still waiting to start)\n".to_vec(), Vec::new()),
         None => run_in(plan, command, &wt.path, &env, deadline, &stopped),
     };
+    output.splice(0..0, waited.into_bytes());
     let how = match &ended {
         Ended::Exited(0) => None,
         Ended::Exited(code) => Some(format!("exited with code {code}")),

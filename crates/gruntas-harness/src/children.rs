@@ -25,14 +25,14 @@ pub fn max_host() -> usize {
 
 /// The machine's memory, in bytes, when it can be read.
 #[cfg(unix)]
-fn memory_bytes() -> Option<u64> {
+pub(crate) fn memory_bytes() -> Option<u64> {
     // SAFETY: sysconf has no preconditions; -1 is its failure.
     let (pages, size) = unsafe { (libc::sysconf(libc::_SC_PHYS_PAGES), libc::sysconf(libc::_SC_PAGESIZE)) };
     (pages > 0 && size > 0).then(|| pages as u64 * size as u64)
 }
 
 #[cfg(windows)]
-fn memory_bytes() -> Option<u64> {
+pub(crate) fn memory_bytes() -> Option<u64> {
     // Filled by the call; only the total is read.
     #[repr(C)]
     #[allow(dead_code)]
@@ -57,7 +57,7 @@ fn memory_bytes() -> Option<u64> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn memory_bytes() -> Option<u64> {
+pub(crate) fn memory_bytes() -> Option<u64> {
     None
 }
 

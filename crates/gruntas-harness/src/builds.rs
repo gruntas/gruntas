@@ -471,6 +471,128 @@ pub fn waiting_line(in_use: usize) -> String {
     format!("waiting for a build slot ({in_use} in use)\n")
 }
 
+/// Memory pressure at or past which a heavy command waits, and a machine
+/// is busy for placement: the percentage of the last 10 s some task
+/// stalled on memory.
+pub const MAX_PRESSURE: f64 = 10.0;
+
+/// The memory a heavy command needs free before it starts, on a machine of
+/// `total` bytes: 5 % of it, no less than 512 MiB and no more than 2 GiB.
+pub fn headroom(total: u64) -> u64 {
+    (total / 20).clamp(512 << 20, 2 << 30)
+}
+
+/// The machine's memory as a heavy command is admitted by it; each part
+/// absent where the OS does not give it, and its check then skipped.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Memory {
+    /// Available for new work, in bytes (`MemAvailable` on Linux).
+    pub available: Option<u64>,
+    /// The machine's memory, in bytes.
+    pub total: Option<u64>,
+    /// `memory_pressure()`.
+    pub pressure: Option<f64>,
+}
+
+impl Memory {
+    /// The memory now, from the OS.
+    pub fn now() -> Memory {
+        Memory { available: available_memory(), total: crate::children::memory_bytes(), pressure: memory_pressure() }
+    }
+
+    /// Why a heavy command may not start on it yet, as its output says:
+    /// "waiting for memory: 1.1 GiB free, 1.6 GiB needed"; none when it may.
+    pub fn short(&self) -> Option<String> {
+        let gib = |b: u64| b as f64 / (1u64 << 30) as f64;
+        if let (Some(free), Some(total)) = (self.available, self.total) {
+            let need = headroom(total);
+            if free < need {
+                return Some(format!("waiting for memory: {:.1} GiB free, {:.1} GiB needed\n", gib(free), gib(need)));
+            }
+        }
+        match self.pressure {
+            Some(p) if p >= MAX_PRESSURE => Some(format!("waiting for memory: under pressure ({p:.0}% stalled, under {MAX_PRESSURE:.0}% needed)\n")),
+            _ => None,
+        }
+    }
+}
+
+/// A build slot for a heavy command, once the memory has room for it too
+/// (`Memory::short`, read by `memory`): tried every `slots::RETRY` until
+/// `give_up` says so (None). A free slot is let go again while the memory
+/// is short, so a command waiting for memory never keeps another from a
+/// slot. Each reason it waits — the slots full, the memory short — is
+/// told `say` once, the first time it is met. Never refuses: an error is
+/// the pool's own, which runs the command anyway, as a pool that cannot
+/// be had does.
+pub fn wait_for_slot(pool: &crate::slots::Pool, memory: &dyn Fn() -> Memory, give_up: &dyn Fn() -> bool, say: &mut dyn FnMut(String)) -> Result<Option<crate::slots::Slot>, String> {
+    let (mut said_slot, mut said_memory) = (false, false);
+    loop {
+        match pool.try_take()? {
+            Some(slot) => match memory().short() {
+                None => return Ok(Some(slot)),
+                Some(why) => {
+                    drop(slot);
+                    if !std::mem::replace(&mut said_memory, true) {
+                        say(why);
+                    }
+                }
+            },
+            None if !std::mem::replace(&mut said_slot, true) => say(waiting_line(pool.size())),
+            None => {}
+        }
+        if give_up() {
+            return Ok(None);
+        }
+        std::thread::sleep(crate::slots::RETRY);
+    }
+}
+
+/// Memory free for new work, in bytes: what the OS counts as available
+/// (caches it can give back included); none when it cannot be read.
+#[cfg(target_os = "linux")]
+pub fn available_memory() -> Option<u64> {
+    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let kib = |key: &str| info.lines().find_map(|l| l.strip_prefix(key)?.trim().strip_suffix("kB")?.trim().parse::<u64>().ok());
+    kib("MemAvailable:").or_else(|| kib("MemFree:")).map(|k| k.saturating_mul(1024))
+}
+
+#[cfg(target_os = "macos")]
+pub fn available_memory() -> Option<u64> {
+    fn sysctl(name: &str) -> Option<u64> {
+        let name = std::ffi::CString::new(name).ok()?;
+        let mut value: u64 = 0;
+        let mut size = std::mem::size_of::<u64>();
+        // SAFETY: the name is NUL-terminated and `value` is `size` bytes long, as the call asks.
+        let rc = unsafe { libc::sysctlbyname(name.as_ptr(), (&mut value as *mut u64).cast(), &mut size, std::ptr::null_mut(), 0) };
+        // A 32-bit answer fills the low half of the zeroed word on a little-endian machine.
+        (rc == 0).then_some(value)
+    }
+    // SAFETY: sysconf has no preconditions; -1 is its failure.
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    // Free pages, and those it gives back at once: purgeable, speculative
+    // and the file cache (pageable external), as Linux's `MemAvailable`.
+    let pages = ["vm.page_free_count", "vm.page_purgeable_count", "vm.page_speculative_count", "vm.page_pageable_external_count"].iter().filter_map(|n| sysctl(n)).fold(0u64, u64::saturating_add);
+    Some(u64::try_from(page).unwrap_or(0).saturating_mul(pages)).filter(|b| *b > 0)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn available_memory() -> Option<u64> {
+    None
+}
+
+/// Linux's memory pressure now (`/proc/pressure/memory`, `psi_some_avg10`);
+/// none where the kernel has no PSI, and on any other OS.
+pub fn memory_pressure() -> Option<f64> {
+    if cfg!(target_os = "linux") { std::fs::read_to_string("/proc/pressure/memory").ok().as_deref().and_then(psi_some_avg10) } else { None }
+}
+
+/// The `some` line's `avg10` of a PSI file: `some avg10=1.50 avg60=…`.
+fn psi_some_avg10(text: &str) -> Option<f64> {
+    let some = text.lines().find_map(|l| l.strip_prefix("some "))?;
+    some.split_whitespace().find_map(|f| f.strip_prefix("avg10="))?.parse().ok().filter(|p: &f64| p.is_finite())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -610,6 +732,103 @@ mod tests {
         assert_eq!(b.share, mine.collect::<Vec<_>>(), "the person's own settings, passed on as they are, one by one");
         assert_eq!(Builds::default().pool, None, "a default host takes no slots");
         assert!(Builds::default().share.is_empty());
+    }
+
+    /// FL02: the headroom is 5 % of the memory, kept to 512 MiB … 2 GiB.
+    #[test]
+    fn fl02_headroom_is_five_percent_kept_to_512_mib_and_2_gib() {
+        const MIB: u64 = 1 << 20;
+        const GIB: u64 = 1 << 30;
+        for (total, want) in [(0, 512 * MIB), (4 * GIB, 512 * MIB), (10 * GIB, 512 * MIB), (16 * GIB, 16 * GIB / 20), (32 * GIB, 32 * GIB / 20), (40 * GIB, 2 * GIB), (64 * GIB, 2 * GIB), (u64::MAX, 2 * GIB)] {
+            assert_eq!(headroom(total), want, "{total}");
+        }
+    }
+
+    /// FL02: the memory short of a heavy command's needs, and why in words;
+    /// a part the OS does not give is a check skipped.
+    #[test]
+    fn fl02_memory_is_short_under_the_headroom_or_under_pressure() {
+        const GIB: u64 = 1 << 30;
+        let m = |available, pressure| Memory { available, total: Some(32 * GIB), pressure };
+        assert_eq!(m(Some(GIB + GIB / 10), None).short().as_deref(), Some("waiting for memory: 1.1 GiB free, 1.6 GiB needed\n"));
+        assert_eq!(m(Some(2 * GIB), None).short(), None);
+        assert_eq!(m(Some(8 * GIB), Some(10.0)).short().as_deref(), Some("waiting for memory: under pressure (10% stalled, under 10% needed)\n"));
+        assert_eq!(m(Some(8 * GIB), Some(9.99)).short(), None);
+        assert_eq!(m(None, None).short(), None, "no reading: no check");
+        assert_eq!(Memory { available: Some(1), total: None, pressure: None }.short(), None, "no total: no headroom to hold to");
+        assert_eq!(Memory::default().short(), None);
+    }
+
+    /// FL02: PSI's `some avg10`; none where the file says otherwise.
+    #[test]
+    fn fl02_memory_pressure_is_psi_some_avg10() {
+        let psi = "some avg10=12.34 avg60=3.00 avg300=0.50 total=123456\nfull avg10=1.00 avg60=0.00 avg300=0.00 total=99\n";
+        assert_eq!(psi_some_avg10(psi), Some(12.34));
+        assert_eq!(psi_some_avg10("full avg10=1.00 avg60=0.00\n"), None);
+        assert_eq!(psi_some_avg10(""), None);
+        assert_eq!(psi_some_avg10("some avg10=nan\n"), None);
+    }
+
+    fn pool(name: &str, size: usize) -> crate::slots::Pool {
+        let d = std::env::temp_dir().join(format!("gruntas-builds-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        crate::slots::Pool::new(d, POOL, size)
+    }
+
+    /// FL02: with a slot free but the memory short (the reading a seam),
+    /// the command waits and says why once; when the memory frees, it
+    /// starts. Pressure holds it the same way.
+    #[test]
+    fn fl02_a_free_slot_waits_for_the_memory_and_says_why_once() {
+        const GIB: u64 = 1 << 30;
+        let p = pool("memory", 1);
+        for short in [Memory { available: Some(GIB / 4), total: Some(16 * GIB), pressure: None }, Memory { available: Some(8 * GIB), total: Some(16 * GIB), pressure: Some(42.0) }] {
+            let reads = std::cell::Cell::new(0);
+            let memory = || {
+                reads.set(reads.get() + 1);
+                if reads.get() < 4 { short } else { Memory { available: Some(8 * GIB), total: Some(16 * GIB), pressure: Some(0.5) } }
+            };
+            let mut said = Vec::new();
+            let slot = wait_for_slot(&p, &memory, &|| false, &mut |w| said.push(w)).unwrap();
+            assert!(slot.is_some(), "it starts once the memory frees");
+            assert_eq!(reads.get(), 4);
+            assert_eq!(said, [short.short().unwrap()], "said once");
+        }
+        let mut said = Vec::new();
+        assert!(wait_for_slot(&p, &|| Memory::default(), &|| false, &mut |w| said.push(w)).unwrap().is_some());
+        assert!(said.is_empty(), "nothing to wait for, nothing said");
+        let _ = std::fs::remove_dir_all(p.dir().parent().unwrap());
+    }
+
+    /// FL02: a command waiting for memory holds no slot, so another takes
+    /// it, runs and finishes meanwhile; a full pool is said once too, and
+    /// a wait given up takes nothing.
+    #[test]
+    fn fl02_a_command_waiting_for_memory_keeps_no_one_from_a_slot() {
+        let p = pool("deadlock", 1);
+        let short = Memory { available: Some(0), total: Some(16 << 30), pressure: None };
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let said = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|s| {
+            let waiter = s.spawn(|| wait_for_slot(&p, &|| short, &|| stop.load(std::sync::atomic::Ordering::Relaxed), &mut |w| said.lock().unwrap().push(w)));
+            while said.lock().unwrap().is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            for _ in 0..3 {
+                let other = wait_for_slot(&p, &Memory::default, &|| false, &mut |_| {}).unwrap();
+                assert!(other.is_some(), "another command gets the slot and finishes");
+            }
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(waiter.join().unwrap().unwrap().is_none(), "given up, it took nothing");
+        });
+        assert_eq!(said.into_inner().unwrap(), [short.short().unwrap()]);
+        let held = p.try_take().unwrap().unwrap();
+        let mut said = Vec::new();
+        let tries = std::cell::Cell::new(0);
+        assert!(wait_for_slot(&p, &Memory::default, &|| { tries.set(tries.get() + 1); tries.get() > 2 }, &mut |w| said.push(w)).unwrap().is_none());
+        assert_eq!(said, [waiting_line(1)], "the full pool said once");
+        drop(held);
+        let _ = std::fs::remove_dir_all(p.dir().parent().unwrap());
     }
 
     #[test]

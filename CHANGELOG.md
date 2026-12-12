@@ -179,6 +179,15 @@ breaking changes may affect it without notice.
   memory the first will use: a machine left under 2 GiB is busy, and the
   placement line says how much is left (`this machine is busy (1.0 GiB of
   memory free)`).
+- **A heavy setup command waits for memory as well as a build slot.**
+  With a slot free, a worktree's build or install step starts only once
+  the machine has 5% of its memory available (at least 512 MiB, at most
+  2 GiB) and, on Linux, its memory pressure (`/proc/pressure/memory`) is
+  under 10%. So a build no longer starts into a machine already short
+  of memory and swaps, or gets an agent killed. It waits, never refuses,
+  and the setup log says why it waited. A machine under
+  memory pressure also counts as busy when a delegated task is placed,
+  and the placement line says so.
 - **Removing someone from your workspace locks them out of every project
   shared after they left.** The next admin machine online makes the
   workspace's key anew for the people still on the list, and every project

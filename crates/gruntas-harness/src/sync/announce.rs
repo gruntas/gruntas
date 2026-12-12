@@ -199,8 +199,8 @@ pub fn instances(registry: &Registry, reports: &[Report], raw: Option<&[u8]>) ->
         .collect()
 }
 
-/// This machine's capacity now (R-ALLOC-1): its cores, 1-minute load and
-/// free memory from the OS, and the slots of `builds` and `agents` in use
+/// This machine's capacity now (R-ALLOC-1): its cores, 1-minute load,
+/// free memory and memory pressure (Linux) from the OS, and the slots of `builds` and `agents` in use
 /// (`Pool::in_use`) and in all. The build slots in use count the heavy
 /// commands Claude Code and Codex sessions report too (`builds::RUNNING`),
 /// never past the total. Blocking but quick. A pool that cannot be read
@@ -211,7 +211,8 @@ pub fn capacity(builds: &crate::slots::Pool, agents: &crate::slots::Pool) -> pre
     presence::Capacity {
         cores: u32::try_from(crate::builds::cores()).unwrap_or(u32::MAX).max(1),
         load_1m: load_1m(),
-        free_memory: free_memory(),
+        free_memory: crate::builds::available_memory().unwrap_or(0),
+        memory_pressure: crate::builds::memory_pressure(),
         build_slots: slots(builds.size(), builds.in_use().ok(), running),
         agent_slots: slots(agents.size(), agents.in_use().ok(), 0),
     }
@@ -241,37 +242,6 @@ fn load_1m() -> f64 {
     // SAFETY: getloadavg writes at most the one sample asked for.
     let got = unsafe { libc::getloadavg(load.as_mut_ptr(), 1) };
     if got == 1 && load[0].is_finite() && load[0] >= 0.0 { load[0] } else { 0.0 }
-}
-
-/// Memory free for new work, in bytes: what the OS counts as available
-/// (caches it can give back included), 0 when it cannot be read.
-#[cfg(target_os = "linux")]
-fn free_memory() -> u64 {
-    let Ok(info) = std::fs::read_to_string("/proc/meminfo") else { return 0 };
-    let kib = |key: &str| info.lines().find_map(|l| l.strip_prefix(key)?.trim().strip_suffix("kB")?.trim().parse::<u64>().ok());
-    kib("MemAvailable:").or_else(|| kib("MemFree:")).map_or(0, |k| k.saturating_mul(1024))
-}
-
-#[cfg(target_os = "macos")]
-fn free_memory() -> u64 {
-    fn sysctl(name: &str) -> Option<u64> {
-        let name = std::ffi::CString::new(name).ok()?;
-        let mut value: u64 = 0;
-        let mut size = std::mem::size_of::<u64>();
-        // SAFETY: the name is NUL-terminated and `value` is `size` bytes long, as the call asks.
-        let rc = unsafe { libc::sysctlbyname(name.as_ptr(), (&mut value as *mut u64).cast(), &mut size, std::ptr::null_mut(), 0) };
-        // A 32-bit answer fills the low half of the zeroed word on a little-endian machine.
-        (rc == 0).then_some(value)
-    }
-    // SAFETY: sysconf has no preconditions; -1 is its failure.
-    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    let pages = ["vm.page_free_count", "vm.page_purgeable_count"].iter().filter_map(|n| sysctl(n)).fold(0u64, u64::saturating_add);
-    u64::try_from(page).unwrap_or(0).saturating_mul(pages)
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn free_memory() -> u64 {
-    0
 }
 
 /// What kind of machine this is, where the OS says so (IC01): the DMI
@@ -1237,7 +1207,7 @@ mod tests {
     /// and sessions, and the capacity only once nothing else is left.
     #[test]
     fn r_alloc_1_the_capacity_is_the_last_thing_an_announcement_loses() {
-        let capacity = presence::Capacity { cores: 16, load_1m: 15.5, free_memory: 1 << 34, build_slots: presence::Slots { in_use: 3, total: 3 }, agent_slots: presence::Slots { in_use: 2, total: 32 } };
+        let capacity = presence::Capacity { cores: 16, load_1m: 15.5, free_memory: 1 << 34, memory_pressure: None, build_slots: presence::Slots { in_use: 3, total: 3 }, agent_slots: presence::Slots { in_use: 2, total: 32 } };
         let repo = |i: usize| presence::AnnouncedRepository { directory: format!("/home/someone/Repositories/project-{i:02}"), origin: format!("github.com/someone/project-{i:02}") };
         let mut a = record();
         a.instances = (0..4).map(|n| instance(&format!("instance-{n}"), MAX_MODELS)).collect();
@@ -1323,7 +1293,7 @@ mod tests {
 
     #[test]
     fn the_load_history_samples_the_processor_not_the_slots() {
-        let c = |cores, load_1m| presence::Capacity { cores, load_1m, free_memory: 0, build_slots: presence::Slots { in_use: 0, total: 0 }, agent_slots: presence::Slots { in_use: 0, total: 4 } };
+        let c = |cores, load_1m| presence::Capacity { cores, load_1m, free_memory: 0, memory_pressure: None, build_slots: presence::Slots { in_use: 0, total: 0 }, agent_slots: presence::Slots { in_use: 0, total: 4 } };
         assert_eq!(processor_load(&c(8, 2.0)), (200, 800));
         assert_eq!(processor_load(&c(8, 0.004)), (0, 800));
         assert_eq!(processor_load(&c(4, 9.5)), (400, 400), "past the cores is full");
