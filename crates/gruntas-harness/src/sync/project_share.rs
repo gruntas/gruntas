@@ -281,13 +281,12 @@ pub struct Target {
 }
 
 impl Target {
-    /// `self` with its origin canonical (`presence::normalise_origin`, the
+    /// `self` with its origin canonical (`project::canonicalise_typed`, the
     /// resolver's form, which tags and project ids are taken over), and its
     /// alias and name ones a terminal shows safely; refused otherwise.
     pub fn canonical(&self) -> Result<Target, Refused> {
-        // A canonical origin (`github.com/acme/app`) reads as itself.
-        let url = if self.origin.contains("://") || self.origin.split('/').next().is_some_and(|h| h.contains(':')) { self.origin.clone() } else { format!("https://{}", self.origin.trim()) };
-        let origin = gruntas_client::presence::normalise_origin(&url).filter(|o| o.len() <= 512 && !o.chars().any(char::is_control)).ok_or_else(|| refused("bad_origin", format!("{} is not a repository origin — like github.com/acme/app", self.origin.escape_debug())))?;
+        // The resolver's canonical form (D5), a typed one read as itself.
+        let origin = gruntas_client::project::canonicalise_typed(&self.origin).filter(|o| o.len() <= 512 && !o.chars().any(char::is_control)).ok_or_else(|| refused("bad_origin", format!("{} is not a repository origin — like github.com/acme/app", self.origin.escape_debug())))?;
         if project_record::check_alias(&self.alias).is_err() || self.name.is_empty() || self.name.len() > 256 || self.name.chars().any(char::is_control) {
             return Err(refused("bad_alias", "the project's alias or name can't be shared as it is"));
         }

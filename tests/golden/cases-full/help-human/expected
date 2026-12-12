@@ -129,12 +129,6 @@ More
   workspace people       Members, admins, and who hasn't joined yet
   workspace admin        Make or unmake an admin (the owner)
   workspace use          This repo's workspace on this machine
-  project share          Share it with your workspace, or ask an admin to
-  project requests       Members' requests to share a project
-  project approve        Share what a member asked for
-  project follow         Follow a shared project here
-  project mute           Mute it here: it sorts last
-  project publish        Publish this machine's work, or keep it
   auth login             The long form of `gruntas login`
   auth logout            The long form of `gruntas logout`
   auth token             Print the stored token
@@ -214,6 +208,12 @@ More
   cluster add-person     Business: add a person to a named cluster
   cluster remove-person  Business: take a person out of a named cluster
   project remote         Read this repo's project from this remote
+  project share          Share it with your workspace, or ask an admin to
+  project requests       Members' requests to share a project
+  project approve        Share what a member asked for
+  project follow         Follow a shared project here
+  project mute           Mute it here: it sorts last
+  project publish        Publish this machine's work, or keep it
   instance share         Let teammates' tasks use an API-key instance, or not
   pricing refresh        Refresh the models.dev price cache
   help                   This, a command's help, or a topic
