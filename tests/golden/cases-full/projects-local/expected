@@ -1,0 +1,28 @@
+$ gruntas project . --format human
+stdout:
+work  local · this machine only  only you
+Activity   ▁▁▁▁▁▁▁  last 7 days · no activity recorded
+  no agents working on it now
+Lists      notes   1/2
+Decisions  none open
+Only this machine was read: sync isn't set up here — run gruntas to set it up
+exit: 0
+
+$ gruntas project local:work --format human
+stdout:
+work  local · this machine only  only you
+Activity   ▁▁▁▁▁▁▁  last 7 days · no activity recorded
+  no agents working on it now
+Lists      notes   1/2
+Decisions  none open
+Only this machine was read: sync isn't set up here — run gruntas to set it up
+exit: 0
+
+$ gruntas project --format human
+stdout:
+gruntas        github.com/trip1/gruntas        lists 3/7 · 2 blocked   1 decision
+mintis-admin   github.com/trip1/mintis-admin   lists 2/3
+work           local · this machine only       lists 1/2
+Only this machine was read: sync isn't set up here — run gruntas to set it up
+exit: 0
+

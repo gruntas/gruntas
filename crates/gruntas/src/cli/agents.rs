@@ -78,6 +78,12 @@ fn read(ctx: &Ctx, k: &Keys, what: &str) -> Result<(Client, Seen), Error> {
 
 /// `read` through `api`.
 fn read_with(ctx: &Ctx, k: &Keys, api: Client) -> Result<(Client, Seen), Error> {
+    read_ledger(ctx, k, api).map(|(api, seen, _)| (api, seen))
+}
+
+/// `read_with`, and every machine's ledger records as each last reported
+/// them (projects D21): what `gruntas projects` reads.
+pub(crate) fn read_ledger(ctx: &Ctx, k: &Keys, api: Client) -> Result<(Client, Seen, Vec<gruntas_harness::sync::ledger::Reported>), Error> {
     let mut machines = Vec::new();
     let mut unopened = Vec::new();
     let cache = super::chain::home(ctx).ok().map(|h| h.join(status_store::CACHE_FILE));
@@ -97,7 +103,7 @@ fn read_with(ctx: &Ctx, k: &Keys, api: Client) -> Result<(Client, Seen), Error> 
         }
     }
     machines.sort_by(|a, b| a.name.cmp(&b.name).then(a.device.cmp(&b.device)));
-    Ok((api, (machines, unopened, reading.notes)))
+    Ok((api, (machines, unopened, reading.notes), reading.ledger))
 }
 
 /// What a person reads beside the tree: each machine still read through
@@ -119,7 +125,7 @@ pub(crate) fn last_known(m: &Machine, now: jiff::Timestamp) -> Option<jiff::Sign
 }
 
 /// A device's name on the verified list, else its id.
-fn name_of(k: &Keys, device: &str) -> String {
+pub(crate) fn name_of(k: &Keys, device: &str) -> String {
     k.chain.devices().iter().find(|d| d.id().to_string().eq_ignore_ascii_case(device)).map_or_else(|| device.to_string(), |d| printable(&d.name))
 }
 

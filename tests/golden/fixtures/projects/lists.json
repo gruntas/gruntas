@@ -1,0 +1,167 @@
+{
+ "lists": [
+  {
+   "project": "github.com/trip1/gruntas",
+   "key": "release-train",
+   "title": "Projects train",
+   "state": "working",
+   "holder": {
+    "session": "ses_one",
+    "since": "2026-01-01T00:00:00Z"
+   },
+   "tasks": [
+    {
+     "id": "PJ01",
+     "title": "contract",
+     "state": "done"
+    },
+    {
+     "id": "PJ02",
+     "title": "resolver",
+     "state": "done"
+    },
+    {
+     "id": "PJ03",
+     "title": "naming",
+     "state": "working"
+    },
+    {
+     "id": "PJ04",
+     "title": "views",
+     "state": "blocked",
+     "dependsOn": [
+      "PJ01",
+      "PJ03"
+     ]
+    },
+    {
+     "id": "PJ05",
+     "title": "defaults",
+     "state": "pending"
+    }
+   ],
+   "createdAt": "2026-01-01T00:00:00Z",
+   "updatedAt": "2026-01-01T00:00:00Z"
+  },
+  {
+   "project": "github.com/trip1/gruntas",
+   "key": "docs",
+   "title": "Projects docs",
+   "state": "working",
+   "holder": {
+    "session": "ses_one",
+    "since": "2026-01-01T00:00:00Z"
+   },
+   "tasks": [
+    {
+     "id": "D1",
+     "title": "crypto.md",
+     "state": "done"
+    },
+    {
+     "id": "D2",
+     "title": "threat model",
+     "state": "blocked",
+     "note": "waiting on the shared key's review"
+    }
+   ],
+   "createdAt": "2026-01-01T00:00:00Z",
+   "updatedAt": "2026-01-01T00:00:00Z"
+  },
+  {
+   "project": "github.com/trip1/mintis-admin",
+   "key": "admin-users",
+   "title": "Admin users page",
+   "state": "working",
+   "holder": {
+    "session": "ses_one",
+    "since": "2026-01-01T00:00:00Z"
+   },
+   "tasks": [
+    {
+     "id": "U1",
+     "title": "list",
+     "state": "done"
+    },
+    {
+     "id": "U2",
+     "title": "edit",
+     "state": "done"
+    },
+    {
+     "id": "U3",
+     "title": "invite",
+     "state": "working"
+    }
+   ],
+   "createdAt": "2026-01-01T00:00:00Z",
+   "updatedAt": "2026-01-01T00:00:00Z"
+  },
+  {
+   "project": "local:0011223344556677",
+   "key": "notes",
+   "title": "Scratch notes",
+   "state": "working",
+   "holder": {
+    "session": "ses_one",
+    "since": "2026-01-01T00:00:00Z"
+   },
+   "tasks": [
+    {
+     "id": "N1",
+     "title": "try the parser",
+     "state": "done"
+    },
+    {
+     "id": "N2",
+     "title": "write it up",
+     "state": "pending"
+    }
+   ],
+   "createdAt": "2026-01-01T00:00:00Z",
+   "updatedAt": "2026-01-01T00:00:00Z"
+  }
+ ],
+ "decisions": [
+  {
+   "id": "3f2b9c1e-0000-4000-8000-000000000001",
+   "key": "order",
+   "project": "github.com/trip1/gruntas",
+   "list": "release-train",
+   "question": "Merge order for the train?",
+   "options": [
+    {
+     "id": "a",
+     "label": "PJ03 first"
+    },
+    {
+     "id": "b",
+     "label": "PJ04 first"
+    }
+   ],
+   "openedBy": "ses_one",
+   "openedAt": "2026-01-01T00:00:00Z",
+   "state": "open"
+  },
+  {
+   "id": "3f2b9c1e-0000-4000-8000-000000000002",
+   "key": "old",
+   "project": "github.com/trip1/gruntas",
+   "list": "release-train",
+   "question": "Squash or merge?",
+   "options": [
+    {
+     "id": "a",
+     "label": "squash"
+    },
+    {
+     "id": "b",
+     "label": "merge"
+    }
+   ],
+   "openedBy": "ses_one",
+   "openedAt": "2026-01-01T00:00:00Z",
+   "state": "applied"
+  }
+ ]
+}

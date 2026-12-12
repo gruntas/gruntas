@@ -1,0 +1,281 @@
+//! `gruntas projects` and `gruntas project [p]` (the projects spec, D12,
+//! D19, D20, D27, R-PRJ-16, R-PRJ-20, R-PRJ-23), and what gruntas-mcp's
+//! gruntas_projects returns: the same data as `--json`.
+//!
+//! What every machine reported is read here (`read`): the status lines and
+//! the ledger from the central store (`agents::read_ledger`), the lists from
+//! the store and this machine's daemon, the Project records, and each
+//! shared project's view (`ProjectStore::view`) with this machine's follow
+//! or mute. `gruntas_harness::sync::project_views` turns it into the
+//! overview and the page. A project argument is named by D10
+//! (`project::named`).
+//!
+//! PJ05's slot: `default_project`, the project a view defaults to when none
+//! is named (D18). Until it is wired, `gruntas project` with no project
+//! shows the overview, as a view outside a repository does.
+
+use super::Ctx;
+use crate::output::Format;
+use gruntas_api::{Error, fail};
+use gruntas_client::project::Resolver;
+use gruntas_client::status::Health;
+use gruntas_client::store::fold::ListRecord;
+use gruntas_client::store::ledger::LedgerProject;
+use gruntas_harness::sync::project_share::{self as share, Prefs, ProjectStore};
+use gruntas_harness::sync::project_views::{self as views, Line, Seen};
+use gruntas_harness::sync::projects;
+use gruntas_harness::sync::shared_lists::Shared;
+use serde_json::{Value, json};
+
+/// What the views read: what was seen, the person's store when reached,
+/// and the keys status lines are filed under (what a project is named
+/// among, with the records and lists).
+struct Read {
+    seen: Seen,
+    store: Option<Shared>,
+    more: Vec<String>,
+}
+
+/// Every machine's figures, as each last reported them (D20).
+fn read(ctx: &Ctx) -> Result<Read, Error> {
+    let dir = gruntas_harness::daemon::dir(ctx.io.env).map_err(|why| fail("no_daemon_dir", why))?;
+    let now = jiff::Timestamp::now();
+    let mut seen = Seen { now: Some(now), today: now.to_zoned(jiff::tz::TimeZone::UTC).date().to_string(), ..Seen::default() };
+    let mut more = Vec::new();
+    let store = match super::synced::keys(ctx) {
+        Ok(k) => {
+            match super::synced::signed(ctx, &k, "gruntas projects").and_then(|api| super::agents::read_ledger(ctx, &k, api)) {
+                Ok((_, (machines, unopened, notes), ledger)) => {
+                    for m in &machines {
+                        let fresh = m.health == Health::Serving && super::agents::last_known(m, now).is_none();
+                        let reported_at = m.live.as_ref().and_then(|l| l.head_received_at).or_else(|| m.board.published_at.parse().ok()).unwrap_or(m.received_at);
+                        for t in &m.board.tasks {
+                            seen.lines.push(Line { who: None, machine: m.name.clone(), device: m.device.clone(), task: t.clone(), reported_at, fresh });
+                        }
+                    }
+                    more = super::agents::projects_of(&machines);
+                    seen.ledger = ledger.into_iter().map(|r| r.record).collect();
+                    seen.notes.extend(unopened.iter().map(|(_, name, e)| format!("{name}'s status does not open here: {e}")));
+                    seen.notes.extend(super::agents::said(&machines, &notes));
+                }
+                Err(e) => seen.notes.push(format!("Only this machine was read: {}", e.fix())),
+            }
+            for d in k.chain.devices() {
+                seen.names.insert(d.id().to_string().to_ascii_lowercase(), super::agents::name_of(&k, &d.id().to_string()));
+            }
+            super::store_lists()
+        }
+        Err(_) => {
+            seen.notes.push("Only this machine was read: sync isn't set up here — run gruntas to set it up".into());
+            None
+        }
+    };
+    if let Some(sh) = &store {
+        match sh.lists(None) {
+            Ok(held) => seen.lists.extend(held.into_iter().map(|h| h.record)),
+            Err(why) => seen.notes.push(format!("The store's lists weren't read: {why}")),
+        }
+    }
+    // This machine's own lists: a local project's never leave it, and one
+    // not in the store yet shows too.
+    if let Ok(local) = gruntas_harness::daemon::lists::Store::read(&dir, now) {
+        for l in local.lists() {
+            if !seen.lists.iter().any(|r| r.list.project == l.project && r.list.key == l.key) {
+                let decisions = local.decisions().iter().filter(|d| d.project == l.project && d.list == l.key).cloned().collect();
+                seen.lists.push(ListRecord { list: l.clone(), decisions, rulings: Vec::new() });
+            }
+        }
+    }
+    seen.shared = shared(ctx, &mut seen.notes);
+    more.extend(seen.shared.iter().filter_map(|s| s.view.record.as_ref()?.repos.first().map(|r| r.current().to_string())));
+    // The repositories worked in here: the one this is run in, and those
+    // with activity in the ledger, with nothing else filed yet.
+    let (here, worked) = worked_in(ctx.io.env);
+    let ledger_id = |o: &str| store.as_ref().map(|sh| LedgerProject::Project(sh.ids().canonical_project(o)));
+    more.extend(here.iter().map(|(k, _)| k.clone()));
+    more.extend(worked.iter().filter(|(k, _)| ledger_id(k).is_some_and(|id| seen.ledger.iter().any(|r| r.project == id))).map(|(k, _)| k.clone()));
+    let catalog = projects::catalog(&dir, store.as_ref(), &Resolver::default(), more.clone());
+    seen.projects = catalog.projects.clone();
+    // A local project no record names reads by its repository's alias
+    // (D6, D12), not its id, when that alias is free.
+    for k in seen.projects.iter_mut().filter(|k| k.is_local() && !k.recorded) {
+        let id = k.origin.trim_start_matches(gruntas_client::project::LOCAL_PREFIX).to_string();
+        if let Some((_, alias)) = here.iter().chain(&worked).find(|(key, _)| *key == k.origin)
+            && k.alias == id.to_ascii_lowercase()
+            && catalog.holder(alias).is_none()
+        {
+            k.alias.clone_from(alias);
+        }
+        if k.name == id {
+            k.name.clone_from(&k.alias);
+        }
+    }
+    seen.records = projects::kept(&dir).into_iter().map(|k| k.record).collect();
+    // A shared project's every repository too: its days are read per
+    // repository, whether or not this machine has anything filed there.
+    let shared_origins: Vec<String> = seen.shared.iter().filter_map(|s| s.view.record.as_ref()).flat_map(|r| r.repos.iter().flat_map(|x| x.origins.iter().cloned())).collect();
+    for o in seen.projects.iter().flat_map(|k| k.origins.iter().chain([&k.id_origin])).chain(&shared_origins) {
+        if let Some(id) = ledger_id(o) {
+            seen.ledger_ids.insert(o.clone(), id);
+        }
+    }
+    Ok(Read { seen, store, more })
+}
+
+/// A repository's project as the views name it: its key (an origin, or
+/// `local:<id>`) and its alias.
+type Worked = (String, String);
+
+/// The project of the directory this is run in, and of every repository
+/// this machine's session store has worked in (files only).
+fn worked_in(env: &dyn Fn(&str) -> String) -> (Vec<Worked>, Vec<Worked>) {
+    use gruntas_client::project::{self, Resolution};
+    let key = |r: Resolution| match r {
+        Resolution::Project(p) => Some((p.origin, p.alias)),
+        Resolution::Local(l) => Some((format!("{}{}", project::LOCAL_PREFIX, l.id), l.alias)),
+        _ => None,
+    };
+    let here: Vec<Worked> = std::env::current_dir().ok().filter(|d| !gruntas_harness::worktree::in_apart(d)).and_then(|d| key(project::resolve_files_only(&d))).into_iter().collect();
+    let mut rows: Vec<(String, String)> = Vec::new();
+    if gruntas_store::db_path(env).is_ok_and(|p| p.exists())
+        && let Ok(conn) = gruntas_store::open(env)
+        && let Ok(all) = gruntas_store::worktrees(&conn)
+    {
+        rows.extend(all.into_iter().map(|r| (r.common_dir, r.path)));
+    }
+    rows.sort();
+    rows.dedup();
+    // As the ledger resolves a session (a teammate's task's worktree read
+    // where it is, never by the `.git` file the task could have written).
+    let mut worked: Vec<Worked> = rows.iter().filter_map(|(common, path)| key(gruntas_harness::worktree::resolve_stored(common, path))).collect();
+    worked.sort();
+    worked.dedup();
+    (here, worked)
+}
+
+/// The shared projects this device reads (D27), each with this machine's
+/// follow or mute (D25): none while it pins no workspace's people list.
+fn shared(ctx: &Ctx, notes: &mut Vec<String>) -> Vec<views::Shared> {
+    let Ok(h) = super::people::held(ctx, "gruntas projects") else {
+        return Vec::new();
+    };
+    if gruntas_harness::sync::people::local_pin(&h.home, &h.workspace).is_none() {
+        return Vec::new();
+    }
+    let Ok(dk) = super::project_share::device_key(ctx) else {
+        return Vec::new();
+    };
+    let me = h.me("");
+    let w = match share::read(&me, &dk, &h.workspace) {
+        Ok(w) => w,
+        Err(e) => {
+            notes.push(format!("{}'s shared projects weren't read: {e}", h.workspace_name));
+            return Vec::new();
+        }
+    };
+    let prefs = Prefs::load(&h.home);
+    let mut out = Vec::new();
+    for p in w.projects() {
+        match ProjectStore::open(&me, &w, &p).view() {
+            Ok(view) => out.push(views::Shared { id: p.hex(), workspace: gruntas_client::lists::clean(&h.workspace_name), restricted: p.restricted.clone(), followed: prefs.followed(&p.hex()), view }),
+            Err(e) => notes.push(format!("A project shared in {} wasn't read: {e}", h.workspace_name)),
+        }
+    }
+    out
+}
+
+/// PJ05's slot: the project a view shows when none is named (D18). None
+/// yet: every view shows everything.
+fn default_project(_ctx: &Ctx) -> Option<String> {
+    None
+}
+
+/// The overview, as text and as data.
+fn overview(r: &Read, colour: bool) -> (String, Value) {
+    let o = views::overview(&r.seen);
+    let text = views::overview_lines(&o, r.seen.now.unwrap_or_else(jiff::Timestamp::now), colour).join("\n");
+    (text, json!(o))
+}
+
+/// The page of the project `arg` names by D10.
+fn page(ctx: &Ctx, r: &Read, arg: &str, colour: bool) -> Result<(String, Value), Error> {
+    // D10 names it; an alias only the views give (a local project's
+    // repository's, a shared project's `<workspace>/<alias>`) is step 2's.
+    let known = match super::named(ctx.io.env, r.store.as_ref(), arg, r.more.clone()) {
+        Ok(k) => k,
+        Err(e) => match views::by_alias(&r.seen, arg) {
+            Some(k) if e.code() == "unknown_project" => k,
+            _ => return Err(e),
+        },
+    };
+    // An origin D10 took as given (nothing of it here yet): its ledger is
+    // read under its keys too, so another machine's days show.
+    let mut seen = r.seen.clone();
+    if let Some(sh) = &r.store {
+        for o in known.origins.iter().chain([&known.id_origin]) {
+            seen.ledger_ids.entry(o.clone()).or_insert_with(|| LedgerProject::Project(sh.ids().canonical_project(o)));
+        }
+    }
+    let p = views::page(&seen, &known);
+    let text = views::page_lines(&p, seen.now.unwrap_or_else(jiff::Timestamp::now), colour).join("\n");
+    Ok((text, json!(p)))
+}
+
+fn shown(ctx: &mut Ctx, (text, data): (String, Value), summary: String) -> Result<(), Error> {
+    if ctx.format != Format::Human {
+        return super::sessions::emit_data(ctx, data, summary);
+    }
+    let _ = writeln!(ctx.io.stdout, "{text}");
+    Ok(())
+}
+
+/// `gruntas projects`.
+pub(super) fn projects(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
+    if !args.is_empty() {
+        return Err(fail("unexpected_argument", format!("`gruntas projects` takes no arguments, and got `{}` — one project's page: gruntas project <name>", args.join(" "))));
+    }
+    let r = read(ctx)?;
+    super::say_notices(ctx);
+    let out = overview(&r, ctx.colour);
+    let n = out.1["projects"].as_array().map_or(0, Vec::len);
+    shown(ctx, out, format!("{n} projects"))
+}
+
+/// `gruntas project [p]`: its page; with no project (and none to default
+/// to), the overview.
+pub(super) fn project(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
+    let arg = match args {
+        [] => default_project(ctx),
+        [p] => Some(p.clone()),
+        _ => {
+            return Err(fail("unexpected_argument", format!("`gruntas project` takes one project, and got `{}` — e.g. gruntas project gruntas", args.join(" "))));
+        }
+    };
+    super::project_share::show_notices(ctx);
+    let r = read(ctx)?;
+    super::say_notices(ctx);
+    match arg {
+        Some(p) => {
+            let out = page(ctx, &r, &p, ctx.colour)?;
+            let summary = format!("project {}", out.1["alias"].as_str().unwrap_or_default());
+            shown(ctx, out, summary)
+        }
+        None => {
+            let out = overview(&r, ctx.colour);
+            let n = out.1["projects"].as_array().map_or(0, Vec::len);
+            shown(ctx, out, format!("{n} projects"))
+        }
+    }
+}
+
+/// gruntas-mcp's gruntas_projects: the overview, or `project`'s page; the
+/// data `--json` gives.
+pub(crate) fn tool(project: Option<&str>) -> Result<(String, Value), Error> {
+    super::host::own_ctx(&super::flags::Flags::default(), |ctx| {
+        let r = read(ctx)?;
+        match project.map(str::trim).filter(|p| !p.is_empty()).map(String::from).or_else(|| default_project(ctx)) {
+            Some(p) => page(ctx, &r, &p, false),
+            None => Ok(overview(&r, false)),
+        }
+    })
+}
