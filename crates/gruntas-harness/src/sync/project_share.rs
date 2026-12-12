@@ -662,9 +662,11 @@ impl ProjectStore {
             }
         }
         if all.len() > MOST_PINS {
-            let mut by_age: Vec<(u64, String)> = all.iter().map(|(id, p)| (p.seen, id.clone())).collect();
+            // Never one this view took: the cap is soft for what is read.
+            let mut by_age: Vec<(u64, String)> = all.iter().filter(|(id, _)| !seen.contains_key(*id)).map(|(id, p)| (p.seen, id.clone())).collect();
             by_age.sort();
-            for (_, id) in by_age.into_iter().take(all.len() - MOST_PINS) {
+            let over = all.len() - MOST_PINS;
+            for (_, id) in by_age.into_iter().take(over) {
                 all.remove(&id);
             }
         }
@@ -1325,11 +1327,11 @@ pub fn leave(me: &Me, device_key: &DeviceKey, ws: &str, origin: &str, lists: Opt
 /// their devices, put where no personal list of its key is, then removed
 /// from the project. How many.
 pub fn reclaim(me: &Me, w: &Workspace, p: &Project, personal: &shared_lists::Shared) -> usize {
-    reclaim_where(me, w, p, personal, |l| !l.list.state.is_finished())
+    reclaim_where(me, w, p, personal, |l, _| !l.list.state.is_finished())
 }
 
 /// `reclaim`, of the person's lists in `p`'s store that `which` takes.
-fn reclaim_where(me: &Me, w: &Workspace, p: &Project, personal: &shared_lists::Shared, which: impl Fn(&ListRecord) -> bool) -> usize {
+fn reclaim_where(me: &Me, w: &Workspace, p: &Project, personal: &shared_lists::Shared, which: impl Fn(&ListRecord, &DeviceId) -> bool) -> usize {
     let store = ProjectStore::open(me, w, p);
     let Ok(held) = store.snapshot() else { return 0 };
     let mut n = 0;
@@ -1337,8 +1339,8 @@ fn reclaim_where(me: &Me, w: &Workspace, p: &Project, personal: &shared_lists::S
         let (Some(id), Ok(g)) = (RecordId::parse(&r.id), e2e::person_generation(&r.sealed)) else { continue };
         let stored = Stored { id, kind: Kind::List, version: r.version, sealed: r.sealed.clone() };
         let opened = w.held(p).iter().filter(|k| k.generation() == g).find_map(|k| store::open_shared(&stored, None, &SharedReader { keys: &k.sealing(), chains: std::slice::from_ref(me.chain) }).ok());
-        let Some(record) = opened.and_then(|o| o.body::<ListRecord>().ok()) else { continue };
-        if !which(&record) || !personal.create(&record).unwrap_or(false) {
+        let Some((record, signer)) = opened.and_then(|o| Some((o.body::<ListRecord>().ok()?, o.signer))) else { continue };
+        if !which(&record, &signer) || !personal.create(&record).unwrap_or(false) {
             continue;
         }
         let _ = store.api.remove_state_record(&r.id, r.version);
@@ -1525,12 +1527,19 @@ pub fn answer_rename(me: &Me, device_key: &DeviceKey, ws: &str, r: &Rename, rena
         prefs.save(me.home).map_err(|e| refused("not_saved", e))
     };
     if !renamed {
-        // Stopped first, so nothing more is written while it is taken back,
-        // the registry reached or not.
-        save(false)?;
+        // Read first: unread, the question stays, to be answered again.
         let w = read(me, device_key, ws)?;
-        if let Some(p) = w.find(&r.was).filter(|p| p.hex() == r.project && p.reads && w.tag(&r.new).is_some_and(|t| !p.tags.contains(&t))) {
-            take_back(me, &w, &p, &r.new, personal);
+        // Every origin this machine took as the project's on the way to
+        // this one (renamed on before an answer) goes with it.
+        let mut prefs = Prefs::load(me.home);
+        let gone: Vec<String> = prefs.renamed.iter().filter(|(_, held)| **held == r.was).map(|(o, _)| o.clone()).collect();
+        prefs.renamed.retain(|_, held| *held != r.was);
+        prefs.asks.retain(|a| a != r);
+        prefs.save(me.home).map_err(|e| refused("not_saved", e))?;
+        if let Some(p) = w.find(&r.was).filter(|p| p.hex() == r.project && p.reads) {
+            for origin in gone.iter().filter(|o| w.tag(o).is_some_and(|t| !p.tags.contains(&t))) {
+                take_back(me, &w, &p, origin, personal);
+            }
         }
         return Ok(false);
     }
@@ -1567,7 +1576,7 @@ pub fn answer_rename(me: &Me, device_key: &DeviceKey, ws: &str, r: &Rename, rena
 
 /// What this machine wrote to `p` under `origin`, which isn't `p`'s (a
 /// rename answered "a different project"), taken back: its status lines
-/// withdrawn, and the person's lists of `origin` moved to `personal`.
+/// withdrawn, and the lists of `origin` it wrote last moved to `personal`.
 /// Best effort, each said.
 fn take_back(me: &Me, w: &Workspace, p: &Project, origin: &str, personal: Option<&shared_lists::Shared>) {
     let store = ProjectStore::open(me, w, p);
@@ -1584,7 +1593,9 @@ fn take_back(me: &Me, w: &Workspace, p: &Project, origin: &str, personal: Option
         }
     }
     if let Some(personal) = personal {
-        reclaim_where(me, w, p, personal, |l| l.list.project == origin);
+        // This machine's alone: another of the person's may still write
+        // the origin's lists to the project, its own answer not given.
+        reclaim_where(me, w, p, personal, |l, signer| l.list.project == origin && *signer == me.device);
     }
 }
 
@@ -1804,12 +1815,25 @@ impl Scopes {
             _ => was.to_owned(),
         };
         let (Some(p), Some(tag)) = (w.find(&held).filter(|p| p.reads), w.tag(new)) else { return false };
+        // A question about the origin it moved from is moot now, and may be
+        // asked again should it come back.
+        let moot = |prefs: &mut Prefs| {
+            prefs.asks.retain(|a| a.new != was);
+            prefs.asked.retain(|a| *a != format!("{}:{was}", p.hex()));
+        };
         if p.tags.contains(&tag) || w.list.shared_as(&tag).is_some() {
+            if p.tags.contains(&tag) && was != held {
+                moot(&mut prefs);
+                if let Err(e) = prefs.save(&self.home) {
+                    eprintln!("gruntas: {was} moved to {new}, but this machine could not keep that: {e}");
+                }
+            }
             return p.tags.contains(&tag);
         }
         prefs.renamed.insert(new.to_owned(), held.clone());
-        // A question about the origin it moved from is moot now.
-        prefs.asks.retain(|a| a.new != was);
+        if was != held {
+            moot(&mut prefs);
+        }
         let asked = format!("{}:{new}", p.hex());
         if !prefs.asked.contains(&asked) {
             prefs.asked.push(asked);

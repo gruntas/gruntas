@@ -2215,6 +2215,14 @@ mod pj09b {
         let waiting = asks(&w.maya, 1);
         assert_eq!(waiting.iter().map(|a| (a.was.as_str(), a.new.as_str())).collect::<Vec<_>>(), [(APP, "github.com/acme/renamed-again")], "the moot question goes");
         assert_eq!(laptop.find("github.com/acme/renamed-again").unwrap().project.id, id);
+        // Back to MOVED: asked again. A no unmaps every origin on the way.
+        assert!(laptop.renamed("github.com/acme/renamed-again", MOVED));
+        let back = asks(&w.maya, 1);
+        assert_eq!(back.iter().map(|a| (a.was.as_str(), a.new.as_str())).collect::<Vec<_>>(), [(APP, MOVED)], "asked again: {back:?}");
+        let lp = w.maya.personal(&w.url, 1);
+        assert!(!share::answer_rename(&w.maya.me(1), &w.maya.devices[1].device, &w.ws, &back[0], false, Some(&lp), T + 1300).unwrap());
+        assert!(Prefs::load(&w.maya.devices[1].home).renamed.is_empty() && asks(&w.maya, 1).is_empty());
+        assert!(laptop.find(MOVED).is_none() && laptop.find("github.com/acme/renamed-again").is_none(), "neither is the project's");
         // An entry adding an origin, signed by a member's machine, is refused.
         let l = pinned(people::read(&w.dana.me(0), &w.ws).unwrap());
         let tag = w.dana.workspace(&w.ws, 0).tag("github.com/acme/elsewhere").unwrap();

@@ -89,6 +89,10 @@ fn ask_renames(ctx: &mut Ctx, home: &std::path::Path) {
         // A no takes back what went to the project under the new origin:
         // the person's lists of it go to their own store.
         let personal = (!renamed).then(|| super::synced::shared_lists(ctx).ok()).flatten();
+        if !renamed && personal.is_none() {
+            let _ = writeln!(ctx.io.stderr, "gruntas: {}'s rename is still waiting: your lists can't be reached to take them back — try again later", r.alias);
+            continue;
+        }
         let answered = held(ctx, "a shared project's rename").and_then(|h| {
             let (_, _, name) = h.open()?;
             share::answer_rename(&h.me(&name), &device_key(ctx)?, &h.workspace, &r, renamed, personal.as_ref(), now()).map_err(refusal)
