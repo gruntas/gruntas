@@ -170,6 +170,14 @@ breaking changes may affect it without notice.
   such as `github-work/trip1/gruntas`) show under the project again and
   keep their ids: the first machine that finds one records the spelling
   for all of them.
+- **`gruntas_collect` waits up to 9 minutes by default, and up to 25 when
+  asked**, in place of 5 and 10, so an agent waiting on a long delegated
+  task spends fewer turns and tokens calling it again; both stay under the
+  30 minutes Claude Code gives a tool call. While it waits, a client that
+  asks for progress hears where the task is about every 30 seconds
+  (`running on mac-mini, 4m12s`), which keeps it from timing out the call.
+  Its `task_id` is optional now: without one it waits for the newest task
+  you delegated that hasn't finished, and says which.
 
 ### Breaking change
 
