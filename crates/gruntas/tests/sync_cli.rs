@@ -1514,11 +1514,14 @@ fn cs09_a_session_whose_host_sleeps_continues_on_another_machine_from_its_synced
     use gruntas_client::protocol::{Attendance, Origin, OriginKind};
     let w = World::new("fromlog");
     let mut m = Moving::new(&w, |_| {});
-    // B's clone names the repository by a remote that normalises (a local
-    // path does not), fetched from the local origin.
+    // B's clone names the repository by a remote that is a project (a local
+    // path, or an insteadOf rewriting to one, is a local project: projects
+    // D5), its commits fetched from the local origin by hand, since that
+    // remote can't be reached.
     let origin = w.root.join("origin").display().to_string();
     git(&m.b.repo, &["remote", "set-url", "origin", "https://git.example.invalid/acme/app.git"]);
-    git(&m.b.repo, &["config", &format!("url.{origin}.insteadOf"), "https://git.example.invalid/acme/app.git"]);
+    let fetch = || git(&m.b.repo, &["fetch", "--quiet", &origin, "+refs/heads/*:refs/remotes/origin/*"]);
+    fetch();
     let person = Some(Origin { role: None, kind: OriginKind::Person, session_id: None, device: None, attendance: Some(Attendance::Attended), via: None });
     let cont = |project: &str| HostCommand::Take { session_id: m.session.clone(), cwd: String::new(), origin: person.clone(), from_log: Some(project.into()) };
 
@@ -1535,6 +1538,7 @@ fn cs09_a_session_whose_host_sleeps_continues_on_another_machine_from_its_synced
     w.shift.store((gruntas_harness::sync::host::LEASE_TTL as i64 + 5) * 1000, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(m.holder(), None, "A's lease lapsed");
 
+    fetch();
     let taken = m.send(&w, 3, &cont("git.example.invalid/acme/app"));
     assert_eq!(taken, HostAnswer::Taken { session_id: m.session.clone() }, "B's take.log: {}", std::fs::read_to_string(m.b.home.join(format!(".gruntas/takes/{}.log", m.session))).unwrap_or_default());
     let deadline = Instant::now() + Duration::from_secs(30);

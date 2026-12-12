@@ -220,9 +220,7 @@ impl Fleet for Registry {
     }
 
     fn repository(&self, cwd: &Path) -> Option<(String, String)> {
-        let out = gruntas_api::git::query(cwd).and_then(|mut c| c.args(["remote", "get-url", "origin"]).output()).ok().filter(|o| o.status.success())?;
-        let url = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        presence::normalise_origin(&url).map(|origin| (origin, url))
+        gruntas_client::project::remote_url(cwd)
     }
 
     fn open_store(&self, given: Option<&JobStore>) -> Result<JobStore, String> {

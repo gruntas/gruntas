@@ -19,6 +19,40 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- **Every repo you work in resolves to one project, however you cloned
+  it.** `git@github-work:trip1/gruntas` (an ssh Host alias),
+  `https://github.com/Trip1/Gruntas.git`,
+  `ssh://git@ssh.github.com:443/trip1/gruntas` and an `insteadOf`
+  shorthand from any git config file are all `github.com/trip1/gruntas`
+  now, in status, lists, held prompts and what your machines announce.
+  Every worktree of a repo is the same project; a submodule is its own.
+  Changing a repo's remote mid-session is picked up without restarting
+  anything.
+- **A repo with no remote is a project too.** It gets a `local:<id>`
+  project kept in its `.git` folder, so moving the folder keeps it. Lists
+  work there and stay on this machine; when the repo later gets a remote,
+  its unfinished lists move to that project.
+- **`gruntas project remote <name>` picks the remote a repo's project is
+  read from**, for a fork whose `origin` is upstream, or a repo with
+  several remotes and none named `origin`. Such a repo's sessions still
+  run, with a warning naming this fix; `gruntas status` shows them under
+  `unresolved — pick a remote: gruntas project remote <name>`, and list
+  writes there wait until you pick one.
+
+### Changed
+
+- **`gruntas status` shows a session outside any git repo under
+  `not a repo`**, in place of `(no project)`, and a permission prompt held
+  for your phone from such a session is filed there instead of under
+  `local`. A worktree whose main checkout was deleted is reported with
+  `git worktree repair` as the fix.
+- **Lists of a GitHub, GitLab, Bitbucket or Codeberg repo whose remote
+  URL has capitals now file under the lower-case name**
+  (`github.com/trip1/gruntas`), since those hosts ignore case. Lists
+  already filed under the old spelling are picked up by a later update.
+
 ## [2026.12.16] - 2026-12-11
 
 **A teammate's code shows on every machine of yours.** When someone you

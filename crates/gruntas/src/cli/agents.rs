@@ -36,8 +36,9 @@ const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 const ANSWER_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
 /// Why a machine that announces the store has no change log there.
 const NONE_YET: &str = "it publishes to your store, but the store served none of its records: it may have just started, or the registry withheld them";
-/// The project a session with none is listed under.
-const NO_PROJECT: &str = "(no project)";
+/// The project a session outside any git repository is listed under
+/// (projects D3).
+const NO_PROJECT: &str = gruntas_client::project::NOT_A_REPO;
 
 /// One machine's board as read: the machine's name on the device list, its
 /// health, and the board with when it was received.
@@ -226,7 +227,7 @@ pub(super) fn running(ctx: &Ctx, max: usize) -> Option<Vec<Running>> {
 pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let only = match args {
         [] => None,
-        [p] => Some(gruntas_client::presence::normalise_origin(p).unwrap_or_else(|| p.trim().to_string())),
+        [p] => Some(gruntas_client::project::canonicalise_typed(p).unwrap_or_else(|| p.trim().to_string())),
         _ => return Err(fail("bad_args", "`gruntas status` takes at most one project, e.g. gruntas status github.com/acme/app")),
     };
     // The machines that joined, until seen here (R-ONB-32): shown first, so
@@ -253,7 +254,7 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     }
     let out = &mut *ctx.io.stdout;
     for p in &tree {
-        let _ = writeln!(out, "{}", printable(p["project"].as_str().unwrap_or_default()));
+        let _ = writeln!(out, "{}", project_heading(p["project"].as_str().unwrap_or_default()));
         for m in p["machines"].as_array().into_iter().flatten() {
             let _ = writeln!(out, "  {}  {}{}", printable(m["name"].as_str().unwrap_or_default()), m["health"].as_str().unwrap_or_default(), last_known_words(m));
             for s in m["sessions"].as_array().into_iter().flatten() {
@@ -282,6 +283,15 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         let _ = writeln!(ctx.io.stdout, "{line}");
     }
     Ok(())
+}
+
+/// A project's heading in `gruntas status`: its key, and for the sessions
+/// whose remote can't be chosen, the fix (projects D4).
+fn project_heading(project: &str) -> String {
+    match project {
+        gruntas_client::project::UNRESOLVED => format!("{} — pick a remote: gruntas project remote <name>", gruntas_client::project::UNRESOLVED),
+        p => printable(p),
+    }
 }
 
 /// `machines`' sessions as `gruntas status --json` gives them: by project,
@@ -699,6 +709,23 @@ mod tests {
         g.continued_from = from.map(|f| Field::harness(f.into()));
         g.last_activity = Some(Field::harness("2026-11-24T12:00:00Z".into()));
         t
+    }
+
+    /// PJ02 (projects D3, D4, D6): `gruntas status` heads a session outside
+    /// git `not a repo` and one whose remote can't be chosen with the fix;
+    /// `(no project)` and a bare `local` are gone.
+    #[test]
+    fn pj02_status_heads_not_a_repo_and_unresolved_with_the_fix() {
+        let mut outside = task("a", TaskState::Working, "claude", None, "x");
+        outside.metadata.gruntas.project = None;
+        let mut unresolved = task("b", TaskState::Working, "claude", None, "y");
+        unresolved.metadata.gruntas.project = Some(Field::harness(gruntas_client::project::UNRESOLVED.into()));
+        let tasks = [outside, unresolved, task("c", TaskState::Working, "claude", None, "z")];
+        let groups: Vec<String> = tasks.iter().map(project_of).collect();
+        assert_eq!(groups, ["not a repo", "unresolved", "github.com/acme/app"]);
+        let headings: Vec<String> = groups.iter().map(|g| project_heading(g)).collect();
+        assert_eq!(headings, ["not a repo", "unresolved — pick a remote: gruntas project remote <name>", "github.com/acme/app"]);
+        assert!(headings.iter().all(|h| !h.contains("(no project)") && h != "local"));
     }
 
     /// RL04 (D6): a session continued on the other harness, twice, is one

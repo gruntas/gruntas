@@ -744,16 +744,15 @@ pub(crate) fn offered(c: &Config, o: &Options, policy: &super::auto::Policy) -> 
     o.trusted.directories().into_iter().filter(|d| not_gruntas_own(d, worktrees.as_deref()) && policy.opted_out(d, c.gruntas_home.as_deref()).is_none()).map(|d| d.display().to_string()).collect()
 }
 
-/// The directories as repositories: each one's `origin` remote, normalised
-/// as it is announced (`presence::normalise_origin`); one with none, or a
-/// local path, is left out.
+/// The directories as repositories: each one's project's canonical origin,
+/// as it is announced (the resolver's, projects D2); one with no project
+/// that syncs is left out.
 fn repositories(directories: &[String]) -> Vec<AnnouncedRepository> {
     directories
         .iter()
-        .filter_map(|d| {
-            let out = gruntas_api::git::command(Path::new(d)).ok()?.args(["config", "--get", "remote.origin.url"]).output().ok().filter(|o| o.status.success())?;
-            let origin = gruntas_client::presence::normalise_origin(String::from_utf8_lossy(&out.stdout).trim())?;
-            Some(AnnouncedRepository { directory: d.clone(), origin })
+        .filter_map(|d| match gruntas_client::project::cached(Path::new(d)) {
+            gruntas_client::project::Resolution::Project(p) => Some(AnnouncedRepository { directory: d.clone(), origin: p.origin }),
+            _ => None,
         })
         .collect()
 }

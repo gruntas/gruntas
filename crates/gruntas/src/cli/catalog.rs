@@ -680,6 +680,8 @@ pub fn catalog(version: &str) -> Catalog {
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(cluster_command());
     #[cfg(all(feature = "harness", unix))]
+    c.commands.push(project_command());
+    #[cfg(all(feature = "harness", unix))]
     c.commands.push(Command {
         subcommands: vec![Command {
             args: vec![arg("instance", "The instance, e.g. work-api", true), arg("state", "on or off", true)],
@@ -1135,6 +1137,19 @@ fn cluster_command() -> Command {
             Command { args: vec![cluster(), person()], ..cmd("remove-person", "gruntas cluster remove-person <cluster> <person>", "Business: take a person out of a named cluster") },
         ],
         ..cmd("cluster", "", "Share this machine with your team's clusters")
+    }
+}
+
+/// `gruntas project` (the projects spec): the project this repository is
+/// part of. One subcommand per verb.
+#[cfg(all(feature = "harness", unix))]
+fn project_command() -> Command {
+    Command {
+        subcommands: vec![Command {
+            args: vec![arg("name", "One of this repo's remotes, e.g. upstream", true)],
+            ..cmd("remote", "gruntas project remote <name>", "Read this repo's project from this remote")
+        }],
+        ..cmd("project", "", "The project this repo is part of")
     }
 }
 
@@ -1789,6 +1804,8 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             #[cfg(all(feature = "harness", unix))]
             "cluster",
             #[cfg(all(feature = "harness", unix))]
+            "project",
+            #[cfg(all(feature = "harness", unix))]
             "instance",
             #[cfg(feature = "sessions")]
             "pricing",
@@ -1861,6 +1878,8 @@ pub const ALL_ONLY: &[&str] = &[
     "ok",
     #[cfg(all(feature = "harness", unix))]
     "cluster",
+    #[cfg(all(feature = "harness", unix))]
+    "project",
     #[cfg(all(feature = "harness", unix))]
     "instance",
     #[cfg(feature = "sessions")]

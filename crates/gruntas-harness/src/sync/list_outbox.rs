@@ -127,6 +127,10 @@ fn with<T>(dir: &Path, f: impl FnOnce(&mut Outbox) -> (T, bool)) -> std::io::Res
 /// later; `before`, the copy the change started from, counts only for the
 /// first unsent change.
 pub(crate) fn queue(dir: &Path, project: &str, key: &str, before: Option<&ListRecord>, record: &ListRecord) -> std::io::Result<()> {
+    // A local project's lists never leave this machine (projects D6).
+    if !gruntas_client::project::syncs(project) {
+        return Ok(());
+    }
     with(dir, |o| {
         match o.queued.iter_mut().find(|q| q.project == project && q.key == key) {
             Some(q) => {
@@ -325,7 +329,7 @@ pub fn upload(dir: &Path, now: jiff::Timestamp) -> std::io::Result<()> {
     // Read and queued under the lists' lock, so no round puts the store's
     // copies over them in between.
     Store::update(dir, now, |s| {
-        let mut projects: Vec<String> = s.lists().iter().map(|l| l.project.clone()).collect();
+        let mut projects: Vec<String> = s.lists().iter().map(|l| l.project.clone()).filter(|p| gruntas_client::project::syncs(p)).collect();
         projects.sort_unstable();
         projects.dedup();
         let mut queued = Vec::new();

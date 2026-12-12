@@ -571,6 +571,13 @@ impl Round<'_> {
 /// carry later): a change refused, one that would seal a list over the
 /// store's cap, and a round lost to another writer keep nothing.
 pub fn update<T>(dir: &Path, now: jiff::Timestamp, shared: Option<&Shared>, project: Option<&str>, mut change: impl FnMut(&mut Store, &Round<'_>) -> Result<T, Refusal>) -> std::io::Result<Result<T, Refusal>> {
+    // A local project's lists (and a held prompt's outside any project)
+    // never leave this machine: changed in `lists.json` alone, nothing kept
+    // to send (projects D6).
+    let (shared, project) = match project {
+        Some(p) if !gruntas_client::project::syncs(p) => (None, None),
+        _ => (shared, project),
+    };
     let (Some(sh), Some(project)) = (shared, project) else {
         return offline(dir, now, project, change);
     };
@@ -711,6 +718,10 @@ pub fn judges(dir: &Path, decision: &str, here: impl Fn(&str) -> bool, hosted: i
     let Ok(local) = Store::read(dir, now) else { return true };
     let Some(d) = local.decision(decision) else { return true };
     let (project, key) = (d.project.clone(), d.list.clone());
+    // A local project's list is never in the store: this machine's own.
+    if !gruntas_client::project::syncs(&project) {
+        return true;
+    }
     let Some(l) = local.list(&project, &key).filter(|_| !key.starts_with(gruntas_client::permission::LIST_PREFIX)) else { return true };
     if here(&l.holder.session) {
         return true;
