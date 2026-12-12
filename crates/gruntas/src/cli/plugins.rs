@@ -14,6 +14,7 @@ use super::Ctx;
 use gruntas_harness::plugins::{Args, Budget, Here, Source, LIST_TIMEOUT, NO_ANSWER, OUT_OF_TIME};
 pub(super) use gruntas_harness::plugins::{Harness, Standing, HARNESSES};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 fn note(what: &str) {
     journey::record(Event::Command(what));
@@ -34,17 +35,38 @@ fn local_home(ctx: &Ctx) -> Option<PathBuf> {
 }
 
 /// The bundles of release `version` in place in `home`, from beside the
-/// binaries or the signed release (`plugins::ensure`).
+/// binaries or the signed release (`plugins::ensure`), waited for at most
+/// `wait`: a download slower than that is left to finish on its own, and
+/// the harnesses keep what they have. Whether it put them in place now.
 #[cfg(unix)]
-fn ensure(ctx: &Ctx, home: &Path, version: &str) -> Result<(), String> {
+fn ensure(ctx: &Ctx, home: &Path, version: &str, wait: Option<Duration>) -> Result<bool, String> {
+    let wait = wait.ok_or(OUT_OF_TIME)?;
     let exe = std::env::current_exe().and_then(|e| e.canonicalize()).map_err(|e| format!("could not find this binary: {e}"))?;
+    let dir = exe.parent().unwrap_or(Path::new(".")).to_path_buf();
     let seams = super::upgrade::auto::seams(ctx.io.env);
-    gruntas_harness::plugins::ensure(home, exe.parent().unwrap_or(Path::new(".")), &seams, version)
+    let (home, version) = (home.to_path_buf(), version.to_string());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(gruntas_harness::plugins::ensure(&home, &dir, &seams, &version));
+    });
+    rx.recv_timeout(wait).unwrap_or_else(|_| Err(format!("this release's plugins did not download within {}s", wait.as_secs())))
 }
 
 #[cfg(not(unix))]
-fn ensure(_: &Ctx, _: &Path, _: &str) -> Result<(), String> {
+fn ensure(_: &Ctx, _: &Path, _: &str, _: Option<Duration>) -> Result<bool, String> {
     Err("gruntas keeps no plugins of its own here".into())
+}
+
+/// The longest setup waits on its release's plugins downloading, out of
+/// the plugin step's budget (D10).
+const DOWNLOAD_WAIT: Duration = Duration::from_secs(30);
+
+/// The commands a person adds `h`'s plugin with by hand: from this
+/// release's copy where it is in place, else (a source build) from GitHub
+/// or npm.
+pub(super) fn add_by_hand(ctx: &Ctx, h: &Harness) -> Vec<Args> {
+    let home = local_home(ctx).filter(|home| gruntas_harness::plugins::placed(home).is_some());
+    h.add(home.as_deref().map_or(Source::Remote, Source::Local))
 }
 
 /// Where `h`'s plugin stands, from the source this build takes it from.
@@ -73,8 +95,15 @@ pub(super) fn add(ctx: &Ctx) -> Vec<Outcome> {
     let home = local_home(ctx);
     let from = home.as_deref().map_or(Source::Remote, Source::Local);
     // No bundles to point at: each harness's line says why, and none is
-    // given GitHub or npm in their place.
-    let missing = home.as_deref().and_then(|home| ensure(ctx, home, &super::running_version()).err().filter(|_| gruntas_harness::plugins::placed(home).is_none()));
+    // given GitHub or npm in their place. Bundles put in place now, as after
+    // the installer replaced the binaries, are newer than the copy a
+    // harness that has the plugin took.
+    let ensured = home.as_deref().map(|home| ensure(ctx, home, &super::running_version(), budget.left(DOWNLOAD_WAIT)));
+    let fresh = matches!(ensured, Some(Ok(true)));
+    let missing = match (ensured, home.as_deref()) {
+        (Some(Err(why)), Some(home)) if gruntas_harness::plugins::placed(home).is_none() => Some(why),
+        _ => None,
+    };
     let mut outcomes = Vec::new();
     for h in &HARNESSES {
         let Some(bin) = h.found(ctx.io.env) else { continue };
@@ -83,14 +112,25 @@ pub(super) fn add(ctx: &Ctx) -> Vec<Outcome> {
             let reason = reason.trim_end_matches('.');
             (StepResult::Failed, format!("Couldn't add the plugin to {}: {reason}. Try: {by_hand}", h.name), Some(by_hand.clone()))
         };
-        if let Some(why) = &missing {
-            let line = format!("Couldn't add the plugin to {}: {}. Try: gruntas setup", h.name, why.trim_end_matches('.'));
-            outcomes.push(Outcome { harness: h, result: StepResult::Failed, line, fix: Some("gruntas setup".into()) });
-            continue;
-        }
         let standing = budget.left(LIST_TIMEOUT).map(|t| h.standing(&here, from, t));
         let (result, line, fix) = match standing {
             None => failed(OUT_OF_TIME),
+            // A plugin that works stays as it is, and is said to; any other
+            // waits for the bundles.
+            Some(Standing::Remote) if let Some(why) = &missing => (StepResult::Unchanged, format!("plugin current, from GitHub or npm: this release's copy is not here yet ({})", why.trim_end_matches('.')), None),
+            Some(_) if let Some(why) = &missing => {
+                (StepResult::Failed, format!("Couldn't add the plugin to {}: {}. Try: gruntas setup", h.name, why.trim_end_matches('.')), Some("gruntas setup".into()))
+            }
+            Some(Standing::Current) if fresh => {
+                let update = h.update(from);
+                match budget.run_all(&here, &bin, h.bin, &update) {
+                    Ok(()) => (StepResult::Created, "plugin updated to this release · new sessions pick it up".to_string(), None),
+                    Err((_, reason)) => {
+                        let by_hand = h.by_hand(&update);
+                        (StepResult::Failed, format!("Couldn't update the plugin in {}: {}. Try: {by_hand}", h.name, reason.trim_end_matches('.')), Some(by_hand))
+                    }
+                }
+            }
             Some(Standing::Current) => (StepResult::Unchanged, "plugin current".to_string(), None),
             Some(Standing::Unknown | Standing::NoHarness) => failed(&format!("{} did not list its plugins", h.bin)),
             Some(Standing::Remote) => {
@@ -104,15 +144,22 @@ pub(super) fn add(ctx: &Ctx) -> Vec<Outcome> {
                 }
             }
             Some(Standing::Missing) => {
-                // The marketplace may be there already, which some CLIs
-                // refuse: the last command, the plugin's own, is the one
-                // that says whether it was added. One that ran out of time
-                // ends the harness's turn.
                 let add = h.add(from);
-                let (last, before) = add.split_last().expect("a harness has an add command");
-                let step = |args: &Args| budget.run_all(&here, &bin, h.bin, std::slice::from_ref(args)).map_err(|(_, e)| e);
-                let stuck = before.iter().find_map(|args| step(args).err().filter(|e| e.contains(NO_ANSWER) || e == OUT_OF_TIME));
-                match stuck.map_or_else(|| step(last), Err) {
+                let added = if home.is_some() {
+                    // Each command, in order: one refused is never followed
+                    // by a plugin taken from whatever source is there.
+                    budget.run_all(&here, &bin, h.bin, &add).map_err(|(_, e)| e)
+                } else {
+                    // The GitHub marketplace may be there already, which
+                    // some CLIs refuse: the last command, the plugin's own,
+                    // is the one that says whether it was added. One that
+                    // ran out of time ends the harness's turn.
+                    let (last, before) = add.split_last().expect("a harness has an add command");
+                    let step = |args: &Args| budget.run_all(&here, &bin, h.bin, std::slice::from_ref(args)).map_err(|(_, e)| e);
+                    let stuck = before.iter().find_map(|args| step(args).err().filter(|e| e.contains(NO_ANSWER) || e == OUT_OF_TIME));
+                    stuck.map_or_else(|| step(last), Err)
+                };
+                match added {
                     Ok(()) => {
                         record(ctx, h.bin, true);
                         (StepResult::Created, h.added.to_string(), None)
@@ -134,7 +181,7 @@ pub(super) fn add(ctx: &Ctx) -> Vec<Outcome> {
 pub(super) fn update(ctx: &Ctx, version: &str) -> Vec<String> {
     if let Some(home) = local_home(ctx) {
         let mut lines = Vec::new();
-        if let Err(why) = ensure(ctx, &home, version) {
+        if let Err(why) = ensure(ctx, &home, version, Some(DOWNLOAD_WAIT)) {
             lines.push(format!("Plugins not updated: {}", why.trim_end_matches('.')));
         }
         lines.extend(gruntas_harness::plugins::refresh(&here(ctx), &home));

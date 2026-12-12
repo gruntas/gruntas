@@ -40,6 +40,7 @@ case "$2 ${3:-}" in
   ;;
 "marketplace remove")
   change
+  [ -f "$S/marketplace" ] || { echo "Error: marketplace \`$4\` is not configured or installed" >&2; exit 1; }
   rm -f "$S/marketplace"
   ;;
 "add gruntas@gruntas")

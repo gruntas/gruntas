@@ -195,6 +195,7 @@ fn r_aup_16_setup_and_upgrade_switch_each_harness_to_the_local_source_once() {
         [
             format!("claude plugin marketplace add {}", m.local("claude-code")),
             "claude plugin install gruntas@gruntas".into(),
+            "codex plugin marketplace remove gruntas".into(),
             format!("codex plugin marketplace add {}", m.local("codex")),
             "codex plugin add gruntas@gruntas".into(),
             format!("pi install {}", m.local("pi")),
@@ -206,6 +207,16 @@ fn r_aup_16_setup_and_upgrade_switch_each_harness_to_the_local_source_once() {
     let said = m.setup(&[]);
     assert_eq!(said.matches("plugin current").count(), 3, "{said}");
     assert_eq!(m.changes().len(), before, "a second run changes nothing");
+    // Newer binaries put in place by hand (the installer run again): setup
+    // puts their release's bundles in place and updates each harness's copy.
+    m.publish("2099.1.3");
+    std::fs::write(m.bin.join("gruntas"), fixture::stamped("2099.1.3")).unwrap();
+    m.drop_logs();
+    let said = m.setup(&[]);
+    assert_eq!(said.matches("plugin updated to this release").count(), 3, "{said}");
+    assert_eq!([m.copy("claude"), m.copy("codex")], ["2099.1.3", "2099.1.3"]);
+    assert_eq!(m.changes(), ["claude plugin marketplace update gruntas", "claude plugin update gruntas@gruntas", "codex plugin add gruntas@gruntas", &format!("pi update {}", m.local("pi"))]);
+    assert_eq!(m.setup(&[]).matches("plugin current").count(), 3);
     // Removed: every plugin setup added, the local package by its path.
     let said = m.setup(&["remove"]);
     assert_eq!(said.matches("plugin removed").count(), 3, "{said}");
@@ -242,6 +253,28 @@ fn r_aup_16_setup_and_upgrade_switch_each_harness_to_the_local_source_once() {
     assert!(!said.contains("plugin removed"), "{said}");
     assert!(said.contains("Setup installed nothing here that is still here to remove."), "{said}");
     assert_eq!(m.copy("claude"), "2099.1.2");
+    a_switch_left_halfway_is_finished();
+}
+
+/// Left halfway by an earlier run: Codex with its GitHub marketplace and
+/// no plugin, or the plugin and no marketplace; pi with both packages. Each
+/// is finished from the local source, never from GitHub or npm.
+fn a_switch_left_halfway_is_finished() {
+    for codex in [&["marketplace"][..], &["installed"]] {
+        let m = Machine::new("halfway", &HARNESSES);
+        m.took_it_from_github_and_npm();
+        for f in ["marketplace", "installed"].iter().filter(|f| !codex.contains(f)) {
+            std::fs::remove_file(m.harnesses.join("codex-state").join(f)).unwrap();
+        }
+        let pi = plugins::current(&m.home).join("pi");
+        std::fs::write(m.harnesses.join("pi-state/packages"), format!("npm:@gruntas/pi\n{}\n", pi.display())).unwrap();
+        let said = m.setup(&[]);
+        assert!(said.contains("Codex         plugin "), "{said}");
+        assert!(said.contains("pi            plugin now from this release"), "{said}");
+        assert_eq!([m.copy("codex"), m.copy("pi")], ["2099.1.2".to_string(), m.local("pi")], "{said}");
+        assert_eq!(m.setup(&[]).matches("plugin current").count(), 3);
+        m.fetched_nothing();
+    }
 }
 
 /// The binary-state record beside `m`'s binaries with release `staged`

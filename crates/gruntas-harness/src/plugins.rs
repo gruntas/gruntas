@@ -135,12 +135,16 @@ impl Harness {
         if self.bin == "pi" { args(&["list"]) } else { args(&["plugin", "list"]) }
     }
 
-    /// The commands that add the plugin from `from`, in order.
+    /// The commands that add the plugin from `from`, in order. Codex takes
+    /// a local marketplace only where no `gruntas` marketplace of another
+    /// source is (one GitHub left, say, its plugin gone), so one is removed
+    /// first; there being none is no failure (`tolerated`).
     pub fn add(&self, from: Source) -> Vec<Args> {
         let src = self.source(from);
-        match self.bin {
-            "claude" => vec![args(&["plugin", "marketplace", "add", &src]), args(&["plugin", "install", PLUGIN])],
-            "codex" => vec![args(&["plugin", "marketplace", "add", &src]), args(&["plugin", "add", PLUGIN])],
+        match (self.bin, from) {
+            ("claude", _) => vec![args(&["plugin", "marketplace", "add", &src]), args(&["plugin", "install", PLUGIN])],
+            ("codex", Source::Remote) => vec![args(&["plugin", "marketplace", "add", &src]), args(&["plugin", "add", PLUGIN])],
+            ("codex", Source::Local(_)) => vec![args(&["plugin", "marketplace", "remove", MARKETPLACE]), args(&["plugin", "marketplace", "add", &src]), args(&["plugin", "add", PLUGIN])],
             _ => vec![args(&["install", &src])],
         }
     }
@@ -161,14 +165,16 @@ impl Harness {
     /// local source in `home`, keeping it installed: Claude Code points the
     /// marketplace at the new source in place; Codex takes a marketplace
     /// of the same name only once the old one is removed, which leaves the
-    /// plugin's own settings; pi installs the local package before the npm
-    /// one goes, so a failure leaves it with one.
+    /// plugin's own settings (and its being gone already, after a switch
+    /// that stopped there, is no failure); pi installs the local package
+    /// before the npm one goes, so a failure leaves it with one, and the
+    /// next run, finding both, switches again.
     pub fn switch(&self, home: &Path) -> Vec<Args> {
         let local = Source::Local(home);
         let src = self.source(local);
         match self.bin {
             "claude" => [vec![args(&["plugin", "marketplace", "add", &src])], self.update(local)].concat(),
-            "codex" => vec![args(&["plugin", "marketplace", "remove", MARKETPLACE]), args(&["plugin", "marketplace", "add", &src]), args(&["plugin", "add", PLUGIN])],
+            "codex" => self.add(local),
             _ => vec![args(&["install", &src]), args(&["remove", NPM])],
         }
     }
@@ -183,9 +189,23 @@ impl Harness {
         }
     }
 
-    /// `commands` as a person runs them, joined.
+    /// `commands` as a person runs them, joined: each after the one before
+    /// it succeeded, or after a `tolerated` one however it ended.
     pub fn by_hand(&self, commands: &[Args]) -> String {
-        commands.iter().map(|a| format!("{} {}", self.bin, a.join(" "))).collect::<Vec<_>>().join(" && ")
+        self.by_hand_with(commands, "")
+    }
+
+    /// As `by_hand`, each command after `prefix` (an environment variable
+    /// that picks the harness's home, say).
+    pub fn by_hand_with(&self, commands: &[Args], prefix: &str) -> String {
+        let mut said = String::new();
+        for (i, a) in commands.iter().enumerate() {
+            if i > 0 {
+                said.push_str(if tolerated(&commands[i - 1]) { "; " } else { " && " });
+            }
+            said.push_str(&format!("{prefix}{} {}", self.bin, a.join(" ")));
+        }
+        said
     }
 
     /// The harness's binary on this machine's `PATH`.
@@ -216,9 +236,11 @@ impl Harness {
         let installed = listed(out, if self.bin == "pi" { NPM } else { PLUGIN });
         match from {
             Source::Remote if installed => Standing::Current,
-            // pi lists a local package by its path, and the npm one by name.
+            // pi lists a local package by its path, and the npm one by name:
+            // both there is a switch that stopped halfway.
+            Source::Local(_) if self.bin == "pi" && installed => Standing::Remote,
             Source::Local(_) if self.bin == "pi" && has_local => Standing::Current,
-            Source::Local(_) if installed && (self.bin == "pi" || !has_local) => Standing::Remote,
+            Source::Local(_) if installed && !has_local => Standing::Remote,
             Source::Local(_) if installed => Standing::Current,
             _ => Standing::Missing,
         }
@@ -251,6 +273,13 @@ pub fn listed(out: &str, id: &str) -> bool {
 fn mentions(out: &str, path: &str) -> bool {
     let ends = |c: Option<char>| c.is_none_or(|c| c.is_whitespace() || "()\"',".contains(c));
     out.lines().filter(|l| !l.contains("not installed")).any(|l| l.match_indices(path).any(|(at, _)| ends(l[..at].chars().next_back()) && ends(l[at + path.len()..].chars().next())))
+}
+
+/// Whether a command's failure leaves the step going on: removing Codex's
+/// `gruntas` marketplace on the way to adding the local one, when there is
+/// none to remove.
+fn tolerated(a: &Args) -> bool {
+    a.iter().map(String::as_str).eq(["plugin", "marketplace", "remove", MARKETPLACE])
 }
 
 /// The words `run` fails with when the CLI ran out of time.
@@ -353,10 +382,15 @@ impl Budget {
     }
 
     /// `commands` run in order within the budget, stopping at the first
-    /// that fails: the one that failed and why.
+    /// that fails, but for one whose failure is `tolerated` and which did
+    /// answer: the one that failed and why.
     pub fn run_all<'c>(&self, here: &Here, bin: &Path, name: &str, commands: &'c [Args]) -> Result<(), (&'c Args, String)> {
         for a in commands {
-            self.left(CHANGE_TIMEOUT).map_or_else(|| Err(OUT_OF_TIME.to_string()), |t| run(here, bin, name, a, t)).map_err(|e| (a, e))?;
+            match self.left(CHANGE_TIMEOUT).map_or_else(|| Err(OUT_OF_TIME.to_string()), |t| run(here, bin, name, a, t)) {
+                Ok(_) => {}
+                Err(e) if tolerated(a) && !e.contains(NO_ANSWER) && e != OUT_OF_TIME => {}
+                Err(e) => return Err((a, e)),
+            }
         }
         Ok(())
     }
@@ -401,12 +435,13 @@ impl Placed {
     pub fn undo(mut self) -> Result<(), String> {
         let now = current(&self.home);
         let failed = |e: std::io::Error| format!("could not undo the plugins' swap: {e}");
+        // Taken now, so a failure on the way leaves it aside rather than
+        // removed when this is dropped: the bundle placed then stays.
+        let before = self.before.take();
         let aside = fresh_dir(&dir(&self.home), ".undone-").map_err(failed)?;
         std::fs::remove_dir(&aside).map_err(failed)?;
         std::fs::rename(&now, &aside).map_err(failed)?;
-        // What was there before, put back; should that fail, it is left
-        // aside rather than removed, and the bundle placed stays.
-        if let Some(before) = self.before.take()
+        if let Some(before) = before
             && let Err(e) = std::fs::rename(&before, &now)
         {
             let _ = std::fs::rename(&aside, &now);
@@ -473,6 +508,13 @@ pub fn place_bytes(home: &Path, data: &[u8], version: &str) -> Result<Placed, St
     let io = |e: std::io::Error| format!("the plugins could not be placed in {}: {e}", root.display());
     std::fs::create_dir_all(&root).map_err(io)?;
     let lock = lock(&root)?;
+    // Under the lock no other placement is under way, so anything left
+    // aside is a crashed one's.
+    for e in std::fs::read_dir(&root).map_err(io)?.flatten() {
+        if [".new-", ".old-", ".undone-"].iter().any(|p| e.file_name().to_string_lossy().starts_with(p)) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
     let new = fresh_dir(&root, ".new-").map_err(io)?;
     let placed = (|| {
         unpack(data, &new)?;
@@ -493,7 +535,13 @@ pub fn place_bytes(home: &Path, data: &[u8], version: &str) -> Result<Placed, St
     // harness reading the source finds the old bundles or the new ones.
     let before = match std::fs::symlink_metadata(&now) {
         Ok(_) => {
-            let aside = fresh_dir(&root, ".old-").map_err(io)?;
+            let aside = match fresh_dir(&root, ".old-") {
+                Ok(aside) => aside,
+                Err(e) => {
+                    let _ = std::fs::remove_dir_all(&new);
+                    return Err(io(e));
+                }
+            };
             let _ = std::fs::remove_dir(&aside);
             if let Err(e) = std::fs::rename(&now, &aside) {
                 let _ = std::fs::remove_dir_all(&new);
@@ -561,6 +609,11 @@ fn unpack(data: &[u8], into: &Path) -> Result<(), String> {
             return Err(format!("the plugin archive names {}, outside itself", path.display()));
         }
         let kind = entry.header().entry_type();
+        // A pax global header (`git archive` writes one) describes the
+        // archive, not a file in it.
+        if kind.is_pax_global_extensions() || kind.is_pax_local_extensions() {
+            continue;
+        }
         let to = into.join(&path);
         if kind.is_dir() {
             std::fs::create_dir_all(&to).map_err(bad)?;
@@ -613,10 +666,11 @@ pub fn fetch(seams: &Seams, version: &str) -> Result<Vec<u8>, String> {
 /// The bundles of release `version` in place in `home`: already there, or
 /// from the binary-state record beside the binaries in `bin_dir` (its
 /// staged or last confirmed release, when it is that one), or else
-/// downloaded from the signed release through `seams`.
-pub fn ensure(home: &Path, bin_dir: &Path, seams: &Seams, version: &str) -> Result<(), String> {
+/// downloaded from the signed release through `seams`. Answers whether
+/// it put them in place now, so the harnesses' copies are behind them.
+pub fn ensure(home: &Path, bin_dir: &Path, seams: &Seams, version: &str) -> Result<bool, String> {
     if placed(home).as_deref() == Some(version) {
-        return Ok(());
+        return Ok(false);
     }
     // Read only where there is a record: the lock beside it is a file of
     // its own, and the binaries may sit where no gruntas should write.
@@ -624,10 +678,11 @@ pub fn ensure(home: &Path, bin_dir: &Path, seams: &Seams, version: &str) -> Resu
         let kept = [&record.staged, &record.confirmed].into_iter().flatten().filter(|b| b.version == version).find_map(|b| b.plugins.clone());
         if let Some(Ok(p)) = kept.map(|k| place(home, bin_dir, &k, version)) {
             p.keep();
-            return Ok(());
+            return Ok(true);
         }
     }
-    place_bytes(home, &fetch(seams, version)?, version).map(Placed::keep)
+    place_bytes(home, &fetch(seams, version)?, version).map(Placed::keep)?;
+    Ok(true)
 }
 
 /// After a swap or a rollback has put bundles in place (R-AUP-16), and in
@@ -705,6 +760,7 @@ mod tests {
         assert_eq!(codex.read_list(&format!("Marketplace `gruntas`\n{}\n\ngruntas@gruntas  not installed\n", at(codex)), local), Standing::Missing);
         assert_eq!(pi.read_list(&format!("User packages:\n  ../../.gruntas/plugins/current/pi\n    {}\n", at(pi)), local), Standing::Current);
         assert_eq!(pi.read_list("User packages:\n  npm:@gruntas/pi\n", local), Standing::Remote);
+        assert_eq!(pi.read_list(&format!("User packages:\n  npm:@gruntas/pi\n  {}\n", at(pi)), local), Standing::Remote, "a switch that stopped halfway");
         assert_eq!(pi.read_list(&format!("User packages:\n  {}-old\n", at(pi)), local), Standing::Missing, "a longer path is another");
     }
 
@@ -718,7 +774,7 @@ mod tests {
         assert_eq!(pi.by_hand(&pi.add(Source::Remote)), "pi install npm:@gruntas/pi");
         assert_eq!(claude.by_hand(&claude.add(local)), "claude plugin marketplace add /home/me/.gruntas/plugins/current/claude-code && claude plugin install gruntas@gruntas");
         assert_eq!(codex.by_hand(&codex.update(local)), "codex plugin add gruntas@gruntas");
-        assert_eq!(codex.by_hand(&codex.switch(home)), "codex plugin marketplace remove gruntas && codex plugin marketplace add /home/me/.gruntas/plugins/current/codex && codex plugin add gruntas@gruntas");
+        assert_eq!(codex.by_hand(&codex.switch(home)), "codex plugin marketplace remove gruntas; codex plugin marketplace add /home/me/.gruntas/plugins/current/codex && codex plugin add gruntas@gruntas");
         assert_eq!(pi.by_hand(&pi.switch(home)), "pi install /home/me/.gruntas/plugins/current/pi && pi remove npm:@gruntas/pi");
         for h in &HARNESSES {
             for c in [h.add(local), h.update(local), h.switch(home), vec![h.remove(local, Standing::Current)]].concat() {

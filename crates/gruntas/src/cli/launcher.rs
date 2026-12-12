@@ -1031,7 +1031,10 @@ fn plugin_hint(ctx: &mut Ctx, instance: &Resolved) -> Result<(), Error> {
         Some(d) => format!("CODEX_HOME={} ", gruntas_harness::worktree::manage::quote(d)),
         None => String::new(),
     };
-    ctx.warn(&format!("the gruntas plugin is not installed in {}, and Codex loads a plugin only once it is — install it once with `{on}codex plugin marketplace add gruntas/gruntas && {on}codex plugin add gruntas@gruntas`", instance.name));
+    // From this release's copy where gruntas keeps one (R-AUP-16).
+    let codex = &super::plugins::HARNESSES[1];
+    let install = codex.by_hand_with(&super::plugins::add_by_hand(ctx, codex), &on);
+    ctx.warn(&format!("the gruntas plugin is not installed in {}, and Codex loads a plugin only once it is — install it once with `{install}`", instance.name));
     // Said, or not remembered: a hint is no reason not to start.
     if let Some(dir) = told.parent() {
         let _ = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&told, format!("{said}{}\n", instance.name)));
