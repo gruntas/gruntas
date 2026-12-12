@@ -912,6 +912,16 @@ pub fn remote_url(dir: &Path) -> Option<(String, String)> {
     Some((p.origin, rewrite(&url, &config.instead_of)))
 }
 
+/// A fork's upstream (projects D15): the canonical origin of the remote
+/// named `upstream` in the repository whose common git directory is
+/// `common`, read from its files alone; none without one, or one that
+/// names no project (a local path).
+pub fn upstream(common: &Path) -> Option<String> {
+    let config = files_config(common);
+    let url = config.remotes.iter().find(|(n, _)| n == "upstream")?.1.clone();
+    Resolver::default().canonical(&url, &config.instead_of).0
+}
+
 /// What `cmd` prints, when it ends well before `deadline` passes; killed
 /// past it.
 fn bounded(mut cmd: std::process::Command, deadline: Duration) -> Option<Vec<u8>> {

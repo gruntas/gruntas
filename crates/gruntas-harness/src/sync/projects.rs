@@ -442,6 +442,13 @@ pub fn reconcile(dir: &Path, shared: Option<&Shared>, resolution: Resolution) ->
         }
         other => return other,
     };
+    // A fork's upstream joins its project silently (D15), as a rename does.
+    if p.remote != "upstream"
+        && !p.common_dir.as_os_str().is_empty()
+        && let Some(up) = project::upstream(&p.common_dir).filter(|u| *u != p.origin)
+    {
+        join_upstream(dir, shared, &p.origin, &up);
+    }
     let was = (!p.common_dir.as_os_str().is_empty()).then(|| seen(dir, &p.common_dir)).flatten();
     // Seen under this origin before, its rename and alias settled then:
     // the records kept here say the rest, the store not read.
@@ -504,6 +511,27 @@ pub fn reconcile(dir: &Path, shared: Option<&Shared>, resolution: Resolution) ->
         p.id_origin = k.id_origin.clone();
     }
     Resolution::Project(p)
+}
+
+/// The fork at `origin` and its upstream `up` grouped (D15): the upstream
+/// joins the fork's project, said once, unless a record holds it already
+/// (grouped, or a project of its own with something recorded) or the
+/// project ignores it (split out once: never again).
+fn join_upstream(dir: &Path, shared: Option<&Shared>, origin: &str, up: &str) {
+    let recs = standing(kept(dir));
+    if recs.iter().any(|k| k.record.origins().any(|o| o == up)) {
+        return;
+    }
+    let all = keys(dir, None);
+    let catalog = built(dir, None, all);
+    let target = catalog.of(origin).cloned().unwrap_or_else(|| Known::implicit(origin, catalog.free_alias(origin)));
+    if recs.iter().find(|k| k.id_origin == target.id_origin).is_some_and(|k| ignored(&k.record).iter().any(|o| o == up)) {
+        return;
+    }
+    match add_repo(dir, shared, &target, &catalog, up) {
+        Ok(r) => notice(dir, format!("{up}, this fork's upstream, is part of {} now: their lists show together.", r.alias)),
+        Err(why) => eprintln!("gruntas: this fork's upstream {up} could not join its project: {}", clean(&why)),
+    }
 }
 
 /// The repository of `r` holding `was` takes `new` as its current origin,
@@ -716,6 +744,12 @@ pub fn add_repo(dir: &Path, shared: Option<&Shared>, target: &Known, catalog: &C
             return;
         }
         r.repos.push(Repo { origins: origins.clone(), path: None, extra: Default::default() });
+        // Joined by hand: no longer ignored.
+        let mut list = ignored(r);
+        if list.iter().any(|o| origins.contains(o)) {
+            list.retain(|o| !origins.contains(o));
+            r.extra.insert(IGNORED.into(), serde_json::json!(list));
+        }
     })?;
     if full {
         return Err(format!("{} holds {} repos, the most one project holds", target.shown(), gruntas_client::store::project::MAX_REPOS));
@@ -739,7 +773,11 @@ pub fn remove_repo(dir: &Path, shared: Option<&Shared>, origin: &str) -> Result<
         let others: Vec<&str> = k.record.repos.iter().filter(|r| !r.origins.contains(&k.id_origin)).map(Repo::current).collect();
         return Err(format!("This repo is the first of {}, so it stays — split the others out instead, in each: gruntas project remove-repo ({})", known.shown(), others.join(", ")));
     }
-    let record = change(dir, shared, &known, |r| r.repos.retain(|x| x.origins != repo.origins))?;
+    // Split out by hand: never suggested, nor joined as an upstream, again.
+    let record = change(dir, shared, &known, |r| {
+        r.repos.retain(|x| x.origins != repo.origins);
+        add_ignored(r, repo.current());
+    })?;
     Ok((record, known))
 }
 
@@ -747,16 +785,18 @@ pub fn remove_repo(dir: &Path, shared: Option<&Shared>, origin: &str) -> Result<
 /// `gruntas project ignore`), kept in its record so every machine of the
 /// person's holds to it.
 pub fn ignore(dir: &Path, shared: Option<&Shared>, known: &Known, origin: &str) -> Result<ProjectRecord, String> {
-    change(dir, shared, known, |r| {
-        let mut list = ignored(r);
-        if list.iter().any(|o| o == origin) {
-            return;
-        }
-        list.push(origin.to_string());
-        let over = list.len().saturating_sub(MOST_IGNORED);
-        list.drain(..over);
-        r.extra.insert(IGNORED.into(), serde_json::json!(list));
-    })
+    change(dir, shared, known, |r| add_ignored(r, origin))
+}
+
+fn add_ignored(r: &mut ProjectRecord, origin: &str) {
+    let mut list = ignored(r);
+    if list.iter().any(|o| o == origin) {
+        return;
+    }
+    list.push(origin.to_string());
+    let over = list.len().saturating_sub(MOST_IGNORED);
+    list.drain(..over);
+    r.extra.insert(IGNORED.into(), serde_json::json!(list));
 }
 
 /// What tells two keys work is filed under apart by project, as the
