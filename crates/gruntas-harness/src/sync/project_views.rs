@@ -295,9 +295,19 @@ impl Seen {
     fn lines_of(&self, p: &One<'_>) -> Vec<Line> {
         let mut out: Vec<Line> = Vec::new();
         if let Some(s) = p.shared {
+            let now = self.now();
+            let lapse = jiff::SignedDuration::try_from(super::status_store::LAPSE).unwrap_or_default();
             for l in &s.view.status {
-                let at = l.record.published_at.parse().unwrap_or_else(|_| self.now());
-                out.push(Line { who: Some(l.who.clone()), machine: l.machine.clone(), device: l.record.device.clone(), task: l.record.task.clone(), reported_at: at, fresh: false });
+                let Ok(at) = l.record.published_at.parse::<jiff::Timestamp>() else { continue };
+                // Published within the lapse a live report has, else as
+                // last reported: never working (central state R-CST-7).
+                let age = now.duration_since(at);
+                let fresh = !age.is_negative() && age <= lapse;
+                let mut task = l.record.task.clone();
+                if !fresh && matches!(task.status.state, TaskState::Working | TaskState::Submitted) {
+                    task.status.state = TaskState::Unspecified;
+                }
+                out.push(Line { who: Some(l.who.clone()), machine: l.machine.clone(), device: l.record.device.clone(), task, reported_at: at.min(now), fresh });
             }
         }
         for l in self.lines.iter().filter(|l| project_of(&l.task).is_some_and(|o| p.known.holds(o))) {
@@ -324,19 +334,53 @@ impl Seen {
     }
 
     /// `p`'s strip from every machine's ledger, and who reported it.
+    /// Each repository's records are read apart and their strips summed:
+    /// a rename's old and new origin hold the same turns (one record per
+    /// device and day counts), two repositories' turns add up. The shared
+    /// view's activity goes with the first repository's, where this
+    /// person's own machines' records of it are.
     fn strip_of(&self, p: &One<'_>) -> (Strip, Vec<Reported>) {
-        let keys: Vec<LedgerProject> = p.known.origins.iter().chain([&p.known.id_origin]).filter_map(|o| self.ledger_ids.get(o).copied()).collect();
-        // One key the strip reads all of them under.
+        let mut repos: Vec<Vec<&String>> = match p.record {
+            Some(r) if !r.repos.is_empty() => r.repos.iter().map(|x| x.origins.iter().collect()).collect(),
+            _ => vec![Vec::new()],
+        };
+        for o in p.known.origins.iter().chain([&p.known.id_origin]) {
+            if !repos.iter().flatten().any(|x| *x == o) {
+                repos[0].push(o);
+            }
+        }
+        // One key each strip reads its records under.
         let under = LedgerProject::Unattributed;
-        let mut records: Vec<LedgerRecord> = self.ledger.iter().filter(|r| keys.contains(&r.project)).map(|r| LedgerRecord { project: under, ..r.clone() }).collect();
+        let mut groups: Vec<Vec<LedgerRecord>> = repos
+            .iter()
+            .map(|origins| {
+                let keys: Vec<LedgerProject> = origins.iter().filter_map(|o| self.ledger_ids.get(*o).copied()).collect();
+                self.ledger.iter().filter(|r| keys.contains(&r.project)).map(|r| LedgerRecord { project: under, ..r.clone() }).collect()
+            })
+            .collect();
         let mut names = self.names.clone();
         if let Some(s) = p.shared {
             for d in &s.view.activity {
-                records.push(LedgerRecord { device: d.part.device.clone(), project: under, day: d.part.day.clone(), written_at: d.part.written_at.clone(), activity: d.part.activity, cost: Vec::new() });
-                names.entry(d.part.device.to_ascii_lowercase()).or_insert_with(|| format!("{} · {}", d.who, d.machine));
+                groups[0].push(LedgerRecord { device: d.part.device.clone(), project: under, day: d.part.day.clone(), written_at: d.part.written_at.clone(), activity: d.part.activity, cost: Vec::new() });
+                names.entry(d.part.device.to_ascii_lowercase()).or_insert_with(|| clean(&format!("{} · {}", d.who, d.machine)));
             }
         }
-        let strip = ledger::strip(&records, &under, &self.today);
+        let mut strip = Strip { minutes: [0; 7], turns: [0; 7], last_active: None, machines: Vec::new() };
+        for g in &groups {
+            let one = ledger::strip(g, &under, &self.today);
+            for i in 0..7 {
+                strip.minutes[i] = strip.minutes[i].saturating_add(one.minutes[i]);
+                strip.turns[i] = strip.turns[i].saturating_add(one.turns[i]);
+            }
+            strip.last_active = strip.last_active.max(one.last_active);
+            for m in one.machines {
+                match strip.machines.iter_mut().find(|x| x.device == m.device) {
+                    Some(x) => x.reported_at = x.reported_at.max(m.reported_at),
+                    None => strip.machines.push(m),
+                }
+            }
+        }
+        strip.machines.sort_by(|a, b| b.reported_at.cmp(&a.reported_at).then(a.device.cmp(&b.device)));
         let reported = strip.machines.iter().map(|m| Reported { machine: names.get(&m.device.to_ascii_lowercase()).cloned().unwrap_or_else(|| short(&m.device)), device: m.device.clone(), reported_at: m.reported_at.to_string() }).collect();
         (strip, reported)
     }
@@ -356,11 +400,11 @@ impl Seen {
         Row {
             id: p.known.id.clone().filter(|_| !p.known.is_local()),
             alias: clean(&p.known.alias),
-            origin: p.known.origin.clone(),
+            origin: clean(&p.known.origin),
             local: p.known.is_local(),
             name: clean(&p.known.name),
-            cluster: p.record.and_then(|r| r.cluster.clone()),
-            workspace: p.shared.map(|s| s.workspace.clone()),
+            cluster: p.record.and_then(|r| r.cluster.as_deref().map(clean)),
+            workspace: p.shared.map(|s| clean(&s.workspace)),
             follow: p.shared.map(|s| if s.followed { "followed".into() } else { "muted".into() }),
             working: lines.iter().filter(|l| state_word(l.task.status.state) == Some("working")).count() as u32,
             waiting: lines.iter().filter(|l| state_word(l.task.status.state) == Some("waiting")).count() as u32,
@@ -378,7 +422,8 @@ pub fn overview(seen: &Seen) -> Overview {
     let mut rows: Vec<Row> = seen.all().iter().map(|p| seen.row(p)).collect();
     rows.sort_by(|a, b| {
         let muted = |r: &Row| r.follow.as_deref() == Some("muted");
-        muted(a).cmp(&muted(b)).then(b.last_active.cmp(&a.last_active)).then(a.alias.cmp(&b.alias))
+        let at = |r: &Row| r.last_active.as_deref().and_then(|t| t.parse::<jiff::Timestamp>().ok());
+        muted(a).cmp(&muted(b)).then(at(b).cmp(&at(a))).then(a.alias.cmp(&b.alias))
     });
     Overview { projects: rows, suggestions: suggestions(seen, None), notes: seen.notes.iter().map(|n| clean(n)).collect() }
 }
@@ -421,7 +466,7 @@ pub fn page(seen: &Seen, named: &Known) -> Page {
         })
         .collect();
     let lists = seen.lists_of(&p);
-    let decisions = open_decisions(&lists).into_iter().map(|d| DecisionView { id: d.id.clone(), list: clean(&d.list), question: clean(&d.question) }).collect();
+    let decisions = open_decisions(&lists).into_iter().map(|d| DecisionView { id: clean(&d.id), list: clean(&d.list), question: clean(&d.question) }).collect();
     let lists = lists
         .iter()
         .map(|r| {
@@ -446,8 +491,8 @@ pub fn page(seen: &Seen, named: &Known) -> Page {
         })
         .collect();
     let (former, repos) = match p.record {
-        Some(r) => (r.repos.iter().flat_map(|x| x.origins.iter().skip(1).cloned()).collect(), r.repos.iter().map(|x| x.current().to_string()).collect()),
-        None => (p.known.also(), vec![p.known.origin.clone()]),
+        Some(r) => (r.repos.iter().flat_map(|x| x.origins.iter().skip(1).map(|o| clean(o))).collect(), r.repos.iter().map(|x| clean(x.current())).collect()),
+        None => (p.known.also().iter().map(|o| clean(o)).collect(), vec![clean(&p.known.origin)]),
     };
     let readers = match p.shared {
         None => "only you".to_string(),
@@ -509,6 +554,11 @@ fn state_word(s: TaskState) -> Option<&'static str> {
 fn slug(name: &str) -> String {
     let s: String = name.trim().to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '-' }).collect();
     if s.is_empty() { "workspace".into() } else { s }
+}
+
+/// Whether `id` reads as a UUID: 36 characters, hex digits and dashes.
+fn uuid_shaped(id: &str) -> bool {
+    id.len() == 36 && id.bytes().enumerate().all(|(i, b)| if [8, 13, 18, 23].contains(&i) { b == b'-' } else { b.is_ascii_hexdigit() })
 }
 
 fn short(device: &str) -> String {
@@ -660,7 +710,10 @@ pub fn page_lines(p: &Page, now: jiff::Timestamp, colour: bool) -> Vec<String> {
         0 => lines.push(head("Decisions", "none open")),
         n => {
             for (i, d) in p.decisions.iter().enumerate() {
-                let text = format!("\"{}\" on {} — gruntas decide {} <option>", d.question, d.list, d.id);
+                // The command only for an id gruntas minted (a UUID): one
+                // another reader wrote is never handed to a shell.
+                let answer = if uuid_shaped(&d.id) { format!(" — gruntas decide {} <option>", d.id) } else { String::new() };
+                let text = format!("\"{}\" on {}{answer}", d.question, d.list);
                 lines.push(if i == 0 { head("Decisions", &format!("{n} open: {text}")) } else { format!("{INDENT}{text}") });
             }
         }
@@ -756,6 +809,50 @@ mod tests {
         assert!(lines.contains(&"  laptop   ○ waiting   fix the test · as last reported 5m ago".to_string()), "{lines:#?}");
         assert!(lines.contains(&"  desk     ● working   shaping".to_string()), "{lines:#?}");
         assert!(lines.contains(&"Lists      release-train   1/3 · 1 blocked: PJ04 — waiting on PJ02".to_string()), "{lines:#?}");
-        assert!(lines.contains(&"Decisions  1 open: \"Merge order?\" on release-train — gruntas decide d-1 <option>".to_string()), "{lines:#?}");
+        // `d-1` is no id gruntas minted: no command is offered with it.
+        assert!(lines.contains(&"Decisions  1 open: \"Merge order?\" on release-train".to_string()), "{lines:#?}");
+    }
+
+    /// Two repositories' days add up; a rename's two origins are one
+    /// repository's, so its day counts once.
+    #[test]
+    fn a_projects_repositories_add_up_and_a_renames_origins_count_once() {
+        use gruntas_client::store::ledger::Activity;
+        use gruntas_client::store::project::{Repo, Scope};
+        let mut s = seen();
+        let (a, old, b) = (ORIGIN, "github.com/trip1/old-name", "github.com/trip1/gruntas-cloud");
+        let rec: ProjectRecord = ProjectRecord { id: "x".into(), name: "gruntas".into(), alias: "gruntas".into(), cluster: None, scope: Scope::personal(), repos: vec![Repo { origins: vec![a.into(), old.into()], path: None, extra: Default::default() }, Repo { origins: vec![b.into()], path: None, extra: Default::default() }], extra: Default::default() };
+        s.projects[0] = Known::of_record(&rec, a);
+        s.records = vec![rec];
+        let key = |n: u8| LedgerProject::Project(gruntas_client::store::id_key::ProjectId([n; 32]));
+        s.ledger_ids = [(a.to_string(), key(1)), (old.to_string(), key(2)), (b.to_string(), key(3))].into_iter().collect();
+        let day = |k: u8, at: &str, turns: u32| LedgerRecord { device: "desk".into(), project: key(k), day: "2026-12-12".into(), written_at: at.into(), activity: Activity { sessions: 1, turns, active_minutes: turns }, cost: Vec::new() };
+        s.ledger = vec![day(1, "2026-12-12T10:00:00Z", 5), day(2, "2026-12-12T09:00:00Z", 5), day(3, "2026-12-12T11:00:00Z", 3)];
+        let p = page(&s, &s.projects[0]);
+        assert_eq!(p.activity.days[6].turns, 8, "5 in gruntas (its old name's record the same turns), 3 in gruntas-cloud");
+        assert_eq!(p.activity.reported.len(), 1, "one machine");
+        assert_eq!(p.repos, [a, b]);
+        assert_eq!(p.former_origins, [old]);
+    }
+
+    /// A teammate's line in a shared project that is past the lapse reads
+    /// as last reported, never working.
+    #[test]
+    fn a_shared_projects_stale_line_is_never_working() {
+        use crate::sync::project_share::StatusLine;
+        use gruntas_client::store::session::SessionRecord;
+        use gruntas_client::store::project::{Repo, Scope};
+        let mut s = seen();
+        let rec = ProjectRecord { id: "x".into(), name: "web".into(), alias: "web".into(), cluster: None, scope: Scope::workspace("ws"), repos: vec![Repo { origins: vec!["github.com/acme/web".into()], path: None, extra: Default::default() }], extra: Default::default() };
+        let line = |id: &str, at: &str| StatusLine { who: "Dana".into(), machine: "rig".into(), record: SessionRecord { device: "rig-dev".into(), published_at: at.into(), task: task(id, TaskState::Working, "github.com/acme/web", "building") } };
+        let view = View { record: Some(rec), status: vec![line("old", "2026-12-12T11:00:00Z"), line("new", "2026-12-12T11:59:50Z")], ..View::default() };
+        s.shared = vec![Shared { id: "ab".into(), workspace: "Acme\u{1b}]52;c;x\u{7}".into(), restricted: None, followed: false, view }];
+        let o = overview(&s);
+        let web = o.projects.last().unwrap();
+        assert_eq!((web.alias.as_str(), web.working, web.follow.as_deref()), ("web", 1, Some("muted")), "the fresh one only; muted sorts last");
+        assert!(!web.workspace.as_deref().unwrap().contains('\u{1b}'), "a registry's name is cleaned");
+        let p = page(&s, &Known::implicit("github.com/acme/web", "web".into()));
+        let states: Vec<(&str, &str)> = p.activity.sessions.iter().map(|x| (x.session.as_str(), x.state.as_str())).collect();
+        assert_eq!(states, [("new", "working"), ("old", "unknown")]);
     }
 }

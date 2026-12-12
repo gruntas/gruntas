@@ -21,8 +21,7 @@ Accounts
   billing       Choose or manage the workspace's plan
 
 Work
-  projects      Every project on all your machines: agents, lists, decisions,
-                last active
+  projects      Every project, all your machines: agents, lists, decisions
   project       One project whole: its agents, activity, lists and decisions
   sessions      List and read agent sessions on this machine
   machines      Your machines, and what each can take
@@ -2125,7 +2124,7 @@ stdout:
     {
       "name": "projects",
       "usage": "gruntas projects",
-      "summary": "Every project on all your machines: agents, lists, decisions, last active",
+      "summary": "Every project, all your machines: agents, lists, decisions",
       "hidden": false
     },
     {
@@ -3136,8 +3135,7 @@ Accounts
   billing       Choose or manage the workspace's plan
 
 Work
-  projects      Every project on all your machines: agents, lists, decisions,
-                last active
+  projects      Every project, all your machines: agents, lists, decisions
   project       One project whole: its agents, activity, lists and decisions
   sessions      List and read agent sessions on this machine
   machines      Your machines, and what each can take
@@ -3191,8 +3189,7 @@ tty:
   billing       Choose or manage the workspace's plan
 
 \e[1mWork\e[0m
-  projects      Every project on all your machines: agents, lists, decisions,
-                last active
+  projects      Every project, all your machines: agents, lists, decisions
   project       One project whole: its agents, activity, lists and decisions
   sessions      List and read agent sessions on this machine
   machines      Your machines, and what each can take
@@ -5295,7 +5292,7 @@ tty:
     {
       "name": "projects",
       "usage": "gruntas projects",
-      "summary": "Every project on all your machines: agents, lists, decisions, last active",
+      "summary": "Every project, all your machines: agents, lists, decisions",
       "hidden": false
     },
     {

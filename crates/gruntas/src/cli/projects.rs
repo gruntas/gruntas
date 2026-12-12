@@ -133,16 +133,20 @@ fn worked_in(env: &dyn Fn(&str) -> String) -> (Vec<Worked>, Vec<Worked>) {
         _ => None,
     };
     let here: Vec<Worked> = std::env::current_dir().ok().filter(|d| !gruntas_harness::worktree::in_apart(d)).and_then(|d| key(project::resolve_files_only(&d))).into_iter().collect();
-    let mut commons: Vec<String> = Vec::new();
+    let mut rows: Vec<(String, String)> = Vec::new();
     if gruntas_store::db_path(env).is_ok_and(|p| p.exists())
         && let Ok(conn) = gruntas_store::open(env)
-        && let Ok(rows) = gruntas_store::worktrees(&conn)
+        && let Ok(all) = gruntas_store::worktrees(&conn)
     {
-        commons.extend(rows.into_iter().map(|r| r.common_dir).filter(|c| !c.is_empty()));
+        rows.extend(all.into_iter().map(|r| (r.common_dir, r.path)));
     }
-    commons.sort();
-    commons.dedup();
-    let worked = commons.iter().filter_map(|c| key(project::resolve_common_dir(std::path::Path::new(c)))).collect();
+    rows.sort();
+    rows.dedup_by(|a, b| !a.0.is_empty() && a.0 == b.0);
+    // As the ledger resolves a session (a teammate's task's worktree read
+    // where it is, never by the `.git` file the task could have written).
+    let mut worked: Vec<Worked> = rows.iter().filter_map(|(common, path)| key(gruntas_harness::worktree::resolve_stored(common, path))).collect();
+    worked.sort();
+    worked.dedup();
     (here, worked)
 }
 
@@ -170,7 +174,7 @@ fn shared(ctx: &Ctx, notes: &mut Vec<String>) -> Vec<views::Shared> {
     let mut out = Vec::new();
     for p in w.projects() {
         match ProjectStore::open(&me, &w, &p).view() {
-            Ok(view) => out.push(views::Shared { id: p.hex(), workspace: h.workspace_name.clone(), restricted: p.restricted.clone(), followed: prefs.followed(&p.hex()), view }),
+            Ok(view) => out.push(views::Shared { id: p.hex(), workspace: gruntas_client::lists::clean(&h.workspace_name), restricted: p.restricted.clone(), followed: prefs.followed(&p.hex()), view }),
             Err(e) => notes.push(format!("A project shared in {} wasn't read: {e}", h.workspace_name)),
         }
     }
@@ -201,8 +205,16 @@ fn page(ctx: &Ctx, r: &Read, arg: &str, colour: bool) -> Result<(String, Value),
             _ => return Err(e),
         },
     };
-    let p = views::page(&r.seen, &known);
-    let text = views::page_lines(&p, r.seen.now.unwrap_or_else(jiff::Timestamp::now), colour).join("\n");
+    // An origin D10 took as given (nothing of it here yet): its ledger is
+    // read under its keys too, so another machine's days show.
+    let mut seen = r.seen.clone();
+    if let Some(sh) = &r.store {
+        for o in known.origins.iter().chain([&known.id_origin]) {
+            seen.ledger_ids.entry(o.clone()).or_insert_with(|| LedgerProject::Project(sh.ids().canonical_project(o)));
+        }
+    }
+    let p = views::page(&seen, &known);
+    let text = views::page_lines(&p, seen.now.unwrap_or_else(jiff::Timestamp::now), colour).join("\n");
     Ok((text, json!(p)))
 }
 

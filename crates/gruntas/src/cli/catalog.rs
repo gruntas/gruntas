@@ -684,7 +684,7 @@ pub fn catalog(version: &str) -> Catalog {
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(project_command());
     #[cfg(all(feature = "harness", unix))]
-    c.commands.push(cmd("projects", "gruntas projects", "Every project on all your machines: agents, lists, decisions, last active"));
+    c.commands.push(cmd("projects", "gruntas projects", "Every project, all your machines: agents, lists, decisions"));
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(Command {
         subcommands: vec![Command {
@@ -1935,11 +1935,11 @@ mod tests {
             .filter(|n| !ALL_ONLY.contains(n))
             .collect();
         let want: &[&str] = if cfg!(feature = "harness") {
-            &["connect", "disconnect", "login", "whoami", "billing", "sessions", "machines", "server", "worktrees", "mcp", "trust", "push", "status", "doctor", "upgrade", "config"]
+            &["connect", "disconnect", "login", "whoami", "billing", "projects", "project", "sessions", "machines", "server", "worktrees", "mcp", "trust", "push", "status", "doctor", "upgrade", "config"]
         } else {
             &["login", "whoami", "billing", "sessions", "push", "doctor", "upgrade", "config"]
         };
-        let want: Vec<&str> = want.iter().copied().filter(|n| cfg!(unix) || !["machines", "server", "status"].contains(n)).filter(|n| cfg!(feature = "sessions") || *n != "sessions").collect();
+        let want: Vec<&str> = want.iter().copied().filter(|n| cfg!(unix) || !["projects", "project", "machines", "server", "status"].contains(n)).filter(|n| cfg!(feature = "sessions") || *n != "sessions").collect();
         assert_eq!(shown, want);
         // The catalog says the same: every other command is hidden.
         // (A build without `sessions` still names `sessions` and `pricing`.)
