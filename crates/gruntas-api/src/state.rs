@@ -94,6 +94,10 @@ pub enum Kind {
     /// A machine joined the person's device chain (onboarding R-ONB-32):
     /// written once per added device, and never removed.
     MachineAdded,
+    /// A project's record (projects D9).
+    Project,
+    /// One device's day for one project (projects D21).
+    Ledger,
     #[default]
     #[serde(other)]
     Unknown,

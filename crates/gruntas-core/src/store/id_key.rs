@@ -120,6 +120,23 @@ impl IdKey {
         RecordId(self.mac(Kind::MachineAdded.byte(), &[&device.0]))
     }
 
+    /// A project's record (projects D9), by the project: one per project,
+    /// so a rename edits it in place.
+    pub fn project_record(&self, project: &ProjectId) -> RecordId {
+        RecordId(self.mac(Kind::Project.byte(), &[&project.0]))
+    }
+
+    /// One device's ledger record for one project and UTC day (projects
+    /// D21), the day as `YYYY-MM-DD`. Unattributed sessions take an empty
+    /// project part, which no project's 32 bytes can be.
+    pub fn ledger(&self, device: &DeviceId, project: &super::ledger::LedgerProject, day: &str) -> RecordId {
+        let p: &[u8] = match project {
+            super::ledger::LedgerProject::Project(p) => &p.0,
+            super::ledger::LedgerProject::Unattributed => &[],
+        };
+        RecordId(self.mac(Kind::Ledger.byte(), &[&device.0, p, day.as_bytes()]))
+    }
+
     /// A daemon's head (D8), by its device.
     pub fn head(&self, device: &DeviceId) -> RecordId {
         RecordId(self.mac(Kind::Head.byte(), &[&device.0]))
