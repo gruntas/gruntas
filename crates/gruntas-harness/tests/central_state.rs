@@ -485,11 +485,13 @@ mod cs04 {
         // takes the list up, never makes a second one.
         p.head(&p.desk, &desk, &[], now());
         let (l, _) = take(&p.laptop.dir, &ll, &asker(&ll, &https, &Tasks::default(), None).unwrap(), Some(&laptop), now()).unwrap();
-        assert_eq!(l.project, PROJECT);
+        // Canonical (projects D5): github.com folds the path's case.
+        assert_eq!(l.project, PROJECT.to_lowercase());
         let all = p.shared(&p.third).lists(None).unwrap();
         assert_eq!(all.len(), 1, "one list record: {all:?}");
-        assert_eq!(p.read(KEY), Some((2, b.clone(), vec!["a".into(), "b".into()])));
-        assert_eq!(all[0].id, desk.ids().list(&desk.ids().project("git@github.com:Acme/App.git").unwrap(), KEY));
+        let read = p.shared(&p.third).list(&PROJECT.to_lowercase(), KEY).unwrap().map(|h| (h.version, h.record.list.holder.session, h.record.list.tasks.iter().map(|t| t.id.clone()).collect::<Vec<_>>()));
+        assert_eq!(read, Some((2, b.clone(), vec!["a".into(), "b".into()])));
+        assert_eq!(all[0].id, desk.ids().list(&desk.ids().canonical_project(&PROJECT.to_lowercase()), KEY));
         assert_eq!(desk.ids().project("git@github.com:Acme/App.git"), laptop.ids().project("https://GitHub.com/Acme/App"));
     }
 
