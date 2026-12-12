@@ -774,7 +774,7 @@ mod tests {
         assert_eq!(state(&t, "s"), (TaskState::Working, Some(Provenance::Harness)));
         assert_eq!(health(&t, "s"), Health::Serving);
         let g = &t.get("s").unwrap().metadata.gruntas;
-        assert_eq!(g.project, Some(Field::harness("github.com/Acme/app".into())));
+        assert_eq!(g.project, Some(Field::harness("github.com/acme/app".into())), "canonical: github.com folds case (projects D5)");
         assert_eq!(g.harness, Some(Field::harness("claude".into())));
         assert_eq!(g.account, Some(Field::harness("/h/.claude".into())));
         assert_eq!(g.last_activity, Some(Field::harness(T0.into())));
