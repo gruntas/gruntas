@@ -364,6 +364,13 @@
               "type": "null"
             }
           ]
+        },
+        "project": {
+          "description": "A session's change: the key its session's project is filed under\n(an origin, `local:<id>`), as its Task said when it was logged, so a\nproject's feed is read after the session has left its board\n(projects R-PRJ-16). Absent from an older daemon's.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
