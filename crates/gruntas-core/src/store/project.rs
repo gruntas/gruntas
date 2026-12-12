@@ -162,10 +162,15 @@ impl ProjectRecord {
             }
         }
         text("scope", &self.scope.kind, MAX_TEXT)?;
+        if let Some(w) = &self.scope.workspace {
+            text("workspace", w, MAX_TEXT)?;
+        }
         match (self.scope.kind.as_str(), &self.scope.workspace) {
-            (Scope::PERSONAL, None) => {}
-            (Scope::WORKSPACE, Some(w)) => text("workspace", w, MAX_TEXT)?,
+            (Scope::PERSONAL, None) | (Scope::WORKSPACE, Some(_)) => {}
             (Scope::PERSONAL | Scope::WORKSPACE, _) => return Err("a personal project names no workspace, and a workspace's project names one".into()),
+            // One of this build's kinds, misspelt: refused, so it never
+            // skips the checks its kind would get.
+            (k, _) if k.eq_ignore_ascii_case(Scope::PERSONAL) || k.eq_ignore_ascii_case(Scope::WORKSPACE) => return Err(format!("the project record's scope {} is not a kind", k.escape_debug())),
             // A scope a later build added: kept as read.
             _ => {}
         }

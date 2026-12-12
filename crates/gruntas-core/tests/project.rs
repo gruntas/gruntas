@@ -159,6 +159,10 @@ fn pj01_bounds_and_retention() {
     let mut later = rec("gruntas");
     later.scope = project::Scope { kind: "someday".into(), workspace: None, extra: Default::default() };
     assert_eq!(later.check(), Ok(()), "a scope a later build adds is kept, not refused");
+    later.scope.kind = "Personal".into();
+    assert!(later.check().is_err(), "a misspelt kind of this build's is refused");
+    later.scope = project::Scope { kind: "someday".into(), workspace: Some("bad\u{7}".into()), extra: Default::default() };
+    assert!(later.check().is_err(), "a workspace is bounded whatever the kind");
     let mut clustered = rec("gruntas");
     clustered.cluster = Some("acme/design".into());
     assert_eq!(clustered.check(), Ok(()));
@@ -322,6 +326,13 @@ mod native {
         let newer = { let mut b: Value = serde_json::to_value(&r1).unwrap(); b["restricted"] = json!({"cluster": "acme/design"}); b["repos"][0]["label"] = json!("web"); b["scope"]["epoch"] = json!(3); b.to_string() };
         let newer_sealed = store::seal(&store::Write { kind: Kind::Project, id: pid, version: 1, previous: None, body: newer.as_bytes() }, &g.writer(&g.alpha)).unwrap();
 
+        // A workspace's project, and a scope a later build added: neither is
+        // keyed under the person's id key, so neither lists its id's origin.
+        let shared = ProjectRecord { scope: Scope::workspace("ws_acme"), repos: vec![Repo { origins: vec!["github.com/acme/app".into()], path: None, extra: Default::default() }], ..g.project("gruntas") };
+        let shared_sealed = store::seal(&store::Write { kind: Kind::Project, id: pid, version: 1, previous: None, body: body(&shared).as_bytes() }, &g.writer(&g.alpha)).unwrap();
+        let someday = ProjectRecord { scope: Scope { kind: "someday".into(), workspace: None, extra: Default::default() }, ..shared.clone() };
+        let someday_sealed = store::seal(&store::Write { kind: Kind::Project, id: pid, version: 1, previous: None, body: body(&someday).as_bytes() }, &g.writer(&g.alpha)).unwrap();
+
         let l = g.ledger(&g.alpha, LedgerProject::Project(project));
         let (lid, l1) = ledger::seal_ledger(&l, 1, None, &g.ids, &g.writer(&g.alpha)).unwrap();
         let l_later = LedgerRecord { written_at: "2026-12-12T09:30:00Z".into(), activity: Activity { sessions: 3, turns: 44, active_minutes: 104 }, ..l.clone() };
@@ -346,6 +357,8 @@ mod native {
             rec("a project record whose version 3 does not chain from the pinned version 2 is refused", Kind::Project, pid, 3, &v3_unchained.bytes, Some(v2.pin), refused("broken_chain")),
             rec("a personal project record listing no origin its id derives from is refused", Kind::Project, pid, 1, &unrooted_sealed.bytes, None, refused("record_unreadable")),
             rec("a project record from a later build opens with the fields it added", Kind::Project, pid, 1, &newer_sealed.bytes, None, ok(newer.clone())),
+            rec("a workspace's project record opens without listing its id's origin", Kind::Project, pid, 1, &shared_sealed.bytes, None, ok(body(&shared))),
+            rec("a project record with a later build's scope kind opens as read", Kind::Project, pid, 1, &someday_sealed.bytes, None, ok(body(&someday))),
             rec("a project record with a path scope is refused", Kind::Project, pid, 1, &scoped_sealed.bytes, None, refused("record_unreadable")),
             rec("a ledger record opens", Kind::Ledger, lid, 1, &l1.bytes, None, ok(body(&l))),
             rec("a ledger record rewritten later chains from the pinned one", Kind::Ledger, lid, 2, &l2.bytes, Some(l1.pin), ok(body(&l_later))),
