@@ -53,13 +53,38 @@ pub const MAX_TEXT: usize = 512;
 /// The longest alias, in bytes.
 pub const MAX_ALIAS: usize = 64;
 
-/// Who a project belongs to (D9, D23): its person alone, or a workspace it
-/// was shared with on the people list.
+/// Who a project belongs to (D9, D23): its person alone (`kind:
+/// "personal"`), or a workspace it was shared with on the people list
+/// (`kind: "workspace"`, with the workspace). A struct rather than an enum
+/// so a kind or a field a later build adds is kept on a rewrite here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum Scope {
-    Personal,
-    Workspace { workspace: String },
+#[serde(rename_all = "camelCase")]
+pub struct Scope {
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// Fields a later build added.
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: Extra,
+}
+
+impl Scope {
+    pub const PERSONAL: &'static str = "personal";
+    pub const WORKSPACE: &'static str = "workspace";
+
+    /// The person's own project.
+    pub fn personal() -> Scope {
+        Scope { kind: Self::PERSONAL.into(), workspace: None, extra: Extra::new() }
+    }
+
+    /// A project shared with `workspace`.
+    pub fn workspace(workspace: &str) -> Scope {
+        Scope { kind: Self::WORKSPACE.into(), workspace: Some(workspace.into()), extra: Extra::new() }
+    }
+
+    pub fn is_personal(&self) -> bool {
+        self.kind == Self::PERSONAL
+    }
 }
 
 /// One repository of a project: every origin it has had, current first,
@@ -136,8 +161,13 @@ impl ProjectRecord {
                 return Err("the project record's cluster is not <workspace>/<name>".into());
             }
         }
-        if let Scope::Workspace { workspace } = &self.scope {
-            text("workspace", workspace, MAX_TEXT)?;
+        text("scope", &self.scope.kind, MAX_TEXT)?;
+        match (self.scope.kind.as_str(), &self.scope.workspace) {
+            (Scope::PERSONAL, None) => {}
+            (Scope::WORKSPACE, Some(w)) => text("workspace", w, MAX_TEXT)?,
+            (Scope::PERSONAL | Scope::WORKSPACE, _) => return Err("a personal project names no workspace, and a workspace's project names one".into()),
+            // A scope a later build added: kept as read.
+            _ => {}
         }
         if self.repos.is_empty() || self.repos.len() > MAX_REPOS {
             return Err(format!("a project record holds 1 to {MAX_REPOS} repositories"));
@@ -184,7 +214,7 @@ fn text(what: &str, s: &str, most: usize) -> Result<(), String> {
 /// A workspace's project is keyed under the project's own keys (D28),
 /// which this build does not hold.
 fn holds_its_id(record: &ProjectRecord, project: &ProjectId, ids: &IdKey) -> Result<(), Refusal> {
-    if record.scope == Scope::Personal && !record.origins().any(|o| ids.canonical_project(o) == *project) {
+    if record.scope.is_personal() && !record.origins().any(|o| ids.canonical_project(o) == *project) {
         return Err(Refusal::Unreadable("the project record lists no origin its id derives from".into()));
     }
     Ok(())

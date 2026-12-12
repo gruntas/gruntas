@@ -133,13 +133,14 @@ fn pj01_a_later_builds_fields_survive_a_rewrite_here() {
     let again: Value = serde_json::to_value(&r).unwrap();
     assert_eq!(again["restricted"], json!({"cluster": "acme/design"}));
     assert_eq!(again["repos"][0]["label"], json!("web"));
+    assert_eq!(again["scope"], json!({"kind": "personal", "epoch": 3}));
     assert_eq!(again["name"], "renamed here");
 }
 
 /// PJ01: the bodies' bounds and the ledger's 90 days.
 #[test]
 fn pj01_bounds_and_retention() {
-    let rec = |alias: &str| project::ProjectRecord { id: "ab".repeat(32), name: "gruntas".into(), alias: alias.into(), cluster: None, scope: project::Scope::Personal, repos: vec![project::Repo { origins: vec!["github.com/trip1/gruntas".into()], path: None, extra: Default::default() }], extra: Default::default() };
+    let rec = |alias: &str| project::ProjectRecord { id: "ab".repeat(32), name: "gruntas".into(), alias: alias.into(), cluster: None, scope: project::Scope::personal(), repos: vec![project::Repo { origins: vec!["github.com/trip1/gruntas".into()], path: None, extra: Default::default() }], extra: Default::default() };
     assert_eq!(rec("gruntas").check(), Ok(()));
     for bad in ["", "local", "Gruntas", "grun tas", "g/x"] {
         assert!(rec(bad).check().is_err(), "alias {bad:?}");
@@ -150,6 +151,14 @@ fn pj01_bounds_and_retention() {
     let mut scoped = rec("gruntas");
     scoped.repos[0].path = Some("packages/web".into());
     assert!(scoped.check().is_err(), "path scopes are reserved (D16)");
+    let mut shared = rec("gruntas");
+    shared.scope = project::Scope::workspace("ws_acme");
+    assert_eq!(shared.check(), Ok(()));
+    shared.scope.workspace = None;
+    assert!(shared.check().is_err(), "a workspace's project names it");
+    let mut later = rec("gruntas");
+    later.scope = project::Scope { kind: "someday".into(), workspace: None, extra: Default::default() };
+    assert_eq!(later.check(), Ok(()), "a scope a later build adds is kept, not refused");
     let mut clustered = rec("gruntas");
     clustered.cluster = Some("acme/design".into());
     assert_eq!(clustered.check(), Ok(()));
@@ -255,7 +264,7 @@ mod native {
 
         fn project(&self, alias: &str) -> ProjectRecord {
             let id = self.ids.canonical_project(ORIGIN);
-            ProjectRecord { id: e2e::hex(&id.0), name: "gruntas".into(), alias: alias.into(), cluster: None, scope: Scope::Personal, repos: vec![Repo { origins: vec![ORIGIN.into(), "github-work/trip1/gruntas".into()], path: None, extra: Default::default() }], extra: Default::default() }
+            ProjectRecord { id: e2e::hex(&id.0), name: "gruntas".into(), alias: alias.into(), cluster: None, scope: Scope::personal(), repos: vec![Repo { origins: vec![ORIGIN.into(), "github-work/trip1/gruntas".into()], path: None, extra: Default::default() }], extra: Default::default() }
         }
 
         fn ledger(&self, by: &Dev, project: LedgerProject) -> LedgerRecord {
@@ -310,7 +319,7 @@ mod native {
         let (_, v3_unchained) = project::seal_project(&ProjectRecord { name: "gruntas 3".into(), ..g.project("gruntas") }, 3, Some(&v1.bytes), &g.ids, &g.writer(&g.alpha)).unwrap();
         let unrooted = ProjectRecord { repos: vec![Repo { origins: vec!["github.com/someone/else".into()], path: None, extra: Default::default() }], ..g.project("gruntas") };
         let unrooted_sealed = store::seal(&store::Write { kind: Kind::Project, id: pid, version: 1, previous: None, body: body(&unrooted).as_bytes() }, &g.writer(&g.alpha)).unwrap();
-        let newer = { let mut b: Value = serde_json::to_value(&r1).unwrap(); b["restricted"] = json!({"cluster": "acme/design"}); b["repos"][0]["label"] = json!("web"); b.to_string() };
+        let newer = { let mut b: Value = serde_json::to_value(&r1).unwrap(); b["restricted"] = json!({"cluster": "acme/design"}); b["repos"][0]["label"] = json!("web"); b["scope"]["epoch"] = json!(3); b.to_string() };
         let newer_sealed = store::seal(&store::Write { kind: Kind::Project, id: pid, version: 1, previous: None, body: newer.as_bytes() }, &g.writer(&g.alpha)).unwrap();
 
         let l = g.ledger(&g.alpha, LedgerProject::Project(project));

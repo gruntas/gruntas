@@ -248,9 +248,10 @@ mod tests {
         }
         // The id lists are filed under today (D7): unchanged.
         let ids = IdKey::mint();
-        let p = Project { origin: "github.com/Trip1/Gruntas".into(), id_origin: "github.com/Trip1/Gruntas".into(), alias: "gruntas".into(), remote: "origin".into(), common_dir: dir.clone() };
         for spelling in ["git@github.com:Trip1/Gruntas.git", "https://github.com/Trip1/Gruntas"] {
-            assert_eq!(Some(p.id(&ids)), ids.project(spelling), "{spelling}");
+            std::fs::write(dir.join("repo/.git/config"), format!("[remote \"origin\"]\n\turl = {spelling}\n")).unwrap();
+            let Resolution::Project(p) = resolve_files_only(&dir.join("repo")) else { panic!("{spelling} resolves to a project") };
+            assert_eq!(Some(p.id(&ids)), ids.project(spelling), "the resolver's id is the one lists are filed under: {spelling}");
         }
         for (origin, alias) in [("github.com/x/local", "local-repo"), ("github.com/x/A+B~c", "a-b-c"), ("github.com/x/Grüntas", "gr-ntas")] {
             assert_eq!(default_alias(origin), alias);
