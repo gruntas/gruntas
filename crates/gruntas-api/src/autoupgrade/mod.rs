@@ -28,6 +28,12 @@
 //! - `seams`: the release source, the verifier, the clock and the running
 //!   version, as traits (`Seams`), and their test stand-ins, which only a
 //!   debug build lets the environment choose (R-AUP-21).
+//! - `place` (AU02, Unix): the binaries beside the live ones: `stage` (a
+//!   verified release's bytes, written fresh and synced, R-AUP-6), `swap`
+//!   (the live ones kept as the last confirmed version by hard link, the
+//!   staged ones renamed in together, undone on a failure, R-AUP-11,
+//!   R-AUP-13), the receipt and `adopt` (R-AUP-2), and `resume` (R-AUP-14).
+//!   The daemon's restart and rollback call it as `gruntas upgrade` does.
 //!
 //! Elsewhere, each a stub that does nothing until its ticket fills it:
 //!

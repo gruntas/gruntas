@@ -427,7 +427,8 @@ fn tarball(binaries: &[(String, Vec<u8>)]) -> std::io::Result<Vec<u8>> {
 /// gruntas put both in place together (`gruntas upgrade place`): the ones
 /// they replace kept as the last confirmed version, the receipt written as
 /// `machines add`'s (R-AUP-2, R-AUP-15), and a failure leaving what was
-/// there as it was. `@VERSION@` is the version pushed. Then the installer's
+/// there as it was, its reason the error's first line. `@VERSION@` is the
+/// version pushed. Then the installer's
 /// `PATH` line, written only when the directory is not on the `PATH` and
 /// the line is not in the profile already.
 const PUSH: &str = r#"set -e
@@ -437,7 +438,10 @@ t="$d/.gruntas-push-$$"
 mkdir "$t"
 trap 'rm -rf "$t"' EXIT
 tar -xf - -C "$t"
-"$t/gruntas" upgrade place "$d" machinesAdd @VERSION@ >/dev/null
+if ! e=$("$t/gruntas" upgrade place "$d" machinesAdd @VERSION@ --format human 2>&1 >/dev/null); then
+  printf '%s\n' "$e" | head -n 1 | sed 's/^✗ //' >&2
+  exit 1
+fi
 case ":$PATH:" in
 *":$d:"*) ;;
 *)

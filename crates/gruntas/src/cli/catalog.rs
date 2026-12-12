@@ -640,7 +640,7 @@ pub fn catalog(version: &str) -> Catalog {
                     ..cmd(
                         "place",
                         "gruntas upgrade place <into> <by> <version>",
-                        "Put the binaries beside this one in place in <into>, keeping the ones they replace and writing the receipt",
+                        "Install the binaries beside this one into <into>",
                     )
                 }],
                 ..cmd("upgrade", "gruntas upgrade", "Upgrade gruntas")

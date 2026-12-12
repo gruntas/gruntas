@@ -30,9 +30,11 @@ impl Drop for Machine {
 }
 
 /// Release `installed`, published a while back, unpacked into a fresh
-/// home's `~/.local/bin`.
+/// home's `~/.local/bin`. In the target's scratch directory, not the
+/// system's temporary one: each machine holds a few copies of a debug
+/// build, hundreds of megabytes each.
 fn machine(name: &str, installed: &str) -> Machine {
-    let root = std::env::temp_dir().join(format!("gruntas-au-stage-{name}-{}", std::process::id()));
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("au-stage-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let (home, releases) = (root.join("home"), Releases::new(&root.join("releases")));
     let bin = home.join(".local/bin");
