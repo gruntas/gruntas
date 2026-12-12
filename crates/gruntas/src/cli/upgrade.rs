@@ -103,8 +103,8 @@ fn newest(releases: &[Release]) -> Option<&str> {
 /// Folds what a check found into the notice's state: the newest release,
 /// and the signed security marker (D13) of each offered release newer than
 /// `current` not read before, newest first, in `marked` (version → whether
-/// it fixes a security issue). `marker` reads one, none when it could not
-/// be read in time, so the next check tries it again. A `### Security`
+/// it fixes a security issue), until one does. `marker` reads one, none
+/// when it could not be read in time, so the next check tries it again. A `### Security`
 /// heading in a release's notes decides nothing, and the list the notice
 /// once built from it (`security`) is dropped.
 fn fold(state: &mut Value, releases: &[Release], current: &str, marker: &mut dyn FnMut(&str) -> Option<bool>) {
@@ -117,9 +117,16 @@ fn fold(state: &mut Value, releases: &[Release], current: &str, marker: &mut dyn
         .map(|r| r.version.as_str())
         .collect();
     unread.sort_by(|a, b| if version_less(a, b) { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less });
+    // The notice asks only whether any of them fixes a security issue: one
+    // that does ends the reading.
+    let mut fixed = marked.iter().any(|(v, s)| s.as_bool() == Some(true) && !version_less(&latest, v));
     for v in unread {
+        if fixed {
+            break;
+        }
         if let Some(security) = marker(v) {
             marked.insert(v.to_string(), json!(security));
+            fixed = security;
         }
     }
     if let Some(s) = state.as_object_mut() {
@@ -505,7 +512,8 @@ fn notice(n: &Newer, current: &str, upgrade: Option<(&gruntas_client::presence::
 
 /// After a command that worked: a line on stderr when a newer release is
 /// worth one. The check itself runs at most once a day, waiting up to two
-/// seconds, as it always has here.
+/// seconds for the releases, and two more for the signed markers of those
+/// not read before (each is read once).
 pub(crate) fn maybe_notify(ctx: &mut Ctx) {
     if !enabled(ctx) {
         return;
@@ -519,10 +527,13 @@ pub(crate) fn maybe_notify(ctx: &mut Ctx) {
     let Some(n) = newer(&state, VERSION, now).filter(|n| n.due) else { return };
     #[cfg(all(feature = "harness", unix))]
     let line = {
-        use gruntas_harness::daemon::{service, upgrade::RunMode};
-        // An installed service's daemon restarts in the window; one gruntas
-        // starts restarts as it exits idle.
-        let mode = if service::path(service::Platform::here(), ctx.io.env).is_ok_and(|p| p.is_file()) { RunMode::Service } else { RunMode::OnDemand };
+        use gruntas_harness::daemon::{self, service, upgrade::RunMode};
+        // The daemon's mode decides when it restarts, as `server status`
+        // reads it; a daemon not running starts as the service, when there
+        // is one, or on demand.
+        let running = daemon::status(ctx.io.env, VERSION).ok().flatten().and_then(|d| d.mode);
+        let service = service::path(service::Platform::here(), ctx.io.env).is_ok_and(|p| p.is_file());
+        let mode = RunMode::of(running.as_deref().or(service.then_some("service")));
         let here = shown_here(ctx.io.env, mode);
         let upgrade = here.as_ref().map(|s| (s.read(), gruntas_harness::sync::upgrades::settings(&s.opts.home).map(|s| s.window).unwrap_or_default()));
         let clock = here.as_ref().map(|s| (s.opts.seams.clock.now(), s.opts.seams.clock.zone()));
@@ -587,8 +598,8 @@ mod tests {
             read.push(v.to_string());
             signed(v)
         });
-        assert_eq!(read, ["0.13.2", "0.13.1", "0.13.0"], "newest first, never a draft, a pre-release or one this has");
-        assert_eq!(s, json!({ "latest": "0.13.2", "marked": { "0.13.0": false, "0.13.1": true } }), "the notes' list is gone, and so is a marker this has passed");
+        assert_eq!(read, ["0.13.2", "0.13.1"], "newest first, never a draft, a pre-release or one this has, and none once one says a security fix");
+        assert_eq!(s, json!({ "latest": "0.13.2", "marked": { "0.13.1": true } }), "the notes' list is gone, and so is a marker this has passed");
         assert!(newer(&s, "0.12.1", ts("2026-10-01T09:00:00Z")).unwrap().security);
         assert!(!newer(&s, "0.13.1", ts("2026-10-01T09:00:00Z")).unwrap().security, "already has the fix");
 
@@ -597,7 +608,21 @@ mod tests {
             again.push(v.to_string());
             Some(false)
         });
-        assert_eq!(again, ["0.13.2"], "a marker is read once; one not read in time is tried at the next check");
+        assert!(again.is_empty(), "a security fix known already reads no more markers: {again:?}");
+
+        let mut plain = json!({});
+        let mut first = Vec::new();
+        fold(&mut plain, &list, "0.12.1", &mut |v| {
+            first.push(v.to_string());
+            (v != "0.13.2").then_some(false)
+        });
+        assert_eq!(first, ["0.13.2", "0.13.1", "0.13.0"]);
+        let mut second = Vec::new();
+        fold(&mut plain, &list, "0.12.1", &mut |v| {
+            second.push(v.to_string());
+            Some(false)
+        });
+        assert_eq!(second, ["0.13.2"], "a marker is read once; one not read in time is tried at the next check");
 
         let mut notes_only = json!({ "latest": "0.13.0", "security": ["0.13.0"] });
         assert!(!newer(&notes_only, "0.12.1", ts("2026-10-01T09:00:00Z")).unwrap().security, "a state the notes wrote says no security fix");

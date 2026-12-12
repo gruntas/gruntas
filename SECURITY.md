@@ -110,18 +110,26 @@ nowhere else, and carries:
 `checksums.txt` names the SHA-256 of the plugin archive and of
 `release.json` as well, so the one signature covers them too.
 
-Nothing is published until a person approves it. The release workflow's
-`publish` job runs in the `release` environment, which the repository
-protects. In Settings → Environments → `release`:
+Nothing is signed or published until a person approves it. The release
+workflow's `sign` and `publish` jobs run in the `release` environment,
+which the repository protects. A tag push builds and checks the release,
+then waits for an approval to sign it and another to publish it. Two
+settings make that hold:
 
-- Required reviewers: the people who may release gruntas. Tick "Prevent
-  self-review", so the person who pushed the tag can't approve it alone.
-- Deployment branches and tags: "Selected branches and tags", with the tag
-  rule `v*`.
+- Settings → Environments → `release`. Required reviewers: the people who
+  may release gruntas. Tick "Prevent self-review", so the person who
+  pushed the tag can't approve their own release. Deployment branches and
+  tags: "Selected branches and tags", with the tag rule `v*`.
+- Settings → Rules → Rulesets → a tag ruleset targeting `v*.*.*`, which
+  restricts creating, updating and deleting those tags to the same people
+  (the bypass list). The environment only holds a workflow that names it.
+  Someone who could push a release tag on a commit whose `release.yml`
+  doesn't name it would get the same signing identity with no approval.
+  The pattern leaves out `v0`, which the workflow moves itself.
 
-A tag push builds, checks and signs the release, then waits for that
-approval. Without it, nothing reaches the GitHub Release, npm, or a machine
-that upgrades itself.
+Someone who can approve a release can still reach every machine that
+upgrades itself. The 24-hour soak, and the trial that rolls back a release
+that won't start, bound what a bad release can do.
 
 To check a download, with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)
 3 or later:

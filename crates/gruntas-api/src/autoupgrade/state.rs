@@ -62,6 +62,10 @@ pub struct BinaryState {
     /// Failed trials in a row; a confirmed one sets it back to 0.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub failures: u32,
+    /// Why the release last skipped failed its first start, as a rollback
+    /// says it: what the machine's rollback event tells (R-AUP-18).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
     /// Paused by a second failure in a row (R-AUP-14), or blocked by a
     /// release this binary cannot verify (R-AUP-7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -404,6 +408,7 @@ mod tests {
             trial: Some(Trial { version: "2026.12.12".into(), home: "/home/me/.gruntas".into(), started_at: "2026-12-12T03:10:00Z".into(), watcher: Some(42), deliberate_exit: None, ..Trial::default() }),
             skipped: vec!["2026.12.10".into()],
             failures: 1,
+            failure: Some("it exited at once".into()),
             halt: Some(Halt { kind: HaltKind::Blocked, reason: "the signature does not verify".into(), at: "2026-12-12T03:00:00Z".into(), ..Halt::default() }),
             rest: Map::new(),
         }

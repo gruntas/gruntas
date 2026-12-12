@@ -117,13 +117,16 @@ fn r_aup_22_the_security_marker_is_inside_the_signed_content() {
     let refused = Seams { verifier: Arc::new(Verdict::Refuse("not the release workflow".into())), ..seams };
     assert!(release::signed(&refused, "2099.1.3").is_err(), "a marker whose checksums do not verify is no marker");
 
-    // The approval gate: the job that publishes runs in an environment,
+    // The approval gate: the jobs that sign and publish run in an environment,
     // which the repository protects with a required reviewer (SECURITY.md).
     let workflow = std::fs::read_to_string(repo().join(".github/workflows/release.yml")).unwrap();
-    let job: Vec<&str> = workflow[workflow.find("\n  publish:\n").expect("a publish job")..].lines().skip(2).take_while(|l| l.is_empty() || l.starts_with("    ")).collect();
-    assert!(job.iter().take_while(|l| l.trim() != "steps:").any(|l| l.trim() == "environment: release"), "the publish job names the release environment");
+    for name in ["sign", "publish"] {
+        let at = workflow.find(&format!("\n  {name}:\n")).unwrap_or_else(|| panic!("a {name} job"));
+        let job: Vec<&str> = workflow[at..].lines().skip(2).take_while(|l| l.is_empty() || l.starts_with("    ")).collect();
+        assert!(job.iter().take_while(|l| l.trim() != "steps:").any(|l| l.trim() == "environment: release"), "the {name} job names the release environment");
+    }
     let security = std::fs::read_to_string(repo().join("SECURITY.md")).unwrap();
-    assert!(security.contains("Required reviewers") && security.contains("`release`"), "SECURITY.md says how the environment is protected");
+    assert!(security.contains("Required reviewers") && security.contains("`release`") && security.contains("Rulesets"), "SECURITY.md says how the environment and the tags are protected");
     for scratch in [fixed.parent().unwrap(), plain.parent().unwrap(), rc.parent().unwrap(), &dir] {
         let _ = std::fs::remove_dir_all(scratch);
     }

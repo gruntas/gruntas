@@ -5,8 +5,8 @@ name: Release
 # five platforms in parallel (dist.yml), with the plugin bundles and the signed
 # release metadata beside them, rebuilds one platform on a second
 # runner and refuses to go on unless the bytes match, signs the checksums and
-# the SBOMs, and then waits for a person to approve the `publish` job (its
-# `release` environment, below), which opens the GitHub Release with all of it on it, and publishes the
+# the SBOMs once a person approves (the `release` environment, below), and
+# with a second approval opens the GitHub Release with all of it on it, and publishes the
 # seven npm packages with provenance (an eighth, @gruntas/pi, is built and
 # held back: npm/build.mjs says until when) and, for a stable release, server.json to
 # the MCP registry. SECURITY.md says how to verify each.
@@ -325,10 +325,17 @@ jobs:
   # The one job that can mint the release's identity: it downloads what was
   # built, runs cosign and nothing else, and hands the bundles on. No Rust
   # build and no third-party code but cosign runs here.
+  #
+  # D13: it waits for a person's approval, as `publish` does (the `release`
+  # environment, below): a signature made without one could be put on a
+  # release by hand, and every machine that upgrades itself would take it.
+  # The environment changes the OIDC token's subject, not the workflow
+  # identity Fulcio certifies, which is what gruntas upgrade checks.
   sign:
     needs: [check, dist, reproduce, site]
     if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: read
       # Sigstore's keyless signing: GitHub's OIDC token names this workflow at
@@ -424,11 +431,12 @@ jobs:
             --ignored --exact
 
   # D13: nothing reaches a GitHub Release, npm or a machine that upgrades
-  # itself until a person approves this job. The `release` environment is
-  # protected in the repository's settings (SECURITY.md → Verifying a
-  # release says how): a tag push builds, checks and signs, then waits here.
-  # Auto-upgrade takes a release from the GitHub Release, so a bare tag push
-  # no longer reaches every machine unattended.
+  # itself until a person approves this job, and `sign` before it. The
+  # `release` environment is protected in the repository's settings, with a
+  # tag ruleset beside it (SECURITY.md → Verifying a release says how): a
+  # tag push builds and checks, then waits for an approval to sign, and
+  # another to publish. Auto-upgrade takes a release from the GitHub
+  # Release, so a bare tag push no longer reaches every machine unattended.
   publish:
     needs: [check, dist, reproduce, site, sign, verify]
     if: ${{ !cancelled() && !failure() }}
