@@ -57,27 +57,43 @@ struct Cache {
     seen: std::collections::BTreeMap<String, String>,
 }
 
-/// The most repositories whose origin is remembered: past it the oldest
-/// entries go (a forgotten one is seen afresh, never renamed).
+/// The most repositories whose origin is remembered: past it the entry
+/// for the name first in order goes (a forgotten one is seen afresh, never
+/// renamed).
 const MOST_SEEN: usize = 4096;
+
+/// Where the repository at `common` is, and which one it is: its path with
+/// its device, inode and birth, so a repository deleted and another cloned
+/// at the same path is a new one, never a rename of the first.
+fn identity(common: &Path) -> String {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(common).ok();
+    let born = meta.as_ref().and_then(|m| m.created().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+    let (dev, ino) = meta.map_or((0, 0), |m| (m.dev(), m.ino()));
+    format!("{}\0{dev}:{ino}:{born}", common.to_string_lossy())
+}
 
 /// The origin the repository whose common git directory is `common` was
 /// last seen under on this machine.
 pub fn seen(dir: &Path, common: &Path) -> Option<String> {
-    load(dir).seen.get(&common.to_string_lossy().into_owned()).cloned()
+    load(dir).seen.get(&identity(common)).cloned()
 }
 
 /// Remembers `origin` as the one the repository at `common` is seen under
 /// now: `gruntas project remote` (a choice, not a rename) and `reconcile`.
 pub fn remember(dir: &Path, common: &Path, origin: &str) {
+    let id = identity(common);
+    let path = format!("{}\0", common.to_string_lossy());
     let _ = locked(dir, |c| {
+        // Another repository once at this path is forgotten.
+        c.seen.retain(|k, _| !k.starts_with(&path));
         if c.seen.len() >= MOST_SEEN {
             let first = c.seen.keys().next().cloned();
             if let Some(k) = first {
                 c.seen.remove(&k);
             }
         }
-        c.seen.insert(common.to_string_lossy().into_owned(), origin.to_string());
+        c.seen.insert(id, origin.to_string());
     });
 }
 
@@ -443,10 +459,11 @@ pub fn reconcile(dir: &Path, shared: Option<&Shared>, resolution: Resolution) ->
     let mut settled = true;
     if let Some(was) = was.as_deref() {
         let from = catalog.of(was).cloned().unwrap_or_else(|| Known::implicit(was, catalog.free_alias(was)));
-        // The new origin another project holds (a record, or work filed
-        // under it) stays that one's (D14): the repository is that
-        // project's now, nothing joined.
-        let taken = with_new.of(&p.origin).is_some_and(|k| k.id_origin != from.id_origin);
+        // The new origin another project's record holds stays that one's
+        // (D14): the repository is that project's now, nothing joined.
+        // (Picking another remote is no rename: `project remote` remembers
+        // its choice.)
+        let taken = with_new.of(&p.origin).is_some_and(|k| k.recorded && k.id_origin != from.id_origin);
         if !taken && from.origin != p.origin {
             let new = p.origin.clone();
             match change(dir, shared, &from, |r| join(r, was, &new)) {
@@ -600,10 +617,10 @@ pub fn named_here(dir: &Path, name: &str) -> Result<(String, Vec<String>), Strin
 
 /// A project named by an origin no project here holds (D10 step 6's
 /// error `line` otherwise): its canonical form, when `name` is one — a
-/// URL, or a host with a dot and a path — and the name matched nothing
-/// rather than several.
+/// URL, or a host with a dot and a path — and the name matched nothing,
+/// nor came close to any project (a typo stays D10's error).
 pub fn typed_origin(name: &str, canonical: Option<&str>, line: &str) -> Option<String> {
     let c = canonical?;
     let dotted = c.split_once('/').is_some_and(|(host, path)| host.contains('.') && !path.is_empty());
-    (line.starts_with("No project") && dotted && (name.contains("://") || name.contains(':') || name.trim().split_once('/').is_some_and(|(h, _)| h.contains('.')))).then(|| c.to_string())
+    (line.starts_with("No project") && !line.contains("Did you mean") && dotted && (name.contains("://") || name.contains(':') || name.trim().split_once('/').is_some_and(|(h, _)| h.contains('.')))).then(|| c.to_string())
 }

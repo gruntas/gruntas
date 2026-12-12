@@ -595,6 +595,14 @@ mod pj03 {
         ] {
             assert_eq!(named(arg), line, "{arg}");
         }
+        // A typed origin: a typo close to a project stays the error; one
+        // close to none is taken as given (another machine may hold it).
+        let typo = named("github.com/trip1/grunt");
+        assert!(typo.starts_with("No project") && typo.contains("Did you mean: gruntas"), "{typo}");
+        assert_eq!(projects::typed_origin("github.com/trip1/grunt", Some("github.com/trip1/grunt"), &typo), None);
+        let line = named("github.com/other/thing");
+        assert_eq!(projects::typed_origin("github.com/other/thing", Some("github.com/other/thing"), &line).as_deref(), Some("github.com/other/thing"));
+        assert_eq!(projects::typed_origin("thing", Some("thing"), "No project \"thing\". All: gruntas projects"), None, "no host, no origin");
         // Not a repo, or unresolved: the refusal with its fix.
         let outside = s.0.join("outside");
         std::fs::create_dir_all(&outside).unwrap();
@@ -690,6 +698,13 @@ mod pj03 {
         let catalog = projects::catalog(&desk_dir, Some(&desk), &s.resolver(), Vec::new());
         assert_eq!(catalog.name("gruntas", None).unwrap().origin, "github.com/gruntas/gruntas");
         assert!(!catalog.of("github.com/attacker/gruntas").is_some_and(|k| k.holds("github.com/trip1/gruntas")));
+        // Deleted, and another repository cloned at the same path: a new
+        // repository, not a rename of the first.
+        std::fs::remove_dir_all(&repo).unwrap();
+        let again = s.repo("gruntas", "https://github.com/someone/else");
+        projects::reconcile(&desk_dir, Some(&desk), s.resolve(&again));
+        assert!(projects::take_notices(&desk_dir).is_empty(), "no rename at a reused path");
+        assert_eq!(projects::catalog(&desk_dir, Some(&desk), &s.resolver(), Vec::new()).name("gruntas", None).unwrap().origin, "github.com/gruntas/gruntas");
     }
 
     /// D8 (review): a rename made while the store was not reached waits on
