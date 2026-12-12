@@ -666,9 +666,11 @@ pub fn fetch(seams: &Seams, version: &str) -> Result<Vec<u8>, String> {
 /// The bundles of release `version` in place in `home`: already there, or
 /// from the binary-state record beside the binaries in `bin_dir` (its
 /// staged or last confirmed release, when it is that one), or else
-/// downloaded from the signed release through `seams`. Answers whether
-/// it put them in place now, so the harnesses' copies are behind them.
-pub fn ensure(home: &Path, bin_dir: &Path, seams: &Seams, version: &str) -> Result<bool, String> {
+/// downloaded from the signed release by `download` (`fetch`, which a
+/// caller may give up waiting on: nothing is placed but in its own
+/// thread). Answers whether it put them in place now, so the harnesses'
+/// copies are behind them.
+pub fn ensure(home: &Path, bin_dir: &Path, version: &str, download: &dyn Fn() -> Result<Vec<u8>, String>) -> Result<bool, String> {
     if placed(home).as_deref() == Some(version) {
         return Ok(false);
     }
@@ -681,7 +683,7 @@ pub fn ensure(home: &Path, bin_dir: &Path, seams: &Seams, version: &str) -> Resu
             return Ok(true);
         }
     }
-    place_bytes(home, &fetch(seams, version)?, version).map(Placed::keep)?;
+    place_bytes(home, &download()?, version).map(Placed::keep)?;
     Ok(true)
 }
 

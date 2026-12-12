@@ -1033,7 +1033,7 @@ fn plugin_hint(ctx: &mut Ctx, instance: &Resolved) -> Result<(), Error> {
     };
     // From this release's copy where gruntas keeps one (R-AUP-16).
     let codex = &super::plugins::HARNESSES[1];
-    let install = codex.by_hand_with(&super::plugins::add_by_hand(ctx, codex), &on);
+    let install = super::plugins::add_by_hand(ctx, codex, &on);
     ctx.warn(&format!("the gruntas plugin is not installed in {}, and Codex loads a plugin only once it is — install it once with `{install}`", instance.name));
     // Said, or not remembered: a hint is no reason not to start.
     if let Some(dir) = told.parent() {

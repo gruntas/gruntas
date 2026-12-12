@@ -269,7 +269,8 @@ fn a_switch_left_halfway_is_finished() {
         let pi = plugins::current(&m.home).join("pi");
         std::fs::write(m.harnesses.join("pi-state/packages"), format!("npm:@gruntas/pi\n{}\n", pi.display())).unwrap();
         let said = m.setup(&[]);
-        assert!(said.contains("Codex         plugin "), "{said}");
+        let codex_said = if codex == ["marketplace"] { "Codex         plugin added" } else { "Codex         plugin now from this release" };
+        assert!(said.contains(codex_said), "{said}");
         assert!(said.contains("pi            plugin now from this release"), "{said}");
         assert_eq!([m.copy("codex"), m.copy("pi")], ["2099.1.2".to_string(), m.local("pi")], "{said}");
         assert_eq!(m.setup(&[]).matches("plugin current").count(), 3);

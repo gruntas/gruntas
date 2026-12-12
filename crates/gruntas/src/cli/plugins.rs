@@ -36,20 +36,25 @@ fn local_home(ctx: &Ctx) -> Option<PathBuf> {
 
 /// The bundles of release `version` in place in `home`, from beside the
 /// binaries or the signed release (`plugins::ensure`), waited for at most
-/// `wait`: a download slower than that is left to finish on its own, and
-/// the harnesses keep what they have. Whether it put them in place now.
+/// `wait`: a download slower than that is given up on, its bytes never
+/// placed, and the harnesses keep what they have. Whether it put them in
+/// place now.
 #[cfg(unix)]
 fn ensure(ctx: &Ctx, home: &Path, version: &str, wait: Option<Duration>) -> Result<bool, String> {
     let wait = wait.ok_or(OUT_OF_TIME)?;
     let exe = std::env::current_exe().and_then(|e| e.canonicalize()).map_err(|e| format!("could not find this binary: {e}"))?;
-    let dir = exe.parent().unwrap_or(Path::new(".")).to_path_buf();
     let seams = super::upgrade::auto::seams(ctx.io.env);
-    let (home, version) = (home.to_path_buf(), version.to_string());
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(gruntas_harness::plugins::ensure(&home, &dir, &seams, &version));
-    });
-    rx.recv_timeout(wait).unwrap_or_else(|_| Err(format!("this release's plugins did not download within {}s", wait.as_secs())))
+    // Only the download is on a thread of its own: what it brings is placed
+    // here, or not at all.
+    let download = || {
+        let (seams, version) = (seams.clone(), version.to_string());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(gruntas_harness::plugins::fetch(&seams, &version));
+        });
+        rx.recv_timeout(wait).unwrap_or_else(|_| Err(format!("this release's plugins did not download within {}s", wait.as_secs())))
+    };
+    gruntas_harness::plugins::ensure(home, exe.parent().unwrap_or(Path::new(".")), version, &download)
 }
 
 #[cfg(not(unix))]
@@ -61,12 +66,15 @@ fn ensure(_: &Ctx, _: &Path, _: &str, _: Option<Duration>) -> Result<bool, Strin
 /// the plugin step's budget (D10).
 const DOWNLOAD_WAIT: Duration = Duration::from_secs(30);
 
-/// The commands a person adds `h`'s plugin with by hand: from this
-/// release's copy where it is in place, else (a source build) from GitHub
-/// or npm.
-pub(super) fn add_by_hand(ctx: &Ctx, h: &Harness) -> Vec<Args> {
-    let home = local_home(ctx).filter(|home| gruntas_harness::plugins::placed(home).is_some());
-    h.add(home.as_deref().map_or(Source::Remote, Source::Local))
+/// How a person adds `h`'s plugin by hand: from this release's copy where
+/// it is in place; `gruntas setup` in a release build where it is not
+/// yet, which puts it there; from GitHub or npm in a source build.
+pub(super) fn add_by_hand(ctx: &Ctx, h: &Harness, prefix: &str) -> String {
+    match local_home(ctx) {
+        Some(home) if gruntas_harness::plugins::placed(&home).is_some() => h.by_hand_with(&h.add(Source::Local(&home)), prefix),
+        Some(_) => "gruntas setup".into(),
+        None => h.by_hand_with(&h.add(Source::Remote), prefix),
+    }
 }
 
 /// Where `h`'s plugin stands, from the source this build takes it from.
@@ -100,6 +108,12 @@ pub(super) fn add(ctx: &Ctx) -> Vec<Outcome> {
     // harness that has the plugin took.
     let ensured = home.as_deref().map(|home| ensure(ctx, home, &super::running_version(), budget.left(DOWNLOAD_WAIT)));
     let fresh = matches!(ensured, Some(Ok(true)));
+    // An earlier release's bundles in place, this one's not to be had: said
+    // beside each plugin that is current from them.
+    let behind = match &ensured {
+        Some(Err(why)) => format!(" (this release's copy is not here yet: {})", why.trim_end_matches('.')),
+        _ => String::new(),
+    };
     let missing = match (ensured, home.as_deref()) {
         (Some(Err(why)), Some(home)) if gruntas_harness::plugins::placed(home).is_none() => Some(why),
         _ => None,
@@ -131,7 +145,7 @@ pub(super) fn add(ctx: &Ctx) -> Vec<Outcome> {
                     }
                 }
             }
-            Some(Standing::Current) => (StepResult::Unchanged, "plugin current".to_string(), None),
+            Some(Standing::Current) => (StepResult::Unchanged, format!("plugin current{behind}"), None),
             Some(Standing::Unknown | Standing::NoHarness) => failed(&format!("{} did not list its plugins", h.bin)),
             Some(Standing::Remote) => {
                 let switch = h.switch(home.as_deref().expect("only a local source finds a remote one"));
