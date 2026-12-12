@@ -357,12 +357,17 @@ fn keyed(me: &Me, device_key: &DeviceKey, ws: &str, now: u64) -> Result<Workspac
 
 // --------------------------------------------------------------- sharing
 
-/// What to share: a project's first canonical origin, its alias and name.
+/// What to share: a project's first canonical origin, its alias and name,
+/// and the other repositories shared as part of it (projects D15: its
+/// grouped repos and the siblings the person said yes to in the share's
+/// prompt), each tagged on the share as its origin is.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Target {
     pub origin: String,
     pub alias: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<String>,
 }
 
 impl Target {
@@ -375,7 +380,17 @@ impl Target {
         if project_record::check_alias(&self.alias).is_err() || self.name.is_empty() || self.name.len() > 256 || self.name.chars().any(char::is_control) {
             return Err(refused("bad_alias", "the project's alias or name can't be shared as it is"));
         }
-        Ok(Target { origin, ..self.clone() })
+        let mut also: Vec<String> = Vec::new();
+        for o in &self.also {
+            let o = gruntas_client::project::canonicalise_typed(o).filter(|o| o.len() <= 512 && !o.chars().any(char::is_control)).ok_or_else(|| refused("bad_origin", format!("{} is not a repository origin — like github.com/acme/app", o.escape_debug())))?;
+            if o != origin && !also.contains(&o) {
+                also.push(o);
+            }
+        }
+        if also.len() >= gruntas_client::people_list::MOST_TAGS {
+            return Err(refused("too_many_repos", format!("a shared project holds at most {} repos", gruntas_client::people_list::MOST_TAGS)));
+        }
+        Ok(Target { origin, also, ..self.clone() })
     }
 }
 
@@ -405,20 +420,22 @@ pub fn share(me: &Me, device_key: &DeviceKey, ws: &str, workspace_name: &str, t:
         return request(me, device_key, ws, workspace_name, t);
     }
     let w = read(me, device_key, ws)?;
-    if let Some(p) = w.find(&t.origin) {
-        return Err(refused("already_shared", already_shared_line(&alias_of(me, &w, &p, &t.origin))));
+    for o in std::iter::once(&t.origin).chain(&t.also) {
+        if let Some(p) = w.find(o) {
+            return Err(refused("already_shared", already_shared_line(&alias_of(me, &w, &p, o))));
+        }
     }
     free_allows(me, ws, workspace_name)?;
     let w = keyed(me, device_key, ws, now)?;
     let newest = w.ring.last().expect("keyed");
     let keys = ProjectKeys::generate();
     let project = keys.project_id(&t.origin);
-    let tag = w.tag(&t.origin).ok_or_else(|| refused("no_workspace_key", "the workspace key's first generation is not held here"))?;
-    let entry = Share { project, generation: newest.generation(), keys: keys.wrap(newest, ws, &project), tags: vec![tag] };
+    let tags = std::iter::once(&t.origin).chain(&t.also).map(|o| w.tag(o).ok_or_else(|| refused("no_workspace_key", "the workspace key's first generation is not held here"))).collect::<Result<Vec<_>, _>>()?;
+    let entry = Share { project, generation: newest.generation(), keys: keys.wrap(newest, ws, &project), tags };
     // The project's record goes first: a share signed is never left
     // without its name and alias.
     let p = Project { id: project, keys: keys.clone(), tags: entry.tags.clone(), restricted: None, reads: true, since: 0, current: true };
-    let record = ProjectRecord { id: e2e::hex(&project), name: t.name.clone(), alias: t.alias.clone(), cluster: None, scope: Scope::workspace(ws), repos: vec![Repo { origins: vec![t.origin.clone()], path: None, extra: BTreeMap::new() }], extra: BTreeMap::new() };
+    let record = ProjectRecord { id: e2e::hex(&project), name: t.name.clone(), alias: t.alias.clone(), cluster: None, scope: Scope::workspace(ws), repos: std::iter::once(&t.origin).chain(&t.also).map(|o| Repo { origins: vec![o.clone()], path: None, extra: BTreeMap::new() }).collect(), extra: BTreeMap::new() };
     ProjectStore::open(me, &w, &p).put_record(&record)?;
     let list = people::append(me, &w.list, Change::Share(entry), now).map_err(|r| match r.code {
         "need_pro" => refused("upgrade", upgrade_line(workspace_name)),
@@ -459,8 +476,10 @@ struct Asked {
 
 fn request(me: &Me, device_key: &DeviceKey, ws: &str, workspace_name: &str, t: &Target) -> Result<Shared, Refused> {
     let w = read(me, device_key, ws)?;
-    if let Some(p) = w.find(&t.origin) {
-        return Err(refused("already_shared", already_shared_line(&alias_of(me, &w, &p, &t.origin))));
+    for o in std::iter::once(&t.origin).chain(&t.also) {
+        if let Some(p) = w.find(o) {
+            return Err(refused("already_shared", already_shared_line(&alias_of(me, &w, &p, o))));
+        }
     }
     free_allows(me, ws, workspace_name)?;
     let to: Vec<DevicePublic> = w.chains.iter().filter(|c| w.list.is_admin(&c.root())).flat_map(|c| c.devices()).filter(|d| d.kind == DeviceKind::Device).map(|d| d.device).take(e2e::MAX_DEVICE_RECIPIENTS).collect();
@@ -1229,7 +1248,7 @@ fn admin_project(me: &Me, w: &Workspace, origin: &str, verb: &str) -> Result<Pro
 /// (by the registry's word, before anything is signed), for a cluster the
 /// list doesn't have, or one it is restricted to already. Its readers.
 pub fn restrict(me: &Me, device_key: &DeviceKey, ws: &str, workspace_name: &str, origin: &str, cluster: &str, now: u64) -> Result<usize, Refused> {
-    let origin = &Target { origin: origin.to_owned(), alias: "project".into(), name: "project".into() }.canonical()?.origin;
+    let origin = &Target { origin: origin.to_owned(), alias: "project".into(), name: "project".into(), also: Vec::new() }.canonical()?.origin;
     let w = read(me, device_key, ws)?;
     let p = admin_project(me, &w, origin, "restrict")?;
     if me.api.shared_projects(ws).map_err(api)?.plan != "business" {
@@ -1253,7 +1272,7 @@ pub fn restrict(me: &Me, device_key: &DeviceKey, ws: &str, workspace_name: &str,
 /// open to everyone on the list again, its key wrapped to whoever lacks
 /// it. Its readers.
 pub fn open(me: &Me, device_key: &DeviceKey, ws: &str, origin: &str, now: u64) -> Result<usize, Refused> {
-    let origin = &Target { origin: origin.to_owned(), alias: "project".into(), name: "project".into() }.canonical()?.origin;
+    let origin = &Target { origin: origin.to_owned(), alias: "project".into(), name: "project".into(), also: Vec::new() }.canonical()?.origin;
     let w = read(me, device_key, ws)?;
     let p = admin_project(me, &w, origin, "open")?;
     if p.restricted.is_none() {
@@ -1282,7 +1301,7 @@ pub enum Left {
 /// an admin's own device, signed now. There is no coming back but an admin
 /// adding them to its cluster again.
 pub fn leave(me: &Me, device_key: &DeviceKey, ws: &str, origin: &str, lists: Option<&Path>, personal: Option<&shared_lists::Shared>, now: u64) -> Result<Left, Refused> {
-    let origin = &Target { origin: origin.to_owned(), alias: "project".into(), name: "project".into() }.canonical()?.origin;
+    let origin = &Target { origin: origin.to_owned(), alias: "project".into(), name: "project".into(), also: Vec::new() }.canonical()?.origin;
     let w = read(me, device_key, ws)?;
     let p = w.find(origin).ok_or_else(|| refused("not_shared", format!("{origin} isn't a shared project")))?;
     let mut prefs = Prefs::load(me.home);

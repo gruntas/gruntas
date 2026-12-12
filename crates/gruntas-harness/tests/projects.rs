@@ -1303,7 +1303,7 @@ mod pj09 {
 
     pub(super) fn target(origin: &str) -> Target {
         let alias = origin.rsplit('/').next().unwrap().to_owned();
-        Target { origin: origin.into(), name: alias.clone(), alias }
+        Target { origin: origin.into(), name: alias.clone(), alias, also: Vec::new() }
     }
 
     /// One machine of a person.

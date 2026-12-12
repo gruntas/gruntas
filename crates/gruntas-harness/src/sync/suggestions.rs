@@ -209,9 +209,16 @@ pub fn read<'a>(dir: &Path, catalog: &Catalog, lists: impl IntoIterator<Item = (
     suggestions(catalog, &projects::standing(projects::kept(dir)), pairs)
 }
 
-/// The suggestions of `known`'s project alone.
+/// The suggestions of `known`'s project alone, each as its page shows it:
+/// the other repository suggested to join it, whichever way it was seen.
 pub fn of(all: &[Suggestion], known: &Known) -> Vec<Suggestion> {
-    all.iter().filter(|s| known.holds(&s.origin) || s.alias == known.alias).cloned().collect()
+    all.iter()
+        .filter_map(|s| match () {
+            _ if known.holds(&s.origin) => Some(s.clone()),
+            _ if known.holds(&s.repo) => Some(Suggestion { alias: known.alias.clone(), origin: known.origin.clone(), repo: s.origin.clone(), repo_alias: s.alias.clone(), why: s.why }),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The daemon's look at one session's sign (D15): the project of its
@@ -267,6 +274,38 @@ pub fn apply_proposal(dir: &Path, d: &gruntas_client::lists::Decision, now: jiff
         eprintln!("gruntas: {} joined {}, but its decision could not be closed as applied", gruntas_client::lists::clean(repo), target.alias);
     }
     true
+}
+
+/// Every list this machine sees, as `same_lists` takes them (origin,
+/// key, last changed): its own and, when `shared` reaches it, the store's.
+pub fn lists_seen(dir: &Path, shared: Option<&super::shared_lists::Shared>) -> Vec<(String, String, String)> {
+    let now = jiff::Timestamp::now();
+    let mut v: Vec<(String, String, String)> = crate::daemon::lists::Store::read(dir, now).map(|s| s.lists().iter().map(|l| (l.project.clone(), l.key.clone(), l.updated_at.clone())).collect()).unwrap_or_default();
+    if let Some(sh) = shared
+        && let Ok(held) = sh.lists(None)
+    {
+        v.extend(held.into_iter().map(|h| (h.record.list.project, h.record.list.key, h.record.list.updated_at)));
+    }
+    v
+}
+
+/// The suggestions this machine knows of, the store read when `shared`
+/// reaches it (`read`, its lists and catalog its own).
+pub fn known(dir: &Path, shared: Option<&super::shared_lists::Shared>) -> Vec<Suggestion> {
+    let lists = lists_seen(dir, shared);
+    let catalog = projects::catalog(dir, shared, &Resolver::default(), Vec::new());
+    read(dir, &catalog, lists.iter().map(|(o, k, at)| (o.as_str(), k.as_str(), at.as_str())), jiff::Timestamp::now())
+}
+
+/// What `gruntas project share` offers to share with the project at
+/// `origin` (D15): its other repos, grouped already, and the siblings
+/// suggested for it.
+pub fn to_share(dir: &Path, shared: Option<&super::shared_lists::Shared>, origin: &str) -> (Vec<String>, Vec<String>) {
+    let recs = projects::standing(projects::records(dir, shared));
+    let grouped: Vec<String> = recs.iter().find(|k| k.record.origins().any(|o| o == origin)).map(|k| k.record.repos.iter().filter(|r| !r.origins.iter().any(|o| o == origin)).map(|r| r.current().to_string()).collect()).unwrap_or_default();
+    let catalog = projects::catalog(dir, shared, &Resolver::default(), vec![origin.to_string()]);
+    let suggested = catalog.of(origin).map(|k| of(&known(dir, shared), k).into_iter().map(|s| s.repo).filter(|r| !grouped.contains(r)).collect()).unwrap_or_default();
+    (grouped, suggested)
 }
 
 #[cfg(test)]

@@ -34,13 +34,13 @@ fn target(p: Option<&str>) -> Result<Target, Error> {
             let env = |k: &str| std::env::var(k).unwrap_or_default();
             return match super::named(&env, None, origin.trim(), Vec::new()) {
                 Ok(k) if k.is_local() => Err(fail("local_project", "a repo with no remote stays on this machine and can't be shared — add an origin first: git remote add origin <url>")),
-                Ok(k) => Ok(Target { origin: k.origin, name: k.name, alias: k.alias }),
+                Ok(k) => Ok(Target { origin: k.origin, name: k.name, alias: k.alias, also: Vec::new() }),
                 Err(e) => Err(e),
             };
         }
     };
     match project::resolve(&dir) {
-        Resolution::Project(p) => Ok(Target { origin: p.origin, name: p.alias.clone(), alias: p.alias }),
+        Resolution::Project(p) => Ok(Target { origin: p.origin, name: p.alias.clone(), alias: p.alias, also: Vec::new() }),
         Resolution::Local(_) => Err(fail("local_project", "a repo with no remote stays on this machine and can't be shared — add an origin first: git remote add origin <url>")),
         Resolution::Unresolved(_) => Err(fail("unresolved", "This repo has several remotes and none is origin — pick one: gruntas project remote <name>")),
         Resolution::NotARepo => Err(fail("not_a_repo", "not in a git repository — run this in the project's repo, or name it: gruntas project share github.com/acme/app")),
@@ -131,11 +131,15 @@ pub(super) fn share(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if args.len() > usize::from(yes) + usize::from(p.is_some()) {
         return Err(fail("bad_argument", "usage: gruntas project share [<project>] [--yes]"));
     }
-    let t = target(p)?;
+    let mut t = target(p)?;
     let h = held(ctx, "`gruntas project share`")?;
     let (state, _, name) = h.open()?;
     let me = h.me(&name);
     let admin = matches!(&state, gruntas_harness::sync::people::State::Pinned(l) if l.is_admin(&h.chain.root()));
+    // Its other repos and the detected siblings (projects D15), offered in
+    // the same prompt; all of them with --yes. A member's request carries
+    // its grouped repos alone.
+    let (grouped, suggested) = gruntas_harness::daemon::dir(ctx.io.env).map(|d| gruntas_harness::sync::suggestions::to_share(&d, crate::cli::store_lists().as_ref(), &t.origin)).unwrap_or_default();
     // An agent never shares a project (D17): a person at a terminal says yes.
     if admin && !yes {
         super::chain::need_person(ctx, "`gruntas project share` lets everyone in your workspace see this project's lists, decisions and who is working on what", false)?;
@@ -144,6 +148,17 @@ pub(super) fn share(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
             return Err(fail("selection_cancelled", "nothing was shared"));
         }
     }
+    let siblings: Vec<String> = grouped.iter().chain(&suggested).cloned().collect();
+    t.also = match (admin, yes) {
+        _ if siblings.is_empty() => Vec::new(),
+        (true, false) => {
+            let names: Vec<String> = siblings.iter().map(|o| project::default_alias(o)).collect();
+            let also = inquire::Confirm::new(&format!("Also share these repos as part of {}: {}", t.alias, names.join(", "))).with_default(true).prompt().map_err(|_| fail("selection_cancelled", "not answered, so nothing was shared"))?;
+            if also { siblings } else { Vec::new() }
+        }
+        (_, true) => siblings,
+        (false, false) => grouped,
+    };
     let dk = device_key(ctx)?;
     let done = share::share(&me, &dk, &h.workspace, &h.workspace_name, &t, now()).map_err(refusal)?;
     let summary = match &done {
