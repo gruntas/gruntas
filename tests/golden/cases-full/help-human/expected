@@ -197,6 +197,7 @@ More
   host attach            Follow a session in the daemon, live, as stream-json
   host stop              The same as gruntas server stop
   host serve             The same as gruntas server run
+  host trial             Watch a new version's first start (auto-upgrade)
   host enable            The same as gruntas server install
   host disable           The same as gruntas server uninstall
   hosts                  The same as gruntas machines
