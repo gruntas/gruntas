@@ -822,12 +822,15 @@ fn status(ctx: &mut Ctx) -> i32 {
     let mut items: Vec<(String, &str, &str, &str)> = Vec::new();
     let mut ready = true;
     for h in &plugins::HARNESSES {
-        let (state, fix) = match h.standing(ctx) {
+        let (state, fix) = match plugins::standing(ctx, h) {
             plugins::Standing::NoHarness => {
                 items.push((format!("plugin:{}", h.bin), h.name, "not installed", ""));
                 continue;
             }
             plugins::Standing::Current => ("current", ""),
+            // It works, from GitHub or npm: setup moves it to the copy in
+            // this release.
+            plugins::Standing::Remote => ("current", "gruntas setup moves it to this release's copy"),
             plugins::Standing::Missing if ctx.f.no_plugins => ("missing", "--no-plugins leaves it"),
             plugins::Standing::Missing => ("missing", "gruntas setup adds it"),
             // Not known to be there, so not current; and not guessed at.

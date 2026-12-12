@@ -119,12 +119,14 @@ fn project_check(ctx: &Ctx) -> Option<Value> {
 /// plugin (R-ONB-7). A missing plugin is a warning, never a failure.
 #[cfg(feature = "harness")]
 fn plugin_checks(ctx: &Ctx) -> Vec<Value> {
-    use super::plugins::{Standing, HARNESSES};
+    use super::plugins::{standing, Standing, HARNESSES};
     HARNESSES
         .iter()
-        .filter_map(|h| match h.standing(ctx) {
+        .filter_map(|h| match standing(ctx, h) {
             Standing::NoHarness => None,
-            Standing::Current => Some(json!({ "name": format!("plugin_{}", h.bin), "status": "pass", "message": format!("{} has the gruntas plugin", h.name) })),
+            // From GitHub or npm, where this release has its own: it works,
+            // and setup or upgrade moves it.
+            Standing::Current | Standing::Remote => Some(json!({ "name": format!("plugin_{}", h.bin), "status": "pass", "message": format!("{} has the gruntas plugin", h.name) })),
             Standing::Missing => Some(json!({ "name": format!("plugin_{}", h.bin), "status": "warn", "message": format!("{} has no gruntas plugin", h.name), "fix": "gruntas setup" })),
             Standing::Unknown => Some(json!({ "name": format!("plugin_{}", h.bin), "status": "warn", "message": format!("{} did not list its plugins, so whether it has the gruntas plugin is not known", h.name), "fix": "gruntas setup status" })),
         })
