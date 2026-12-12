@@ -1164,7 +1164,14 @@ pub fn take(
     now: jiff::Timestamp,
 ) -> Result<(List, Vec<Decision>), Refusal> {
     use gruntas_client::protocol::Activity;
-    let (caller, project) = (&who.caller, &who.project);
+    let caller = &who.caller;
+    // A list filed under another origin of the project (a former one, an
+    // old spelling) is written where it is, keeping its id (projects D7).
+    let filed = match a {
+        Activity::List { key, .. } | Activity::ListTask { key, .. } => crate::sync::projects::filing(dir, shared, &who.project, key),
+        _ => who.project.clone(),
+    };
+    let project = &filed;
     // A local project's lists never leave this machine (projects D6).
     let syncs = gruntas_client::project::syncs(project);
     let changed = crate::sync::shared_lists::update(
@@ -1316,7 +1323,7 @@ pub fn page(
     health: Observe,
 ) -> Result<ListsPage, Refusal> {
     let named = |l: &List| {
-        q.project.as_deref().is_none_or(|p| l.project == p)
+        q.project.as_deref().is_none_or(|p| l.project == p || q.also.contains(&l.project))
             && q.key.as_deref().is_none_or(|k| l.key == k)
     };
     let lists: Vec<ListSummary> = store

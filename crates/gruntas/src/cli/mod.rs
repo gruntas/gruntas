@@ -190,12 +190,14 @@ pub use delegate::invite_for_agent;
 pub use agents::ask_holder;
 /// gruntas-mcp's gruntas_status, gruntas_changes and gruntas_ping (GA03).
 #[cfg(all(feature = "harness", unix))]
-pub(crate) use agents::{ask_every, ask_some, boards, changes_every, last_known_words, ping_data, said, span, state_word, tree, Asked, Machine};
+pub(crate) use agents::{ask_every, ask_some, boards, changes_every, last_known_words, ping_data, projects_of, said, span, state_word, tree, Asked, Machine};
 /// gruntas-mcp's steering tools: this machine's name, for a steer's origin.
 #[cfg(all(feature = "harness", unix))]
 pub use god::{this_device, this_machine};
 #[cfg(all(feature = "harness", unix))]
 pub(crate) use synced::store_lists;
+#[cfg(all(feature = "harness", unix))]
+pub(crate) use project::{named, say_notices};
 
 pub fn run(args: &[String], io: &mut Io) -> i32 {
     // `gruntas run <harness> …`: the words after the harness are the
@@ -602,6 +604,10 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["cluster", "remove-person", ..] => cluster::named(ctx, rest(2), cluster::Named::RemovePerson),
         #[cfg(all(feature = "harness", unix))]
         ["project", "remote", ..] => project::remote(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "alias", ..] => project::alias(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "name", ..] => project::name(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["instance", "share", ..] => cluster::instance_share(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]

@@ -1090,7 +1090,7 @@ fn command_of(r: &CommandRequest, browser: &str) -> Result<HostCommand, String> 
             if !(name(project, lists::MAX_NOTE) && name(key, lists::MAX_NAME) && cursor(page)) {
                 return Err("a project, a list's key or a page cursor is empty, too long or not printable as given".into());
             }
-            HostCommand::Lists(ListsQuery { project: project.clone(), key: key.clone(), page: page.clone() })
+            HostCommand::Lists(ListsQuery { project: project.clone(), key: key.clone(), page: page.clone(), also: Vec::new() })
         }
         CommandRequest::Decide { decision, choice, approval, via } => {
             if !session_id_shaped(decision) {

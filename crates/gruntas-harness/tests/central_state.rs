@@ -656,7 +656,7 @@ mod cs04 {
 
         // Nothing of the desk's daemon or its files is reachable from here:
         // only the store.
-        let page = shared_lists::page(&third, &ListsQuery { project: None, key: Some(KEY.into()), page: None }, now(), None).unwrap().unwrap();
+        let page = shared_lists::page(&third, &ListsQuery { project: None, key: Some(KEY.into()), page: None, also: Vec::new() }, now(), None).unwrap().unwrap();
         assert_eq!(page.lists.len(), 1);
         assert_eq!((page.lists[0].key.as_str(), page.lists[0].holder.session.as_str()), (KEY, s.as_str()));
         assert_eq!(page.lists[0].holder.health, Some(gruntas_client::status::Health::Serving));

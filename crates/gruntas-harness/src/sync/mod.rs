@@ -36,6 +36,7 @@ pub mod people;
 pub mod project_share;
 pub mod placement;
 pub mod plans;
+pub mod projects;
 pub mod records;
 pub mod remote;
 pub mod rings;

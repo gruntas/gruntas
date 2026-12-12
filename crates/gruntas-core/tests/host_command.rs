@@ -524,7 +524,7 @@ fn ld01_the_lists_and_decide_commands_open_on_the_other_side() {
     let via = gruntas_core::protocol::Origin { via: Some("chat".into()), ..agent() };
     let commands = [
         HostCommand::Lists(ListsQuery::default()),
-        HostCommand::Lists(ListsQuery { project: Some("github.com/acme/app".into()), key: Some("integration/lists".into()), page: Some("tasks:50".into()) }),
+        HostCommand::Lists(ListsQuery { project: Some("github.com/acme/app".into()), key: Some("integration/lists".into()), page: Some("tasks:50".into()), also: Vec::new() }),
         HostCommand::Decide(DecideRequest { decision: DECISION.into(), choice: Choice::Option("b".into()), origin: agent(), approval: None }),
         HostCommand::Decide(DecideRequest { decision: DECISION.into(), choice: Choice::Text("both, json first".into()), origin: via.clone(), approval: None }),
     ];
@@ -555,8 +555,8 @@ fn ld01_lists_and_decide_are_held_to_their_shapes() {
         HostCommand::Lists(ListsQuery { project: Some("p\u{1b}".into()), ..ListsQuery::default() }),
         HostCommand::Lists(ListsQuery { key: Some("a\u{200b}b".into()), ..ListsQuery::default() }),
         HostCommand::Lists(ListsQuery { key: Some("ab ".into()), ..ListsQuery::default() }),
-        HostCommand::Lists(ListsQuery { project: Some("p".into()), key: Some("k".repeat(121)), page: None }),
-        HostCommand::Lists(ListsQuery { project: Some("p".into()), key: Some("k".into()), page: Some(String::new()) }),
+        HostCommand::Lists(ListsQuery { project: Some("p".into()), key: Some("k".repeat(121)), page: None, also: Vec::new() }),
+        HostCommand::Lists(ListsQuery { project: Some("p".into()), key: Some("k".into()), page: Some(String::new()), also: Vec::new() }),
         decide("../d", Choice::Option("a".into()), agent()),
         decide(DECISION, Choice::Option("g".into()), agent()),
         decide(DECISION, Choice::Text(" ".into()), agent()),

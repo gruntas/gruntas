@@ -306,6 +306,12 @@ pub struct ListsQuery {
     /// The `next` of the answer before, to read on; none for the start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<String>,
+    /// The project's other origins, when it has some (projects D7): the
+    /// former ones and old spellings its older lists are filed under,
+    /// which are its lists too. A machine of before them reads `project`
+    /// alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<String>,
 }
 
 /// What a `decide` carries: the decision, the answer, and the `Origin` it
@@ -843,6 +849,8 @@ fn name_unfit(what: &str, s: &str, most: usize) -> Option<String> {
 fn lists_unfit(q: &ListsQuery) -> Option<String> {
     use crate::lists::{MAX_NAME, MAX_NOTE};
     q.project.as_deref().and_then(|p| name_unfit("project", p, MAX_NOTE))
+        .or_else(|| (q.also.len() > crate::store::project::MAX_ORIGINS || (q.project.is_none() && !q.also.is_empty())).then(|| "the lists command names too many origins, or origins with no project".into()))
+        .or_else(|| q.also.iter().find_map(|p| name_unfit("project", p, MAX_NOTE)))
         .or_else(|| q.key.as_deref().and_then(|k| name_unfit("list's key", k, MAX_NAME)))
         .or_else(|| q.page.as_ref().filter(|p| p.is_empty() || p.len() > MAX_CURSOR || p.chars().any(char::is_control)).map(|_| "the lists command names no page cursor this host takes".into()))
 }

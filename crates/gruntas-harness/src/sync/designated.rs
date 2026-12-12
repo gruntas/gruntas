@@ -849,7 +849,7 @@ impl Reads<'_> {
                 let mut stored = false;
                 if (page.is_none() || store_page.is_some())
                     && named.iter().any(|m| fleet.in_store(m))
-                    && let Some(page) = fleet.stored_lists(&ListsQuery { project: s("project"), key: s("key"), page: store_page.clone() })
+                    && let Some(page) = fleet.stored_lists(&ListsQuery { project: s("project"), key: s("key"), page: store_page.clone(), also: Vec::new() })
                 {
                     let page = page.map(|mut p| {
                         p.next = p.next.map(|n| format!("{STORE_PAGE}{n}"));
@@ -867,7 +867,7 @@ impl Reads<'_> {
                     // Another machine's page is that machine's, never the
                     // store's machines'.
                     let skip = stored || page.is_some();
-                    let command = HostCommand::Lists(ListsQuery { project: s("project"), key: s("key"), page });
+                    let command = HostCommand::Lists(ListsQuery { project: s("project"), key: s("key"), page, also: Vec::new() });
                     for m in named.iter().filter(|m| !(skip && fleet.in_store(m))) {
                         out.extend(self.each(Some(m), &command)?);
                     }

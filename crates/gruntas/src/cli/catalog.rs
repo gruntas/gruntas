@@ -1149,6 +1149,8 @@ fn project_command() -> Command {
     Command {
         subcommands: vec![
             Command { args: vec![arg("name", "One of this repo's remotes, e.g. upstream", true)], ..cmd("remote", "gruntas project remote <name>", "Read this repo's project from this remote") },
+            Command { args: vec![arg("name", "a–z, 0–9, '.', '_' and '-', never local", true)], ..cmd("alias", "gruntas project alias <name>", "Name this repo's project by this alias") },
+            Command { args: vec![arg("text", "Any words, e.g. \"Gruntas CLI\"", true)], ..cmd("name", "gruntas project name \"<text>\"", "Set this repo's project's display name") },
             Command { args: vec![arg("project", "This repo's when left out, or its origin, e.g. github.com/acme/app", false)], ..cmd("share", "gruntas project share [<project>] [--yes]", "Share it with your workspace, or ask an admin to") },
             cmd("requests", "gruntas project requests", "Members' requests to share a project"),
             Command { args: vec![arg("request", "Its id, as gruntas project requests shows it", true)], ..cmd("approve", "gruntas project approve <request>", "Share what a member asked for") },

@@ -122,6 +122,15 @@ pub struct Held {
     pub sealed: Vec<u8>,
 }
 
+/// The Project records a read found (`Shared::project_records`).
+#[derive(Default)]
+pub struct ProjectRecords {
+    /// Each opened: its id, the record, its version and sealed bytes.
+    pub opened: Vec<(RecordId, store::project::ProjectRecord, u64, Vec<u8>)>,
+    /// Each refused, with why.
+    pub refused: Vec<(RecordId, String)>,
+}
+
 /// What one round read of a project.
 struct Read {
     held: Vec<Held>,
@@ -383,6 +392,51 @@ impl Shared {
         let id = self.ids.list(&self.ids.canonical_project(project), key).to_string();
         let mut m = self.catch_up()?;
         self.open_list(&mut m, &id)
+    }
+
+    /// Every Project record of the person's store (projects D9), each
+    /// opened against the pin this handle keeps for it, or `pins`' when
+    /// that is newer (what the caller kept from before): the opened ones
+    /// with their version and sealed bytes, and those refused (a rollback,
+    /// a fork, one that does not open), each with why.
+    pub fn project_records(&self, pins: &HashMap<String, Pin>) -> Result<ProjectRecords, String> {
+        let mut m = self.catch_up()?;
+        let ids: Vec<String> = m.live.iter().filter(|(_, e)| e.kind == wire::Kind::Project).map(|(id, _)| id.clone()).collect();
+        let mut out = ProjectRecords::default();
+        for id in ids {
+            let (Some(rid), Some(e)) = (RecordId::parse(&id), m.live.get(&id)) else { continue };
+            let stored = store::Stored { id: rid, kind: Kind::Project, version: e.version, sealed: e.sealed.clone() };
+            let pin = match (m.pins.get(&id), pins.get(&id)) {
+                (Some(a), Some(b)) => Some(if b.version > a.version { *b } else { *a }),
+                (a, b) => a.or(b).copied(),
+            };
+            match store::project::open_project(&stored, pin.as_ref(), &self.ids, &self.reader()) {
+                Ok((record, opened)) => {
+                    m.pins.insert(id.clone(), opened.pin);
+                    out.opened.push((rid, record, stored.version, stored.sealed));
+                }
+                Err(why) => out.refused.push((rid, why.to_string())),
+            }
+        }
+        Ok(out)
+    }
+
+    /// A Project record written at `version` over the sealed bytes
+    /// `previous` (none for its first write), compare-and-swap: false when
+    /// another writer moved it on first. Its sealed bytes when written.
+    pub fn put_project(&self, record: &store::project::ProjectRecord, version: u64, previous: Option<&[u8]>) -> Result<Option<Vec<u8>>, String> {
+        let (id, sealed) = store::project::seal_project(record, version, previous, &self.ids, &self.writer()).map_err(|r| r.to_string())?;
+        let at = id.to_string();
+        match self.k.api.put_state_record(&Put { id: &at, kind: wire::Kind::Project, version, replaces: version - 1, hint: Hint::None, sealed: &sealed.bytes }) {
+            Ok(_) => {
+                let mut m = self.mirror.lock().unwrap_or_else(|e| e.into_inner());
+                m.live.insert(at.clone(), Entry { kind: wire::Kind::Project, version, sealed: sealed.bytes.clone(), received: jiff::Timestamp::now(), updated: None });
+                m.pins.insert(at, sealed.pin);
+                Ok(Some(sealed.bytes))
+            }
+            Err(e) if e.code() == wire::CONFLICT => Ok(None),
+            Err(e) => Err(super::announce::words(&e)),
+        }
     }
 
     /// The session record ids a head names that is fresh `now` (D8), less
