@@ -1208,6 +1208,11 @@ fn host_command() -> Command {
                 ..cmd("stop", "gruntas host stop [--force]", "The same as gruntas server stop")
             },
             Command { hidden: true, ..cmd("serve", "gruntas host serve", "The same as gruntas server run") },
+            Command {
+                hidden: true,
+                args: vec![arg("dir", "The directory of the binaries on trial", true), arg("started", "When the trial started, as the record says", true), arg("start", "`start`: start the daemon first", false)],
+                ..cmd("trial", "gruntas host trial <dir> <started> [start]", "Watch a new version's first start; roll it back if it fails")
+            },
             Command { hidden: true, ..cmd("enable", "gruntas host enable", "The same as gruntas server install") },
             Command { hidden: true, ..cmd("disable", "gruntas host disable", "The same as gruntas server uninstall") },
         ],
