@@ -21,6 +21,14 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **A new Claude Code or Codex session is told how much of your fleet can
+  take work.** Its start context says how many of your other machines can
+  take work now, by name, and to hand long builds, tests or side tasks to
+  `gruntas_delegate`; in a repository no other machine has a clone of, it
+  says delegated tasks run here instead. It comes from what the daemon last
+  read of your machines' announcements, so the session start never waits
+  on the network, and it says nothing when you have no other machines or
+  the daemon does not answer.
 - **Every repo you work in resolves to one project, however you cloned
   it.** `git@github-work:trip1/gruntas` (an ssh Host alias),
   `https://github.com/Trip1/Gruntas.git`,

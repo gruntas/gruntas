@@ -786,6 +786,14 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     {
         t.copies.tick(home, &a, &record, o.ttl);
     }
+    // The other machines as a new session is told of them (FL07), read
+    // with the device list: once every `FRESH_EVERY`.
+    if sent.is_ok()
+        && fresh
+        && let Some(dir) = c.socket.parent()
+    {
+        super::fleet_view::refresh(dir, &a);
+    }
     *last = Some(a);
     match sent {
         Ok(_) => {
