@@ -570,6 +570,24 @@ download_binaries() {
     if [[ ! -f "${tmp_dir}/${name}${suffix}" ]]; then
       error "${archive} does not contain ${name}${suffix}. Report this at https://github.com/${REPO}/issues"
     fi
+  done
+
+  # A release that can put itself in place does (gruntas upgrade place):
+  # both binaries swapped in together, the ones they replace kept as the
+  # last confirmed version, and the install receipt written, which lets
+  # auto-upgrade keep this machine current. An older release, a snapshot
+  # build, or a temporary directory that runs nothing, is moved in as before.
+  if [[ -z "$suffix" && "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+    && grep -qE '^ +upgrade place ' < <(GRUNTAS_NO_UPDATE_CHECK=1 "${tmp_dir}/gruntas" help --all 2>/dev/null); then
+    GRUNTAS_NO_UPDATE_CHECK=1 "${tmp_dir}/gruntas" upgrade place "$BIN_DIR" installer "$version" >/dev/null \
+      || error "gruntas ${version} could not be put in place in ${BIN_DIR}; what was there is unchanged"
+    for name in "${BINARIES[@]}"; do
+      info "Installed ${BIN_DIR}/${name}"
+    done
+    return 0
+  fi
+
+  for name in "${BINARIES[@]}"; do
     # Move then chmod, so the file is never briefly executable under a name
     # something else might pick up.
     mv -f "${tmp_dir}/${name}${suffix}" "${BIN_DIR}/${name}${suffix}"

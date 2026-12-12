@@ -1945,6 +1945,12 @@ fn way_a_add() {
     }
     studio_ready(&b, &api);
     assert!(b.root.join("home2/.local/bin/gruntas").is_file());
+    // Auto-upgrade R-AUP-2: the receipt beside what it installed, as
+    // `machines add`'s; nothing there before, so nothing kept.
+    let record = gruntas_api::autoupgrade::state::read(&b.root.join("home2/.local/bin")).unwrap();
+    let receipt = record.receipt.as_ref().expect("machines add writes the receipt");
+    assert_eq!((receipt.by.clone(), receipt.version.as_str()), (gruntas_api::autoupgrade::state::Installer::MachinesAdd, "2026.12.14"));
+    assert!(record.confirmed.is_none() && record.staged.is_none(), "{record:?}");
     // The profile the installer would pick for the remote shell.
     let profile: String = [".profile", ".bashrc", ".zshrc"]
         .iter()

@@ -111,8 +111,9 @@ impl Releases {
 /// A healthy release's archive for `version`, built once for this test
 /// build and kept in the target's scratch directory: a debug build is
 /// hundreds of megabytes, which every test copying, hashing and packing
-/// again would take most of a minute over. Made under a fresh name and
-/// renamed into place, so tests building it at once each find a whole one.
+/// again would take most of a minute over. Made under a name of its own
+/// and renamed into place, so tests building it at once each find a whole
+/// one.
 fn healthy_archive(version: &str) -> PathBuf {
     let exe = std::fs::metadata(env!("CARGO_BIN_EXE_gruntas")).unwrap();
     let built = exe.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
@@ -123,7 +124,8 @@ fn healthy_archive(version: &str) -> PathBuf {
     }
     std::fs::create_dir_all(&dir).unwrap();
     let mcp = format!("#!/bin/sh\necho {version}\n").into_bytes();
-    let tmp = dir.join(format!(".{}.{}", archive_name(version), std::process::id()));
+    // The thread's too: tests in one process build the same version at once.
+    let tmp = dir.join(format!(".{}.{}.{:?}", archive_name(version), std::process::id(), std::thread::current().id()));
     write_archive(&tmp, &[("gruntas".into(), stamped(version), 0o755), ("gruntas-mcp".into(), mcp, 0o755)]);
     std::fs::rename(&tmp, &archive).unwrap();
     archive

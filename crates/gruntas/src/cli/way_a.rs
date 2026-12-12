@@ -365,7 +365,7 @@ fn preflight(ssh: &Ssh, host: &str) -> Result<Found, Error> {
 
 /// The binaries to push: this machine's own when B is the same OS and
 /// architecture and this is the full build, else the verified release.
-fn binaries(found: &Found, version: &str) -> Result<Vec<(String, Vec<u8>)>, Error> {
+fn binaries(ctx: &Ctx, found: &Found, version: &str) -> Result<Vec<(String, Vec<u8>)>, Error> {
     let os_here = if cfg!(target_os = "macos") {
         "darwin"
     } else {
@@ -375,7 +375,7 @@ fn binaries(found: &Found, version: &str) -> Result<Vec<(String, Vec<u8>)>, Erro
         && found.arch == super::upgrade::release_arch(std::env::consts::ARCH)
         && cfg!(feature = "sessions");
     if !same {
-        return super::upgrade::full_build_for(version, found.os, found.arch);
+        return super::upgrade::full_build_for(&super::upgrade::auto::seams(ctx.io.env), version, found.os, found.arch);
     }
     let exe = std::env::current_exe().map_err(|e| {
         fail(
@@ -423,10 +423,13 @@ fn tarball(binaries: &[(String, Vec<u8>)]) -> std::io::Result<Vec<u8>> {
     b.into_inner()
 }
 
-/// Unpacks the pushed archive beside the binaries, then moves each into
-/// place, so a broken push leaves nothing half-written; then the
-/// installer's `PATH` line, written only when the directory is not on the
-/// `PATH` and the line is not in the profile already.
+/// Unpacks the pushed archive beside the binaries, then has the pushed
+/// gruntas put both in place together (`gruntas upgrade place`): the ones
+/// they replace kept as the last confirmed version, the receipt written as
+/// `machines add`'s (R-AUP-2, R-AUP-15), and a failure leaving what was
+/// there as it was. `@VERSION@` is the version pushed. Then the installer's
+/// `PATH` line, written only when the directory is not on the `PATH` and
+/// the line is not in the profile already.
 const PUSH: &str = r#"set -e
 d="$HOME/.local/bin"
 mkdir -p "$d"
@@ -434,7 +437,7 @@ t="$d/.gruntas-push-$$"
 mkdir "$t"
 trap 'rm -rf "$t"' EXIT
 tar -xf - -C "$t"
-for f in "$t"/*; do mv -f "$f" "$d/"; done
+"$t/gruntas" upgrade place "$d" machinesAdd @VERSION@ >/dev/null
 case ":$PATH:" in
 *":$d:"*) ;;
 *)
@@ -504,7 +507,7 @@ pub(super) fn add(ctx: &mut Ctx, host: &str) -> Result<(), Error> {
             ));
         }
         _ => {
-            let files = binaries(&found, &version).map_err(|mut e| {
+            let files = binaries(ctx, &found, &version).map_err(|mut e| {
                 e.body.insert("fix".into(), json!(nothing_installed(host)));
                 e
             })?;
@@ -517,7 +520,7 @@ pub(super) fn add(ctx: &mut Ctx, host: &str) -> Result<(), Error> {
                     ),
                 )
             })?;
-            let out = ssh.run(PUSH, Some(&archive)).map_err(|e| {
+            let out = ssh.run(&PUSH.replace("@VERSION@", &quote(&version)), Some(&archive)).map_err(|e| {
                 fail(
                     "ssh_failed",
                     format!(

@@ -1,22 +1,25 @@
 //! Auto-upgrade's side in the CLI crate (the contract is
-//! `gruntas_api::autoupgrade`): the production seams, and the stubs the
-//! later tickets fill. Nothing here runs yet: `spawn_checker` starts no
-//! thread and `stage` stages nothing.
+//! `gruntas_api::autoupgrade`): the production seams, staging, and the
+//! checker's stub. Every build has the seams, since `gruntas upgrade` runs
+//! on them; staging is Unix's, and the checker the full build's.
 //!
 //! - `seams`: the GitHub releases API and downloads (`GitHub`), the
 //!   Sigstore verifier `gruntas upgrade` already uses (`Sigstore`), the
 //!   system clock and this build's version, with a test's stand-ins in
 //!   their place in a debug build (`autoupgrade::seams::injected`).
-//! - `stage` (AU02): a release downloaded, verified and staged beside the
-//!   live binaries; `gruntas upgrade` and the checker share it.
+//! - `stage`: a release downloaded, verified and staged beside the live
+//!   binaries (`autoupgrade::place::stage`); `gruntas upgrade` and the
+//!   checker share it, and the swap is `autoupgrade::place::swap`.
 //! - `spawn_checker` (AU04): the check-and-stage supervisor thread that
 //!   `gruntas host serve` starts.
 
 use super::{agent, RELEASES_API, RELEASE_DOWNLOAD};
 use gruntas_api::autoupgrade::release::Release;
 use gruntas_api::autoupgrade::seams::{self, Clock, ReleaseSource, Seams, SystemClock, Verifier};
+#[cfg(all(feature = "harness", unix))]
 use gruntas_harness::daemon::upgrade::Options;
 use std::io::Read;
+#[cfg(unix)]
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -65,17 +68,17 @@ pub(crate) fn seams(env: &dyn Fn(&str) -> String) -> Seams {
     seams::injected(production, env)
 }
 
-/// AU02 fills this: release `release` downloaded through `seams`, its
-/// checksums.txt verified and its archive checked against it, as `gruntas
-/// upgrade` verifies one (R-AUP-6), and its binaries and plugin bundles
-/// staged in `dir` beside the live ones under fresh, exclusively created
-/// names, fsynced and checked complete, then recorded as `staged` in the
-/// binary-state record. The live binaries and any earlier staging are left
-/// untouched on failure. Answers the version staged.
-#[allow(dead_code)] // AU02 and AU04 call it.
+/// Release `release` downloaded through `seams`, its checksums.txt
+/// verified and its archive checked against it, as `gruntas upgrade`
+/// verifies one (R-AUP-6), and its binaries staged in `dir` beside the live
+/// ones under fresh, exclusively created names, fsynced and checked
+/// complete, then recorded as `staged` in the binary-state record
+/// (`autoupgrade::place::stage`). The live binaries and any earlier staging
+/// are left untouched on failure. Answers the version staged.
+#[cfg(unix)]
+#[allow(dead_code)] // AU04's checker calls it.
 pub(crate) fn stage(seams: &Seams, dir: &Path, release: &Release) -> Result<String, String> {
-    let _ = (seams, dir);
-    Err(format!("staging {} is not built yet", release.version))
+    super::stage(seams, dir, &release.version).map_err(|e| e.fix())
 }
 
 /// AU04 fills this: the check-and-stage supervisor, a thread of its own
@@ -87,6 +90,7 @@ pub(crate) fn stage(seams: &Seams, dir: &Path, release: &Release) -> Result<Stri
 /// options: its binary's path (whose directory holds the live binaries),
 /// its home, the seams, and whether auto-upgrade is supported here. None
 /// while it starts no thread, as now.
+#[cfg(all(feature = "harness", unix))]
 pub(crate) fn spawn_checker(opts: Options) -> Option<std::thread::JoinHandle<()>> {
     let _ = opts;
     None

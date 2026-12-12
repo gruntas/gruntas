@@ -4,19 +4,18 @@
 //! npm install are told their own command rather than having files swapped
 //! under a manager that believes it owns them.
 
-#[cfg(all(feature = "harness", unix))]
 pub(crate) mod auto;
 mod sigstore;
 
 use super::{Ctx, VERSION};
 use crate::output::Format;
+use gruntas_api::autoupgrade::release::{checksum, CHECKSUMS, CHECKSUMS_BUNDLE};
+use gruntas_api::autoupgrade::seams::Seams;
 use gruntas_api::{fail, Error};
 use serde_json::{json, Value};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const RELEASE_API: &str = "https://api.github.com/repos/gruntas/gruntas/releases/latest";
 /// The recent releases, for the check: a security fix in one skipped counts
 /// as much as one in the newest. A hundred is GitHub's most to a page; a
 /// gruntas further behind than that is months behind regardless.
@@ -59,30 +58,6 @@ fn agent(timeout: Duration) -> ureq::Agent {
         .into()
 }
 
-fn latest_version(timeout: Duration) -> Result<String, Error> {
-    let mut res = agent(timeout)
-        .get(RELEASE_API)
-        .header("Accept", "application/vnd.github+json")
-        .call()
-        .map_err(|e| fail("network_unreachable", format!("could not reach {RELEASE_API}: {e}")))?;
-    let status = res.status().as_u16();
-    if status != 200 {
-        return Err(fail("malformed_response", format!("the release API answered HTTP {status} — try again, or see {RELEASE_API}")));
-    }
-    let body: Value = res
-        .body_mut()
-        .with_config()
-        .limit(1 << 20)
-        .read_json()
-        .map_err(|e| fail("malformed_response", format!("the release API answered something unreadable: {e}")))?;
-    let tag = body.get("tag_name").and_then(Value::as_str).unwrap_or_default();
-    let version = tag.strip_prefix('v').unwrap_or(tag);
-    if !is_release(version) {
-        return Err(fail("malformed_response", format!("the release API named no readable version (got {tag:?})")));
-    }
-    Ok(version.to_string())
-}
-
 /// The newest release and the ones whose notes have a `### Security`
 /// section — the notes are the tag's CHANGELOG.md section, and Keep a
 /// Changelog names security fixes so. Drafts and pre-releases are not offered.
@@ -118,16 +93,24 @@ fn recent_releases(timeout: Duration) -> Option<(String, Vec<String>)> {
 }
 
 pub(crate) fn upgrade(ctx: &mut Ctx) -> Result<(), Error> {
-    if !is_release(VERSION) {
+    let seams = auto::seams(ctx.io.env);
+    let current = seams.version.clone();
+    if !is_release(&current) {
         return Err(fail(
             "not_upgradable",
-            format!("this build came from source (version {VERSION}) — upgrade with `git pull && make install`, or `cargo install --locked --git https://github.com/gruntas/gruntas --features harness gruntas`"),
+            format!("this build came from source (version {current}) — upgrade with `git pull && make install`, or `cargo install --locked --git https://github.com/gruntas/gruntas --features harness gruntas`"),
         ));
     }
-    let latest = latest_version(Duration::from_secs(10))?;
+    let releases = seams.source.releases().map_err(|e| fail("network_unreachable", e))?;
+    let latest = releases
+        .iter()
+        .filter(|r| !r.draft && !r.prerelease)
+        .map(|r| r.version.clone())
+        .reduce(|a, b| if version_less(&a, &b) { b } else { a })
+        .ok_or_else(|| fail("malformed_response", format!("the release API named no release — try again, or see {RELEASE_DOWNLOAD}")))?;
     // The newest, for the notice; not when it was checked, since this asked
     // nothing about security fixes and the next check still should. Only
-    // ever raised: GitHub's "latest" can be a backport older than another.
+    // ever raised.
     if let Some(path) = state_path(ctx) {
         let mut state = read_state(&path);
         if state.get("latest").and_then(Value::as_str).is_none_or(|l| version_less(l, &latest)) {
@@ -135,22 +118,26 @@ pub(crate) fn upgrade(ctx: &mut Ctx) -> Result<(), Error> {
             write_state(&path, &state);
         }
     }
-    if !version_less(VERSION, &latest) {
+    let exe = std::env::current_exe()
+        .and_then(|e| e.canonicalize())
+        .map_err(|e| fail("not_upgradable", format!("could not find this binary to replace it: {e}")))?;
+    let npm = exe.components().any(|c| c.as_os_str() == "node_modules");
+    if !version_less(&current, &latest) {
+        // Nothing newer, but a pause is still a person's to lift, and a
+        // release binary with no receipt is adopted (R-AUP-14, R-AUP-2).
+        let auto = if npm { Vec::new() } else { settle(ctx, &seams, &exe) };
         // The plugin may have moved on without gruntas (R-ONB-7).
         #[cfg(feature = "harness")]
         let plugins = super::plugins::update(ctx);
         #[cfg(not(feature = "harness"))]
         let plugins: Vec<String> = Vec::new();
-        let mut human = format!("gruntas {VERSION} is the latest release");
-        for line in &plugins {
+        let mut human = format!("gruntas {current} is the latest release");
+        for line in auto.iter().chain(&plugins) {
             human.push_str(&format!("\n{line}"));
         }
-        return report(ctx, json!({ "upgraded": false, "version": VERSION, "latest": latest, "plugins": plugins }), &human);
+        return report(ctx, json!({ "upgraded": false, "version": current, "latest": latest, "autoUpgrade": auto, "plugins": plugins }), &human);
     }
-    let exe = std::env::current_exe()
-        .and_then(|e| e.canonicalize())
-        .map_err(|e| fail("not_upgradable", format!("could not find this binary to replace it: {e}")))?;
-    if exe.components().any(|c| c.as_os_str() == "node_modules") {
+    if npm {
         return Err(fail("not_upgradable", "this gruntas was installed by npm, which owns its files — run `npm install -g @gruntas/cli@latest`"));
     }
     if cfg!(windows) {
@@ -161,17 +148,121 @@ pub(crate) fn upgrade(ctx: &mut Ctx) -> Result<(), Error> {
             ),
         ));
     }
-    let replaced = self_upgrade(exe.parent().unwrap_or(Path::new(".")), &latest)?;
+    let dir = exe.parent().unwrap_or(Path::new("."));
+    let replaced = self_upgrade(&seams, dir, &current, &latest)?;
+    let auto = settle(ctx, &seams, &exe);
     // The plugin in each harness that has it, updated with it (R-ONB-7).
     #[cfg(feature = "harness")]
     let plugins = super::plugins::update(ctx);
     #[cfg(not(feature = "harness"))]
     let plugins: Vec<String> = Vec::new();
-    let mut human = format!("upgraded {VERSION} → {latest}\n  {}", replaced.join("\n  "));
-    for line in &plugins {
+    let mut human = format!("upgraded {current} → {latest}\n  {}", replaced.join("\n  "));
+    for line in auto.iter().chain(&plugins) {
         human.push_str(&format!("\n{line}"));
     }
-    report(ctx, json!({ "upgraded": true, "version": latest, "from": VERSION, "binaries": replaced, "plugins": plugins }), &human)
+    report(ctx, json!({ "upgraded": true, "version": latest, "from": current, "binaries": replaced, "autoUpgrade": auto, "plugins": plugins }), &human)
+}
+
+/// What a person's `gruntas upgrade` settles beside the binary at `exe`,
+/// whether or not there was anything newer, as lines to say: a pause and
+/// the skipped releases cleared (R-AUP-14), and a release binary with no
+/// receipt adopted, or why it is not (R-AUP-2).
+#[cfg(unix)]
+fn settle(ctx: &Ctx, seams: &Seams, exe: &Path) -> Vec<String> {
+    use gruntas_api::autoupgrade::place;
+    let Some(dir) = exe.parent() else { return Vec::new() };
+    let mut lines = Vec::new();
+    match place::resume(dir) {
+        Ok(true) => lines.push("Auto-upgrade: resumed, and the releases it skipped may be taken again".to_string()),
+        Ok(false) => {}
+        Err(e) => lines.push(format!("Auto-upgrade: could not resume it: {e}")),
+    }
+    match place::adopt(exe, Path::new(&ctx.env("HOME")), &seams.version, seams.clock.now()) {
+        Ok(place::Adopted::Now) => lines.push("Auto-upgrade: this gruntas keeps itself current from now on".to_string()),
+        Ok(place::Adopted::Already(_)) => {}
+        Err(e) => lines.push(format!("Auto-upgrade does not upgrade this gruntas: {e}")),
+    }
+    lines
+}
+
+/// `gruntas upgrade place <into> <by> <version>`, hidden: what the
+/// installer and `gruntas machines add` run with the binaries they brought
+/// (R-AUP-15). This binary and the `gruntas-mcp` beside it, release
+/// `version`, staged in `into` and swapped in together: the binaries they
+/// replace kept as the last confirmed version, and the receipt written as
+/// `by`'s (`installer` or `machinesAdd`, R-AUP-2). A failure leaves the
+/// live binaries as they were.
+#[cfg(unix)]
+pub(crate) fn place(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
+    use gruntas_api::autoupgrade::place;
+    use gruntas_api::autoupgrade::state::Installer;
+    let [into, by, version] = args else {
+        return Err(fail("bad_flag", "usage: gruntas upgrade place <into> <by> <version>"));
+    };
+    let by = match by.as_str() {
+        "installer" => Installer::Installer,
+        "machinesAdd" => Installer::MachinesAdd,
+        other => return Err(fail("bad_flag", format!("{other:?} is not an installer — use installer or machinesAdd"))),
+    };
+    if !is_release(version) {
+        return Err(fail("bad_flag", format!("{version:?} is not a release version")));
+    }
+    let exe = std::env::current_exe().and_then(|e| e.canonicalize()).map_err(|e| fail("not_upgradable", format!("could not find this binary: {e}")))?;
+    let from = exe.parent().unwrap_or(Path::new("."));
+    let into = Path::new(into);
+    let files = place::BINARIES
+        .iter()
+        .map(|n| std::fs::read(from.join(n)).map(|d| (n.to_string(), d)).map_err(|e| fail("not_upgradable", format!("{} could not be read: {e}", from.join(n).display()))))
+        .collect::<Result<Vec<_>, _>>()?;
+    let live = live_version(&into.join(place::BINARIES[0]));
+    place::stage(into, version, &files).map_err(|e| fail("not_upgradable", e))?;
+    let how = place::Swap { live: live.clone(), by: Some(by), now: auto::seams(ctx.io.env).clock.now() };
+    place::swap(into, &how).map_err(|e| fail("not_upgradable", e))?;
+    let kept = live.filter(|v| is_release(v));
+    let human = match &kept {
+        Some(v) => format!("gruntas {version} is in place; {v} is kept to come back to"),
+        None => format!("gruntas {version} is in place"),
+    };
+    report(ctx, json!({ "version": version, "into": into.display().to_string(), "kept": kept }), &human)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn place(_ctx: &mut Ctx, _args: &[String]) -> Result<(), Error> {
+    Err(fail("not_upgradable", "gruntas upgrade place runs on Linux and macOS"))
+}
+
+/// The version the gruntas at `exe` says it is, asked with `--version`
+/// for at most ten seconds; none when there is none there, or it says
+/// nothing a release would.
+#[cfg(unix)]
+fn live_version(exe: &Path) -> Option<String> {
+    use std::process::{Command, Stdio};
+    let meta = std::fs::symlink_metadata(exe).ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    let mut child = Command::new(exe).arg("--version").env("GRUNTAS_NO_UPDATE_CHECK", "1").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let mut out = String::new();
+    std::io::Read::read_to_string(&mut child.stdout.take()?, &mut out).ok()?;
+    let v = out.split_whitespace().last()?.trim_start_matches('v').to_string();
+    is_release(&v).then_some(v)
+}
+
+#[cfg(not(unix))]
+fn settle(_ctx: &Ctx, _seams: &Seams, _exe: &Path) -> Vec<String> {
+    Vec::new()
 }
 
 fn report(ctx: &mut Ctx, data: Value, human: &str) -> Result<(), Error> {
@@ -207,37 +298,49 @@ pub(crate) fn release_arch(arch: &str) -> &str {
 /// `amd64` or `arm64`), downloaded and checked as `gruntas upgrade` checks
 /// its own (way A, R-ONB-25): by name, with their bytes.
 #[cfg(all(feature = "harness", unix))]
-pub(crate) fn full_build_for(version: &str, os: &str, arch: &str) -> Result<Vec<(String, Vec<u8>)>, Error> {
-    let mut binaries = Vec::new();
-    verified_binaries(&format!("gruntas_{version}_{os}_{arch}.tar.gz"), version, &mut |name, r| {
-        let mut data = Vec::new();
-        r.read_to_end(&mut data)?;
-        binaries.push((name.to_string(), data));
-        Ok(name.to_string())
-    })?;
-    Ok(binaries)
+pub(crate) fn full_build_for(seams: &Seams, version: &str, os: &str, arch: &str) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    verified_binaries(seams, &format!("gruntas_{version}_{os}_{arch}.tar.gz"), version)
 }
 
-/// Downloads the archive and its checksum, refuses a checksum the release
-/// workflow did not sign (`sigstore`) and a mismatch, and swaps each binary
-/// in by rename, so a failure midway leaves nothing half-written.
-fn self_upgrade(dest: &Path, version: &str) -> Result<Vec<String>, Error> {
-    verified_binaries(&archive_name(version), version, &mut |name, entry| {
-        let target = dest.join(name);
-        write_binary(entry, &target).map_err(|e| std::io::Error::other(format!("could not write {}: {e} — anything already replaced stays replaced", target.display())))?;
-        Ok(target.display().to_string())
-    })
+/// Release `version` staged beside the live binaries in `dir`, then swapped
+/// in, both binaries together: the live ones kept first as the last
+/// confirmed version, `current`, and the receipt written as `gruntas
+/// upgrade`'s (R-AUP-2, R-AUP-11, R-AUP-15). A failure leaves the live
+/// binaries as they were. Answers the binaries' paths.
+#[cfg(unix)]
+fn self_upgrade(seams: &Seams, dir: &Path, current: &str, version: &str) -> Result<Vec<String>, Error> {
+    use gruntas_api::autoupgrade::place;
+    use gruntas_api::autoupgrade::state::Installer;
+    stage(seams, dir, version)?;
+    let how = place::Swap { live: Some(current.to_string()), by: Some(Installer::Upgrade), now: seams.clock.now() };
+    place::swap(dir, &how).map_err(|e| fail("not_upgradable", format!("{e} — nothing was installed")))?;
+    Ok(place::BINARIES.iter().map(|n| dir.join(n).display().to_string()).collect())
 }
 
-/// Downloads `archive` of release `version` and its checksum, refuses a
-/// checksum the release workflow did not sign (`sigstore`) and a mismatch,
-/// and hands each binary in it to `each`, which says what it made of it.
-fn verified_binaries(archive: &str, version: &str, each: &mut dyn FnMut(&str, &mut dyn Read) -> std::io::Result<String>) -> Result<Vec<String>, Error> {
-    let archive = archive.to_string();
-    let base = format!("{RELEASE_DOWNLOAD}/v{version}");
-    let sums = fetch(&format!("{base}/checksums.txt"), 1 << 20)?;
-    let bundle = fetch(&format!("{base}/checksums.txt.sigstore.json"), 1 << 20)?;
-    sigstore::verify(&sums, &bundle, &sigstore::identity(version)).map_err(|why| {
+#[cfg(not(unix))]
+fn self_upgrade(_seams: &Seams, _dir: &Path, _current: &str, _version: &str) -> Result<Vec<String>, Error> {
+    Err(fail("not_upgradable", "gruntas does not replace itself here"))
+}
+
+/// Release `version`, downloaded and verified through `seams`, staged in
+/// `dir` (`autoupgrade::place::stage`): what `gruntas upgrade` and the
+/// checker (`auto::stage`) share.
+#[cfg(unix)]
+fn stage(seams: &Seams, dir: &Path, version: &str) -> Result<String, Error> {
+    let files = verified_binaries(seams, &archive_name(version), version)?;
+    gruntas_api::autoupgrade::place::stage(dir, version, &files).map_err(|e| fail("not_upgradable", format!("{e} — nothing was installed")))?;
+    Ok(version.to_string())
+}
+
+/// Downloads `archive` of release `version` and its checksum through
+/// `seams`, refuses a checksum the release workflow did not sign
+/// (`sigstore`, the verifier) and a mismatch, and answers the binaries in
+/// it, by name, with their bytes.
+fn verified_binaries(seams: &Seams, archive: &str, version: &str) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    let fetch = |name: &str, limit: u64| seams.source.fetch(version, name, limit).map_err(|e| fail("network_unreachable", format!("{e} — nothing was installed")));
+    let sums = fetch(CHECKSUMS, 1 << 20)?;
+    let bundle = fetch(CHECKSUMS_BUNDLE, 1 << 20)?;
+    seams.verifier.verify(version, &sums, &bundle).map_err(|why| {
         fail(
             "unverified_release",
             format!(
@@ -246,67 +349,32 @@ fn verified_binaries(archive: &str, version: &str, each: &mut dyn FnMut(&str, &m
         )
     })?;
     let sums = String::from_utf8_lossy(&sums).into_owned();
-    let want = sums
-        .lines()
-        .filter_map(|l| l.split_once(char::is_whitespace))
-        .find(|(_, name)| name.trim() == archive)
-        .map(|(sum, _)| sum.to_string())
+    let want = checksum(&sums, archive)
+        .map(str::to_string)
         .ok_or_else(|| fail("malformed_response", format!("checksums.txt on release v{version} does not cover {archive} — nothing was installed")))?;
-    let data = fetch(&format!("{base}/{archive}"), 1 << 30)?;
+    let data = fetch(archive, 1 << 30)?;
     use sha2::Digest;
     let got: String = sha2::Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect();
-    if got != want {
+    if !got.eq_ignore_ascii_case(&want) {
         return Err(fail("malformed_response", format!("{archive} does not match its published checksum — nothing was installed; try again")));
     }
-    let mut replaced = Vec::new();
+    let mut binaries = Vec::new();
     let mut entries = tar::Archive::new(flate2::read::GzDecoder::new(&data[..]));
-    let unreadable = |e: std::io::Error| fail("malformed_response", format!("the release archive is unreadable: {e}"));
+    let unreadable = |e: std::io::Error| fail("malformed_response", format!("the release archive is unreadable: {e} — nothing was installed"));
     for entry in entries.entries().map_err(unreadable)? {
         let mut entry = entry.map_err(unreadable)?;
         let name = entry.path().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
         if !entry.header().entry_type().is_file() || !matches!(name.as_str(), "gruntas" | "gruntas-mcp") {
             continue;
         }
-        replaced.push(each(&name, &mut entry).map_err(|e| fail("not_upgradable", e.to_string()))?);
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut bytes).map_err(unreadable)?;
+        binaries.push((name, bytes));
     }
-    if replaced.is_empty() {
+    if binaries.is_empty() {
         return Err(fail("malformed_response", format!("{archive} holds no gruntas binary — nothing was installed")));
     }
-    Ok(replaced)
-}
-
-fn fetch(url: &str, limit: u64) -> Result<Vec<u8>, Error> {
-    let mut res = agent(Duration::from_secs(300)).get(url).call().map_err(|e| fail("network_unreachable", format!("could not reach {url}: {e}")))?;
-    let status = res.status().as_u16();
-    if status != 200 {
-        return Err(fail("malformed_response", format!("{url} answered HTTP {status} — nothing was installed")));
-    }
-    let mut data = Vec::new();
-    res.body_mut()
-        .as_reader()
-        .take(limit)
-        .read_to_end(&mut data)
-        .map_err(|e| fail("network_unreachable", format!("the download from {url} broke off: {e}")))?;
-    Ok(data)
-}
-
-fn write_binary(r: &mut dyn Read, dest: &Path) -> std::io::Result<()> {
-    let dir = dest.parent().unwrap_or(Path::new("."));
-    let prefix = format!(".{}.new-", dest.file_name().unwrap_or_default().to_string_lossy());
-    // A fresh, exclusively created name: the directory a binary lives in
-    // may be shared, and a predictable name there is one a symlink can wait at.
-    let (mut f, tmp) = gruntas_api::tempfile::create_file(dir, &prefix, "", 0o755)?;
-    let result = (|| {
-        std::io::copy(r, &mut f)?;
-        drop(f);
-        #[cfg(unix)]
-        std::fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
-        std::fs::rename(&tmp, dest)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
+    Ok(binaries)
 }
 
 /// `cache/update-check.json` in gruntas's home; none without one. It holds

@@ -356,7 +356,7 @@ pub fn command_help(cmd: &Command, globals: &[Flag], colour: bool) -> String {
     if !about.is_empty() {
         out += &format!("\n{about}\n");
     }
-    if !cmd.subcommands.is_empty() {
+    if cmd.subcommands.iter().any(|s| !s.hidden) {
         // Each under the group's name, `gruntas artifacts` read as said.
         heading(&mut out, &format!("Commands (gruntas {} …)", cmd.name), colour);
         let prefix = format!("gruntas {} ", cmd.name);
