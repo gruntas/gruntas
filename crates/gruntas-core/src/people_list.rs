@@ -101,6 +101,8 @@
 //! - A project change makes sense too (`Code::Invalid`): a workspace key
 //!   one generation past the last (its link present from generation 2),
 //!   a share under the current generation of a project not shared yet,
+//!   never while that generation is due to be made again (a person was
+//!   removed from the list since it was made, so they may hold it),
 //!   none of whose origin tags any share holds already — at most one
 //!   project per workspace and origin, which every reader enforces here
 //!   and never takes on the registry's word (D23); a restriction to a
@@ -120,6 +122,10 @@
 //! everyone on the list while it is open; a new restriction starts with no
 //! one removed. An entry that takes a reader away marks the
 //! project's key as due to be made again (`SharedProject::rotate_after`).
+//! One that removes a person from the list marks the workspace key as due
+//! too (`PeopleList::workspace_key_due`): they may hold every generation
+//! made so far, so no share is taken until an admin's device signs the
+//! next one.
 
 use crate::device_chain::{Chain, Head, refused_in_name};
 use crate::e2e::{DeviceId, SigningKey};
@@ -665,6 +671,10 @@ pub struct PeopleList {
     signed_at: Vec<([u8; 32], u64)>,
     /// The workspace key's generations, oldest first.
     workspace_keys: Vec<KeyEntry>,
+    /// Whether a person was removed from the list since its current
+    /// workspace key generation: the next must be made before anything is
+    /// shared again (WSROT).
+    workspace_key_due: bool,
     /// The projects shared, in the order they were.
     projects: Vec<SharedProject>,
 }
@@ -769,6 +779,7 @@ impl PeopleList {
             clusters: Vec::new(),
             signed_at: Vec::new(),
             workspace_keys: Vec::new(),
+            workspace_key_due: false,
             projects: Vec::new(),
         };
         list.floor(person);
@@ -913,6 +924,8 @@ impl PeopleList {
                 }
                 self.people.retain(|p| p.root != *r);
                 self.admins.retain(|a| a != r);
+                // They may hold every generation made so far.
+                self.workspace_key_due |= !self.workspace_keys.is_empty();
                 self.clusters
                     .iter_mut()
                     .for_each(|c| c.people.retain(|p| p != r));
@@ -980,10 +993,14 @@ impl PeopleList {
                     return Err(bad("it repeats a workspace key's id"));
                 }
                 self.workspace_keys.push(k.clone());
+                self.workspace_key_due = false;
             }
             Change::Share(x) => {
                 if self.workspace_keys.last().map(|k| k.generation) != Some(x.generation) {
                     return Err(bad("a share's keys must be wrapped under the current workspace key"));
+                }
+                if self.workspace_key_due {
+                    return Err(bad("a share after a person's removal must wait for the workspace key's next generation"));
                 }
                 if self.project(&x.project).is_some() {
                     return Err(bad("the project is shared already"));
@@ -1154,6 +1171,13 @@ impl PeopleList {
     /// The workspace key's current generation, if it has one.
     pub fn workspace_key(&self) -> Option<&KeyEntry> {
         self.workspace_keys.last()
+    }
+
+    /// Whether a person was removed from the list since the workspace
+    /// key's current generation was made: an admin's device makes the next
+    /// one, and nothing is shared until it does (WSROT).
+    pub fn workspace_key_due(&self) -> bool {
+        self.workspace_key_due
     }
 
     /// The projects shared, in the order they were.

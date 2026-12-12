@@ -3250,3 +3250,272 @@ mod pj11 {
         an_injected_reader();
     }
 }
+
+/// WSROT — Rotate the workspace key when a person is removed from the
+/// workspace (a follow-up PJ11 filed). Its vectors for a generation-2
+/// entry after a removal are `rotation` in
+/// `crates/gruntas-core/tests/fixtures/project_entry_vectors.json`.
+mod wsrot {
+    use super::pj09::*;
+    use super::pj10::{admin, scopes, withhold};
+    use gruntas_client::pairing::PairingCode;
+    use gruntas_client::people_list::{Change, KeyEntry, Share};
+    use gruntas_client::workspace_key::{ProjectKeys, WorkspaceKey};
+    use gruntas_harness::sync::people;
+    use gruntas_harness::sync::project_share::{self as share, ProjectStore, Shared, Workspace};
+
+    const DAY: u64 = 24 * 60 * 60;
+
+    /// `name` joins Maya's workspace with one machine, at `at`: a member.
+    fn joins(w: &World, name: &str, at: u64) -> Who {
+        let who = person(&w.url, &w.root, name, "", &["laptop"]);
+        w.maya.devices[0].api.invite_member(&w.ws, &who.email).unwrap();
+        let member = w.maya.devices[0].api.members(&w.ws).unwrap().into_iter().find(|m| m.user_id == who.user).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        std::thread::scope(|s| {
+            let admin = s.spawn(|| people::invite(&w.maya.me(0), &w.ws, &member, |c| tx.send(c.to_string()).unwrap(), &fast(), at));
+            people::join(&who.me(0), PairingCode::parse(&rx.recv().unwrap()).unwrap(), None, &fast()).unwrap();
+            admin.join().unwrap().unwrap();
+        });
+        who
+    }
+
+    /// Ravi joins: a third person, a member, who stays.
+    fn ravi(w: &World) -> Who {
+        joins(w, "ravi", T + 20)
+    }
+
+    /// The stand-in, playing a hostile registry, serves `user`'s device list
+    /// to co-members cut to its first `keep` entries; with None, whole.
+    fn cut_device_list(url: &str, user: &str, keep: Option<u64>) {
+        use std::io::{Read as _, Write as _};
+        let addr = url.trim_start_matches("http://").trim_end_matches("/v1");
+        let keep = keep.map(|k| format!("&keep={k}")).unwrap_or_default();
+        let mut conn = std::net::TcpStream::connect(addr).unwrap();
+        write!(conn, "POST /_people_list/cut_device_list?user={user}{keep} HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        conn.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    }
+
+    fn generations(w: &Workspace) -> Vec<u32> {
+        w.ring.iter().map(WorkspaceKey::generation).collect()
+    }
+
+    /// Machine `i` of `who`, an admin's, online: what `keep` does.
+    fn online(w: &World, who: &Who, i: usize, at: u64) -> Workspace {
+        share::keep(&who.me(i), &who.devices[i].device, who.workspace(&w.ws, i), at)
+    }
+
+    #[test]
+    fn wsrot_removing_a_person_makes_the_next_generation_on_the_next_admin_device_online_and_a_project_shared_after_opens_to_those_left_only() {
+        let w = world("wsrot-removed", "");
+        let ravi = ravi(&w);
+        w.maya.share(&w.ws, 0, APP).unwrap();
+        // Dana holds generation 1, as everyone on the list does.
+        let held = w.dana.workspace(&w.ws, 0).ring;
+        assert_eq!(held.iter().map(WorkspaceKey::generation).collect::<Vec<_>>(), vec![1]);
+        assert_eq!(generations(&ravi.workspace(&w.ws, 0)), vec![1]);
+
+        // Maya's desk takes Dana off the list: the key is due.
+        let l = admin(&w, Change::Remove(w.dana.chain.root()), T + 400);
+        assert!(l.workspace_key_due());
+        // Maya's laptop is the next admin device online: it makes
+        // generation 2, wrapped to those left, once.
+        let mw = online(&w, &w.maya, 1, T + 401);
+        assert!(!mw.list.workspace_key_due());
+        assert_eq!(mw.list.workspace_key().unwrap().generation, 2);
+        assert_eq!(generations(&mw), vec![1, 2]);
+        assert_eq!(online(&w, &w.maya, 1, T + 402).list.workspace_key().unwrap().generation, 2, "once");
+        for (who, i) in [(&w.maya, 0), (&ravi, 0)] {
+            assert_eq!(generations(&who.workspace(&w.ws, i)), vec![1, 2], "{}'s {} holds both", who.name, who.devices[i].name);
+        }
+
+        // A project shared after the removal is under generation 2.
+        let Shared::Shared { project: web, readers } = w.maya.share(&w.ws, 0, WEB).unwrap() else { panic!("an admin's share") };
+        assert_eq!(readers, 2, "Maya and Ravi");
+        let mw = w.maya.workspace(&w.ws, 1);
+        let sp = mw.list.project(&web).unwrap().clone();
+        assert_eq!(sp.generation, 2);
+        // The generations Dana holds open none of it: its keys, nor its
+        // record, by the list as it stands, served to her in full.
+        for k in &held {
+            assert!(ProjectKeys::unwrap(&sp.keys, k, &w.ws, &web).is_err());
+        }
+        let hers = Workspace { ring: held.clone(), me: w.dana.chain.root(), rotations: Vec::new(), ..mw.clone() };
+        assert!(hers.find(WEB).is_none(), "she can tell its tag, never open it");
+        assert!(hers.find(APP).is_some_and(|p| !p.reads), "what was shared before reads as closed to her");
+        // No generation 2 was wrapped to her.
+        let wraps = w.maya.devices[0].api.workspace_keys(&w.ws).unwrap();
+        assert!(wraps.iter().any(|x| x.generation == 2), "Maya's is there");
+        let wraps = w.dana.devices[0].api.workspace_keys(&w.ws).unwrap();
+        assert!(!wraps.is_empty() && wraps.iter().all(|x| x.generation == 1), "{:?}", wraps.iter().map(|x| x.generation).collect::<Vec<_>>());
+
+        // Those left read both: APP, shared under generation 1 (its key
+        // made again for them on the removal), and WEB, under 2.
+        let mw = online(&w, &w.maya, 1, T + 403);
+        for origin in [APP, WEB] {
+            let p = project(&mw, origin);
+            ProjectStore::open(&w.maya.me(1), &mw, &p).put_list(&list(origin, "cache", "working")).unwrap();
+        }
+        let rw = ravi.workspace(&w.ws, 0);
+        for origin in [APP, WEB] {
+            let p = project(&rw, origin);
+            assert!(p.reads && p.current, "{origin}: {p:?}");
+            let v = ProjectStore::open(&ravi.me(0), &rw, &p).view().unwrap();
+            assert!(v.refused.is_empty(), "{origin}: {:?}", v.refused);
+            assert_eq!(v.record.unwrap().repos[0].origins[0], origin);
+            assert_eq!(v.lists.len(), 1, "{origin}");
+        }
+    }
+
+    #[test]
+    fn wsrot_an_admin_who_shares_before_any_admin_device_was_online_makes_the_next_generation_first() {
+        let w = world("wsrot-share-first", "");
+        w.maya.share(&w.ws, 0, APP).unwrap();
+        let l = admin(&w, Change::Remove(w.dana.chain.root()), T + 400);
+        // A share under generation 1 after the removal, which a registry
+        // could be handed, is refused by every reader of the list, not only
+        // by this client.
+        let mw = w.maya.workspace(&w.ws, 1);
+        let g1 = mw.ring[0].clone();
+        let keys = ProjectKeys::generate();
+        let id = keys.project_id(WEB);
+        let tag = gruntas_client::workspace_key::origin_tag(&g1, &w.ws, WEB).unwrap();
+        let under_g1 = l.next_entry(Change::Share(Share { project: id, generation: 1, keys: keys.wrap(&g1, &w.ws, &id), tags: vec![tag] }), by(&w.maya, 0), T + 401).sign(&w.maya.devices[0].signing).unwrap();
+        let r = l.extend(&under_g1, &mw.chains).unwrap_err();
+        assert!(r.to_string().contains("workspace key's next generation"), "{r}");
+        // The admin's share makes generation 2 first, and is under it.
+        let Shared::Shared { project: web, .. } = w.maya.share(&w.ws, 0, WEB).unwrap() else { panic!("an admin's share") };
+        let mw = w.maya.workspace(&w.ws, 1);
+        assert_eq!((mw.list.workspace_key().unwrap().generation, mw.list.project(&web).unwrap().generation), (2, 2));
+    }
+
+    #[test]
+    fn wsrot_two_admins_online_at_once_end_on_one_generation() {
+        let w = world("wsrot-race", "");
+        let ravi = ravi(&w);
+        w.maya.share(&w.ws, 0, APP).unwrap();
+        admin(&w, Change::AdminOn(ravi.chain.root()), T + 300);
+        // Ravi's laptop is wrapped what an admin's needs.
+        online(&w, &w.maya, 0, T + 301);
+        admin(&w, Change::Remove(w.dana.chain.root()), T + 400);
+        // Both admins' machines read the list with the removal, then go.
+        let (mw, rw) = (w.maya.workspace(&w.ws, 1), ravi.workspace(&w.ws, 0));
+        assert!(mw.list.workspace_key_due() && rw.list.workspace_key_due());
+        let barrier = std::sync::Barrier::new(2);
+        let done = std::thread::scope(|s| {
+            let a = s.spawn(|| {
+                barrier.wait();
+                share::keep(&w.maya.me(1), &w.maya.devices[1].device, mw.clone(), T + 401)
+            });
+            let b = s.spawn(|| {
+                barrier.wait();
+                share::keep(&ravi.me(0), &ravi.devices[0].device, rw.clone(), T + 401)
+            });
+            [a.join().unwrap(), b.join().unwrap()]
+        });
+        // Each ends on the one generation 2 the list's chaining took.
+        let id = done[0].list.workspace_key().unwrap().id;
+        for d in &done {
+            assert_eq!((d.list.workspace_key().unwrap().generation, d.list.workspace_key().unwrap().id), (2, id));
+        }
+        // An admin's machine that read the list before that, then goes: it
+        // reads the list again under its lock, finds nothing due, and makes
+        // no key.
+        let late = share::rotate_workspace_key(&ravi.me(0), &ravi.devices[0].device, &rw, T + 402);
+        assert!(late.is_ok_and(|x| x.list.workspace_keys().len() == 2), "read again under the lock: nothing due");
+        online(&w, &w.maya, 0, T + 402);
+        assert_eq!(online(&w, &ravi, 0, T + 403).list.workspace_keys().len(), 2);
+        for (who, i) in [(&w.maya, 0), (&w.maya, 1), (&ravi, 0)] {
+            let ws = who.workspace(&w.ws, i);
+            assert_eq!(generations(&ws), vec![1, 2], "{}'s {}", who.name, who.devices[i].name);
+        }
+        // The loser's: a key signed from the list as it was is refused for
+        // not chaining, and its wraps, named by no entry, are passed over.
+        let l = rw.list.clone();
+        let stray = WorkspaceKey::generate(2);
+        let entry = l.next_entry(Change::WorkspaceKey(KeyEntry { generation: 2, id: stray.id(&w.ws), link: stray.link(&rw.ring[0], &w.ws) }), by(&ravi, 0), T + 404).sign(&ravi.devices[0].signing).unwrap();
+        assert!(ravi.devices[0].api.append_people(&w.ws, &[(&entry.bytes[..], &entry.signature[..])]).is_err());
+        let to: Vec<_> = w.maya.chain.devices().iter().map(|d| d.device).collect();
+        let sealed = gruntas_client::workspace_key::seal_to_person_devices(&stray, &w.ws, &ravi.devices[0].device.id(), &ravi.devices[0].signing, &to).unwrap();
+        ravi.devices[0].api.put_workspace_key(&w.ws, 2, &w.maya.user, &ravi.devices[0].device.id().to_string(), &sealed).unwrap();
+        let mine = w.maya.workspace(&w.ws, 1);
+        assert_eq!(generations(&mine), vec![1, 2]);
+        assert_ne!(mine.ring[1], stray);
+    }
+
+    #[test]
+    fn wsrot_a_withheld_removal_is_bounded_by_the_people_lists_staleness_rule() {
+        let w = world("wsrot-withheld", "");
+        w.maya.share(&w.ws, 0, APP).unwrap();
+        let head = pinned(people::read(&w.dana.me(0), &w.ws).unwrap());
+        assert_eq!(scopes(&w, &w.dana, 0, T + 300).scoped.len(), 1);
+        pinned(people::read(&w.maya.me(1), &w.ws).unwrap());
+        // Maya's desk takes Dana off; the registry withholds the entry from
+        // everyone from then on.
+        admin(&w, Change::Remove(w.dana.chain.root()), T + 400);
+        withhold(&w.url, &w.ws, head.head().seq + 1);
+        // Maya's laptop, not told, makes nothing: it sees no removal.
+        let mw = online(&w, &w.maya, 1, T + 401);
+        assert_eq!(mw.list.workspace_key().unwrap().generation, 1);
+        assert!(!mw.list.workspace_key_due());
+        // Dana's machine, not told either, keeps the project while the list
+        // it holds is fresh, and no longer: 7 days from its head bound it.
+        assert_eq!(scopes(&w, &w.dana, 0, head.time() + DAY).scoped.len(), 1);
+        assert!(scopes(&w, &w.dana, 0, head.time() + 7 * DAY + 1).scoped.is_empty(), "stale: nothing");
+        // The desk, which signed the removal, sees the rollback, so it is
+        // never taken in.
+        assert_eq!(people::read(&w.maya.me(0), &w.ws).unwrap_err().code, "people_list_refused");
+    }
+
+    #[test]
+    fn wsrot_a_member_not_yet_wrapped_the_new_generation_reads_what_was_shared_before_and_one_who_joins_later_reads_both() {
+        let w = world("wsrot-fallback", "");
+        let ravi = ravi(&w);
+        w.maya.share(&w.ws, 0, APP).unwrap();
+        admin(&w, Change::Remove(w.dana.chain.root()), T + 400);
+        // Ravi's device list can't be read when the rotation is made: he
+        // isn't wrapped generation 2.
+        cut_device_list(&w.url, &ravi.user, Some(0));
+        online(&w, &w.maya, 0, T + 401);
+        w.maya.share(&w.ws, 0, WEB).unwrap();
+        cut_device_list(&w.url, &ravi.user, None);
+        let rw = ravi.workspace(&w.ws, 0);
+        assert_eq!(rw.list.workspace_key().unwrap().generation, 2);
+        assert_eq!(generations(&rw), vec![1], "the newest he was wrapped");
+        assert!(rw.current_key().is_none(), "never shared or wrapped under");
+        assert!(project(&rw, APP).reads, "what was shared before still opens");
+        assert!(rw.find(WEB).is_none());
+        // A generation-2 wrap the registry labels generation 1 still opens
+        // to 2: a reader goes by what a wrap opens to.
+        let g2 = w.maya.workspace(&w.ws, 0).ring[1].clone();
+        let to: Vec<_> = ravi.chain.devices().iter().map(|d| d.device).collect();
+        let sealed = gruntas_client::workspace_key::seal_to_person_devices(&g2, &w.ws, &w.maya.devices[1].device.id(), &w.maya.devices[1].signing, &to).unwrap();
+        w.maya.devices[1].api.put_workspace_key(&w.ws, 1, &ravi.user, &w.maya.devices[1].device.id().to_string(), &sealed).unwrap();
+        let g1 = w.maya.workspace(&w.ws, 0).ring[0].clone();
+        let sealed = gruntas_client::workspace_key::seal_to_person_devices(&g1, &w.ws, &w.maya.devices[1].device.id(), &w.maya.devices[1].signing, &to).unwrap();
+        w.maya.devices[1].api.put_workspace_key(&w.ws, 2, &ravi.user, &w.maya.devices[1].device.id().to_string(), &sealed).unwrap();
+        assert_eq!(generations(&ravi.workspace(&w.ws, 0)), vec![1, 2], "wraps the registry labels 1 and 2 the wrong way round still open to 2");
+        // The next admin device online wraps him the newest itself.
+        online(&w, &w.maya, 0, T + 402);
+        let desk = w.maya.devices[0].device.id();
+        let wrap = ravi.devices[0].api.workspace_keys(&w.ws).unwrap().into_iter().find(|x| x.from == desk.to_string() && x.generation == 2).expect("the desk wrapped him generation 2");
+        let k = gruntas_client::workspace_key::open_from_admin(&wrap.sealed, &ravi.workspace(&w.ws, 0).list, &desk, &w.maya.devices[0].signing.public(), &ravi.devices[0].device).unwrap();
+        assert_eq!(k.generation(), 2);
+        let rw = ravi.workspace(&w.ws, 0);
+        assert_eq!(generations(&rw), vec![1, 2]);
+        assert!(rw.find(WEB).is_some_and(|p| p.reads));
+        // Lena joins after the rotation: wrapped generation 2, she opens 1
+        // down its link, and reads both.
+        let lena = joins(&w, "lena", T + 500);
+        online(&w, &w.maya, 0, T + 501);
+        let lw = lena.workspace(&w.ws, 0);
+        assert_eq!(generations(&lw), vec![1, 2]);
+        for origin in [APP, WEB] {
+            let p = project(&lw, origin);
+            let v = ProjectStore::open(&lena.me(0), &lw, &p).view().unwrap();
+            assert_eq!(v.record.map(|r| r.alias), Some(origin.rsplit('/').next().unwrap().to_owned()), "{origin}");
+        }
+    }
+}

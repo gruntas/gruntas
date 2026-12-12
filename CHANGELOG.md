@@ -152,6 +152,12 @@ breaking changes may affect it without notice.
 
 ### Changed
 
+- **Removing someone from your workspace locks them out of every project
+  shared after they left.** The next admin machine online makes the
+  workspace's key anew for the people still on the list, and every project
+  shared from then on is sealed under the new key, which the removed
+  person never had. An admin's machine that shares before then makes the
+  new key first.
 - **`gruntas status` shows a session outside any git repo under
   `not a repo`**, in place of `(no project)`, and a permission prompt held
   for your phone from such a session is filed there instead of under

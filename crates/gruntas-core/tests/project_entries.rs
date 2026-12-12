@@ -22,6 +22,12 @@
 //! repository renamed, D8): the list ends with one, and kind 16 is the
 //! first one still reserved.
 //!
+//! WSROT added `rotation`: a list where bob is removed from the workspace
+//! after a share under generation 1, then generation 2 is signed (its link
+//! carrying 1) and a project shared under it; `due`, after each entry,
+//! whether the workspace key is due to be made again; and a refusal, a
+//! share after the removal before generation 2 is made.
+//!
 //! Every key is derived from a fixed seed, Ed25519 is deterministic and
 //! each wrap's nonce is fixed, so `UPDATE=1 cargo test -p gruntas-core
 //! --test project_entries` writes the file again byte for byte. Under
@@ -111,13 +117,37 @@ fn pj09_the_list_with_project_entries_verifies_to_its_state_and_its_keys_open() 
     // The newest generation opens every older one, each held to its id.
     let ring = workspace_key::ring(&l, key(&v, 2)).unwrap();
     assert_eq!(ring, vec![key(&v, 1), key(&v, 2)]);
-    assert!(workspace_key::ring(&l, key(&v, 1)).is_err(), "only the current generation starts a ring");
+    assert_eq!(workspace_key::ring(&l, key(&v, 1)).unwrap(), vec![key(&v, 1)], "an older generation starts a ring that ends at it");
+    assert!(workspace_key::ring(&l, WorkspaceKey::from_bytes(2, [9; 32])).is_err(), "a key the list does not name starts none");
     // Every share's keys open under the generation it names; the tag finds it.
     for p in l.projects() {
         ProjectKeys::unwrap(&p.keys, &ring[p.generation as usize - 1], WS, &p.project).unwrap();
     }
     let tag = workspace_key::origin_tag(&ring[0], WS, ORIGIN).unwrap();
     assert_eq!(hex(&l.shared_as(&tag).unwrap().project), v["keys"]["projectId"]);
+}
+
+#[test]
+fn wsrot_a_removal_makes_the_workspace_key_due_and_a_share_after_it_opens_only_under_generation_2() {
+    let v = vectors();
+    let r = &v["rotation"];
+    let es = entries(&r["list"]);
+    let cs = chains(&v);
+    let due: Vec<bool> = (1..=es.len()).map(|n| PeopleList::verify(&es[..n], None, &cs, WS).unwrap().workspace_key_due()).collect();
+    assert_eq!(serde_json::to_value(&due).unwrap(), r["due"]);
+    let l = PeopleList::verify(&es, None, &cs, WS).unwrap();
+    assert_eq!(state(&l), r["state"]);
+    assert_eq!(l.workspace_key().unwrap().link, unhex(&v["keys"]["link2"]), "generation 2's entry is the one the main list carries");
+    let ring = workspace_key::ring(&l, key(&v, 2)).unwrap();
+    assert_eq!(ring, vec![key(&v, 1), key(&v, 2)], "those left open both generations");
+    // The project shared after the removal: under generation 2, which the
+    // removed person never held; generation 1, which they did, opens none
+    // of it.
+    let after = l.projects().last().unwrap();
+    assert_eq!(after.generation, 2);
+    ProjectKeys::unwrap(&after.keys, &key(&v, 2), WS, &after.project).unwrap();
+    assert!(ProjectKeys::unwrap(&after.keys, &key(&v, 1), WS, &after.project).is_err());
+    assert!(ProjectKeys::unwrap(&after.keys, &WorkspaceKey::from_bytes(2, *key(&v, 1).as_bytes()), WS, &after.project).is_err());
 }
 
 #[test]
@@ -245,6 +275,18 @@ mod native {
             }
             let l = PeopleList::verify(&es, None, &chains, WS).unwrap();
 
+            // WSROT: bob removed from the workspace after a share under
+            // generation 1; generation 2 made, and a project shared under it.
+            let (_, start) = PeopleList::start(WS, alice.person(), &alice.chain, alice.key.id(), &alice.signing, T).unwrap();
+            let share2 = Change::Share(Share { project: project2, generation: 2, keys: wrapped2, tags: tags2.clone() });
+            let mut rot = vec![start];
+            for c in [Change::Add(bob.person()), key1.clone(), share1.clone(), Change::Remove(bob.chain.root()), Change::WorkspaceKey(KeyEntry { generation: 2, id: g2.id(WS), link: link2.clone() }), share2] {
+                rot = then(&rot, rot.len(), c, &alice, &chains);
+            }
+            let due: Vec<bool> = (1..=rot.len()).map(|n| PeopleList::verify(&rot[..n], None, &chains, WS).unwrap().workspace_key_due()).collect();
+            let rot_state = state(&PeopleList::verify(&rot, None, &chains, WS).unwrap());
+            let under_g1 = Change::Share(Share { project: project2, generation: 1, keys: pk2.wrap_with(&g1, WS, &project2, [0x34; 24]), tags: tags2.clone() });
+
             let share_again = |generation, keys, tags| Change::Share(Share { project: [0x77; 32], generation, keys, tags });
             let mut cases: Vec<(&str, Vec<SignedEntry>, &str)> = vec![
                 ("a second share of an origin already shared", then(&es, 4, share_again(1, wrapped, vec![tag]), &alice, &chains), "invalid"),
@@ -263,6 +305,7 @@ mod native {
                 ("an origin added that the project holds", then(&es, 10, Change::AddOrigin(project, tag), &alice, &chains), "invalid"),
                 ("an origin added to a project not shared", then(&es, 10, Change::AddOrigin([0x77; 32], renamed), &alice, &chains), "invalid"),
                 ("an origin added by someone who is not an admin", then(&es, 10, Change::AddOrigin(project, renamed), &bob, &chains), "not_admin"),
+                ("a share after a person's removal, under the generation they held", then(&rot, 5, under_g1, &alice, &chains), "invalid"),
             ];
             // A workspace key entry whose link is cut: not one canonical entry.
             let mut cut = es[..3].to_vec();
@@ -295,6 +338,7 @@ mod native {
                 },
                 "list": es.iter().map(wire).collect::<Vec<_>>(),
                 "state": state(&l),
+                "rotation": {"list": rot.iter().map(wire).collect::<Vec<_>>(), "due": due, "state": rot_state},
                 "refusals": cases.into_iter().map(|(case, es, code)| json!({"case": case, "entries": es.iter().map(wire).collect::<Vec<_>>(), "code": code})).collect::<Vec<_>>(),
             })
         }
