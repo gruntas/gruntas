@@ -1668,9 +1668,18 @@ impl State {
         if self.restart.is_some() || self.stopping {
             return;
         }
+        // One that exits idle restarts as it does (R-AUP-10); `server
+        // start` drops its window, and the quiet is counted from then.
+        if self.opts.idle.is_some() {
+            self.upgrade = super::upgrade::Tracker::default();
+            return;
+        }
         let quiet = super::upgrade::Quiet {
             turns: self.working,
             clients: self.clients.values().filter(|c| !c.background).count(),
+            busy_backends: self.hosts.values().map(|h| h.background() as usize).sum(),
+            spawned: self.tasks.launched().len() + crate::sync::commands::takes_running(),
+            moving: self.moving.values().filter(|(_, _, done)| !done).count(),
             held_prompts: self.holding.len(),
             list_changes: self.clients.values().map(|c| c.pending.get()).sum(),
             handover: self.handover.is_some(),

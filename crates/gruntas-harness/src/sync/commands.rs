@@ -1452,6 +1452,8 @@ fn take(me: &Arc<Commands>, c: &Config, o: &Options, host: &str, session: &str, 
         Ok(started) => started,
         Err(e) => return tell(HostAnswer::refused("host_failed", format!("{host} couldn't run gruntas sessions take: {e}"))),
     };
+    // Counted until it is reaped: the daemon does not restart under it.
+    let running = TakeRunning::new();
     let moved = moved_line(session);
     let read = {
         let log = log.clone();
@@ -1504,11 +1506,37 @@ fn take(me: &Arc<Commands>, c: &Config, o: &Options, host: &str, session: &str, 
             }
             drop(still);
             let _ = child.wait();
+            drop(running);
         });
     }
     drop(taking);
     tell(answer);
     drop(held);
+}
+
+/// `gruntas sync take`s this daemon started that still run.
+static TAKES_RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many `gruntas sync take`s this daemon started still run: each one is
+/// work a restart would cut short (R-AUP-8).
+pub fn takes_running() -> usize {
+    TAKES_RUNNING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// One take counted in `takes_running` until dropped.
+struct TakeRunning;
+
+impl TakeRunning {
+    fn new() -> TakeRunning {
+        TAKES_RUNNING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        TakeRunning
+    }
+}
+
+impl Drop for TakeRunning {
+    fn drop(&mut self) {
+        TAKES_RUNNING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// What a take that ended refused with, as `(code, fix)`: the error it
