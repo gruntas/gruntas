@@ -620,17 +620,17 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["project", "name", ..] => project::name(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["project", "activity", ..] => projects::activity(ctx, rest(2)),
-        // The page, by any project name D10 takes: after every verb's arm.
-        #[cfg(all(feature = "harness", unix))]
-        ["project", ..] => projects::project(ctx, rest(1)),
-        #[cfg(all(feature = "harness", unix))]
-        ["projects", ..] => projects::projects(ctx, rest(1)),
         #[cfg(all(feature = "harness", unix))]
         ["project", "add-repo", ..] => project::add_repo(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["project", "remove-repo", ..] => project::remove_repo(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["project", "ignore", ..] => project::ignore(ctx, rest(2)),
+        // The page, by any project name D10 takes: after every verb's arm.
+        #[cfg(all(feature = "harness", unix))]
+        ["project", ..] => projects::project(ctx, rest(1)),
+        #[cfg(all(feature = "harness", unix))]
+        ["projects", ..] => projects::projects(ctx, rest(1)),
         #[cfg(all(feature = "harness", unix))]
         ["instance", "share", ..] => cluster::instance_share(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
