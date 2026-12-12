@@ -248,6 +248,12 @@ pub struct Page {
     pub notes: Vec<String>,
 }
 
+/// How long another reader's status line counts as live after it last
+/// changed. A line is written when its session's status changes, and no
+/// presence of theirs is read here, so this is a session's quiet spell, and
+/// the clock difference between their machine and this one.
+pub const SHARED_LIVE: jiff::SignedDuration = jiff::SignedDuration::from_mins(10);
+
 /// How a local project's origin reads (D12).
 pub const LOCAL_LINE: &str = "local · this machine only";
 
@@ -296,13 +302,12 @@ impl Seen {
         let mut out: Vec<Line> = Vec::new();
         if let Some(s) = p.shared {
             let now = self.now();
-            let lapse = jiff::SignedDuration::try_from(super::status_store::LAPSE).unwrap_or_default();
             for l in &s.view.status {
                 let Ok(at) = l.record.published_at.parse::<jiff::Timestamp>() else { continue };
-                // Published within the lapse a live report has, else as
-                // last reported: never working (central state R-CST-7).
-                let age = now.duration_since(at);
-                let fresh = !age.is_negative() && age <= lapse;
+                // Changed within `SHARED_LIVE` (either way: its writer's
+                // clock), else as last reported: never working (central
+                // state R-CST-7).
+                let fresh = now.duration_since(at).abs() <= SHARED_LIVE;
                 let mut task = l.record.task.clone();
                 if !fresh && matches!(task.status.state, TaskState::Working | TaskState::Submitted) {
                     task.status.state = TaskState::Unspecified;
@@ -336,9 +341,8 @@ impl Seen {
     /// `p`'s strip from every machine's ledger, and who reported it.
     /// Each repository's records are read apart and their strips summed:
     /// a rename's old and new origin hold the same turns (one record per
-    /// device and day counts), two repositories' turns add up. The shared
-    /// view's activity goes with the first repository's, where this
-    /// person's own machines' records of it are.
+    /// device and day counts), two repositories' turns add up. A shared
+    /// project's activity records count for other readers' machines.
     fn strip_of(&self, p: &One<'_>) -> (Strip, Vec<Reported>) {
         let mut repos: Vec<Vec<&String>> = match p.record {
             Some(r) if !r.repos.is_empty() => r.repos.iter().map(|x| x.origins.iter().collect()).collect(),
@@ -360,10 +364,16 @@ impl Seen {
             .collect();
         let mut names = self.names.clone();
         if let Some(s) = p.shared {
-            for d in &s.view.activity {
-                groups[0].push(LedgerRecord { device: d.part.device.clone(), project: under, day: d.part.day.clone(), written_at: d.part.written_at.clone(), activity: d.part.activity, cost: Vec::new() });
+            // The project's own activity records, one per (device, day) for
+            // the whole project: another reader's machines'. This person's
+            // machines count from their own ledger above, per repository.
+            let own: Vec<String> = groups.iter().flatten().map(|r| r.device.to_ascii_lowercase()).collect();
+            let mut shared = Vec::new();
+            for d in s.view.activity.iter().filter(|d| !own.contains(&d.part.device.to_ascii_lowercase())) {
+                shared.push(LedgerRecord { device: d.part.device.clone(), project: under, day: d.part.day.clone(), written_at: d.part.written_at.clone(), activity: d.part.activity, cost: Vec::new() });
                 names.entry(d.part.device.to_ascii_lowercase()).or_insert_with(|| clean(&format!("{} · {}", d.who, d.machine)));
             }
+            groups.push(shared);
         }
         let mut strip = Strip { minutes: [0; 7], turns: [0; 7], last_active: None, machines: Vec::new() };
         for g in &groups {
@@ -845,7 +855,16 @@ mod tests {
         let mut s = seen();
         let rec = ProjectRecord { id: "x".into(), name: "web".into(), alias: "web".into(), cluster: None, scope: Scope::workspace("ws"), repos: vec![Repo { origins: vec!["github.com/acme/web".into()], path: None, extra: Default::default() }], extra: Default::default() };
         let line = |id: &str, at: &str| StatusLine { who: "Dana".into(), machine: "rig".into(), record: SessionRecord { device: "rig-dev".into(), published_at: at.into(), task: task(id, TaskState::Working, "github.com/acme/web", "building") } };
-        let view = View { record: Some(rec), status: vec![line("old", "2026-12-12T11:00:00Z"), line("new", "2026-12-12T11:59:50Z")], ..View::default() };
+        // Its activity: desk's from desk's own ledger, never again from the
+        // project's copy; Dana's rig's from the project's.
+        use crate::sync::project_share::Day;
+        use gruntas_client::store::ledger::{Activity, ActivityPart};
+        let web = LedgerProject::Project(gruntas_client::store::id_key::ProjectId([9; 32]));
+        let shared_id = LedgerProject::Project(gruntas_client::store::id_key::ProjectId([8; 32]));
+        s.ledger_ids.insert("github.com/acme/web".into(), web);
+        s.ledger = vec![LedgerRecord { device: "desk".into(), project: web, day: "2026-12-12".into(), written_at: "2026-12-12T11:00:00Z".into(), activity: Activity { sessions: 1, turns: 4, active_minutes: 4 }, cost: Vec::new() }];
+        let part = |device: &str, turns: u32| Day { who: "x".into(), machine: device.into(), part: ActivityPart { device: device.into(), project: shared_id, day: "2026-12-12".into(), written_at: "2026-12-12T11:30:00Z".into(), activity: Activity { sessions: 1, turns, active_minutes: turns } } };
+        let view = View { record: Some(rec), status: vec![line("old", "2026-12-12T11:00:00Z"), line("new", "2026-12-12T11:59:50Z")], activity: vec![part("desk", 4), part("rig-dev", 2)], ..View::default() };
         s.shared = vec![Shared { id: "ab".into(), workspace: "Acme\u{1b}]52;c;x\u{7}".into(), restricted: None, followed: false, view }];
         let o = overview(&s);
         let web = o.projects.last().unwrap();
@@ -854,5 +873,6 @@ mod tests {
         let p = page(&s, &Known::implicit("github.com/acme/web", "web".into()));
         let states: Vec<(&str, &str)> = p.activity.sessions.iter().map(|x| (x.session.as_str(), x.state.as_str())).collect();
         assert_eq!(states, [("new", "working"), ("old", "unknown")]);
+        assert_eq!(p.activity.days[6].turns, 6, "desk's 4 once, rig's 2");
     }
 }

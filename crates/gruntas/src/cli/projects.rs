@@ -141,7 +141,7 @@ fn worked_in(env: &dyn Fn(&str) -> String) -> (Vec<Worked>, Vec<Worked>) {
         rows.extend(all.into_iter().map(|r| (r.common_dir, r.path)));
     }
     rows.sort();
-    rows.dedup_by(|a, b| !a.0.is_empty() && a.0 == b.0);
+    rows.dedup();
     // As the ledger resolves a session (a teammate's task's worktree read
     // where it is, never by the `.git` file the task could have written).
     let mut worked: Vec<Worked> = rows.iter().filter_map(|(common, path)| key(gruntas_harness::worktree::resolve_stored(common, path))).collect();
