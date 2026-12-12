@@ -481,7 +481,7 @@ pub fn reconcile(dir: &Path, shared: Option<&Shared>, resolution: Resolution) ->
             let shared_project = super::project_share::renamed(was, &new);
             match change(dir, shared, &from, |r| join(r, was, &new)) {
                 Ok(_) if shared_project => {}
-                Ok(_) => notice(dir, format!("gruntas now follows {new} (was {was}). Lists and rules stay with it.")),
+                Ok(_) => notice(dir, format!("{} now follows {new} (was {was}). Lists and rules stay with it.", clean(&from.alias))),
                 Err(why) => {
                     eprintln!("gruntas: {was} moved to {new}, but its project's record could not be written: {}", clean(&why));
                     settled = false;
