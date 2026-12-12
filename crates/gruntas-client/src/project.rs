@@ -839,7 +839,7 @@ pub fn choose_remote(dir: &Path, remote: &str) -> Result<Resolution, String> {
         });
     };
     if r.canonical(url, &config.instead_of).0.is_none() {
-        return Err(format!("Remote {remote:?} is a local path, which names no project: pick a remote with a URL (git remote -v lists them)"));
+        return Err(format!("Remote {remote:?} names no project (a local path, or a URL with no repository in it): pick a remote with a URL (git remote -v lists them)"));
     }
     let own = common.join(OWN_DIR);
     write_own(&own, REMOTE_FILE, remote);

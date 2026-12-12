@@ -313,6 +313,9 @@ mod pj02 {
         gruntas_harness::hook::send(&d.socket(), "/", "test", Activity::Active { session_id: "s1".into() }).unwrap();
         d.status_project("s1", Some("github.com/trip1/app"));
         assert!(project::choose_remote(&repo, "nope").unwrap_err().contains("Its remotes: upstream, fork"));
+        s.git(&repo, &["remote", "add", "mirror", "/srv/git/app.git"]);
+        assert!(project::choose_remote(&repo, "mirror").unwrap_err().contains("names no project"), "a path remote is refused");
+        assert_eq!(project::resolve(&repo).key().as_deref(), Some("github.com/trip1/app"), "and the choice stands");
     }
 
     #[test]
