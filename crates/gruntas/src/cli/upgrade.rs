@@ -851,6 +851,7 @@ mod tests {
     /// R-AUP-4, R-AUP-19: the daemon's check, which the notice's own waits
     /// a day after, leaves the notice what it found: the newest release and
     /// its signed marker, with the time and what the notice showed kept.
+    #[cfg(all(feature = "harness", unix))]
     #[test]
     fn the_daemons_check_leaves_the_notice_its_newest_release_and_markers() {
         let dir = std::env::temp_dir().join(format!("gruntas-b39-check-{}", std::process::id()));
