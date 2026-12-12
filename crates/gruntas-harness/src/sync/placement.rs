@@ -26,8 +26,12 @@
 //! slots, then free build slots, then lowest load per core, then most free
 //! memory; a machine whose instance of the model reports it is near its
 //! usage limit comes after every one whose does not (how this reads D6's
-//! "less preferred"). The best of the others is the first so ranked: one
-//! further down is not weighed against this machine. A `HostPin` narrows
+//! "less preferred"). Both `busy` and the ranking weigh a machine's free
+//! memory less `TASK_MEMORY` for each of this supervisor's placements on
+//! it of the last `RECENT`, this machine's included (`weighed`, FL03): a
+//! placement books its memory the moment it is decided. The best of the
+//! others is the first so ranked: one further down is not weighed
+//! against this machine. A `HostPin` narrows
 //! it: a machine by name, `any` (the most room, this machine no more
 //! preferred than another), or `any:<os>`. The
 //! picks are the first, at most one more machine to send to (D11), and
@@ -78,8 +82,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-/// How long a placement this supervisor made counts as an agent slot in
-/// use on its machine (D9), so calls made together spread out.
+/// How long a placement this supervisor made counts as an agent slot and
+/// `TASK_MEMORY` in use on its machine (D9, FL03), so calls made together
+/// spread out.
 pub const RECENT: Duration = Duration::from_secs(30);
 /// How far ahead a `run`'s `notAfterMs` is: the host-silence limit `gruntas
 /// sync new --host` waits (D11).
@@ -94,6 +99,10 @@ pub const OFFLINE_AFTER: Duration = Duration::from_secs(60);
 const MAX_KEPT: usize = 64;
 /// Under this much free memory a machine is busy (D5).
 pub const MIN_FREE_MEMORY: u64 = 2 << 30;
+/// The memory a task placed on a machine within `RECENT` is counted to
+/// take there before its announcement shows it (FL03): a fixed estimate,
+/// the busy floor.
+pub const TASK_MEMORY: u64 = MIN_FREE_MEMORY;
 /// How much more `headroom` a remote needs than this machine to go first
 /// with no host pin (the server's D5): two equally idle machines do not
 /// trade tasks on noise.
@@ -209,7 +218,8 @@ pub struct Candidate {
     pub online: bool,
     /// It is the supervisor's own machine.
     pub here: bool,
-    /// The placements this supervisor sent it within `RECENT` (D9).
+    /// The placements this supervisor made on it within `RECENT` (D9);
+    /// each also takes `TASK_MEMORY` of its free memory (FL03).
     pub placed_recently: u32,
     /// A teammate's shared machine (the clusters spec): whose, and from
     /// which workspace's people list. None for the person's own.
@@ -366,6 +376,14 @@ pub fn busy(c: &Capacity) -> Option<String> {
     None
 }
 
+/// `c`'s capacity as placement weighs it (FL03): its free memory less
+/// `TASK_MEMORY` for each of its recent placements, saturating.
+pub fn weighed(c: &Candidate) -> Option<Capacity> {
+    let mut cap = c.announcement.capacity?;
+    cap.free_memory = cap.free_memory.saturating_sub(TASK_MEMORY.saturating_mul(u64::from(c.placed_recently)));
+    Some(cap)
+}
+
 /// How much room a machine has, 0 to 1 (the server's D5): 1 − the largest
 /// of load per core, agent slots in use (this supervisor's recent
 /// placements on it counted, D9) and build slots in use, each of its total.
@@ -447,7 +465,7 @@ fn near_limit(c: &Candidate, ask: &Ask<'_>) -> bool {
 
 /// How a machine ranks among the others (D5, D6): lower sorts first.
 fn rank(c: &Candidate, ask: &Ask<'_>) -> (bool, std::cmp::Reverse<u32>, std::cmp::Reverse<u32>, f64, std::cmp::Reverse<u64>) {
-    let cap = c.announcement.capacity.unwrap_or_default();
+    let cap = weighed(c).unwrap_or_default();
     let near = near_limit(c, ask);
     let agents = cap.agent_slots.total.saturating_sub(cap.agent_slots.in_use).saturating_sub(c.placed_recently);
     let builds = cap.build_slots.total.saturating_sub(cap.build_slots.in_use);
@@ -525,7 +543,7 @@ fn choose_in(candidates: &[Candidate], base: &[usize], ask: &Ask<'_>) -> Result<
             Ok(Choice { picks, why })
         }
         None => {
-            let here_busy = here.and_then(|i| candidates[i].announcement.capacity.as_ref().and_then(busy));
+            let here_busy = here.and_then(|i| weighed(&candidates[i]).as_ref().and_then(busy));
             let others: Vec<usize> = can.iter().copied().filter(|&i| !candidates[i].here).collect();
             let order = ranked(&others, candidates, ask);
             let mut why = here_busy.map(|b| format!("this machine is busy ({b})"));
@@ -649,7 +667,7 @@ pub fn choose_with(candidates: &[Candidate], ask: &Ask<'_>, team: &Team) -> Resu
     let own: Vec<usize> = (0..candidates.len()).filter(|&i| candidates[i].teammate.is_none()).collect();
     let theirs = |i: &usize| candidates[*i].teammate.is_some();
     let here = candidates.iter().position(|c| c.here && ruled_out(c, ask).is_none());
-    let here_busy = here.and_then(|i| candidates[i].announcement.capacity.as_ref().and_then(busy));
+    let here_busy = here.and_then(|i| weighed(&candidates[i]).as_ref().and_then(busy));
     match ask.host {
         Some(HostPin::Any | HostPin::Os(_)) => choose_in(candidates, &own, ask),
         Some(HostPin::Machine(n)) => {
@@ -1166,8 +1184,9 @@ pub struct Placer {
     fleet: Box<dyn Fleet>,
     timing: Timing,
     tasks: Mutex<HashMap<String, Arc<Task>>>,
-    /// Each placement sent, by the device it went to, while it counts as
-    /// an agent slot in use there (D9).
+    /// Each placement made, by the device it went to (this one's too),
+    /// while it counts as an agent slot and `TASK_MEMORY` in use there
+    /// (D9, FL03).
     recent: Mutex<Vec<(String, Instant)>>,
 }
 
@@ -1307,12 +1326,13 @@ impl Placer {
             Ok(m) => m,
             Err(why) => return fail_here(why),
         };
-        let here = f.here(&model);
+        let mut here = f.here(&model);
+        here.placed_recently = self.recently(&here.announcement.device);
         let here_name = here.announcement.name.clone();
         let repository = f.repository(&spec.cwd);
         let (origin, clone_url) = repository.clone().unwrap_or_default();
         let ask = Ask { origin: &origin, clone_url: &clone_url, model: &model, host: spec.host.as_ref() };
-        let room = ruled_out(&here, &ask).is_none() && here.announcement.capacity.as_ref().and_then(busy).is_none();
+        let room = ruled_out(&here, &ask).is_none() && weighed(&here).as_ref().and_then(busy).is_none();
         // The usual case reads nothing from the registry: here has room, and
         // more headroom than any other machine could beat (the server's D5).
         let room = room && headroom(&here) > 1.0 - ROOMIER_BY;
@@ -1456,6 +1476,9 @@ impl Placer {
     /// by the `Placer` in a worktree.
     fn at_home(&self, task: &Task, spec: &TaskSpec, mode: Here, model: &ModelRef, name: &str, why: String) -> Result<Option<Outcome>, Failure> {
         let f = &*self.fleet;
+        // Booked here as on any machine (D9, FL03): its slot and memory
+        // count before this machine's own reading shows them.
+        self.placed_on(&f.device());
         if mode == Here::Caller {
             task.set(State::Here(why));
             return Ok(None);
@@ -1905,6 +1928,47 @@ mod tests {
         assert!(ruled_out(&m, &ask(&none, None)).is_some(), "full, not wrapped round to free");
     }
 
+    /// FL03: a recent placement takes `TASK_MEMORY` of its machine's free
+    /// memory, saturating, in the busy check and the ranking, and the
+    /// placement line gives what is left.
+    #[test]
+    fn fl03_a_recent_placement_books_its_memory() {
+        let none = anthropic();
+        let mut m = machine("m", true);
+        cap(&mut m).free_memory = 3 << 30;
+        assert_eq!(weighed(&m).as_ref().and_then(busy), None, "3 GiB free: room");
+        m.placed_recently = 1;
+        assert_eq!(weighed(&m).unwrap().free_memory, 1 << 30);
+        assert_eq!(weighed(&m).as_ref().and_then(busy).as_deref(), Some("1.0 GiB of memory free"), "1 GiB left: busy");
+        m.placed_recently = u32::MAX;
+        assert_eq!(weighed(&m).unwrap().free_memory, 0, "saturating");
+
+        // Two calls in a row on two equal machines: the second goes to the
+        // other, its agent slots plentiful, because the first's memory was
+        // booked.
+        let mut here = machine("here", true);
+        cap(&mut here).free_memory = 3 << 30;
+        let mut b = machine("b", false);
+        cap(&mut b).free_memory = 3 << 30;
+        let first = choose(&[here.clone(), b.clone()], &ask(&none, None)).unwrap();
+        assert_eq!(first.picks, [Pick::Here]);
+        here.placed_recently = 1;
+        let second = choose(&[here, b], &ask(&none, None)).unwrap();
+        assert_eq!(second.picks, [Pick::There(1), Pick::Here]);
+        assert_eq!(second.why, "this machine is busy (1.0 GiB of memory free)");
+
+        // Ranking the others: with free agent slots alike, the booked
+        // memory decides.
+        let mut busy_here = machine("here", true);
+        cap(&mut busy_here).build_slots.in_use = 4;
+        let mut x = machine("x", false);
+        cap(&mut x).agent_slots.total = 9;
+        let y = machine("y", false);
+        assert_eq!(choose(&[busy_here.clone(), x.clone(), y.clone()], &ask(&none, None)).unwrap().picks[0], Pick::There(1), "x: a slot more");
+        x.placed_recently = 1;
+        assert_eq!(choose(&[busy_here, x, y], &ask(&none, None)).unwrap().picks[0], Pick::There(2), "x: as many slots, 2 GiB less");
+    }
+
     /// Slice 07 (R-ALLOC-10): a pin to a machine by name, `any`, and an OS
     /// filter.
     #[test]
@@ -2321,6 +2385,28 @@ mod tests {
         let Ok(Progress::Running { machine, .. }) = p.placed(&h2, Duration::from_secs(5)) else { panic!("not running") };
         assert_eq!(f.sent.lock().unwrap().iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["b", "c"]);
         assert_eq!(machine, "c");
+    }
+
+    /// FL03: a placement, here too, books its machine's memory for `recent`
+    /// (30 s by default) and no longer: here with 3 GiB free takes one
+    /// task, is busy for the next, and takes one again once it has passed.
+    #[test]
+    fn fl03_a_placement_books_its_memory_until_recent_has_passed() {
+        assert_eq!(Timing::default().recent, Duration::from_secs(30));
+        let mut f = Arc::try_unwrap(fleet(false, &["b"], &[("b", vec![started()])])).ok().unwrap();
+        for c in f.here.iter_mut().chain(f.others.iter_mut()) {
+            cap(c).free_memory = 3 << 30;
+        }
+        let f = Arc::new(f);
+        *f.events.lock().unwrap() = completed_child();
+        let recent = Duration::from_secs(1);
+        let p = Placer::with(Box::new(Shared(f.clone())), Timing { recent, ..quick() });
+        let place = || p.placed(&p.start(spec(), Here::Caller), Duration::from_secs(5));
+        assert!(matches!(place(), Ok(Progress::Here { .. })), "room");
+        let Ok(Progress::Running { machine, why, .. }) = place() else { panic!("not sent") };
+        assert_eq!((machine.as_str(), why.as_str()), ("b", "this machine is busy (1.0 GiB of memory free)"));
+        std::thread::sleep(recent);
+        assert!(matches!(place(), Ok(Progress::Here { .. })), "the booking is gone");
     }
 
     /// D11: a `started` that comes after placement moved on has its child

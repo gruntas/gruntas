@@ -171,6 +171,14 @@ breaking changes may affect it without notice.
   at once no longer each start a worker per core. Any of them you set
   yourself keeps your value, in the sandbox too; other commands get none
   of them.
+- **Delegated tasks sent off together no longer pile onto one machine's
+  memory.** For 30 seconds after a task is placed on a machine, this one
+  included, placement counts it as taking 2 GiB of that machine's free
+  memory, before the machine's own reading can show it. So a second
+  `gruntas_delegate` or subagent fired right after the first sees the
+  memory the first will use: a machine left under 2 GiB is busy, and the
+  placement line says how much is left (`this machine is busy (1.0 GiB of
+  memory free)`).
 - **Removing someone from your workspace locks them out of every project
   shared after they left.** The next admin machine online makes the
   workspace's key anew for the people still on the list, and every project
