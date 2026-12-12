@@ -168,7 +168,7 @@ fn run_setup(p: &Prepare<'_>, command: &str, from: &str, timeout: Duration) -> O
         None => None,
     };
     let (ended, mut output, removed) = match ended {
-        Some(e) => (e, b"(it was still waiting for a build slot and the memory to run it)\n".to_vec(), Vec::new()),
+        Some(e) => (e, b"(it was still waiting to start)\n".to_vec(), Vec::new()),
         None => run_in(plan, command, &wt.path, &env, deadline, &stopped),
     };
     output.splice(0..0, waited.into_bytes());

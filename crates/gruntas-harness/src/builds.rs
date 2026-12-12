@@ -570,7 +570,9 @@ pub fn available_memory() -> Option<u64> {
     }
     // SAFETY: sysconf has no preconditions; -1 is its failure.
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    let pages = ["vm.page_free_count", "vm.page_purgeable_count"].iter().filter_map(|n| sysctl(n)).fold(0u64, u64::saturating_add);
+    // Free pages, and those it gives back at once: purgeable, speculative
+    // and the file cache (pageable external), as Linux's `MemAvailable`.
+    let pages = ["vm.page_free_count", "vm.page_purgeable_count", "vm.page_speculative_count", "vm.page_pageable_external_count"].iter().filter_map(|n| sysctl(n)).fold(0u64, u64::saturating_add);
     Some(u64::try_from(page).unwrap_or(0).saturating_mul(pages)).filter(|b| *b > 0)
 }
 
