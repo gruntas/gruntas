@@ -292,11 +292,14 @@ fn launch(exe: &Path, dir: &Path, started: &str, start: &Start, home: &Path, env
     Ok(())
 }
 
-/// `argv` started in a session of its own, its output appended to `log`.
+/// `argv` started in a session of its own, its output appended to `log`,
+/// without a service manager's `INVOCATION_ID` inherited from whoever ran
+/// the daemon: a detached daemon it starts would take itself for a service
+/// (`mode_here`).
 fn spawn(argv: &[String], log: &Path) -> Result<std::process::Child, String> {
     let (program, args) = argv.split_first().ok_or("nothing to run")?;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    crate::daemon::spawn_detached(Path::new(program), &args, log)
+    crate::daemon::spawn_detached_without(Path::new(program), &args, log, &["INVOCATION_ID"])
 }
 
 /// `argv` run and waited for, for at most `STEP_WAIT`; an error unless it

@@ -383,6 +383,18 @@ impl Tasks {
             .collect()
     }
 
+    /// How many launched sessions still have their process: those whose
+    /// Task is known, still serving and not over, waiting on the person
+    /// included. A restart would end each (R-AUP-8). One whose Task never
+    /// came is not counted: it would hold every restart for ever.
+    pub fn at_work(&self) -> usize {
+        self.launched
+            .keys()
+            .filter_map(|id| launched_entry(&self.tasks, id))
+            .filter(|e| !e.task.status.state.is_terminal() && e.task.metadata.gruntas.health.as_ref().is_none_or(|h| h.value == Health::Serving))
+            .count()
+    }
+
     /// A launched session rollover moved: it runs as `l` now.
     pub fn moved(&mut self, id: &str, l: Launch) -> bool {
         self.launched.insert(id.to_string(), l.clone()) != Some(l)
@@ -873,6 +885,24 @@ mod tests {
         t.apply(&launched("bbbb"), T0);
         let back: Tasks = serde_json::from_slice(&t.to_json()).unwrap();
         assert_eq!(back, t);
+    }
+
+    /// R-AUP-8: a launched session holds a restart while its process may
+    /// run, waiting on the person included; not once its Task is over or it
+    /// ended by itself, nor when its Task never came.
+    #[test]
+    fn r_aup_8_launched_sessions_at_work_hold_a_restart() {
+        let (working, waiting, done, gone) = ("cccc0001-1111", "cccc0002-2222", "cccc0003-3333", "cccc0004-4444");
+        let mut t = Tasks::default();
+        for id in [working, waiting, done, gone] {
+            t.apply(&launched(&id[..8]), T0);
+            t.apply(&reg(id), T0);
+        }
+        t.apply(&launched("cccc0005"), T0);
+        t.apply(&report(waiting, TaskState::InputRequired), T1);
+        t.apply(&report(done, TaskState::Completed), T1);
+        t.apply(&Activity::Deregister { session_id: gone.into() }, T1);
+        assert_eq!(t.at_work(), 2, "the working one and the one waiting on the person");
     }
 
     #[test]

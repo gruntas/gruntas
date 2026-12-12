@@ -247,6 +247,21 @@ async fn handing_over(start: Vec<String>, socket: &Path, ours: Option<u64>, acce
     Handover { start, socket: socket.to_path_buf(), ours, _lock: lock }
 }
 
+/// On a restart (R-AUP-11), `host.lock` taken before the socket goes and held
+/// through the wind-down and the swap (`upgrade::hold_through_restart`), as
+/// a handover holds it: a hook that fires meanwhile waits rather than
+/// starting an on-demand daemon the one coming back would not bind beside.
+async fn restarting(socket: &Path, ended: &super::upgrade::Ending) {
+    if !matches!(ended, super::upgrade::Ending::Restart(_)) {
+        return;
+    }
+    let dir = socket.parent().unwrap_or(Path::new("/")).to_path_buf();
+    match tokio::task::spawn_blocking(move || super::Lock::take(&dir)).await.map_err(|e| e.to_string()).and_then(|l| l) {
+        Ok(lock) => super::upgrade::hold_through_restart(lock),
+        Err(e) => eprintln!("restarting without the lock: {e}"),
+    }
+}
+
 /// The command that starts the service here, through its manager.
 fn service_start() -> Result<Vec<String>, String> {
     let platform = super::service::Platform::here();
@@ -471,6 +486,7 @@ fn bind(path: &Path) -> Result<UnixListener, String> {
 pub async fn serve(opts: Options, factory: Factory) -> Result<(Option<Handover>, super::upgrade::Ending), String> {
     let listener = bind(&opts.socket)?;
     let ours = inode(&opts.socket);
+    crate::sync::commands::release_restart_hold();
     let wake = Rc::new(Notify::new());
     let socket = opts.socket.clone();
     let websocket = match opts.websocket {
@@ -642,6 +658,7 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<(Option<Handover>,
         None => None,
     };
     let ended = ended(&state, signalled, handover.is_some(), idled);
+    restarting(&socket, &ended).await;
     // The registry as it stands, when a write of it may still be queued:
     // the runtime is dropped without waiting for one, and a deregistration
     // lost here would come back with the next daemon.
@@ -1668,14 +1685,29 @@ impl State {
         if self.restart.is_some() || self.stopping {
             return;
         }
+        // One that exits idle restarts as it does (R-AUP-10); `server
+        // start` drops its window, and the quiet is counted from then.
+        if self.opts.idle.is_some() {
+            self.upgrade = super::upgrade::Tracker::default();
+            return;
+        }
         let quiet = super::upgrade::Quiet {
             turns: self.working,
             clients: self.clients.values().filter(|c| !c.background).count(),
+            busy_backends: self.hosts.values().map(|h| h.background() as usize).sum(),
+            spawned: self.tasks.at_work(),
+            commands: crate::sync::commands::in_flight(),
+            moving: self.moving.values().filter(|(_, _, done)| !done).count(),
             held_prompts: self.holding.len(),
             list_changes: self.clients.values().map(|c| c.pending.get()).sum(),
             handover: self.handover.is_some(),
         };
         if let Some(r) = self.upgrade.decide(opts, quiet, Instant::now()) {
+            // A command from another device that started since is run
+            // first; from here none starts.
+            if !crate::sync::commands::hold_for_restart() {
+                return;
+            }
             eprintln!("upgrade-idle: restarting onto {}", r.version);
             self.restart = Some(r);
             // No turn starts from here: a prompt that arrives before the

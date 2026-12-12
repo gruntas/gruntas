@@ -98,6 +98,44 @@ pub fn socket(env: &dyn Fn(&str) -> String) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// The daemon's own binary, captured once as it starts (`capture_own_exe`):
+/// its path, and the file's device and inode then.
+static OWN_EXE: std::sync::OnceLock<(PathBuf, Option<(u64, u64)>)> = std::sync::OnceLock::new();
+
+/// This process's binary, captured now and kept for the rest of its life
+/// (R-AUP-11): a swap later renames another file over the path, and the
+/// system's own answer (`current_exe`) would then name the old file,
+/// deleted, rather than the path the daemon was started as. Called once,
+/// as `gruntas host serve` starts; a second call answers the first's.
+pub fn capture_own_exe() -> std::io::Result<PathBuf> {
+    if let Some((p, _)) = OWN_EXE.get() {
+        return Ok(p.clone());
+    }
+    let exe = std::env::current_exe()?;
+    // Linux names the very file the process runs; elsewhere the path, now.
+    let file = std::fs::metadata("/proc/self/exe").or_else(|_| std::fs::metadata(&exe)).ok().map(|m| {
+        use std::os::unix::fs::MetadataExt;
+        (m.dev(), m.ino())
+    });
+    Ok(OWN_EXE.get_or_init(|| (exe, file)).0.clone())
+}
+
+/// The binary to run gruntas again from: the daemon's, as captured when it
+/// started (`capture_own_exe`), never resolved again; any other process's
+/// own, as the system names it.
+pub fn own_exe() -> std::io::Result<PathBuf> {
+    match OWN_EXE.get() {
+        Some((p, _)) => Ok(p.clone()),
+        None => std::env::current_exe(),
+    }
+}
+
+/// The device and inode of the file the daemon started from, when it
+/// captured its path (`capture_own_exe`).
+pub fn own_file() -> Option<(u64, u64)> {
+    OWN_EXE.get().and_then(|(_, f)| *f)
+}
+
 /// How long the daemon waits idle before it exits, from `GRUNTAS_HOST_IDLE`
 /// (seconds; `0` never exits), else `host.idleMinutes` from config.json
 /// (`config`), else ten minutes. None: it never exits by itself, as a
