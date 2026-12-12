@@ -135,6 +135,7 @@ Health
   status                 Every agent on your machines, by project and machine
   doctor                 Check this machine's setup
   upgrade                Upgrade gruntas
+  upgrade place          Install the binaries beside this one into <into>
   config show            The effective config, and which layer set each value
   config get             One key's effective value and where it comes from
   config set             Write one value into the repo config, or the global one

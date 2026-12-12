@@ -476,6 +476,24 @@ pub fn place(home: &Path, bin_dir: &Path, kept: &Kept, version: &str) -> Result<
     place_bytes(home, &data, version)
 }
 
+#[cfg(unix)]
+impl gruntas_api::autoupgrade::place::Placement for Placed {
+    fn keep(self: Box<Self>) {
+        Placed::keep(*self)
+    }
+
+    fn undo(self: Box<Self>) -> Result<(), String> {
+        Placed::undo(*self)
+    }
+}
+
+/// The plugin step a swap in `gruntas_api::autoupgrade::place` runs, for
+/// gruntas home `home`: `place`, with the bundles the record has staged.
+#[cfg(unix)]
+pub fn swap_step(home: &Path) -> impl Fn(&Path, &Kept, &str) -> Result<Box<dyn gruntas_api::autoupgrade::place::Placement>, String> + '_ {
+    move |bin_dir, kept, version| place(home, bin_dir, kept, version).map(|p| Box::new(p) as Box<dyn gruntas_api::autoupgrade::place::Placement>)
+}
+
 /// A kept file's bytes: a regular file the user owns, never through a
 /// symlink.
 fn read_kept(path: &Path) -> Result<Vec<u8>, String> {

@@ -67,7 +67,7 @@ exit: 0
 
 $ gruntas help --jq '[.commands[] | select(.subcommands) | .name]'
 stdout:
-["artifacts","runs","auth","workspaces","config","sessions","pricing"]
+["artifacts","runs","auth","workspaces","config","sessions","pricing","upgrade"]
 exit: 0
 
 $ gruntas help --jq '.commands[0].name | ascii_upcase'
