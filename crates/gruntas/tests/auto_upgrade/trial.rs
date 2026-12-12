@@ -33,6 +33,9 @@ const WAIT: Duration = Duration::from_secs(60);
 /// hundreds of megabytes, which each machine writing again would take
 /// seconds and memory over.
 fn stamped(version: &str) -> (PathBuf, String) {
+    // One test at a time builds it, and the rest find it whole.
+    static BUILDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = BUILDING.lock().unwrap_or_else(|e| e.into_inner());
     let exe = std::fs::metadata(env!("CARGO_BIN_EXE_gruntas")).unwrap();
     let built = exe.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("au07-bins").join(format!("{}-{built}-{version}", exe.len()));
