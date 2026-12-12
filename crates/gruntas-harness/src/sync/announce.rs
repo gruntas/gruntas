@@ -135,6 +135,9 @@ pub struct Options {
     /// hosts for one (R-EASE-5): handed each refresh's requests. None
     /// opens none.
     pub introductions: Option<Arc<super::introduce::Introductions>>,
+    /// The requests to join the person's workspace this host answers as an
+    /// admin's (R-ONB-34): handed each refresh's. None answers none.
+    pub joins: Option<Arc<super::join_requests::Joins>>,
     /// When the announcement was last put, in milliseconds since the Unix
     /// epoch, 0 once it is taken down: what `gruntas server status` says
     /// of whether other machines can see this one (R-SRV-1). None keeps no
@@ -353,6 +356,18 @@ pub fn fill(record: &mut Announcement, policy: &super::auto::Policy, capacity: p
     record.repositories = repositories(&record.directories);
 }
 
+/// What this machine offers teammates (R-CLU-10), from what its owner set
+/// here (`sharing`): none while it is private, or when the file cannot be
+/// read. Only instances it has that may be shared now (`shareable`, as
+/// `sharing::shareable` judges them) are offered. Teammates' slots in use
+/// are their turns running here now (`teammates::running`).
+pub fn teammates_offer(home: &Path, owner: &[u8; 32], record: &Announcement, shareable: &[String]) -> Option<presence::Teammates> {
+    let sharing = super::sharing::Sharing::load(home).ok()?;
+    let present: Vec<String> = record.instances.iter().map(|i| i.name.clone()).filter(|n| shareable.contains(n)).collect();
+    let agent_slots = record.capacity.as_ref().map_or(0, |c| c.agent_slots.total);
+    sharing.teammates(owner, &present, agent_slots, super::teammates::running().in_use())
+}
+
 /// Why this machine takes no task another hands it, None when it takes
 /// them (R-SRV-8): `sync.accept` off first, then on battery.
 pub fn acceptance(accept: bool, on_battery: bool) -> Option<presence::NotAccepting> {
@@ -384,7 +399,7 @@ pub fn repositories(directories: &[String]) -> Vec<presence::AnnouncedRepository
 /// `a` brought within the record's bounds before it is sealed: whatever
 /// names a thing with a character the record refuses is left out (a fix
 /// line has it replaced), the lists cut to their counts, and then, while
-/// the record is still too long, models, then directories, then sessions,
+/// the record is still too long, teammate spend (the smallest bill first), then models, then directories, then sessions,
 /// then repositories go: the oldest-released model, the directory last on
 /// the list, the oldest session, the repository last on the list; the
 /// capacity only after all of them (R-ALLOC-1). Pure.
@@ -406,9 +421,19 @@ pub fn fit(a: &mut Announcement) {
     a.sessions.drain(..over);
     a.repositories.retain(|r| clean(&r.directory) && clean(&r.origin));
     a.repositories.truncate(MAX_REPOSITORIES);
+    if let Some(t) = &mut a.teammates {
+        t.spend.retain(|s| clean(&s.teammate) && clean(&s.name) && clean(&s.instance) && s.usd.is_finite());
+        // The largest bills are kept: the owner most needs them.
+        t.spend.sort_by(|x, y| y.usd.total_cmp(&x.usd));
+        t.spend.truncate(presence::MAX_SPEND);
+    }
     let size = |a: &Announcement| serde_json::to_vec(a).map_or(usize::MAX, |j| j.len());
     while size(a) > MAX_JSON {
-        let dropped = if let Some(i) = a.instances.iter_mut().filter(|i| !i.models.is_empty()).max_by_key(|i| i.models.len()) {
+        // Teammate spend first, the smallest bill first (sorted above): it
+        // is for show, where models, directories and sessions route work.
+        let dropped = if let Some(t) = a.teammates.as_mut().filter(|t| !t.spend.is_empty()) {
+            t.spend.pop().is_some()
+        } else if let Some(i) = a.instances.iter_mut().filter(|i| !i.models.is_empty()).max_by_key(|i| i.models.len()) {
             i.models.pop().is_some()
         } else if a.directories.pop().is_some() {
             true
@@ -548,8 +573,17 @@ struct Ticks {
     /// When the list and the instances were last read fresh.
     fresh_at: Option<Instant>,
     instances: Vec<AnnouncedInstance>,
+    /// The instances that may be shared now (`sharing::shareable`), read
+    /// with them: a mark on one that has since become a subscription
+    /// shares nothing.
+    shareable: Vec<String>,
     /// The build and agent slot pools, read with the instances.
     pools: Option<(crate::slots::Pool, crate::slots::Pool)>,
+    /// What teammates spent here (R-CLU-24), read from the ledger with
+    /// the instances, and published while the machine is shared.
+    spend: Vec<presence::TeammateSpend>,
+    /// The teammates' copies of the announcement (CL05).
+    copies: TeamCopies,
     /// No call until then: the workspace has no paid plan.
     paused: Option<Instant>,
     daemon: Option<Daemon>,
@@ -583,7 +617,7 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     // The commands sent this machine, taken over the registry's feed as
     // they are sent (D20); its own thread, ending with this one.
     super::feed::spawn(c.clone(), stopping.clone(), live.clone(), commands.clone());
-    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), pools: None, paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), live };
+    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), shareable: Vec::new(), pools: None, spend: Vec::new(), copies: TeamCopies::default(), paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), live };
     let mut last: Option<Announcer> = None;
     // The status board (R-STA-5) is checked every `boards::POLL` between
     // refreshes, and owed with each.
@@ -595,6 +629,13 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     // `Rings::EVERY`, whether this refresh was published or not: a registry
     // that is down delays them, and loses none.
     let mut rings = Rings::default();
+    // The workspace's people list (the clusters spec, R-CLU-3, R-CLU-4):
+    // started and re-signed, every `PeopleList::EVERY`.
+    let mut people = PeopleList::default();
+    // Machines joining the list are announced (R-ONB-32), looked for with
+    // each refresh on the list it holds, which is read again every
+    // `FRESH_EVERY`.
+    let mut joins = super::joins::Watcher::new(c.gruntas_home.clone(), Box::new(super::introduce::desktop));
     let mut refresh_at = Instant::now();
     loop {
         if Instant::now() >= refresh_at {
@@ -608,6 +649,7 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
                 board.store.refreshed();
                 if let Some(a) = &last {
                     records.refresh(c, a);
+                    joins.look(&a.api, &a.keys, &a.chain, a.device);
                 }
             }
         }
@@ -620,6 +662,7 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
             && let Some(a) = &last
         {
             rings.tick(&c.socket, &c.sessions, a, records.keeper.as_ref().and_then(|k| k.assistant()).map(|o| &o.record));
+            people.tick(c.gruntas_home.as_deref(), a);
         }
         let wait = refresh_at.saturating_duration_since(Instant::now()).min(boards::POLL);
         // Told to stop during the tick: the word is on its way.
@@ -675,7 +718,9 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     if fresh || t.instances.is_empty() {
         let (registry, reports) = (o.instances)();
         t.instances = instances(&registry, &reports, (o.catalog)().as_deref());
+        t.shareable = registry.instances.values().filter(|i| super::sharing::shareable(i).is_ok()).map(|i| i.name.clone()).collect();
         t.pools = Some(pools_of(&registry));
+        t.spend = c.gruntas_home.as_deref().and_then(|home| crate::spend::read(home).ok()).map(|turns| crate::spend::totals(&turns)).unwrap_or_default();
     }
     let Some(me) = a.chain.devices().iter().find(|d| d.id() == a.device) else {
         return refused(c, o, t, "device_revoked", "this device is not on your device list");
@@ -686,12 +731,16 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         return Next::After(o.every.min(DAEMON_WAIT));
     };
     let directories = offered(c, o, &policy);
-    let mut record = Announcement { device: a.device.to_string(), name: me.name.clone(), os: me.os.clone(), version: c.version.clone(), online_since_ms: o.online_since_ms, instances: t.instances.clone(), directories, sessions, capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer_of(&c.sessions)), form: form(), not_accepting_reason: None, assistant_record: gruntas_client::assistant::attributed::FORMAT, capabilities: vec![presence::STATE.into()] };
+    let mut record = Announcement { device: a.device.to_string(), name: me.name.clone(), os: me.os.clone(), version: c.version.clone(), online_since_ms: o.online_since_ms, instances: t.instances.clone(), directories, sessions, capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer_of(&c.sessions)), form: form(), not_accepting_reason: None, assistant_record: gruntas_client::assistant::attributed::FORMAT, capabilities: vec![presence::STATE.into()], teammates: None };
     let (builds, agents) = t.pools.get_or_insert_with(|| pools_of(&Registry::default()));
     let capacity = capacity(builds, agents);
     let (in_use, total) = processor_load(&capacity);
     t.load.record(jiff::Timestamp::now(), in_use, total);
     fill(&mut record, &policy, capacity, (o.on_battery)());
+    record.teammates = c.gruntas_home.as_deref().and_then(|home| teammates_offer(home, &a.chain.root(), &record, &t.shareable));
+    if let Some(shared) = record.teammates.as_mut() {
+        shared.spend = t.spend.clone();
+    }
     fit(&mut record);
     // Told to stop while it gathered: nothing more is put, so the stop's
     // take-down is the last word.
@@ -710,6 +759,22 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         && !put.pairing_requests.is_empty()
     {
         i.deliver(&put.pairing_requests);
+    }
+    if let (Ok(put), Some(i)) = (&sent, &o.introductions)
+        && !put.pairing_codes.is_empty()
+    {
+        i.deliver_codes(&put.pairing_codes);
+    }
+    if let (Ok(put), Some(j)) = (&sent, &o.joins)
+        && !put.join_requests.is_empty()
+    {
+        j.deliver(&put.join_requests);
+    }
+    // A shared machine's copy for its teammates (CL05), beside its own.
+    if sent.is_ok()
+        && let Some(home) = c.gruntas_home.as_deref()
+    {
+        t.copies.tick(home, &a, &record, o.ttl);
     }
     *last = Some(a);
     match sent {
@@ -788,6 +853,107 @@ impl Boards {
             }
         }
         self.said.clear();
+    }
+}
+
+/// A shared machine's copies of its announcement for its teammates
+/// (`teammates`, CL05): one per workspace it is shared in, sealed to the
+/// devices of the people its pinned people list puts in a cluster with it,
+/// who are read again every `EVERY`. A failure is said once in host.log.
+#[derive(Default)]
+struct TeamCopies {
+    /// By workspace: when its people were read, their devices, and the
+    /// list's time.
+    to: std::collections::HashMap<String, (Instant, Vec<gruntas_client::e2e::DevicePublic>, u64)>,
+    signing: Option<gruntas_client::e2e::SigningKey>,
+    said: Option<String>,
+}
+
+impl TeamCopies {
+    const EVERY: Duration = Duration::from_secs(10 * 60);
+
+    fn tick(&mut self, home: &Path, a: &Announcer, record: &Announcement, ttl: u64) {
+        let Some(offer) = &record.teammates else {
+            self.to.clear();
+            return;
+        };
+        if let Err(e) = self.publish(home, a, record, offer, ttl) {
+            if self.said.as_deref() != Some(e.as_str()) {
+                eprintln!("gruntas: this machine could not tell its teammates it is shared: {e}");
+                self.said = Some(e);
+            }
+        } else {
+            self.said = None;
+        }
+    }
+
+    fn publish(&mut self, home: &Path, a: &Announcer, record: &Announcement, offer: &presence::Teammates, ttl: u64) -> Result<(), String> {
+        if self.signing.is_none() {
+            self.signing = Some(gruntas_client::keystore::Keystore::new(home).signing_key()?);
+        }
+        let signing = self.signing.as_ref().expect("just read");
+        let mut workspaces: Vec<&str> = offer.clusters.iter().map(|c| c.workspace.as_str()).collect();
+        workspaces.sort_unstable();
+        workspaces.dedup();
+        self.to.retain(|ws, _| workspaces.contains(&ws.as_str()));
+        let mut failed = None;
+        for ws in workspaces {
+            if self.to.get(ws).is_none_or(|(at, _, _)| at.elapsed() >= Self::EVERY) {
+                let key = a.api.verify_key().map_err(|e| words(&e))?;
+                let me = super::people::Me { api: &a.api, chain: &a.chain, epoch: 0, device: a.device, signing, keys: &a.keys, user: key.user_id, name: String::new(), home };
+                let read = match super::people::read(&me, ws) {
+                    Ok(super::people::State::Pinned(l)) => (super::team::recipients(&a.api, home, &l, &a.chain.root(), &offer.clusters), l.time()),
+                    Ok(_) => (Vec::new(), 0),
+                    Err(e) => {
+                        failed.get_or_insert(e.message);
+                        continue;
+                    }
+                };
+                self.to.insert(ws.to_string(), (Instant::now(), read.0, read.1));
+            }
+            let (_, to, at) = &self.to[ws];
+            let Some(mut copy) = record.for_teammates(*at).filter(|_| !to.is_empty()) else { continue };
+            // This workspace's clusters alone: teammates here learn nothing
+            // of the machine's other workspaces.
+            if let Some(t) = copy.teammates.as_mut() {
+                t.clusters.retain(|c| c.workspace == ws);
+            }
+            // One workspace failing doesn't keep the others' copies back.
+            if let Err(e) = super::team::publish(&a.api, ws, &copy, &a.device, signing, to, ttl) {
+                failed.get_or_insert(e);
+            }
+        }
+        failed.map_or(Ok(()), Err)
+    }
+}
+
+/// The workspace's people list as this machine keeps it (`people::keep`):
+/// at most once every `EVERY`, a failure said once in host.log.
+#[derive(Default)]
+struct PeopleList {
+    at: Option<Instant>,
+    said: Option<String>,
+}
+
+impl PeopleList {
+    /// Well inside the 3 days an admin's device re-signs within.
+    const EVERY: Duration = Duration::from_secs(60 * 60);
+
+    fn tick(&mut self, home: Option<&Path>, a: &Announcer) {
+        let Some(home) = home else { return };
+        if self.at.is_some_and(|at| at.elapsed() < Self::EVERY) {
+            return;
+        }
+        self.at = Some(Instant::now());
+        let now = jiff::Timestamp::now().as_second().max(0) as u64;
+        match super::people::keep(home, &a.api, &a.chain, &a.keys, a.device, now) {
+            Ok(_) => self.said = None,
+            Err(e) => {
+                if self.said.replace(e.to_string()).is_none() {
+                    eprintln!("gruntas: this machine could not keep your workspace's people list: {e}");
+                }
+            }
+        }
     }
 }
 
@@ -981,7 +1147,7 @@ mod tests {
     }
 
     fn record() -> Announcement {
-        Announcement { device: "d".into(), name: "n".into(), os: "linux".into(), version: "1\n".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new() }
+        Announcement { device: "d".into(), name: "n".into(), os: "linux".into(), version: "1\n".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None }
     }
 
     fn instance(name: &str, models: usize) -> AnnouncedInstance {
@@ -1028,6 +1194,24 @@ mod tests {
         small.directories = vec!["/work/a".into()];
         fit(&mut small);
         assert_eq!((small.instances[0].models.len(), small.directories.len()), (3, 1), "a record within its bounds keeps everything");
+    }
+
+    /// R-CLU-24: teammate spend is cut to its count keeping the largest
+    /// bills, and is the first to go when the record is too long — before
+    /// the models that route work.
+    #[test]
+    fn r_clu_24_teammate_spend_keeps_the_largest_bills_and_goes_before_models() {
+        let row = |i: usize| presence::TeammateSpend { teammate: format!("{i:064x}"), name: format!("person {i}"), instance: "work-api".into(), sessions: 1, tokens: 1, generated: 1, usd: i as f64, unpriced: false };
+        let mut a = record();
+        a.instances = vec![instance("anthropic", 20)];
+        a.teammates = Some(presence::Teammates { spend: (0..100).map(row).chain([presence::TeammateSpend { name: "bad\u{1b}".into(), usd: 1e9, ..row(0) }]).collect(), ..presence::Teammates::default() });
+        a.directories = (0..64).map(|i| format!("/work/{}/{i}", "d".repeat(100))).collect();
+        fit(&mut a);
+        a.check().unwrap();
+        let spend = &a.teammates.as_ref().unwrap().spend;
+        assert!(spend.len() < presence::MAX_SPEND, "spend went first: {}", spend.len());
+        assert!(spend.iter().all(|s| s.usd >= 99.0 - presence::MAX_SPEND as f64 && !s.name.contains('\u{1b}')), "the largest kept, the refused name left out");
+        assert_eq!(a.instances[0].models.len(), 20, "models are kept while spend can go");
     }
 
     /// R-ALLOC-1: 64 repositories, the most models and a capacity fit in

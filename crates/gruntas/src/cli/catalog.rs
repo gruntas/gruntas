@@ -143,8 +143,29 @@ day."
     };
 }
 
+const HISTORY_ABOUT: &str = "\
+Prints the ledger of the chain the artifact is in, one row per revision: its
+number, short hash, time, agent and model, note, and `deleted` for a revision
+whose bytes and note were erased. Any link of the chain reads all of it.
+With `--json` it prints the registry's export, which `gruntas verify --file`
+takes back. It shows what the registry said; `gruntas verify` is what checks it.";
+
+const VERIFY_ABOUT: &str = "\
+Reads the chain's ledger and the bytes of every revision that still stands,
+and checks them: each entry commits to the one before it, is signed under a
+ledger key this release pins, and its bytes are the ones it signed. It also
+refuses a ledger shorter than, or forking from, the highest head this machine
+has verified for the chain, which it keeps in gruntas's home.
+
+With `--file` it does the same for a saved export with no network, without the
+bytes. Ledger keys are the ones this release pins; the stand-in registry's only
+when --dev or GRUNTAS_API_URL points away from production. Exit codes: 0
+verified; 4 refused, with the reason code (`bad_signature`, `head_older`, ...)
+in the output; 6 the registry or the bytes were unreachable.
+";
+
 const PUSH_ABOUT: &str = push_about!();
-const PUSH_SHORTCUT_ABOUT: &str = concat!("The short form of `gruntas artifacts create`.\n\n", push_about!());
+const PUSH_SHORTCUT_ABOUT: &str = concat!("Upload files.\n\n", push_about!());
 
 #[cfg(feature = "harness")]
 const SYNC_ATTACH_ABOUT: &str = "\
@@ -237,6 +258,13 @@ const CONFIG_SET_KEYS: &str = "A configuration key: `workspace`, or `defaultMode
 #[cfg(not(feature = "harness"))]
 const CONFIG_SET_KEYS: &str = "A configuration key, e.g. `workspace`";
 
+#[cfg(all(feature = "harness", unix))]
+const WORKSPACE_ABOUT: &str = "\
+A workspace's people list says who may use its members' shared machines. Admin
+devices sign it, and every member's machines check it, so the registry can't
+add anyone. You join it once, with a code an admin gives you; that one code
+covers every machine and cluster in the workspace. Admins decide who's on it.";
+
 const WORKSPACES_ABOUT: &str = "\
 The stored keys, one per workspace. A key belongs to one workspace, and the
 credentials file holds one key per workspace: logging in against a second
@@ -269,7 +297,7 @@ build and agent slots in use, and whether it accepts tasks other machines hand
 it. In a clone with an origin, a second list says for each other machine
 `ready`, or the one fix it needs: `gruntas server accept on`,
 `run: git clone <origin>`, or the account to sign in. `--json` (the default
-when piped) carries the same, and `gruntas hosts` is this command.
+when piped) carries the same.
 
 Managing them:
 
@@ -283,8 +311,7 @@ Managing them:
 
 This machine takes work from the others while its server runs: `gruntas
 server` says whether it does and what is in the way, and `gruntas server
-install` starts it at boot. `gruntas devices` and `gruntas sync recovery` are
-older names and still work.
+install` starts it at boot.
 
 Read from the registry's synced sessions with this machine's sync keys:
 hosting when it holds one now; reachable directly when this machine's
@@ -314,6 +341,12 @@ fn run_flag(usage: &str) -> Flag {
 fn upload_flags() -> Vec<Flag> {
     let mut flags = vec![
         run_flag("Attach to an existing run instead of opening one"),
+        flag(
+            "revises",
+            STRING,
+            "Push this file as the next revision of an artifact's chain: the chain's head slug, or any link carrying it. Takes exactly one file and an API key; when it is not the head, the refusal names the head",
+        ),
+        flag("note", STRING, "With --revises: one line on what changed in this revision. Always write one — it is what the ledger shows"),
         repeatable(
             "caption",
             "What this file shows, recorded on the artifact as `krowk.caption` and used wherever it is pasted. Repeat to caption several files, in the order they are given",
@@ -446,6 +479,15 @@ pub fn catalog(version: &str) -> Catalog {
             },
             claim_command("claim", "gruntas claim <artifact> <token> [--run]", "Keep an anonymous upload past expiry"),
             Command {
+                args: vec![arg("artifact", ARTIFACT_ARG, true)],
+                ..cmd("history", "gruntas history <artifact> [--json]", "Read the change ledger of an artifact's revisions")
+            },
+            Command {
+                args: vec![arg("artifact", ARTIFACT_ARG, false)],
+                flags: vec![flag("file", STRING, "A ledger export saved by `gruntas history --json` to verify with no network: the signatures, the chain and the heads seen, not the bytes")],
+                ..cmd("verify", "gruntas verify <artifact> | --file <ledger.json>", "Verify an artifact's revision ledger and its bytes")
+            },
+            Command {
                 flags: login_flags(),
                 ..cmd("login", "gruntas login [--token <token>] [--no-browser]", "Sign in to your gruntas account")
             },
@@ -509,6 +551,21 @@ pub fn catalog(version: &str) -> Catalog {
                 ..cmd("config", "", "Show or set configuration")
             },
             cmd("doctor", "gruntas doctor", "Check this machine's setup"),
+            #[cfg(feature = "harness")]
+            Command {
+                args: vec![arg("status|remove", "`status`: each harness's plugin, the server and the account, as current or missing; `remove`: take away what setup installed", false)],
+                flags: vec![
+                    flag("code-stdin", BOOL, "Join your other machines with the code one of them shows, read as one line on stdin — never an argument. An agent asks the person for it"),
+                    flag("no-plugins", BOOL, "Leave the harnesses' plugins as they are: no gruntas plugin is added"),
+                    flag("dry-run", BOOL, "Show what setup would change, as `gruntas setup status` does, and change nothing"),
+                ],
+                ..cmd("setup", "gruntas setup [status|remove] [--dry-run] [--no-plugins]", "Set this machine up, or say where setup stands")
+            },
+            #[cfg(feature = "harness")]
+            Command {
+                flags: vec![flag("stdio", BOOL, "Enrol over stdin and stdout, as `gruntas machines add <host>` runs it"), flag("force", BOOL, "Move a removed machine's keys aside and enrol with new ones")],
+                ..cmd("enrol", "gruntas enrol --stdio", "The new machine's side of `gruntas machines add <host>`")
+            },
             Command {
                 flags: vec![
                     flag("harness", STRING, "Only sessions from this harness, e.g. claude"),
@@ -604,7 +661,32 @@ pub fn catalog(version: &str) -> Catalog {
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(Command { subcommands: machines_subcommands(), ..cmd("machines", "", "Your machines, and what each can take") });
     #[cfg(all(feature = "harness", unix))]
+    c.commands.push(Command {
+        subcommands: vec![
+            Command { args: vec![arg("email", "Their email, or a member's name — a new email is invited to the workspace first", true)], ..cmd("invite", "gruntas workspace invite <email | person>", "Give someone a code to join the people list (admins)") },
+            cmd("join", "gruntas workspace join [--workspace <id>]", "Join the people list with an admin's code"),
+            cmd("people", "gruntas workspace [people]", "Members, admins, and who hasn't joined yet"),
+            Command {
+                args: vec![arg("person", "Their name as `gruntas workspace people` shows it, or their user id", true), arg("on|off", "Make them an admin, or not", true)],
+                ..cmd("admin", "gruntas workspace admin <person> on|off", "Make or unmake an admin (the owner)")
+            },
+        ],
+        ..cmd("workspace", "", "Who's on your workspace's people list, and joining it")
+    });
+    #[cfg(all(feature = "harness", unix))]
     c.commands.push(cmd("hosts", "gruntas hosts", "The same as gruntas machines"));
+    #[cfg(feature = "harness")]
+    c.commands.push(cmd("budget", "gruntas budget", "What teammates spent on this machine's shared keys"));
+    #[cfg(all(feature = "harness", unix))]
+    c.commands.push(cluster_command());
+    #[cfg(all(feature = "harness", unix))]
+    c.commands.push(Command {
+        subcommands: vec![Command {
+            args: vec![arg("instance", "The instance, e.g. work-api", true), arg("state", "on or off", true)],
+            ..cmd("share", "gruntas instance share <instance> on|off", "Let teammates' tasks use an API-key instance, or not")
+        }],
+        ..cmd("instance", "", "One instance's settings")
+    });
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(run_command());
     #[cfg(all(feature = "harness", unix))]
@@ -688,8 +770,8 @@ fn machine_commands() -> Vec<Command> {
         Command {
             args: vec![arg("prompt", "The session's first prompt; it seals to at most 16 KiB", true)],
             flags: vec![
-                flag("on", STRING, "The machine to start it on: its name, or 8+ hex characters of its device id (`gruntas machines` lists them)"),
-                flag("cwd", STRING, "The directory there to start it in, one that machine offers (`gruntas machines`)"),
+                flag("on", STRING, "The machine to start it on: its name, or 8+ hex characters of its device id (`gruntas machines` lists them); or cluster:<name> (cluster:<workspace>/<name>) for a cluster's machine, run from this working tree"),
+                flag("cwd", STRING, "The directory there to start it in, one that machine offers (`gruntas machines`); none with --on cluster:"),
                 flag("model", STRING, "<instance>/<model>, an instance that machine has ready; its first ready instance's first model when absent"),
             ],
             ..cmd("new", "gruntas sessions new --on MACHINE --cwd DIR [--model INSTANCE/ID] PROMPT", "Start a session on another machine of yours and follow it")
@@ -971,7 +1053,7 @@ fn machines_subcommands() -> Vec<Command> {
     vec![
         cmd("list", "gruntas machines [list]", "Your machines, and what each can take"),
         machines_accept(),
-        cmd("add", "gruntas machines add", "Show a code that adds another machine"),
+        Command { args: vec![arg("host", "Add the machine at this ssh host (an alias or user@host), over your ssh, with no code", false)], ..cmd("add", "gruntas machines add [<host>]", "Add a machine over ssh, or show a code that adds one") },
         Command { args: vec![arg("name", "The machine's name, as `gruntas machines` lists it", true)], ..cmd("remove", "gruntas machines remove NAME", "Take a machine off your list and rotate your key") },
         Command { hidden: true, args: vec![arg("state", "on or off", true)], ..cmd("always-on", "gruntas machines always-on on|off", "The same as gruntas server install, or uninstall") },
         Command {
@@ -1016,11 +1098,43 @@ fn server_command() -> Command {
             },
             cmd("run", "gruntas server run", "Run it in the foreground, for a supervisor of your own"),
             Command {
+                args: vec![arg("slots", "1 to the agent slots, or default (half, rounded up)", false)],
+                ..cmd("teammates", "gruntas server teammates [N|default]", "How many agent slots teammates may use here")
+            },
+            Command {
                 flags: vec![flag("follow", BOOL, "Keep printing what it writes, until interrupted"), Flag { aliases: vec!["n"], ..with_default(flag("lines", INT, "How many of its last lines"), "200") }],
                 ..cmd("logs", "gruntas server logs [--follow] [-n N]", "The last lines of its log, host.log")
             },
         ],
         ..cmd("server", "", "This machine as a server for your other machines")
+    }
+}
+
+/// `gruntas cluster` (the clusters spec, D27): this machine in a cluster of
+/// the workspace, and on Business the named clusters' people.
+#[cfg(all(feature = "harness", unix))]
+fn cluster_command() -> Command {
+    let cluster = || arg("cluster", "default, or a named cluster", true);
+    let person = || arg("person", "Their name or user id on the people list", true);
+    Command {
+        subcommands: vec![
+            cmd("list", "gruntas cluster [list]", "Clusters you can use, and how many machines have room"),
+            Command { args: vec![cluster()], ..cmd("show", "gruntas cluster show <cluster>", "A cluster's machines, their owners and states") },
+            Command {
+                args: vec![cluster()],
+                flags: vec![
+                    Flag { repeatable: true, ..flag("account", STRING, "An API-key or gateway account teammates' tasks use (repeatable); a subscription is never shared") },
+                    flag("slots", INT, "The agent slots teammates may use here (default: half, rounded up)"),
+                    flag("yes", BOOL, "Share without asking"),
+                ],
+                ..cmd("join", "gruntas cluster join <cluster> [--account <name>]... [--slots N]", "Share this machine with a cluster")
+            },
+            Command { args: vec![cluster()], ..cmd("leave", "gruntas cluster leave <cluster>", "Stop sharing this machine with a cluster") },
+            Command { args: vec![arg("name", "a–z, 0–9 and -, never default", true)], ..cmd("create", "gruntas cluster create <name>", "Business: make a named cluster") },
+            Command { args: vec![cluster(), person()], ..cmd("add-person", "gruntas cluster add-person <cluster> <person>", "Business: add a person to a named cluster") },
+            Command { args: vec![cluster(), person()], ..cmd("remove-person", "gruntas cluster remove-person <cluster> <person>", "Business: take a person out of a named cluster") },
+        ],
+        ..cmd("cluster", "", "Share this machine with your team's clusters")
     }
 }
 
@@ -1102,6 +1216,7 @@ fn connect_commands() -> Vec<Command> {
                 flag("method", STRING, "subscription (Claude or ChatGPT, signed in by Claude Code's or Codex's own login), device (the same with a code typed into any browser: ChatGPT) or api-key (a Claude Code or Codex account on the key). Required without a terminal when the vendor has more than one"),
                 flag("name", STRING, "Name a second account <provider>:<name> — claude:work, anthropic:work; the default-named one (claude, anthropic) when absent"),
                 flag("default", BOOL, "Make it the default model even when config.json names one already; the first connection is the default by itself"),
+                flag("shareable", BOOL, "Let teammates' tasks on a cluster this machine is in use it — API-key and gateway accounts only; a subscription is never shared"),
                 flag("api-key-env", STRING, "The environment variable holding the key — gruntas stores its name, never the key. Default: the conventional one, or <PROVIDER>_<NAME>_API_KEY for a named account"),
                 flag("key-stdin", BOOL, "An API key: store the key piped to stdin in gruntas's provider credentials file (0600). Never a --key argument, which the shell's history would keep"),
                 flag("key-ref", STRING, "An API key: store a reference instead — '$VAR' (read from that variable) or '!command' (its output, e.g. '!pass show anthropic', run once per gruntas process). At a terminal, pasting at the prompt does either"),
@@ -1185,6 +1300,9 @@ fn prompt_flags() -> Vec<Flag> {
             aliases: vec!["p"],
             ..flag("print", BOOL, "Run the prompt given as the arguments (or on stdin) headless: Claude Code or Codex answers it, on the default account or the one --model names, then exits")
         },
+        flag("on", STRING, "With -p: where it runs — a machine of yours by name, any, any:<os>, cluster:<name> or cluster:<workspace>/<name> (a teammate's shared machine there too); it takes your uncommitted changes, and its result lands here"),
+        flag("strict", BOOL, "With -p --on cluster:…: refuse when the cluster is full rather than run on this machine"),
+        Flag { aliases: vec!["d"], ..flag("detach", BOOL, "With -p --on: print where it runs and how to follow it, then return") },
         with_default(flag("output-format", STRING, "With -p: text (the answer), json (the result event) or stream-json (every event, one per line)"), "text"),
         flag("model", STRING, "With -p: the model, as <instance>/<model> or a model id on the anthropic instance, e.g. claude-opus-5-5, claude:work/sonnet to run Claude Code, or codex:team/gpt-5.5 to run Codex; with --resume, the session moves there"),
         flag("resume", STRING, "With -p: continue this gruntas session — the sessionId a result names, or its gruntas.db id"),
@@ -1310,14 +1428,20 @@ pub fn about(name: &str) -> &'static str {
         "push" => PUSH_SHORTCUT_ABOUT,
         "artifacts create" => PUSH_ABOUT,
         "artifacts delete" => DELETE_ABOUT,
+        "history" => HISTORY_ABOUT,
+        "verify" => VERIFY_ABOUT,
         "claim" | "artifacts claim" => CLAIM_ABOUT,
         "artifacts" => "An artifact is a file published to a link. `gruntas push` and `gruntas claim`\nare the short forms of `create` and `claim`; `uploads` is an older name.",
         "login" | "auth login" => LOGIN_ABOUT,
         "logout" => "Takes the key that resolves here (what `gruntas whoami` shows) off this machine.",
         "auth" => "Manage the API key — your gruntas account.",
         "workspaces" => WORKSPACES_ABOUT,
+        #[cfg(all(feature = "harness", unix))]
+        "workspace" => WORKSPACE_ABOUT,
         "config" => CONFIG_ABOUT,
         "doctor" => "Checks the local setup, and that the registry answers.",
+        #[cfg(feature = "harness")]
+        "setup" => "Sets this machine up, and says where setup stands. Exits 0 when ready,\n3 while it waits on you, 1 if it failed; --json prints the events. Safe to\nrun again: `status` and --dry-run show what it would change, `remove` takes\naway what it installed.",
         "sessions budget" => BUDGET_ABOUT,
         "sessions" => "Lists every agent thread on this machine, newest first.",
         "upgrade" => "Upgrades gruntas to the latest release.",
@@ -1416,10 +1540,11 @@ variable is named for you to unset.",
         "sync attach" => SYNC_ATTACH_ABOUT,
         #[cfg(feature = "harness")]
         "sync new" => "\
-Asks the machine to start the session, then follows it as `gruntas sync attach`
-does. Nothing is sent to a machine that is offline, or for a directory or a
-model it does not offer; the machine checks again and runs it in its own
-default permission mode, so there is no --permission-mode here.",
+Asks the machine to start the session, then follows it as
+`gruntas sessions attach` does. Nothing is sent to a machine that is
+offline, or for a directory or a model it does not offer; the machine
+checks again and runs it in its own default permission mode, so there is
+no --permission-mode here.",
         #[cfg(feature = "harness")]
         "providers add" => "\
 Adds a Claude Code or Codex account: on a subscription (signed in with
@@ -1472,7 +1597,7 @@ install` keeps it running).",
         #[cfg(feature = "harness")]
         "devices" => "\
 Adding a machine: `gruntas machines add` here shows a code, valid 10 minutes and
-once; run `gruntas sync join` on the new machine and type it there. The code is
+once; run `gruntas` on the new machine and type it there. The code is
 checked by both machines, not by the registry, and this one asks you to
 confirm the new machine by name before anything is added. A wrong code ends
 it: run `add` again for a new one. Needs a Pro workspace.",
@@ -1609,10 +1734,18 @@ pub const GROUPS: &[(&str, &[&str])] = &[
         &[
             "logout",
             "workspaces",
+            #[cfg(all(feature = "harness", unix))]
+            "workspace",
             "auth",
             "runs",
             "artifacts",
             "claim",
+            "history",
+            "verify",
+            #[cfg(feature = "harness")]
+            "setup",
+            #[cfg(feature = "harness")]
+            "enrol",
             #[cfg(feature = "harness")]
             "providers",
             #[cfg(feature = "harness")]
@@ -1623,6 +1756,8 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "remote",
             #[cfg(feature = "harness")]
             "telegram",
+            #[cfg(feature = "harness")]
+            "budget",
             #[cfg(all(feature = "harness", unix))]
             "host",
             #[cfg(all(feature = "harness", unix))]
@@ -1651,6 +1786,10 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "focus",
             #[cfg(all(feature = "harness", unix))]
             "ok",
+            #[cfg(all(feature = "harness", unix))]
+            "cluster",
+            #[cfg(all(feature = "harness", unix))]
+            "instance",
             #[cfg(feature = "sessions")]
             "pricing",
             "help",
@@ -1668,10 +1807,18 @@ pub const MORE_HEADING: &str = "More";
 pub const ALL_ONLY: &[&str] = &[
     "logout",
     "workspaces",
+    #[cfg(all(feature = "harness", unix))]
+    "workspace",
     "auth",
     "runs",
     "artifacts",
     "claim",
+    "history",
+    "verify",
+    #[cfg(feature = "harness")]
+    "setup",
+    #[cfg(feature = "harness")]
+    "enrol",
     #[cfg(feature = "harness")]
     "providers",
     #[cfg(feature = "harness")]
@@ -1682,6 +1829,8 @@ pub const ALL_ONLY: &[&str] = &[
     "remote",
     #[cfg(feature = "harness")]
     "telegram",
+    #[cfg(feature = "harness")]
+    "budget",
     #[cfg(all(feature = "harness", unix))]
     "host",
     #[cfg(all(feature = "harness", unix))]
@@ -1710,6 +1859,10 @@ pub const ALL_ONLY: &[&str] = &[
     "focus",
     #[cfg(all(feature = "harness", unix))]
     "ok",
+    #[cfg(all(feature = "harness", unix))]
+    "cluster",
+    #[cfg(all(feature = "harness", unix))]
+    "instance",
     #[cfg(feature = "sessions")]
     "pricing",
     "help",
@@ -1860,6 +2013,144 @@ mod tests {
             let said: Vec<&str> = code.lines().map(str::trim).filter(|l| (!l.starts_with("//") || (docs && l.starts_with("///"))) && !l.contains("cmd(\"")).collect();
             assert_eq!(says_an_old_server_name(&said.join(" ")), None, "{}", file.display());
         }
+    }
+
+    /// Hidden names, groups and leaves alike, as the words typed after
+    /// `gruntas`. A command under a hidden group is hidden too.
+    fn hidden_names(c: &Command, path: &str, inherited: bool, out: &mut Vec<String>) {
+        let name = if path.is_empty() { c.name.clone() } else { format!("{path} {}", c.name) };
+        let hidden = inherited || c.hidden;
+        if hidden && name != "help" {
+            out.push(name.clone());
+        }
+        for sub in &c.subcommands {
+            hidden_names(sub, &name, hidden, out);
+        }
+    }
+
+    /// Whether `rest` begins with `word`, as whole words.
+    fn starts_with_word(rest: &str, word: &str) -> bool {
+        rest.strip_prefix(word).is_some_and(|after| !after.chars().next().is_some_and(|c| c.is_alphanumeric() || c == '-' || c == '_'))
+    }
+
+    /// Hidden commands with a visible one that does the same, as (the words a
+    /// hint types after `gruntas`, the visible command). A hint naming one is an
+    /// offence, unless `HIDDEN_HINTS_KEPT` covers it.
+    const HIDDEN_HINT_FIXES: &[(&str, &str)] = &[
+        ("sync init", "gruntas"),
+        ("sync join", "gruntas"),
+        ("sync status", "gruntas machines"),
+        ("sync take", "gruntas sessions take"),
+        ("sync attach", "gruntas sessions attach"),
+        ("sync new", "gruntas sessions new"),
+        ("sync sessions", "gruntas sessions"),
+        ("sync host", "gruntas server"),
+        ("sync recovery", "gruntas machines recovery"),
+        ("sync", "gruntas, gruntas machines or gruntas sessions"),
+        ("devices", "gruntas machines"),
+        ("hosts", "gruntas machines"),
+        ("host", "gruntas server"),
+        ("machines always-on", "gruntas server install"),
+        ("auth login", "gruntas login"),
+        ("artifacts create", "gruntas push"),
+        ("providers add", "gruntas connect"),
+    ];
+
+    /// `sessions sync` has no row above on purpose: it refreshes the local session
+    /// store, which no visible command does, so naming it is never an offence.
+    /// Hints a visible command cannot replace, and a hidden command's own usage,
+    /// as (the words typed after `gruntas`, why). A phrase covers a fix's name
+    /// when it is at least as long.
+    const HIDDEN_HINTS_KEPT: &[(&str, &str)] = &[
+        ("sync recover", "the twelve words of the recovery kit, on a new machine, have no visible command in this build"),
+        ("sync init --start-over", "starting over, when every device and the kit are lost, has no visible command in this build"),
+        ("host attach", "the local daemon's own attach, which follows a turn the daemon runs here; no visible command does that in this build"),
+        ("providers add <provider> [--name N] [--api-key-env VAR]", "the usage line of the hidden `providers add` entry itself, which still takes these flags"),
+    ];
+
+    /// The hidden names in `text`, after `gruntas`, that have a visible fix and
+    /// no kept phrase covering them.
+    fn unkept_fixable(text: &str) -> Vec<&'static str> {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut found = Vec::new();
+        for (at, _) in text.match_indices("gruntas ") {
+            let rest = &text[at + "gruntas ".len()..];
+            let Some((name, _)) = HIDDEN_HINT_FIXES.iter().filter(|(name, _)| starts_with_word(rest, name)).max_by_key(|(name, _)| name.len()) else {
+                continue;
+            };
+            let kept = HIDDEN_HINTS_KEPT.iter().any(|(phrase, _)| phrase.len() >= name.len() && starts_with_word(rest, phrase));
+            if !kept {
+                found.push(*name);
+            }
+        }
+        found
+    }
+
+    /// R-ONB-17: no user-facing hint names a hidden command where a visible one
+    /// fixes it. Hidden commands stay routed (the Action, scripts and old names
+    /// call them), so this checks the text: the visible commands' help, then
+    /// every source line outside comments and tests. The protocol's doc
+    /// comments are read too, since the harness's JSON Schema publishes them.
+    #[test]
+    fn r_onb_17_no_hint_names_a_hidden_command_a_visible_one_replaces() {
+        let c = catalog("dev");
+        let mut hidden = Vec::new();
+        for top in &c.commands {
+            hidden_names(top, "", false, &mut hidden);
+        }
+        assert!(hidden.len() >= 10, "{hidden:?}");
+        for (name, _) in HIDDEN_HINT_FIXES {
+            assert!(hidden.iter().any(|h| h == name), "`{name}` is not a hidden command");
+        }
+        for (phrase, _) in HIDDEN_HINTS_KEPT {
+            assert!(hidden.iter().any(|h| starts_with_word(phrase, h)), "`{phrase}` names no hidden command");
+        }
+
+        let mut offences: Vec<String> = Vec::new();
+        let mut check = |file: &str, text: &str| {
+            for name in unkept_fixable(text) {
+                offences.push(format!("{file}: `gruntas {name}`: {text}"));
+            }
+        };
+
+        for leaf in c.leaves().iter().filter(|l| !l.hidden) {
+            check("catalog help", &format!("{} {} {}", leaf.usage, about(&leaf.name), leaf.summary));
+        }
+
+        fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    sources(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = Vec::new();
+        for (dir, docs) in [("src", false), ("../gruntas-harness/src", false), ("../gruntas-core/src", true), ("../gruntas-api/src", false), ("../gruntas-devregistry/src", false)] {
+            let mut found = Vec::new();
+            sources(&root.join(dir), &mut found);
+            files.extend(found.into_iter().map(|f| (f, docs)));
+        }
+        assert!(files.len() > 50, "{}", files.len());
+        for (file, docs) in files {
+            let source = std::fs::read_to_string(&file).unwrap();
+            let code = source.split("mod tests {").next().unwrap();
+            let lines: Vec<&str> = code.lines().map(str::trim).filter(|l| (!l.starts_with("//") || (docs && l.starts_with("///"))) && !l.contains("cmd(\"")).collect();
+            let name = file.strip_prefix(root).unwrap_or(&file).display().to_string();
+            // Each line, and each line with the next: a name wrapped across two.
+            for line in &lines {
+                check(&name, line);
+            }
+            for pair in lines.windows(2) {
+                check(&name, &pair.join(" "));
+            }
+        }
+        offences.sort();
+        offences.dedup();
+        assert!(offences.is_empty(), "{} hint(s) name a hidden command with a visible fix:\n{}", offences.len(), offences.join("\n"));
     }
 
     #[test]

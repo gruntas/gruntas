@@ -207,6 +207,18 @@ pub struct Launch {
     /// The names of gruntas's MCP servers: the bridge lists its MCP tools once,
     /// when the process starts, so a changed set needs a new process.
     pub mcp: Vec<String>,
+    /// What a fenced session is kept out of (`TurnContext::fence`): the
+    /// launcher's own sandbox block (`launch::claude_fence`) merged into
+    /// the process's settings, failing closed where Claude Code can't
+    /// sandbox; and, where it reads anything back, Claude's own file tools
+    /// held to it too (`fence_guard`).
+    pub fence: Option<crate::launch::Fence>,
+    /// A teammate's session (`TurnContext::foreign`): no settings file
+    /// loads (`--setting-sources ""`, as the assistant's), so neither the
+    /// repository's hooks nor the owner's sandbox exceptions
+    /// (`excludedCommands`), which run outside the sandbox, apply; and no
+    /// credential is inherited from the environment.
+    pub foreign: bool,
 }
 
 /// The `--mcp-config` that injects gruntas's tools: one in-process (`sdk`)
@@ -241,7 +253,25 @@ pub fn args(l: &Launch, extra: &[String]) -> Vec<String> {
     .collect();
     a.push(mcp_config());
     a.push("--strict-mcp-config".into());
-    a.extend(["--settings".into(), SETTINGS.into()]);
+    let settings = match &l.fence {
+        Some(f) => {
+            let mut fence = crate::launch::claude_fence(f);
+            // A teammate's fence names files too (the ssh agent's socket),
+            // which `/**` alone misses: each path itself is denied as well.
+            if l.foreign
+                && let Some(deny) = fence["permissions"]["deny"].as_array_mut()
+            {
+                let files: Vec<Value> = deny.iter().filter_map(|r| r.as_str()?.strip_suffix("/**)").map(|p| Value::String(format!("{p})")))).collect();
+                deny.extend(files);
+            }
+            crate::launch::merge(serde_json::from_str(SETTINGS).expect("SETTINGS is JSON"), fence).to_string()
+        }
+        None => SETTINGS.into(),
+    };
+    a.extend(["--settings".into(), settings]);
+    if l.foreign {
+        a.extend(["--setting-sources".into(), String::new()]);
+    }
     a.extend(["--model".into(), l.model.clone()]);
     if let Some(r) = &l.resume {
         a.extend(["--resume".into(), r.clone()]);
@@ -610,12 +640,15 @@ impl Engine for ClaudeEngine {
                 plan: ctx.permission_mode == PermissionMode::Plan,
                 disallowed: disallowed(&ctx.gate),
                 mcp: ctx.compat.mcp.servers().iter().map(|s| s.name.clone()).collect(),
+                fence: ctx.fence.clone(),
+                foreign: ctx.foreign,
             };
             let ask = Answers {
                 session_id: ctx.session_id.clone(),
                 turn_id: ctx.turn_id.clone(),
                 model: ctx.model.clone(),
                 cwd: ctx.cwd.clone(),
+                fence: ctx.fence.clone(),
                 mode: ctx.permission_mode,
                 gruntas_version: self.gruntas_version.clone(),
                 gate: ctx.gate.protecting(self.backend().home.iter().cloned()),
@@ -654,7 +687,7 @@ impl Engine for ClaudeEngine {
                 // EnterPlanMode's plan). It is launched in one of two modes,
                 // and serves only a turn that wants the one it is in.
                 let mode_fits = p.mode.is_empty() || (want.plan == (p.mode == "plan") && !looser_than(&p.mode, ctx.permission_mode));
-                let fits = p.alive() && mode_fits && p.launch.plan == want.plan && p.launch.effort == want.effort && p.launch.disallowed == want.disallowed && p.launch.mcp == want.mcp;
+                let fits = p.alive() && mode_fits && p.launch.plan == want.plan && p.launch.effort == want.effort && p.launch.disallowed == want.disallowed && p.launch.mcp == want.mcp && p.launch.fence == want.fence && p.launch.foreign == want.foreign;
                 let switched = fits && (p.launch.model == want.model || (p.set_model && p.set_model(&want.model, &ask).await));
                 if !switched && let Some(old) = slot.take() {
                     // Its agents, and a turn it began, go with it; the
@@ -855,12 +888,82 @@ async fn idle(proc: Arc<tokio::sync::Mutex<Option<Proc>>>, mut stop: oneshot::Re
 /// The paste guard's callback id (`crate::paste_guard`).
 const PASTE_GUARD: &str = "gruntas_paste_guard";
 
+/// The fence guard's callback id (`fence_guard`).
+const FENCE_GUARD: &str = "gruntas_fence_guard";
+
+/// The tools that only read the path they name, in Claude Code's own
+/// process: any other is held to what the task may write.
+const READ_TOOLS: [&str; 5] = ["Read", "Glob", "Grep", "LS", "NotebookRead"];
+
 /// The hooks `initialize` registers: the paste guard and the tooling guard
 /// (`crate::tooling_guard`), before every Bash, `EnterWorktree` and `Agent`
-/// call. A hook runs ahead of Claude Code's own permission decision, so it
-/// sees the calls an allow rule in settings lets through without asking.
-fn hooks() -> Value {
-    json!({"PreToolUse": [{"matcher": "Bash|EnterWorktree|Agent|Task", "hookCallbackIds": [PASTE_GUARD]}]})
+/// call; and, for a fence that reads anything back (a teammate's), the
+/// fence guard before every tool's, whichever names a path. A hook runs ahead of Claude
+/// Code's own permission decision, so it sees the calls an allow rule in
+/// settings lets through without asking; and a deny rule could not do the
+/// fence guard's work, since it would win over the worktree's reads too.
+fn hooks(fence: Option<&crate::launch::Fence>) -> Value {
+    let mut pre = vec![json!({"matcher": "Bash|EnterWorktree|Agent|Task", "hookCallbackIds": [PASTE_GUARD]})];
+    if fence.is_some_and(|f| !f.open.is_empty() || !f.tools.is_empty()) {
+        pre.push(json!({"matcher": "*", "hookCallbackIds": [FENCE_GUARD]}));
+    }
+    json!({"PreToolUse": pre})
+}
+
+/// The fence guard's answer to a tool's `PreToolUse` (`input`, the
+/// hook's): a deny for any path the call names outside `fence` — its
+/// file, notebook or directory (`launch::Fence::reaches`; for a tool that
+/// writes it, `writes`, which leaves the toolchain out), and a glob's fixed
+/// start where it is absolute — each taken from where Claude Code's shell
+/// is (the input's `cwd`, refused outside the fence; else `cwd`, the
+/// session's start) where relative, that itself where it names none; a path with blanks around it (Claude Code
+/// trims them, a byte-order mark too), or holding a control or invisible
+/// format character, one starting `~` (it takes that from the home) and a glob
+/// with a `..`, all refused whole; nothing where all are within.
+pub fn fence_guard(fence: &crate::launch::Fence, cwd: &std::path::Path, input: &Value) -> Value {
+    let refuse = |what: &str| crate::paste_guard::deny(&format!("{what} is outside what a teammate's task on this shared machine reaches: its own worktree and repository, and the toolchain"));
+    let args = &input["tool_input"];
+    let tool = input["tool_name"].as_str().unwrap_or_default();
+    let named: Vec<&str> = ["file_path", "filePath", "notebook_path", "path", "scriptPath"].iter().filter_map(|k| args[k].as_str()).filter(|s| !s.is_empty()).collect();
+    let globs: Vec<&str> = ["pattern", "glob"].iter().filter(|k| **k != "pattern" || tool == "Glob").filter_map(|k| args[k].as_str()).collect();
+    // What JavaScript's `trim` takes off (a byte-order mark too), and
+    // characters that show as nothing.
+    let edge = |c: char| c.is_whitespace() || c == '\u{feff}';
+    let unseen = |c: char| c.is_control() || matches!(c, '\u{feff}' | '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{2064}' | '\u{202a}'..='\u{202e}');
+    if let Some(s) = named.iter().chain(&globs).find(|s| s.starts_with('~') || s.trim_matches(edge) != **s || s.chars().any(unseen)) {
+        return refuse(s);
+    }
+    if let Some(g) = globs.iter().find(|g| std::path::Path::new(g).components().any(|c| c == std::path::Component::ParentDir)) {
+        return refuse(g);
+    }
+    // Claude Code takes a relative path from where its shell is now (a
+    // Bash `cd` inside the worktree sticks), which the hook's input names:
+    // from there, once that is within the fence itself; the session's
+    // start where it names none.
+    let here = match input["cwd"].as_str().filter(|c| !c.is_empty()) {
+        Some(c) if std::path::Path::new(c).is_absolute() && fence.reaches(std::path::Path::new(c)) => std::path::PathBuf::from(c),
+        Some(c) => return refuse(c),
+        None => cwd.to_path_buf(),
+    };
+    let cwd = here.as_path();
+    let mut paths: Vec<std::path::PathBuf> = named.iter().map(|s| cwd.join(s)).collect();
+    // An absolute glob from its fixed start: refused whole where that holds
+    // a hidden path (`/hom?/…` starts at `/`).
+    for g in globs.iter().filter(|g| std::path::Path::new(g).is_absolute()) {
+        let fixed: std::path::PathBuf = std::path::Path::new(g).components().take_while(|c| !c.as_os_str().to_string_lossy().contains(['*', '?', '[', '{'])).collect();
+        if fence.hidden.iter().any(|h| h.starts_with(&fixed)) {
+            return refuse(g);
+        }
+        paths.push(fixed);
+    }
+    if paths.is_empty() {
+        paths.push(cwd.to_path_buf());
+    }
+    let writes = !READ_TOOLS.contains(&tool);
+    match paths.iter().find(|p| !if writes { fence.writes(p) } else { fence.reaches(p) }) {
+        Some(p) => refuse(&p.display().to_string()),
+        None => json!({}),
+    }
 }
 
 /// What a control request is answered with: the turn it arrived in.
@@ -869,6 +972,8 @@ struct Answers {
     turn_id: String,
     model: ModelRef,
     cwd: PathBuf,
+    /// The turn's fence, which `fence_guard` holds Claude's file tools to.
+    fence: Option<crate::launch::Fence>,
     mode: PermissionMode,
     gruntas_version: String,
     /// The turn's permissions, with the instance's config directory kept
@@ -978,6 +1083,12 @@ impl Answers {
                 success(json!({"mcp_response": bridge::handle(req.get("message").unwrap_or(&Value::Null), &env).await}))
             }
             "hook_callback" if req.get("callback_id").and_then(Value::as_str) == Some(PASTE_GUARD) => success(crate::paste_guard::pre_tool_use(req.get("input").unwrap_or(&Value::Null))),
+            // No fence on this turn's answers with the guard registered (a
+            // process started for one): every call is refused, never let by.
+            "hook_callback" if req.get("callback_id").and_then(Value::as_str) == Some(FENCE_GUARD) => success(match &self.fence {
+                Some(f) => fence_guard(f, &self.cwd, req.get("input").unwrap_or(&Value::Null)),
+                None => crate::paste_guard::deny("gruntas has no fence for this call, so it is refused"),
+            }),
             // The paste guard is the only hook registered.
             "hook_callback" => success(json!({})),
             other => json!({"type": "control_response", "response": {"subtype": "error", "request_id": request_id, "error": format!("gruntas does not answer the control request {other:?}")}}),
@@ -1139,7 +1250,23 @@ impl Proc {
         for k in remove {
             cmd.env_remove(k);
         }
+        // A teammate's session holds no credential the environment carries;
+        // and Claude Code reads no file an `@` in its text names, which it
+        // would do itself, outside its sandbox and every hook.
+        if launch.foreign {
+            for k in crate::launch::secret_env(std::env::vars_os().filter_map(|(k, _)| k.into_string().ok())) {
+                cmd.env_remove(k);
+            }
+        }
         cmd.envs(set);
+        // (2.1.340's switch; older versions have none but the one for every
+        // attachment, plan mode's included, which is not set); and no
+        // workflow script it would read itself.
+        if launch.foreign {
+            for k in ["CLAUDE_CODE_DISABLE_FILE_MENTIONS", "CLAUDE_CODE_DISABLE_WORKFLOWS"] {
+                cmd.env(k, "1");
+            }
+        }
         // Its own process group: a Ctrl-C at the terminal is gruntas's to turn
         // into an interrupt, not a signal that kills Claude Code mid-write.
         #[cfg(unix)]
@@ -1222,7 +1349,7 @@ impl Proc {
         };
         // An agent's own text is forwarded too, not only its tool calls:
         // its transcript is a child session's (R-SUB-7).
-        let init = p.request(json!({"subtype": "initialize", "hooks": hooks(), "forwardSubagentText": true}), ask, INITIALIZE_TIMEOUT).await?;
+        let init = p.request(json!({"subtype": "initialize", "hooks": hooks(p.launch.fence.as_ref()), "forwardSubagentText": true}), ask, INITIALIZE_TIMEOUT).await?;
         p.set_model = init.get("models").is_some_and(Value::is_array);
         p.models = init.get("models").and_then(Value::as_array).map(|m| m.iter().filter_map(|m| m.get("value").and_then(Value::as_str)).map(String::from).collect()).unwrap_or_default();
         let text = |k: &str| init.pointer(&format!("/account/{k}")).and_then(Value::as_str).unwrap_or_default().to_string();
@@ -2025,7 +2152,7 @@ mod tests {
         use crate::protocol::{ApprovalDecision, QuestionAnswer};
         let approvals = permissions::Approvals::default();
         let gate = Gate::new(permissions::Policy::modes_only(Path::new("/repo")), PermissionMode::Plan, Default::default(), Some(approvals.clone()), None, "s", "t");
-        let ask = Answers { session_id: "s".into(), turn_id: "t".into(), model: ModelRef { instance: "claude:me".into(), model: "claude-opus-5-5".into() }, cwd: PathBuf::from("/repo"), mode: PermissionMode::Plan, gruntas_version: "test".into(), gate, evidence: None, mcp: Arc::default(), approved: Arc::default(), session_dir: PathBuf::new(), images: Arc::default() };
+        let ask = Answers { session_id: "s".into(), turn_id: "t".into(), model: ModelRef { instance: "claude:me".into(), model: "claude-opus-5-5".into() }, cwd: PathBuf::from("/repo"), fence: None, mode: PermissionMode::Plan, gruntas_version: "test".into(), gate, evidence: None, mcp: Arc::default(), approved: Arc::default(), session_dir: PathBuf::new(), images: Arc::default() };
         let input = json!({"questions": [
             {"question": "Which database?", "header": "DB", "multiSelect": false, "options": [{"label": "Postgres", "description": "x"}, {"label": "SQLite", "description": "y"}]},
             {"question": "Which tests?", "header": "Tests", "multiSelect": true, "options": [{"label": "unit", "description": ""}, {"label": "e2e", "description": ""}]},
@@ -2060,7 +2187,7 @@ mod tests {
 
     #[test]
     fn r_back_1_the_process_is_launched_with_the_stream_json_protocol_and_gruntas_mcp_server() {
-        let l = Launch { model: "haiku".into(), resume: Some("cc-1".into()), effort: Some("high"), plan: false, disallowed: Vec::new(), mcp: Vec::new() };
+        let l = Launch { model: "haiku".into(), resume: Some("cc-1".into()), effort: Some("high"), plan: false, disallowed: Vec::new(), mcp: Vec::new(), fence: None, foreign: false };
         let a = args(&l, &["--add-dir".into(), "/x".into()]);
         let s = a.join(" ");
         assert!(s.starts_with("-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --replay-user-messages --permission-prompt-tool stdio --mcp-config "), "{s}");
@@ -2071,6 +2198,11 @@ mod tests {
         assert_eq!(settings, json!({"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": false}));
         assert!(s.contains("--permission-mode default --add-dir"), "the mode is always named, so settings cannot loosen it: {s}");
         assert!(args(&Launch { plan: true, resume: None, effort: None, ..l.clone() }, &[]).join(" ").ends_with("--model haiku --permission-mode plan"));
+        // A teammate's session loads no settings file: no hook, and no
+        // command excluded from the sandbox, runs outside it.
+        let foreign = args(&Launch { foreign: true, ..l.clone() }, &[]);
+        assert!(foreign.windows(2).any(|w| w[0] == "--setting-sources" && w[1].is_empty()), "{foreign:?}");
+        assert!(!args(&l, &[]).join(" ").contains("--setting-sources"));
         // R-PERM-1: gruntas's deny rules reach what Claude Code allows by itself.
         let denied = args(&Launch { disallowed: vec!["Bash(rm:*)".into(), "Read(.env)".into()], ..l }, &[]).join(" ");
         assert!(denied.contains("--disallowedTools Bash(rm:*) Read(.env) --permission-mode default"), "{denied}");

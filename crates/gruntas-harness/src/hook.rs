@@ -86,6 +86,7 @@ const HARNESS_ENV: &[&str] = &[
     "CODEX_SESSION_ID",
     "CODEX_THREAD_ID",
     ATTENDED_PID,
+    "PI_CODING_AGENT",
     "PI_CODING_AGENT_DIR",
 ];
 

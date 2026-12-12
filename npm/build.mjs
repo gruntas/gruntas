@@ -122,6 +122,18 @@ fs.mkdirSync(outDir, { recursive: true });
 
 // Directory names are for us, not for npm — it reads the name out of
 // package.json — so they stay flat and shell-safe.
+// Both licence texts and the third-party notices go in every package, as the
+// licences of gruntas and of the code it carries ask of a copy; npm only ships
+// what `files` names (and its README), so they are named.
+const LICENCES = ["LICENSE-MIT", "LICENSE-APACHE", "THIRD-PARTY-NOTICES"];
+function withLicences(dir, manifest) {
+  for (const file of LICENCES) fs.copyFileSync(path.join(repo, file), path.join(dir, file));
+  if (manifest && Array.isArray(manifest.files)) {
+    for (const file of LICENCES) if (!manifest.files.includes(file)) manifest.files.push(file);
+  }
+  return manifest;
+}
+
 function stage(name) {
   const dir = path.join(outDir, name.replace("@", "").replace("/", "-"));
   fs.mkdirSync(path.join(dir, "bin"), { recursive: true });
@@ -160,11 +172,11 @@ for (const platform of PLATFORMS) {
         description: "gruntas CLI + MCP binaries for " + platform.os + " " + platform.cpu + ".",
         homepage: "https://gruntas.com",
         repository: { type: "git", url: "git+https://github.com/gruntas/gruntas.git" },
-        license: "MIT",
+        license: "MIT OR Apache-2.0",
         os: [platform.os],
         cpu: [platform.cpu],
         preferUnplugged: true,
-        files: ["bin"],
+        files: ["bin", ...LICENCES],
       },
       null,
       2,
@@ -179,8 +191,9 @@ for (const platform of PLATFORMS) {
       "Do not install this directly. Install [`@gruntas/cli`](https://www.npmjs.com/package/@gruntas/cli)\n" +
       "or [`@gruntas/mcp`](https://www.npmjs.com/package/@gruntas/mcp) and npm will pick the\n" +
       "one that matches the machine.\n\n" +
-      "MIT.\n",
+      "MIT OR Apache-2.0.\n",
   );
+  withLicences(dir);
 
   published.push({ name: platform.npm, dir });
 }
@@ -206,6 +219,7 @@ for (const launcher of LAUNCHERS) {
   manifest.optionalDependencies = Object.fromEntries(
     PLATFORMS.map((p) => [p.npm, version]),
   );
+  withLicences(dir, manifest);
   fs.writeFileSync(
     path.join(dir, "package.json"),
     JSON.stringify(manifest, null, 2) + "\n",
@@ -250,6 +264,7 @@ const PI_HELD = "no trusted publisher is set up for @gruntas/pi on npmjs.com yet
   fs.rmSync(path.join(dir, "bin"), { recursive: true, force: true });
   manifest.version = version;
   delete manifest.devDependencies;
+  withLicences(dir, manifest);
   fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify(manifest, null, 2) + "\n");
   published.push({ name: manifest.name, dir, held: PI_HELD });
 }

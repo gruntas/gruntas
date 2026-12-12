@@ -343,7 +343,7 @@ fn choose_pins(ctx: &mut Ctx) -> Result<Vec<gruntas_client::approval::Pin>, Erro
     let keyed: Vec<&BrowserKey> = listed.iter().filter(|b| b.fingerprint.is_some()).collect();
     let _ = writeln!(ctx.io.stderr, "Your browser devices and their approval keys:");
     if listed.is_empty() {
-        let _ = writeln!(ctx.io.stderr, "  none: pair one with `gruntas telegram` or `gruntas devices add`.");
+        let _ = writeln!(ctx.io.stderr, "  none: pair one with `gruntas telegram` or `gruntas machines add`.");
     }
     let mut n = 0;
     for BrowserKey { name, fingerprint, .. } in &listed {

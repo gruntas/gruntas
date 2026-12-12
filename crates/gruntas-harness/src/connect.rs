@@ -933,11 +933,13 @@ impl ProviderAuth<'_> {
             let to = ask_new_name(ui, &from.name, from.kind)?;
             return Ok(Picked::Rename { from: from.name.clone(), to });
         }
-        let name = ask_text(ui, "Name the new account, e.g. work", "--name, e.g. --name work")?;
-        let instance = new_instance(way.provider, &name)?;
-        if let Some(k) = reg.instances.keys().find(|k| k.to_lowercase() == instance.to_lowercase()) {
-            return Err(bad_flag(format!("{k} is connected already — pick it to reconnect it, or give the new account another name")));
-        }
+        // No name is asked (D8): `account`, made unique with -2, -3…. The
+        // email's local part is not used: the vendor's CLI reports only the
+        // login already there, not the one about to be made.
+        let base = "account".to_string();
+        let taken = |n: &str| reg.instances.keys().any(|k| k.eq_ignore_ascii_case(n));
+        let instance = (1..).map(|i| if i == 1 { base.clone() } else { format!("{base}-{i}") }).map(|n| new_instance(way.provider, &n)).find(|n| n.as_ref().map_or(true, |n| !taken(n))).expect("an unused name")?;
+        ui.notify(Notice::Info(&format!("Naming the new account {instance} — `gruntas connect` renames it.")));
         Ok(Picked::Account(Some(instance)))
     }
 

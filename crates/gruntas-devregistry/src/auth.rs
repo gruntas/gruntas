@@ -78,7 +78,7 @@ const PLAN_DATE: &str = "2026-12-19T00:00:00Z";
 
 /// The key self-check. Any bearer token resolves to the workspace the
 /// artifact endpoints derive, so `auth verify` and a push agree.
-pub fn show_key(req: &Req) -> Resp {
+pub fn show_key(app: &App, req: &Req) -> Resp {
     let Some(token) = req.header("Authorization").and_then(bearer) else {
         return unauthorized();
     };
@@ -119,6 +119,14 @@ pub fn show_key(req: &Req) -> Resp {
         body.push(("can_manage_billing", Json::Raw("true".into())));
         body.push(("plan_renews_at", Json::opt(renews)));
         body.push(("plan_ends_at", Json::opt(ends)));
+    }
+    // The person's machine limit and their 30-day set (the clusters spec,
+    // D17, R-CLU-23), by device id; a service key has no person.
+    if !service_key(req) {
+        let s = app.lock();
+        let counted = crate::sync::machines(&s.sync, &person_for(&self::token(req).unwrap_or_default()), s.now()).into_iter().map(|d| Json::str(&d.id)).collect();
+        let limit = machine_limit(req).map_or(Json::Null, |(_, n)| Json::Int(i64::try_from(n).unwrap_or(i64::MAX)));
+        body.push(("machine_limit", Json::map([("limit", limit), ("counted", Json::Arr(counted))])));
     }
     Resp::json(200, &Json::map_of(body.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()))
 }
@@ -164,6 +172,7 @@ pub fn create_cli_authorization(app: &App, req: &Req, site: &str) -> Resp {
         spent: false,
         action,
         machine,
+        device: String::new(),
     };
     let body = Json::map([
         ("slug", Json::str(&auth.slug)),
@@ -187,17 +196,25 @@ pub fn create_cli_authorization(app: &App, req: &Req, site: &str) -> Resp {
 /// The token is taken out under the lock, and put back if the response could
 /// not be written. Best-effort, as it is in Go and in the real registry: a
 /// write handed to the kernel counts as delivered.
-pub fn show_cli_authorization(app: &Arc<App>, slug: &str) -> Resp {
+pub fn show_cli_authorization(app: &Arc<App>, req: &Req, slug: &str) -> Resp {
     let mut s = app.lock();
-    let expired = match s.authorizations.get(slug) {
+    let (expired, bound) = match s.authorizations.get(slug) {
         None => return error(404, "not_found", "No such authorization.", None),
         Some(a) if a.spent => {
             return error(410, "spent", "This authorization's key has already been collected, and no copy was kept.", None);
         }
-        Some(a) => s.authorization_expired(a),
+        Some(a) => (s.authorization_expired(a), (!a.device.is_empty()).then(|| (a.device.clone(), person_for(&a.token)))),
     };
     if expired {
         return error(410, "expired", "This authorization has expired.", None);
+    }
+    // Approved by a listed machine for one device: only a read that device
+    // signs, with the key it is listed under, collects. The slug alone
+    // collects nothing.
+    if let Some((device, person)) = bound
+        && let Err(r) = signed_by_listed(&mut s, req, &device, &person)
+    {
+        return r;
     }
     let a = s.authorizations.get_mut(slug).unwrap();
     let mut body = vec![
@@ -284,4 +301,82 @@ pub fn decide_cli_authorization(app: &App, code: &str, approve: bool) -> Resp {
         DENIED
     };
     Resp::html(200, page(&format!("Login {decision}"), &[], &format!("<p>Login {decision}. Back to your terminal.</p>")))
+}
+
+/// A read signed by `device`, as `person` lists it.
+fn signed_by_listed(s: &mut crate::store::Store, req: &Req, device: &str, person: &str) -> Result<(), Resp> {
+    let (signer, at, signature) = crate::sync::signature_headers(req)?;
+    if signer != device {
+        return Err(error(403, "device_mismatch", &format!("this sign-in was approved for device {device}, not {signer}"), None));
+    }
+    let key = s.sync.people.get(person).and_then(|p| p.device(device)).filter(|d| d.active()).map(|d| d.signing_key).ok_or_else(unauthorized)?;
+    crate::sync::check_signature(&mut s.sync, req, &signer, &at, &signature, &key, b"")
+}
+
+/// The longest an approval may be good for, past the registry's clock:
+/// `enrol::APPROVAL_LIFETIME` and a minute of skew.
+const APPROVAL_HORIZON: i64 = gruntas_client::enrol::APPROVAL_LIFETIME as i64 + 60;
+
+/// POST /v1/cli/authorizations/approval (way A, D15, R-ONB-26): a listed
+/// machine approves another machine's keyless sign-in by its code, for one
+/// device. Refused unless the request is signed by a machine-kind device on
+/// the caller's list; the device it names is listed, active and
+/// machine-kind; and the body's own signature, by the signing device, is
+/// over `enrol::approval_message` with the caller's workspace and an expiry
+/// at most ten minutes away. The key is minted in the approver's
+/// workspace, for the named device alone to collect.
+pub fn approve_cli_authorization(app: &App, req: &mut Req) -> Resp {
+    let mut run = || -> Result<Resp, Resp> {
+        let body = req.read_body(1 << 16).map_err(|_| crate::errors::bad_request())?;
+        let mut s = app.lock();
+        let who = crate::devices::caller_of(&s.sync, req)?;
+        let signer = crate::devices::signed_device(&mut s.sync, req, &who, &body)?;
+        let person = s.sync.people.get(&who.person).ok_or_else(unauthorized)?;
+        let approver = person.device(&signer).ok_or_else(unauthorized)?;
+        if approver.kind != "device" {
+            return Err(error(403, "approver_not_a_machine", "only a machine on your device list approves another machine's sign-in", None));
+        }
+        let v = crate::json::parse(&body).ok_or_else(crate::errors::bad_request)?;
+        let f = v.fields();
+        let text = |name: &str| match f.get_value(name) {
+            Some(crate::json::Value::Str(t)) if !t.is_empty() => Ok(t.clone()),
+            _ => Err(invalid(name, "is required")),
+        };
+        let (code, device, signature) = (text("code")?, text("device")?.to_ascii_lowercase(), text("signature")?);
+        let expires_at: i64 = match f.get_value("expires_at") {
+            Some(crate::json::Value::Num(n)) => n.parse().map_err(|_| invalid("expires_at", "must be Unix seconds"))?,
+            _ => return Err(invalid("expires_at", "must be Unix seconds")),
+        };
+        let listed = person.device(&device).filter(|d| d.active()).ok_or_else(|| error(422, "device_not_listed", "the device to approve is not on your device list", None))?;
+        if listed.kind != "device" {
+            return Err(error(403, "device_not_a_machine", "only a machine-kind device collects a sign-in another machine approved", None));
+        }
+        let now = s.now().as_second();
+        if expires_at <= now || expires_at > now + APPROVAL_HORIZON {
+            return Err(invalid("expires_at", "must be within the next ten minutes"));
+        }
+        let token = token(req).unwrap_or_default();
+        let workspace = workspace_for(&token);
+        let id = gruntas_client::e2e::DeviceId::parse(&device).ok_or_else(|| invalid("device", "is not a device id"))?;
+        let signature = crate::sync::unhex(&signature).ok_or_else(|| invalid("signature", "must be hex"))?;
+        let signing = gruntas_client::e2e::SigningPublic(approver.signing_key);
+        if !gruntas_client::enrol::verify_approval(&signing, &signature, &code, id, &workspace, expires_at as u64) {
+            return Err(error(401, "approval_invalid", &format!("the approval is not device {signer}'s over this code, device, workspace and expiry"), None));
+        }
+        let slug = s.authorizations.values().find(|a| a.code == code).map(|a| a.slug.clone()).ok_or_else(|| error(404, "not_found", "No such authorization.", None))?;
+        if s.authorization_expired(&s.authorizations[&slug]) {
+            return Err(error(410, "expired", "This authorization has expired.", None));
+        }
+        let a = s.authorizations.get_mut(&slug).unwrap();
+        if a.state != PENDING {
+            return Err(error(409, "already_decided", "This authorization was already answered.", None));
+        }
+        a.state = APPROVED;
+        a.token = format!("{}#{}", token_base(&token), &random_token()[..32]);
+        a.key_id = format!("key_{}", &sha256_hex(a.token.as_bytes())[..8]);
+        a.workspace = workspace;
+        a.device = device;
+        Ok(Resp::json(200, &Json::map([("slug", Json::str(&a.slug)), ("state", Json::str(APPROVED))])))
+    };
+    run().unwrap_or_else(|r| r)
 }

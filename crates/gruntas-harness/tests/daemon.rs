@@ -1335,6 +1335,7 @@ fn r_ease_5_a_client_reads_the_pairing_offer_and_an_answer_with_none_waiting_is_
             chain: chain.clone(),
             entries: start.entries.clone(),
             device: id,
+            key: gruntas_client::e2e::DeviceKey::from_secret(&*device.secret_bytes()).unwrap(),
             signing: gruntas_client::e2e::SigningKey::from_secret(&secret).unwrap(),
             keep: None,
         })

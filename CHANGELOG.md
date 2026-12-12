@@ -19,6 +19,431 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.16] - 2026-12-11
+
+**A teammate's code shows on every machine of yours.** When someone you
+invited asks to join, whichever of your machines you're at shows their
+code, not only the one whose server answered.
+
+### Added
+
+- **A teammate's code shows on every one of your machines.** When someone
+  you invited runs `gruntas workspace join`, the machine that opens their
+  code now also sends it to your other machines, sealed to each, and each
+  shows `Dana (dana@acme.com) wants to join Acme — tell them: K7Q2-M9XD`.
+  So you see it at whichever machine you're at, even when the server that
+  answered runs on a headless box. Only your own machines get it, as with
+  a new machine's code.
+
+## [2026.12.15] - 2026-12-11
+
+**A teammate you invite joins with one code.** Once they've signed in,
+setup tells them whom to ask, and when they run `gruntas workspace join`
+your running server shows the code to tell them. Setting up a machine no
+longer asks to share it. `gruntas workspace join` now takes the code only
+when asked or on stdin, never as an argument: see Breaking change.
+
+### Added
+
+- **A teammate you invite asks for their code, and your machine shows it.**
+  Once they've signed in, setup's end screen says `→ Acme: ask Maya for the
+  code their gruntas is showing, then: gruntas workspace join`. When they run
+  it, an admin's running server shows a desktop notification, `Dana
+  (dana@acme.com) wants to join Acme — tell them: K7Q2-M9XD`. Dana types the
+  code when asked, or pipes it in. The pairing is the same as
+  `gruntas workspace invite`'s: the code is made on the admin's machine,
+  works once and lapses in 10 minutes, and the registry can't read it or
+  add anyone. `gruntas workspace invite <email>` still works as before.
+
+### Changed
+
+- **Setting up a machine never asks to share it.** `gruntas server install`
+  no longer asks `Share this machine with Acme?` in a workspace with
+  teammates. The machine stays private until you run
+  `gruntas cluster join default`. Setup's end screen and `gruntas status`
+  say so once.
+
+### Breaking change
+
+- **`gruntas workspace join` no longer takes the code as an argument.** Type
+  it when asked, or pipe it in: `echo K7Q2-M9XD | gruntas workspace join`.
+  An argument stays in your shell history and is visible to other processes.
+  `gruntas workspace join K7Q2-M9XD` is refused and says this. Pick a
+  workspace with `--workspace <id>`, not a second argument.
+
+## [2026.12.14] - 2026-12-11
+
+**Shared machines hold a teammate's task to its own worktree.** On a
+machine you share with your team, a teammate's task can no longer read
+your unpushed commits or files made after it started, or make gruntas run
+a command as you through its git config. Update any machine you share
+before a teammate uses it. Placement also learns your machine limit before
+it sends work to a teammate's machine.
+
+### Added
+
+- **Artifact revisions, not switched on yet.** gruntas.com doesn't sign
+  revision ledgers until a later release pins its ledger key, so until then
+  `gruntas push --revises` is refused `ledger_unconfigured` and `gruntas
+  verify` accepts no production ledger. What arrives with them:
+- `gruntas push FILE --revises <slug|link> [--note "…"]` pushes a file as the
+  next revision of an artifact's chain instead of an unrelated new artifact:
+  `Pushed v3 of chn_… → <link>`. It takes exactly one file and an API key, and
+  refuses more before anything uploads. The revision must name the chain's
+  head; if it names an older one, the refusal is one line that says which
+  revision is the head and to push again with `--revises` set to it. The MCP
+  tool `gruntas_push` gains `revises` and `note`, returns the revision (`n`,
+  `of`, `chain`, `head`), and on a conflict returns the head as fields; its
+  description tells agents to write a one-line note and to revise the head.
+- `gruntas history <artifact>` prints the change ledger of an artifact's
+  revisions (number, hash, time, agent, note, and which were deleted), and the
+  `gruntas_history` MCP tool returns it. `gruntas verify <artifact>` checks that
+  ledger and every revision's bytes against the ledger keys your release pins,
+  and `gruntas verify --file ledger.json` does it offline. It remembers the
+  highest head it has verified for each chain in gruntas's home and refuses a
+  later ledger that is shorter or forks from it. A refused ledger exits 4 with
+  its reason code; an unreachable registry exits 6.
+
+### Fixed
+
+- **Placement now knows your machine limit before it sends work to a
+  teammate's machine.** On a plan with a machine limit, a teammate's shared
+  machine that would go over it is skipped with the reason — `rig is over
+  your 2-machine limit — skipped. More machines: gruntas billing` — and the
+  work goes to your own machines instead, rather than being refused by the
+  registry after it was sent. Machines that already count toward your limit
+  are tried first. The first time work lands on a shared machine that
+  doesn't count yet, gruntas says so: `rig now counts as one of your 2
+  machines for 30 days.` A machine you name with `--on` is still sent the
+  work and refused `sync_machine_limit` if it's over. Needs a registry that
+  reports the limit; an older one leaves placement as before.
+
+### Security
+
+- **A teammate's task can no longer make gruntas run a command as you.**
+  A teammate's task can write its own repository's git config, and gruntas
+  later runs git there outside the sandbox, as you: when it packs the
+  task's result, lists, removes or prunes worktrees, and when the daemon
+  reads a session's branch. A clean filter, `core.fsmonitor`, a hooks path
+  or another command the task put in that config would have run then. Now
+  gruntas reads a teammate's working tree through a git directory of its
+  own, with none of the repository's config, hooks or attributes. Git that
+  only touches refs runs with every command a config could name switched
+  off, and the daemon doesn't read a teammate's session's git state at all.
+  Hooks defined in git config (`hook.<name>.command`, newer git) are now
+  switched off for every git command gruntas runs, as hook scripts already
+  were. A task that points its worktree's `.git` file at a git directory
+  of its own doesn't change this either, and `gruntas worktrees remove`
+  now removes such a worktree instead of failing.
+
+- **A teammate's task on your shared machine can no longer read your
+  unpushed commits.** Its worktree used to share your clone's git objects,
+  so a teammate's agent could read commits you hadn't pushed, and the
+  snapshots of other tasks that ran from the same clone. It now runs in a
+  repository of its own, holding only the task's starting commit with its
+  history as origin has it, the commits the teammate sent, and the task's
+  own state; the repository is deleted with the worktree. Your clone and
+  other tasks' worktrees stay hidden from the task wherever they live, a
+  task that names one of your unpushed commits as its start is refused,
+  and a task's result is read only from a repository it left as it was
+  made. A clone whose git config holds a credential can now host
+  teammates, since the task no longer reads that config; a partial clone
+  can't, and Git LFS files reach a teammate's task as their pointers.
+- **A teammate's task can no longer read files made after it started.**
+  Its sandbox listed what to hide when the task began, so a file you
+  created in your home during the task, or another task's worktree and
+  repository started meanwhile, was readable to it. The sandbox is now an
+  allow list: your whole home, your clone and the worktrees folder are
+  hidden, and the task reads back only its own worktree and repository
+  and, on Claude Code, the toolchains in your home (`~/.cargo/bin`,
+  `~/.rustup`, mise's installs and others, never their credentials), so it
+  can still build and run its code. Claude Code's own file tools are held
+  to the same list, a relative path taken from where its shell is. On Codex, which can't re-open a folder read-only inside
+  a hidden one, toolchains in your home stay hidden, as before; ones
+  installed system-wide work on both.
+
+## [2026.12.13] - 2026-12-10
+
+**Clusters: your team's machines become one pool.** An admin gives you a
+code once; after that, your agents use the machines teammates share when
+yours are busy, on the API keys they chose to share, and `--on
+cluster:default` pins work there. A people list that admin devices sign
+decides who may use a machine, so the registry can't add anyone, and a
+teammate's session stays theirs: the owner sees who used the machine and
+how much, never what.
+
+### Added
+
+- **Join your workspace's people list once, with a code from an admin.** An
+  admin runs `gruntas workspace invite <email>` and gets a code, for example
+  `Tell Dana this code: K7Q2-M9XD (10 minutes). Admins of Acme decide who's
+  on this list.` Dana runs `gruntas workspace join K7Q2-M9XD` on one of their
+  machines. Their other machines then pick the list up without a code.
+  - Admin devices sign the list, and every member's machines check it, so
+    the registry can't add anyone to it.
+  - A wrong or expired code, or a second try with the same code, ends the
+    pairing; ask the admin for a new code.
+  - `gruntas workspace people` lists who is on the list and who has not
+    joined yet. `gruntas workspace admin <person> on|off` lets the owner
+    make or unmake an admin.
+  - The first time an owner's or admin's machine opens the workspace, it
+    starts the list with only themselves on it. Every other existing member
+    joins by a code.
+  - An admin's running machines re-sign the list every 3 days. A machine
+    whose list is more than 7 days old takes no teammate's work.
+  - Agents get `gruntas_invite`, which returns the code. It works only for
+    an admin, in a session someone is attending.
+
+- **Share a machine with your team's cluster.** `gruntas cluster join
+  default` asks which account teammates' tasks use and how many agent slots
+  they may take (half, rounded up, by default), then shares the machine;
+  `gruntas cluster leave default` undoes it at once. Only your own machine
+  or terminal can share it: a registry change alone never adds or removes
+  one. Only API-key and gateway accounts (Bedrock and Vertex included) can
+  be shared — `gruntas connect … --shareable` and `gruntas instance share
+  <name> on|off` mark one, and a subscription login is refused with why,
+  with no override. `gruntas server teammates` sets the cap.
+  `gruntas cluster` lists the clusters you can use and how many machines
+  have room, `gruntas cluster show <cluster>` their machines and owners,
+  and the `gruntas_clusters` MCP tool both. On Business, admins make named
+  clusters (`gruntas cluster create | add-person | remove-person`); on Free
+  and Pro they are refused, and after a downgrade they stay listed, frozen,
+  and say why. `gruntas server install` in a workspace with teammates asks
+  once whether to share, and `gruntas status` reminds you once.
+
+- **Your agents use teammates' shared machines when yours are busy.** Once
+  you've joined a workspace, `gruntas_delegate` (and gruntas's own
+  subagents) place work on your own machines first and, only when every
+  one is busy, on a teammate's machine shared in your repository's
+  workspace, on the API key the owner shared. `--on cluster:default` (or
+  `cluster:<workspace>/<name>`) pins work to a cluster, in `gruntas -p`,
+  `gruntas sessions new` and `gruntas_delegate`'s `host`; a committed
+  `"cluster"` in `.gruntas/config.json` narrows teammates' machines to that
+  cluster. Every placement says where and why — `→ rig (Maya's, default) —
+  your machines are busy` — and every skipped machine says why, what fixes
+  it and who can. A full cluster runs on this machine and says so;
+  `--strict` refuses instead, and `-d` returns at once with how to follow.
+  `gruntas machines` and `gruntas_machines` list teammates' shared machines
+  with their owner, clusters, teammate slots, and whether each is usable.
+  A shared machine tells its teammates what placement needs in an
+  announcement sealed to their devices, never to the registry.
+
+- **A shared machine checks every teammate's request before anything
+  starts.** A teammate's request travels end to end between their device and
+  your machine, signed and sealed between the two, and your machine refuses
+  it, with the reason and who can fix it, unless the teammate is on its
+  pinned, fresh people list and shares a cluster with it, the request comes
+  from a device on their own device list, the machine is accepting and on
+  mains power, one of its shareable accounts serves the task's harness and
+  model, and a teammate slot is free. A registry's word alone admits no one.
+  A teammate reaches only the sessions they started on your machine, at
+  every `steer` setting, and your own devices can't read, steer or take a
+  teammate's session: you see who and how much, never what. When someone
+  leaves the people list or a named cluster, or the registry says their
+  membership ended, your machine starts no new turn of theirs and stops a
+  running one that hasn't finished within 10 minutes, and logs it. A
+  teammate's task runs in the sandbox, fenced to its worktree, with none of
+  your git credentials and gruntas's home hidden; they push from their own
+  machine. A people list your machine can't read or verify counts as lost
+  access too, so if the registry stops answering, a teammate's running turn
+  stops 10 minutes on.
+
+- **A teammate's task now runs on your shared machine, as their session.**
+  An admitted task runs on your shareable account in a fresh worktree of
+  your clone, and its session is published as the teammate's: under the key
+  their device made, so they read it, steer it and collect it, and your own
+  devices and your user key can't open it. It always runs in Claude Code's
+  or Codex's own sandbox, failing closed where that isn't available, with
+  gruntas's home and your git credentials (`.gitconfig`,
+  `.git-credentials`, `.ssh`, git's and `gh`'s config, `.netrc`, the ssh
+  agent) out of its reach. Each running task holds a teammate slot until
+  its turn ends, and the machine announces how many are in use. A removed
+  teammate's running turn is stopped on a timer once 10 minutes have
+  passed, and a restart keeps both when their access ended and which
+  requests were already answered, so it neither restarts the window nor
+  runs a request twice.
+
+- **See what teammates spent on your shared keys.** When teammates' tasks
+  run on a machine you share with a cluster, `gruntas budget` on that machine
+  shows, per teammate and per shared account, how many sessions they ran,
+  the tokens, and the cost priced from models.dev. Your `gruntas machines`
+  shows the same rows under each shared machine. Who and how much, never
+  what: their sessions stay sealed to them.
+
+- **Clusters are tested end to end against a registry that lies.** A new
+  suite runs two people with two machines each against one stand-in
+  registry: invite, join by code, share a machine, delegate with `--on
+  cluster:default` and with no pin, every decline (a subscription-only
+  machine, full teammate slots, the machine limit, a stale people list),
+  and removal stopping a running turn. The same stand-in then tries to add
+  a person, roll back and fork the people list, withhold a removal, and put
+  a machine in a cluster; each is refused, or bounded by the 7-day
+  staleness window. `docs/security/threat-model.md` and `crypto.md` now say
+  what a hostile registry can still do (deny service, hide a member or a
+  machine, delay a removal by up to 7 days) and name clusters' accepted
+  risks, including that a teammate's agent runs on your machine, sandboxed
+  to its worktree, with that machine's tools.
+
+### Changed
+
+- **gruntas is now MIT OR Apache-2.0, at your option.** Everything that was
+  MIT stays MIT: you can keep using it on exactly those terms. Apache-2.0 is a
+  second choice beside it, with an explicit patent grant, for anyone whose
+  legal team prefers it. `LICENSE` is now `LICENSE-MIT` and `LICENSE-APACHE`,
+  and `TRADEMARKS.md` says how the Gruntas name may be used by a fork.
+
+## [2026.12.12] - 2026-12-10
+
+**One install line or one pasted prompt, one browser confirmation, no
+questions.** `gruntas setup` adds the plugin to every harness, keeps the
+server running after logout, connects a model and asks you to sign in last;
+without a terminal it hands an agent the one step for you. Another machine
+joins with `gruntas machines add <host>` over ssh, or with one code typed on
+the new machine, and every join is announced on your other machines.
+
+### Added
+
+- Every machine that joins your account is announced on each of your
+  machines running the server: "studio joined (ssh, by Claude Code in session
+  …). Not you? gruntas machines remove studio", or "(code)" for one added
+  with a code. The machine that added it signs how and by whom into your
+  end-to-end encrypted store, so the registry can't forge it; when that is
+  missing the line says "how unknown". `gruntas status` shows the line until
+  you've seen it there.
+- The README's install section is now the install line, a copy prompt to paste
+  into Claude Code or Codex, "Add a machine" (`gruntas machines add <host>`),
+  and a line on `gruntas setup` being safe to re-run. The plugin blocks and the
+  other ways to install moved to the docs. `prompt.md` and `GEMINI.md` are the
+  same five-line prompt plus one paragraph. CI now holds every first-run path
+  to its budget (links, codes and questions per path, and no wait off a
+  terminal over 90 seconds), with golden transcripts.
+- Setup keeps the server running after you log out, without asking and
+  without sudo. It tries the user service with linger, then a passwordless
+  `sudo -n` for linger, then a detached server with one `@reboot` crontab
+  line, and says which is true: "Server on. It stays on after you log out." or
+  "Server on, but it stops when you log out. Keep it on: sudo loginctl
+  enable-linger <you>". The server's `PATH` now comes from your login shell
+  (plus `~/.local/bin`, Homebrew and the nvm default), so it finds `claude`
+  and `codex` even when started over ssh. `gruntas setup remove` also takes
+  out the crontab line and the detached server.
+- Setup, and bare `gruntas` once setup has run, end on a short screen of your
+  own sessions instead of the command catalog: who is signed in and this
+  machine's name, up to five agents running now across your machines (project,
+  tool, summary, machine, age) or "No agents running yet", anything that needs
+  attention, and the two next commands. `gruntas help` still shows the catalog.
+- `gruntas setup` says where this machine's setup stands and does the steps a
+  terminal asks about today. It exits 0 when ready, 3 while it waits on you,
+  and 1 if it failed, and `--json` prints versioned events (`found`, `state`)
+  a program can read. Bare `gruntas` on a terminal runs it. More of setup
+  moves behind it in the releases that follow.
+- `gruntas setup` adds the gruntas plugin to every harness it finds (Claude
+  Code, Codex and pi) through each one's own CLI, one line per harness: new
+  sessions pick it up, and Codex asks you to approve it once in `/hooks`. A
+  harness that refuses gets a line with the command to run by hand, and setup
+  carries on; `--no-plugins` skips the step. `gruntas setup status` (or
+  `--dry-run`) shows each plugin, the server and the account as current or
+  missing without changing anything, `gruntas setup remove` takes away the
+  plugins setup added, `gruntas upgrade` updates the plugin where it is
+  installed, and `gruntas doctor` has a line per harness for it.
+- The groundwork for adding a machine over your own ssh: a machine already on
+  your device list can now enrol a new one over a channel you trust, with no
+  code to read or type. The new machine proves it holds its new keys, is
+  added to your list first, and then collects its own sign-in key from the
+  registry, which hands it only to that listed machine — no key travels over
+  the connection.
+- **Add a machine over ssh with one command: `gruntas machines add <host>`.**
+  Run it on a machine you already have, naming the new one as ssh does (an
+  alias or `user@host`). It checks the host first (reachable, Linux or macOS,
+  no newer gruntas there), installs this machine's gruntas release into its
+  `~/.local/bin` (its own binaries, or the release download checked against
+  its signature), adds it to your machines and signs it in — no link, no
+  code, no question. Run it again after anything breaks and it finishes the
+  rest; a failure before the machine is added takes back what it installed.
+  ssh never forwards your agent, and off a terminal it refuses a host it has
+  never seen rather than asking. Native Windows hosts are refused (WSL
+  works). `gruntas machines add` with no host still shows a code.
+- **`gruntas machines add <host>` needs you, or an agent you're watching.**
+  Run from a script, or by an agent in a session nobody watches (a headless
+  or scheduled run), it stops before touching anything with "Adding a
+  machine needs you: run gruntas machines add <host> in a terminal, or from a
+  session you're watching." An agent in a Claude Code or Codex session you
+  have open may still run it, and gruntas tells the two apart by the session
+  the plugin registered, not by the agent's word. For anyone but a person at
+  a terminal, ssh refuses a host it has never connected to, with the fix. It
+  can't be started from an MCP tool, the server or another machine.
+- **The plugin's MCP server runs without Node.** The Claude Code, Codex and
+  Gemini plugins start the server through one launcher: `gruntas-mcp` when it
+  is on the PATH, and `npx -y @gruntas/mcp` only when it is not. A machine
+  with gruntas and no Node gets the server's tools.
+- **A new machine's pairing code shows on every machine of yours running the
+  server**, as a desktop notification: `<new machine> (<OS>) wants to join —
+  code <code>`. Your other machines receive it sealed to each of them and
+  signed by the machine that opened the pairing, so the registry can neither
+  read it nor plant one, and no browser ever receives it.
+- Connecting a model asks fewer questions. With one harness installed and not
+  signed in, `gruntas connect` and setup open its own login directly (the
+  pickers stay when there is a real choice), and a new account is named
+  `account` (`account-2`, …) with how to rename it said — no name prompt. Off a terminal, setup says a
+  harness isn't signed in here as a line to act on once (`claude`, `codex`)
+  and still ends ready; it never reads or copies the login.
+
+### Changed
+
+- Setup no longer shows the recovery kit before there is anything to lose.
+  `gruntas machines recovery` still makes one, and the reminder to make it
+  appears only once this machine has synced a session and while you have fewer
+  than two machines.
+- **Setup works locally first and asks you to sign in last — and never
+  blocks an agent.** `gruntas setup` (and bare `gruntas` on a terminal, until
+  setup has once run to its end) first shows what it found on this machine —
+  your harnesses, signed in or not, and how many sessions and projects —
+  before it contacts the gruntas registry, then the server and the model, and
+  only then sign-in. Everything before sign-in works on a machine that never
+  signs in. There is no "use gruntas locally" choice any more, and Ctrl-C
+  only stops; a home that chose it before keeps it until `gruntas login`.
+  Without a terminal, setup prints the one link for you to open and a line
+  telling an agent what to run next, then returns — at once under an agent,
+  after at most 90 seconds otherwise — with exit 3. The link is kept (0600)
+  so every run shows the same one until you confirm it, and an expired one
+  is replaced. A first machine whose registration was cut short is now
+  finished by the next `gruntas setup`, terminal or not.
+- **Errors and hints point at commands you can see.** Where a visible command
+  does the job, no error names a hidden one: `gruntas sync init` and
+  `gruntas sync join` become `gruntas` (on the new machine), `gruntas sync
+  take` becomes `gruntas sessions take`, `gruntas devices` becomes `gruntas
+  machines`, `gruntas host` becomes `gruntas server`, and `gruntas auth login`
+  becomes `gruntas login`. A check in the test suite holds this, and
+  `gruntas sync recover` and `gruntas sync init --start-over` stay, since no
+  visible command does those.
+- **The sign-in question takes one key.** A prompt whose answers are single
+  keys (such as Enter to open the browser at sign-in) answers as soon as the key is pressed, with no Enter. Yes-or-no
+  and typed answers still wait for a line.
+- **A new machine says at once when none of yours is online** to show a code,
+  instead of waiting 40 seconds: `None of your machines is online to show a
+  code. Wake one, or run gruntas on it. Then: gruntas setup`, and it names
+  `gruntas machines add <this host>` for a machine that can reach it.
+- **Adding a machine takes one code and nothing to answer on the old one.**
+  The machine showing the code shows it beside the new machine's name and
+  OS (`studio (Linux) wants to join — code K7QF-9M3X`) and adds it as soon as
+  the code checks — no more `Add …? [Y/n]` for a machine; a browser still
+  asks. If the machine that typed the code isn't the one named, the pairing
+  stops and nothing is added. The new machine says which of yours is showing
+  the code, asks again after a wrong one (up to three codes), and without a
+  terminal `gruntas setup` exits 3 telling an agent to ask you for the code
+  and pipe it in with `gruntas setup --code-stdin` — never as an argument. A
+  machine that was removed from your devices starts over as new without
+  asking when there is no terminal.
+- **The installer gives you the full build whenever a person is behind it, and
+  ends in `gruntas setup`.** Over `ssh box 'curl … | bash'` and from a coding
+  agent's shell (Claude Code, Codex, pi) the install used to pick the lean
+  build, which can only publish. Now a terminal, ssh's variables or a
+  harness's variable mean the full build; CI and containers still get the lean
+  one, and with no sign of a person at all it stays lean. The full build's
+  install finishes by running the installed `gruntas setup` instead of printing a list of commands: the
+  installer exits 1 if setup failed and 0 otherwise, including when setup is
+  waiting on a person. `GRUNTAS_NO_SETUP=1` restores the old ending, and
+  `--dry-run` prints what the installer would do and does none of it.
+
 ## [2026.12.11] - 2026-12-07
 
 **Your sessions, lists and decisions live in one sealed store.** Every

@@ -3,9 +3,11 @@
 //! served by the registry; this is one of its three implementations.
 
 pub mod client;
+pub mod clusters;
 pub mod creds;
 pub mod error;
 pub mod git;
+pub mod heads;
 pub mod home;
 pub mod login;
 pub mod migrate;

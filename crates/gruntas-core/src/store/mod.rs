@@ -30,7 +30,8 @@
 //! multiple of 1 KiB, lists and change-log segments to a power of two, at
 //! least 1 KiB; nothing over 256 KiB sealed (`MAX_SEALED`).
 //!
-//! The answer intent and its retraction are `intent`'s, the head
+//! The answer intent and its retraction are `intent`'s, a machine's
+//! announcement `joined`'s, the head
 //! `head`'s, a session's status `session`'s, and what a decision's effective answer is, given its list
 //! record and the intents for it, `fold`'s.
 //!
@@ -44,6 +45,7 @@ pub mod fold;
 pub mod head;
 pub mod id_key;
 pub mod intent;
+pub mod joined;
 pub mod session;
 
 use crate::device_chain::{Chain, Kind as DeviceKind};
@@ -82,10 +84,13 @@ pub enum Kind {
     Head,
     /// A segment of a daemon's session change log (D21).
     Changes,
+    /// A machine joined the person's device chain (onboarding R-ONB-32,
+    /// `joined`): written once, by the device that signed its add entry.
+    MachineAdded,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 6] = [Kind::Session, Kind::List, Kind::Answer, Kind::Retraction, Kind::Head, Kind::Changes];
+    pub const ALL: [Kind; 7] = [Kind::Session, Kind::List, Kind::Answer, Kind::Retraction, Kind::Head, Kind::Changes, Kind::MachineAdded];
 
     /// The byte the signature and the seal's binding carry.
     pub fn byte(self) -> u8 {
@@ -96,6 +101,7 @@ impl Kind {
             Kind::Head => 4,
             Kind::Changes => 5,
             Kind::Retraction => 6,
+            Kind::MachineAdded => 7,
         }
     }
 
@@ -108,13 +114,15 @@ impl Kind {
             Kind::Head => "head",
             Kind::Changes => "changes",
             Kind::Retraction => "retraction",
+            Kind::MachineAdded => "machine_added",
         }
     }
 
-    /// An answer intent and its retraction are written once (D11): at the
-    /// first version only, and readable under an older generation.
+    /// An answer intent, its retraction and a machine's announcement are
+    /// written once (D11, R-ONB-32): at the first version only, and
+    /// readable under an older generation.
     pub fn write_once(self) -> bool {
-        matches!(self, Kind::Answer | Kind::Retraction)
+        matches!(self, Kind::Answer | Kind::Retraction | Kind::MachineAdded)
     }
 
     /// The size the record of `sealed` bytes is padded to (R-CST-4): a
@@ -122,7 +130,7 @@ impl Kind {
     /// of two from `PAD_UNIT` up for a list or a change-log segment.
     pub fn padded(self, sealed: usize) -> usize {
         match self {
-            Kind::Session | Kind::Answer | Kind::Retraction | Kind::Head => sealed.max(1).div_ceil(PAD_UNIT) * PAD_UNIT,
+            Kind::Session | Kind::Answer | Kind::Retraction | Kind::Head | Kind::MachineAdded => sealed.max(1).div_ceil(PAD_UNIT) * PAD_UNIT,
             Kind::List | Kind::Changes => sealed.max(PAD_UNIT).next_power_of_two(),
         }
     }

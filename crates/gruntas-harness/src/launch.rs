@@ -362,12 +362,120 @@ pub fn hidden(home: &Path, env: &dyn Fn(&str) -> String) -> Vec<PathBuf> {
 /// spelling of an absolute path in a rule). The network rules are left as
 /// they are.
 pub fn claude_sandbox(hidden: &[PathBuf]) -> Value {
-    let paths: Vec<String> = hidden.iter().map(|p| p.display().to_string()).collect();
-    let deny: Vec<String> = paths.iter().map(|p| format!("Read(/{p}/**)")).collect();
+    claude_fence(&Fence::of(hidden.to_vec()))
+}
+
+/// What a fenced session is kept out of (Launcher D3) and, for a
+/// teammate's session, what it still reaches inside that
+/// (`sync::teammates::sandbox`): an allow list, each hidden path held whole
+/// and only `open` and `tools` read back in it, so what is made in a hidden
+/// directory after the session starts — another task's worktree, a file in
+/// the owner's home — is hidden too, as each backend's sandbox looks the
+/// path up when a command touches it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fence {
+    /// Kept out of, each whole, as spelled and as it leads.
+    pub hidden: Vec<PathBuf>,
+    /// The session's own, read back inside `hidden`: its worktree and its
+    /// repository's git directory. Never written but where the session's
+    /// mode writes its project (Codex: see `codex_fence`).
+    pub open: Vec<PathBuf>,
+    /// Those of `open` that are git directories, which Claude's own tools
+    /// read and never write (`writes`).
+    pub gits: Vec<PathBuf>,
+    /// The toolchain in a hidden home, read back read-only where the backend
+    /// can say so (Claude Code); Codex re-opens a hidden path only to
+    /// write it, so on Codex these stay hidden.
+    pub tools: Vec<PathBuf>,
+}
+
+impl Fence {
+    /// The fence of a session kept out of `hidden` and nothing read back.
+    pub fn of(hidden: Vec<PathBuf>) -> Fence {
+        Fence { hidden, ..Fence::default() }
+    }
+
+    /// Whether `path` (absolute) is within the fence for reading: not under
+    /// a hidden path, or under one read back — as it is spelled, and as it
+    /// leads, every link followed, a dangling one to where a write through
+    /// it would land (`permissions::scope::real_path`), with its `..` taken
+    /// as the kernel takes them and as a tool that tidies the path first
+    /// does — so a link inside the worktree leads nowhere it could not go
+    /// itself. One that can't be resolved is out. What Claude Code's own
+    /// file tools are held to (`claude::fence_guard`), which run outside its
+    /// sandbox.
+    pub fn reaches(&self, path: &Path) -> bool {
+        self.within(path, true)
+    }
+
+    /// `reaches`, for writing: the toolchain, read back read-only, is out,
+    /// and so is a git directory read back (its config, attributes and
+    /// `commondir` are what gruntas's own git reads later).
+    pub fn writes(&self, path: &Path) -> bool {
+        let outside_gits = Fence { hidden: self.gits.clone(), ..Fence::default() };
+        self.within(path, false) && outside_gits.within(path, true)
+    }
+
+    fn within(&self, path: &Path, read: bool) -> bool {
+        use gruntas_api::home::lexical;
+        let tidy = lexical(path);
+        let resolved = |p: &Path| crate::permissions::scope::real_path(p, 0).ok().map(|r| lexical(&r));
+        let (Some(real), Some(real_tidy)) = (resolved(path), resolved(&tidy)) else { return false };
+        [real, real_tidy, tidy].iter().all(|p| {
+            let under = |roots: &[PathBuf]| roots.iter().any(|r| p.starts_with(r) || r.canonicalize().is_ok_and(|c| p.starts_with(c)));
+            !under(&self.hidden) || under(&self.open) || (read && under(&self.tools))
+        })
+    }
+}
+
+/// Claude Code's block for `fence` (`claude_sandbox`): every hidden path
+/// unreadable to commands, and what is read back in them readable
+/// (`allowRead`, which wins over `denyRead`); and a `Read` deny rule for
+/// each hidden path nothing is read back in. A rule would win over the
+/// worktree's reads too, so in one something is read back in, each entry
+/// there at launch not on the way to it gets one instead
+/// (Claude Code's own check, which `@` mentions and its file tools meet),
+/// and `claude::fence_guard` holds Claude's tools to what is made later.
+pub fn claude_fence(fence: &Fence) -> Value {
+    let paths: Vec<String> = fence.hidden.iter().map(|p| p.display().to_string()).collect();
+    let back: Vec<PathBuf> = fence.open.iter().chain(&fence.tools).cloned().collect();
+    let mut denied: Vec<PathBuf> = Vec::new();
+    for h in &fence.hidden {
+        match back.iter().any(|b| b.starts_with(h)) {
+            false => denied.push(h.clone()),
+            true => entries_but(h, &back, &mut denied),
+        }
+    }
+    let deny: Vec<String> = denied.iter().map(|p| format!("Read(/{}/**)", p.display())).collect();
+    let mut filesystem = json!({ "denyRead": paths });
+    if !back.is_empty() {
+        filesystem["allowRead"] = json!(back.iter().map(|p| p.display().to_string()).collect::<Vec<_>>());
+    }
     json!({
-        "sandbox": { "enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false, "filesystem": { "denyRead": paths } },
+        "sandbox": { "enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false, "filesystem": filesystem },
         "permissions": { "deny": deny },
     })
+}
+
+/// The names among `vars` a teammate's session's backend never inherits
+/// (`TurnContext::foreign`): what reads as a credential — a token, secret,
+/// password or key, a session of a password manager, a database's address,
+/// git's and ssh's askpass and agent, git's config from the environment,
+/// the desktop's bus, and a cloud's credentials — so a session kept from
+/// the files holding them is kept from their copies in the environment
+/// too. Left: the backend's own login (`ANTHROPIC_*`, `CLAUDE_CODE_*`,
+/// `OPENAI_*`, `CODEX_*`), which it runs on; the key an instance sets for
+/// it comes after.
+pub fn secret_env(vars: impl Iterator<Item = String>) -> Vec<String> {
+    const WORDS: [&str; 8] = ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "API_KEY", "_KEY", "_DSN"];
+    const PREFIXES: [&str; 9] = ["GIT_CONFIG", "GH_", "GITHUB_", "GITLAB_", "AWS_", "AZURE_", "GOOGLE_APPLICATION", "OP_SESSION_", "BW_SESSION"];
+    const NAMES: [&str; 7] = ["GIT_ASKPASS", "SSH_ASKPASS", "SSH_AUTH_SOCK", "NETRC", "KUBECONFIG", "DATABASE_URL", "DBUS_SESSION_BUS_ADDRESS"];
+    const BACKEND: [&str; 4] = ["ANTHROPIC_", "CLAUDE_CODE_", "OPENAI_", "CODEX_"];
+    vars.filter(|k| {
+        let u = k.to_ascii_uppercase();
+        !BACKEND.iter().any(|p| u.starts_with(p)) && (WORDS.iter().any(|w| u.contains(w)) || PREFIXES.iter().any(|p| u.starts_with(p)) || NAMES.contains(&u.as_str()))
+    })
+    .collect()
 }
 
 /// Where Claude Code keeps an organisation's managed settings: each holds
@@ -431,13 +539,68 @@ pub const CODEX_PROFILE: &str = "gruntas";
 /// each of `hidden` `none` — a built-in profile still reads the home (the
 /// spike). Codex 0.171 has no `-P`; `default_permissions` picks the profile.
 pub fn codex_profile(hidden: &[PathBuf], write: bool) -> Vec<String> {
+    codex_fence(&Fence::of(hidden.to_vec()), Path::new("/"), write)
+}
+
+/// Every entry of `dir` neither one of `keep` nor on the way to one, into
+/// `out`; each directory on the way looked into in turn, under the name it
+/// has here where it is a link (`keep` holds that spelling too).
+fn entries_but(dir: &Path, keep: &[PathBuf], out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let p = e.path();
+        if keep.contains(&p) {
+            continue;
+        }
+        match p.is_dir() && keep.iter().any(|k| k.starts_with(&p)) {
+            true => entries_but(&p, keep, out),
+            false => out.push(p),
+        }
+    }
+}
+
+/// `codex_profile` for `fence`, in a session at `cwd`: each hidden path
+/// `none`, and each of `open` read back the one way Codex can — Codex
+/// re-opens a path inside a `none` one only to write it (checked with
+/// 0.175), so each is a path it writes: whole where it holds the project
+/// and the session writes it, else with everything in it at launch held
+/// `read`, so the task reads its repository's config, objects and refs and
+/// changes none of them. What it makes beside them is its own repository's,
+/// read by gruntas only once `teammates::untampered` passes. `tools` stay
+/// hidden here: a toolchain the task could add to is one the owner would
+/// run.
+pub fn codex_fence(fence: &Fence, cwd: &Path, write: bool) -> Vec<String> {
     let project = if write { "write" } else { "read" };
-    let none: String = hidden.iter().map(|p| format!(",{}=\"none\"", toml_string(&p.display().to_string()))).collect();
+    let mut rules: Vec<(String, &str)> = Vec::new();
+    let mut put = |p: &Path, access: &'static str, over: bool| {
+        let key = p.display().to_string();
+        match rules.iter_mut().find(|(k, _)| *k == key) {
+            Some(r) if over => r.1 = access,
+            Some(_) => {}
+            None => rules.push((key, access)),
+        }
+    };
+    for p in &fence.hidden {
+        put(p, "none", true);
+    }
+    // Whether the project is in a path, by where both lead: the path read
+    // back may be spelled through a link the project's is not.
+    let real = |p: &Path| gruntas_api::home::lexical(&gruntas_api::home::leads(p));
+    let project_in = |p: &Path| cwd.starts_with(p) || real(cwd).starts_with(real(p));
+    for p in &fence.open {
+        put(p, "write", true);
+        if !(write && project_in(p)) {
+            for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
+                put(&e.path(), "read", false);
+            }
+        }
+    }
+    let rules: String = rules.iter().map(|(p, a)| format!(",{}=\"{a}\"", toml_string(p))).collect();
     vec![
         "-c".into(),
         format!("default_permissions=\"{CODEX_PROFILE}\""),
         "-c".into(),
-        format!("permissions.{CODEX_PROFILE}.filesystem={{\":root\"=\"read\",\":project_roots\"=\"{project}\"{none}}}"),
+        format!("permissions.{CODEX_PROFILE}.filesystem={{\":root\"=\"read\",\":project_roots\"=\"{project}\"{rules}}}"),
     ]
 }
 

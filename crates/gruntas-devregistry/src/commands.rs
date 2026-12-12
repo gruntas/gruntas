@@ -63,7 +63,57 @@ pub fn send(app: &App, req: &mut Req, target: &str, by: &str) -> Resp {
             return Err(error(409, "command_id_taken", &format!("command {id} was already sent with other bytes — send a new command with a fresh id"), None));
         }
         let seq = s.sync.state.entry(who.person).or_default().advance();
-        let command = HostCommand { sender: by.to_owned(), target, sealed, answer: None, answered_at: None, created_at: now, expires_at: now + LIFETIME, record: None, seq };
+        let command = HostCommand { sender: by.to_owned(), target, sealed, answer: None, answered_at: None, created_at: now, expires_at: now + LIFETIME, record: None, seq, teammate: None };
+        let answer = created(&id, &command);
+        s.sync.host_commands.insert(id, command);
+        drop(s);
+        app.woken.notify_all();
+        Ok(Resp::json(201, &answer))
+    };
+    run().unwrap_or_else(|r| r)
+}
+
+/// POST /v1/workspaces/:ws/devices/:device_id/commands, signed by a
+/// teammate's device (the clusters spec, R-CLU-13): a command sealed to
+/// another member's machine, shaped and answered as a person's own, and
+/// delivered with `workspace` and the sender's `user`. The registry's
+/// policy only: the caller is a member of `ws`, and the target is an
+/// active device of another member's. Whether the target admits anything
+/// is for the target to say (R-CLU-12). The sender reads the answer where
+/// it reads its own commands' answers.
+pub fn send_teammate(app: &App, req: &mut Req, ws: &str, target: &str, by: &str) -> Resp {
+    let mut run = || -> Result<Resp, Resp> {
+        let body = req.read_body(1 << 20).map_err(|_| crate::errors::bad_request())?;
+        let mut s = app.lock();
+        let now = s.now();
+        let who = crate::devices::caller_of(&s.sync, req)?;
+        crate::sync::burst(&mut s.sync, &crate::sync::caller(req), "host_commands", now)?;
+        if crate::invites::role(&mut s.sync, req, ws).is_none() {
+            return Err(crate::errors::not_found());
+        }
+        let target = target.to_ascii_lowercase();
+        let members: Vec<String> = s.sync.workspaces.get(ws).map(|w| w.members.iter().filter_map(|m| m.user.clone()).collect()).unwrap_or_default();
+        let owner = members.iter().find(|p| **p != who.person && s.sync.people.get(*p).and_then(|l| l.device(&target)).is_some_and(|d| d.active())).cloned();
+        let Some(owner) = owner else { return Err(error(404, "no_device", &format!("no device {target} is a teammate's in this workspace"), None)) };
+        let given = command_of(&body)?;
+        let f = given.fields();
+        let id = match f.get_value("id") {
+            Some(Value::Str(id)) if is_uuid(id) => id.to_ascii_lowercase(),
+            _ => return Err(invalid("id", "id must be a UUID")),
+        };
+        let sealed = match f.get_value("sealed") {
+            Some(Value::Str(h)) => blob("sealed", h, None, Some(SEALED_BYTES))?,
+            _ => return Err(invalid("sealed", "must be hex")),
+        };
+        sweep(&mut s.sync, now);
+        if let Some(held) = s.sync.host_commands.get(&id) {
+            if held.sender == by && held.target == target && held.sealed == sealed {
+                return Ok(Resp::json(200, &created(&id, held)));
+            }
+            return Err(error(409, "command_id_taken", &format!("command {id} was already sent with other bytes — send a new command with a fresh id"), None));
+        }
+        let seq = s.sync.state.entry(owner).or_default().advance();
+        let command = HostCommand { sender: by.to_owned(), target, sealed, answer: None, answered_at: None, created_at: now, expires_at: now + LIFETIME, record: None, seq, teammate: Some((ws.to_owned(), who.person)) };
         let answer = created(&id, &command);
         s.sync.host_commands.insert(id, command);
         drop(s);
@@ -80,9 +130,12 @@ pub fn show(app: &App, req: &Req, target: &str, id: &str, by: &str) -> Resp {
         let mut s = app.lock();
         let now = s.now();
         let who = crate::devices::caller_of(&s.sync, req)?;
-        let target = active_target(&s.sync, &who.person, target)?;
-        sweep(&mut s.sync, now);
         let id = id.to_ascii_lowercase();
+        // A teammate's command is to another person's device: its sender
+        // reads the answer all the same (R-CLU-13).
+        let teammates = s.sync.host_commands.get(&id).is_some_and(|c| c.sender == by && c.teammate.is_some());
+        let target = if teammates { target.to_ascii_lowercase() } else { active_target(&s.sync, &who.person, target)? };
+        sweep(&mut s.sync, now);
         let command = s.sync.host_commands.get(&id).filter(|c| c.sender == by && c.target == target).ok_or_else(|| no_command(&id))?;
         let answer = Json::map([
             ("id", Json::str(&id)),
@@ -192,7 +245,11 @@ pub fn waiting(s: &SyncStore, device: &str, now: Timestamp) -> Json {
 /// A command as it is delivered to its target, in a presence refresh or
 /// the state feed.
 pub fn delivered(id: &str, c: &HostCommand) -> Json {
-    Json::map([("id", Json::str(id)), ("from", Json::str(&c.sender)), ("sealed", Json::str(hex(&c.sealed))), ("created_at", Json::str(rfc3339_nano(c.created_at)))])
+    let mut fields = vec![("id", Json::str(id)), ("from", Json::str(&c.sender)), ("sealed", Json::str(hex(&c.sealed))), ("created_at", Json::str(rfc3339_nano(c.created_at)))];
+    if let Some((ws, user)) = &c.teammate {
+        fields.extend([("workspace", Json::str(ws)), ("user", Json::str(user))]);
+    }
+    Json::map_of(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
 /// What the state feed carries `device` past the cursor `since`: the

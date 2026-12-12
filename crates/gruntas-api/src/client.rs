@@ -206,10 +206,32 @@ impl Client {
         self
     }
 
+    /// This client, giving each call up after `within` in all: for a read
+    /// that must not hold a screen up (the end screen's `Running now`).
+    pub fn deadline(mut self, within: Duration) -> Client {
+        self.limits = Limits { global: within, connect: self.limits.connect.min(within), quiet: self.limits.quiet.min(within) };
+        self.agent = agent(&self.base_url, self.limits);
+        self
+    }
+
     /// This client, signing the calls that act as a device with `signer`.
     pub fn signed_by(mut self, signer: Arc<dyn RequestSigner>) -> Client {
         self.signer = Some(signer);
         self
+    }
+
+    /// This client as the holder of a teammate's session (the clusters
+    /// spec, R-CLU-14; `crate::clusters` has the wire contract): the same
+    /// key and device signature, every path under
+    /// `/workspaces/:ws/members/:user`, so a session, its lease, chunks,
+    /// images and transports are `user`'s, never this key's person's. Only
+    /// those calls are served under it.
+    pub fn holder_for(&self, workspace: &str, user: &str) -> Client {
+        let base = format!("{}/workspaces/{}/members/{}", self.base_url, slug_path(workspace), slug_path(user));
+        let mut c = Client::within(&base, &self.token, self.limits);
+        c.signer = self.signer.clone();
+        c.sleep = self.sleep;
+        c
     }
 
     /// `/users/:user_id`, the person this key speaks for: every call about
@@ -226,7 +248,7 @@ impl Client {
         }
         let id = self.verify_key()?.user_id;
         if id.is_empty() {
-            return Err(fail("service_key", "this key names no person, and sync is a person's — sign in with `gruntas auth login`"));
+            return Err(fail("service_key", "this key names no person, and sync is a person's — sign in with `gruntas login`"));
         }
         let _ = self.user.set(id.clone());
         Ok(id)
@@ -249,7 +271,7 @@ impl Client {
 
     /// `keyless`, every call given up after `limit`: for a call its caller
     /// can do without, which must not hold it up.
-    pub(crate) fn keyless_within(&self, limit: Duration) -> Client {
+    pub fn keyless_within(&self, limit: Duration) -> Client {
         Client { sleep: self.sleep, ..Client::within(&self.base_url, "", Limits { global: limit, connect: limit, quiet: self.limits.quiet }) }
     }
 
@@ -291,9 +313,18 @@ impl Client {
         self.get(&format!("/cli/authorizations/{}", slug_path(slug)))
     }
 
-    /// Declares, uploads and finalizes one file.
+    /// `read_cli_authorization` in one attempt, for a caller that paces its
+    /// own polling (`LoginPoll`) and must not be held past its own deadline
+    /// by retries.
+    pub fn read_cli_authorization_once(&self, slug: &str) -> Result<CliAuthorization, Error> {
+        Ok(self.call("GET", &format!("/cli/authorizations/{}", slug_path(slug)), None, 1, None)?.0)
+    }
+
+    /// Declares, uploads and finalizes one file. A spec that `revises` an
+    /// artifact appends to its chain, and every refusal of that comes back as
+    /// one plain line (`revision_refusal`).
     pub fn push(&self, spec: &Spec) -> Result<Artifact, Error> {
-        let mut prepared = self.prepare_artifact(spec)?;
+        let mut prepared = self.prepare_artifact(spec).map_err(|e| self.revision_refusal(e, spec))?;
         // Checked before the bytes move — the only moment it can be. A registry
         // that ignored the field would publish what the caller asked to keep in.
         if !spec.visibility.is_empty() && prepared.visibility != spec.visibility {
@@ -308,9 +339,65 @@ impl Client {
             ));
         }
         self.put_bytes(&mut prepared, spec)?;
-        let mut done = self.finalize_artifact(&prepared.slug)?;
+        let mut done = self.finalize_artifact(&prepared.slug).map_err(|e| self.revision_refusal(e, spec))?;
+        // A registry that predates revisions ignores `revises` and makes an
+        // unrelated artifact; saying so beats a "Pushed v2" that is not true.
+        if !spec.revises.is_empty() && done.revision.is_none() {
+            return Err(fail(
+                "revision_not_applied",
+                format!(
+                    "this registry did not put {} in {}'s chain — it made a separate artifact, so the link is not a revision. Check GRUNTAS_API_URL points at a registry that supports revisions",
+                    done.slug, spec.revises
+                ),
+            ));
+        }
         done.claim_token = prepared.claim_token;
         Ok(done)
+    }
+
+    /// A refusal of a revision, turned into the one line that says what to do
+    /// next. A conflict names the head both in that line and as `head` (slug,
+    /// n) and `chain`, for a caller that reads fields rather than prose.
+    fn revision_refusal(&self, mut e: Error, spec: &Spec) -> Error {
+        if spec.revises.is_empty() {
+            return e;
+        }
+        let target = &spec.revises;
+        let fix = match e.code().as_str() {
+            "revision_conflict" => {
+                let details = e.body.get("details").cloned().unwrap_or(Value::Null);
+                let head = details["head"]["slug"].as_str().unwrap_or_default().to_string();
+                // The line tells the caller what to type next, so a head that is not
+                // a slug is not repeated: the registry's refusal stands as it came.
+                if !head.starts_with("art_") || head.len() > 64 || !head.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+                    return e;
+                }
+                let n = details["head"]["n"].as_i64().unwrap_or(0);
+                // Which revision the caller named is a read away; the line is
+                // still true without it.
+                let named = match self.show_artifact(target).ok().and_then(|a| a.revision) {
+                    Some(r) => format!("Revising {target} failed: it is v{} and the head", r.n),
+                    None => format!("Revising {target} failed: it is not the head, and the head"),
+                };
+                let at = if n > 0 { format!(" (v{n})") } else { String::new() };
+                e.body.insert("head".into(), json!({ "slug": head, "n": n }));
+                if let Some(chain) = details.get("chain") {
+                    e.body.insert("chain".into(), chain.clone());
+                }
+                format!("{named} is {head}{at}. Look at it, then push with --revises {head}")
+            }
+            "revision_forbidden" => format!("Only an API key of the workspace that owns {target} can revise it, check the key matches the workspace it was pushed to"),
+            "revision_needs_claim" => format!("Claim {target} first, then revise it: it was pushed without a key, so run `gruntas claim {target} <token>`"),
+            "revision_visibility" => "A revision takes its chain's visibility, so leave --private out or change the whole chain's".into(),
+            "revision_limit" => "That chain holds as many revisions as one may (1,000), push without --revises to start a new chain".into(),
+            "not_found" => format!("No artifact {target} that this key can revise, check the slug and that the key matches the workspace it was pushed to"),
+            _ => return e,
+        };
+        e.body.remove("message");
+        e.body.remove("details");
+        e.body.insert("fix".into(), json!(fix));
+        e.body.insert("retryable".into(), json!(false));
+        e
     }
 
     /// Records the artifact and returns the presigned upload, under an
@@ -337,6 +424,12 @@ impl Client {
 
     pub fn show_artifact(&self, slug: &str) -> Result<Artifact, Error> {
         self.get(&format!("/artifacts/{}", slug_path(slug)))
+    }
+
+    /// The chain's ledger as the registry serves it (R-REV-15), as received:
+    /// the verifier reads it, and `gruntas history --json` prints it.
+    pub fn revisions(&self, slug: &str) -> Result<Value, Error> {
+        self.get(&format!("/artifacts/{}/revisions", slug_path(slug)))
     }
 
     pub fn list_artifacts(&self, before: &str, limit: i64) -> Result<Page, Error> {
@@ -433,7 +526,7 @@ impl Client {
 
     pub(crate) fn device_signer(&self) -> Result<&dyn RequestSigner, Error> {
         self.signer.as_deref().ok_or_else(|| {
-            fail("device_signature_missing", "this call acts as this machine's device and needs its signing key — set sync up on this machine first: `gruntas sync init`, `gruntas sync join` or `gruntas sync recover`")
+            fail("device_signature_missing", "this call acts as this machine's device and needs its signing key — set sync up on this machine first by running `gruntas` here (or `gruntas sync recover`)")
         })
     }
 
@@ -478,6 +571,7 @@ impl Client {
     ) -> Result<(u16, Vec<u8>), Error> {
         let payload = body.map(|b| serde_json::to_vec(&b).expect("request body serializes"));
         let mut last = None;
+        let started = std::time::Instant::now();
         for attempt in 1..=attempts {
             match self.once(method, url, payload.as_deref(), idempotency.as_deref(), signer) {
                 Ok(success) => return Ok(success),
@@ -496,10 +590,13 @@ impl Client {
                 }
                 Err(e) if attempts == 1 && method != "GET" && e.body.contains_key("stalled") => return Err(sent_once(e)),
                 Err(e) => {
-                    if !e.retryable() || attempt == attempts {
+                    // A pause that would end past the client's overall
+                    // limit is not taken: the limit holds the whole call.
+                    let pause = backoff(&e, attempt);
+                    if !e.retryable() || attempt == attempts || started.elapsed() + pause > self.limits.global {
                         return Err(e);
                     }
-                    (self.sleep)(backoff(&e, attempt));
+                    (self.sleep)(pause);
                     last = Some(e);
                 }
             }
@@ -1020,18 +1117,18 @@ fn fix_for(code: &str, status: u16) -> String {
         "chunk_exists" => "this session already has that chunk, and its log is append-only — list the session's chunks and continue from the last ready index + 1, chained onto that chunk",
         "chunk_limit_reached" => "this session's log holds as many chunks as one may — start a new session",
         "session_limit_reached" => "this workspace holds as many synced sessions as one may — report it if you need more",
-        "approval_expired" => "the new device's request lapsed before it was approved — run `gruntas sync join` on it again",
-        "already_approved" => "this device has already been approved — run `gruntas sync join` on it to collect its key, if it has not",
+        "approval_expired" => "the new device's request lapsed before it was approved — run `gruntas` on the new machine again",
+        "already_approved" => "this device has already been approved — run `gruntas` on it to collect its key, if it has not",
         // Registering the same device key again is refused until the owner
         // resets sync, which clears the slate for every device it revoked;
         // `recover` alone keeps the revoked key and cannot help.
-        "device_revoked" => "this device was revoked or removed from your device list — pair it again with `gruntas sync join` from a device on the list",
+        "device_revoked" => "this device was revoked or removed from your device list — pair it again by running `gruntas` on it, then `gruntas machines add` on a device on the list",
         "lease_held" => "another device holds this session's lease — send it commands through that device, or wait for the lease to lapse",
         "lease_stale" => "this device does not hold the session's lease — another device took it, it lapsed, or the token is not the holder's; acquire it again before writing",
-        "key_has_no_device" => "this key speaks for no device yet — set sync up on this machine first: `gruntas sync init`, `gruntas sync join` or `gruntas sync recover`",
+        "key_has_no_device" => "this key speaks for no device yet — set sync up on this machine first by running `gruntas` here (or `gruntas sync recover`)",
         "signature_stale" => "the request was signed more than 5 minutes from the registry's clock — check this machine's clock",
         "too_many_requests" => "the registry is limiting these calls for a moment — wait out its Retry-After (about a minute) and try again",
-        "device_mismatch" => "the request is signed by a device other than the one it names or the one this key speaks for — a device acts only for itself: use this machine's own key (unset a GRUNTAS_TOKEN copied from another machine, or run `gruntas auth login` here)",
+        "device_mismatch" => "the request is signed by a device other than the one it names or the one this key speaks for — a device acts only for itself: use this machine's own key (unset a GRUNTAS_TOKEN copied from another machine, or run `gruntas login` here)",
         "method_not_allowed" => {
             "the registry does not answer that HTTP method — read the Allow header on this response, if it carries one, for the methods it does"
         }

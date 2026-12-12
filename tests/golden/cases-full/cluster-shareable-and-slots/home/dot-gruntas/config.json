@@ -1,0 +1,1 @@
+{"instances": {"work-api": {"kind": "anthropic-api", "apiKeyEnv": "WORK_KEY"}}, "subagents": {"maxHost": 4}}

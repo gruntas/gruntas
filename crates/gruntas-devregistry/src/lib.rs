@@ -22,6 +22,7 @@
 mod artifacts;
 mod auth;
 mod chat;
+mod clusters;
 mod commands;
 mod conn;
 mod devices;
@@ -32,9 +33,12 @@ mod image;
 mod json;
 mod moves;
 mod page;
+mod pairing_codes;
 mod pairing_requests;
 mod pairings;
+mod invites;
 mod records;
+mod revisions;
 mod rings;
 mod runs;
 mod state;
@@ -148,7 +152,8 @@ pub fn serve(listener: TcpListener, config: Config) -> io::Error {
 
 fn respond(app: &Arc<App>, rq: &conn::Head, body: &mut dyn Read) -> conn::Answer {
     let mut target = rq.target.clone();
-    let headers = rq.headers.clone();
+    // `sync::HOLDER` is set only by the holder's route, never by a caller.
+    let headers: Vec<(String, String)> = rq.headers.iter().filter(|(k, _)| !k.eq_ignore_ascii_case(sync::HOLDER)).cloned().collect();
     let mut host = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("Host")).map(|h| h.1.clone()).unwrap_or_default();
     // An absolute-form target names the host itself, and Go prefers it.
     if let Some(rest) = target.strip_prefix("http://").or_else(|| target.strip_prefix("https://")) {
@@ -158,11 +163,54 @@ fn respond(app: &Arc<App>, rq: &conn::Head, body: &mut dyn Read) -> conn::Answer
     }
     let (path, query) = target.split_once('?').map_or((target.clone(), String::new()), |(p, q)| (p.into(), q.into()));
     let mut req = Req { method: rq.method.clone(), path, query, headers, host, remote: rq.remote.ip().to_string(), body };
+    // Where a holder's writes for this key's person land (`sync::hold_for`).
+    if let Some(token) = auth::token(&req).filter(|t| !t.is_empty()) {
+        app.lock().sync.homes.insert(store::person_for(&token), store::workspace_for(&token));
+    }
     let resp = route(app, &mut req);
     conn::Answer { status: resp.status, headers: resp.headers, body: resp.body, undo: resp.undo }
 }
 
 /// The origin baked into links: `--site` when given, else the request's host.
+/// `/v1/workspaces/:ws/members/:user/…`: the calls a shared machine makes
+/// as the holder of `user`'s session (`gruntas_api::clusters`), each the
+/// person's own call, run once `sync::hold_for` has let the caller hold for
+/// `user` in `ws`. Anything else under it is no endpoint.
+pub(crate) fn holder_route(a: &App, req: &mut Req, m: &str, ws: &str, user: &str, rest: &[&str]) -> Resp {
+    let get = m == "GET" || m == "HEAD";
+    let site = site(req, &a.site);
+    let known = matches!(
+        (m, rest),
+        (_, ["sessions", _]) | (_, ["sessions", _, "lease"] | ["sessions", _, "chunks"] | ["sessions", _, "images"] | ["sessions", _, "transports"]) | (_, ["sessions", _, "chunks" | "images", _, "finalization"]) | (_, ["transports", _, "finalization"]) | (_, ["transports", _])
+    );
+    if !known {
+        return no_such_endpoint();
+    }
+    if let Err(r) = sync::hold_for(a, req, ws, user).and_then(|()| match rest {
+        ["sessions", id, ..] => sync::hosted_by_caller(a, req, id),
+        _ => Ok(()),
+    }) {
+        return r;
+    }
+    match (m, rest) {
+        (_, ["sessions", id]) if get => sync::signed(a, req, |a, req, _| sync::show_session(a, req, id)),
+        ("PUT" | "PATCH", ["sessions", id]) => sync::signed(a, req, |a, req, by| sync::put_session(a, req, id, by)),
+        ("POST", ["sessions", id, "lease"]) => sync::signed(a, req, |a, req, by| sync::acquire_lease(a, req, id, by)),
+        ("PUT" | "PATCH", ["sessions", id, "lease"]) => sync::signed(a, req, |a, req, by| sync::renew_lease(a, req, id, by)),
+        ("DELETE", ["sessions", id, "lease"]) => sync::signed(a, req, |a, req, by| sync::release_lease(a, req, id, by)),
+        ("POST", ["sessions", id, "chunks"]) => sync::signed(a, req, |a, req, by| sync::declare_chunk(a, req, id, &site, by)),
+        (_, ["sessions", id, "chunks"]) if get => sync::signed(a, req, |a, req, _| sync::list_chunks(a, req, id, &site)),
+        ("PUT" | "PATCH", ["sessions", id, "chunks", index, "finalization"]) => sync::signed(a, req, |a, req, by| sync::finalize_chunk(a, req, id, index, by)),
+        ("POST", ["sessions", id, "images"]) => sync::signed(a, req, |a, req, by| sync::declare_image(a, req, id, &site, by)),
+        ("PUT" | "PATCH", ["sessions", id, "images", name, "finalization"]) => sync::signed(a, req, |a, req, by| sync::finalize_image(a, req, id, name, by)),
+        ("POST", ["sessions", id, "transports"]) => sync::signed(a, req, |a, req, by| sync::declare_transport(a, req, id, &site, by)),
+        ("PUT" | "PATCH", ["transports", slug, "finalization"]) => sync::signed(a, req, |a, req, by| sync::finalize_transport(a, req, slug, by)),
+        // The job a teammate's task carries, which their device stored.
+        (_, ["transports", slug]) if get => sync::signed(a, req, |a, req, by| sync::show_transport(a, req, slug, &site, by)),
+        _ => no_such_endpoint(),
+    }
+}
+
 fn site(req: &Req, over: &str) -> String {
     if over.is_empty() { format!("http://{}", req.host) } else { over.trim_end_matches('/').to_owned() }
 }
@@ -208,13 +256,16 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
         ("DELETE", ["v1", "artifacts", slug]) => artifacts::destroy(a, req, slug),
         ("POST", ["v1", "artifacts", slug, "upload"]) => uploads::presign(a, req, slug),
         ("PUT" | "PATCH", ["v1", "artifacts", slug, "finalization"]) => artifacts::finalize(a, req, slug),
+        // Artifact revisions: the chain's ledger, a restore, and the ledger
+        // keys, keyless as the registry's are (`revisions.rs`).
+        (_, ["v1", "artifacts", _, "revisions" | "restorations"] | ["v1", "ledger_keys"]) => revisions::route(a, req, &m, &segs[1..]),
         ("POST", ["v1", "artifacts", slug, "claim"]) => moves::claim(a, req, slug),
         ("PUT" | "PATCH", ["v1", "artifacts", slug, "run"]) => moves::attach_run(a, req, slug),
         ("PUT" | "PATCH", ["v1", "artifacts", slug, "visibility"]) => {
             let site = site(req, &a.site);
             moves::update_visibility(a, req, slug, &site)
         }
-        (_, ["v1", "key"]) if get => auth::show_key(req),
+        (_, ["v1", "key"]) if get => auth::show_key(a, req),
         ("PUT" | "PATCH", ["v1", "key", "device"]) => devices::claim(a, req),
         // The device's sealed announcement to the person's others (R-HOST-3),
         // signed by it.
@@ -236,7 +287,8 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
             let site = site(req, "");
             auth::create_cli_authorization(a, req, &site)
         }
-        (_, ["v1", "cli", "authorizations", slug]) if get => auth::show_cli_authorization(app, slug),
+        ("POST", ["v1", "cli", "authorizations", "approval"]) => auth::approve_cli_authorization(a, req),
+        (_, ["v1", "cli", "authorizations", slug]) if get => auth::show_cli_authorization(app, req, slug),
         (_, ["_approve", "cli", "authorizations", "new"]) if get => auth::cli_authorization_page(a, req),
         ("POST", ["_approve", "cli", "authorizations", code, "approval"]) => auth::decide_cli_authorization(a, code, true),
         ("POST", ["_approve", "cli", "authorizations", code, "denial"]) => auth::decide_cli_authorization(a, code, false),
@@ -250,6 +302,12 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
         // for any key. Its device listing has no route left at all.
         ("POST", ["v1", "devices"]) | (_, ["v1", "device_approvals", ..]) => auth::require_key(req).map_or_else(|r| r, |_| sync::sync_reset()),
         (_, ["v1", "users", user, rest @ ..]) => users_route(a, req, &m, user, rest),
+        // A workspace's people list and cluster records (the clusters
+        // spec, R-CLU-26), signed by a device: `clusters.rs`.
+        (_, ["v1", "workspaces", ws, rest @ ..]) => clusters::route(a, req, &m, ws, rest),
+        // A workspace invite's pairing, on either side (`invites.rs`).
+        (_, ["v1", "invite_pairings", rest @ ..]) => invites::route(a, req, &m, rest),
+        (_, ["v1", "workspace_invitations"]) => invites::invitations_route(a, req, &m),
         // The Mini App's side of a pairing `gruntas telegram` opened, under
         // the pairing session's id alone (the Telegram spec, D6): a stand-in
         // for the registry train's route.
@@ -294,7 +352,7 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
             sync::signed(a, req, |a, req, by| sync::show_transport(a, req, slug, &site, by))
         }
         ("DELETE", ["v1", "transports", slug]) => sync::signed(a, req, |a, req, by| sync::spend_transport(a, req, slug, by)),
-        (_, ["_settings" | "_presences" | "_host_commands" | "_status_layer" | "_state_store" | "_pushes" | "_rings" | "_chat", ..]) => stand_in_route(a, req, &m, &segs),
+        (_, ["_settings" | "_presences" | "_host_commands" | "_status_layer" | "_state_store" | "_people_list" | "_pushes" | "_rings" | "_chat" | "_pairing_codes", ..]) => stand_in_route(a, req, &m, &segs),
         (_, ["a", slug]) if get => page::artifact_page(a, req, slug),
         _ => no_such_endpoint(),
     }
@@ -318,6 +376,12 @@ fn stand_in_route(a: &App, req: &mut Req, m: &str, segs: &[&str]) -> Resp {
         (_, ["_pushes"]) if get => state::pushes_seen(a),
         // The store misbehaving on purpose (central state CS10).
         ("POST", ["_state_store", "hostile"]) => state::hostile(a, req),
+        ("POST", ["_people_list", "inject"]) => clusters::inject(a, req),
+        ("POST", ["_people_list", "cut_device_list"]) => clusters::cut_device_list(a, req),
+        // The pairing codes held, and one planted as a hostile registry would
+        // (the onboarding spec, R-ONB-14).
+        (_, ["_pairing_codes"]) if get => pairing_codes::seen(a),
+        ("POST", ["_pairing_codes", device]) => pairing_codes::plant(a, req, device),
         // The rings kept (the Telegram spec, D7).
         (_, ["_rings"]) if get => rings::seen(a),
         // The chat as the test plays the person (`chat.rs`).
@@ -378,6 +442,8 @@ fn users_route(a: &App, req: &mut Req, m: &str, user: &str, rest: &[&str]) -> Re
         // A new machine's ask of the person's hosts to open a pairing, and its poll.
         ("POST", ["pairing_request"]) => pairing_requests::create(a, req),
         (_, ["pairing_request"]) if get => pairing_requests::show(a, req),
+        // The opener's sealed code for the person's other machines (R-ONB-14).
+        ("POST", ["pairing", "codes"]) => pairing_codes::relay(a, req),
         ("POST", ["pairing"]) => pairings::open(a, req),
         (_, ["pairing"]) if get => pairings::read(a, req),
         ("DELETE", ["pairing"]) => pairings::destroy(a, req, &pairings::latest(a, req)),
@@ -399,7 +465,7 @@ fn users_route(a: &App, req: &mut Req, m: &str, user: &str, rest: &[&str]) -> Re
 /// Not `not_found`: an unknown slug and an unknown path are different mistakes,
 /// and telling them apart keeps someone from hunting a typo in a slug when the
 /// base URL is wrong.
-fn no_such_endpoint() -> Resp {
+pub(crate) fn no_such_endpoint() -> Resp {
     errors::error(
         404,
         "no_such_endpoint",

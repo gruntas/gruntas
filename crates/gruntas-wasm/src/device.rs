@@ -344,7 +344,7 @@ struct Loaded {
 
 enum Pairing {
     Started { b: Box<PairB>, me: NewDevice, a: DeviceId },
-    Confirmed { r: AwaitReply, me: NewDevice, a: DeviceId },
+    Confirmed { r: Box<AwaitReply>, me: NewDevice, a: DeviceId },
 }
 
 /// This browser's approval key put into the person's `approvalKeys` record
@@ -507,7 +507,7 @@ impl Browser {
     pub fn pair_receive_spake(&mut self, msg: &[u8]) -> Result<Vec<u8>, String> {
         let Some(Pairing::Started { b, me, a }) = self.pairing.take() else { return Err("no pairing is waiting for that message".into()) };
         let (r, confirm) = (*b).receive_spake(msg).map_err(|e| e.0)?;
-        self.pairing = Some(Pairing::Confirmed { r, me, a });
+        self.pairing = Some(Pairing::Confirmed { r: Box::new(r), me, a });
         Ok(confirm)
     }
 

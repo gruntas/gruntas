@@ -173,13 +173,8 @@ fn r_e2e_3_a_device_added_by_its_code_holds_the_user_key_and_a_pin_of_the_chain(
     let a = wait(a, Duration::from_secs(30));
     let said = rest(&a_err);
     assert!(a.status.success(), "{}\n{said}", String::from_utf8_lossy(&a.stdout));
-    // The OS is this machine's own, as the new device names it.
-    let os = match std::env::consts::OS {
-        "macos" => "macOS",
-        "linux" => "Linux",
-        other => other,
-    };
-    assert!(said.contains(&format!("Add 'desktop' ({os}) to your devices? [Y/n]")), "{said}");
+    // A machine is asked nothing: the code was the consent (D5).
+    assert!(!said.contains("to your devices?"), "{said}");
 
     let store = keys(&desktop);
     assert_eq!(*store.user_keys().unwrap().unwrap().newest(), key, "the desktop holds the laptop's user key");
@@ -595,7 +590,7 @@ fn r_ease_5_a_removed_machine_is_offered_a_start_over_and_its_old_keys_move_asid
     let nobody = join_as(&desktop, &api, "krowk_sk_pairing#desktop-again", "");
     let said = format!("{}{}", String::from_utf8_lossy(&nobody.stdout), String::from_utf8_lossy(&nobody.stderr));
     assert!(!nobody.status.success() && said.contains("This machine was removed from your devices. Start it over as a new machine? [Y/n] y"), "{said}");
-    assert!(said.contains("None of your machines is online to show a code. Run gruntas machines add on one of them."), "{said}");
+    assert!(said.contains("None of your machines is online to show a code. Wake one, or run gruntas on it. Then: gruntas setup") && said.contains("gruntas machines add "), "{said}");
     let aside: Vec<_> = std::fs::read_dir(desktop.join(".gruntas")).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.contains(".removed-")).collect();
     assert_eq!(aside.len(), 2, "the device and signing keys, renamed: {aside:?}");
     let fresh = keys(&desktop).device().unwrap().unwrap().id();
@@ -629,7 +624,8 @@ fn r_ease_5_a_new_machine_asks_and_the_hosts_code_joins_it() {
     // The laptop's host: its keys and list as the daemon reads them, its
     // presence refreshed, each request handed to its introductions.
     let store = keys(&laptop);
-    let (device, signing_secret) = (store.device().unwrap().unwrap().id(), store.signing_key().unwrap().secret_bytes().to_vec());
+    let device_key = store.device().unwrap().unwrap();
+    let (device, signing_secret) = (device_key.id(), store.signing_key().unwrap().secret_bytes().to_vec());
     let signing = move || gruntas_client::e2e::SigningKey::from_secret(&signing_secret).unwrap();
     let (entries, user, chain) = (chain_entries(&api), store.user_keys().unwrap().unwrap().newest().clone(), served(&api));
     let host_api = api.clone();
@@ -642,6 +638,7 @@ fn r_ease_5_a_new_machine_asks_and_the_hosts_code_joins_it() {
                 chain: chain.clone(),
                 entries: entries.clone(),
                 device,
+                key: gruntas_client::e2e::DeviceKey::from_secret(&*device_key.secret_bytes()).unwrap(),
                 signing: make_signing(),
                 keep: None,
             })
@@ -676,24 +673,13 @@ fn r_ease_5_a_new_machine_asks_and_the_hosts_code_joins_it() {
         }
     };
     b.stdin.take().unwrap().write_all(format!("{code}\nn\n").as_bytes()).unwrap();
-    let asked = {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            if let Some(o) = host.offer().filter(|o| o.stage == OfferStage::Confirm) {
-                break o;
-            }
-            assert!(Instant::now() < deadline, "the host asked nothing: {}", rest(&b_err));
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    };
-    assert_eq!(asked.name, "desktop");
-    assert!(host.answer(&asked.pairing, true));
+    // The code was the consent: the host adds the desktop asking nothing.
     let b = wait(b, Duration::from_secs(60));
     stop.store(true, Ordering::SeqCst);
     let _ = refresher.join();
     let said = format!("{}{}", String::from_utf8_lossy(&b.stdout), rest(&b_err));
     assert!(b.status.success(), "{said}");
-    assert!(said.contains("Asking your other machines to show a code") && said.contains("Type the code shown on your other machine: ____-____") && said.contains("Waiting for laptop…"), "{said}");
+    assert!(said.contains("Asking your other machines to show a code") && said.contains("→ laptop is showing a code for this machine. Look for its notification, or run gruntas machines there.") && said.contains("Waiting for laptop…"), "{said}");
     assert!(said.contains("Joined as 'desktop'"), "{said}");
     assert!(served(&api).devices().iter().any(|d| d.name == "desktop"));
     let _ = std::fs::remove_dir_all(&r);

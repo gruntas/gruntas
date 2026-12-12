@@ -64,8 +64,16 @@ impl PairingRequest {
     }
 }
 
-fn serialize(r: &PairingRequest, now: Timestamp) -> Json {
+/// Whether any of the person's machine-kind devices was seen within the
+/// presence window: a presence of its own that has not lapsed (R-ONB-15).
+/// A browser, the recovery device or a removed device never counts.
+fn machines_online(s: &SyncStore, person: &str, now: Timestamp) -> bool {
+    s.people.get(person).is_some_and(|p| p.devices.iter().any(|d| d.kind == "device" && d.active() && s.presences.get(&d.id).is_some_and(|seen| seen.expires_at > now)))
+}
+
+fn serialize(r: &PairingRequest, s: &SyncStore, now: Timestamp) -> Json {
     Json::map([
+        ("machines_online", Json::Raw(machines_online(s, &r.person, now).to_string())),
         ("id", Json::str(&r.slug)),
         ("state", Json::str(r.state(now))),
         ("name", Json::str(&r.name)),
@@ -165,7 +173,7 @@ pub fn create(app: &App, req: &mut Req) -> Resp {
         let opened = s.sync.pairings.values().any(|p| p.person == who.person && p.live_at(now));
         s.sync.seq += 1;
         let r = PairingRequest { slug: generate_slug("prq"), person: who.person.clone(), key: who.key, name, os, created_at: now, expires_at: now + LIFETIME, opened, order: s.sync.seq };
-        let resp = Resp::json(201, &Json::map([("pairing_request", serialize(&r, now))]));
+        let resp = Resp::json(201, &Json::map([("pairing_request", serialize(&r, &s.sync, now))]));
         s.sync.pairing_requests.insert(r.slug.clone(), r);
         Ok(resp)
     };
@@ -180,7 +188,7 @@ pub fn show(app: &App, req: &Req) -> Resp {
         let who = caller_of(&s.sync, req)?;
         let latest = s.sync.pairing_requests.values().filter(|r| r.person == who.person && r.key == who.key).max_by_key(|r| r.order);
         match latest {
-            Some(r) => Ok(Resp::json(200, &Json::map([("pairing_request", serialize(r, now))]))),
+            Some(r) => Ok(Resp::json(200, &Json::map([("pairing_request", serialize(r, &s.sync, now))]))),
             None => Err(error(404, "no_pairing_request", "this machine has asked for no pairing", None)),
         }
     };

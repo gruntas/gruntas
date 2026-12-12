@@ -11,6 +11,10 @@ pub struct Flags {
     pub run: String,
     pub before: String,
     pub limit: i64,
+    pub revises: String,
+    /// `--revises` was typed, even if blank: a blank slug is a refusal, not a plain push.
+    pub revises_given: bool,
+    pub note: String,
     pub pull_request: String,
     pub links: Vec<Link>,
     pub references: Vec<String>,
@@ -35,6 +39,8 @@ pub struct Flags {
     pub help: bool,
     pub version: bool,
     pub from: String,
+    /// `gruntas verify --file`: a saved ledger export to verify offline.
+    pub file: String,
     pub dry_run: bool,
     pub yes: bool,
     pub no_network: bool,
@@ -78,6 +84,16 @@ pub struct Flags {
     /// `-p`: run the turn in the host daemon.
     #[cfg(feature = "harness")]
     pub daemon: bool,
+    /// `-p --on cluster:…`: refuse when the cluster is full rather than
+    /// run here (the clusters spec, D23).
+    #[cfg(feature = "harness")]
+    pub strict: bool,
+    /// `-p --on`: print where it runs and how to follow it, then return.
+    #[cfg(feature = "harness")]
+    pub detach: bool,
+    /// `enrol --stdio`: way A's enrolment over stdin and stdout.
+    #[cfg(feature = "harness")]
+    pub stdio: bool,
     /// `trust`: list every trusted directory, or forget one.
     #[cfg(feature = "harness")]
     pub list: bool,
@@ -174,6 +190,12 @@ pub struct Flags {
     /// `!command`) — never the key itself as an argument.
     #[cfg(feature = "harness")]
     pub key_stdin: bool,
+    /// `setup`: the pairing code, one line on stdin.
+    #[cfg(feature = "harness")]
+    pub code_stdin: bool,
+    /// `setup`: leave the harnesses' plugins as they are.
+    #[cfg(feature = "harness")]
+    pub no_plugins: bool,
     #[cfg(feature = "harness")]
     pub key_ref: String,
     /// `relay serve`: where it listens, whom it trusts, and the origin
@@ -189,6 +211,16 @@ pub struct Flags {
     /// parser can refuse them anywhere else.
     #[cfg(feature = "harness")]
     pub account: String,
+    /// `--account`, every time it was given: `gruntas cluster join` takes
+    /// several.
+    #[cfg(feature = "harness")]
+    pub accounts: Vec<String>,
+    /// `gruntas cluster join --slots`: the teammate slot cap.
+    #[cfg(feature = "harness")]
+    pub slots: i64,
+    /// `gruntas connect --shareable`: teammates' tasks may use it.
+    #[cfg(feature = "harness")]
+    pub shareable: bool,
     #[cfg(feature = "harness")]
     pub unattended: String,
     #[cfg(feature = "harness")]
@@ -338,6 +370,11 @@ impl Flags {
             "limit" => {
                 self.limit = parse_int(v).ok_or_else(|| format!("--limit takes a whole number, not {v:?}"))?;
             }
+            "revises" => {
+                self.revises_given = true;
+                text(&mut self.revises)
+            }
+            "note" => text(&mut self.note),
             "pull-request" => text(&mut self.pull_request),
             "link" => self.links.push(Link { url: v.into(), ..Link::default() }),
             "link-title" | "link-rel" => self.describe_link(name, v)?,
@@ -361,6 +398,7 @@ impl Flags {
             "format" => text(&mut self.format),
             "jq" => text(&mut self.jq),
             "from" => text(&mut self.from),
+            "file" => text(&mut self.file),
             "harness" => text(&mut self.harness),
             "worktree" => text(&mut self.worktree),
             "max-usd" => text(&mut self.max_usd),
@@ -411,7 +449,14 @@ impl Flags {
             "origin" => text(&mut self.origin),
             "state" => text(&mut self.relay_state),
             #[cfg(feature = "harness")]
-            "account" => text(&mut self.account),
+            "account" => {
+                text(&mut self.account);
+                self.accounts.push(v.into());
+            }
+            #[cfg(feature = "harness")]
+            "slots" => {
+                self.slots = parse_int(v).ok_or_else(|| format!("--slots takes a whole number, not {v:?}"))?;
+            }
             #[cfg(feature = "harness")]
             "brief" => text(&mut self.brief),
             #[cfg(feature = "harness")]
@@ -450,7 +495,15 @@ impl Flags {
                     #[cfg(feature = "harness")]
                     "trust" => &mut self.trust,
                     #[cfg(feature = "harness")]
+                    "shareable" => &mut self.shareable,
+                    #[cfg(feature = "harness")]
                     "daemon" => &mut self.daemon,
+                    #[cfg(feature = "harness")]
+                    "strict" => &mut self.strict,
+                    #[cfg(feature = "harness")]
+                    "detach" => &mut self.detach,
+                    #[cfg(feature = "harness")]
+                    "stdio" => &mut self.stdio,
                     #[cfg(feature = "harness")]
                     "list" => &mut self.list,
                     #[cfg(feature = "harness")]
@@ -479,6 +532,10 @@ impl Flags {
                     "sign-out-vendor" => &mut self.sign_out_vendor,
                     #[cfg(feature = "harness")]
                     "key-stdin" => &mut self.key_stdin,
+                    #[cfg(feature = "harness")]
+                    "code-stdin" => &mut self.code_stdin,
+                    #[cfg(feature = "harness")]
+                    "no-plugins" => &mut self.no_plugins,
                     #[cfg(feature = "harness")]
                     "no-sandbox" => &mut self.no_sandbox,
                     #[cfg(feature = "harness")]
@@ -569,7 +626,7 @@ mod tests {
 
     #[test]
     fn mistakes_are_named() {
-        assert_eq!(run("push --nope").2.unwrap_err(), "unknown flag --nope");
+        assert_eq!(run("push --zzzz").2.unwrap_err(), "unknown flag --zzzz");
         assert_eq!(run("push --pirvate").2.unwrap_err(), "unknown flag --pirvate; did you mean --private?");
         assert_eq!(run("-x").2.unwrap_err(), "unknown flag -x");
         assert_eq!(run("--pirvate push").2.unwrap_err(), "unknown flag --pirvate; did you mean --private?");

@@ -123,6 +123,36 @@ pub struct Options {
     /// told (the automatic sync's supervisor, ticket 116); `None` — `gruntas
     /// sync host` — tells nobody.
     pub supervised: Option<Supervised>,
+    /// A teammate's session this machine hosts (the clusters spec,
+    /// R-CLU-14): published and opened under the key, wrap and record
+    /// signature the teammate's device made, never under `keys`, through
+    /// an `api` that is the holder's (`Client::holder_for`). None for the
+    /// person's own.
+    pub grant: Option<Granted>,
+}
+
+/// A teammate's session as their device made it for this machine to host
+/// (`gruntas_client::teammate::SessionGrant`, opened).
+#[derive(Clone)]
+pub struct Granted {
+    pub keys: SessionKeys,
+    /// The key wrapped under the teammate's user key, and the record
+    /// signature their device made over it, hex.
+    pub wrapped: String,
+    pub signature: String,
+    /// That device's id.
+    pub signer: String,
+    /// This machine's own registry client, the one `api` was made from:
+    /// what reads its own device list, which the holder's calls don't
+    /// serve.
+    pub owner: Arc<Client>,
+}
+
+impl Options {
+    /// The client that reads this machine's own device list.
+    pub fn own_api(&self) -> &Arc<Client> {
+        self.grant.as_ref().map_or(&self.api, |g| &g.owner)
+    }
 }
 
 /// The automatic sync's hold on a bridge (ticket 116): who is watching,
@@ -268,13 +298,32 @@ pub fn machine_limit(error: &str) -> Option<(&str, Value)> {
 /// keys, the writer at the log's end, and the lease.
 fn take(o: &Options) -> Result<(SessionKeys, Writer, Held), String> {
     let id = &o.session;
+    // A teammate's session is never published or opened under this
+    // person's user key (the clusters spec, R-CLU-14): only with its grant.
+    if o.grant.is_none() && !o.sessions.as_os_str().is_empty() && super::teammates::hosted(&o.sessions, id).is_some() {
+        return Err(format!("session {id} is a teammate's, hosted here: it is published only as theirs, by this machine's automatic sync"));
+    }
     let raw = crate::daemon::ws::uuid(id);
-    let (keys, wrapped, index) = match o.api.show_sync_session(id) {
+    let (keys, wrapped, index) = match (o.api.show_sync_session(id), &o.grant) {
+        // A teammate's: theirs as their device wrapped it, or nothing. The
+        // owner's user key never opens or seals any of it.
+        (Ok(s), Some(g)) if s.wrapped_key.eq_ignore_ascii_case(&g.wrapped) => {
+            let index = Index { host: Some(hosted_on(o)), ..store::open_index(&g.keys, id, &s.sealed_index)? };
+            (g.keys.clone(), s.wrapped_key, index)
+        }
+        (Ok(_), Some(_)) => return Err(format!("the registry holds session {id} under another key than the teammate's grant — nothing was written")),
+        (Err(e), Some(g)) if e.status == 404 => {
+            let index = Index { title: o.title.clone(), cwd: o.cwd.clone(), host: Some(hosted_on(o)), ..Index::default() };
+            let sealed = e2e::hex(&e2e::seal_session_index(g.keys.current(), &raw, &serde_json::to_vec(&index).expect("json")));
+            o.api.put_sync_session(id, &g.wrapped, Some((&g.signature, &g.signer)), Some(&sealed), None).map_err(|e| format!("the registry did not publish the teammate's session {id} ({}): {}", e.code(), e.fix()))?;
+            (g.keys.clone(), g.wrapped.clone(), index)
+        }
+        (Err(e), Some(_)) => return Err(format!("the registry did not say whether it holds session {id} ({e}) — nothing was published; try again")),
         // Any of the person's devices may take a session up again — the
         // handoff — but only one whose record a device listed now signed: a
         // removed device's, planted under a generation it held, is never
         // written under (`store::open_session_key`).
-        Ok(s) => {
+        (Ok(s), None) => {
             let keys = store::open_session_key(&s, id, &o.keys, &o.chain, session_record::Signer::Listed)?;
             let index = Index { host: Some(hosted_on(o)), ..store::open_index(&keys, id, &s.sealed_index)? };
             (keys, s.wrapped_key, index)
@@ -282,7 +331,7 @@ fn take(o: &Options) -> Result<(SessionKeys, Writer, Held), String> {
         // Published only when the registry has no session under the id; a
         // failed write leaves it with none, and the next host publishes
         // afresh.
-        Err(e) if e.status == 404 => {
+        (Err(e), None) if e.status == 404 => {
             let keys = SessionKeys::from(SessionKey::generate());
             let sealed_key = e2e::seal_session_keys(&keys, &raw, &o.keys, o.chain.generation()).map_err(|e| e.to_string())?;
             let signature = session_record::sign(&raw, &sealed_key, session_record::SEAL_USER, o.keys.newest(), &o.signing).map_err(|e| e.to_string())?;
@@ -292,7 +341,7 @@ fn take(o: &Options) -> Result<(SessionKeys, Writer, Held), String> {
             o.api.put_sync_session(id, &wrapped, Some((&e2e::hex(&signature), &o.device.to_string())), Some(&sealed), None).map_err(|e| format!("the registry did not publish session {id} ({}): {}", e.code(), e.fix()))?;
             (keys, wrapped, index)
         }
-        Err(e) => return Err(format!("the registry did not say whether it holds session {id} ({e}) — nothing was published; try again")),
+        (Err(e), None) => return Err(format!("the registry did not say whether it holds session {id} ({e}) — nothing was published; try again")),
     };
     let lease = match &o.handed {
         Some(h) => gruntas_api::sync::Lease { token: h.token.clone(), fence: h.fence, relay_ticket: h.ticket.clone(), ..Default::default() },
@@ -302,7 +351,7 @@ fn take(o: &Options) -> Result<(SessionKeys, Writer, Held), String> {
         None => o.api.acquire_lease(id, &o.device.to_string(), o.ttl, &o.env).map_err(|e| if e.code() == "sync_machine_limit" { over_limit(&e) } else { format!("{NOT_GRANTED} ({}): {}", e.code(), e.fix()) })?,
     };
     if lease.relay_ticket.is_empty() {
-        return Err("the registry issued no host ticket: this device has no signing key on record — pair it again with `gruntas sync join`".into());
+        return Err("the registry issued no host ticket: this device has no signing key on record — pair it again by running `gruntas` on it".into());
     }
     let (keys, wrapped) = rotate_if_behind(o, keys, wrapped, &index, &lease.token)?;
     let writer = Writer::take_up(o.api.clone(), keys.clone(), id, wrapped, index, lease.fence)?.with_images(o.sessions.join(id));
@@ -324,6 +373,11 @@ fn hosted_on(o: &Options) -> store::HostedOn {
 /// the registry refuses leaves the session unhosted: nothing more is sealed
 /// under a key a removed device holds.
 fn rotate_if_behind(o: &Options, keys: SessionKeys, wrapped: String, index: &Index, token: &str) -> Result<(SessionKeys, String), String> {
+    // A teammate's is sealed under their user key, by their generation:
+    // this machine holds none of it to rotate under.
+    if o.grant.is_some() {
+        return Ok((keys, wrapped));
+    }
     let generation = e2e::unhex(&wrapped).ok_or("the session's wrapped key is not hex").and_then(|w| e2e::session_key_generation(&w).map_err(|_| "the session's wrapped key is not one gruntas reads"))?;
     if generation >= o.chain.generation() {
         return Ok((keys, wrapped));
@@ -516,7 +570,7 @@ fn list_loop(o: Arc<Options>, stop: Arc<AtomicBool>, stale: Arc<Mutex<Option<Str
             continue;
         }
         next = Instant::now() + LIST_EVERY;
-        match list_news(&o.api, o.device, &chain) {
+        match list_news(o.own_api(), o.device, &chain) {
             Ok(Some(longer)) => chain = longer,
             Ok(None) => {}
             Err(end) => {
@@ -1638,6 +1692,14 @@ impl Hosting {
 
     /// Runs a viewer's command on the daemon, under the session's settings.
     fn execute(&mut self, from: u64, r: super::Remote) {
+        // A teammate's session here runs the turns its tasks start, each
+        // holding a teammate slot and swept for revocation: its viewers
+        // steer, interrupt and answer, and start none (R-CLU-14, R-CLU-15).
+        if self.o.grant.is_some() && !matches!(r.command, Command::Steer { .. } | Command::Interrupt { .. } | Command::Approve { .. }) {
+            let error = Some("this is your task on a teammate's shared machine: it takes steering, not a new turn — send a new task for more".to_string());
+            let _ = self.answers_tx.send((from, Answer::Ack { id: r.id, error }));
+            return;
+        }
         self.running.insert(r.id.clone(), from);
         let command = under_session_settings(r.command, self.mode);
         let (daemon, answers, tx, turns) = (self.daemon.clone(), self.answers_tx.clone(), self.lines_tx.clone(), self.remote_turns.clone());
@@ -1789,6 +1851,10 @@ fn task_result(o: &Options, held: &Mutex<Held>, completed: &crate::protocol::Log
     let stored = || -> Result<(Option<String>, Option<String>), String> {
         // Said whole when it is one of the result's own refusals; else what
         // failed is named, as the supervisor shows it as the task's failure.
+        // A teammate's task wrote its own repository: read only as it was made.
+        if let Some(h) = super::teammates::hosted(&o.sessions, &o.session) {
+            super::teammates::untampered(&h.reach)?;
+        }
         let bundle = super::handoff::pack_result(std::path::Path::new(&task.worktree), &task.snapshot, &o.session).map_err(|e| if e == super::handoff::RESULT_TOO_BIG || e == super::handoff::RESULT_CONFIG { e } else { format!("the result could not be packed: {e}") })?;
         if bundle.diff.is_empty() && bundle.untracked.is_empty() {
             return Ok((None, None));
@@ -2166,7 +2232,7 @@ mod tests {
     /// `d` on the stand-in registry at `url`, hosting `session`.
     fn options(url: &str, d: &Dev, keys: UserKeys, chain: Chain, session: &str) -> Options {
         let api = Arc::new(client(url, d));
-        Options { relay: String::new(), env: "development".into(), api, device: d.key.id(), signing: d.signing(), keys, chain, session: session.into(), title: "t".into(), cwd: String::new(), sessions: std::path::PathBuf::new(), ttl: LEASE_TTL, keep: KEEP, direct: None, tailnet: None, handed: None, approval_wait: APPROVAL_WAIT, stale: None, supervised: None }
+        Options { relay: String::new(), env: "development".into(), api, device: d.key.id(), signing: d.signing(), keys, chain, session: session.into(), title: "t".into(), cwd: String::new(), sessions: std::path::PathBuf::new(), ttl: LEASE_TTL, keep: KEEP, direct: None, tailnet: None, handed: None, approval_wait: APPROVAL_WAIT, stale: None, supervised: None, grant: None }
     }
 
     fn registry() -> (gruntas_devregistry::Running, String) {

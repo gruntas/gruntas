@@ -104,8 +104,27 @@ pub struct Artifact {
     /// Shown exactly once, by the call that created an anonymous artifact.
     #[serde(default, deserialize_with = "nullable", skip_serializing_if = "empty")]
     pub claim_token: String,
+    /// Where this artifact sits in its chain, once it is in one (finalize and
+    /// reads carry it; the declare does not).
+    #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+    pub revision: Option<Revision>,
 }
 
+/// An artifact's place in its revision chain: its number, the chain's length,
+/// the chain id and the head's slug.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Revision {
+    #[serde(default, deserialize_with = "nullable")]
+    pub n: i64,
+    #[serde(default, deserialize_with = "nullable")]
+    pub of: i64,
+    #[serde(default, deserialize_with = "nullable")]
+    pub chain: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub head: String,
+    #[serde(default, deserialize_with = "nullable", skip_serializing_if = "empty")]
+    pub note: String,
+}
 
 impl Artifact {
     /// Whether this is the open kind. An unset visibility — an older registry —
@@ -216,9 +235,35 @@ pub struct Key {
     /// email addresses.
     #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Vec::is_empty")]
     pub billing_contacts: Vec<String>,
+    /// The key's person's machine limit and the machines counted toward it
+    /// (the clusters spec, D17, R-CLU-23): what placement skips a teammate's
+    /// machine by, and says a new one counts by. None from a registry that
+    /// does not say, or for a key with no person. Read, never printed.
+    #[serde(default, skip_serializing)]
+    pub machine_limit: Option<MachineLimit>,
     /// The HTTP status the read answered with. Transport detail, never rendered.
     #[serde(skip)]
     pub status: u16,
+}
+
+/// `machine_limit` in the key self-check: `{"limit": 2, "counted": ["<device
+/// id>", ...]}`. The limit is the person's, by the best plan among their
+/// workspaces (R-SYNC-13), null on a plan without one; `counted` is their
+/// 30-day set: the devices that held the lease of a session of theirs in the
+/// last 30 days, their own or a teammate's shared machine (R-CLU-22).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MachineLimit {
+    #[serde(default)]
+    pub limit: Option<u32>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub counted: Vec<String>,
+}
+
+impl MachineLimit {
+    /// Whether `device` (a device id) is in the 30-day set.
+    pub fn counts(&self, device: &str) -> bool {
+        self.counted.iter().any(|d| d.eq_ignore_ascii_case(device))
+    }
 }
 
 pub const AUTHORIZATION_PENDING: &str = "pending";

@@ -30,6 +30,20 @@ pub fn machines() -> Result<Value, String> {
     serde_json::from_str(out.trim()).map_err(|e| format!("gruntas machines did not print JSON: {e}"))
 }
 
+/// `gruntas cluster --json`, or `gruntas cluster show <c> --json`, run in
+/// this process, as a value; why not when it fails.
+pub fn clusters(cluster: Option<&str>) -> Result<Value, String> {
+    let args: Vec<&str> = match cluster {
+        Some(c) => vec!["cluster", "show", c, "--json"],
+        None => vec!["cluster", "--json"],
+    };
+    let (code, out, err) = run(&args);
+    if code != 0 {
+        return Err(first_line(&err).unwrap_or_else(|| "gruntas cluster failed".into()));
+    }
+    serde_json::from_str(out.trim()).map_err(|e| format!("gruntas cluster did not print JSON: {e}"))
+}
+
 /// One invocation of the command line, with this process's environment:
 /// its exit code, stdout and stderr.
 fn run(args: &[&str]) -> (i32, String, String) {
@@ -41,6 +55,60 @@ fn run(args: &[&str]) -> (i32, String, String) {
         super::run(&args, &mut io)
     };
     (code, String::from_utf8_lossy(&out).into_owned(), String::from_utf8_lossy(&err).into_owned())
+}
+
+/// `gruntas workspace invite <who>` for `gruntas_invite` (R-CLU-21), run
+/// in this process on a thread of its own, which goes on running the
+/// pairing after the code is out: `code` is sent the code's line once it
+/// is shown, or why there is none. The caller has checked that a person
+/// attends the session; that check stands in for the terminal's.
+#[cfg(unix)]
+pub fn invite_for_agent(who: String, code: std::sync::mpsc::Sender<Result<String, String>>) {
+    std::thread::spawn(move || {
+        super::people::AGENT_ATTENDED.with(|a| a.set(true));
+        let mut err = Lines { sent: false, tx: code.clone(), buf: Vec::new(), all: String::new() };
+        let mut out = Vec::new();
+        let env = |k: &str| std::env::var(k).unwrap_or_default();
+        let status = {
+            let mut io = Io { stdout: &mut out, stderr: &mut err, env: &env, tty: false, err_tty: false, stdin_tty: false };
+            super::run(&["workspace".into(), "invite".into(), who], &mut io)
+        };
+        if status != 0 && !err.sent {
+            let why = first_line(&err.all).unwrap_or_else(|| "gruntas workspace invite failed".into());
+            let _ = code.send(Err(why));
+        }
+    });
+}
+
+/// stderr, line by line: the first line that shows a code is sent on.
+#[cfg(unix)]
+struct Lines {
+    sent: bool,
+    tx: std::sync::mpsc::Sender<Result<String, String>>,
+    buf: Vec<u8>,
+    all: String,
+}
+
+#[cfg(unix)]
+impl std::io::Write for Lines {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.buf.extend_from_slice(b);
+        while let Some(i) = self.buf.iter().position(|c| *c == b'\n') {
+            let line: Vec<u8> = self.buf.drain(..=i).collect();
+            let line = String::from_utf8_lossy(&line).trim().to_owned();
+            self.all.push_str(&line);
+            self.all.push('\n');
+            if !self.sent && line.starts_with("Tell ") {
+                self.sent = true;
+                let _ = self.tx.send(Ok(line));
+            }
+        }
+        Ok(b.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 fn first_line(text: &str) -> Option<String> {

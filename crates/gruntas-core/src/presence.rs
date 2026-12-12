@@ -31,8 +31,13 @@ pub const MAX_DIRECTORIES: usize = 64;
 pub const MAX_SESSIONS: usize = 256;
 /// The most repositories one record lists.
 pub const MAX_REPOSITORIES: usize = 64;
+/// The most clusters one record lists.
+pub const MAX_CLUSTERS: usize = 64;
 /// The most capabilities one record names.
 pub const MAX_CAPABILITIES: usize = 16;
+/// The most teammate spend rows (`Teammates::spend`): the largest bills
+/// are kept when there are more.
+pub const MAX_SPEND: usize = 32;
 /// The most bytes a record's JSON takes, before padding.
 pub const MAX_JSON: usize = 12 * 1024;
 /// The JSON is padded with spaces to a multiple of this before it is
@@ -106,6 +111,83 @@ pub struct Announcement {
     /// `gruntas assistant on` names it.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub assistant_record: u32,
+    /// What it offers teammates (the clusters spec, R-CLU-10). None from a
+    /// host older than clusters, and from a machine in no cluster: neither
+    /// is ever usable by teammates (`usable_by_teammates`). One this device
+    /// cannot read reads as none.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub teammates: Option<Teammates>,
+}
+
+/// A shared machine's offer to teammates, as it announces it
+/// (`Announcement::teammates`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Teammates {
+    /// The machine's owner: their device list's root, in hex.
+    pub owner: String,
+    /// The clusters it is in.
+    #[serde(default)]
+    pub clusters: Vec<ClusterRef>,
+    /// The names of its shareable instances, as on `instances`: what a
+    /// teammate's task may run on, with those instances' models.
+    #[serde(default)]
+    pub shareable: Vec<String>,
+    /// Its teammate slots, in use and the cap.
+    #[serde(default)]
+    pub slots: Slots,
+    /// What each teammate's sessions here have spent, per shareable
+    /// instance (R-CLU-24): tokens and priced cost, never content. Sealed,
+    /// like the whole record, to the owner's devices, which is where the
+    /// owner's `gruntas machines` and the dashboard's cluster page read it.
+    /// A list this device cannot read reads as empty, so it never costs
+    /// the machine its offer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_list")]
+    pub spend: Vec<TeammateSpend>,
+    /// When the machine's pinned people list for the workspace this copy
+    /// is for was last signed, in seconds since the Unix epoch: a teammate
+    /// rules the machine out once it is `people_list::STALE_AFTER` old
+    /// (R-CLU-18), as the machine itself refuses then (R-CLU-4). Only on
+    /// the teammates' copy (`for_teammates`); none reads as stale.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub people_list_at: u64,
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
+}
+
+/// One teammate's spend on one shareable instance of a shared machine
+/// (`Teammates::spend`, R-CLU-24): counts and a price, nothing a session
+/// said.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeammateSpend {
+    /// The teammate: their device list's root, in hex.
+    pub teammate: String,
+    /// What the people list calls them.
+    pub name: String,
+    /// The shareable instance their sessions ran on.
+    pub instance: String,
+    /// How many of their sessions ran on it.
+    pub sessions: u32,
+    /// Every metered token: input, output, reasoning and cache.
+    pub tokens: i64,
+    /// Output and reasoning: what a token cap would hold to its limit.
+    pub generated: i64,
+    /// The priced cost in USD; when `unpriced`, the part that has a price.
+    pub usd: f64,
+    /// Some of it has no price, so `usd` is a lower bound.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unpriced: bool,
+}
+
+/// A cluster, by its workspace and name (`default` or a named one).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClusterRef {
+    pub workspace: String,
+    pub cluster: String,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -154,6 +236,52 @@ impl Announcement {
     /// no reason (from a host older than R-SRV-8) reads as `AcceptOff`.
     pub fn not_accepting(&self) -> Option<NotAccepting> {
         (!self.accepting).then(|| self.not_accepting_reason.unwrap_or(NotAccepting::AcceptOff))
+    }
+
+    /// Whether a teammate's task could run here at all: it announces at
+    /// least one cluster, a shareable instance that is ready and a teammate
+    /// slot cap. A record without `teammates`, from a host older than
+    /// clusters, never is. Room, freshness and admission are the target's
+    /// to judge (R-CLU-12).
+    pub fn usable_by_teammates(&self) -> bool {
+        self.teammates.as_ref().is_some_and(|t| !t.clusters.is_empty() && t.slots.total > 0 && t.shareable.iter().any(|n| self.instances.iter().any(|i| i.name == *n && i.ready)))
+    }
+
+    /// The models a teammate's task may ask for: those of the shareable
+    /// instances.
+    pub fn shareable_models(&self) -> impl Iterator<Item = &str> {
+        let shared = self.teammates.as_ref().map_or(&[][..], |t| &t.shareable[..]);
+        self.instances.iter().filter(move |i| shared.contains(&i.name)).flat_map(|i| i.models.iter().map(String::as_str))
+    }
+
+    /// The copy a shared machine seals to its teammates (the clusters
+    /// spec, R-CLU-10, R-CLU-18): what placement needs and no more — its
+    /// shareable instances alone, its repositories' origins without their
+    /// directories, its capacity, whether it accepts, and its offer with the
+    /// people list's time and no spend. None for a machine that offers
+    /// teammates nothing.
+    pub fn for_teammates(&self, people_list_at: u64) -> Option<Announcement> {
+        let t = self.teammates.as_ref()?;
+        let offer = Teammates { owner: t.owner.clone(), clusters: t.clusters.clone(), shareable: t.shareable.clone(), slots: t.slots, spend: Vec::new(), people_list_at };
+        Some(Announcement {
+            device: self.device.clone(),
+            name: self.name.clone(),
+            os: self.os.clone(),
+            version: self.version.clone(),
+            online_since_ms: self.online_since_ms,
+            instances: self.instances.iter().filter(|i| t.shareable.contains(&i.name)).cloned().collect(),
+            directories: Vec::new(),
+            sessions: Vec::new(),
+            capacity: self.capacity,
+            repositories: self.repositories.iter().map(|r| AnnouncedRepository { directory: String::new(), origin: r.origin.clone() }).collect(),
+            accepting: self.accepting,
+            steer: None,
+            form: None,
+            not_accepting_reason: self.not_accepting_reason,
+            assistant_record: 0,
+            capabilities: Vec::new(),
+            teammates: Some(offer),
+        })
     }
 
     /// Whether it names the capability `c` (`STATE`).
@@ -280,6 +408,11 @@ pub struct AnnouncedInstance {
     pub limit: Option<LimitStatus>,
 }
 
+/// A list that does not read reads as empty.
+fn lenient_list<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Vec<T>, D::Error> {
+    Ok(lenient(d)?.unwrap_or_default())
+}
+
 fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
     let v = Option::<serde_json::Value>::deserialize(d)?;
     Ok(v.and_then(|v| serde_json::from_value(v).ok()))
@@ -317,6 +450,17 @@ impl Announcement {
         if self.capabilities.len() > MAX_CAPABILITIES {
             return Err(format!("the announcement names more than {MAX_CAPABILITIES} capabilities"));
         }
+        if let Some(t) = &self.teammates {
+            if t.clusters.len() > MAX_CLUSTERS || t.shareable.len() > MAX_INSTANCES {
+                return Err(format!("the announcement lists more than {MAX_CLUSTERS} clusters or {MAX_INSTANCES} shareable instances"));
+            }
+            if t.spend.len() > MAX_SPEND || t.spend.iter().any(|s| !s.usd.is_finite()) {
+                return Err(format!("the announcement lists more than {MAX_SPEND} teammate spend rows, or a cost that is not a number"));
+            }
+            if t.slots.in_use > t.slots.total {
+                return Err("the announcement has more teammate slots in use than it has".into());
+            }
+        }
         if self.repositories.len() > MAX_REPOSITORIES {
             return Err(format!("the announcement lists more than {MAX_REPOSITORIES} repositories"));
         }
@@ -343,7 +487,8 @@ impl Announcement {
             own.map(String::as_str)
         });
         let repositories = self.repositories.iter().flat_map(|r| [r.directory.as_str(), r.origin.as_str()]);
-        top.chain(instances).chain(self.directories.iter().map(String::as_str)).chain(self.sessions.iter().map(String::as_str)).chain(repositories).chain(self.capabilities.iter().map(String::as_str))
+        let teammates = self.teammates.iter().flat_map(|t| std::iter::once(t.owner.as_str()).chain(t.shareable.iter().map(String::as_str)).chain(t.clusters.iter().flat_map(|c| [c.workspace.as_str(), c.cluster.as_str()])).chain(t.spend.iter().flat_map(|s| [s.teammate.as_str(), s.name.as_str(), s.instance.as_str()])));
+        top.chain(instances).chain(self.directories.iter().map(String::as_str)).chain(self.sessions.iter().map(String::as_str)).chain(repositories).chain(self.capabilities.iter().map(String::as_str)).chain(teammates)
     }
 }
 
@@ -358,6 +503,55 @@ pub fn seal(a: &Announcement, keys: &UserKeys, current_generation: u32, me: &Dev
     let mut json = serde_json::to_vec(a).map_err(|e| format!("the announcement does not encode: {e}"))?;
     json.resize(json.len().div_ceil(PAD) * PAD, b' ');
     e2e::seal_to_person(keys, current_generation, Label::Presence, &me.0, &json).map_err(|e| e.0)
+}
+
+/// `a`'s teammates' copy (`for_teammates`) sealed to `to`, the devices of
+/// each person on the machine's pinned people list who shares a cluster
+/// with it, and signed by `signer`, this device's (`me`) signing key
+/// (`e2e::seal_to_devices`): teammates share no user key with the owner.
+/// Padded as `seal` pads.
+pub fn seal_for_teammates(a: &Announcement, me: &DeviceId, signer: &e2e::SigningKey, to: &[e2e::DevicePublic]) -> Result<Vec<u8>, String> {
+    a.check()?;
+    if a.device != me.to_string() {
+        return Err(format!("the announcement is about device {}, not this one ({me})", a.device));
+    }
+    if a.teammates.is_none() {
+        return Err("the announcement offers teammates nothing".into());
+    }
+    let mut json = serde_json::to_vec(a).map_err(|e| format!("the announcement does not encode: {e}"))?;
+    json.resize(json.len().div_ceil(PAD) * PAD, b' ');
+    e2e::seal_to_devices(e2e::LABEL_TEAMMATE_PRESENCE_V1, e2e::LABEL_TEAMMATE_PRESENCE_V1_KEY, me, signer, to, &json).map_err(|e| e.0)
+}
+
+/// A teammate's machine's announcement (`seal_for_teammates`), opened with
+/// this device's key `me`. `owner` is the machine's owner's device list,
+/// verified, whose root the people list this device pins names: the
+/// record must come from a device on it (not the recovery device), carry
+/// that device's signature, be about it, offer teammates something, name
+/// that root as its owner, and be within its bounds. The name and OS are
+/// the list's, as `open` takes them.
+pub fn open_from_teammate(sealed: &[u8], device: &DeviceId, owner: &Chain, me: &e2e::DeviceKey) -> Result<Announcement, String> {
+    let listed = owner.devices().iter().find(|d| d.id() == *device).ok_or_else(|| format!("device {device} is not on its owner's device list"))?;
+    if listed.kind == Kind::Recovery {
+        return Err(format!("device {device} is a recovery kit, which announces nothing"));
+    }
+    if sealed.len() > e2e::DEVICES_OVERHEAD + e2e::MAX_DEVICE_RECIPIENTS * e2e::DEVICE_RECIPIENT + MAX_JSON.div_ceil(PAD) * PAD {
+        return Err(format!("the announcement from {device} is longer than gruntas reads"));
+    }
+    let json = e2e::open_from_devices(sealed, e2e::LABEL_TEAMMATE_PRESENCE_V1, e2e::LABEL_TEAMMATE_PRESENCE_V1_KEY, device, &listed.signing, me).map_err(|e| e.0)?;
+    let mut a: Announcement = serde_json::from_slice(&json).map_err(|e| format!("the announcement from {device} does not decode: {}", e.to_string().escape_debug()))?;
+    a.check()?;
+    if a.device != device.to_string() {
+        return Err(format!("the announcement from {device} is about another device ({})", a.device));
+    }
+    match &a.teammates {
+        Some(t) if t.owner.eq_ignore_ascii_case(&e2e::hex(&owner.root())) => {}
+        Some(_) => return Err(format!("the announcement from {device} names another owner")),
+        None => return Err(format!("the announcement from {device} offers teammates nothing")),
+    }
+    a.name = listed.name.clone();
+    a.os = listed.os.clone();
+    Ok(a)
 }
 
 /// The announcement `device` sealed, opened. It must come from a device on

@@ -88,6 +88,18 @@ case "${1:-}" in
   echo "2.1.280 (Claude Code)"
   exit 0
   ;;
+plugin)
+  # `claude plugin …` (marketplace add, install, list, uninstall): its
+  # arguments are in the log; a plugin installed is a line in `fake-plugins`.
+  log "plugin $*"
+  mkdir -p "$DIR"
+  case "${2:-}" in
+  install) printf '%s\n' "${3:-}" >>"$DIR/fake-plugins" ;;
+  uninstall) [ -f "$DIR/fake-plugins" ] && grep -vxF -- "${3:-}" "$DIR/fake-plugins" >"$DIR/fake-plugins.new"; mv -f "$DIR/fake-plugins.new" "$DIR/fake-plugins" 2>/dev/null ;;
+  list) cat "$DIR/fake-plugins" 2>/dev/null ;;
+  esac
+  exit 0
+  ;;
 auth)
   case "${2:-}" in
   login)
@@ -146,6 +158,7 @@ SOURCE=none
 [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] && SOURCE=ANTHROPIC_AUTH_TOKEN
 log "env ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:+set} ANTHROPIC_BASE_URL=${ANTHROPIC_BASE_URL:-}"
 log "env ANTHROPIC_AUTH_TOKEN=${ANTHROPIC_AUTH_TOKEN:-}"
+log "env CLAUDE_CODE_DISABLE_FILE_MENTIONS=${CLAUDE_CODE_DISABLE_FILE_MENTIONS:-} CLAUDE_CODE_DISABLE_ATTACHMENTS=${CLAUDE_CODE_DISABLE_ATTACHMENTS:-}"
 SLUG="${PWD//[^a-zA-Z0-9]/-}"
 TRANSCRIPT="$DIR/projects/$SLUG/$SESSION.jsonl"
 # As Claude Code does: a session is resumed from its transcript in this

@@ -431,7 +431,7 @@ impl Usage {
 }
 
 /// `flock` on `path`, held while the guard lives.
-fn lock(path: &Path) -> Result<std::fs::File, String> {
+pub(crate) fn lock(path: &Path) -> Result<std::fs::File, String> {
     let mut o = std::fs::OpenOptions::new();
     o.create(true).truncate(false).write(true);
     #[cfg(unix)]

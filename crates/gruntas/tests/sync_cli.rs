@@ -677,7 +677,7 @@ fn sync_host_of_a_session_this_machine_does_not_have_fails_fast() {
     assert!(started.elapsed() < Duration::from_secs(10), "it did not wait: {:?}", started.elapsed());
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("no session") && err.contains("gruntas sync host"), "says why and what to do: {err}");
+    assert!(err.contains("no session") && err.contains("gruntas server"), "says why and what to do: {err}");
     assert_eq!(a.api.show_sync_session(id).unwrap_err().status, 404, "nothing was made in the registry");
 }
 

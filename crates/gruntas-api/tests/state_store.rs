@@ -148,6 +148,31 @@ fn r_cst_1_an_answer_id_is_written_once() {
     assert_eq!(e.code(), state::WRITTEN);
 }
 
+/// R-ONB-32, OC02's vector (gruntas/cloud `state_store_test.rb`): a
+/// machine_added is written once per device id, by any of the person's
+/// devices, never removed, and served in the feed.
+#[test]
+fn r_onb_32_a_machine_added_is_written_once_and_never_removed() {
+    let p = person();
+    let (host, phone) = (p.host.client(&p.url), p.phone.client(&p.url));
+    let (one, other) = ("ab".repeat(32), id(7));
+    let sealed = gruntas_client::e2e::unhex("00112233445566778899aabbccddeeff").unwrap();
+    let first = host.put_state_record(&put(&one, Kind::MachineAdded, 1, 0, &sealed)).unwrap();
+    assert_eq!((first.kind, first.version, first.device.as_str(), first.hint), (Kind::MachineAdded, 1, p.host.id().as_str(), Hint::None));
+    for (version, replaces) in [(2, 1), (1, 0)] {
+        let e = phone.put_state_record(&put(&one, Kind::MachineAdded, version, replaces, b"again")).unwrap_err();
+        assert_eq!((e.code().as_str(), e.status), (state::WRITTEN, 409), "{e:?}");
+    }
+    let e = host.remove_state_record(&one, 1).unwrap_err();
+    assert_eq!((e.code().as_str(), e.status), (state::WRITTEN, 409), "{e:?}");
+    phone.put_state_record(&put(&other, Kind::MachineAdded, 1, 0, b"other")).unwrap();
+    let feed = phone.state_feed(0, Duration::ZERO).unwrap();
+    let mut ids: Vec<&str> = feed.records.iter().filter(|r| r.kind == Kind::MachineAdded).map(|r| r.id.as_str()).collect();
+    ids.sort();
+    assert_eq!(ids, [other.as_str(), one.as_str()]);
+    assert_eq!(feed.records.iter().find(|r| r.id == one).unwrap().sealed, sealed);
+}
+
 /// Tombstones: a removal names the live version, else 409, and leaves a
 /// tombstone one version above it, so a writer still naming the removed
 /// version conflicts instead of undoing the removal; a tombstoned list's

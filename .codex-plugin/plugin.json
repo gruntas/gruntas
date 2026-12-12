@@ -1,15 +1,15 @@
 {
   "name": "gruntas",
-  "version": "2026.12.11",
+  "version": "2026.12.16",
   "description": "Gruntas agent orchestration for Codex: every session registers with the gruntas daemon and gets the gruntas MCP server (publishing, session info, delegation) and skill. Codex asks you to approve the plugin's hooks once, in /hooks.",
   "author": { "name": "Gruntas", "url": "https://gruntas.com" },
   "homepage": "https://gruntas.com",
   "repository": "https://github.com/gruntas/gruntas",
-  "license": "MIT",
+  "license": "MIT OR Apache-2.0",
   "keywords": ["agent-harness", "mcp", "artifacts", "delegation"],
   "skills": "./skills/",
   "hooks": "./hooks/codex.json",
   "mcpServers": {
-    "gruntas": { "command": "npx", "args": ["-y", "@gruntas/mcp"], "env_vars": ["XDG_RUNTIME_DIR", "GRUNTAS_HOME"] }
+    "gruntas": { "command": "sh", "args": ["-c", "if command -v gruntas-mcp >/dev/null 2>&1; then exec gruntas-mcp; else exec npx -y @gruntas/mcp; fi"], "env_vars": ["XDG_RUNTIME_DIR", "GRUNTAS_HOME"] }
   }
 }

@@ -1,0 +1,72 @@
+$ gruntas -p --on cluster: "fix the flaky login test"
+stderr:
+{
+  "ok": false,
+  "error": {
+    "error": "bad_flag",
+    "fix": "--on cluster: names no cluster: cluster:<name> or cluster:<workspace>/<name>, e.g. cluster:default — gruntas cluster lists yours",
+    "retryable": false
+  }
+}
+exit: 1
+
+$ gruntas -p --on cluster:acme/ "fix the flaky login test"
+stderr:
+{
+  "ok": false,
+  "error": {
+    "error": "bad_flag",
+    "fix": "--on cluster:acme/ names no cluster: cluster:<name> or cluster:<workspace>/<name>, e.g. cluster:default — gruntas cluster lists yours",
+    "retryable": false
+  }
+}
+exit: 1
+
+$ gruntas -p --on "cluster:Bad Name" "fix the flaky login test"
+stderr:
+{
+  "ok": false,
+  "error": {
+    "error": "bad_flag",
+    "fix": "--on cluster:Bad Name is no cluster name: must be 1–32 of a–z, 0–9 and -, not starting with -",
+    "retryable": false
+  }
+}
+exit: 1
+
+$ gruntas -p --strict "fix the flaky login test"
+stderr:
+{
+  "ok": false,
+  "error": {
+    "error": "bad_flag",
+    "fix": "`--strict` is only a flag of `gruntas -p --on`",
+    "retryable": false
+  }
+}
+exit: 1
+
+$ gruntas machines -d
+stderr:
+{
+  "ok": false,
+  "error": {
+    "error": "bad_flag",
+    "fix": "`--detach` is only a flag of `gruntas -p --on`",
+    "retryable": false
+  }
+}
+exit: 1
+
+$ gruntas sessions new --on cluster:default --cwd ~/code/app "fix it"
+stderr:
+{
+  "ok": false,
+  "error": {
+    "error": "bad_flag",
+    "fix": "--on cluster:… runs it from this working tree, which travels with it: leave out --cwd",
+    "retryable": false
+  }
+}
+exit: 1
+

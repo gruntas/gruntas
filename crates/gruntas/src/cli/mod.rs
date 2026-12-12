@@ -13,17 +13,25 @@ mod billing;
 pub mod catalog;
 mod doctor;
 mod health;
+mod ledger;
 pub mod exit;
 pub mod flags;
 pub mod help;
 #[cfg(feature = "sessions")]
 mod budget;
+pub(crate) mod journey;
+#[cfg(feature = "harness")]
+pub(crate) mod origin;
 #[cfg(feature = "harness")]
 mod chain;
 #[cfg(feature = "harness")]
 mod devices;
 #[cfg(feature = "harness")]
 mod first_run;
+#[cfg(feature = "harness")]
+mod setup;
+#[cfg(feature = "harness")]
+mod plugins;
 #[cfg(all(feature = "harness", unix))]
 mod delegate;
 #[cfg(all(feature = "harness", unix))]
@@ -48,7 +56,13 @@ mod launcher;
 #[cfg(all(feature = "harness", unix))]
 pub mod account;
 #[cfg(feature = "harness")]
+mod enrol;
+#[cfg(all(feature = "harness", unix))]
+mod way_a;
+#[cfg(feature = "harness")]
 mod pairing;
+#[cfg(all(feature = "harness", unix))]
+mod people;
 #[cfg(feature = "harness")]
 mod telegram;
 #[cfg(all(feature = "harness", unix))]
@@ -59,6 +73,10 @@ mod prompt;
 mod relay;
 #[cfg(all(feature = "harness", unix))]
 mod rules;
+#[cfg(all(feature = "harness", unix))]
+mod cluster;
+#[cfg(all(feature = "harness", unix))]
+mod placed;
 #[cfg(feature = "harness")]
 mod providers;
 #[cfg(feature = "sessions")]
@@ -70,6 +88,8 @@ mod status;
 mod recovery;
 #[cfg(feature = "harness")]
 mod reseal;
+#[cfg(feature = "harness")]
+mod spend;
 #[cfg(feature = "harness")]
 mod sync;
 #[cfg(all(feature = "harness", unix))]
@@ -158,7 +178,9 @@ fn after_the_command_ran(err: &Error) -> Error {
 /// gruntas-mcp's delegation tools (`mcp.rs`): the `Placer` its tasks are
 /// placed by, and `gruntas machines --json`.
 #[cfg(all(feature = "harness", unix))]
-pub use delegate::{machines, placer};
+pub use delegate::{clusters, machines, placer};
+#[cfg(all(feature = "harness", unix))]
+pub use delegate::invite_for_agent;
 /// gruntas-mcp's god agent tools: a question for the machine holding a session.
 #[cfg(all(feature = "harness", unix))]
 pub use agents::ask_holder;
@@ -292,6 +314,18 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     }
 
     let mut ctx = Ctx { io, f, format, colour, filter };
+    // `gruntas setup` answers with its own exit code (0 ready, 3 waiting on a
+    // person, 1 failed), which no failure maps to.
+    #[cfg(feature = "harness")]
+    if !ctx.f.help && positionals.first().is_some_and(|p| p == "setup") {
+        // Setup speaks to a person, piped too — its one human step is for
+        // whoever watches an ssh stream or an agent's output (D14); `--json`
+        // asks for its events.
+        if ctx.f.format.is_empty() && !ctx.f.json && !jq_given {
+            ctx.format = Format::Human;
+        }
+        return setup::run(&mut ctx, &positionals[1..]);
+    }
     let result = if ctx.f.help || positionals.is_empty() || positionals[0] == "help" {
         let topic = if positionals.first().is_some_and(|p| p == "help") { &positionals[1..] } else { &positionals[..] };
         // Bare `gruntas`: the first machine's setup, with a person at the
@@ -300,12 +334,21 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         let bare = positionals.is_empty() && !ctx.f.help;
         #[cfg(feature = "harness")]
         if bare && interactive(&ctx) && ctx.io.stdin_tty && ctx.io.err_tty {
-            first_run::bare(&mut ctx);
+            setup::bare(&mut ctx);
+        }
+        // Once setup has run, bare `gruntas` is the end screen, not the
+        // catalog (R-ONB-16); `gruntas help` is the catalog.
+        #[cfg(feature = "harness")]
+        if bare && help_is_human(&ctx) && first_run::completed(&ctx) {
+            let _ = writeln!(ctx.io.stdout, "{}", first_run::end_screen(&ctx).join("\n"));
+            return exit::OK;
         }
         let shown = show_help(&mut ctx, topic);
+        // Setup not run to its end (a pipe, a stop): the catalog, and what
+        // needs attention under it.
         #[cfg(feature = "harness")]
         if bare && shown.is_ok() && help_is_human(&ctx) {
-            for line in first_run::overview_lines(&ctx) {
+            for line in first_run::attention(&ctx) {
                 let _ = writeln!(ctx.io.stdout, "\n{}", output::warning(ctx.colour, &line));
             }
         }
@@ -366,6 +409,8 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["runs", "show", ..] => agent::runs_show(ctx, rest(2)),
         ["runs", "finish", ..] => agent::runs_finish(ctx, rest(2)),
         ["claim", ..] => agent::claim(ctx, rest(1)),
+        ["history", ..] => ledger::history(ctx, rest(1)),
+        ["verify", ..] => ledger::verify(ctx, rest(1)),
         ["auth", "login", ..] => auth::login(ctx, rest(2)),
         ["auth", "logout", ..] => auth::logout(ctx, rest(2)),
         ["auth", "token", ..] => auth::token(ctx),
@@ -377,6 +422,11 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["billing", ..] => billing::billing(ctx, rest(1)),
         ["upgrade", ..] => upgrade::upgrade(ctx),
         ["doctor", ..] => doctor::doctor(ctx),
+        // Answered in `run`, before this: setup's exit code (0, 3, 1) is its own.
+        #[cfg(feature = "harness")]
+        ["setup", ..] => Ok(()),
+        #[cfg(feature = "harness")]
+        ["enrol", ..] => enrol::run(ctx),
         ["config", "show", ..] => workspace::config_show(ctx),
         ["config", "get", ..] => workspace::config_get(ctx, rest(2)),
         ["config", "set", ..] => workspace::config_set(ctx, rest(2)),
@@ -387,12 +437,22 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["remote", ..] => workspace::config_set_remote(ctx, rest(1).first().map(String::as_str)),
         ["workspaces"] | ["workspaces", "list", ..] => workspace::workspaces_list(ctx),
         ["workspaces", "use", ..] => workspace::workspaces_use(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["workspace", "invite", ..] => people::invite(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["workspace", "join", ..] => people::join(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["workspace"] | ["workspace", "people", ..] => people::list(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["workspace", "admin", ..] => people::admin(ctx, rest(2)),
         #[cfg(feature = "sessions")]
         ["sessions"] => sessions::list(ctx),
         #[cfg(feature = "sessions")]
         ["sessions", "show", ..] => sessions::show(ctx, rest(2)),
         #[cfg(feature = "sessions")]
         ["sessions", "budget", ..] => budget::budget(ctx, rest(2)),
+        #[cfg(feature = "harness")]
+        ["budget", ..] => spend::budget(ctx, rest(1)),
         #[cfg(feature = "sessions")]
         ["sessions", "import", ..] => sessions::import(ctx),
         #[cfg(feature = "sessions")]
@@ -503,6 +563,24 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         #[cfg(all(feature = "harness", unix))]
         ["host", "stop", ..] => server::stop(ctx),
         #[cfg(all(feature = "harness", unix))]
+        ["server", "teammates", ..] => cluster::teammate_slots(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["cluster"] | ["cluster", "list", ..] => cluster::list(ctx),
+        #[cfg(all(feature = "harness", unix))]
+        ["cluster", "show", ..] => cluster::show(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["cluster", "join", ..] => cluster::join(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["cluster", "leave", ..] => cluster::leave(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["cluster", "create", ..] => cluster::named(ctx, rest(2), cluster::Named::Create),
+        #[cfg(all(feature = "harness", unix))]
+        ["cluster", "add-person", ..] => cluster::named(ctx, rest(2), cluster::Named::AddPerson),
+        #[cfg(all(feature = "harness", unix))]
+        ["cluster", "remove-person", ..] => cluster::named(ctx, rest(2), cluster::Named::RemovePerson),
+        #[cfg(all(feature = "harness", unix))]
+        ["instance", "share", ..] => cluster::instance_share(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
         ["machines", "accept", ..] => accept::accept(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["machines"] | ["machines", "list", ..] | ["hosts", ..] => synced::machines(ctx),
@@ -582,6 +660,8 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["worktrees", "prune", ..] => worktrees::prune(ctx),
         #[cfg(feature = "harness")]
         ["devices"] | ["devices", "list", ..] => devices::list(ctx),
+        #[cfg(feature = "harness")]
+        ["devices", "add", _, ..] => Err(fail("bad_argument", "this takes no arguments — `gruntas machines add` shows a code, and `gruntas machines add <host>` adds a machine over ssh")),
         #[cfg(feature = "harness")]
         ["devices", "add", ..] => pairing::add(ctx, rest(2)),
         #[cfg(feature = "harness")]
@@ -788,6 +868,12 @@ const WORKTREE_OWNERS: &str = "`gruntas sessions` (`--worktree <path>`) and `gru
 #[cfg(not(feature = "harness"))]
 const WORKTREE_OWNERS: &str = "`gruntas sessions`";
 
+/// Who takes `--dry-run`.
+#[cfg(feature = "harness")]
+const DRY_RUN_OWNERS: &str = "`gruntas sessions import` and `gruntas setup`";
+#[cfg(not(feature = "harness"))]
+const DRY_RUN_OWNERS: &str = "`gruntas sessions import`";
+
 /// Each sessions flag is refused anywhere it does not belong: a flag that
 /// means nothing where it was typed was misunderstood by whoever typed it.
 fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error> {
@@ -800,7 +886,8 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
         words.starts_with(&["sessions", "sync"]),
     );
     let owners = [
-        ("dry-run", "`gruntas sessions import`", import),
+        ("dry-run", DRY_RUN_OWNERS, import || (cfg!(feature = "harness") && words.first() == Some(&"setup"))),
+        ("file", "`gruntas verify`", words.first() == Some(&"verify")),
         ("from", "`gruntas sessions import`, `gruntas sessions restore`, `gruntas worktrees add` and `gruntas providers next`", import || words.starts_with(&["sessions", "restore"]) || words.starts_with(&["worktrees", "add"]) || words.starts_with(&["providers", "next"])),
         ("harness", HARNESS_OWNERS, list || (cfg!(all(feature = "harness", unix)) && (words.starts_with(&["assistant", "on"]) || words.starts_with(&["assistant", "move"])))),
         ("worktree", WORKTREE_OWNERS, list),
@@ -839,8 +926,17 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
             if name == "host" && assistant_on {
                 continue;
             }
+            // `gruntas -p --on <place>` (the clusters spec, R-CLU-16).
+            if name == "on" && f.print {
+                continue;
+            }
             if f.given.contains(name) && !new {
-                return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas sessions new` (`gruntas sync new` for --host)")));
+                return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas sessions new`{}", if name == "host" { " (`--on` picks the machine it runs on)" } else { "" })));
+            }
+        }
+        for name in ["strict", "detach"] {
+            if f.given.contains(name) && !(f.print && f.given.contains("on")) {
+                return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas -p --on`")));
             }
         }
         for name in ["output-format", "model", "resume", "permission-mode", "toolset", "effort", "rollover", "image", "trust", "daemon", "sandbox"] {
@@ -865,27 +961,29 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
         // registers it: what the workspace's device list calls it.
         let names_device = matches!(words.as_slice(), ["sync", "init" | "recover" | "join", ..]);
         if f.given.contains("name") && !add && !connect && !names_device {
-            return Err(fail("bad_flag", "`--name` is only a flag of `gruntas connect`, `gruntas providers add`, and `gruntas sync`"));
+            return Err(fail("bad_flag", "`--name` is only a flag of `gruntas connect`"));
         }
         for name in ["api-key-env", "base-url", "binary", "config-dir"] {
             if f.given.contains(name) && !add && !connect {
-                return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas connect` and `gruntas providers add`")));
+                return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas connect`")));
             }
         }
         let kit = words.starts_with(&["sync", "init"]) || words.starts_with(&["sync", "recovery", "new"]) || words.starts_with(&["machines", "recovery", "new"]);
         if f.given.contains("save") && !kit {
-            return Err(fail("bad_flag", "`--save` is only a flag of `gruntas sync init` and `gruntas machines recovery new`"));
+            return Err(fail("bad_flag", "`--save` is only a flag of `gruntas machines recovery new`"));
         }
         if f.given.contains("to") && !words.starts_with(&["worktrees", "apply"]) {
             return Err(fail("bad_flag", "`--to` is only a flag of `gruntas worktrees apply`"));
         }
         if f.given.contains("start-over") && !words.starts_with(&["sync", "init"]) {
-            return Err(fail("bad_flag", "`--start-over` is only a flag of `gruntas sync init`"));
+            return Err(fail("bad_flag", "`--start-over` is only for `gruntas sync init --start-over`"));
         }
         let mcp_add = words.starts_with(&["mcp", "add"]);
         let stop = words.starts_with(&["server", "stop"]) || words.starts_with(&["host", "stop"]);
-        if f.given.contains("force") && !stop && !words.starts_with(&["worktrees", "remove"]) && !mcp_add {
-            return Err(fail("bad_flag", "`--force` is only a flag of `gruntas server stop`, `gruntas worktrees remove` and `gruntas mcp add`"));
+        // `enrol --force`: way A's retry for a removed machine's keys (R-ONB-27).
+        let enrol = words.first() == Some(&"enrol");
+        if f.given.contains("force") && !stop && !words.starts_with(&["worktrees", "remove"]) && !mcp_add && !enrol {
+            return Err(fail("bad_flag", "`--force` is only a flag of `gruntas server stop`, `gruntas worktrees remove`, `gruntas mcp add` and `gruntas enrol`"));
         }
         if f.given.contains("if-idle") && !words.starts_with(&["server", "stop"]) {
             return Err(fail("bad_flag", "`--if-idle` is only a flag of `gruntas server stop`"));
@@ -904,12 +1002,18 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
             }
         }
         for name in ["account", "unattended", "no-sandbox", "no-plugin", "passthrough"] {
-            if name == "account" && (assistant_on || assistant_move) {
+            if name == "account" && (assistant_on || assistant_move || words.starts_with(&["cluster", "join"])) {
                 continue;
             }
             if f.given.contains(name) && words.first() != Some(&"run") {
                 return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas run`, after the harness: `gruntas run claude --{name} …`")));
             }
+        }
+        if f.given.contains("slots") && !words.starts_with(&["cluster", "join"]) {
+            return Err(fail("bad_flag", "`--slots` is only a flag of `gruntas cluster join`; the cap on its own is `gruntas server teammates`"));
+        }
+        if f.given.contains("shareable") && words.first() != Some(&"connect") {
+            return Err(fail("bad_flag", "`--shareable` is only a flag of `gruntas connect`; an instance already connected: `gruntas instance share <name> on`"));
         }
         let trusting = words.first() == Some(&"trust") && !f.print;
         for name in ["list", "revoke"] {
@@ -917,7 +1021,7 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
                 return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas trust`")));
             }
         }
-        let owners = [("device", "`gruntas providers add` (`gruntas connect` takes --method device)", add), ("method", "`gruntas connect`", connect), ("default", "`gruntas connect`", connect), ("key-stdin", "`gruntas connect`", connect), ("key-ref", "`gruntas connect`", connect), ("remove", "`gruntas disconnect`", words.first() == Some(&"disconnect")), ("sign-out-vendor", "`gruntas disconnect`", words.first() == Some(&"disconnect")), ("check", "`gruntas providers list` and `gruntas server status`", matches!(words.as_slice(), ["providers"] | ["providers", "list", ..] | ["server"] | ["server", "status", ..] | ["host"] | ["host", "status", ..])), ("tried", "`gruntas providers next`", words.starts_with(&["providers", "next"])), ("refresh", "`gruntas brief`", words.first() == Some(&"brief"))];
+        let owners = [("device", "`gruntas connect` (`--method device` instead)", add), ("method", "`gruntas connect`", connect), ("default", "`gruntas connect`", connect), ("key-stdin", "`gruntas connect`", connect), ("key-ref", "`gruntas connect`", connect), ("code-stdin", "`gruntas setup`", words.first() == Some(&"setup")), ("no-plugins", "`gruntas setup`", words.first() == Some(&"setup")), ("remove", "`gruntas disconnect`", words.first() == Some(&"disconnect")), ("sign-out-vendor", "`gruntas disconnect`", words.first() == Some(&"disconnect")), ("check", "`gruntas providers list` and `gruntas server status`", matches!(words.as_slice(), ["providers"] | ["providers", "list", ..] | ["server"] | ["server", "status", ..] | ["host"] | ["host", "status", ..])), ("tried", "`gruntas providers next`", words.starts_with(&["providers", "next"])), ("refresh", "`gruntas brief`", words.first() == Some(&"brief"))];
         for (name, owner, allowed) in owners {
             if f.given.contains(name) && !allowed {
                 return Err(fail("bad_flag", format!("`--{name}` is only a flag of {owner}")));

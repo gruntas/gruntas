@@ -1,7 +1,7 @@
 {
   "name": "@gruntas/keys",
   "private": true,
-  "license": "MIT",
+  "license": "MIT OR Apache-2.0",
   "description": "The key origin (keys.gruntas.com): a browser device's keys, behind a passkey",
   "type": "module",
   "engines": {

@@ -273,6 +273,7 @@ impl Server<'_> {
             "gruntas_push" => self.push(&args),
             "gruntas_list_artifacts" => self.list_artifacts(&args),
             "gruntas_get_artifact" => self.get_artifact(&args),
+            "gruntas_history" => self.history(&args),
             "gruntas_claim_artifact" => self.claim_artifact(&args),
             "gruntas_get_run" => self.get_run(),
             "gruntas_verify_key" => self.verify_key(),
@@ -282,6 +283,10 @@ impl Server<'_> {
             "gruntas_collect" => collect(&args),
             #[cfg(all(feature = "harness", unix))]
             "gruntas_machines" => machines(),
+            #[cfg(all(feature = "harness", unix))]
+            "gruntas_clusters" => clusters(&args),
+            #[cfg(all(feature = "harness", unix))]
+            "gruntas_invite" => invite(self.env, &args),
             #[cfg(all(feature = "harness", unix))]
             "gruntas_session_info" => session_info(self.env),
             #[cfg(all(feature = "harness", unix))]
@@ -448,6 +453,8 @@ struct PushArgs {
     agent: String,
     metadata: BTreeMap<String, String>,
     private: bool,
+    revises: Option<String>,
+    note: String,
 }
 
 /// Strict where the top level is lenient, as Go's checkLinkFields is: a
@@ -486,6 +493,10 @@ impl Server<'_> {
         if a.private && !self.authenticated() {
             return Err(gruntas_api::private_needs_key());
         }
+        let note = a.note.trim().to_string();
+        // Before anything is measured or sent: more than one file never
+        // uploads the first.
+        let revises = gruntas_api::spec::revision_target(a.files.len(), a.revises.as_deref().map(str::trim), &note, a.private, self.authenticated())?;
         let named_run = parse_slug(KIND_RUN, &a.run)?;
         let root = self.resolve_root()?;
         let files = a.files.iter().map(|p| permit(&root, base, p)).collect::<Result<Vec<_>, _>>()?;
@@ -544,12 +555,15 @@ impl Server<'_> {
         let mut artifacts: Vec<Artifact> = Vec::new();
         for mut spec in specs {
             spec.run = run_slug.clone();
+            spec.revises = revises.clone();
+            spec.note = note.clone();
             if a.private {
                 spec.visibility = VISIBILITY_PRIVATE.into();
             }
             spec.metadata = stamp.clone();
             match self.client.push(&spec) {
                 Ok(artifact) => artifacts.push(artifact),
+                Err(e) if !revises.is_empty() && own_run && self.client.finish_run(&run_slug).is_ok() => return Err(e),
                 Err(mut e) => {
                     if !artifacts.is_empty() {
                         e.body.insert("uploaded_before_failure".into(), json!(artifacts.iter().map(|x| x.url.clone()).collect::<Vec<_>>()));
@@ -614,6 +628,22 @@ impl Server<'_> {
         }
         let artifact = self.client.show_artifact(&parse_slug(KIND_ARTIFACT, &a.slug)?)?;
         Ok(render(&artifact))
+    }
+
+    /// The chain's ledger (R-REV-33): one row per revision for the text, and
+    /// the registry's export as the structured result.
+    fn history(&self, args: &Value) -> Outcome {
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Args {
+            slug: String,
+        }
+        let a: Args = arguments(args, "`slug` must be a string")?;
+        if a.slug.trim().is_empty() {
+            return Err(fail("missing_slug", "pass the artifact slug, e.g. art_..."));
+        }
+        let export = self.client.revisions(&parse_slug(KIND_ARTIFACT, &a.slug)?)?;
+        Ok((crate::output::history::lines(&export).join("\n"), export))
     }
 
     fn claim_artifact(&self, args: &Value) -> Outcome {
@@ -753,6 +783,9 @@ fn render_push(artifacts: &[Artifact], run: Option<&Run>, notes: &[String]) -> (
             lines.push(String::new());
         }
         let paste = paste_of(a);
+        if let Some(rev) = &a.revision {
+            lines.push(format!("Pushed v{} of {} (head {}).", rev.n, rev.chain, rev.head));
+        }
         lines.extend(artifact_lines(a, &paste));
         pastes.push(paste);
     }
@@ -763,6 +796,9 @@ fn render_push(artifacts: &[Artifact], run: Option<&Run>, notes: &[String]) -> (
         lines.extend([String::new(), format!("Note: {note}")]);
     }
     let mut structured = json!({ "artifacts": artifacts, "pastes": pastes });
+    if let [Artifact { revision: Some(rev), .. }] = artifacts {
+        structured["revision"] = json!({ "n": rev.n, "of": rev.of, "chain": rev.chain, "head": rev.head });
+    }
     if let Some(run) = run {
         structured["run"] = json!(run);
     }
@@ -810,7 +846,7 @@ mod delegation {
     }
 
     fn no_sync() -> Error {
-        fail("no_machines", "gruntas is not set up to sync on this machine, so there is nowhere else to run a task: `gruntas sync init` on this machine, `gruntas sync join` on your others")
+        fail("no_machines", "gruntas is not set up to sync on this machine, so there is nowhere else to run a task: `gruntas` on this machine, then on each of your others")
     }
 
     pub fn delegate(args: &Value) -> Outcome {
@@ -826,7 +862,7 @@ mod delegation {
         let cwd = std::env::current_dir().map_err(|e| fail("no_working_directory", format!("the working directory is not readable: {e}")))?;
         let model = gruntas_client::host_command::ModelChoice { instance: None, model: Some(a.model.trim().to_string()).filter(|m| !m.is_empty()) };
         let description: String = a.task.trim().lines().next().unwrap_or_default().chars().take(80).collect();
-        let spec = gruntas_harness::sync::placement::TaskSpec { description, prompt: a.task, cwd, host, model, budget: Default::default(), permission_mode: None, store: None, sending_session: std::env::var("GRUNTAS_SESSION").ok().filter(|s| gruntas_harness::log::valid_id(s)) };
+        let spec = gruntas_harness::sync::placement::TaskSpec { description, prompt: a.task, cwd, host, model, budget: Default::default(), permission_mode: None, store: None, sending_session: std::env::var("GRUNTAS_SESSION").ok().filter(|s| gruntas_harness::log::valid_id(s)), strict: false };
         let h = placer.start(spec, gruntas_harness::sync::placement::Here::Worktree);
         Ok((format!("Started task {}. It is being placed on a machine with room; call gruntas_collect with this task_id to wait for it. Its changes land in this working tree when it finishes.", h.id), json!({ "task_id": h.id })))
     }
@@ -841,15 +877,24 @@ mod delegation {
             Failure::Unknown(_) => unknown(),
             f => fail("task_failed", f.to_string()),
         })?;
+        // Whose machine it ran on (R-CLU-21): "you", or the teammate's name.
+        let owner = placer.owner(&h);
+        let whose = owner.as_deref().unwrap_or("you");
+        // A teammate's machine new to the person's 30-day set (R-CLU-23).
+        let notice = placer.notice(&h).map(|n| format!("\n{}", n.chars().filter(|c| !c.is_control()).collect::<String>())).unwrap_or_default();
         match progress {
             Progress::Done(o) => {
-                let text = gruntas_harness::sync::placement::told(&o);
+                let mut text = gruntas_harness::sync::placement::told(&o);
+                if let Some(o) = &owner {
+                    text.push_str(&format!("\n{} is {o}'s machine, shared with you.", o.chars().filter(|c| !c.is_control()).collect::<String>()));
+                }
+                text.push_str(&notice);
                 let u = o.usage;
                 let usage = json!({ "input_tokens": u.input_tokens, "output_tokens": u.output_tokens, "cache_read_tokens": u.cache_read_tokens, "cache_write_tokens": u.cache_write_tokens, "reasoning_tokens": u.reasoning_tokens });
-                Ok((text, json!({ "status": "done", "task_id": h.id, "machine": o.machine, "summary": o.summary, "applied": o.applied, "kept": o.kept, "denied": o.denied, "usage": usage })))
+                Ok((text, json!({ "status": "done", "task_id": h.id, "machine": o.machine, "owner": whose, "summary": o.summary, "applied": o.applied, "kept": o.kept, "denied": o.denied, "usage": usage })))
             }
-            Progress::Running { machine, why, .. } => Ok((format!("Task {} is still running on {machine} ({why}). Call gruntas_collect again to keep waiting.", h.id), json!({ "status": "running", "task_id": h.id, "machine": machine }))),
-            Progress::Placing | Progress::Here { .. } => Ok((format!("Task {} is still running: it is still being placed. Call gruntas_collect again to keep waiting.", h.id), json!({ "status": "running", "task_id": h.id }))),
+            Progress::Running { machine, why, .. } => Ok((format!("Task {} is still running on {machine} ({why}). Call gruntas_collect again to keep waiting.{notice}", h.id), json!({ "status": "running", "task_id": h.id, "machine": machine, "owner": whose }))),
+            Progress::Placing | Progress::Here { .. } => Ok((format!("Task {} is still running: it is still being placed. Call gruntas_collect again to keep waiting.{notice}", h.id), json!({ "status": "running", "task_id": h.id }))),
         }
     }
 
@@ -857,9 +902,46 @@ mod delegation {
         let data = crate::cli::machines().map_err(|why| fail("machines_unavailable", why))?;
         Ok((serde_json::to_string_pretty(&data).unwrap_or_default(), data))
     }
+
+    /// gruntas_clusters (the clusters spec, R-CLU-21): `gruntas cluster
+    /// --json`, or with `cluster`, `gruntas cluster show <cluster> --json`.
+    pub fn clusters(args: &Value) -> Outcome {
+        let cluster = match args.get("cluster") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(c)) => Some(c.clone()),
+            Some(_) => return Err(fail("bad_arguments", "cluster is a string: default, or a named cluster")),
+        };
+        let data = crate::cli::clusters(cluster.as_deref()).map_err(|why| fail("clusters_unavailable", why))?;
+        Ok((serde_json::to_string_pretty(&data).unwrap_or_default(), data))
+    }
 }
 #[cfg(all(feature = "harness", unix))]
-use delegation::{collect, delegate, machines};
+use delegation::{clusters, collect, delegate, machines};
+
+/// How long gruntas_invite waits for the code to be shown.
+#[cfg(all(feature = "harness", unix))]
+const INVITE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// gruntas_invite (the clusters spec, R-CLU-21): a code for someone to join
+/// the workspace's people list, for the agent to pass on. Only in a session
+/// a person attends, and only an admin's (`gruntas workspace invite`
+/// refuses anyone else before a code is drawn). The pairing goes on in
+/// this server for its ten minutes after the code is returned.
+#[cfg(all(feature = "harness", unix))]
+fn invite(env: &dyn Fn(&str) -> String, args: &Value) -> Outcome {
+    let who = args.get("email").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or_else(|| fail("bad_argument", "gruntas_invite needs the email (or a member's name) of the person to invite"))?;
+    let attended = this_session(env).is_some_and(|r| r.attendance != Some(gruntas_client::protocol::Attendance::Unattended));
+    if !attended {
+        return Err(fail("unattended", "gruntas_invite works only in a session someone is attending — ask the person to run: gruntas workspace invite <email>"));
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    crate::cli::invite_for_agent(who.trim().to_owned(), tx);
+    match rx.recv_timeout(INVITE_WAIT) {
+        Ok(Ok(line)) => Ok((format!("{line}\nPass the code on to them; it lapses in 10 minutes. This session must stay open until they join."), json!({ "message": line }))),
+        Ok(Err(why)) => Err(fail("invite_refused", why)),
+        Err(_) => Err(fail("invite_failed", "no code came back from `gruntas workspace invite` in time")),
+    }
+}
 
 /// gruntas_session_info (D2): the registration of the Claude Code or Codex
 /// session this server runs in, as its plugin's SessionStart hook gave it to
@@ -918,6 +1000,18 @@ mod session {
         let registry = Registry::load(&gruntas_harness::daemon::dir(env).ok()?);
         let line = starters(std::process::id(), parent, |_| true);
         line.iter().find_map(|pid| registry.sessions().find(|r| r.harness_pid == Some(*pid)).cloned())
+    }
+
+    /// Every registered session whose harness is an ancestor of this
+    /// process, nearest first: who started a command (`cli::origin`,
+    /// R-ONB-30) takes the most restricted of them.
+    pub fn enclosing_sessions(env: &dyn Fn(&str) -> String) -> Vec<gruntas_harness::protocol::Registration> {
+        let Ok(dir) = gruntas_harness::daemon::dir(env) else { return Vec::new() };
+        // Read quietly: a command's output is not the place to say the
+        // daemon's file did not read.
+        let registry = Registry::read(&dir);
+        let line = starters(std::process::id(), parent, |_| true);
+        line.iter().flat_map(|pid| registry.sessions().filter(move |r| r.harness_pid == Some(*pid))).cloned().collect()
     }
 
     pub fn session_info(env: &dyn Fn(&str) -> String) -> Outcome {
@@ -1148,7 +1242,7 @@ mod session {
 }
 
 #[cfg(all(feature = "harness", unix))]
-pub use session::enclosing_session;
+pub use session::{enclosing_session, enclosing_sessions};
 #[cfg(all(feature = "harness", unix))]
 use session::{registered, report, session_info, this_session};
 
@@ -1158,7 +1252,7 @@ fn tool_schemas() -> Value {
     let mut tools = json!([
         {
             "name": "gruntas_push",
-            "description": "Upload one or more local files; every file becomes its own artifact with a permalink, grouped under a run when an API key is configured. Returns both paste-ready forms per artifact: the markdown image embed for GitHub, Linear and Notion, and the bare URL for Slack and Basecamp. Repo, commit, branch and agent are detected automatically. Uploads are public unless `private` says otherwise, and each artifact reports its own `visibility`.",
+            "description": "Upload one or more local files; every file becomes its own artifact with a permalink, grouped under a run when an API key is configured. To improve an artifact you already pushed, pass `revises` (one file only): the result is a new revision appended to its chain, with its own link, and carries `revision` (n, of, chain, head). `revises` must be the chain's current head, which `gruntas_history` gives; when it is not, the call fails naming the head (`head` slug and n, `chain`) — look at the head, then push again with `revises` set to it. Always write `note`, a one-line statement of what changed in this revision; the ledger shows it to everyone who opens the link. Returns both paste-ready forms per artifact: the markdown image embed for GitHub, Linear and Notion, and the bare URL for Slack and Basecamp. Repo, commit, branch and agent are detected automatically. Uploads are public unless `private` says otherwise, and each artifact reports its own `visibility`.",
             "inputSchema": {
                 "type": "object",
                 "required": ["files"],
@@ -1166,6 +1260,8 @@ fn tool_schemas() -> Value {
                     "files": { "type": "array", "items": { "type": "string" }, "minItems": 1,
                         "description": "Paths to upload, resolved from the working directory. Must be inside it — paths outside are refused, symlinks included, and credential files are refused even inside it, because an artifact is readable by anyone with the link." },
                     "run": { "type": "string", "description": "Attach to an existing run instead of opening one. Its slug, or any link carrying it." },
+                    "revises": { "type": "string", "description": "Make this file the next revision of an existing artifact's chain: the slug of the chain's head, or any link carrying it. It must be the head (`gruntas_history` gives it), exactly one file, and needs an API key of the workspace that owns the chain. A revision takes its chain's visibility, so do not pass `private`." },
+                    "note": { "type": "string", "description": "With `revises`: always write one line saying what changed in this revision, e.g. \"Fix the legend colours\". It is recorded in the chain's signed ledger and shown on the card." },
                     "private": { "type": "boolean", "description": "Upload where only this workspace can read it. The image still embeds anywhere — a private artifact's byte URL is itself the authorization — but the card page it links to opens only for a signed-in workspace member, reads as not found to everyone else, and unfurls nowhere. Needs an API key: a keyless upload has no workspace to be private to and is refused rather than published." },
                     "title": { "type": "string", "description": "Title for the run this push opens, e.g. the pull request's." },
                     "pull_request": { "type": "string", "description": "URL of the pull request this work belongs to." },
@@ -1203,6 +1299,11 @@ fn tool_schemas() -> Value {
         {
             "name": "gruntas_get_artifact",
             "description": "Look up an artifact already uploaded, by its slug. Returns the same paste-ready forms as a push.",
+            "inputSchema": { "type": "object", "required": ["slug"], "properties": { "slug": { "type": "string", "description": slug } }, "additionalProperties": false }
+        },
+        {
+            "name": "gruntas_history",
+            "description": "Read the change ledger of an artifact's revisions: one entry per revision of its chain, oldest first, each with its number, short hash, time, agent and model, note and whether it was deleted. Any link of the chain reads all of it, so pass the link you were given. The structured result is the registry's export, with each entry's hash, signature and key id, which `gruntas verify --file` checks offline. This shows what the registry says; it does not verify it. The head is the last entry: a new revision must name it as `revises`.",
             "inputSchema": { "type": "object", "required": ["slug"], "properties": { "slug": { "type": "string", "description": slug } }, "additionalProperties": false }
         },
         {
@@ -1262,7 +1363,7 @@ fn delegation_schemas() -> Vec<Value> {
             "description": "Hand a self-contained task to a gruntas agent that runs on whichever of your machines has room, and return a task_id at once. Use it instead of your own subagent tool when the task should run on whichever of your machines has room, for example when this machine is busy with builds or tests; for a quick task that can run here, use your own subagent tool. The task runs on this machine unless it is busy or another of your machines has clearly more room, otherwise on another of your machines that has a clone of this repository and a ready account, starting from this working tree's exact state: your uncommitted changes and unpushed commits included. The other agent has none of this conversation, so the task must say everything it needs. It runs one turn and cannot ask questions: what it would have asked is refused. Call gruntas_collect with the task_id to wait for it. Its changes are applied to this working tree when it finishes, or kept in a worktree that the result names when they conflict, so do not edit the files it was asked to change while it runs; gruntas_collect reports what landed. Tasks live in this gruntas-mcp process: restarting the MCP server forgets them (the child keeps running on its machine, and its work stays in that machine's worktree). gruntas_machines says what each machine has room for.",
             "inputSchema": { "type": "object", "required": ["task"], "properties": {
                 "task": { "type": "string", "description": "What the agent should do, in full." },
-                "host": { "type": "string", "description": "Run it on this machine, by the name gruntas_machines gives, or `any` for any other machine than a busy one, or `any:macos`, `any:linux` or `any:windows` for one of that kind. Without it gruntas picks: this machine unless it is busy or another has clearly more room." },
+                "host": { "type": "string", "description": "Run it on this machine, by the name gruntas_machines gives, or `any` for any other machine than a busy one, or `any:macos`, `any:linux` or `any:windows` for one of that kind, or `cluster:<name>` (`cluster:<workspace>/<name>`) for a machine of that cluster, a teammate's shared one included. Without it gruntas picks: this machine unless it is busy or another has clearly more room, then teammates' shared machines in this repository's workspace when all yours are busy." },
                 "model": { "type": "string", "description": "The model or account to run it on: `<instance>/<model>`, an account such as `claude:work`, or a model id. Without it gruntas picks one that is ready." }
             }, "additionalProperties": false }
         }),
@@ -1275,8 +1376,22 @@ fn delegation_schemas() -> Vec<Value> {
             }, "additionalProperties": false }
         }),
         json!({
+            "name": "gruntas_clusters",
+            "description": "List the clusters of your workspace you can use, as `gruntas cluster --json` does: each one's machines with their owners and states, how many have room for a teammate's task, and whether it is frozen and why; your machines in no cluster are listed as private. With cluster, show that one cluster as `gruntas cluster show <cluster> --json` does.",
+            "inputSchema": { "type": "object", "properties": {
+                "cluster": { "type": "string", "description": "Show only this cluster: default, or a named cluster." }
+            }, "additionalProperties": false }
+        }),
+        json!({
+            "name": "gruntas_invite",
+            "description": "Give someone a code to join your workspace's people list, which lets their agents use teammates' shared machines. Only for an admin of the workspace, and only in a session a person is attending. Returns the line with the code for you to pass on to them; it lapses in 10 minutes, and this session must stay open until they run `gruntas workspace join` and type it (or pipe it on stdin).",
+            "inputSchema": { "type": "object", "required": ["email"], "properties": {
+                "email": { "type": "string", "description": "Their email (a new one is invited to the workspace first), or an existing member's name." }
+            }, "additionalProperties": false }
+        }),
+        json!({
             "name": "gruntas_machines",
-            "description": "List your machines as `gruntas machines --json` does: each one's name, whether it is online, its capacity (cores, load, free memory, build and agent slots), the repositories it has, whether it accepts work and why not (notAcceptingReason: accept_off, or on_battery until it is on mains power again), and whether it is ready for this repository or what would make it ready.",
+            "description": "List your machines, and teammates' machines shared with you, as `gruntas machines --json` does: each one's name, its owner (you, or the teammate), the clusters it is in, its teammate slots in use and total, whether it is usable for this repository and the reason when not, whether it is online, its capacity (cores, load, free memory, build and agent slots), the repositories it has, whether it accepts work and why not (notAcceptingReason: accept_off, or on_battery until it is on mains power again), and whether it is ready for this repository or what would make it ready.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         }),
     ]
@@ -1332,6 +1447,69 @@ mod tests {
         (res, String::from_utf8(out).unwrap())
     }
 
+    /// RV04 (R-REV-30 to R-REV-32): `gruntas_push` with `revises` and `note`
+    /// against the stand-in — the result's `revision`, the conflict's head as
+    /// structured fields, and one file only, refused before an upload.
+    #[test]
+    fn rv04_gruntas_push_revises_carries_the_revision_and_a_conflicts_head() {
+        let registry = gruntas_devregistry::start(std::net::TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+        let root = std::env::temp_dir().join(format!("gruntas-rv04-mcp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        for f in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(root.join(f), format!("body of {f}")).unwrap();
+        }
+        let env = |_: &str| String::new();
+        let client = Client::new(&format!("{}/v1", registry.url()), "krowk_sk_test");
+        let server = Server { client, env: &env, version: "t".into(), root: root.display().to_string(), workspace_err: None };
+        let push = |args: Value| server.push_from(&root, &args);
+
+        let (_, v1) = push(json!({ "files": ["a.txt"] })).unwrap();
+        assert!(v1.get("revision").is_none(), "a plain push is not a revision");
+        let v1 = v1["artifacts"][0]["slug"].as_str().unwrap().to_string();
+
+        let (text, v2) = push(json!({ "files": ["b.txt"], "revises": v1, "note": "Fix the legend" })).unwrap();
+        let rev = &v2["revision"];
+        let v2_slug = v2["artifacts"][0]["slug"].as_str().unwrap().to_string();
+        assert_eq!((rev["n"].as_i64(), rev["of"].as_i64()), (Some(2), Some(2)));
+        assert!(rev["chain"].as_str().unwrap().starts_with("chn_"));
+        assert_eq!(rev["head"], json!(v2_slug));
+        assert!(text.contains("Pushed v2 of chn_"), "{text}");
+
+        // A link stands for a slug; naming a revision that is no longer the head conflicts.
+        let e = push(json!({ "files": ["c.txt"], "revises": format!("https://gruntas.com/a/{v1}"), "note": "late" })).unwrap_err();
+        assert_eq!(e.code(), "revision_conflict");
+        assert_eq!(e.body["head"], json!({ "slug": v2_slug, "n": 2 }));
+        assert_eq!(e.body["chain"], rev["chain"]);
+        assert!(e.fix().contains(&format!("push with --revises {v2_slug}")), "{}", e.fix());
+        assert!(!e.fix().contains("still open"), "the refused push's run is closed: {}", e.fix());
+
+        let before = Client::new(&format!("{}/v1", registry.url()), "krowk_sk_test").list_artifacts("", 0).unwrap().artifacts.len();
+        let e = push(json!({ "files": ["a.txt", "b.txt"], "revises": v2_slug })).unwrap_err();
+        assert_eq!(e.code(), "revise_one_file");
+        let after = Client::new(&format!("{}/v1", registry.url()), "krowk_sk_test").list_artifacts("", 0).unwrap().artifacts.len();
+        assert_eq!(before, after, "nothing was uploaded");
+        assert_eq!(push(json!({ "files": ["a.txt"], "note": "x" })).unwrap_err().code(), "note_needs_revises");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// RV04 (R-REV-32): the tool's description tells agents to write a note
+    /// and that `revises` must be the head, which `gruntas_history` gives.
+    #[test]
+    fn rv04_gruntas_push_describes_revises_and_note_for_agents() {
+        let push = tool_schemas()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "gruntas_push")
+            .cloned()
+            .unwrap();
+        let d = push["description"].as_str().unwrap();
+        assert!(d.contains("Always write `note`") && d.contains("`revises` must be the chain's current head") && d.contains("gruntas_history"), "{d}");
+        assert!(push["inputSchema"]["properties"]["revises"].is_object() && push["inputSchema"]["properties"]["note"].is_object());
+    }
+
     #[test]
     fn an_unterminated_message_is_refused_at_the_cap_and_a_numeric_version_is_invalid() {
         let (res, _) = serve(&vec![b'x'; MAX_LINE + 10]);
@@ -1352,9 +1530,97 @@ mod tests {
         let listed: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
         let mut names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         names.sort_unstable();
-        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_collect", "gruntas_machines", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve"];
+        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_history", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_collect", "gruntas_machines", "gruntas_clusters", "gruntas_invite", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve"];
         want.sort_unstable();
         assert_eq!(names, want);
+    }
+
+    /// CL02 (R-CLU-21): gruntas_invite draws no code outside a session a
+    /// person attends — here, no session is registered at all.
+    #[test]
+    #[cfg(all(feature = "harness", unix))]
+    fn cl02_gruntas_invite_is_refused_with_no_attended_session() {
+        let home = std::env::temp_dir().join(format!("gruntas-cl02-mcp-{}", std::process::id()));
+        let env = |k: &str| if k == "GRUNTAS_HOME" { home.to_string_lossy().into_owned() } else { String::new() };
+        let refused = invite(&env, &json!({ "email": "dana@acme.test" })).unwrap_err();
+        assert_eq!(refused.code(), "unattended");
+        assert_eq!(invite(&env, &json!({})).unwrap_err().code(), "bad_argument");
+    }
+
+    /// OB13a (R-ONB-31, D17 (1)): `gruntas machines add <host>` lives only
+    /// in the CLI process. Every MCP tool, every frame the daemon takes and
+    /// every command a host takes is listed here and none of them is an
+    /// add, an enrolment or an ssh; and in the source the way-A add is
+    /// reached only from `machines add`'s own dispatch. A session a tool or
+    /// a host command starts runs its agent unattended, and the gate refuses
+    /// that agent (`breaker_unattended_refused`).
+    #[test]
+    #[cfg(all(feature = "harness", unix))]
+    fn ob13_no_route_to_machines_add_from_mcp_daemon_or_host_commands() {
+        let (_, out) = serve(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n");
+        let listed: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
+        let tools: Vec<String> = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+        // The `type` tags of a schema's variants.
+        fn tags(v: &Value, into: &mut Vec<String>) {
+            match v {
+                Value::Object(o) => {
+                    if let Some(t) = o.get("properties").and_then(|p| p.get("type")) {
+                        into.extend(t.get("const").and_then(Value::as_str).map(String::from));
+                        into.extend(t.get("enum").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(String::from));
+                    }
+                    o.values().for_each(|v| tags(v, into));
+                }
+                Value::Array(a) => a.iter().for_each(|v| tags(v, into)),
+                _ => {}
+            }
+        }
+        let schemas = gruntas_harness::schema::files();
+        let schema = |file: &str| {
+            let text = &schemas.iter().find(|(f, _)| *f == file).unwrap_or_else(|| panic!("{file}")).1;
+            let mut found = Vec::new();
+            tags(&serde_json::from_str(text).unwrap(), &mut found);
+            found
+        };
+        for (what, names) in [("MCP tool", tools), ("daemon frame", schema("client-frame.schema.json")), ("host command", schema("host-command.schema.json"))] {
+            assert!(names.len() > 5, "{what}s were not all found: {names:?}");
+            for name in &names {
+                let n = name.to_ascii_lowercase();
+                assert!(!["add", "enrol", "ssh"].iter().any(|w| n.contains(w)), "the {what} {name} looks like a route to `machines add <host>`");
+            }
+        }
+
+        // In the source: who calls the way-A add, and who runs `machines add`.
+        fn sources(dir: &std::path::Path, into: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                let name = e.file_name();
+                // Tests and examples run it as a person would.
+                if p.is_dir() && !["tests", "examples", "target"].iter().any(|d| name == *d) {
+                    sources(&p, into);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    into.push(p);
+                }
+            }
+        }
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let mut files = Vec::new();
+        sources(crates, &mut files);
+        assert!(files.iter().any(|f| f.ends_with("gruntas-harness/src/daemon/server.rs")), "the daemon's sources were not found");
+        // Built here so this test's own text matches none of them.
+        let routes = [
+            (format!("{}::add(", "way_a"), "gruntas/src/cli/pairing.rs"),
+            (format!("{}::add(", "pairing"), "gruntas/src/cli/mod.rs"),
+            (format!("\"{}s\", \"add\"", "machine"), "gruntas/src/cli/mod.rs"),
+            (format!("\"{}s\", \"add\"", "device"), "gruntas/src/cli/mod.rs"),
+        ];
+        for f in &files {
+            let text = std::fs::read_to_string(f).unwrap();
+            for (needle, only) in &routes {
+                if text.contains(needle.as_str()) {
+                    assert!(f.ends_with(only), "{} reaches `machines add` ({needle}); only {only} may", f.display());
+                }
+            }
+        }
     }
 
     /// Slice 08 (R-ALLOC-11, D18): gruntas_delegate, gruntas_collect and

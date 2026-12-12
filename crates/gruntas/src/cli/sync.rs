@@ -19,7 +19,7 @@ pub(super) fn keystore(ctx: &Ctx) -> Result<Keystore, Error> {
 #[cfg(unix)]
 pub(super) fn vintage_keys(ctx: &Ctx) -> Result<(Client, gruntas_harness::vintage::Keys), Error> {
     let ks = keystore(ctx)?;
-    let not_set_up = || fail("not_set_up", "archived sessions are sealed under your user key, which this machine does not hold yet — set sync up with `gruntas sync init`, or add this machine from one that syncs with `gruntas machines add` and `gruntas sync join`");
+    let not_set_up = || fail("not_set_up", "archived sessions are sealed under your user key, which this machine does not hold yet — set sync up with `gruntas`, or run `gruntas machines add` on one that syncs and then `gruntas` here");
     let device = ks.device().map_err(|e| fail("keys_unreadable", e))?.ok_or_else(not_set_up)?.id();
     // The list first: a vintage is sealed only under the generation the
     // verified list leaves current, never under one a removed device holds.

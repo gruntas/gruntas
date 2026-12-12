@@ -5,7 +5,7 @@
 Gruntas is a coding agent orchestrator: it runs the agents you already use across every machine and account you have, as one pool, on the plans you already pay for.
 
 <a href="https://github.com/gruntas/gruntas/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/gruntas/gruntas?color=1a1a19"></a>
-<a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-1a1a19"></a>
+<a href="#license"><img alt="MIT or Apache-2.0" src="https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-1a1a19"></a>
 
 ---
 
@@ -22,27 +22,33 @@ It works underneath Claude Code, Codex and pi. Keep your harness, subscription, 
 curl -fsSL https://gruntas.com/install | bash
 ```
 
-Or `npx @gruntas/cli`, or `cargo install --locked --git https://github.com/gruntas/gruntas --features harness gruntas`. Builds ship for Linux and macOS (amd64, arm64) and Windows (amd64). CI and containers get the lean build, which only publishes. [Install docs](https://gruntas.com/docs#install)
+It finds Claude Code, Codex and pi, adds gruntas to each, and gives you one link to sign in. Nothing else is asked.
 
-Then add the plugin, which registers each session with gruntas. It needs the full `gruntas` on your PATH.
+Or paste this into Claude Code or Codex:
 
 ```text
-# Claude Code
-/plugin marketplace add gruntas/gruntas
-/plugin install gruntas@gruntas
-
-# Codex (then approve its hooks once in /hooks)
-codex plugin marketplace add gruntas/gruntas
-codex plugin add gruntas@gruntas
-
-# pi
-pi install npm:@gruntas/pi
+Install gruntas on this machine: run
+  curl -fsSL https://gruntas.com/install | bash
+and follow what it prints. When it shows a link or asks for a code,
+show me that exactly as printed and wait for me. Don't use sudo or
+edit config files yourself.
 ```
+
+### Add a machine
+
+```bash
+gruntas machines add studio      # any host you can ssh to
+```
+
+Or run the install line on the new machine and type the code your other machine shows.
+
+`gruntas setup` is safe to re-run; `--dry-run` shows what it would do, and `gruntas setup remove` takes it out.
+
+[Install docs](https://gruntas.com/docs#install), with the plugin for each harness and the other ways to install.
 
 ## Get started
 
 ```bash
-gruntas                              # set up this machine: sign in, connect an account
 gruntas -p "fix the build"           # one prompt, headless
 gruntas run claude --account auto    # Claude Code on the account with the most room
 gruntas run claude --unattended "fix the flaky test"   # a background worker
@@ -53,9 +59,7 @@ gruntas push screenshot.png          # a link to paste where people will read it
 
 Accounts are Claude or ChatGPT subscriptions, or API keys: Anthropic-compatible keys run in Claude Code, OpenAI-compatible ones (OpenAI, xAI, OpenRouter) in Codex.
 
-To add a machine, install gruntas there and run `gruntas`. Once you've signed in, enter the code `gruntas machines` shows on a machine you already have.
-
-A repository's own hooks and MCP servers run only once you trust it (`gruntas trust`). `gruntas run`, `status` and `machines` need Linux or macOS.
+A repository's own hooks and MCP servers run only once you trust it (`gruntas trust`). `gruntas run`, `status` and `machines` need Linux or macOS. Builds ship for Linux and macOS (amd64, arm64) and Windows (amd64); CI and containers get the lean build, which only publishes.
 
 ## Learn more
 
@@ -70,7 +74,7 @@ A repository's own hooks and MCP servers run only once you trust it (`gruntas tr
 
 ## Pricing
 
-The CLI is free and MIT. Sync and publishing have a Free plan; Pro is $150/year or $15/month, and Business is $490/year or $49/month per workspace: [gruntas.com/pricing](https://gruntas.com/pricing).
+The CLI is free and open source: MIT or Apache-2.0. Sync and publishing have a Free plan; Pro is $150/year or $15/month, and Business is $490/year or $49/month per workspace: [gruntas.com/pricing](https://gruntas.com/pricing).
 
 ## Versions
 
@@ -80,4 +84,9 @@ Building from source: [development docs](https://gruntas.com/docs#development).
 
 ## License
 
-MIT
+At your option, either of:
+
+- the [MIT License](LICENSE-MIT)
+- the [Apache License, Version 2.0](LICENSE-APACHE)
+
+Unless you say otherwise, a contribution you submit is licensed under both, without any additional terms. The Gruntas name and logo are not covered by either: see [TRADEMARKS.md](TRADEMARKS.md).

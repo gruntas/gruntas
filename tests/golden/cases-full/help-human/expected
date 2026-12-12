@@ -55,132 +55,160 @@ stdout:
 gruntas — every command and subcommand
 
 Accounts
-  connect             Connect a Claude Code or Codex account, by login or API
-                      key
-  disconnect          Sign a connected model out
-  login               Sign in to your gruntas account
-  whoami              Show the key and its workspace
-  billing             Choose or manage the workspace's plan
+  connect                Connect a Claude Code or Codex account, by login or API
+                         key
+  disconnect             Sign a connected model out
+  login                  Sign in to your gruntas account
+  whoami                 Show the key and its workspace
+  billing                Choose or manage the workspace's plan
 
 Work
-  sessions            List and read agent sessions on this machine
-  sessions show       Read one session back: its turns, messages and parts
-  sessions import     Import this machine's agent transcripts
-  sessions rebuild    Delete the local store and re-import every transcript
-  sessions budget     Check a session against a spend limit
-  sessions sync       Import what changed since last import, refresh prices
-  sessions archive    Move idle sessions into encrypted weekly vintages
-  sessions restore    Bring an archived session back from its vintage
-  sessions vintage    List a week's vintages, replaced ones included
-  sessions pin        Never archive this session
-  sessions unpin      Let a pinned session be archived again
-  sessions attach     Follow a session on another machine, live
-  sessions take       Move a live session here, uncommitted work and all
-  sessions new        Start a session on another machine of yours and follow it
-  machines list       Your machines, and what each can take
-  machines accept     The same as gruntas server accept
-  machines add        Show a code that adds another machine
-  machines remove     Take a machine off your list and rotate your key
-  machines always-on  The same as gruntas server install, or uninstall
-  machines recovery   Your recovery kit: see it, make a new one, test it
-  server status       Whether this machine serves, and what is in the way
-  server install      Start the server at boot, and keep it running
-  server uninstall    Stop the server and no longer start it on its own
-  server accept       Take work from your other machines, or not
-  server start        Keep it running now, with no idle exit, until stopped
-  server stop         Stop it now, once no turn runs in it
-  server run          Run it in the foreground, for a supervisor of your own
-  server logs         The last lines of its log, host.log
-  worktrees list      Each one: branch, commits ahead, changes, session, age
-  worktrees add       Make one for an agent to work in; print its directory
-  worktrees remove    Remove one, branch kept; not while its session runs
-  worktrees apply     Bring one's changes into a checkout, uncommitted
-  worktrees prune     Clear what deleted worktrees left, and old snapshots
-  mcp login           Sign in to a remote MCP server that asks for OAuth
-  mcp logout          Forget a server's sign-in
-  mcp add             Add an MCP server to gruntas's config.json
-  mcp remove          Remove a server from config.json, and its stored sign-in
-  mcp list            List the servers gruntas would load here, without
-                      connecting
-  trust               Trust a repository to run its hooks and MCP servers
+  sessions               List and read agent sessions on this machine
+  sessions show          Read one session back: its turns, messages and parts
+  sessions import        Import this machine's agent transcripts
+  sessions rebuild       Delete the local store and re-import every transcript
+  sessions budget        Check a session against a spend limit
+  sessions sync          Import what changed since last import, refresh prices
+  sessions archive       Move idle sessions into encrypted weekly vintages
+  sessions restore       Bring an archived session back from its vintage
+  sessions vintage       List a week's vintages, replaced ones included
+  sessions pin           Never archive this session
+  sessions unpin         Let a pinned session be archived again
+  sessions attach        Follow a session on another machine, live
+  sessions take          Move a live session here, uncommitted work and all
+  sessions new           Start a session on another machine of yours and follow
+                         it
+  machines list          Your machines, and what each can take
+  machines accept        The same as gruntas server accept
+  machines add           Add a machine over ssh, or show a code that adds one
+  machines remove        Take a machine off your list and rotate your key
+  machines always-on     The same as gruntas server install, or uninstall
+  machines recovery      Your recovery kit: see it, make a new one, test it
+  server status          Whether this machine serves, and what is in the way
+  server install         Start the server at boot, and keep it running
+  server uninstall       Stop the server and no longer start it on its own
+  server accept          Take work from your other machines, or not
+  server start           Keep it running now, with no idle exit, until stopped
+  server stop            Stop it now, once no turn runs in it
+  server run             Run it in the foreground, for a supervisor of your own
+  server teammates       How many agent slots teammates may use here
+  server logs            The last lines of its log, host.log
+  worktrees list         Each one: branch, commits ahead, changes, session, age
+  worktrees add          Make one for an agent to work in; print its directory
+  worktrees remove       Remove one, branch kept; not while its session runs
+  worktrees apply        Bring one's changes into a checkout, uncommitted
+  worktrees prune        Clear what deleted worktrees left, and old snapshots
+  mcp login              Sign in to a remote MCP server that asks for OAuth
+  mcp logout             Forget a server's sign-in
+  mcp add                Add an MCP server to gruntas's config.json
+  mcp remove             Remove a server from config.json, and its stored
+                         sign-in
+  mcp list               List the servers gruntas would load here, without
+                         connecting
+  trust                  Trust a repository to run its hooks and MCP servers
 
 Publish
-  push                Upload files, get a link for each
+  push                   Upload files, get a link for each
 
 Health
-  status              Every agent on your machines, by project and machine
-  doctor              Check this machine's setup
-  upgrade             Upgrade gruntas
-  config show         The effective config, and which layer set each value
-  config get          One key's effective value and where it comes from
-  config set          Write one value into the repo config, or the global one
-  config unset        Remove one value from the repo config, or the global one
+  status                 Every agent on your machines, by project and machine
+  doctor                 Check this machine's setup
+  upgrade                Upgrade gruntas
+  config show            The effective config, and which layer set each value
+  config get             One key's effective value and where it comes from
+  config set             Write one value into the repo config, or the global one
+  config unset           Remove one value from the repo config, or the global
+                         one
 
 More
-  logout              Remove this machine's key
-  workspaces list     List the stored keys, and the one in use here
-  workspaces use      Make a stored key the machine-wide default
-  auth login          The long form of `gruntas login`
-  auth logout         The long form of `gruntas logout`
-  auth token          Print the stored token
-  auth verify         The long form of `gruntas whoami`
-  runs start          Open a run to group uploads under
-  runs list           List the workspace's runs, newest first
-  runs show           Read one run back, with its metadata
-  runs finish         Close a run
-  artifacts create    Upload files: the long form of `gruntas push`
-  artifacts list      List artifacts, newest first, of a run or the workspace
-  artifacts show      Read one artifact back
-  artifacts attach    Put an artifact under a run afterwards
-  artifacts delete    Take an artifact down — immediate, cannot be undone
-  artifacts claim     The long form of `gruntas claim`
-  claim               Keep an anonymous upload past expiry
-  providers add       Add an instance, or sign one in
-  providers list      List every instance, and whether it is ready
-  providers next      Where a session goes when its account runs out
-  providers remove    Remove an instance's definition, and forget its login
-  providers rename    Rename an instance; its login and sessions follow
-  sync init           Set up sync: this device, your user key and a recovery kit
-  sync recover        Back in from the kit's 12 words, on a new machine
-  sync status         This device's list, recovery kit and auto-sync, checked
-  sync recovery       Your recovery kit: make a new one, or test its words
-  sync join           Add this machine by the code `gruntas machines add` shows
-  sync sessions       The synced sessions this machine can open
-  sync host           Run a session here and sync it until interrupted
-  sync attach         Follow a synced session as stream-json
-  sync take           Move a live session here, uncommitted work and all
-  sync new            Start a session on another machine of yours and follow it
-  devices list        The devices on your device list, this one marked
-  devices add         Show a code that adds a new machine to your devices
-  devices remove      Take a device off your list and rotate your key
-  remote              How much a phone or other browser device may do here
-  telegram            Pair your phone from Telegram: a QR, then a code
-  host status         The same as gruntas server status
-  host attach         Follow a session in the daemon, live, as stream-json
-  host stop           The same as gruntas server stop
-  host serve          The same as gruntas server run
-  host enable         The same as gruntas server install
-  host disable        The same as gruntas server uninstall
-  hosts               The same as gruntas machines
-  run                 Start Claude Code, Codex or pi on one of your accounts
-  t3                  Write T3 Code a launcher per Claude Code and Codex account
-  relay serve         Carry sealed sessions between their host and viewers
-  pi extension        Write out the pi extension this gruntas carries
-  ping                Ask a machine, or a session's machine, whether it is alive
-  decide              Answer one of this machine's decisions, or a brief's
-  lists               Every machine's agent lists: progress and open decisions
-  assistant on        Turn the assistant on, or renew its lease
-  assistant off       Turn the assistant off, from any of your machines
-  assistant move      Move the assistant to another machine
-  assistant resume    Lift a daily cap's pause on the assistant's runs
-  assistant ask       Ask Gruntas, as /gruntas <words> in Claude Code does
-  rules accept        Accept a rule Gruntas proposed
-  rules delete        Delete a rule
-  brief               Gruntas's latest brief: what changed and what waits on you
-  focus               What Gruntas should keep in mind: your focus
-  ok                  Approve a plan Gruntas proposed, on a terminal
-  pricing refresh     Refresh the models.dev price cache
-  help                This, a command's help, or a topic
+  logout                 Remove this machine's key
+  workspaces list        List the stored keys, and the one in use here
+  workspaces use         Make a stored key the machine-wide default
+  workspace invite       Give someone a code to join the people list (admins)
+  workspace join         Join the people list with an admin's code
+  workspace people       Members, admins, and who hasn't joined yet
+  workspace admin        Make or unmake an admin (the owner)
+  auth login             The long form of `gruntas login`
+  auth logout            The long form of `gruntas logout`
+  auth token             Print the stored token
+  auth verify            The long form of `gruntas whoami`
+  runs start             Open a run to group uploads under
+  runs list              List the workspace's runs, newest first
+  runs show              Read one run back, with its metadata
+  runs finish            Close a run
+  artifacts create       Upload files: the long form of `gruntas push`
+  artifacts list         List artifacts, newest first, of a run or the workspace
+  artifacts show         Read one artifact back
+  artifacts attach       Put an artifact under a run afterwards
+  artifacts delete       Take an artifact down — immediate, cannot be undone
+  artifacts claim        The long form of `gruntas claim`
+  claim                  Keep an anonymous upload past expiry
+  history                Read the change ledger of an artifact's revisions
+  verify                 Verify an artifact's revision ledger and its bytes
+  setup                  Set this machine up, or say where setup stands
+  enrol                  The new machine's side of `gruntas machines add <host>`
+  providers add          Add an instance, or sign one in
+  providers list         List every instance, and whether it is ready
+  providers next         Where a session goes when its account runs out
+  providers remove       Remove an instance's definition, and forget its login
+  providers rename       Rename an instance; its login and sessions follow
+  sync init              Set up sync: this device, your user key and a recovery
+                         kit
+  sync recover           Back in from the kit's 12 words, on a new machine
+  sync status            This device's list, recovery kit and auto-sync, checked
+  sync recovery          Your recovery kit: make a new one, or test its words
+  sync join              Add this machine by the code `gruntas machines add`
+                         shows
+  sync sessions          The synced sessions this machine can open
+  sync host              Run a session here and sync it until interrupted
+  sync attach            Follow a synced session as stream-json
+  sync take              Move a live session here, uncommitted work and all
+  sync new               Start a session on another machine of yours and follow
+                         it
+  devices list           The devices on your device list, this one marked
+  devices add            Show a code that adds a new machine to your devices
+  devices remove         Take a device off your list and rotate your key
+  remote                 How much a phone or other browser device may do here
+  telegram               Pair your phone from Telegram: a QR, then a code
+  budget                 What teammates spent on this machine's shared keys
+  host status            The same as gruntas server status
+  host attach            Follow a session in the daemon, live, as stream-json
+  host stop              The same as gruntas server stop
+  host serve             The same as gruntas server run
+  host enable            The same as gruntas server install
+  host disable           The same as gruntas server uninstall
+  hosts                  The same as gruntas machines
+  run                    Start Claude Code, Codex or pi on one of your accounts
+  t3                     Write T3 Code a launcher per Claude Code and Codex
+                         account
+  relay serve            Carry sealed sessions between their host and viewers
+  pi extension           Write out the pi extension this gruntas carries
+  ping                   Ask a machine, or a session's machine, whether it is
+                         alive
+  decide                 Answer one of this machine's decisions, or a brief's
+  lists                  Every machine's agent lists: progress and open
+                         decisions
+  assistant on           Turn the assistant on, or renew its lease
+  assistant off          Turn the assistant off, from any of your machines
+  assistant move         Move the assistant to another machine
+  assistant resume       Lift a daily cap's pause on the assistant's runs
+  assistant ask          Ask Gruntas, as /gruntas <words> in Claude Code does
+  rules accept           Accept a rule Gruntas proposed
+  rules delete           Delete a rule
+  brief                  Gruntas's latest brief: what changed and what waits on
+                         you
+  focus                  What Gruntas should keep in mind: your focus
+  ok                     Approve a plan Gruntas proposed, on a terminal
+  cluster list           Clusters you can use, and how many machines have room
+  cluster show           A cluster's machines, their owners and states
+  cluster join           Share this machine with a cluster
+  cluster leave          Stop sharing this machine with a cluster
+  cluster create         Business: make a named cluster
+  cluster add-person     Business: add a person to a named cluster
+  cluster remove-person  Business: take a person out of a named cluster
+  instance share         Let teammates' tasks use an API-key instance, or not
+  pricing refresh        Refresh the models.dev price cache
+  help                   This, a command's help, or a topic
 
 gruntas help <command>
                       A command's own flags and explanation
@@ -213,6 +241,15 @@ Agent flags (gruntas, gruntas -p)
                               stdin) headless: Claude Code or Codex answers it,
                               on the default account or the one --model names,
                               then exits
+  --on <string>               With -p: where it runs — a machine of yours by
+                              name, any, any:<os>, cluster:<name> or
+                              cluster:<workspace>/<name> (a teammate's shared
+                              machine there too); it takes your uncommitted
+                              changes, and its result lands here
+  --strict                    With -p --on cluster:…: refuse when the cluster is
+                              full rather than run on this machine
+  --detach, -d                With -p --on: print where it runs and how to
+                              follow it, then return
   --output-format <string> (default text)
                               With -p: text (the answer), json (the result
                               event) or stream-json (every event, one per line)

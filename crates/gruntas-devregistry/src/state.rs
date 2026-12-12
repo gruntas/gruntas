@@ -1,13 +1,13 @@
 //! The central state store (central state spec, D1, D9, D20; R-CST-1,
 //! R-CST-2, R-CST-5), standing in for the registry's (gruntas/cloud
 //! `registry/`): a person's sealed records — session, list, answer,
-//! retraction, head and change-log segment — keyed by HMAC id, their bytes
+//! retraction, head, change-log segment and machine_added — keyed by HMAC id, their bytes
 //! never opened. Beside the bytes it keeps D9's envelope and nothing else:
 //! the id, the kind, the device that signed the write, the version, its own
 //! sequence and time, and a push hint. A write names the version it
 //! replaces and is stored only if that is the stored one (`409
-//! record_conflict`); an answer or a retraction is written once (`409
-//! record_written`). A removal leaves a tombstone, which the feed carries.
+//! record_conflict`); an answer, a retraction or a machine_added is written
+//! once (`409 record_written`), and a machine_added is never removed. A removal leaves a tombstone, which the feed carries.
 //!
 //! One feed: `since=0` returns every live record, a cursor the records
 //! changed and removed after it and the next cursor, held up to 25 seconds
@@ -28,9 +28,15 @@ use jiff::Timestamp;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-/// The kinds there are (R-CST-1), and those written once (D11).
-const KINDS: [&str; 6] = ["session", "list", "answer", "retraction", "head", "changes"];
-const WRITE_ONCE: [&str; 2] = ["answer", "retraction"];
+/// The kinds there are (R-CST-1, R-ONB-32), those written once (D11), and
+/// those written once and never removed: a machine's announcement, held
+/// under an id the client derives from the added device, which the
+/// registry cannot check (gruntas/cloud's `state_record.rb`).
+const KINDS: [&str; 7] = ["session", "list", "answer", "retraction", "head", "changes", "machine_added"];
+const WRITE_ONCE: [&str; 3] = ["answer", "retraction", "machine_added"];
+const KEPT: [&str; 1] = ["machine_added"];
+/// What a browser (the inbox) may not write.
+const NOT_FROM_A_BROWSER: [&str; 1] = ["machine_added"];
 /// The push hints (D9, D10).
 const HINTS: [&str; 3] = ["none", "needs_you", "finished"];
 /// The most sealed bytes a record takes (R-CST-4), as
@@ -225,6 +231,9 @@ pub fn put(app: &App, req: &mut Req, id: &str, device: &str) -> Resp {
             return Err(invalid("version", "must be above the version it replaces"));
         }
         let mut s = app.lock();
+        if NOT_FROM_A_BROWSER.contains(&kind.as_str()) && s.sync.people.get(&person(req)).and_then(|p| p.device(device)).is_some_and(|d| d.kind == "browser") {
+            return Err(error(403, "record_read_only", &format!("a {kind} record is not written from here"), None));
+        }
         let now = s.now();
         burst(&mut s.sync, &caller(req), "state_records", now)?;
         let recorded = s.sync.state_recorded;
@@ -277,6 +286,9 @@ pub fn remove(app: &App, req: &mut Req, id: &str, device: &str) -> Resp {
         burst(&mut s.sync, &caller(req), "state_records", now)?;
         let store = s.sync.state.entry(person(req)).or_default();
         let r = store.records.get(&id).filter(|r| !r.removed).cloned().ok_or_else(|| error(404, "no_record", "there is no such record", None))?;
+        if KEPT.contains(&r.kind.as_str()) {
+            return Err(error(409, "record_written", &format!("a {} is never removed", r.kind), None));
+        }
         if r.version != version {
             return Err(conflict(r.version));
         }

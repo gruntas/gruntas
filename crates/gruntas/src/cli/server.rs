@@ -436,6 +436,7 @@ pub(super) fn install(ctx: &mut Ctx) -> Result<(), Error> {
     let login = ctx.f.login;
     let (_, handed) = super::host::apply_service(ctx, true, login, true)?;
     decline(false)?;
+    super::cluster::note_workspace(ctx);
     if ctx.format == Format::Human {
         match handed {
             Some(super::host::Handed::Stopped(pid)) => {

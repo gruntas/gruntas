@@ -377,6 +377,8 @@ impl World {
         let socket = daemon::socket(&env).unwrap();
         let late = self.late.clone();
         let credentials = self.root.join(home).join(".gruntas/credentials.json");
+        // Where a fenced session is kept out of: a teammate's always is.
+        let (user_home, gruntas_home) = (self.root.join(home), self.root.join(home).join(".gruntas"));
         let wait = env.clone();
         let thread = std::thread::Builder::new().name(DAEMON_THREAD.into()).spawn(move || {
             let factory: server::Factory = Box::new(move |cwd: &Path, answers: bool| {
@@ -390,7 +392,7 @@ impl World {
                     credentials: credentials.clone(),
                     trust: gruntas_harness::trust::allow_all(),
                     publisher: None,
-                    permissions: gruntas_harness::permissions::Config { approvals: answers, ..Default::default() },
+                    permissions: gruntas_harness::permissions::Config { approvals: answers, gruntas_dir: Some(gruntas_home.clone()), home: Some(user_home.clone()), ..Default::default() },
                     agents: gruntas_harness::agents::AgentsConfig::none(),
                     session: Default::default(),
                 })
@@ -443,6 +445,7 @@ impl World {
             tailnet: None,
             handed: None,
             approval_wait,
+            grant: None,
             stale: None,
             supervised: None,
         };
@@ -488,6 +491,7 @@ impl World {
             tailnet,
             handed: None,
             approval_wait: host::APPROVAL_WAIT,
+            grant: None,
             stale: None,
             supervised: None,
         };
@@ -2631,6 +2635,7 @@ async fn take_up(w: &World, b: &Device, session: &str, a_bridge: tokio::task::Jo
         tailnet: None,
         handed: Some(handed),
         approval_wait: host::APPROVAL_WAIT,
+        grant: None,
         stale: None,
         supervised: None,
     };
@@ -3233,6 +3238,7 @@ impl World {
                 tailnet: None,
                 handed: None,
                 approval_wait: host::APPROVAL_WAIT,
+                grant: None,
                 stale: None,
                 supervised: None,
             })
@@ -3299,6 +3305,7 @@ impl World {
             mode_for: Box::new(|_| Ok(PermissionMode::Default)),
             take: None,
             introductions: None,
+            joins: None,
             announced: None,
             on_battery: Box::new(|| false),
         }
@@ -4531,7 +4538,7 @@ async fn r_host_3_a_removed_device_neither_sees_hosts_nor_is_listed() {
     let (a, b) = (w.device("presence-a"), w.device("presence-b"));
     let mut auto = w.auto_with(&a, AutoOpts { announce: true, ..AutoOpts::default() });
     let sealed = {
-        let record = gruntas_client::presence::Announcement { device: b.key.id().to_string(), name: "presence-b".into(), os: "linux".into(), version: "test".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new() };
+        let record = gruntas_client::presence::Announcement { device: b.key.id().to_string(), name: "presence-b".into(), os: "linux".into(), version: "test".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None };
         gruntas_client::presence::seal(&record, &w.keys(), w.chain().generation(), &b.key.id()).unwrap()
     };
     w.as_device(&b).put_presence(&sealed, 30).unwrap();
@@ -5021,4 +5028,114 @@ async fn r_host_4_a_command_from_a_device_removed_from_as_list_does_not_open_and
     assert!(!b_state.answered && b_state.answer.is_none(), "B's command was answered: {b_state:?}");
     assert_eq!(daemon_sessions(&w).await, [session_id], "C's alone started");
     auto.stop(Duration::from_secs(10)).await;
+}
+
+/// CL04b, the clusters spec's R-CLU-14: a teammate's task run on this
+/// machine (A, Maya's) in a session at the id their grant names goes out
+/// as theirs. A's daemon runs the turn fenced; the bridge publishes the
+/// session through the holder's calls under the teammate's key, wrap and
+/// record signature, never under the owner's. The teammate's own device
+/// reads the turn back with their user key, verified against their device
+/// list; the owner's registry calls find no such session, and the owner's
+/// user key opens nothing of it. A bridge of the owner's with no grant
+/// refuses to publish it at all.
+#[tokio::test]
+async fn cl04b_a_teammates_session_runs_here_and_is_readable_by_the_teammate_not_the_owner() {
+    use gruntas_harness::sync::teammates;
+    let w = World::new("cl04b-hosted");
+    let a = w.device("machine-a");
+    let maya = w.as_device(&a);
+    // Dana, another person on the stand-in, a member of Maya's workspace.
+    let dana = Device { token: "krowk_sk_cl04b_dana#laptop".into(), ..Device::new("laptop") };
+    let subject = Subject { kind: Kind::Device, name: "laptop".into(), os: "linux".into(), device: dana.key.public(), signing: dana.signing.public() };
+    let (dana_chain, start) = Chain::start(subject, &dana.signing, None, T0).unwrap();
+    let dana_api = w.as_device(&dana);
+    dana_api.init_device_list(&post(&start)).unwrap();
+    let dana_keys = Arc::new(UserKeys::new(start.newest, []).unwrap());
+    let dana_user = dana_api.verify_key().unwrap();
+    let ws = maya.verify_key().unwrap().workspace;
+    maya.invite_member(&ws, &dana_user.email).unwrap();
+
+    // The grant Dana's laptop makes: a session id, its key wrapped under
+    // her user key, and her device's record signature over it.
+    let mut raw: [u8; 16] = e2e::random();
+    raw[6] = 0x70 | (raw[6] & 0x0f);
+    raw[8] = 0x80 | (raw[8] & 0x3f);
+    let h = e2e::hex(&raw);
+    let id = format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]);
+    let key = SessionKeys::from(SessionKey::generate());
+    let wrapped = e2e::seal_session_keys(&key, &raw, &dana_keys, dana_chain.generation()).unwrap();
+    let signature = session_record::sign(&raw, &wrapped, session_record::SEAL_USER, dana_keys.newest(), &dana.signing).unwrap();
+    let grant = gruntas_client::teammate::SessionGrant { session: id.clone(), key: e2e::hex(key.current().as_bytes()), wrapped: e2e::hex(&wrapped), signature: e2e::hex(&signature) };
+
+    // As the machine starts it: the record and grant, then the log, fenced.
+    let sessions = log::sessions_dir(&w.env()).unwrap();
+    let hosted = teammates::Hosted { teammate: e2e::hex(&dana_chain.root()), user: dana_user.user_id.clone(), name: "Dana".into(), workspace: ws.clone(), instance: "claude".into(), reach: teammates::reach(&w.repo()), from: Vec::new() };
+    teammates::keep(&sessions, &hosted, &grant, &dana.key.id().to_string()).unwrap();
+    log::SessionLog::create_as(&sessions, id.clone(), &w.repo(), "test", None, None, Some(gruntas_harness::protocol::Attendance::Unattended), None, true).unwrap();
+    w.serve();
+    let d = w.daemon().await;
+    turn(&d, &w, &id, "say hello").await;
+
+    // The owner's own bridge, with no grant, publishes nothing.
+    let (_stop, _cp, refused) = w.bridge(&a, &id, w.daemon().await);
+    let said = tokio::time::timeout(Duration::from_secs(20), refused).await.expect("it ends").unwrap().unwrap_err();
+    assert!(said.contains("teammate's"), "{said}");
+    assert_eq!(maya.show_sync_session(&id).unwrap_err().status, 404);
+
+    // Under the grant, through the holder's calls.
+    let mut o = host::Options {
+        relay: w.relay_a.clone(),
+        env: "development".into(),
+        api: w.a_client(&a),
+        device: a.key.id(),
+        signing: SigningKey::from_secret(&*a.signing.secret_bytes()).unwrap(),
+        keys: w.keys(),
+        chain: w.chain(),
+        session: id.clone(),
+        title: "Dana's task".into(),
+        cwd: w.repo().display().to_string(),
+        sessions: sessions.clone(),
+        ttl: host::LEASE_TTL,
+        keep: host::KEEP,
+        direct: None,
+        tailnet: None,
+        handed: None,
+        approval_wait: host::APPROVAL_WAIT,
+        grant: None,
+        stale: None,
+        supervised: None,
+    };
+    teammates::bridged(&sessions, &id, &mut o).unwrap();
+    let bridge = w.run_bridge(o, w.daemon().await);
+
+    // Dana's laptop reads it, with her own calls and her user key.
+    let want = log_ids(&w, &id);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let events = loop {
+        let (api, keys, chain, sid) = (dana_api.clone(), dana_keys.clone(), dana_chain.clone(), id.clone());
+        let read = tokio::task::spawn_blocking(move || -> Result<Vec<serde_json::Value>, String> {
+            let s = api.show_sync_session(&sid).map_err(|e| e.to_string())?;
+            let key = store::open_session_key(&s, &sid, &keys, &chain, session_record::Signer::Listed)?;
+            let index = store::open_index(&key, &sid, &s.sealed_index)?;
+            Ok(store::attach(&api, &key, &sid, index, None)?.events)
+        })
+        .await
+        .unwrap();
+        match read {
+            Ok(e) if e.len() == want.len() => break e,
+            _ if Instant::now() > deadline || bridge.2.is_finished() => panic!("Dana never read her session whole: {read:?}; the bridge {}", if bridge.2.is_finished() { "ended" } else { "runs" }),
+            _ => tokio::time::sleep(Duration::from_millis(250)).await,
+        }
+    };
+    assert!(events.iter().any(|e| e.to_string().contains("say hello")), "her turn, read by her");
+    let s = dana_api.show_sync_session(&id).unwrap();
+    assert_eq!((s.wrapped_key.as_str(), s.owner_user_id.as_str()), (grant.wrapped.as_str(), dana_user.user_id.as_str()), "her wrap, in her sessions");
+    // Never the owner's: not in her sessions, and her key opens nothing.
+    assert_eq!(maya.show_sync_session(&id).unwrap_err().status, 404);
+    assert!(maya.list_sync_sessions("", 100).unwrap().sessions.iter().all(|x| x.id != id));
+    assert!(store::open_session_key(&s, &id, &w.keys(), &w.chain(), session_record::Signer::EverHeld).is_err());
+    // The turn ran fenced, as every teammate's does.
+    let started = a_log(&w, &id).into_iter().find(|e| e["type"] == "session.started").unwrap();
+    assert_eq!(started["fenced"], true, "{started}");
 }

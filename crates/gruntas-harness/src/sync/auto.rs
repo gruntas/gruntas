@@ -435,7 +435,7 @@ impl Supervisor {
                     // even after a panic: a runtime merely dropped would.
                     rt.shutdown_background();
                     if ran.is_err() {
-                        eprintln!("gruntas: automatic sync stopped: its supervisor panicked; `gruntas sync host` still syncs a session");
+                        eprintln!("gruntas: automatic sync stopped: its supervisor panicked; `gruntas server status` shows whether this machine still serves");
                         lock(&bridged).clear();
                     }
                 }
@@ -509,7 +509,7 @@ enum No {
 fn check(c: &Config, session: &str) -> Result<(PathBuf, Option<Duration>), No> {
     let p = match (c.policy)() {
         Ok(p) if p.on => p,
-        Ok(p) => return Err(No::Device(format!("automatic sync is off ({}); a session syncs only with `gruntas sync host`", p.off_by.unwrap_or("turned off")))),
+        Ok(p) => return Err(No::Device(format!("automatic sync is off ({}); a session syncs only with `gruntas server start`", p.off_by.unwrap_or("turned off")))),
         // Fail closed: a policy that cannot be read is off.
         Err(e) => return Err(No::Device(format!("automatic sync is off: {e}"))),
     };
@@ -593,6 +593,9 @@ async fn bridge(c: Arc<Config>, lists: Arc<Lists>, session: String, cwd: PathBuf
             Err(e) => return Err(e.to_string()),
         },
     };
+    // A teammate's session goes out as theirs, under their grant, or not
+    // at all (the clusters spec, R-CLU-14).
+    super::teammates::bridged(&c.sessions, &session, &mut o)?;
     o.supervised = Some(supervised);
     if *stop.borrow() {
         return Ok(());
@@ -677,7 +680,7 @@ impl Lists {
         }
         let id = l.next;
         l.next += 1;
-        l.bridges.insert(id, Reader { session: o.session.clone(), stale: stale.clone(), api: o.api.clone(), device: o.device, chain: o.chain.clone() });
+        l.bridges.insert(id, Reader { session: o.session.clone(), stale: stale.clone(), api: o.own_api().clone(), device: o.device, chain: o.chain.clone() });
         o.stale = Some(stale);
         Some(Listed(lists.clone(), id))
     }

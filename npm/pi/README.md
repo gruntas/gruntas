@@ -55,4 +55,4 @@ carried extension bundles.
 
 Supported pi: 1.6 and later 1.x (`engines.pi`).
 
-MIT.
+MIT OR Apache-2.0.

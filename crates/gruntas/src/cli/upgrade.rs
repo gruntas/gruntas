@@ -26,7 +26,7 @@ const RELEASE_DOWNLOAD: &str = "https://github.com/gruntas/gruntas/releases/down
 /// version, `YYYY.M.N` (scripts/release_tag.sh), or a `0.x` one from before.
 /// `dev`, `0.9.0-12-gabc` and the golden stamp are source builds, and nothing
 /// here touches a build git owns.
-fn is_release(v: &str) -> bool {
+pub(crate) fn is_release(v: &str) -> bool {
     let parts: Vec<&str> = v.split('.').collect();
     parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && (p.len() == 1 || !p.starts_with('0')))
 }
@@ -35,7 +35,7 @@ fn numbers(v: &str) -> Vec<u64> {
     v.split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect()
 }
 
-fn version_less(a: &str, b: &str) -> bool {
+pub(crate) fn version_less(a: &str, b: &str) -> bool {
     is_release(a) && is_release(b) && numbers(a) < numbers(b)
 }
 
@@ -143,7 +143,16 @@ pub(crate) fn upgrade(ctx: &mut Ctx) -> Result<(), Error> {
         }
     }
     if !version_less(VERSION, &latest) {
-        return report(ctx, json!({ "upgraded": false, "version": VERSION, "latest": latest }), &format!("gruntas {VERSION} is the latest release"));
+        // The plugin may have moved on without gruntas (R-ONB-7).
+        #[cfg(feature = "harness")]
+        let plugins = super::plugins::update(ctx);
+        #[cfg(not(feature = "harness"))]
+        let plugins: Vec<String> = Vec::new();
+        let mut human = format!("gruntas {VERSION} is the latest release");
+        for line in &plugins {
+            human.push_str(&format!("\n{line}"));
+        }
+        return report(ctx, json!({ "upgraded": false, "version": VERSION, "latest": latest, "plugins": plugins }), &human);
     }
     let exe = std::env::current_exe()
         .and_then(|e| e.canonicalize())
@@ -160,8 +169,16 @@ pub(crate) fn upgrade(ctx: &mut Ctx) -> Result<(), Error> {
         ));
     }
     let replaced = self_upgrade(exe.parent().unwrap_or(Path::new(".")), &latest)?;
-    let human = format!("upgraded {VERSION} → {latest}\n  {}", replaced.join("\n  "));
-    report(ctx, json!({ "upgraded": true, "version": latest, "from": VERSION, "binaries": replaced }), &human)
+    // The plugin in each harness that has it, updated with it (R-ONB-7).
+    #[cfg(feature = "harness")]
+    let plugins = super::plugins::update(ctx);
+    #[cfg(not(feature = "harness"))]
+    let plugins: Vec<String> = Vec::new();
+    let mut human = format!("upgraded {VERSION} → {latest}\n  {}", replaced.join("\n  "));
+    for line in &plugins {
+        human.push_str(&format!("\n{line}"));
+    }
+    report(ctx, json!({ "upgraded": true, "version": latest, "from": VERSION, "binaries": replaced, "plugins": plugins }), &human)
 }
 
 fn report(ctx: &mut Ctx, data: Value, human: &str) -> Result<(), Error> {
@@ -180,20 +197,50 @@ fn report(ctx: &mut Ctx, data: Value, human: &str) -> Result<(), Error> {
 /// under the name every earlier release used.
 fn archive_name(version: &str) -> String {
     let os = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS };
-    let arch = match std::env::consts::ARCH {
+    let name = if cfg!(feature = "sessions") { "gruntas" } else { "gruntas-lean" };
+    format!("{name}_{version}_{os}_{}.tar.gz", release_arch(std::env::consts::ARCH))
+}
+
+/// An architecture as the release archives name it.
+pub(crate) fn release_arch(arch: &str) -> &str {
+    match arch {
         "x86_64" => "amd64",
         "aarch64" => "arm64",
         other => other,
-    };
-    let name = if cfg!(feature = "sessions") { "gruntas" } else { "gruntas-lean" };
-    format!("{name}_{version}_{os}_{arch}.tar.gz")
+    }
+}
+
+/// The full build's binaries for another machine (`darwin` or `linux`, and
+/// `amd64` or `arm64`), downloaded and checked as `gruntas upgrade` checks
+/// its own (way A, R-ONB-25): by name, with their bytes.
+#[cfg(all(feature = "harness", unix))]
+pub(crate) fn full_build_for(version: &str, os: &str, arch: &str) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    let mut binaries = Vec::new();
+    verified_binaries(&format!("gruntas_{version}_{os}_{arch}.tar.gz"), version, &mut |name, r| {
+        let mut data = Vec::new();
+        r.read_to_end(&mut data)?;
+        binaries.push((name.to_string(), data));
+        Ok(name.to_string())
+    })?;
+    Ok(binaries)
 }
 
 /// Downloads the archive and its checksum, refuses a checksum the release
 /// workflow did not sign (`sigstore`) and a mismatch, and swaps each binary
 /// in by rename, so a failure midway leaves nothing half-written.
 fn self_upgrade(dest: &Path, version: &str) -> Result<Vec<String>, Error> {
-    let archive = archive_name(version);
+    verified_binaries(&archive_name(version), version, &mut |name, entry| {
+        let target = dest.join(name);
+        write_binary(entry, &target).map_err(|e| std::io::Error::other(format!("could not write {}: {e} — anything already replaced stays replaced", target.display())))?;
+        Ok(target.display().to_string())
+    })
+}
+
+/// Downloads `archive` of release `version` and its checksum, refuses a
+/// checksum the release workflow did not sign (`sigstore`) and a mismatch,
+/// and hands each binary in it to `each`, which says what it made of it.
+fn verified_binaries(archive: &str, version: &str, each: &mut dyn FnMut(&str, &mut dyn Read) -> std::io::Result<String>) -> Result<Vec<String>, Error> {
+    let archive = archive.to_string();
     let base = format!("{RELEASE_DOWNLOAD}/v{version}");
     let sums = fetch(&format!("{base}/checksums.txt"), 1 << 20)?;
     let bundle = fetch(&format!("{base}/checksums.txt.sigstore.json"), 1 << 20)?;
@@ -227,11 +274,7 @@ fn self_upgrade(dest: &Path, version: &str) -> Result<Vec<String>, Error> {
         if !entry.header().entry_type().is_file() || !matches!(name.as_str(), "gruntas" | "gruntas-mcp") {
             continue;
         }
-        let target = dest.join(&name);
-        write_binary(&mut entry, &target).map_err(|e| {
-            fail("not_upgradable", format!("could not write {}: {e} — anything already replaced stays replaced", target.display()))
-        })?;
-        replaced.push(target.display().to_string());
+        replaced.push(each(&name, &mut entry).map_err(|e| fail("not_upgradable", e.to_string()))?);
     }
     if replaced.is_empty() {
         return Err(fail("malformed_response", format!("{archive} holds no gruntas binary — nothing was installed")));
@@ -254,7 +297,7 @@ fn fetch(url: &str, limit: u64) -> Result<Vec<u8>, Error> {
     Ok(data)
 }
 
-fn write_binary(r: &mut impl Read, dest: &Path) -> std::io::Result<()> {
+fn write_binary(r: &mut dyn Read, dest: &Path) -> std::io::Result<()> {
     let dir = dest.parent().unwrap_or(Path::new("."));
     let prefix = format!(".{}.new-", dest.file_name().unwrap_or_default().to_string_lossy());
     // A fresh, exclusively created name: the directory a binary lives in
