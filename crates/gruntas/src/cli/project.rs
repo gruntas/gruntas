@@ -9,6 +9,10 @@
 //! - `alias <name>` and `name "<text>"`: set the alias the project is named
 //!   by (D11; one another project holds is refused, naming the holder) and
 //!   its display name, in its Project record.
+//! - `set cluster <c>` and `set cluster none`: attach a cluster to the
+//!   project, or detach it, in its Project record (D22, R-PRJ-18): a
+//!   placement preference, after `--on` and the repository's committed
+//!   cluster (`sync::placement::Team::narrowing`).
 //!
 //! `named` is D10's one resolver of a project named in an argument: every
 //! CLI command and MCP tool that takes a project calls it (`gruntas
@@ -213,6 +217,34 @@ pub(super) fn name(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let record = projects::change(&dir, shared.as_ref(), &known, |r| r.name.clone_from(&name)).map_err(|why| fail("not_recorded", why))?;
     say_notices(ctx);
     shown(ctx, &known, &record, format!("{} is named {:?} now", record.alias, record.name))
+}
+
+/// `gruntas project set cluster <c>` and `gruntas project set cluster none`
+/// (D22, R-PRJ-18): the cluster unpinned work from this project is placed
+/// on when the person's own machines are busy, unless `--on` or the
+/// repository's committed cluster says otherwise. Many projects may attach
+/// one cluster.
+pub(super) fn set(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
+    let typed = match args {
+        [what, c] if what == "cluster" => c.trim(),
+        [what] if what == "cluster" => return Err(fail("missing_argument", "name the cluster: gruntas project set cluster <cluster>, or none to detach it")),
+        _ => return Err(fail("unexpected_argument", format!("usage: gruntas project set cluster <cluster>|none, and got `{}`", args.join(" ")))),
+    };
+    let typed = typed.strip_prefix("cluster:").unwrap_or(typed);
+    let (cluster, said) = if typed == "none" { (None, None) } else { super::cluster::qualified(ctx, typed).map(|(c, said)| (Some(c), Some(said)))? };
+    let (dir, shared, known, _) = this_one(ctx)?;
+    let record = projects::change(&dir, shared.as_ref(), &known, |r| r.cluster.clone_from(&cluster)).map_err(|why| fail("not_recorded", why))?;
+    say_notices(ctx);
+    let line = match said {
+        Some(said) => format!("{}'s cluster is {said} now: work you hand to another machine from it goes there when your own are busy, unless --on or the repo's committed cluster names another", record.alias),
+        None => format!("{} has no cluster now", record.alias),
+    };
+    if ctx.format == Format::Human {
+        let _ = writeln!(ctx.io.stdout, "{line}");
+        return Ok(());
+    }
+    let id = known.id.clone().filter(|_| !known.is_local());
+    ctx.emit(&json!({"id": id, "alias": record.alias, "origin": known.origin, "cluster": record.cluster}).to_string())
 }
 
 fn shown(ctx: &mut Ctx, known: &Known, record: &gruntas_client::store::project::ProjectRecord, line: String) -> Result<(), Error> {

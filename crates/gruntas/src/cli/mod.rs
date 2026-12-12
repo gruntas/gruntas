@@ -626,6 +626,8 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["project", "remove-repo", ..] => project::remove_repo(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["project", "ignore", ..] => project::ignore(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "set", ..] => project::set(ctx, rest(2)),
         // The page, by any project name D10 takes: after every verb's arm.
         #[cfg(all(feature = "harness", unix))]
         ["project", ..] => projects::project(ctx, rest(1)),

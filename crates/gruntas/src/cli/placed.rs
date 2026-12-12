@@ -75,16 +75,12 @@ pub(super) fn run(ctx: &mut Ctx, prompt: &str, budget: Option<BudgetLimits>, mod
     let changes = uncommitted(&cwd);
     let model = gruntas_client::host_command::ModelChoice { instance: None, model: Some(ctx.f.model.trim().to_string()).filter(|m| !m.is_empty()) };
     let description: String = prompt.trim().lines().next().unwrap_or_default().chars().take(80).collect();
-    let cluster = match &pin {
-        HostPin::Cluster { name, .. } => Some(name.clone()),
-        _ => None,
-    };
     let spec = TaskSpec { description, prompt: prompt.to_string(), cwd, host: Some(pin), model, budget: budget.unwrap_or_default(), permission_mode: mode, store: None, sending_session: None, strict: ctx.f.strict };
     let h = placer.start(spec, Here::Worktree);
     let machine = match placer.placed(&h, PLACING).map_err(failed)? {
         Progress::Running { machine, child, why } if !child.is_empty() => {
-            let owner = placer.owner(&h);
-            let whose = owner.as_deref().map(|o| (o, cluster.as_deref().unwrap_or(gruntas_client::people_list::DEFAULT_CLUSTER)));
+            let whose = placer.whose(&h);
+            let whose = whose.as_ref().map(|(o, c)| (o.as_str(), c.as_str()));
             let _ = writeln!(ctx.io.stderr, "{}", lines::placed(&super::sync::printable(&machine), whose, &why, changes));
             // A teammate's machine new to the person's 30-day set (R-CLU-23).
             if let Some(notice) = placer.notice(&h) {

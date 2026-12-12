@@ -1387,6 +1387,62 @@ mod cl05 {
         assert_eq!(pick(&c, Some(&HostPin::parse("cluster:ops").unwrap()), &team()).unwrap_err(), "ops isn't a cluster you're in — yours: gruntas cluster");
     }
 
+    /// PJ08 (the projects spec, D22, R-PRJ-18), moved here from
+    /// tests/projects.rs to reuse CL05's candidates: `--on` beats the
+    /// committed cluster, which beats the project's cluster, which beats
+    /// unpinned; the placement line names the project's cluster when it
+    /// decided.
+    #[test]
+    fn pj08_on_beats_the_committed_config_which_beats_the_projects_cluster_which_beats_unpinned_and_the_line_names_the_projects_cluster() {
+        use gruntas_harness::sync::placement::ProjectCluster;
+        let c = vec![busy_here(), theirs("rig", "Maya", "acme", &["default"]), theirs("studio", "Maya", "acme", &["default", "design"]), theirs("lab", "Lee", "acme", &["default", "ops"])];
+        let gruntas = |ws: &str| Some(ProjectCluster { alias: "gruntas".into(), workspace: ws.into(), name: "design".into() });
+
+        // Unpinned, no cluster anywhere: every teammate's machine is a
+        // candidate, and the line says the person's machines are busy.
+        let got = pick(&c, None, &team()).unwrap();
+        assert_eq!((got.picks.len(), got.why.as_str(), team().named_cluster(None)), (3, lines::BUSY, "default"));
+
+        // The project's cluster beats unpinned: design's machine alone,
+        // and the line names the project's cluster as the reason.
+        let project = Team { project: gruntas("acme"), ..team() };
+        let got = pick(&c, None, &project).unwrap();
+        assert_eq!(got.picks, vec![Pick::There(2), Pick::Here]);
+        assert_eq!(got.why, lines::projects_cluster("gruntas"));
+        assert_eq!(lines::placed("studio", Some(("Maya", project.named_cluster(None))), &got.why, false), "→ studio (Maya's, design) — gruntas's cluster");
+
+        // The committed config beats the project's cluster: ops's machine,
+        // and the project's cluster is not the reason.
+        let committed = Team { cluster: Some("ops".into()), ..project.clone() };
+        let got = pick(&c, None, &committed).unwrap();
+        assert_eq!((got.picks.clone(), got.why.as_str(), committed.named_cluster(None)), (vec![Pick::There(3), Pick::Here], lines::BUSY, "ops"));
+
+        // --on beats both: a machine by name, or another cluster.
+        let got = pick(&c, Some(&HostPin::Machine("rig".into())), &committed).unwrap();
+        assert_eq!((got.picks, got.why.as_str()), (vec![Pick::There(1)], "you asked for rig"));
+        let on = HostPin::parse("cluster:default").unwrap();
+        let got = pick(&c, Some(&on), &committed).unwrap();
+        assert_eq!((got.why.as_str(), committed.named_cluster(Some(&on))), ("you asked for cluster:default", "default"));
+        let full_design = { let mut f = c.clone(); f[2].announcement.teammates.as_mut().unwrap().slots.in_use = 2; f };
+        assert_ne!(first(&full_design, &pick(&full_design, Some(&on), &project).unwrap()), "studio");
+
+        // The person's own machines still come first: the project's
+        // cluster decides nothing then.
+        let own = vec![busy_here(), mine("desktop", false), theirs("studio", "Maya", "acme", &["design"])];
+        let got = pick(&own, None, &project).unwrap();
+        assert_eq!(first(&own, &got), "desktop");
+        assert_ne!(got.why, lines::projects_cluster("gruntas"));
+
+        // A project's cluster of another workspace narrows nothing from
+        // this repository's.
+        let elsewhere = Team { project: gruntas("beta"), ..team() };
+        assert_eq!(elsewhere.narrowing(), None);
+        assert_eq!(pick(&c, None, &elsewhere).unwrap().why, lines::BUSY);
+        // Design's machines all ruled out: nothing else, this machine as today.
+        let gone = { let mut g = c.clone(); g[2].online = false; g };
+        assert_eq!(pick(&gone, None, &project).unwrap().picks, vec![Pick::Here]);
+    }
+
     #[test]
     fn cl05_placement_choose_skips_a_teammate_machine_with_each_reason() {
         let t = team();

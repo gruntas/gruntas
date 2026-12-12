@@ -152,3 +152,44 @@ fn pj04_gruntas_projects_returns_the_overview_and_with_project_the_page_and_its_
     assert_eq!(r["structuredContent"]["decisions"][0]["question"], "Merge order for the train?");
     assert_eq!(h.mcp(json!({"project": 3}), &here)["isError"], true, "a project is a name");
 }
+
+/// PJ08 (D22, R-PRJ-18): `gruntas project set cluster <c>` and `set cluster
+/// none`, run in the repository, write its Project record, and the
+/// cluster shows in `gruntas projects` and `gruntas project`, then is gone.
+/// The local project's record is kept here alone; with no registry to
+/// ask, a qualified name is taken as spelt and said to be unchecked. The
+/// two-machine round trip through the store is in
+/// crates/gruntas-harness/tests/projects.rs (pj08).
+#[test]
+fn pj08_project_set_cluster_and_none_write_the_record_and_show_in_both_views() {
+    let h = Home::new("cluster");
+    let here = h.scratch();
+    let (ok, v) = h.cli(&["project", "set", "cluster", "acme/design"], &here);
+    assert!(ok, "{v}");
+    assert_eq!((v["alias"].as_str(), v["cluster"].as_str()), (Some("scratch"), Some("acme/design")), "{v}");
+    let (_, overview) = h.cli(&["projects"], &here);
+    let row = overview["data"]["projects"].as_array().unwrap().iter().find(|p| p["alias"] == "scratch").cloned().unwrap();
+    assert_eq!(row["cluster"], "acme/design", "{overview}");
+    let (_, page) = h.cli(&["project", "."], &here);
+    assert_eq!(page["data"]["cluster"], "acme/design", "{page}");
+    let text = h.command(env!("CARGO_BIN_EXE_gruntas"), &here).args(["project", "scratch", "--format", "human"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&text.stdout).lines().any(|l| l == "Cluster    acme/design"), "{}", String::from_utf8_lossy(&text.stdout));
+
+    let said = h.command(env!("CARGO_BIN_EXE_gruntas"), &here).args(["project", "set", "cluster", "acme/design", "--format", "human"]).output().unwrap();
+    let said = String::from_utf8_lossy(&said.stdout);
+    assert!(said.starts_with("scratch's cluster is design in workspace acme (not checked: "), "{said}");
+    let (ok, v) = h.cli(&["project", "set", "cluster", "none"], &here);
+    assert!(ok, "{v}");
+    assert_eq!((v["alias"].as_str(), &v["cluster"]), (Some("scratch"), &Value::Null), "{v}");
+    let (_, overview) = h.cli(&["projects"], &here);
+    assert!(overview["data"]["projects"].as_array().unwrap().iter().all(|p| p["cluster"].is_null()), "{overview}");
+    let (_, page) = h.cli(&["project", "."], &here);
+    assert!(page["data"]["cluster"].is_null(), "{page}");
+
+    // A name that is no cluster's is refused before anything is written.
+    let (ok, v) = h.cli(&["project", "set", "cluster", "a/b/c"], &here);
+    assert!(!ok);
+    assert_eq!(v["error"]["error"], "bad_argument", "{v}");
+    let (ok, v) = h.cli(&["project", "set", "colour", "red"], &here);
+    assert!(!ok, "{v}");
+}

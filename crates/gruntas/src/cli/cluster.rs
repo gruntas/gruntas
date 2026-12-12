@@ -232,6 +232,54 @@ pub(super) fn show(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     ctx.emit(&cluster_json(&h, found).to_string())
 }
 
+/// The cluster `typed` names, `<name>` or `<workspace>/<name>`, as a
+/// Project record holds it: `<workspace id>/<name>` (the projects spec,
+/// D22), and how a line names it (`design in Acme`). A name alone, or one
+/// qualified by the workspace this machine's key is for (by its id or its
+/// name), is in that workspace, and must be one the person can use there:
+/// `default`, or a named cluster the people list puts them in. One
+/// qualified by another workspace, or with no registry to ask within a few
+/// seconds, is taken as spelt, and the line says it was not checked:
+/// placement narrows by it only from a repository of a workspace with
+/// that id.
+pub(super) fn qualified(ctx: &Ctx, typed: &str) -> Result<(String, String), Error> {
+    let typed = typed.trim();
+    let (workspace, name) = match typed.split_once('/') {
+        Some((ws, name)) => (Some(ws.trim()), name.trim()),
+        None => (None, typed),
+    };
+    let spelt = !name.is_empty() && workspace.is_none_or(|ws| !ws.is_empty() && !ws.contains('/')) && (name == DEFAULT_CLUSTER || check_cluster(name).is_ok());
+    if !spelt {
+        return Err(fail("bad_argument", format!("{typed:?} names no cluster: gruntas project set cluster <name>, or <workspace>/<name> — gruntas cluster lists yours")));
+    }
+    let what = "gruntas project set cluster <name>";
+    let unchecked = |ws: &str, why: &str| Ok((format!("{ws}/{name}"), format!("{name} in workspace {ws} (not checked: {why})")));
+    let why = |e: &Error| Some(e.fix()).filter(|f| !f.is_empty()).unwrap_or_else(|| e.code().to_string());
+    let h = match workspace {
+        Some(ws) => match here_within(ctx, what, Some(std::time::Duration::from_secs(5))) {
+            Ok(h) => h,
+            Err(e) => return unchecked(ws, &why(&e)),
+        },
+        None => here(ctx, what)?,
+    };
+    if let Some(ws) = workspace.filter(|ws| !ws.eq_ignore_ascii_case(&h.ws) && !ws.eq_ignore_ascii_case(&h.ws_name)) {
+        return unchecked(ws, &format!("this machine's key is for {}", h.ws_name));
+    }
+    // A named cluster is checked against the verified people list; one
+    // that can't be read leaves it unchecked, never refused.
+    if name != DEFAULT_CLUSTER {
+        let named = match h.named() {
+            Ok(n) => n,
+            Err(e) => return unchecked(&h.ws, &why(&e)),
+        };
+        let Some(people) = h.people() else { return unchecked(&h.ws, "the workspace's people list could not be read") };
+        if !usable(&h, Some(&people), &named).iter().any(|(c, _)| c == name) {
+            return Err(fail("not_a_cluster_you_are_in", view::not_yours(name)));
+        }
+    }
+    Ok((format!("{}/{name}", h.ws), format!("{name} in {}", h.ws_name)))
+}
+
 fn one(args: &[String], what: &str) -> Result<String, Error> {
     match args {
         [c] => Ok(c.trim().to_string()),

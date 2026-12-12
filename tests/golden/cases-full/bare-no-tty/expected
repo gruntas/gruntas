@@ -2073,6 +2073,27 @@ stdout:
           "hidden": false
         },
         {
+          "name": "set",
+          "usage": "gruntas project set cluster <cluster>|none",
+          "summary": "Set this repo's project's cluster",
+          "subcommands": [
+            {
+              "name": "cluster",
+              "usage": "gruntas project set cluster <cluster>|none",
+              "summary": "Place this repo's project's work on a cluster",
+              "args": [
+                {
+                  "name": "cluster",
+                  "summary": "A cluster, e.g. design or <workspace>/design, or none to detach it",
+                  "required": true
+                }
+              ],
+              "hidden": false
+            }
+          ],
+          "hidden": false
+        },
+        {
           "name": "share",
           "usage": "gruntas project share [<project>] [--yes]",
           "summary": "Share it with your workspace, or ask an admin to",
@@ -5326,6 +5347,27 @@ tty:
               "name": "origin",
               "summary": "The repo a suggestion named, e.g. github.com/acme/api",
               "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "set",
+          "usage": "gruntas project set cluster <cluster>|none",
+          "summary": "Set this repo's project's cluster",
+          "subcommands": [
+            {
+              "name": "cluster",
+              "usage": "gruntas project set cluster <cluster>|none",
+              "summary": "Place this repo's project's work on a cluster",
+              "args": [
+                {
+                  "name": "cluster",
+                  "summary": "A cluster, e.g. design or <workspace>/design, or none to detach it",
+                  "required": true
+                }
+              ],
+              "hidden": false
             }
           ],
           "hidden": false

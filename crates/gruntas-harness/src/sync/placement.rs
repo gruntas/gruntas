@@ -253,6 +253,11 @@ pub struct Team {
     /// The committed `cluster` in `.gruntas/config.json`, which narrows
     /// teammates' machines to that cluster's (D20). `--on` beats it.
     pub cluster: Option<String>,
+    /// The cluster attached to the repository's project (the projects
+    /// spec, D22): the next layer after the committed `cluster`, narrowing
+    /// teammates' machines alike when none is committed, and only in its
+    /// own workspace.
+    pub project: Option<ProjectCluster>,
     /// The clusters the person can use, by workspace and name: what
     /// `cluster:` resolves against. Empty: whatever the candidates name.
     pub clusters: Vec<(String, String)>,
@@ -264,6 +269,49 @@ pub struct Team {
     /// Now, in seconds since the Unix epoch: what a people list's age is
     /// judged against (R-CLU-18).
     pub now: u64,
+}
+
+/// A project's attached cluster, as placement reads it (the projects spec,
+/// D22, R-PRJ-18): `<workspace>/<name>` from its Project record, and the
+/// project's alias, which the placement line names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectCluster {
+    pub alias: String,
+    pub workspace: String,
+    pub name: String,
+}
+
+impl ProjectCluster {
+    /// The record's `<workspace>/<name>`, for the project `alias`; none
+    /// when it is not that shape.
+    pub fn of(alias: &str, cluster: &str) -> Option<ProjectCluster> {
+        let (workspace, name) = cluster.split_once('/')?;
+        (!workspace.is_empty() && !name.is_empty()).then(|| ProjectCluster { alias: alias.into(), workspace: workspace.into(), name: name.into() })
+    }
+}
+
+impl Team {
+    /// The cluster unpinned placement narrows teammates' machines to, and
+    /// whether it is the project's (D22): the committed `cluster` first
+    /// (the clusters spec, D20), then the project's when it is in the
+    /// repository's workspace; none, every cluster.
+    pub fn narrowing(&self) -> Option<(&str, bool)> {
+        if let Some(c) = self.cluster.as_deref() {
+            return Some((c, false));
+        }
+        self.project.as_ref().filter(|p| self.workspace.as_deref() == Some(p.workspace.as_str())).map(|p| (p.name.as_str(), true))
+    }
+
+    /// The cluster the placement line names for a teammate's machine
+    /// picked under `host`: the one `--on` named; unpinned, the
+    /// narrowing's; else `default`.
+    pub fn named_cluster<'a>(&'a self, host: Option<&'a HostPin>) -> &'a str {
+        match host {
+            Some(HostPin::Cluster { name, .. }) => name,
+            None => self.narrowing().map_or(gruntas_client::people_list::DEFAULT_CLUSTER, |(c, _)| c),
+            Some(_) => gruntas_client::people_list::DEFAULT_CLUSTER,
+        }
+    }
 }
 
 /// What a pick is held to.
@@ -587,8 +635,10 @@ fn teammate_order(of: &[usize], candidates: &[Candidate], ask: &Ask<'_>) -> Vec<
 /// - No pin: the person's own machines exactly as `choose` picks them.
 ///   Only when that leaves this machine busy, or no own machine can take
 ///   it, do teammates' machines of `team.workspace` become candidates —
-///   narrowed to `team.cluster`'s when one is configured — ranked machines
-///   already counted toward the limit first; this machine stays last.
+///   narrowed to `team.cluster`'s when one is configured, else to the
+///   project's cluster (`Team::narrowing`, the projects spec, D22) — ranked
+///   machines already counted toward the limit first; this machine stays
+///   last.
 /// - `any`, `any:<os>`: the person's own machines alone.
 /// - A machine by name: the person's own of that name, else a teammate's
 ///   in the repository's workspace, with no fallback.
@@ -653,7 +703,8 @@ pub fn choose_with(candidates: &[Candidate], ask: &Ask<'_>, team: &Team) -> Resu
                 Err(_) => true,
             };
             let Some(ws) = team.workspace.as_deref().filter(|_| all_busy) else { return mine };
-            let narrowed = |c: &Candidate| team.cluster.as_deref().is_none_or(|name| clusters_of(c).any(|(w, n)| w == ws && n == name));
+            let narrowing = team.narrowing();
+            let narrowed = |c: &Candidate| narrowing.is_none_or(|(name, _)| clusters_of(c).any(|(w, n)| w == ws && n == name));
             let mut why_not = Vec::new();
             let mut can = Vec::new();
             for i in (0..candidates.len()).filter(theirs) {
@@ -673,7 +724,11 @@ pub fn choose_with(candidates: &[Candidate], ask: &Ask<'_>, team: &Team) -> Resu
             if here.is_some() {
                 picks.push(Pick::Here);
             }
-            Ok(Choice { picks, why: lines::BUSY.into() })
+            let why = match (narrowing, &team.project) {
+                (Some((_, true)), Some(p)) => lines::projects_cluster(&p.alias),
+                _ => lines::BUSY.into(),
+            };
+            Ok(Choice { picks, why })
         }
     }
 }
@@ -711,6 +766,12 @@ pub mod lines {
         let whose = owner_cluster.map_or_else(String::new, |(owner, cluster)| format!(" ({owner}'s, {cluster})"));
         let changes = if uncommitted { " with your uncommitted changes" } else { "" };
         format!("→ {machine}{whose}{changes} — {why}")
+    }
+
+    /// Why a teammate's machine was picked with no pin when the project's
+    /// cluster narrowed it (the projects spec, D22): `gruntas's cluster`.
+    pub fn projects_cluster(alias: &str) -> String {
+        format!("{alias}'s cluster")
     }
 
     /// The line after it.
@@ -982,6 +1043,11 @@ pub trait Fleet: Send + Sync {
     fn team(&self, _cwd: &std::path::Path) -> (Team, Vec<Candidate>) {
         (Team::default(), Vec::new())
     }
+    /// The cluster attached to `cwd`'s project (the projects spec, D22):
+    /// read for an unpinned task alone, which it may narrow. None here.
+    fn project_cluster(&self, _cwd: &std::path::Path) -> Option<ProjectCluster> {
+        None
+    }
     /// Whether a teammate's machine can run a task `send_teammate_run`
     /// hands it: until it can, unpinned placement never picks one, so a
     /// busy machine runs its task here at once as before. A pin
@@ -1051,8 +1117,8 @@ struct Task {
     /// and nothing lands.
     cancelled: std::sync::atomic::AtomicBool,
     /// Placed on a teammate's machine: its owner, as the people list names
-    /// them (R-CLU-21).
-    owner: Mutex<Option<String>>,
+    /// them (R-CLU-21), and the cluster it was placed in.
+    owner: Mutex<Option<(String, String)>>,
     /// Placed on a teammate's machine not yet in the person's 30-day set,
     /// on a plan with a machine limit: that it now counts (R-CLU-23).
     notice: Mutex<Option<String>>,
@@ -1165,6 +1231,14 @@ impl Placer {
     /// people list names them; none on the person's own (R-CLU-21).
     pub fn owner(&self, h: &Handle) -> Option<String> {
         let t = self.tasks.lock().unwrap_or_else(|e| e.into_inner()).get(&h.id).cloned()?;
+        t.owner.lock().unwrap_or_else(|e| e.into_inner()).clone().map(|(o, _)| o)
+    }
+
+    /// The owner of the teammate's machine the task was placed on and the
+    /// cluster it was placed in (`Team::named_cluster`), as the placement
+    /// line names them: `("Maya", "design")`; none on the person's own.
+    pub fn whose(&self, h: &Handle) -> Option<(String, String)> {
+        let t = self.tasks.lock().unwrap_or_else(|e| e.into_inner()).get(&h.id).cloned()?;
         t.owner.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
@@ -1273,6 +1347,12 @@ impl Placer {
             if spec.host.is_some() || (!room && f.sends_to_teammates()) {
                 let (t, theirs) = f.team(&spec.cwd);
                 team = Team { strict: spec.strict, ..t };
+                // The project's cluster narrows only an unpinned task
+                // (the projects spec, D22): read only for one, unless the
+                // fleet's team named it already.
+                if spec.host.is_none() && team.project.is_none() {
+                    team.project = f.project_cluster(&spec.cwd);
+                }
                 for mut c in theirs {
                     c.placed_recently = self.recently(&c.announcement.device);
                     all.push(c);
@@ -1342,7 +1422,7 @@ impl Placer {
                         why = format!("{prev} would not take it ({m})");
                     }
                     if let Some(tm) = &all[i].teammate {
-                        *task.owner.lock().unwrap_or_else(|e| e.into_inner()) = Some(tm.owner.clone());
+                        *task.owner.lock().unwrap_or_else(|e| e.into_inner()) = Some((tm.owner.clone(), team.named_cluster(spec.host.as_ref()).to_string()));
                         *task.notice.lock().unwrap_or_else(|e| e.into_inner()) = lines::counts(&name, team.limit.map(|(n, _)| n), tm.counted);
                     }
                     task.set(State::Running { machine: name.clone(), child: session_id.clone(), why: why.clone() });
@@ -2029,6 +2109,26 @@ mod tests {
             assert_eq!(p.notice(&h).as_deref(), notice, "{limit:?} counted {counted}");
             assert_eq!(p.notice(&h), None, "said once");
         }
+    }
+
+    /// The projects spec, D22: placed on a teammate's machine because the
+    /// project's cluster narrowed to it, the placer says so, and names
+    /// the owner and that cluster for the placement line.
+    #[test]
+    fn a_teammates_machine_the_projects_cluster_picked_is_named_with_that_cluster() {
+        let mut f = Arc::try_unwrap(fleet(true, &[], &[("rig", vec![started()])])).ok().unwrap();
+        let mut rig = machine("rig", false);
+        rig.announcement.teammates = Some(gruntas_client::presence::Teammates { owner: "aa".repeat(32), clusters: vec![gruntas_client::presence::ClusterRef { workspace: "acme".into(), cluster: "design".into() }], shareable: vec!["anthropic".into()], slots: Slots { in_use: 0, total: 2 }, spend: Vec::new(), people_list_at: 1_000 });
+        rig.teammate = Some(Teammate { owner: "Maya".into(), user: "user-maya".into(), root: [0xaa; 32], device_seq: 0, workspace: "acme".into(), workspace_name: "Acme".into(), counted: true });
+        let project = ProjectCluster::of("gruntas", "acme/design");
+        f.team = Some((Team { workspace: Some("acme".into()), project, now: 1_000, ..Team::default() }, vec![rig]));
+        let f = Arc::new(f);
+        *f.events.lock().unwrap() = completed_child();
+        let p = placer(&f);
+        let h = p.start(spec(), Here::Caller);
+        let Ok(Progress::Running { machine, why, .. }) = p.placed(&h, Duration::from_secs(5)) else { panic!("not placed") };
+        assert_eq!((machine.as_str(), why.as_str()), ("rig", "gruntas's cluster"));
+        assert_eq!(p.whose(&h), Some(("Maya".into(), "design".into())));
     }
 
     /// D4: with room here, the task stays and the registry is never read.
