@@ -182,26 +182,29 @@ fn rotations(me: &Me, device_key: &DeviceKey, list: &PeopleList, chains: &[Chain
     out
 }
 
-/// The newest generation wrapped first; an older one only while the
-/// current is not wrapped to this device yet (WSROT: a member an admin's
-/// machine could not reach when it made it), so what was shared under the
-/// older ones still reads.
+/// The newest generation any wrap opens to, by what it opens to and never
+/// by the registry's label; an older one only while the current is not
+/// wrapped to this device yet (WSROT: a member an admin's machine could
+/// not reach when it made it), so what was shared under the older ones
+/// still reads.
 fn ring(me: &Me, device_key: &DeviceKey, list: &PeopleList, chains: &[Chain]) -> Result<Vec<WorkspaceKey>, Refused> {
-    let Some(top) = list.workspace_key() else { return Ok(Vec::new()) };
-    let mut wraps = me.api.workspace_keys(list.workspace()).map_err(api)?;
-    wraps.retain(|w| w.generation <= top.generation);
-    wraps.sort_by_key(|w| std::cmp::Reverse(w.generation));
-    for w in &wraps {
+    if list.workspace_key().is_none() {
+        return Ok(Vec::new());
+    }
+    let mut best: Vec<WorkspaceKey> = Vec::new();
+    for w in me.api.workspace_keys(list.workspace()).map_err(api)? {
         let Some(from) = DeviceId::parse(&w.from) else { continue };
         let Some(sender) = admin_machine(list, chains, &from) else { continue };
         // A wrap that doesn't open, or opens to a ring the list refuses, is
-        // passed over for the next: the registry can withhold a key, never
-        // break the read.
-        if let Ok(ring) = workspace_key::open_from_admin(&w.sealed, list, &from, &sender.signing, device_key).and_then(|k| workspace_key::ring(list, k)) {
-            return Ok(ring);
+        // passed over: the registry can withhold a key, never break the
+        // read.
+        if let Ok(ring) = workspace_key::open_from_admin(&w.sealed, list, &from, &sender.signing, device_key).and_then(|k| workspace_key::ring(list, k))
+            && ring.len() > best.len()
+        {
+            best = ring;
         }
     }
-    Ok(Vec::new())
+    Ok(best)
 }
 
 /// `ws` as this device reads it: its pinned list, the people's device
@@ -367,12 +370,19 @@ fn keyed(me: &Me, device_key: &DeviceKey, ws: &str, now: u64) -> Result<Workspac
         w.list = people::append(me, &w.list, Change::WorkspaceKey(entry), now)?;
     }
     // A person removed since the current generation may hold it: the next
-    // one first (WSROT).
+    // one first (WSROT). Lost to another admin's at once: theirs, read
+    // again.
     if w.list.workspace_key_due() {
-        w = rotate_workspace_key(me, device_key, &w, now)?;
+        w = match rotate_workspace_key(me, device_key, &w, now) {
+            Ok(w) => w,
+            Err(e) => match read(me, device_key, ws) {
+                Ok(again) if !again.list.workspace_key_due() => again,
+                _ => return Err(e),
+            },
+        };
     }
     if w.current_key().is_none() {
-        return Err(refused("no_workspace_key", "this machine holds no workspace key yet — an admin's machine that does wraps it to you when it next runs gruntas"));
+        return Err(if w.ring.is_empty() { refused("no_workspace_key", "this machine holds no workspace key yet — an admin's machine that does wraps it to you when it next runs gruntas") } else { refused("no_workspace_key", "this machine holds an older generation of the workspace key than the people list names — an admin's machine that holds the newest wraps it to you when it next runs gruntas") });
     }
     // Everyone must hold the key to read the share: a refusal here is said.
     if let (_, Some(e)) = wrap_missing(me, &w) {
@@ -1157,8 +1167,9 @@ fn keys_lock(me: &Me) -> Option<std::fs::File> {
 /// workspace key's current generation (`PeopleList::workspace_key_due`),
 /// the next one (WSROT): made, its entry's link carrying the current one,
 /// wrapped to everyone left (to this person's own machines without fail,
-/// so the list never names a key no one holds; anyone else unreachable is
-/// wrapped by `wrap_missing` the next time), then signed onto the list.
+/// so the list never names a key no wrap was made to; anyone else
+/// unreachable is wrapped by `wrap_missing` the next time), then signed
+/// onto the list.
 /// From then on every share is under it, which the removed person never
 /// holds. Two admins at once both sign at one seq: the list's chaining
 /// takes one, the other's append is refused, and the key it wrapped is one
@@ -1169,14 +1180,14 @@ pub fn rotate_workspace_key(me: &Me, device_key: &DeviceKey, w: &Workspace, now:
     if !w.list.workspace_key_due() || !w.list.is_admin(&mine) {
         return Ok(w.clone());
     }
-    let _lock = keys_lock(me).ok_or_else(|| refused("keys_locked", "another gruntas on this machine is making a key — try again"))?;
+    let _lock = keys_lock(me).ok_or_else(|| refused("keys_locked", format!("this machine's key lock ({}) can't be taken", me.home.join(KEYS_LOCK).display())))?;
     // Read under the lock: another process here may have made it since.
     let w = read(me, device_key, w.ws())?;
     if !w.list.workspace_key_due() {
         return Ok(w);
     }
     let ws = w.ws().to_owned();
-    let current = w.current_key().ok_or_else(|| refused("no_workspace_key", "this machine holds no workspace key yet — an admin's machine that does wraps it to you when it next runs gruntas"))?;
+    let current = w.current_key().ok_or_else(|| refused("no_workspace_key", if w.ring.is_empty() { "this machine holds no workspace key yet — an admin's machine that does wraps it to you when it next runs gruntas" } else { "this machine holds an older generation of the workspace key than the people list names — an admin's machine that holds the newest wraps it to you when it next runs gruntas" }))?;
     let next = WorkspaceKey::generate(current.generation() + 1);
     let entry = KeyEntry { generation: next.generation(), id: next.id(&ws), link: next.link(current, &ws) };
     let (me_first, others): (Vec<Person>, Vec<Person>) = w.list.people().iter().cloned().partition(|p| p.root == mine);
