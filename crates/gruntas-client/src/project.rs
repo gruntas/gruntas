@@ -268,7 +268,12 @@ fn locate(dir: &Path) -> Located {
     loop {
         let dot = at.join(".git");
         if dot.is_dir() {
-            return Located::Repo(dot, at);
+            // Canonical, as every other branch's: a `.git` that is a link
+            // is read where it leads.
+            return match dot.canonicalize() {
+                Ok(c) => Located::Repo(c, at),
+                Err(_) => Located::NotARepo,
+            };
         }
         if dot.is_file() {
             let Some(gitdir) = std::fs::read_to_string(&dot).ok().and_then(|t| t.lines().next().and_then(|l| l.trim().strip_prefix("gitdir:")).map(|g| at.join(g.trim()))) else { return Located::NotARepo };
@@ -531,19 +536,30 @@ impl Resolver {
     }
 }
 
-/// A URL in canonical form by the steps that need no repository (D5 steps
-/// 3–5): `normalise_origin`, the host equivalences, the path lower-cased
-/// on github.com, gitlab.com, bitbucket.org and codeberg.org. None for a
-/// `file://` or plain-path URL. What a project named in an argument by its
-/// origin is compared as.
+/// A remote URL in canonical form by the steps that need no repository
+/// (D5 steps 3–5): `normalise_origin`, the host equivalences, the path
+/// lower-cased on github.com, gitlab.com, bitbucket.org and codeberg.org.
+/// None for a `file://` or plain-path URL (`mirrors/app.git` too, which
+/// git reads as a path).
 pub fn canonicalise(url: &str) -> Option<String> {
+    canonical_form(url, false)
+}
+
+/// A project named in an argument by its origin, as a person types it
+/// (`github.com/Acme/App`, or any remote URL), in canonical form: what it
+/// is compared with a key as.
+pub fn canonicalise_typed(name: &str) -> Option<String> {
+    canonical_form(name, true)
+}
+
+fn canonical_form(url: &str, typed: bool) -> Option<String> {
     let url = url.trim();
     if is_local(url) || url.starts_with('/') || url.starts_with("./") || url.starts_with("../") || url.starts_with('~') {
         return None;
     }
-    // Already in canonical form (`github.com/Acme/App`, as a person types a
-    // project): read as the https URL it names.
-    let bare = !url.contains("://") && url.find(':').is_none_or(|c| url.find('/').is_some_and(|s| s < c));
+    // Typed in canonical form (`github.com/Acme/App`): read as the https URL
+    // it names. Never for a remote's URL, where git reads it as a path.
+    let bare = typed && !url.contains("://") && url.find(':').is_none_or(|c| url.find('/').is_some_and(|s| s < c));
     let origin = if bare { normalise_origin(&format!("https://{url}"))? } else { normalise_origin(url)? };
     let (host, path) = origin.split_once('/')?;
     let host = match host {
@@ -747,9 +763,9 @@ fn plain(path: &Path, dir: bool) -> bool {
 /// `own` there as a plain directory, made when it is not: false when it
 /// can't be, or is a link.
 fn own_dir(own: &Path) -> bool {
-    // The common directory itself a link (`.git` linked elsewhere): nothing
-    // is written through it.
-    if !own.parent().is_some_and(|c| plain(c, true)) {
+    // Written only into a git directory: a `.git` linked at anything else
+    // has nothing written into it.
+    if !own.parent().is_some_and(|c| plain(c, true) && c.join("HEAD").is_file() && c.join("objects").is_dir()) {
         return false;
     }
     if !plain(own, true) {
@@ -815,12 +831,15 @@ pub fn choose_remote(dir: &Path, remote: &str) -> Result<Resolution, String> {
     };
     let r = Resolver::default();
     let config = r.git_config(&top, &common).map(|(c, _)| c).unwrap_or_else(|| files_config(&common));
-    if !config.remotes.iter().any(|(n, _)| n == remote) {
+    let Some((_, url)) = config.remotes.iter().find(|(n, _)| n == remote) else {
         let names: Vec<&str> = config.remotes.iter().map(|(n, _)| n.as_str()).collect();
         return Err(match names.as_slice() {
             [] => format!("This repo has no remote {remote:?}, and no remotes at all: add one with git remote add"),
             _ => format!("This repo has no remote {remote:?}. Its remotes: {}", names.iter().map(|n| n.escape_debug().to_string()).collect::<Vec<_>>().join(", ")),
         });
+    };
+    if r.canonical(url, &config.instead_of).0.is_none() {
+        return Err(format!("Remote {remote:?} is a local path, which names no project: pick a remote with a URL (git remote -v lists them)"));
     }
     let own = common.join(OWN_DIR);
     write_own(&own, REMOTE_FILE, remote);
@@ -946,10 +965,14 @@ mod tests {
         // A project typed in canonical form reads as itself, case folded
         // where the host folds it; a key that is no origin is none.
         for (typed, want) in [("github.com/Acme/App", Some("github.com/acme/app")), ("git.example.com/Acme/App", Some("git.example.com/Acme/App")), ("ssh://git@ssh.github.com:443/A/B", Some("github.com/a/b")), ("local:0123abcd", None), ("unresolved", None), ("/srv/x.git", None), ("file:///srv/x.git", None)] {
-            assert_eq!(canonicalise(typed).as_deref(), want, "{typed}");
+            assert_eq!(canonicalise_typed(typed).as_deref(), want, "{typed}");
             if let Some(w) = want {
-                assert_eq!(canonicalise(w).as_deref(), Some(w), "idempotent: {w}");
+                assert_eq!(canonicalise_typed(w).as_deref(), Some(w), "idempotent: {w}");
             }
+        }
+        // A remote's URL with no scheme or colon is a path to git: local.
+        for path in ["mirrors/app.git", "git.example.com/repo"] {
+            assert_eq!(canonicalise(path), None, "{path}");
         }
     }
 
@@ -971,14 +994,15 @@ mod tests {
         assert_eq!(former_local(&planted).as_deref(), Some("local:0123456789abcdef"));
         std::fs::write(planted.join(OWN_DIR).join(LOCAL_ID_FILE), "../../etc\n").unwrap();
         assert_eq!(former_local(&planted), None, "only an id gruntas could have written is adopted");
-        // A `.git` linked elsewhere is never written through.
+        // A `.git` linked at something that is no git directory is never
+        // written into.
         let elsewhere = dir.join("elsewhere");
         std::fs::create_dir_all(&elsewhere).unwrap();
         std::fs::write(elsewhere.join("config"), "[core]\n").unwrap();
         std::fs::create_dir_all(dir.join("linked")).unwrap();
         std::os::unix::fs::symlink(&elsewhere, dir.join("linked/.git")).unwrap();
         assert!(matches!(resolve_files_only(&dir.join("linked")), Resolution::Local(_)));
-        assert!(!elsewhere.join(OWN_DIR).exists(), "nothing written through the link");
+        assert!(!elsewhere.join(OWN_DIR).exists(), "nothing written into what isn't a git directory");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

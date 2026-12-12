@@ -227,7 +227,7 @@ pub(super) fn running(ctx: &Ctx, max: usize) -> Option<Vec<Running>> {
 pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let only = match args {
         [] => None,
-        [p] => Some(gruntas_client::project::canonicalise(p).unwrap_or_else(|| p.trim().to_string())),
+        [p] => Some(gruntas_client::project::canonicalise_typed(p).unwrap_or_else(|| p.trim().to_string())),
         _ => return Err(fail("bad_args", "`gruntas status` takes at most one project, e.g. gruntas status github.com/acme/app")),
     };
     // The machines that joined, until seen here (R-ONB-32): shown first, so
