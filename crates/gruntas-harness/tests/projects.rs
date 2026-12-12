@@ -679,6 +679,34 @@ mod pj03 {
         assert_eq!(projects::moved(&desk_dir, Some(&desk), &repo), None, "the renamed clone is current");
     }
 
+    /// D8 (review): a rename made while the store was not reached waits on
+    /// this machine, and is made over the store's newer version once it is
+    /// reached, never dropped; what another machine changed meanwhile
+    /// stays.
+    #[test]
+    fn pj03_a_rename_made_offline_is_written_over_a_store_that_moved_on() {
+        let s = Scratch::new("offline");
+        let p = person();
+        let (desk, laptop) = (p.shared(&p.desk), p.shared(&p.laptop));
+        let (desk_dir, laptop_dir) = (s.daemon("desk"), s.daemon("laptop"));
+        let repo = s.repo("gruntas", "https://github.com/trip1/gruntas");
+        projects::reconcile(&desk_dir, Some(&desk), s.resolve(&repo));
+        assert_eq!(list(&desk_dir, Some(&desk), "github.com/trip1/gruntas", "work"), "github.com/trip1/gruntas");
+        let base = projects::catalog(&laptop_dir, Some(&laptop), &s.resolver(), Vec::new()).of("github.com/trip1/gruntas").unwrap().clone();
+        projects::change(&laptop_dir, Some(&laptop), &base, |r| r.name = "Gruntas CLI".into()).unwrap();
+        // Offline: the rename waits here.
+        s.git(&repo, &["remote", "set-url", "origin", "https://github.com/gruntas/gruntas"]);
+        projects::reconcile(&desk_dir, None, s.resolve(&repo));
+        assert!(projects::kept(&desk_dir).iter().any(|k| k.pending));
+        // Reached: written over the laptop's version, both changes kept.
+        let k = projects::catalog(&laptop_dir, Some(&laptop), &s.resolver(), Vec::new());
+        assert_eq!(k.of("github.com/trip1/gruntas").unwrap().origin, "github.com/trip1/gruntas", "not yet in the store");
+        projects::records(&desk_dir, Some(&desk));
+        let k = projects::catalog(&laptop_dir, Some(&laptop), &s.resolver(), Vec::new());
+        let known = k.name("gruntas", None).unwrap();
+        assert_eq!((known.origin.as_str(), known.name.as_str()), ("github.com/gruntas/gruntas", "Gruntas CLI"));
+    }
+
     /// D7: a list filed before this build under an ssh alias host's
     /// spelling shows under the project, its record mapping the spelling,
     /// and keeps its id.

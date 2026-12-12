@@ -34,6 +34,11 @@ pub(super) fn remote(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     };
     let dir = std::env::current_dir().map_err(|e| fail("no_directory", format!("the current directory can't be read: {e}")))?;
     let resolution = project::choose_remote(&dir, &name).map_err(|why| fail("bad_remote", why))?;
+    // A remote picked is a choice, not a rename (D4, D8): the origin it
+    // names is the one this repository is seen under from now on.
+    if let Resolution::Project(p) = &resolution {
+        project::remember_origin(&p.common_dir, &p.origin);
+    }
     let shown = match &resolution {
         Resolution::Project(p) => format!("{} ({})", p.alias, p.origin),
         Resolution::Local(l) => format!("local:{} — this remote is a local path, so the repo is a local project, this machine only", l.alias),
@@ -73,6 +78,16 @@ pub(crate) fn named(env: &dyn Fn(&str) -> String, shared: Option<&Shared>, arg: 
     let catalog = projects::catalog(&dir, shared, &resolver, more);
     if catalog::is_path(arg) {
         let at = path_of(env, arg)?;
+        // A teammate's task's repository is read where it is, never
+        // through its own `.git`, and nothing is reconciled or written
+        // there: its files are not the person's word.
+        if let Some(resolution) = projects::of_apart(&at) {
+            if let Some(why) = resolution.refusal() {
+                return Err(fail("no_project", why));
+            }
+            let key = resolution.key().unwrap_or_default();
+            return Ok(catalog.of(&key).cloned().unwrap_or_else(|| Known::implicit(&key, project::default_alias(&key))));
+        }
         return here(&dir, shared, &catalog, project::resolve(&at));
     }
     catalog.name(arg, resolver.canonical_name(arg).as_deref()).cloned().map_err(|line| fail(if line.starts_with("No project") { "unknown_project" } else { "ambiguous_project" }, line))
@@ -118,6 +133,9 @@ fn this_one(ctx: &Ctx) -> Result<(PathBuf, Option<Shared>, Known, Catalog), Erro
     let shared = crate::cli::store_lists();
     let cwd = std::env::current_dir().map_err(|e| fail("no_directory", format!("the current directory can't be read: {e}")))?;
     let catalog = projects::catalog(&dir, shared.as_ref(), &Resolver::default(), Vec::new());
+    if gruntas_harness::worktree::in_apart(&cwd) {
+        return Err(fail("not_yours", "This is a teammate's task's worktree: its project is theirs to name"));
+    }
     let known = here(&dir, shared.as_ref(), &catalog, project::resolve(&cwd))?;
     let catalog = projects::catalog(&dir, shared.as_ref(), &Resolver::default(), vec![known.origin.clone()]);
     Ok((dir, shared, known, catalog))

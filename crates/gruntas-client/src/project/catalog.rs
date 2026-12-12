@@ -279,18 +279,21 @@ fn edits(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
-/// The command that points a clone still on a former origin at the
-/// project's current one `now` (D8): `git remote set-url <remote> <url>`,
-/// the URL in the form the clone's own `url` is in (scp-like or ssh, else
-/// https).
-pub fn set_url_line(remote: &str, url: &str, now: &str) -> String {
+/// The command that points a clone still on the former origin `was` at
+/// the project's current one `now` (D8): `git remote set-url <remote>
+/// <url>`. On the same host only the path changes, the clone's scheme,
+/// user, host (an ssh alias too) and port kept; to another host, its https
+/// URL.
+pub fn set_url_line(remote: &str, url: &str, was: &str, now: &str) -> String {
+    let url = url.trim();
     let (host, path) = now.split_once('/').unwrap_or((now, ""));
-    let new = if url.contains("://") && !url.to_ascii_lowercase().starts_with("ssh://") {
-        format!("https://{host}/{path}")
-    } else if url.contains('@') || url.to_ascii_lowercase().starts_with("ssh://") {
-        format!("git@{host}:{path}.git")
-    } else {
-        format!("https://{host}/{path}")
+    let same_host = was.split_once('/').is_some_and(|(h, _)| h == host);
+    let git = if url.trim_end_matches('/').ends_with(".git") { ".git" } else { "" };
+    let scp = url.find(':').filter(|c| !url.contains("://") && url.find('/').is_none_or(|s| s > *c));
+    let new = match (same_host, url.split_once("://"), scp) {
+        (true, Some((scheme, rest)), _) => format!("{scheme}://{}/{path}{git}", rest.split('/').next().unwrap_or(rest)),
+        (true, None, Some(c)) => format!("{}:{path}{git}", &url[..c]),
+        _ => format!("https://{host}/{path}"),
     };
     format!("git remote set-url {remote} {new}")
 }
@@ -310,7 +313,15 @@ mod tests {
 
     #[test]
     fn set_url_keeps_the_clones_form() {
-        assert_eq!(set_url_line("origin", "git@github.com:trip1/gruntas.git", "github.com/gruntas/gruntas"), "git remote set-url origin git@github.com:gruntas/gruntas.git");
-        assert_eq!(set_url_line("origin", "https://github.com/trip1/gruntas", "github.com/gruntas/gruntas"), "git remote set-url origin https://github.com/gruntas/gruntas");
+        let (was, now) = ("github.com/trip1/gruntas", "github.com/gruntas/gruntas");
+        for (url, want) in [
+            ("git@github.com:trip1/gruntas.git", "git@github.com:gruntas/gruntas.git"),
+            ("https://github.com/trip1/gruntas", "https://github.com/gruntas/gruntas"),
+            ("github-work:trip1/gruntas", "github-work:gruntas/gruntas"),
+            ("ssh://me@ssh.github.com:443/trip1/gruntas.git", "ssh://me@ssh.github.com:443/gruntas/gruntas.git"),
+        ] {
+            assert_eq!(set_url_line("origin", url, was, now), format!("git remote set-url origin {want}"), "{url}");
+        }
+        assert_eq!(set_url_line("origin", "git@github.com:trip1/gruntas.git", was, "gitlab.com/x/y"), "git remote set-url origin https://gitlab.com/x/y");
     }
 }
