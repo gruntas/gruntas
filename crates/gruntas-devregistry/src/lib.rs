@@ -37,6 +37,7 @@ mod pairing_codes;
 mod pairing_requests;
 mod pairings;
 mod invites;
+mod projects;
 mod records;
 mod revisions;
 mod rings;
@@ -304,7 +305,7 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
         (_, ["v1", "users", user, rest @ ..]) => users_route(a, req, &m, user, rest),
         // A workspace's people list and cluster records (the clusters
         // spec, R-CLU-26), signed by a device: `clusters.rs`.
-        (_, ["v1", "workspaces", ws, rest @ ..]) => clusters::route(a, req, &m, ws, rest),
+        (_, ["v1", "workspaces", ws, rest @ ..]) => projects::route(a, req, &m, ws, rest).unwrap_or_else(|| clusters::route(a, req, &m, ws, rest)),
         // A workspace invite's pairing, on either side (`invites.rs`).
         (_, ["v1", "invite_pairings", rest @ ..]) => invites::route(a, req, &m, rest),
         (_, ["v1", "workspace_invitations"]) => invites::invitations_route(a, req, &m),

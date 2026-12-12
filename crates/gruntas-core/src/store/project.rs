@@ -244,7 +244,16 @@ pub fn seal_project(record: &ProjectRecord, version: u64, previous: Option<&[u8]
 /// stored under, it lists the origin that id derives from when personal,
 /// and its body is within bounds.
 pub fn open_project(stored: &Stored, pin: Option<&Pin>, ids: &IdKey, r: &Reader<'_>) -> Result<(ProjectRecord, Opened), Refusal> {
-    let opened = super::open(stored, pin, r)?;
+    open_project_checked(super::open(stored, pin, r)?, ids)
+}
+
+/// `open_project`'s, of a shared project's store: opened against its readers'
+/// device lists, held to the project's id key (the projects spec, D28).
+pub fn open_project_shared(stored: &Stored, pin: Option<&Pin>, ids: &IdKey, r: &super::SharedReader<'_>) -> Result<(ProjectRecord, Opened), Refusal> {
+    open_project_checked(super::open_shared(stored, pin, r)?, ids)
+}
+
+fn open_project_checked(opened: Opened, ids: &IdKey) -> Result<(ProjectRecord, Opened), Refusal> {
     if opened.kind != Kind::Project {
         return Err(Refusal::Unreadable("it is not a project record".into()));
     }

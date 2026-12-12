@@ -670,6 +670,7 @@ pub fn catalog(version: &str) -> Catalog {
                 args: vec![arg("person", "Their name as `gruntas workspace people` shows it, or their user id", true), arg("on|off", "Make them an admin, or not", true)],
                 ..cmd("admin", "gruntas workspace admin <person> on|off", "Make or unmake an admin (the owner)")
             },
+            Command { args: vec![arg("--here", "This repo, on this machine", true), arg("workspace", "The workspace; the key's when left out", false)], ..cmd("use", "gruntas workspace use --here [<workspace>]", "This repo's workspace on this machine") },
         ],
         ..cmd("workspace", "", "Who's on your workspace's people list, and joining it")
     });
@@ -1145,10 +1146,15 @@ fn cluster_command() -> Command {
 #[cfg(all(feature = "harness", unix))]
 fn project_command() -> Command {
     Command {
-        subcommands: vec![Command {
-            args: vec![arg("name", "One of this repo's remotes, e.g. upstream", true)],
-            ..cmd("remote", "gruntas project remote <name>", "Read this repo's project from this remote")
-        }],
+        subcommands: vec![
+            Command { args: vec![arg("name", "One of this repo's remotes, e.g. upstream", true)], ..cmd("remote", "gruntas project remote <name>", "Read this repo's project from this remote") },
+            Command { args: vec![arg("project", "This repo's when left out, or its origin, e.g. github.com/acme/app", false)], ..cmd("share", "gruntas project share [<project>] [--yes]", "Share it with your workspace, or ask an admin to") },
+            cmd("requests", "gruntas project requests", "Members' requests to share a project"),
+            Command { args: vec![arg("request", "Its id, as gruntas project requests shows it", true)], ..cmd("approve", "gruntas project approve <request>", "Share what a member asked for") },
+            Command { args: vec![arg("project", "This repo's when left out", false)], ..cmd("follow", "gruntas project follow [<project>]", "Follow a shared project here") },
+            Command { args: vec![arg("project", "This repo's when left out", false)], ..cmd("mute", "gruntas project mute [<project>]", "Mute it here: it sorts last") },
+            Command { args: vec![arg("on|off", "Publish this machine's work to the project's readers, or keep it personal", true), arg("project", "This repo's when left out", false)], ..cmd("publish", "gruntas project publish on|off [<project>]", "Publish this machine's work, or keep it") },
+        ],
         ..cmd("project", "", "The project this repo is part of")
     }
 }

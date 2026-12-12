@@ -32,6 +32,7 @@ pub mod lists;
 pub mod load;
 pub mod mdns;
 pub mod people;
+pub mod project_share;
 pub mod placement;
 pub mod plans;
 pub mod records;

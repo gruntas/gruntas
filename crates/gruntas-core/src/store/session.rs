@@ -55,7 +55,16 @@ pub fn seal_session(record: &SessionRecord, version: u64, previous: Option<&[u8]
 /// held to its id and its signer: the session the id key names it by, the
 /// device that signed it, within a board's bounds.
 pub fn open_session(stored: &Stored, pin: Option<&super::Pin>, ids: &IdKey, r: &Reader<'_>) -> Result<(SessionRecord, Opened), Refusal> {
-    let opened = super::open(stored, pin, r)?;
+    open_session_checked(super::open(stored, pin, r)?, ids)
+}
+
+/// `open_session`'s, of a shared project's store: opened against its readers'
+/// device lists, held to the project's id key (the projects spec, D28).
+pub fn open_session_shared(stored: &Stored, pin: Option<&super::Pin>, ids: &IdKey, r: &super::SharedReader<'_>) -> Result<(SessionRecord, Opened), Refusal> {
+    open_session_checked(super::open_shared(stored, pin, r)?, ids)
+}
+
+fn open_session_checked(opened: Opened, ids: &IdKey) -> Result<(SessionRecord, Opened), Refusal> {
     if opened.kind != Kind::Session {
         return Err(Refusal::Unreadable("it is not a session record".into()));
     }

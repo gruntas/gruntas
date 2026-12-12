@@ -41,6 +41,18 @@ breaking changes may affect it without notice.
   `unresolved — pick a remote: gruntas project remote <name>`, and list
   writes there wait until you pick one.
 
+- **Share a project with your workspace.** In a repository, `gruntas
+  project share` lets everyone on your workspace's people list see that
+  project's lists, decisions, who is working on what and its activity —
+  never transcripts, and never what it costs. An admin's machine asks once
+  and shares it; a member's asks the admins, and `gruntas project requests`
+  and `gruntas project approve` are an admin's one-step yes. Your
+  unfinished lists for it move into the shared project. The first time a
+  machine publishes there it says so once, and `gruntas project publish
+  off` keeps that machine's work personal; `gruntas project follow` and
+  `mute` are this machine's own. The registry never learns the project's
+  name or origin: a workspace key, named on the signed people list and
+  wrapped to each person's machines, seals it. Free shares one project.
 ### Changed
 
 - **`gruntas status` shows a session outside any git repo under

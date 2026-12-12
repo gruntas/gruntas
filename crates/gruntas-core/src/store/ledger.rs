@@ -205,7 +205,16 @@ pub fn seal_ledger(record: &LedgerRecord, version: u64, previous: Option<&[u8]>,
 /// and signer: the device, project and day its id names, signed by that
 /// device, within bounds.
 pub fn open_ledger(stored: &Stored, pin: Option<&Pin>, ids: &IdKey, r: &Reader<'_>) -> Result<(LedgerRecord, Opened), Refusal> {
-    let opened = super::open(stored, pin, r)?;
+    open_ledger_checked(super::open(stored, pin, r)?, ids)
+}
+
+/// `open_ledger`'s, of a shared project's store: opened against its readers'
+/// device lists, held to the project's id key (the projects spec, D28).
+pub fn open_ledger_shared(stored: &Stored, pin: Option<&Pin>, ids: &IdKey, r: &super::SharedReader<'_>) -> Result<(LedgerRecord, Opened), Refusal> {
+    open_ledger_checked(super::open_shared(stored, pin, r)?, ids)
+}
+
+fn open_ledger_checked(opened: Opened, ids: &IdKey) -> Result<(LedgerRecord, Opened), Refusal> {
     if opened.kind != Kind::Ledger {
         return Err(Refusal::Unreadable("it is not a ledger record".into()));
     }

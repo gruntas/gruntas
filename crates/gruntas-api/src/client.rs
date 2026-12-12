@@ -174,6 +174,9 @@ pub struct Client {
     /// once, the first time a call under `/users/:user_id` needs it.
     user: std::sync::OnceLock<String>,
     limits: Limits,
+    /// Where the central store's calls go instead of `/users/:user_id`:
+    /// a shared project's store (`for_project`).
+    state_scope: Option<String>,
 }
 
 /// How long a call may take: in all, to connect, and with nothing moving.
@@ -194,7 +197,7 @@ impl Client {
     fn within(base_url: &str, token: &str, limits: Limits) -> Client {
         let base_url = if base_url.is_empty() { crate::DEFAULT_BASE_URL } else { base_url }.trim_end_matches('/').to_string();
         let agent = agent(&base_url, limits);
-        Client { base_url, token: token.to_string(), agent, sleep: std::thread::sleep, signer: None, user: std::sync::OnceLock::new(), limits }
+        Client { base_url, token: token.to_string(), agent, sleep: std::thread::sleep, signer: None, user: std::sync::OnceLock::new(), limits, state_scope: None }
     }
 
     /// This client, giving a call up once nothing has moved for `quiet`
@@ -232,6 +235,28 @@ impl Client {
         c.signer = self.signer.clone();
         c.sleep = self.sleep;
         c
+    }
+
+    /// This client on a shared project's store (the projects spec, D28):
+    /// the central store's calls (`state`) go to
+    /// `/workspaces/:ws/projects/:project` instead of the person's, with
+    /// the same key and device signature. Any member's device reads and
+    /// writes there; the records are sealed under the project's key.
+    pub fn for_project(&self, workspace: &str, project: &str) -> Client {
+        let mut c = Client::within(&self.base_url, &self.token, self.limits);
+        c.signer = self.signer.clone();
+        c.sleep = self.sleep;
+        c.state_scope = Some(format!("/workspaces/{}/projects/{}", slug_path(workspace), slug_path(project)));
+        c
+    }
+
+    /// Where the central store's calls go: the person's, or a shared
+    /// project's (`for_project`).
+    pub(crate) fn state_path(&self) -> Result<String, Error> {
+        match &self.state_scope {
+            Some(s) => Ok(s.clone()),
+            None => self.user_path(),
+        }
     }
 
     /// `/users/:user_id`, the person this key speaks for: every call about
