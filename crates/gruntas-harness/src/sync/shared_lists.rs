@@ -447,13 +447,21 @@ impl Shared {
         }
     }
 
+    /// Whether `h` was written by this person: always in their own store.
+    fn own(&self, h: &Held) -> bool {
+        self.scope.is_none() || self.k.chain.devices().iter().any(|d| d.id() == h.signer)
+    }
+
     fn read(&self, project: &str, now: jiff::Timestamp) -> Result<Read, String> {
         let mut m = self.catch_up()?;
         let ids: Vec<String> = m.live.iter().filter(|(_, e)| e.kind == wire::Kind::List).map(|(id, _)| id.clone()).collect();
         let (mut held, mut refused) = (Vec::new(), Vec::new());
         for id in ids {
             match self.open_list(&mut m, &id) {
-                Ok(Some(h)) if h.record.list.project == project => held.push(h),
+                // In a shared project, only this person's own lists are
+                // taken into this machine's and written over: another
+                // reader's is theirs to change, read in `page` alone.
+                Ok(Some(h)) if h.record.list.project == project && self.own(&h) => held.push(h),
                 Ok(_) => {}
                 Err(why) => refused.push(format!("list record {id}: {why}")),
             }
@@ -647,14 +655,14 @@ pub fn update<T>(dir: &Path, now: jiff::Timestamp, shared: Option<&Shared>, proj
         return offline(dir, now, project, change);
     };
     // A shared project's lists are written to its own store (D28).
-    let scoped = super::project_share::scope_for(project);
-    let sh = scoped.as_ref().map_or(sh, |s| &*s.lists);
-    // What waits in the outbox goes first, so the store's copies this
-    // change reads over this machine's hold it (D17); while it can't, the
-    // change is kept here with it.
+    // What waits in the outbox goes first, each project's to its own
+    // store, so the store's copies this change reads over this machine's
+    // hold it (D17); while it can't, the change is kept here with it.
     if !super::list_outbox::flush(dir, now, sh) {
         return offline(dir, now, Some(project), change);
     }
+    let scoped = super::project_share::scope_for(project);
+    let sh = scoped.as_ref().map_or(sh, |s| &*s.lists);
     match rounds(dir, now, sh, project, &mut change)? {
         Some(done) => Ok(done),
         None => offline(dir, now, Some(project), change),

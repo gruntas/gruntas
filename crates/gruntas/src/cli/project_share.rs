@@ -26,12 +26,12 @@ fn target(p: Option<&str>) -> Result<Target, Error> {
         Some(p) if p.starts_with('/') || p.starts_with("./") => std::path::PathBuf::from(p),
         Some(p) if p.starts_with("~/") => std::env::home_dir().unwrap_or_default().join(&p[2..]),
         Some(origin) => {
-            let origin = origin.trim().to_lowercase();
+            let origin = origin.trim();
             if !origin.contains('/') {
                 return Err(fail("bad_argument", format!("name a project by its origin, like github.com/acme/{origin}, or run this in its repository")));
             }
-            let alias = project::default_alias(&origin);
-            return Ok(Target { name: alias.clone(), alias, origin });
+            let alias = project::default_alias(origin);
+            return Target { name: alias.clone(), alias, origin: origin.to_owned() }.canonical().map_err(refusal);
         }
     };
     match project::resolve(&dir) {
@@ -67,6 +67,7 @@ fn workspace(ctx: &Ctx, h: &Held) -> Result<Workspace, Error> {
 /// `gruntas project share [p]`: an admin's device shares it with the
 /// workspace, open, once asked; a member's files a request to the admins.
 pub(super) fn share(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
+    show_notices(ctx);
     let yes = args.iter().any(|a| a == "--yes" || a == "-y");
     let p = args.iter().find(|a| !a.starts_with('-')).map(String::as_str);
     if args.len() > usize::from(yes) + usize::from(p.is_some()) {
@@ -120,6 +121,7 @@ fn move_lists(ctx: &mut Ctx, h: &Held, me: &gruntas_harness::sync::people::Me, d
 
 /// `gruntas project requests`: members' share requests, for an admin.
 pub(super) fn requests(ctx: &mut Ctx) -> Result<(), Error> {
+    show_notices(ctx);
     let h = held(ctx, "`gruntas project requests`")?;
     let (_, _, name) = h.open()?;
     let open = share::requests(&h.me(&name), &device_key(ctx)?, &h.workspace).map_err(refusal)?;
@@ -139,6 +141,7 @@ pub(super) fn requests(ctx: &mut Ctx) -> Result<(), Error> {
 
 /// `gruntas project approve <id>`: an admin's one-step yes.
 pub(super) fn approve(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
+    show_notices(ctx);
     let [id] = args else { return Err(fail("bad_argument", "usage: gruntas project approve <request>")) };
     super::chain::need_person(ctx, "`gruntas project approve` shares a project with everyone in your workspace", false)?;
     let h = held(ctx, "`gruntas project approve`")?;
@@ -165,6 +168,7 @@ fn shared(ctx: &Ctx, p: Option<&str>) -> Result<(String, String), Error> {
 /// `gruntas project follow|mute [p]` (D25, R-PRJ-24): this machine's own
 /// preference, changing nobody's access.
 pub(super) fn follow(ctx: &mut Ctx, on: bool, args: &[String]) -> Result<(), Error> {
+    show_notices(ctx);
     let (id, alias) = shared(ctx, args.first().map(String::as_str))?;
     let home = super::chain::home(ctx)?;
     let mut prefs = Prefs::load(&home);
@@ -178,6 +182,7 @@ pub(super) fn follow(ctx: &mut Ctx, on: bool, args: &[String]) -> Result<(), Err
 /// `gruntas project publish on|off [p]` (D30): whether this machine's work
 /// on a shared project is published to its readers, or kept personal.
 pub(super) fn publish(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
+    show_notices(ctx);
     let (on, p) = match args {
         [s, rest @ ..] if (s == "on" || s == "off") && rest.len() <= 1 => (s == "on", rest.first().map(String::as_str)),
         _ => return Err(fail("bad_argument", "usage: gruntas project publish on|off [<project>]")),

@@ -253,8 +253,10 @@ fn replay(s: &mut Store, round: &Round<'_>, q: &Queued, now: jiff::Timestamp) ->
 /// store's cap — or a list claimed elsewhere drops one, the session told;
 /// one that lost every race stays for the next time. Whether the store
 /// was reached for all of them: false at the first it was not read for,
-/// the rest left for later. Blocking.
-pub fn flush(dir: &Path, now: jiff::Timestamp, sh: &Shared) -> bool {
+/// the rest left for later. Each project's through its own store: a
+/// shared project's (`project_share::scope_for`), else the person's,
+/// `personal`. Blocking.
+pub fn flush(dir: &Path, now: jiff::Timestamp, personal: &Shared) -> bool {
     if upload(dir, now).is_err() {
         return false;
     }
@@ -264,6 +266,8 @@ pub fn flush(dir: &Path, now: jiff::Timestamp, sh: &Shared) -> bool {
     projects.dedup();
     for project in projects {
         let mine: Vec<&Queued> = queued.iter().filter(|q| q.project == project).collect();
+        let scoped = super::project_share::scope_for(project);
+        let sh = scoped.as_ref().map_or(personal, |s| &*s.lists);
         // One round for the project's changes; when the store refuses it,
         // one each, so one list over the cap holds back no other.
         let together = shared_lists::rounds(dir, now, sh, project, &mut |s, round| Ok(mine.iter().map(|q| replay(s, round, q, now)).collect::<Vec<_>>()));

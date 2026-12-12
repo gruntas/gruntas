@@ -906,6 +906,20 @@ mod pj09 {
         assert_eq!((refused.code, refused.message.as_str()), ("already_shared", "already shared as app"));
         let refused = w.dana.share(&w.ws, 0, APP).unwrap_err();
         assert_eq!(refused.message, "already shared as app", "a member's request is refused alike");
+        // The same origin spelt as a remote URL is the same origin.
+        for spelt in ["https://github.com/acme/app.git", "git@github.com:acme/app.git", "GitHub.com/acme/app"] {
+            let refused = share::share(&w.maya.me(0), &w.maya.devices[0].device, &w.ws, NAME, &Target { origin: spelt.into(), ..target(APP) }, T + 300).unwrap_err();
+            assert_eq!(refused.code, "already_shared", "{spelt}");
+        }
+        // A project record a member writes is no name for the project.
+        let dw = w.dana.workspace(&w.ws, 0);
+        let dp = project(&dw, APP);
+        let ds = ProjectStore::open(&w.dana.me(0), &dw, &dp);
+        let mut forged = ds.view().unwrap().record.unwrap();
+        forged.alias = "mine".into();
+        ds.put_record(&forged).unwrap();
+        let v = ProjectStore::open(&w.maya.me(0), &w.maya.workspace(&w.ws, 0), &dp).view().unwrap();
+        assert!(v.record.is_none() && v.refused.len() == 1, "{:?}", v.refused);
         assert_eq!(w.maya.workspace(&w.ws, 0).projects().len(), 1);
         // The registry injects a share Dana's machine signed: no admin's.
         let dw = w.dana.workspace(&w.ws, 0);
@@ -954,8 +968,10 @@ mod pj09 {
         let e = l.next_entry(Change::Share(second), by(&w.maya, 0), T + 500).sign(&w.maya.devices[0].signing).unwrap();
         let refused = w.maya.devices[0].api.append_people(&w.ws, &[(&e.bytes[..], &e.signature[..])]).unwrap_err();
         assert_eq!(refused.code(), gruntas_api::projects::NEED_PRO);
-        // A request on Free past its one is refused before it is filed.
-        assert_eq!(w.dana.share(&w.ws, 0, APP).unwrap_err().code, "already_shared");
+        // A member's request on Free past its one is refused before it is
+        // filed.
+        assert_eq!(w.dana.share(&w.ws, 0, WEB).unwrap_err().code, "upgrade");
+        assert!(share::requests(&w.maya.me(0), &w.maya.devices[0].device, &w.ws).unwrap().is_empty());
     }
 
     #[test]
@@ -982,6 +998,19 @@ mod pj09 {
         let mut prefs = Prefs::load(rig_home);
         prefs.set_publishing(&id, false);
         prefs.save(rig_home).unwrap();
+        // The laptop's running process sees `publish off` at once, and a
+        // binding of the repository to another workspace (D24).
+        assert!(laptop.find(APP).is_some());
+        let mut prefs = Prefs::load(home);
+        prefs.here.insert(APP.into(), "ws_elsewhere".into());
+        prefs.save(home).unwrap();
+        assert!(laptop.find(APP).is_none(), "bound to another workspace here");
+        prefs.here.clear();
+        prefs.set_publishing(&id, false);
+        prefs.save(home).unwrap();
+        assert!(laptop.find(APP).is_none(), "publish off holds in a running process");
+        prefs.set_publishing(&id, true);
+        prefs.save(home).unwrap();
         let rig = Scopes::open(&w.dana.opener(&w.url, &w.ws, 1), &w.dana.personal(&w.url, 1));
         assert!(rig.scoped.is_empty() && rig.find(APP).is_none(), "the rig writes nothing to the project");
         rig.mirror(&session(&w.dana.devices[1], APP, "0190f3c2-0000-7000-8000-000000000003")).unwrap();
@@ -1022,6 +1051,13 @@ mod pj09 {
         assert_eq!(v.lists[0].record.list.key, "cache");
         let feed = ds.client().state_feed(0, Duration::ZERO).unwrap();
         assert!(feed.records.iter().any(|r| r.kind == WireKind::List && r.id == scoped.to_string()));
+        // Dana's own list of that name stays personal: Maya's is never
+        // written over.
+        let dana_personal = w.dana.personal(&w.url, 1);
+        put_personal(&w.dana.devices[1].api, &dana_personal, &list(APP, "cache", "working"));
+        assert_eq!(share::adopt(&dw, &project(&dw, APP), &ds, &dana_personal).unwrap(), 0);
+        assert_eq!(dana_personal.lists(None).unwrap().len(), 1);
+        assert_eq!(ds.view().unwrap().lists[0].who, "maya");
         // The project-scoped list handle reads it under that id.
         let (keys, ids, chains) = ds.list_keys(&w.dana.chain);
         let lists = shared_lists::Shared::for_project(keys, w.dana.user.clone(), ids, w.dana.personal(&w.url, 1), chains);

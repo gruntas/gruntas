@@ -369,6 +369,9 @@ impl Mine {
         }
         let gone: Vec<RecordId> = self.written.keys().filter(|id| !wanted.contains(id)).copied().collect();
         for id in gone {
+            if let Some((Some(task), _)) = self.written.get(&id) {
+                super::project_share::withdraw_status(task);
+            }
             let Some((version, _)) = self.stored.get(&id).cloned().filter(|(_, b)| !b.is_empty()) else {
                 self.written.remove(&id);
                 continue;
