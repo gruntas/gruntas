@@ -98,6 +98,8 @@ fn all_checks(ctx: &Ctx, report: &Map<String, Value>, signed_in: bool, verified:
     out.splice(at..at, older.next());
     out.extend(older);
     #[cfg(feature = "harness")]
+    out.extend(super::plugin_state::check(ctx));
+    #[cfg(feature = "harness")]
     out.extend(plugin_checks(ctx));
     #[cfg(all(feature = "harness", unix))]
     out.extend(project_check(ctx));
@@ -115,13 +117,15 @@ fn project_check(ctx: &Ctx) -> Option<Value> {
     Some(json!({ "name": "project_origin", "status": "warn", "message": message, "fix": fix }))
 }
 
-/// One line per harness here: whether its own plugin list holds the gruntas
-/// plugin (R-ONB-7). A missing plugin is a warning, never a failure.
+/// One line per harness here whose config homes `agent_plugins` does not
+/// read (pi): whether its own plugin list holds the gruntas plugin
+/// (R-ONB-7). A missing plugin is a warning, never a failure.
 #[cfg(feature = "harness")]
 fn plugin_checks(ctx: &Ctx) -> Vec<Value> {
     use super::plugins::{Standing, HARNESSES};
     HARNESSES
         .iter()
+        .filter(|h| !matches!(h.bin, "claude" | "codex"))
         .filter_map(|h| match h.standing(ctx) {
             Standing::NoHarness => None,
             Standing::Current => Some(json!({ "name": format!("plugin_{}", h.bin), "status": "pass", "message": format!("{} has the gruntas plugin", h.name) })),
@@ -185,6 +189,20 @@ fn human(report: &Map<String, Value>, colour: bool) -> String {
                 if let Some(block) = check.get("block").filter(|_| text("status") != "pass") {
                     let block = serde_json::to_string_pretty(block).expect("a block serializes");
                     lines.extend(block.lines().map(|l| format!("  {:<13} {l}", "")));
+                }
+            }
+            // One line per agent install, and under each that needs
+            // fixing, the command that fixes it.
+            None if name == "agent_plugins" => {
+                lines.push(format!("{mark} {}", crate::output::fix::capitalised(text("message"))));
+                for row in check["rows"].as_array().into_iter().flatten() {
+                    let part = |k: &str| row[k].as_str().unwrap_or_default();
+                    let accounts: Vec<&str> = row["accounts"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                    let accounts = if accounts.is_empty() { String::new() } else { format!(" ({})", accounts.join(", ")) };
+                    lines.push(format!("  {} {}{accounts}: plugin {} · MCP server {} · hooks {}", part("agent"), part("home"), part("plugin"), part("mcp"), part("hooks")));
+                    if !part("fix").is_empty() {
+                        lines.push(paint(colour, DIM, &format!("    {}", part("fix"))));
+                    }
                 }
             }
             None if text("fix").is_empty() => lines.push(format!("{mark} {}", text("message"))),
