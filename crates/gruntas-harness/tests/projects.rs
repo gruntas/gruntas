@@ -2078,6 +2078,248 @@ mod pj10 {
 }
 
 /// PJ11 — Prove projects end to end against a hostile registry.
+/// PJ09b — The shared-rename prompt, answers on lists in a shared
+/// project's store, and pins for its views. The pj09 world: Maya owns the
+/// workspace (desk, laptop), Dana is a member (laptop, rig); APP is shared.
+mod pj09b {
+    use super::pj09::*;
+    use gruntas_api::sync::ListPost;
+    use gruntas_client::device_chain::{Change as DeviceChange, Kind, Subject};
+    use gruntas_client::e2e::{hex, DeviceKey, SigningKey};
+    use gruntas_client::lists::{Choice, DecisionState};
+    use gruntas_client::protocol::OriginKind;
+    use gruntas_client::store::fold::{Progress, Verdict};
+    use gruntas_client::store::intent::IntentOrigin;
+    use gruntas_client::user_key::UserKeys;
+    use gruntas_harness::sync::answers::{self, Answering, Holder};
+    use gruntas_harness::sync::people;
+    use gruntas_harness::sync::project_share::{self as share, Prefs, ProjectStore, Scopes};
+    use gruntas_harness::sync::shared_lists;
+    use std::io::{Read as _, Write as _};
+    use std::sync::Arc;
+
+    /// The origin APP's repository is renamed to.
+    const MOVED: &str = "github.com/acme/application";
+    /// The session holding the lists `list` makes, on Maya's desk.
+    const HOLDER: &str = "0190f3c2-0000-7000-8000-000000000001";
+
+    fn scopes(w: &World, who: &Who, i: usize, at: u64) -> Scopes {
+        Scopes::open_at(&who.opener(&w.url, &w.ws, i), &who.personal(&w.url, i), at)
+    }
+
+    /// D8 for a shared project: the rename is asked once per machine of an
+    /// admin (a member's says once that an admin adds it), renamed meanwhile;
+    /// a yes signs the new origin's tag onto the people list, so every
+    /// reader's work under it goes to the same project, with its id and lists.
+    #[test]
+    fn pj09b_renaming_a_shared_projects_remote_asks_once_per_machine_and_a_yes_signs_the_new_origin_keeping_id_and_lists() {
+        let w = world("rename", "");
+        let share::Shared::Shared { project: id, .. } = w.maya.share(&w.ws, 0, APP).unwrap() else { panic!("shared") };
+        let mw = w.maya.workspace(&w.ws, 1);
+        let ms = ProjectStore::open(&w.maya.me(1), &mw, &project(&mw, APP));
+        let list_id = ms.put_list(&list(APP, "cache", "working")).unwrap();
+
+        // Maya's desk sees the repository's remote move: asked once.
+        let desk = scopes(&w, &w.maya, 0, T + 1000);
+        assert!(desk.find(MOVED).is_none(), "no share holds the new origin yet");
+        assert!(desk.renamed(APP, MOVED), "APP is a shared project's origin");
+        assert!(desk.renamed(APP, MOVED));
+        let home = &w.maya.devices[0].home;
+        let asks = Prefs::load(home).asks;
+        assert_eq!(asks.len(), 1, "once on this machine: {asks:?}");
+        let r = asks[0].clone();
+        assert_eq!((r.alias.as_str(), r.was.as_str(), r.new.as_str(), r.project.as_str()), ("app", APP, MOVED, hex(&id).as_str()));
+        assert_eq!(share::rename_question(&r), "app's repo moved to github.com/acme/application (was github.com/acme/app). Is it the same project, renamed (keep lists and rules)? No makes it a different project");
+        assert_eq!(share::rename_pending_line(&r), "app's repo moved to github.com/acme/application (was github.com/acme/app): kept as app for now. Renamed, or a different project? You're asked at your next gruntas command in a terminal");
+        // Unanswered (a headless session), the default holds: renamed.
+        assert_eq!(desk.find(MOVED).expect("renamed meanwhile").project.id, id);
+        // Another of Maya's machines is asked on its own, once.
+        let laptop = scopes(&w, &w.maya, 1, T + 1000);
+        assert!(laptop.renamed(APP, MOVED) && laptop.renamed(APP, MOVED));
+        assert_eq!(Prefs::load(&w.maya.devices[1].home).asks, vec![r.clone()]);
+        // A member's machine isn't asked: told once that an admin adds it.
+        let dana = scopes(&w, &w.dana, 0, T + 1000);
+        assert!(dana.renamed(APP, MOVED) && dana.renamed(APP, MOVED));
+        let dhome = &w.dana.devices[0].home;
+        assert!(Prefs::load(dhome).asks.is_empty());
+        assert_eq!(share::take_notices(dhome), vec![share::rename_member_line(&r)]);
+        assert!(share::take_notices(dhome).is_empty());
+        assert!(w.dana.workspace(&w.ws, 1).find(MOVED).is_none(), "nothing signed yet: Dana's rig knows no rename");
+
+        // The admin says yes: a signed people-list entry adds the tag.
+        let head = pinned(people::read(&w.maya.me(0), &w.ws).unwrap()).head().seq;
+        share::answer_rename(&w.maya.me(0), &w.maya.devices[0].device, &w.ws, &r, true, T + 1100).unwrap();
+        assert!(Prefs::load(home).asks.is_empty(), "answered");
+        assert!(!Prefs::load(home).renamed.contains_key(MOVED), "the list holds it now");
+        for (who, i) in [(&w.maya, 1), (&w.dana, 0), (&w.dana, 1)] {
+            let l = pinned(people::read(&who.me(i), &w.ws).unwrap());
+            assert_eq!(l.head().seq, head + 1, "one entry");
+            let ww = who.workspace(&w.ws, i);
+            let (old, new) = (project(&ww, APP), project(&ww, MOVED));
+            assert_eq!((old.id, new.id), (id, id), "one project, its id kept");
+            let v = ProjectStore::open(&who.me(i), &ww, &new).view().unwrap();
+            assert!(v.refused.is_empty(), "{:?}", v.refused);
+            assert_eq!(v.lists.iter().map(|l| l.record.list.key.as_str()).collect::<Vec<_>>(), ["cache"], "its lists kept");
+            let record = v.record.unwrap();
+            assert_eq!(record.repos[0].origins, [MOVED, APP], "the record follows the new origin");
+            assert_eq!(ProjectStore::open(&who.me(i), &ww, &new).ids().list(&ms.ids().canonical_project(APP), "cache"), list_id, "the list keeps its id");
+        }
+        assert_eq!(scopes(&w, &w.dana, 1, T + 1200).find(MOVED).expect("Dana's rig writes MOVED's work to it").project.id, id);
+        // Asked again on no machine; the laptop's question is answered there
+        // by the same list: it signs nothing more.
+        assert!(desk.renamed(APP, MOVED));
+        share::answer_rename(&w.maya.me(1), &w.maya.devices[1].device, &w.ws, &r, true, T + 1200).unwrap();
+        assert_eq!(pinned(people::read(&w.maya.me(1), &w.ws).unwrap()).head().seq, head + 1);
+
+        // A different project, on another rename: nothing is signed, and the
+        // new origin's work is no longer this machine's for the project.
+        let other = "github.com/acme/fork";
+        let desk = scopes(&w, &w.maya, 0, T + 1300);
+        assert!(desk.renamed(MOVED, other));
+        let r2 = Prefs::load(home).asks.pop().unwrap();
+        assert!(desk.find(other).is_some());
+        share::answer_rename(&w.maya.me(0), &w.maya.devices[0].device, &w.ws, &r2, false, T + 1300).unwrap();
+        assert!(desk.find(other).is_none(), "a project of its own");
+        assert_eq!(pinned(people::read(&w.maya.me(0), &w.ws).unwrap()).head().seq, head + 1);
+        // An entry adding an origin, signed by a member's machine, is refused
+        // by every reader.
+        let l = pinned(people::read(&w.dana.me(0), &w.ws).unwrap());
+        let tag = w.dana.workspace(&w.ws, 0).tag("github.com/acme/elsewhere").unwrap();
+        let e = l.next_entry(gruntas_client::people_list::Change::AddOrigin(id, tag), by(&w.dana, 0), T + 1400).sign(&w.dana.devices[0].signing).unwrap();
+        inject(&w.url, &w.ws, &e);
+        assert_eq!(people::read(&w.maya.me(0), &w.ws).unwrap_err().code, "people_list_refused");
+    }
+
+    /// Maya's phone: a browser on her device list, holding the workspace
+    /// key, its approval key pinned on her desk.
+    fn add_phone(w: &mut World) -> SigningKey {
+        let (key, signing) = (DeviceKey::generate(), SigningKey::generate());
+        let subject = Subject { kind: Kind::Browser, name: "phone".into(), os: "ios".into(), device: key.public(), signing: signing.public() };
+        let (chain, added) = w.maya.chain.batch(&w.maya.newest, vec![DeviceChange::Add(subject)], w.maya.devices[0].device.id(), &w.maya.devices[0].signing, T + 20).unwrap();
+        let entries = added.entries.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect();
+        let post = ListPost { entries, links: Vec::new(), wraps: vec![(key.id().to_string(), hex(&added.newest.wrap_to(&key.public()).unwrap()))], start_over: false };
+        w.maya.devices[0].api.append_device_list(&post).unwrap();
+        let token = w.maya.devices[0].token.replace("#desk", "#phone");
+        let api = signed(&w.url, &token, &key, &signing);
+        api.claim_key_device().unwrap();
+        let home = w.root.join("maya-phone");
+        std::fs::create_dir_all(&home).unwrap();
+        w.maya.devices.push(Device { api, device: key, signing, token, name: "phone", home });
+        (w.maya.chain, w.maya.newest) = (chain, added.newest.clone());
+        w.maya.keys = UserKeys::new(added.newest, []).unwrap();
+        assert!(matches!(people::read(&w.maya.me(2), &w.ws).unwrap(), people::State::Pinned(_)));
+        let approval = SigningKey::generate();
+        let pin = serde_json::json!({ "device": w.maya.devices[2].device.id().to_string(), "fingerprint": gruntas_client::approval::fingerprint(&approval.public().0) });
+        let config = serde_json::json!({ "decide": "attended", "steer": "attended", gruntas_client::approval::PINS_KEY: [pin] });
+        let gh = w.maya.devices[0].home.join("gh");
+        std::fs::create_dir_all(gh.join("sessions")).unwrap();
+        std::fs::write(gh.join(gruntas_api::home::CONFIG), config.to_string()).unwrap();
+        approval
+    }
+
+    /// Machine `i` of Maya's: its handle on her own lists, and on its
+    /// shared projects'.
+    fn handles(w: &World, i: usize) -> (Arc<shared_lists::Shared>, Vec<Arc<shared_lists::Shared>>) {
+        let personal = w.maya.personal(&w.url, i);
+        let s = Scopes::open_at(&w.maya.opener(&w.url, &w.ws, i), &personal, T + 1000);
+        (personal, s.scoped.iter().map(|s| s.lists.clone()).collect())
+    }
+
+    /// D27, D28: a list moved into a shared project's store keeps its
+    /// answers the holder's — an answer from Maya's phone is ruled on by
+    /// her desk, which holds the list, and judged by it alone.
+    #[test]
+    fn pj09b_an_answer_from_mayas_phone_to_a_decision_on_a_list_in_the_projects_store_is_ruled_on_by_the_holders_machine_alone() {
+        let mut w = world("answers", "");
+        let approval = add_phone(&mut w);
+        w.maya.share(&w.ws, 0, APP).unwrap();
+        let (desk, desk_projects) = handles(&w, 0);
+        assert_eq!(desk_projects.len(), 1);
+        // The desk holds the list, in the project's store.
+        let mw = w.maya.workspace(&w.ws, 0);
+        ProjectStore::open(&w.maya.me(0), &mw, &project(&mw, APP)).put_list(&list(APP, "cache", "working")).unwrap();
+        assert!(desk.lists(None).unwrap().is_empty(), "not in Maya's own store");
+
+        // The phone answers, approved: the intent goes to Maya's store.
+        let (phone, phone_projects) = handles(&w, 2);
+        let origin = IntentOrigin { kind: OriginKind::Person, session: None, attended: true, via: Some("inbox".into()), role: None, ancestry: Vec::new() };
+        let a = Answering { decision: "d-1".into(), choice: Choice::Option("a".into()), origin, verified: true };
+        assert!(answers::send(&phone, &a, Some(&approval), jiff::Timestamp::now()).unwrap().is_err(), "without the project's store the decision isn't found");
+        let sent = answers::send_in(&phone, &phone_projects, &a, Some(&approval), jiff::Timestamp::now()).unwrap().unwrap();
+        assert!(matches!(sent.progress, Progress::Sent | Progress::Queued), "{:?}", sent.progress);
+
+        // The laptop, which doesn't hold it, neither rules nor judges.
+        let (laptop, laptop_projects) = handles(&w, 1);
+        let laptop_sessions = w.maya.devices[1].home.join("gh/sessions");
+        std::fs::create_dir_all(&laptop_sessions).unwrap();
+        let never = |_: &str| false;
+        let held_by_laptop = Holder { dir: &w.maya.devices[1].home, sessions: &laptop_sessions, here: &never, hosted: &never };
+        assert!(answers::rule_in(&held_by_laptop, &laptop, &laptop_projects, jiff::Timestamp::now()).unwrap().is_empty());
+        assert!(!shared_lists::judges_with(&laptop, &laptop_projects, &w.maya.devices[1].home, "d-1", never, never, jiff::Timestamp::now()), "the laptop judges no answer to the desk's list");
+        let v = ProjectStore::open(&w.maya.me(0), &mw, &project(&mw, APP)).view().unwrap();
+        assert!(v.lists[0].record.rulings.is_empty() && v.lists[0].record.decisions[0].state == DecisionState::Open, "nothing ruled from the laptop");
+
+        // The desk, the holder's machine: it judges, rules and applies.
+        let sessions = w.maya.devices[0].home.join("gh/sessions");
+        let hosted = |s: &str| s == HOLDER;
+        let held_by_desk = Holder { dir: &w.maya.devices[0].home, sessions: &sessions, here: &hosted, hosted: &hosted };
+        assert_eq!(answers::rule_in(&held_by_desk, &desk, &desk_projects, jiff::Timestamp::now()).unwrap(), ["d-1"]);
+        assert!(shared_lists::judges_with(&desk, &desk_projects, &w.maya.devices[0].home, "d-1", never, hosted, jiff::Timestamp::now()), "the desk judges through the project's store");
+        // Every reader sees it applied, ruled by the desk alone.
+        let dw = w.dana.workspace(&w.ws, 1);
+        let v = ProjectStore::open(&w.dana.me(1), &dw, &project(&dw, APP)).view().unwrap();
+        let l = &v.lists[0].record;
+        assert_eq!(l.decisions[0].state, DecisionState::Answered, "put into the decision for the holder session");
+        assert_eq!(l.decisions[0].answer.as_ref().unwrap().choice, Choice::Option("a".into()));
+        let desk_id = w.maya.devices[0].device.id().to_string();
+        assert!(!l.rulings.is_empty() && l.rulings.iter().all(|r| r.by == desk_id), "{:?}", l.rulings);
+        assert!(l.rulings.iter().any(|r| r.verdict == Verdict::Applied && r.answer == sent.answer));
+        let st = answers::status_in(&phone, &phone_projects, &sent.answer, jiff::Timestamp::now()).unwrap().unwrap();
+        assert!(matches!(st.progress, Progress::Accepted { applied: true, .. }), "{:?}", st.progress);
+        assert_eq!(st.line(), "Accepted by desk");
+    }
+
+    /// The stand-in told to misbehave (`POST /_state_store/hostile`).
+    fn hostile(url: &str, act: &str) {
+        let addr = url.trim_start_matches("http://").trim_end_matches("/v1");
+        let mut conn = std::net::TcpStream::connect(addr).unwrap();
+        write!(conn, "POST /_state_store/hostile?act={act} HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        conn.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    }
+
+    /// A status line the registry rolls back in the project's store is
+    /// refused by a reader that saw the newer one; a reader that never did
+    /// can't tell (it has no pin).
+    #[test]
+    fn pj09b_a_status_line_the_registry_rolls_back_in_the_projects_store_is_refused_by_a_reader_that_saw_the_newer_one() {
+        let w = world("pins", "");
+        w.maya.share(&w.ws, 0, APP).unwrap();
+        hostile(&w.url, "record");
+        let mw = w.maya.workspace(&w.ws, 1);
+        let ms = ProjectStore::open(&w.maya.me(1), &mw, &project(&mw, APP));
+        let mut line = session(&w.maya.devices[1], APP, HOLDER);
+        ms.put_status(&line).unwrap();
+        line.task.status.message = Some(gruntas_client::status::Message::text("m-2", "the cache is migrated"));
+        ms.put_status(&line).unwrap();
+        let summary = |v: &share::View| v.status.iter().map(|s| s.record.task.status.message.as_ref().unwrap().summary().to_owned()).collect::<Vec<_>>();
+        let dw = w.dana.workspace(&w.ws, 0);
+        let dp = project(&dw, APP);
+        assert_eq!(summary(&ProjectStore::open(&w.dana.me(0), &dw, &dp).view().unwrap()), ["the cache is migrated"]);
+        // The registry serves the first version again.
+        hostile(&w.url, &format!("serve&id={}&index=0", ms.ids().session(HOLDER)));
+        let v = ProjectStore::open(&w.dana.me(0), &dw, &dp).view().unwrap();
+        assert!(v.status.is_empty(), "the older line is never shown: {:?}", summary(&v));
+        assert!(v.refused.len() == 1 && v.refused[0].starts_with("session record"), "{:?}", v.refused);
+        // Kept across processes: a new handle on this machine refuses it too.
+        assert_eq!(ProjectStore::open(&w.dana.me(0), &w.dana.workspace(&w.ws, 0), &dp).view().unwrap().refused.len(), 1);
+        // Dana's rig never read the newer one: it has nothing to hold it to.
+        let rw = w.dana.workspace(&w.ws, 1);
+        assert_eq!(summary(&ProjectStore::open(&w.dana.me(1), &rw, &project(&rw, APP)).view().unwrap()), ["migrating the cache"]);
+    }
+}
+
 mod pj11 {
     #[test]
     #[ignore = "pending PJ11: Prove projects end to end against a hostile registry"]
