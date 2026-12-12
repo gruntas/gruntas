@@ -533,26 +533,19 @@ fn project_worktrees(ctx: &Ctx, conn: &Connection, arg: &str) -> Result<Vec<Stri
     let rows = gruntas_store::worktrees(conn).map_err(|e| store_fail(&e, &db_path_string(ctx)))?;
     let mut projects = Projects::new();
     for r in rows {
-        let resolution = if !r.common_dir.is_empty() {
-            project::resolve_common_dir(Path::new(&r.common_dir))
-        } else if Path::new(&r.path).is_absolute() {
-            project::resolve_files_only(Path::new(&r.path))
-        } else {
-            Resolution::NotARepo
-        };
-        let (key, origin, alias) = match resolution {
+        // Resolved, and keyed, as the ledger counts it.
+        let (key, origin, alias) = match gruntas_harness::sync::ledger::resolve_stored(&r.common_dir, &r.path) {
             Resolution::Project(p) => (p.id_origin, p.origin, p.alias),
-            // Keyed as the ledger counts it.
-            Resolution::Local(l) => (format!("local:{}", l.id), String::new(), format!("local:{}", l.alias)),
+            Resolution::Local(l) => (format!("{}{}", project::LOCAL_PREFIX, l.id), String::new(), format!("{}{}", project::LOCAL_PREFIX, l.alias)),
             _ => continue,
         };
         projects.entry(key).or_insert_with(|| (origin, alias, Vec::new())).2.push(r.id);
     }
     // A directory resolves as the store's rows do, files only, so the two
     // compare alike.
-    let here = |dir: &Path| match project::resolve_files_only(dir) {
+    let here = |dir: &Path| match gruntas_harness::sync::ledger::resolve_stored("", &std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()).display().to_string()) {
         Resolution::Project(p) => Ok(p.id_origin),
-        Resolution::Local(l) => Ok(format!("local:{}", l.id)),
+        Resolution::Local(l) => Ok(format!("{}{}", project::LOCAL_PREFIX, l.id)),
         other => Err(fail("bad_project", other.refusal().unwrap_or_else(|| format!("{} is not in a git repository", dir.display())))),
     };
     let key = match named(arg, &projects, &ctx.env("HOME"), here)? {
@@ -584,9 +577,9 @@ fn project_worktrees(_: &Ctx, _: &Connection, _: &str) -> Result<Vec<String>, Er
 #[cfg(feature = "harness")]
 fn named(arg: &str, projects: &Projects, home: &str, here: impl Fn(&Path) -> Result<String, Error>) -> Result<Option<String>, Error> {
     let arg = arg.trim();
-    if arg == "." || arg.starts_with('/') || arg.starts_with("./") || arg.starts_with("~/") {
-        let dir = match arg.strip_prefix("~/") {
-            Some(rest) => PathBuf::from(home).join(rest),
+    if matches!(arg, "." | ".." | "~") || arg.starts_with('/') || arg.starts_with("./") || arg.starts_with("../") || arg.starts_with("~/") {
+        let dir = match arg.strip_prefix('~') {
+            Some(rest) => PathBuf::from(home).join(rest.trim_start_matches('/')),
             None => PathBuf::from(arg),
         };
         let key = here(&dir)?;

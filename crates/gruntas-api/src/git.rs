@@ -323,23 +323,31 @@ fn made(tmp: &Path, prefix: &str) -> std::io::Result<PathBuf> {
 /// outside git. The resolver's (`gruntas_client::project::common_dir`),
 /// here so the session store, which links no resolver, records it too.
 pub fn common_dir(dir: &Path) -> Option<PathBuf> {
+    // As gruntas-client's `project::locate` finds it, so a stored directory
+    // and a live resolution name the same one.
     let mut at = dir.canonicalize().ok()?;
     loop {
         let dot = at.join(".git");
         if dot.is_dir() {
-            return Some(dot);
+            // A `.git` that is a link is read where it leads.
+            return dot.canonicalize().ok();
         }
         if dot.is_file() {
             let text = std::fs::read_to_string(&dot).ok()?;
-            let gitdir = at.join(text.trim().strip_prefix("gitdir:")?.trim());
+            let gitdir = at.join(text.lines().next()?.trim().strip_prefix("gitdir:")?.trim());
             // Canonical: `<repo>/.git/worktrees/<name>/../..` stops resolving
             // once `git worktree remove` deletes `<name>`, and a session
-            // store keeps what it read after the worktree is gone.
+            // store keeps what it read after the worktree is gone. None when
+            // its main checkout is gone, so what was stored is kept.
             let common = match std::fs::read_to_string(gitdir.join("commondir")) {
                 Ok(c) => gitdir.join(c.trim()),
                 Err(_) => gitdir,
             };
-            return Some(common.canonicalize().unwrap_or(common));
+            return common.canonicalize().ok().filter(|c| c.join("config").is_file());
+        }
+        // A bare repository, or the inside of a git directory.
+        if at.join("HEAD").is_file() && at.join("objects").is_dir() && at.join("refs").is_dir() {
+            return Some(at);
         }
         if !at.pop() {
             return None;
@@ -470,6 +478,34 @@ mod tests {
     }
 
     /// A source file with its `#[cfg(test)] mod … { … }` blocks taken out.
+    /// PJ06: the common directory as the project resolver locates it —
+    /// through a linked `.git`, a bare repository's own, and none for a
+    /// worktree whose main checkout is gone, so the store keeps what it had.
+    #[cfg(unix)]
+    #[test]
+    fn common_dir_as_the_resolver_locates_it() {
+        let d = scratch("common").canonicalize().unwrap();
+        let real = d.join("real");
+        std::fs::create_dir_all(real.join("worktrees/wt")).unwrap();
+        std::fs::write(real.join("config"), "[core]\n").unwrap();
+        std::fs::write(real.join("worktrees/wt/commondir"), "../..\n").unwrap();
+        std::fs::create_dir_all(d.join("main")).unwrap();
+        std::os::unix::fs::symlink(&real, d.join("main/.git")).unwrap();
+        assert_eq!(common_dir(&d.join("main")), Some(real.clone()), "a linked .git, where it leads");
+        std::fs::create_dir_all(d.join("wt")).unwrap();
+        std::fs::write(d.join("wt/.git"), format!("gitdir: {}\n", real.join("worktrees/wt").display())).unwrap();
+        assert_eq!(common_dir(&d.join("wt")), Some(real.clone()));
+        std::fs::remove_dir_all(&real).unwrap();
+        assert_eq!(common_dir(&d.join("wt")), None, "its main checkout gone");
+        let bare = d.join("outer/x.git");
+        std::fs::create_dir_all(bare.join("objects")).unwrap();
+        std::fs::create_dir_all(bare.join("refs")).unwrap();
+        std::fs::write(bare.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::create_dir_all(d.join("outer/.git")).unwrap();
+        assert_eq!(common_dir(&bare), Some(bare.clone()), "a bare repository's own, not the one around it");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     fn outside_tests(src: &str) -> String {
         let mut out = String::new();
         let mut lines = src.lines().peekable();

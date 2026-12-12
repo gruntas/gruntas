@@ -110,6 +110,8 @@ fn pj06_sessions_project_gruntas_lists_sessions_from_every_worktree_including_on
     assert_eq!(titles(&home, &home, "git@github.com:TRIP1/gruntas"), all, "by an origin, in GitHub's case-blind form");
     assert_eq!(titles(&home, &home, "github.com/Trip1/Gruntas"), all, "by an origin as typed");
     assert_eq!(titles(&home, &wt, "."), all, "by the directory it is in");
+    std::fs::create_dir_all(wt.join("src")).unwrap();
+    assert_eq!(titles(&home, &wt.join("src"), ".."), all, "by a directory above");
     assert_eq!(titles(&home, &home, "other"), ["elsewhere"]);
     assert_eq!(titles(&home, &home, "local:notes"), ["in a local project"], "a local project by its name");
     assert_eq!(titles(&home, &home, "notes"), ["in a local project"], "and by its alias");

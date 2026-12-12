@@ -96,18 +96,32 @@ fn since_ms(today: &str) -> i64 {
 /// common git directory the store recorded as `common_dir`, counts under:
 /// its id origin, `local:<id>` for a local project, or none (unattributed).
 pub fn project_of(common_dir: &str, path: &str) -> Option<String> {
-    let resolution = if !common_dir.is_empty() {
-        project::resolve_common_dir(Path::new(common_dir))
-    } else if Path::new(path).is_absolute() {
-        project::resolve_files_only(Path::new(path))
-    } else {
-        Resolution::NotARepo
-    };
-    match resolution {
+    match resolve_stored(common_dir, path) {
         Resolution::Project(p) => Some(p.id_origin),
-        Resolution::Local(l) if !l.id.is_empty() => Some(format!("local:{}", l.id)),
+        Resolution::Local(l) if !l.id.is_empty() => Some(format!("{}{}", project::LOCAL_PREFIX, l.id)),
         _ => None,
     }
+}
+
+/// What a session the store recorded in the worktree at `path`, with
+/// common git directory `common_dir`, resolves to, files only: a
+/// teammate's task's worktree as the registry tells it (by where it is,
+/// read-only, never by the `.git` file the task could have written); else
+/// the recorded common directory; else, when that is gone or was never
+/// recorded, the path, as it resolves now. Shared by the ledger and
+/// `gruntas sessions --project`, so the two count a session alike.
+pub fn resolve_stored(common_dir: &str, path: &str) -> Resolution {
+    let at = Path::new(path);
+    if let Some(a) = at.is_absolute().then(|| crate::worktree::apart_of(at)).flatten() {
+        return project::Resolver::default().resolve_common(&a.common);
+    }
+    if !common_dir.is_empty() {
+        let r = project::resolve_common_dir(Path::new(common_dir));
+        if !matches!(r, Resolution::NotARepo) {
+            return r;
+        }
+    }
+    if at.is_absolute() { project::resolve_files_only(at) } else { Resolution::NotARepo }
 }
 
 /// What `turns` add up to per (project, UTC day), for the days within

@@ -754,6 +754,7 @@ mod project_tests {
         let repo = home.0.join("repo");
         std::fs::create_dir_all(repo.join(".git/worktrees/wt")).unwrap();
         std::fs::write(repo.join(".git/worktrees/wt/commondir"), "../..\n").unwrap();
+        std::fs::write(repo.join(".git/config"), "[core]\n").unwrap();
         let wt = home.0.join("wt");
         std::fs::create_dir_all(&wt).unwrap();
         std::fs::write(wt.join(".git"), format!("gitdir: {}\n", repo.join(".git/worktrees/wt").display())).unwrap();
