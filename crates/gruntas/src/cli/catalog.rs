@@ -670,8 +670,21 @@ pub fn catalog(version: &str) -> Catalog {
                 args: vec![arg("person", "Their name as `gruntas workspace people` shows it, or their user id", true), arg("on|off", "Make them an admin, or not", true)],
                 ..cmd("admin", "gruntas workspace admin <person> on|off", "Make or unmake an admin (the owner)")
             },
+            Command { args: vec![arg("--here", "This repo, on this machine", true), arg("workspace", "The workspace; the key's when left out", false)], ..cmd("use", "gruntas workspace use --here [<workspace>]", "Which workspace this repo's work goes to on this machine") },
         ],
         ..cmd("workspace", "", "Who's on your workspace's people list, and joining it")
+    });
+    #[cfg(all(feature = "harness", unix))]
+    c.commands.push(Command {
+        subcommands: vec![
+            Command { args: vec![arg("project", "This repo's when left out, or its origin, e.g. github.com/acme/app", false)], ..cmd("share", "gruntas project share [<project>] [--yes]", "Share a project with your workspace (admins), or ask an admin to") },
+            cmd("requests", "gruntas project requests", "Members' requests to share a project (admins)"),
+            Command { args: vec![arg("request", "Its id, as gruntas project requests shows it", true)], ..cmd("approve", "gruntas project approve <request>", "Share a project a member asked for (admins)") },
+            Command { args: vec![arg("project", "This repo's when left out", false)], ..cmd("follow", "gruntas project follow [<project>]", "Follow a shared project, here") },
+            Command { args: vec![arg("project", "This repo's when left out", false)], ..cmd("mute", "gruntas project mute [<project>]", "Mute a shared project, here: it sorts last") },
+            Command { args: vec![arg("on|off", "Publish this machine's work to the project's readers, or keep it personal", true), arg("project", "This repo's when left out", false)], ..cmd("publish", "gruntas project publish on|off [<project>]", "Whether this machine's work on a shared project is published") },
+        ],
+        ..cmd("project", "", "Share a project with your workspace, and how this machine takes part")
     });
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(cmd("hosts", "gruntas hosts", "The same as gruntas machines"));

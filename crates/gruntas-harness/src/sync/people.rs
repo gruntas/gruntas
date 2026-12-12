@@ -66,7 +66,7 @@ impl std::fmt::Display for Refused {
     }
 }
 
-fn refused(code: &'static str, message: impl Into<String>) -> Refused {
+pub(crate) fn refused(code: &'static str, message: impl Into<String>) -> Refused {
     Refused { code, message: message.into() }
 }
 
@@ -331,7 +331,7 @@ pub fn open(me: &Me, ws: &str, role: &str, now: u64) -> Result<State, Refused> {
 }
 
 /// `change` signed by this device onto `l`, posted and pinned.
-fn append(me: &Me, l: &PeopleList, change: Change, now: u64) -> Result<PeopleList, Refused> {
+pub(crate) fn append(me: &Me, l: &PeopleList, change: Change, now: u64) -> Result<PeopleList, Refused> {
     append_all(me, l, vec![change], now)
 }
 
@@ -353,7 +353,7 @@ fn append_all(me: &Me, l: &PeopleList, changes: Vec<Change>, now: u64) -> Result
     Ok(next)
 }
 
-fn pinned(me: &Me, ws: &str) -> Result<PeopleList, Refused> {
+pub(crate) fn pinned(me: &Me, ws: &str) -> Result<PeopleList, Refused> {
     match read(me, ws)? {
         State::Pinned(l) => Ok(l),
         State::NoList => Err(refused("no_people_list", "this workspace has no people list yet — an owner's or admin's machine starts it when it opens the workspace")),

@@ -356,6 +356,8 @@ impl Mine {
             let ids = &self.ids;
             match put(&mut self.stored, a, wire::Kind::Session, id, hint, |version, previous| seal_session(&record, version, previous, ids, &writer).map(|(_, s)| s)) {
                 Ok(()) => {
+                    // A shared project's readers see its status line (D27).
+                    super::project_share::mirror_status(&record);
                     self.taken.remove(&id);
                     self.written.insert(id, (Some(t.clone()), Some(now)));
                 }

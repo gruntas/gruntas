@@ -102,6 +102,8 @@ mod t3;
 mod trust;
 mod upgrade;
 mod workspace;
+#[cfg(all(feature = "harness", unix))]
+mod project_share;
 #[cfg(feature = "harness")]
 mod worktrees;
 
@@ -447,6 +449,20 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["workspace"] | ["workspace", "people", ..] => people::list(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["workspace", "admin", ..] => people::admin(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["workspace", "use", ..] => project_share::use_here(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "share", ..] => project_share::share(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "requests"] => project_share::requests(ctx),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "approve", ..] => project_share::approve(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "follow", ..] => project_share::follow(ctx, true, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "mute", ..] => project_share::follow(ctx, false, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "publish", ..] => project_share::publish(ctx, rest(2)),
         #[cfg(feature = "sessions")]
         ["sessions"] => sessions::list(ctx),
         #[cfg(feature = "sessions")]
@@ -503,7 +519,11 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["mcp"] | ["mcp", "list", ..] => mcp::list(ctx),
         // The agent tree; `agents` is the name it had for a release.
         #[cfg(all(feature = "harness", unix))]
-        ["status", ..] | ["agents", ..] => agents::agents(ctx, rest(1)),
+        ["status", ..] | ["agents", ..] => {
+            // A shared project's publishing notice, once (D30, D33).
+            project_share::show_notices(ctx);
+            agents::agents(ctx, rest(1))
+        }
         #[cfg(all(feature = "harness", unix))]
         ["ping", ..] => agents::ping(ctx, rest(1)),
         #[cfg(all(feature = "harness", unix))]

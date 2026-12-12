@@ -73,6 +73,18 @@ pub struct Shared {
     /// For tests: called in each round once the store is read, before
     /// anything is written, so two writers can be made to race.
     pub pause: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// A shared project's store, when this handle is one (the projects
+    /// spec, D28; `for_project`).
+    scope: Option<Scope>,
+}
+
+/// What a shared project's handle reads beside its own store: the
+/// person's handle, whose heads say which sessions are live and which
+/// holds their answers, and the readers' device lists its lists are
+/// signed under.
+struct Scope {
+    personal: Arc<Shared>,
+    chains: Vec<Chain>,
 }
 
 #[derive(Default)]
@@ -149,7 +161,32 @@ impl Shared {
             let reader = Reader { keys: &k.keys, chain: &k.chain };
             store::id_key::establish(&super::records::Registry(&k.api), &person, &writer, &reader).map_err(|e| e.to_string())?.0
         };
-        Ok(Shared { k, person, ids, mirror: Mutex::default(), pause: None })
+        Ok(Shared { k, person, ids, mirror: Mutex::default(), pause: None, scope: None })
+    }
+
+    /// The handle on a shared project's store (`project_share`): `k` its
+    /// client and project key, `ids` its id key, so a list's id there is
+    /// the project-scoped one; its lists opened against the readers'
+    /// device lists `chains`; liveness and answers the person's own
+    /// (`personal`).
+    pub fn for_project(k: Keys, person: String, ids: IdKey, personal: Arc<Shared>, chains: Vec<Chain>) -> Shared {
+        Shared { k, person, ids, mirror: Mutex::default(), pause: None, scope: Some(Scope { personal, chains }) }
+    }
+
+    /// The id key session records are named by: the person's, for a
+    /// shared project's handle too, since heads are the person's.
+    fn session_ids(&self) -> &IdKey {
+        self.scope.as_ref().map_or(&self.ids, |s| s.personal.session_ids())
+    }
+
+    /// The record `id` removed at its live `version` (its tombstone).
+    pub fn remove_at(&self, id: &RecordId, version: u64) -> Result<(), String> {
+        let at = id.to_string();
+        let r = self.k.api.remove_state_record(&at, version).map_err(|e| super::announce::words(&e))?;
+        let mut m = self.mirror.lock().unwrap_or_else(|e| e.into_inner());
+        m.live.remove(&at);
+        m.gone.insert(at, r.version);
+        Ok(())
     }
 
     pub fn ids(&self) -> &IdKey {
@@ -174,6 +211,9 @@ impl Shared {
     /// retraction, opened (D11): those that do not open are left out, each
     /// said once a catch-up. Read up to the feed's end first.
     pub fn answers(&self, list: &RecordId) -> Result<Vec<store::intent::Answered>, String> {
+        if let Some(s) = &self.scope {
+            return s.personal.answers(list);
+        }
         let m = self.catch_up()?;
         let want = list.to_string();
         let mut out = Vec::new();
@@ -192,6 +232,9 @@ impl Shared {
     /// A write-once record (an answer intent or its retraction) put in the
     /// store, and in this handle's mirror.
     pub fn put_once(&self, kind: Kind, id: &RecordId, sealed: &[u8]) -> Result<(), String> {
+        if let Some(s) = &self.scope {
+            return s.personal.put_once(kind, id, sealed);
+        }
         let wire = match kind {
             Kind::Answer => wire::Kind::Answer,
             Kind::Retraction => wire::Kind::Retraction,
@@ -207,6 +250,9 @@ impl Shared {
     /// A write-once record removed from the store (its tombstone), and
     /// from this handle's mirror.
     pub fn remove_once(&self, id: &RecordId) -> Result<(), String> {
+        if let Some(s) = &self.scope {
+            return s.personal.remove_once(id);
+        }
         let at = id.to_string();
         let r = self.k.api.remove_state_record(&at, store::FIRST_VERSION).map_err(|e| super::announce::words(&e))?;
         let mut m = self.mirror.lock().unwrap_or_else(|e| e.into_inner());
@@ -219,6 +265,9 @@ impl Shared {
     /// newest head names it, and whether that head is fresh `now`; none
     /// when no head names it.
     pub fn host_of(&self, session: &str, now: jiff::Timestamp) -> Result<Option<(DeviceId, bool)>, String> {
+        if let Some(s) = &self.scope {
+            return s.personal.host_of(session, now);
+        }
         let mut m = self.catch_up()?;
         let want = self.ids.session(session).to_string();
         let (live, _, _) = self.live(&mut m, now);
@@ -291,7 +340,11 @@ impl Shared {
         let Some(e) = m.live.get(id).filter(|e| e.kind == wire::Kind::List) else { return Ok(None) };
         let rid = RecordId::parse(id).ok_or("its id is not a record id")?;
         let stored = store::Stored { id: rid, kind: Kind::List, version: e.version, sealed: e.sealed.clone() };
-        let opened = store::open(&stored, m.pins.get(id), &self.reader()).map_err(|r| r.to_string())?;
+        let opened = match &self.scope {
+            Some(s) => store::open_shared(&stored, m.pins.get(id), &store::SharedReader { keys: &self.k.keys, chains: &s.chains }),
+            None => store::open(&stored, m.pins.get(id), &self.reader()),
+        }
+        .map_err(|r| r.to_string())?;
         let record: ListRecord = opened.body().map_err(|r| r.to_string())?;
         if self.ids.list(&self.ids.canonical_project(&record.list.project), &record.list.key) != rid {
             return Err("it holds another list than its id names".into());
@@ -371,6 +424,16 @@ impl Shared {
         (out, elsewhere, any)
     }
 
+    /// `live` of the person's own store, read up to the feed's end: a
+    /// shared project's handle asks the person's.
+    fn live_now(&self, now: jiff::Timestamp) -> Result<(HashSet<String>, HashSet<String>, bool), String> {
+        if let Some(s) = &self.scope {
+            return s.personal.live_now(now);
+        }
+        let mut m = self.catch_up()?;
+        Ok(self.live(&mut m, now))
+    }
+
     /// Whether the session record `id` opens and says its session ended.
     fn ended(&self, m: &mut Mirror, id: &str) -> bool {
         let (Some(rid), Some(e)) = (RecordId::parse(id), m.live.get(id).filter(|e| e.kind == wire::Kind::Session)) else { return false };
@@ -395,8 +458,10 @@ impl Shared {
                 Err(why) => refused.push(format!("list record {id}: {why}")),
             }
         }
-        let (live, elsewhere, heads) = self.live(&mut m, now);
-        Ok(Read { held, refused, gone: m.gone.clone(), live, elsewhere, heads })
+        let gone = m.gone.clone();
+        drop(m);
+        let (live, elsewhere, heads) = self.live_now(now)?;
+        Ok(Read { held, refused, gone, live, elsewhere, heads })
     }
 
     /// `record` sealed at the version above `over` (the version read), or
@@ -581,6 +646,9 @@ pub fn update<T>(dir: &Path, now: jiff::Timestamp, shared: Option<&Shared>, proj
     let (Some(sh), Some(project)) = (shared, project) else {
         return offline(dir, now, project, change);
     };
+    // A shared project's lists are written to its own store (D28).
+    let scoped = super::project_share::scope_for(project);
+    let sh = scoped.as_ref().map_or(sh, |s| &*s.lists);
     // What waits in the outbox goes first, so the store's copies this
     // change reads over this machine's hold it (D17); while it can't, the
     // change is kept here with it.
@@ -641,7 +709,7 @@ pub(crate) fn rounds<T>(dir: &Path, now: jiff::Timestamp, sh: &Shared, project: 
             // or later: the winner's, not one a registry hid and then showed.
             let raced = read.held.iter().filter(|h| lost.get(&h.record.list.key).is_some_and(|v| h.version >= *v)).map(|h| h.record.list.key.clone()).collect();
             let stored = read.held.iter().map(|h| (h.record.list.key.clone(), &h.record)).collect();
-            let round = Round { ids: Some(&sh.ids), live: read.live.clone(), elsewhere: read.elsewhere.clone(), heads: read.heads, raced, stored, send: Default::default(), held: &read.held, rulings: Default::default(), strict: Default::default() };
+            let round = Round { ids: Some(sh.session_ids()), live: read.live.clone(), elsewhere: read.elsewhere.clone(), heads: read.heads, raced, stored, send: Default::default(), held: &read.held, rulings: Default::default(), strict: Default::default() };
             s.adopt(read.held.iter().map(|h| &h.record), now);
             let before = s.records(project);
             let t = change(s, &round)?;
@@ -747,12 +815,16 @@ pub fn judges(dir: &Path, decision: &str, here: impl Fn(&str) -> bool, hosted: i
 /// read.
 pub fn page(shared: &Shared, q: &gruntas_client::host_command::ListsQuery, now: jiff::Timestamp, local: Option<Store>) -> Result<Result<lists::ListsPage, Refusal>, String> {
     use gruntas_client::status::Health;
-    let held = shared.lists(None)?;
-    let (live, _, _) = {
-        let mut m = shared.catch_up()?;
-        shared.live(&mut m, now)
-    };
-    let round = Round { ids: Some(&shared.ids), live, ..Round::default() };
+    let mut held = shared.lists(None)?;
+    // A shared project's lists, this person's and its other readers' (D27).
+    for s in super::project_share::scopes() {
+        match s.lists.lists(None) {
+            Ok(more) => held.extend(more),
+            Err(why) => eprintln!("gruntas: a shared project's lists could not be read ({why})"),
+        }
+    }
+    let (live, _, _) = shared.live_now(now)?;
+    let round = Round { ids: Some(shared.session_ids()), live, ..Round::default() };
     // This machine's own lists not in the store yet (made before it, or
     // while it was not reached), under the store's.
     let mut s = local.unwrap_or_default();

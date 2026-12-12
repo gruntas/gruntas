@@ -649,6 +649,24 @@ pub(crate) fn shared_lists(ctx: &mut Ctx) -> Result<gruntas_harness::sync::share
 pub(super) fn install_store_lists(ctx: &Ctx) {
     let f = ctx.f.clone();
     gruntas_harness::sync::shared_lists::install(Box::new(move || super::host::own_ctx(&f, shared_lists).map_err(|e| e.fix())));
+    // A shared project's lists and status lines go to its own store (the
+    // projects spec, D28): opened when first needed, and kept a while.
+    #[cfg(unix)]
+    {
+        let f = ctx.f.clone();
+        gruntas_harness::sync::project_share::install(Box::new(move || super::host::own_ctx(&f, project_opener).map_err(|e| e.fix())));
+    }
+}
+
+/// What this process opens its person's shared projects with: its keys,
+/// its key's workspace, and its handle on the person's own lists.
+#[cfg(unix)]
+fn project_opener(ctx: &mut Ctx) -> Result<(gruntas_harness::sync::project_share::Opener, Arc<gruntas_harness::sync::shared_lists::Shared>), Error> {
+    let personal = Arc::new(shared_lists(ctx)?);
+    let h = super::people::held(ctx, "shared projects")?;
+    let device_key = keystore(ctx)?.device().map_err(|e| fail("keys_unreadable", e))?.ok_or_else(|| fail("not_set_up", "this machine has no sync keys"))?;
+    let o = gruntas_harness::sync::project_share::Opener { api: h.client, chain: h.chain, keys: h.keys, epoch: h.epoch, device: h.device, device_key, signing: h.signing, user: h.user, home: h.home, workspace: h.workspace, workspace_name: h.workspace_name };
+    Ok((o, personal))
 }
 
 /// This machine's handle on the store's lists, for a reader outside the
