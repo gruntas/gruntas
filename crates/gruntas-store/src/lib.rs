@@ -301,8 +301,10 @@ fn add_common_dir(conn: &Connection) -> rusqlite::Result<()> {
 fn ledger_indexes(conn: &Connection) -> rusqlite::Result<()> {
     for (name, on) in [("idx_turn_updated", "turn(time_updated)"), ("idx_message_turn_seq", "message(turn_id, seq)")] {
         let there: i64 = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?", [name], |r| r.get(0))?;
+        // Only a speed-up: one another open is building (a big store's
+        // first open after an upgrade) is left to it, never an open's failure.
         if there == 0 {
-            conn.execute_batch(&format!("CREATE INDEX IF NOT EXISTS {name} ON {on}"))?;
+            let _ = conn.execute_batch(&format!("CREATE INDEX IF NOT EXISTS {name} ON {on}"));
         }
     }
     Ok(())
