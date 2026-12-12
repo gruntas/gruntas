@@ -86,10 +86,18 @@ fn body(req: &mut Req, field: &str) -> Result<Vec<crate::json::Member>, Resp> {
     }
 }
 
-fn text(m: &Vec<crate::json::Member>, field: &str) -> Result<String, Resp> {
+fn text(m: &[crate::json::Member], field: &str) -> Result<String, Resp> {
     match m.iter().find(|x| x.key == field).map(|x| &x.value) {
         Some(Value::Str(s)) if !s.is_empty() && s.len() <= 128 => Ok(s.clone()),
         _ => Err(invalid(field, "must be a string")),
+    }
+}
+
+/// A sealed blob, hex, of at most `SEALED_MOST` bytes.
+fn sealed(m: &[crate::json::Member]) -> Result<Vec<u8>, Resp> {
+    match m.iter().find(|x| x.key == "sealed").map(|x| &x.value) {
+        Some(Value::Str(s)) => blob("sealed", s, None, Some(SEALED_MOST)),
+        _ => Err(invalid("sealed", "must be hex")),
     }
 }
 
@@ -158,7 +166,7 @@ fn put_wrap(a: &App, req: &mut Req, ws: &str, generation: &str, user: &str) -> R
         let generation: u32 = generation.parse().ok().filter(|g| *g >= 1).ok_or_else(|| invalid("generation", "must be a whole number from 1"))?;
         let f = body(req, "wrap")?;
         let from = text(&f, "from")?;
-        let sealed = blob("sealed", &text(&f, "sealed").map_err(|_| invalid("sealed", "must be hex"))?, None, Some(SEALED_MOST))?;
+        let sealed = sealed(&f)?;
         let mut s = a.lock();
         crate::invites::role(&mut s.sync, req, ws).ok_or_else(not_a_member)?;
         let w = s.sync.workspaces.entry(ws.to_owned()).or_default();
@@ -186,7 +194,7 @@ fn file_request(a: &App, req: &mut Req, ws: &str) -> Resp {
     let mut run = || -> Result<Resp, Resp> {
         let f = body(req, "request")?;
         let from = text(&f, "from")?;
-        let sealed = blob("sealed", &text(&f, "sealed").map_err(|_| invalid("sealed", "must be hex"))?, None, Some(SEALED_MOST))?;
+        let sealed = sealed(&f)?;
         let user = crate::store::person_for(&crate::auth::token(req).unwrap_or_default());
         let mut s = a.lock();
         crate::invites::role(&mut s.sync, req, ws).ok_or_else(not_a_member)?;

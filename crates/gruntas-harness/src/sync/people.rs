@@ -86,6 +86,8 @@ fn failed() -> Refused {
 }
 
 /// A workspace's list as this device reads it.
+// A list is read once per command; boxing it buys nothing here.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
     /// The registry holds no list for it yet.

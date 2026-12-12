@@ -403,7 +403,7 @@ pub struct View {
 /// cost.
 pub fn status_line(t: &Task) -> Task {
     let g = &t.metadata.gruntas;
-    let kept = Extension { state_source: g.state_source.clone(), health: g.health.clone(), project: g.project.clone(), machine: g.machine.clone(), harness: g.harness.clone(), branch: g.branch.clone(), phase: g.phase.clone(), pr: g.pr.clone(), last_activity: g.last_activity.clone(), ..Extension::default() };
+    let kept = Extension { state_source: g.state_source, health: g.health.clone(), project: g.project.clone(), machine: g.machine.clone(), harness: g.harness.clone(), branch: g.branch.clone(), phase: g.phase.clone(), pr: g.pr.clone(), last_activity: g.last_activity.clone(), ..Extension::default() };
     Task { id: t.id.clone(), status: t.status.clone(), history: Vec::new(), metadata: TaskMetadata { gruntas: kept } }
 }
 
@@ -712,31 +712,35 @@ pub struct Scoped {
     home: PathBuf,
 }
 
-struct Scopes {
-    open: Box<dyn Fn() -> Result<(Opener, Arc<shared_lists::Shared>), String> + Send + Sync>,
-    held: Mutex<Option<(Instant, Arc<Held>)>>,
+/// How a process opens what its shared projects need: blocking.
+pub type OpenScopes = Box<dyn Fn() -> Result<(Opener, Arc<shared_lists::Shared>), String> + Send + Sync>;
+
+struct Installed {
+    open: OpenScopes,
+    held: Mutex<Option<(Instant, Arc<Scopes>)>>,
 }
 
-struct Held {
+/// The shared projects a process writes to, as `Scopes::open` found them.
+pub struct Scopes {
     workspace: Option<Workspace>,
-    scoped: Vec<Arc<Scoped>>,
+    pub scoped: Vec<Arc<Scoped>>,
 }
 
 /// How long the process's view of its shared projects is kept.
 const SCOPES_FOR: Duration = Duration::from_secs(5 * 60);
 
-static SCOPES: std::sync::OnceLock<Scopes> = std::sync::OnceLock::new();
+static INSTALLED: std::sync::OnceLock<Installed> = std::sync::OnceLock::new();
 
 /// Sets how this process opens its shared projects (`open` builds what it
 /// needs, blocking): from then on, a list change in a shared project's
 /// repository is written to the project's store (`shared_lists::update`),
 /// and a session's status line is mirrored there (`mirror_status`).
-pub fn install(open: Box<dyn Fn() -> Result<(Opener, Arc<shared_lists::Shared>), String> + Send + Sync>) {
-    let _ = SCOPES.set(Scopes { open, held: Mutex::new(None) });
+pub fn install(open: OpenScopes) {
+    let _ = INSTALLED.set(Installed { open, held: Mutex::new(None) });
 }
 
-fn held() -> Option<Arc<Held>> {
-    let s = SCOPES.get()?;
+fn installed() -> Option<Arc<Scopes>> {
+    let s = INSTALLED.get()?;
     let mut h = s.held.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((at, held)) = h.as_ref()
         && at.elapsed() < SCOPES_FOR
@@ -744,60 +748,74 @@ fn held() -> Option<Arc<Held>> {
         return Some(held.clone());
     }
     let fresh = Arc::new(match (s.open)() {
-        Ok((o, personal)) => scopes_of(&o, &personal),
-        Err(_) => Held { workspace: None, scoped: Vec::new() },
+        Ok((o, personal)) => Scopes::open(&o, &personal),
+        Err(_) => Scopes { workspace: None, scoped: Vec::new() },
     });
     *h = Some((Instant::now(), fresh.clone()));
     Some(fresh)
 }
 
-fn scopes_of(o: &Opener, personal: &Arc<shared_lists::Shared>) -> Held {
-    let me = o.me();
-    let Ok(w) = read(&me, &o.device_key, &o.workspace) else { return Held { workspace: None, scoped: Vec::new() } };
-    let prefs = Prefs::load(&o.home);
-    let scoped = w
-        .projects()
-        .into_iter()
-        .filter(|p| prefs.publishing(&p.hex()))
-        .map(|p| {
-            let store = ProjectStore::open(&me, &w, &p);
-            let (keys, ids, chains) = store.list_keys(&o.chain);
-            let lists = Arc::new(shared_lists::Shared::for_project(keys, personal.person().to_owned(), ids, personal.clone(), chains));
-            // The person's unfinished lists move in once this machine
-            // knows the project is shared (D28).
-            if let Err(e) = adopt(&w, &p, &store, personal) {
-                eprintln!("gruntas: your lists could not all move into the shared project yet ({e})");
-            }
-            let alias = store.view().ok().and_then(|v| v.record).map_or_else(|| p.hex()[..8].to_owned(), |r| r.alias);
-            let others = w.readers(&p).len().saturating_sub(1);
-            Arc::new(Scoped { project: p, store, lists, alias, workspace_name: o.workspace_name.clone(), others, home: o.home.clone() })
-        })
-        .collect();
-    Held { workspace: Some(w), scoped }
+impl Scopes {
+    /// The shared projects `o`'s machine writes to: every one shared in
+    /// its key's workspace whose keys open here, but those it publishes
+    /// nothing to (D30). The person's unfinished lists of each move in as
+    /// it is opened (D28).
+    pub fn open(o: &Opener, personal: &Arc<shared_lists::Shared>) -> Scopes {
+        let me = o.me();
+        let Ok(w) = read(&me, &o.device_key, &o.workspace) else { return Scopes { workspace: None, scoped: Vec::new() } };
+        let prefs = Prefs::load(&o.home);
+        let scoped = w
+            .projects()
+            .into_iter()
+            .filter(|p| prefs.publishing(&p.hex()))
+            .map(|p| {
+                let store = ProjectStore::open(&me, &w, &p);
+                let (keys, ids, chains) = store.list_keys(&o.chain);
+                let lists = Arc::new(shared_lists::Shared::for_project(keys, personal.person().to_owned(), ids, personal.clone(), chains));
+                if let Err(e) = adopt(&w, &p, &store, personal) {
+                    eprintln!("gruntas: your lists could not all move into the shared project yet ({e})");
+                }
+                let alias = store.view().ok().and_then(|v| v.record).map_or_else(|| p.hex()[..8].to_owned(), |r| r.alias);
+                let others = w.readers(&p).len().saturating_sub(1);
+                Arc::new(Scoped { project: p, store, lists, alias, workspace_name: o.workspace_name.clone(), others, home: o.home.clone() })
+            })
+            .collect();
+        Scopes { workspace: Some(w), scoped }
+    }
+
+    /// The shared project `origin`'s work is written to, if any.
+    pub fn find(&self, origin: &str) -> Option<Arc<Scoped>> {
+        let tag = self.workspace.as_ref()?.tag(origin)?;
+        self.scoped.iter().find(|s| s.project.tags.contains(&tag)).cloned()
+    }
+
+    /// A session's status line mirrored to its shared project's store,
+    /// when its project is one of these; the publishing notice queued the
+    /// first time (D30).
+    pub fn mirror(&self, record: &SessionRecord) -> Result<(), Refused> {
+        let Some(origin) = record.task.metadata.gruntas.project.as_ref().map(|f| f.value.clone()) else { return Ok(()) };
+        let Some(s) = self.find(&origin) else { return Ok(()) };
+        notice(&s.home, &s.project.hex(), &s.alias, &s.workspace_name, s.others);
+        s.store.put_status(record)
+    }
 }
 
 /// The shared project this process writes `origin`'s work to, if any: one
 /// shared in its workspace, which this machine publishes to.
 pub fn scope_for(origin: &str) -> Option<Arc<Scoped>> {
-    let h = held()?;
-    let tag = h.workspace.as_ref()?.tag(origin)?;
-    h.scoped.iter().find(|s| s.project.tags.contains(&tag)).cloned()
+    installed()?.find(origin)
 }
 
 /// Every shared project this process writes to.
 pub fn scopes() -> Vec<Arc<Scoped>> {
-    held().map(|h| h.scoped.clone()).unwrap_or_default()
+    installed().map(|h| h.scoped.clone()).unwrap_or_default()
 }
 
 /// A session's status line mirrored to its shared project's store, when
 /// its project is one this machine publishes to; best effort, said once.
 pub fn mirror_status(record: &SessionRecord) {
-    let Some(origin) = record.task.metadata.gruntas.project.as_ref().map(|f| f.value.clone()) else { return };
-    let Some(s) = scope_for(&origin) else { return };
-    // A session runs in the shared project's repository on this machine:
-    // the notice, the first time (D30).
-    notice(&s.home, &s.project.hex(), &s.alias, &s.workspace_name, s.others);
-    if let Err(e) = s.store.put_status(record) {
+    let Some(scopes) = installed() else { return };
+    if let Err(e) = scopes.mirror(record) {
         static SAID: std::sync::Once = std::sync::Once::new();
         SAID.call_once(|| eprintln!("gruntas: a status line could not be published to the shared project ({e})"));
     }

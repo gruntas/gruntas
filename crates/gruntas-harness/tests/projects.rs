@@ -560,42 +560,445 @@ mod pj08 {
     }
 }
 
-/// PJ09 — Share a project with its workspace.
+/// PJ09 — Share a project with its workspace. Two people with two homes
+/// each on one stand-in registry: Maya owns the workspace (desk, laptop),
+/// Dana is a member (laptop, rig).
 mod pj09 {
+    use gruntas_api::state::{Hint, Kind as WireKind, Put};
+    use gruntas_api::sync::ListPost;
+    use gruntas_api::Client;
+    use gruntas_client::device_chain::{Chain, Change as DeviceChange, Kind, Subject};
+    use gruntas_client::e2e::{hex, DeviceKey, DeviceSigner, SigningKey};
+    use gruntas_client::store::fold::ListRecord;
+    use gruntas_client::pairing::PairingCode;
+    use gruntas_client::people_list::{Change, PeopleList, Share, Signer, SignedEntry, WRAPPED_KEYS_LEN};
+    use gruntas_client::status::{Field, Message, Task, TaskMetadata, TaskState, TaskStatus};
+    use gruntas_client::store::ledger::Activity;
+    use gruntas_client::store::session::SessionRecord;
+    use gruntas_client::store::{self, Kind as StoreKind};
+    use gruntas_client::user_key::{UserKey, UserKeys};
+    use gruntas_harness::sync::people::{self, Me, State, Timing};
+    use gruntas_harness::sync::project_share::{self as share, Opener, Prefs, ProjectStore, Scopes, Shared, Target, Workspace};
+    use gruntas_harness::sync::shared_lists::{self, Keys};
+    use serde_json::json;
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    const T: u64 = 1_790_000_000;
+    const APP: &str = "github.com/acme/app";
+    const WEB: &str = "github.com/acme/web";
+    const NAME: &str = "Acme";
+
+    fn fast() -> Timing {
+        Timing { poll: Duration::from_millis(20), wait: Duration::from_secs(20) }
+    }
+
+    fn target(origin: &str) -> Target {
+        let alias = origin.rsplit('/').next().unwrap().to_owned();
+        Target { origin: origin.into(), name: alias.clone(), alias }
+    }
+
+    /// One machine of a person.
+    struct Device {
+        api: Client,
+        device: DeviceKey,
+        signing: SigningKey,
+        token: String,
+        name: &'static str,
+        home: PathBuf,
+    }
+
+    struct Who {
+        chain: Chain,
+        newest: UserKey,
+        keys: UserKeys,
+        user: String,
+        name: String,
+        email: String,
+        devices: Vec<Device>,
+    }
+
+    fn copy(s: &SigningKey) -> SigningKey {
+        SigningKey::from_secret(&*s.secret_bytes()).unwrap()
+    }
+
+    fn signed(url: &str, token: &str, d: &DeviceKey, s: &SigningKey) -> Client {
+        Client::new(url, token).signed_by(DeviceSigner::new(d.id(), copy(s)).shared())
+    }
+
+    impl Who {
+        fn me(&self, i: usize) -> Me<'_> {
+            let d = &self.devices[i];
+            Me { api: &d.api, chain: &self.chain, epoch: 1, device: d.device.id(), signing: &d.signing, keys: &self.keys, user: self.user.clone(), name: self.name.clone(), home: &d.home }
+        }
+
+        /// Machine `i`'s handle on the person's own lists.
+        fn personal(&self, url: &str, i: usize) -> Arc<shared_lists::Shared> {
+            let d = &self.devices[i];
+            let k = Keys { api: Arc::new(signed(url, &d.token, &d.device, &d.signing)), device: d.device.id(), signing: copy(&d.signing), keys: UserKeys::new(self.newest.clone(), []).unwrap(), chain: self.chain.clone() };
+            Arc::new(shared_lists::Shared::connect(k).unwrap())
+        }
+
+        /// What machine `i`'s process opens its shared projects with.
+        fn opener(&self, url: &str, ws: &str, i: usize) -> Opener {
+            let d = &self.devices[i];
+            Opener {
+                api: signed(url, &d.token, &d.device, &d.signing),
+                chain: self.chain.clone(),
+                keys: UserKeys::new(self.newest.clone(), []).unwrap(),
+                epoch: 1,
+                device: d.device.id(),
+                device_key: DeviceKey::from_secret(&*d.device.secret_bytes()).unwrap(),
+                signing: copy(&d.signing),
+                user: self.user.clone(),
+                home: d.home.clone(),
+                workspace: ws.into(),
+                workspace_name: NAME.into(),
+            }
+        }
+
+        /// Machine `i`'s read of the workspace's shared projects.
+        fn workspace(&self, ws: &str, i: usize) -> Workspace {
+            share::read(&self.me(i), &self.devices[i].device, ws).unwrap()
+        }
+
+        fn share(&self, ws: &str, i: usize, origin: &str) -> Result<Shared, people::Refused> {
+            share::share(&self.me(i), &self.devices[i].device, ws, NAME, &target(origin), T + 100)
+        }
+    }
+
+    fn subject(name: &str, d: &DeviceKey, s: &SigningKey) -> Subject {
+        Subject { kind: Kind::Device, name: name.into(), os: "linux".into(), device: d.public(), signing: s.public() }
+    }
+
+    /// A person with machines `names`, their key on plan `plan` (`free`,
+    /// `business` or "" for Pro).
+    fn person(url: &str, root: &std::path::Path, name: &str, plan: &str, names: &[&'static str]) -> Who {
+        let keys: Vec<(DeviceKey, SigningKey)> = names.iter().map(|_| (DeviceKey::generate(), SigningKey::generate())).collect();
+        let token = |m: &str| format!("krowk_sk_pj09{plan}{name}#{m}");
+        let (chain, start) = Chain::start(subject(names[0], &keys[0].0, &keys[0].1), &keys[0].1, None, T).unwrap();
+        let entries = |b: &[gruntas_client::device_chain::SignedEntry]| b.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect();
+        let first = signed(url, &token(names[0]), &keys[0].0, &keys[0].1);
+        let init = ListPost { entries: entries(&start.entries), links: Vec::new(), wraps: vec![(keys[0].0.id().to_string(), hex(&start.newest.wrap_to(&keys[0].0.public()).unwrap()))], start_over: false };
+        first.init_device_list(&init).unwrap();
+        let (mut chain, mut newest) = (chain, start.newest.clone());
+        for (i, n) in names.iter().enumerate().skip(1) {
+            let (next, added) = chain.batch(&newest, vec![DeviceChange::Add(subject(n, &keys[i].0, &keys[i].1))], keys[0].0.id(), &keys[0].1, T + i as u64).unwrap();
+            let post = ListPost { entries: entries(&added.entries), links: Vec::new(), wraps: vec![(keys[i].0.id().to_string(), hex(&added.newest.wrap_to(&keys[i].0.public()).unwrap()))], start_over: false };
+            first.append_device_list(&post).unwrap();
+            signed(url, &token(n), &keys[i].0, &keys[i].1).claim_key_device().unwrap();
+            (chain, newest) = (next, added.newest);
+        }
+        let key = first.verify_key().unwrap();
+        let devices = names
+            .iter()
+            .zip(keys)
+            .map(|(n, (d, s))| {
+                let home = root.join(format!("{name}-{n}"));
+                std::fs::create_dir_all(&home).unwrap();
+                Device { api: signed(url, &token(n), &d, &s), token: token(n), device: d, signing: s, name: n, home }
+            })
+            .collect();
+        Who { chain, keys: UserKeys::new(newest.clone(), []).unwrap(), newest, user: key.user_id, name: name.into(), email: key.email, devices }
+    }
+
+    struct World {
+        _registry: gruntas_devregistry::Running,
+        url: String,
+        ws: String,
+        maya: Who,
+        dana: Who,
+        root: PathBuf,
+    }
+
+    impl Drop for World {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    /// Maya's workspace on `plan`, with Dana in it: both pin its list on
+    /// every machine.
+    fn world(test: &str, plan: &str) -> World {
+        let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+        let url = format!("{}/v1", registry.url());
+        let root = std::env::temp_dir().join(format!("gruntas-pj09-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let maya = person(&url, &root, "maya", plan, &["desk", "laptop"]);
+        let dana = person(&url, &root, "dana", plan, &["laptop", "rig"]);
+        let ws = maya.devices[0].api.verify_key().unwrap().workspace;
+        maya.devices[0].api.invite_member(&ws, &dana.email).unwrap();
+        let w = World { _registry: registry, url, ws, maya, dana, root };
+        assert!(matches!(people::open(&w.maya.me(0), &w.ws, "owner", T).unwrap(), State::Pinned(_)));
+        let member = w.maya.devices[0].api.members(&w.ws).unwrap().into_iter().find(|m| m.user_id == w.dana.user).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        std::thread::scope(|s| {
+            let admin = s.spawn(|| people::invite(&w.maya.me(0), &w.ws, &member, |c| tx.send(c.to_string()).unwrap(), &fast(), T + 10));
+            let code = PairingCode::parse(&rx.recv().unwrap()).unwrap();
+            people::join(&w.dana.me(0), code, None, &fast()).unwrap();
+            admin.join().unwrap().unwrap();
+        });
+        for (who, i) in [(&w.maya, 1), (&w.dana, 1)] {
+            assert!(matches!(people::read(&who.me(i), &w.ws).unwrap(), State::Pinned(_)));
+        }
+        w
+    }
+
+    /// An unfinished list (or a finished one) of `origin` with an open
+    /// decision.
+    fn list(origin: &str, key: &str, state: &str) -> ListRecord {
+        let at = "2026-12-04T08:00:00Z";
+        serde_json::from_value(json!({
+            "list": {"project": origin, "key": key, "title": format!("Ship {key}"), "state": state, "holder": {"session": "0190f3c2-0000-7000-8000-000000000001", "since": at}, "tasks": [], "createdAt": at, "updatedAt": at},
+            "decisions": [{"id": "d-1", "key": "key-d-1", "project": origin, "list": key, "question": "Which cache?", "options": [{"id": "a", "label": "central"}, {"id": "b", "label": "per machine"}], "reversible": true, "openedBy": "0190f3c2-0000-7000-8000-0000000000aa", "openedAt": at, "state": "open"}],
+        }))
+        .unwrap()
+    }
+
+    /// `record` put in the person's own store through `personal`: its id.
+    fn put_personal(api: &Client, personal: &shared_lists::Shared, record: &ListRecord) -> gruntas_client::store::RecordId {
+        let ids = personal.ids();
+        let id = ids.list(&ids.canonical_project(&record.list.project), &record.list.key);
+        let sealed = store::seal(&store::Write { kind: StoreKind::List, id, version: 1, previous: None, body: &serde_json::to_vec(record).unwrap() }, &personal.writer()).unwrap();
+        api.put_state_record(&Put { id: &id.to_string(), kind: WireKind::List, version: 1, replaces: 0, hint: Hint::NeedsYou, sealed: &sealed.bytes }).unwrap();
+        id
+    }
+
+    /// A session's status as its publisher writes it: a summary, a
+    /// transcript-like history, a cost-bearing extension.
+    fn session(device: &Device, origin: &str, id: &str) -> SessionRecord {
+        let now = "2026-12-04T09:00:00Z".to_owned();
+        let mut task = Task { id: id.into(), status: TaskStatus { state: TaskState::Working, message: Some(Message::text("m-1", "migrating the cache")), timestamp: now.clone() }, history: vec![Message::text("m-0", "a private transcript line")], metadata: TaskMetadata::default() };
+        task.metadata.gruntas.project = Some(Field::harness(origin.to_owned()));
+        task.metadata.gruntas.machine = Some(Field::harness(device.name.to_owned()));
+        task.metadata.gruntas.branch = Some(Field::harness("cache".to_owned()));
+        SessionRecord { device: device.device.id().to_string(), published_at: now, task }
+    }
+
+    fn project(w: &Workspace, origin: &str) -> share::Project {
+        w.find(origin).unwrap_or_else(|| panic!("{origin} is not shared"))
+    }
+
     #[test]
-    #[ignore = "pending PJ09: Share a project with its workspace"]
     fn pj09_two_people_two_homes_an_admin_shares_and_the_member_sees_lists_decisions_status_lines_and_the_strip_and_no_transcript() {
-        unimplemented!("PJ09");
+        let w = world("sees", "");
+        let Shared::Shared { project: id, readers } = w.maya.share(&w.ws, 0, APP).unwrap() else { panic!("an admin's share is made, not asked") };
+        assert_eq!(readers, 2);
+        // Maya's laptop writes: a list with an open decision, its status
+        // line (with a history the readers never get), and its day.
+        let mw = w.maya.workspace(&w.ws, 1);
+        let p = project(&mw, APP);
+        assert_eq!(p.id, id);
+        let ms = ProjectStore::open(&w.maya.me(1), &mw, &p);
+        ms.put_list(&list(APP, "cache", "working")).unwrap();
+        ms.put_status(&session(&w.maya.devices[1], APP, "0190f3c2-0000-7000-8000-000000000001")).unwrap();
+        ms.put_activity(&id, "2026-12-04", "2026-12-04T09:00:00Z", Activity { sessions: 1, turns: 7, active_minutes: 42 }).unwrap();
+        // Both of Dana's homes read it all.
+        for i in 0..2 {
+            let dw = w.dana.workspace(&w.ws, i);
+            assert_eq!(dw.ring.len(), 1, "Dana's {} holds the workspace key", w.dana.devices[i].name);
+            let v = ProjectStore::open(&w.dana.me(i), &dw, &project(&dw, APP)).view().unwrap();
+            assert!(v.refused.is_empty(), "{:?}", v.refused);
+            let record = v.record.expect("the project's record");
+            assert_eq!((record.alias.as_str(), record.repos[0].origins[0].as_str()), ("app", APP));
+            assert_eq!(v.lists.len(), 1);
+            assert_eq!(v.lists[0].record.list.key, "cache");
+            assert_eq!(v.lists[0].record.decisions[0].question, "Which cache?", "the decision is read");
+            assert_eq!(v.status.len(), 1);
+            let line = &v.status[0];
+            assert_eq!(line.machine, "laptop");
+            assert_eq!(line.record.task.status.message.as_ref().unwrap().summary(), "migrating the cache");
+            assert!(line.record.task.history.is_empty(), "no transcript reaches a reader");
+            assert_eq!(line.record.task.metadata.gruntas.branch.as_ref().unwrap().value, "cache");
+            assert_eq!(v.activity.len(), 1);
+            assert_eq!(v.activity[0].part.activity, Activity { sessions: 1, turns: 7, active_minutes: 42 });
+        }
+        // Nothing but those kinds is in the project's store.
+        let raw = ms.client().state_feed(0, Duration::ZERO).unwrap();
+        assert!(raw.records.iter().all(|r| matches!(r.kind, WireKind::Project | WireKind::List | WireKind::Session | WireKind::Ledger)), "{:?}", raw.records.iter().map(|r| r.kind).collect::<Vec<_>>());
+        // The registry only ever holds the project's records sealed.
+        assert!(raw.records.iter().all(|r| !String::from_utf8_lossy(&r.sealed).contains("transcript") && !String::from_utf8_lossy(&r.sealed).contains("cache")));
     }
 
     #[test]
-    #[ignore = "pending PJ09: Share a project with its workspace"]
     fn pj09_a_members_share_lands_as_a_request_an_admin_approves_in_one_step() {
-        unimplemented!("PJ09");
+        let w = world("request", "");
+        let Shared::Requested { id } = w.dana.share(&w.ws, 0, APP).unwrap() else { panic!("a member's share is a request") };
+        assert!(w.dana.workspace(&w.ws, 0).find(APP).is_none(), "nothing is shared yet");
+        let open = share::requests(&w.maya.me(0), &w.maya.devices[0].device, &w.ws).unwrap();
+        assert_eq!(open.len(), 1);
+        assert_eq!((open[0].id.as_str(), open[0].target.origin.as_str(), open[0].target.alias.as_str()), (id.as_str(), APP, "app"));
+        // A request is sealed to the admins' machines: a member's does not
+        // open it.
+        assert!(share::requests(&w.dana.me(1), &w.dana.devices[1].device, &w.ws).unwrap().is_empty());
+        // One step: the admin's yes is the share.
+        let (r, done) = share::approve(&w.maya.me(0), &w.maya.devices[0].device, &w.ws, NAME, &id, T + 200).unwrap();
+        assert_eq!(r.target.origin, APP);
+        assert!(matches!(done, Shared::Shared { readers: 2, .. }));
+        assert!(share::requests(&w.maya.me(0), &w.maya.devices[0].device, &w.ws).unwrap().is_empty(), "the request is answered");
+        let dw = w.dana.workspace(&w.ws, 1);
+        let v = ProjectStore::open(&w.dana.me(1), &dw, &project(&dw, APP)).view().unwrap();
+        assert_eq!(v.record.unwrap().alias, "app");
+    }
+
+    fn by(who: &Who, i: usize) -> Signer {
+        Signer { root: who.chain.root(), device_seq: who.chain.head().seq, device: who.devices[i].device.id() }
+    }
+
+    /// The stand-in, playing a hostile registry, puts `e` at the end of
+    /// the workspace's list unverified.
+    fn inject(url: &str, ws: &str, e: &SignedEntry) {
+        let addr = url.trim_start_matches("http://").trim_end_matches("/v1");
+        let body = format!(r#"{{"bytes":"{}","signature":"{}"}}"#, hex(&e.bytes), hex(&e.signature));
+        let mut conn = std::net::TcpStream::connect(addr).unwrap();
+        write!(conn, "POST /_people_list/inject?ws={ws} HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        let mut answer = String::new();
+        conn.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    }
+
+    fn pinned(s: State) -> PeopleList {
+        match s {
+            State::Pinned(l) => l,
+            other => panic!("not pinned: {other:?}"),
+        }
     }
 
     #[test]
-    #[ignore = "pending PJ09: Share a project with its workspace"]
     fn pj09_a_second_share_of_one_origin_is_refused_already_shared_as_and_a_registry_injected_unsigned_share_is_refused() {
-        unimplemented!("PJ09");
+        let w = world("twice", "");
+        w.maya.share(&w.ws, 0, APP).unwrap();
+        // Again, from another machine and under another name: refused.
+        let mut again = target(APP);
+        again.alias = "app2".into();
+        let refused = share::share(&w.maya.me(1), &w.maya.devices[1].device, &w.ws, NAME, &again, T + 300).unwrap_err();
+        assert_eq!((refused.code, refused.message.as_str()), ("already_shared", "already shared as app"));
+        let refused = w.dana.share(&w.ws, 0, APP).unwrap_err();
+        assert_eq!(refused.message, "already shared as app", "a member's request is refused alike");
+        assert_eq!(w.maya.workspace(&w.ws, 0).projects().len(), 1);
+        // The registry injects a share Dana's machine signed: no admin's.
+        let dw = w.dana.workspace(&w.ws, 0);
+        let l = pinned(people::read(&w.dana.me(0), &w.ws).unwrap());
+        let forged = Share { project: [0x5a; 32], generation: 1, keys: [7; WRAPPED_KEYS_LEN], tags: vec![dw.tag(WEB).unwrap()] };
+        let e = l.next_entry(Change::Share(forged.clone()), by(&w.dana, 0), T + 400).sign(&w.dana.devices[0].signing).unwrap();
+        // The registry's own write path refuses it, as the clients do.
+        assert_eq!(w.dana.devices[0].api.append_people(&w.ws, &[(&e.bytes[..], &e.signature[..])]).unwrap_err().code(), "people_list_refused");
+        inject(&w.url, &w.ws, &e);
+        for (who, i) in [(&w.maya, 0), (&w.maya, 1), (&w.dana, 0), (&w.dana, 1)] {
+            let r = people::read(&who.me(i), &w.ws).unwrap_err();
+            assert_eq!(r.code, "people_list_refused", "{r}");
+            assert!(share::read(&who.me(i), &who.devices[i].device, &w.ws).is_err(), "no machine reads a share no admin signed");
+        }
     }
 
     #[test]
-    #[ignore = "pending PJ09: Share a project with its workspace"]
+    fn pj09_a_share_claiming_an_admin_with_another_key_is_refused() {
+        let w = world("claimed", "");
+        w.maya.share(&w.ws, 0, APP).unwrap();
+        let dw = w.dana.workspace(&w.ws, 0);
+        let l = pinned(people::read(&w.dana.me(0), &w.ws).unwrap());
+        let forged = Share { project: [0x5b; 32], generation: 1, keys: [7; WRAPPED_KEYS_LEN], tags: vec![dw.tag(WEB).unwrap()] };
+        let e = l.next_entry(Change::Share(forged), by(&w.maya, 0), T + 400).sign(&w.dana.devices[0].signing).unwrap();
+        inject(&w.url, &w.ws, &e);
+        for (who, i) in [(&w.maya, 0), (&w.dana, 1)] {
+            assert_eq!(people::read(&who.me(i), &w.ws).unwrap_err().code, "people_list_refused");
+        }
+    }
+
+    #[test]
     fn pj09_free_a_second_shared_project_is_refused_with_the_upgrade_line() {
-        unimplemented!("PJ09");
+        let w = world("free", "free");
+        assert!(matches!(w.maya.share(&w.ws, 0, APP).unwrap(), Shared::Shared { .. }), "Free shares one");
+        let said = w.maya.devices[0].api.shared_projects(&w.ws).unwrap();
+        assert_eq!((said.plan.as_str(), said.projects.len()), ("free", 1));
+        let refused = w.maya.share(&w.ws, 1, WEB).unwrap_err();
+        assert_eq!(refused.code, "upgrade");
+        assert_eq!(refused.message, share::upgrade_line(NAME));
+        assert_eq!(refused.message, "Acme is on Free, which shares one project — share more on Pro: gruntas billing");
+        assert_eq!(w.maya.workspace(&w.ws, 0).projects().len(), 1, "nothing more was signed");
+        // The registry holds the gate itself, for a client that skips it.
+        let mw = w.maya.workspace(&w.ws, 0);
+        let l = pinned(people::read(&w.maya.me(0), &w.ws).unwrap());
+        let second = Share { project: [0x5c; 32], generation: 1, keys: [7; WRAPPED_KEYS_LEN], tags: vec![mw.tag(WEB).unwrap()] };
+        let e = l.next_entry(Change::Share(second), by(&w.maya, 0), T + 500).sign(&w.maya.devices[0].signing).unwrap();
+        let refused = w.maya.devices[0].api.append_people(&w.ws, &[(&e.bytes[..], &e.signature[..])]).unwrap_err();
+        assert_eq!(refused.code(), gruntas_api::projects::NEED_PRO);
+        // A request on Free past its one is refused before it is filed.
+        assert_eq!(w.dana.share(&w.ws, 0, APP).unwrap_err().code, "already_shared");
     }
 
     #[test]
-    #[ignore = "pending PJ09: Share a project with its workspace"]
     fn pj09_the_notice_shows_once_per_machine_and_publish_off_keeps_that_machines_work_personal() {
-        unimplemented!("PJ09");
+        let w = world("notice", "");
+        w.maya.share(&w.ws, 0, APP).unwrap();
+        let sid = "0190f3c2-0000-7000-8000-000000000002";
+        // Dana's laptop publishes: the notice queues the first time only.
+        let laptop = Scopes::open(&w.dana.opener(&w.url, &w.ws, 0), &w.dana.personal(&w.url, 0));
+        assert_eq!(laptop.scoped.len(), 1);
+        laptop.mirror(&session(&w.dana.devices[0], APP, sid)).unwrap();
+        let home = &w.dana.devices[0].home;
+        assert_eq!(share::take_notices(home), vec![share::notice_line("app", NAME, 1)]);
+        assert_eq!(share::take_notices(home), Vec::<String>::new(), "shown once");
+        laptop.mirror(&session(&w.dana.devices[0], APP, sid)).unwrap();
+        assert!(share::take_notices(home).is_empty(), "never queued again on this machine");
+        assert_eq!(share::notice_line("app", NAME, 1), "app is shared with Acme: your agents' status here is visible to 1 person. Keep this machine's work private: gruntas project publish off");
+        // A session elsewhere is no project's.
+        laptop.mirror(&session(&w.dana.devices[0], WEB, "0190f3c2-0000-7000-8000-000000000009")).unwrap();
+        // Dana's rig is another machine: `publish off` there, and its work
+        // stays personal, with no notice.
+        let id = w.dana.workspace(&w.ws, 1).find(APP).unwrap().hex();
+        let rig_home = &w.dana.devices[1].home;
+        let mut prefs = Prefs::load(rig_home);
+        prefs.set_publishing(&id, false);
+        prefs.save(rig_home).unwrap();
+        let rig = Scopes::open(&w.dana.opener(&w.url, &w.ws, 1), &w.dana.personal(&w.url, 1));
+        assert!(rig.scoped.is_empty() && rig.find(APP).is_none(), "the rig writes nothing to the project");
+        rig.mirror(&session(&w.dana.devices[1], APP, "0190f3c2-0000-7000-8000-000000000003")).unwrap();
+        assert!(share::take_notices(rig_home).is_empty());
+        let mw = w.maya.workspace(&w.ws, 0);
+        let v = ProjectStore::open(&w.maya.me(0), &mw, &project(&mw, APP)).view().unwrap();
+        let machines: Vec<_> = v.status.iter().map(|s| (s.who.as_str(), s.machine.as_str())).collect();
+        assert_eq!(machines.len(), 1, "{machines:?}");
+        assert_eq!(machines[0].1, "laptop", "the laptop's line alone: the rig's stayed personal");
+        assert!(share::take_notices(&w.maya.devices[0].home).is_empty(), "a machine that wrote nothing has no notice");
     }
 
     #[test]
-    #[ignore = "pending PJ09: Share a project with its workspace"]
     fn pj09_list_ids_after_sharing_are_project_scoped_and_no_personal_copy_of_an_unfinished_list_remains() {
-        unimplemented!("PJ09");
+        let w = world("ids", "");
+        let personal = w.maya.personal(&w.url, 0);
+        let personal_id = put_personal(&w.maya.devices[0].api, &personal, &list(APP, "cache", "working"));
+        put_personal(&w.maya.devices[0].api, &personal, &list(APP, "done", "completed"));
+        put_personal(&w.maya.devices[0].api, &personal, &list(WEB, "other", "working"));
+        assert_eq!(personal.lists(None).unwrap().len(), 3);
+        w.maya.share(&w.ws, 0, APP).unwrap();
+        let mw = w.maya.workspace(&w.ws, 0);
+        let p = project(&mw, APP);
+        let store = ProjectStore::open(&w.maya.me(0), &mw, &p);
+        assert_eq!(share::adopt(&mw, &p, &store, &personal).unwrap(), 1, "the one unfinished list of the project moves");
+        assert_eq!(share::adopt(&mw, &p, &store, &personal).unwrap(), 0, "and only once");
+        let left: Vec<_> = personal.lists(None).unwrap().into_iter().map(|h| (h.record.list.project, h.record.list.key)).collect();
+        assert!(!left.iter().any(|(_, k)| k == "cache"), "no personal copy of the unfinished list remains: {left:?}");
+        assert!(left.contains(&(APP.to_owned(), "done".to_owned())) && left.contains(&(WEB.to_owned(), "other".to_owned())), "finished and other projects' lists stay personal: {left:?}");
+        // The list's id is the project-scoped one, which Dana derives too.
+        let scoped = store.ids().list(&store.ids().canonical_project(APP), "cache");
+        assert_ne!(scoped, personal_id);
+        let dw = w.dana.workspace(&w.ws, 1);
+        let ds = ProjectStore::open(&w.dana.me(1), &dw, &project(&dw, APP));
+        assert_eq!(ds.ids().list(&ds.ids().canonical_project(APP), "cache"), scoped);
+        let v = ds.view().unwrap();
+        assert_eq!(v.lists.len(), 1);
+        assert_eq!(v.lists[0].record.list.key, "cache");
+        let feed = ds.client().state_feed(0, Duration::ZERO).unwrap();
+        assert!(feed.records.iter().any(|r| r.kind == WireKind::List && r.id == scoped.to_string()));
+        // The project-scoped list handle reads it under that id.
+        let (keys, ids, chains) = ds.list_keys(&w.dana.chain);
+        let lists = shared_lists::Shared::for_project(keys, w.dana.user.clone(), ids, w.dana.personal(&w.url, 1), chains);
+        let held = lists.lists(None).unwrap();
+        assert_eq!(held.iter().map(|h| h.id).collect::<Vec<_>>(), vec![scoped]);
     }
 }
 

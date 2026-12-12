@@ -1783,6 +1783,107 @@ stdout:
             }
           ],
           "hidden": false
+        },
+        {
+          "name": "use",
+          "usage": "gruntas workspace use --here [<workspace>]",
+          "summary": "This repo's workspace on this machine",
+          "args": [
+            {
+              "name": "--here",
+              "summary": "This repo, on this machine",
+              "required": true
+            },
+            {
+              "name": "workspace",
+              "summary": "The workspace; the key's when left out",
+              "required": false
+            }
+          ],
+          "hidden": false
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "project",
+      "summary": "Share a project with your workspace",
+      "subcommands": [
+        {
+          "name": "share",
+          "usage": "gruntas project share [<project>] [--yes]",
+          "summary": "Share it with your workspace, or ask an admin to",
+          "args": [
+            {
+              "name": "project",
+              "summary": "This repo's when left out, or its origin, e.g. github.com/acme/app",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "requests",
+          "usage": "gruntas project requests",
+          "summary": "Members' requests to share a project",
+          "hidden": false
+        },
+        {
+          "name": "approve",
+          "usage": "gruntas project approve <request>",
+          "summary": "Share what a member asked for",
+          "args": [
+            {
+              "name": "request",
+              "summary": "Its id, as gruntas project requests shows it",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "follow",
+          "usage": "gruntas project follow [<project>]",
+          "summary": "Follow a shared project here",
+          "args": [
+            {
+              "name": "project",
+              "summary": "This repo's when left out",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "mute",
+          "usage": "gruntas project mute [<project>]",
+          "summary": "Mute it here: it sorts last",
+          "args": [
+            {
+              "name": "project",
+              "summary": "This repo's when left out",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "publish",
+          "usage": "gruntas project publish on|off [<project>]",
+          "summary": "Publish this machine's work, or keep it",
+          "args": [
+            {
+              "name": "on|off",
+              "summary": "Publish this machine's work to the project's readers, or keep it personal",
+              "required": true
+            },
+            {
+              "name": "project",
+              "summary": "This repo's when left out",
+              "required": false
+            }
+          ],
+          "hidden": false
         }
       ],
       "hidden": true
@@ -4760,6 +4861,107 @@ tty:
               "name": "on|off",
               "summary": "Make them an admin, or not",
               "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "use",
+          "usage": "gruntas workspace use --here [<workspace>]",
+          "summary": "This repo's workspace on this machine",
+          "args": [
+            {
+              "name": "--here",
+              "summary": "This repo, on this machine",
+              "required": true
+            },
+            {
+              "name": "workspace",
+              "summary": "The workspace; the key's when left out",
+              "required": false
+            }
+          ],
+          "hidden": false
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "project",
+      "summary": "Share a project with your workspace",
+      "subcommands": [
+        {
+          "name": "share",
+          "usage": "gruntas project share [<project>] [--yes]",
+          "summary": "Share it with your workspace, or ask an admin to",
+          "args": [
+            {
+              "name": "project",
+              "summary": "This repo's when left out, or its origin, e.g. github.com/acme/app",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "requests",
+          "usage": "gruntas project requests",
+          "summary": "Members' requests to share a project",
+          "hidden": false
+        },
+        {
+          "name": "approve",
+          "usage": "gruntas project approve <request>",
+          "summary": "Share what a member asked for",
+          "args": [
+            {
+              "name": "request",
+              "summary": "Its id, as gruntas project requests shows it",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "follow",
+          "usage": "gruntas project follow [<project>]",
+          "summary": "Follow a shared project here",
+          "args": [
+            {
+              "name": "project",
+              "summary": "This repo's when left out",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "mute",
+          "usage": "gruntas project mute [<project>]",
+          "summary": "Mute it here: it sorts last",
+          "args": [
+            {
+              "name": "project",
+              "summary": "This repo's when left out",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "publish",
+          "usage": "gruntas project publish on|off [<project>]",
+          "summary": "Publish this machine's work, or keep it",
+          "args": [
+            {
+              "name": "on|off",
+              "summary": "Publish this machine's work to the project's readers, or keep it personal",
+              "required": true
+            },
+            {
+              "name": "project",
+              "summary": "This repo's when left out",
+              "required": false
             }
           ],
           "hidden": false
