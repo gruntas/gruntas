@@ -475,6 +475,20 @@ impl Tasks {
         before != (g.branch.clone(), g.head.clone(), g.worktree.clone(), g.dirty.clone())
     }
 
+    /// A session's project as the daemon resolved it again (projects D13):
+    /// a remote changed mid-session is filed under its new origin. Whether
+    /// it changed.
+    pub fn set_project(&mut self, session_id: &str, project: Option<String>) -> bool {
+        let Some(e) = self.tasks.get_mut(session_id) else { return false };
+        let project = project.map(|p| Field::harness(cap(&p, MOST_PATH)));
+        let g = &mut e.task.metadata.gruntas;
+        if g.project.as_ref().map(|f| &f.value) == project.as_ref().map(|f| &f.value) {
+            return false;
+        }
+        g.project = project;
+        true
+    }
+
     /// Changes `session_id`'s Task with `f`, its last activity moved to
     /// `now`; whether it changed. Nothing for a session with none.
     fn change(&mut self, session_id: &str, now: &str, f: impl FnOnce(&mut Entry)) -> bool {
@@ -615,7 +629,7 @@ fn registered(t: &mut Task, r: &Registration) {
         .to_string(),
     ));
     g.account = r.config_home.as_deref().map(|h| Field::harness(cap(h, MOST_PATH)));
-    g.project = r.repository.as_deref().and_then(gruntas_client::presence::normalise_origin).map(|p| Field::harness(cap(&p, MOST_PATH)));
+    g.project = super::registry::project_of(r).key().map(|p| Field::harness(cap(&p, MOST_PATH)));
 }
 
 fn cap(s: &str, most: usize) -> String {

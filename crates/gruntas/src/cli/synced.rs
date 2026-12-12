@@ -406,12 +406,10 @@ fn capacity_line(a: &gruntas_client::presence::Announcement) -> String {
 }
 
 /// The repository of the current directory, as the other machines name it
-/// (the normalised origin) and as this clone has it: none outside a clone,
-/// and for one whose origin is a local path.
+/// (its project's canonical origin, the resolver's) and as this clone has
+/// its remote: none outside a clone, and for a local or unresolved one.
 fn repository_here() -> Option<(String, String)> {
-    let out = gruntas_api::git::query(std::path::Path::new(".")).ok()?.args(["remote", "get-url", "origin"]).output().ok().filter(|o| o.status.success())?;
-    let url = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    Some((gruntas_client::presence::normalise_origin(&url)?, url))
+    gruntas_client::project::remote_url(std::path::Path::new("."))
 }
 
 /// The lines under an announced host: online or when it was last seen,

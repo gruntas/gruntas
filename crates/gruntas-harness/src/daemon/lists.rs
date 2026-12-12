@@ -252,6 +252,22 @@ impl Store {
         Ok(d)
     }
 
+    /// The unfinished lists filed under the local project `from` moved to
+    /// `to`, with their decisions, as the repository gained an origin
+    /// (projects D6); one whose key `to` already has stays. How many moved.
+    pub fn adopt_local(&mut self, from: &str, to: &str) -> usize {
+        let taken: std::collections::HashSet<String> = self.lists.iter().filter(|l| l.project == to).map(|l| l.key.clone()).collect();
+        let mut moved = std::collections::HashSet::new();
+        for l in self.lists.iter_mut().filter(|l| l.project == from && !l.state.is_finished() && !taken.contains(&l.key)) {
+            l.project = to.to_string();
+            moved.insert(l.key.clone());
+        }
+        for d in self.decisions.iter_mut().filter(|d| d.project == from && moved.contains(&d.list)) {
+            d.project = to.to_string();
+        }
+        moved.len()
+    }
+
     pub fn lists(&self) -> &[List] {
         &self.lists
     }
@@ -1081,8 +1097,13 @@ impl Caller {
 #[derive(Debug, Clone, Default)]
 pub struct Asker {
     pub caller: Caller,
-    /// Its project: its registration's repository's origin, normalised.
+    /// Its project's key (`project::Resolution::key`): the canonical
+    /// origin, or `local:<id>` for a repository with no remote.
     pub project: String,
+    /// The local project's key this repository's lists were filed under
+    /// before it gained an origin: its unfinished ones move to `project`
+    /// with this change (projects D6).
+    pub adopts: Option<String>,
     /// The sessions this daemon has registered now: each a live holder.
     pub here: std::collections::HashSet<String>,
     /// The sessions this daemon has hosted, its tasks keeping them.
@@ -1101,11 +1122,14 @@ pub fn asker(
 ) -> Result<Asker, Refusal> {
     let session = super::tasks::activity_session(a).unwrap_or_default();
     let r = registry.get(session).ok_or_else(|| Refusal::Invalid("this session is not registered with the gruntas daemon, so it holds no list: its SessionStart hook registers it".into()))?;
-    let project = r
-        .repository
-        .as_deref()
-        .and_then(gruntas_client::presence::normalise_origin)
-        .ok_or_else(|| Refusal::Invalid("this session's working directory is in no repository with an origin remote: a list belongs to a project".into()))?;
+    // Resolved at each change, so a remote set mid-session is seen; an
+    // unresolved repository's writes wait for its remote (projects D4).
+    let resolution = super::registry::project_of(r);
+    if let Some(why) = resolution.refusal() {
+        return Err(Refusal::Invalid(why));
+    }
+    let project = resolution.key().unwrap_or_default();
+    let adopts = resolution.project().and_then(|p| gruntas_client::project::former_local(&p.common_dir));
     let caller = Caller {
         session: session.to_string(),
         started_by: sessions
@@ -1119,6 +1143,7 @@ pub fn asker(
     Ok(Asker {
         caller,
         project,
+        adopts,
         here: registry.sessions().map(|r| r.session_id.clone()).collect(),
         hosted: tasks.tasks().map(|t| t.id.clone()).collect(),
     })
@@ -1140,12 +1165,18 @@ pub fn take(
 ) -> Result<(List, Vec<Decision>), Refusal> {
     use gruntas_client::protocol::Activity;
     let (caller, project) = (&who.caller, &who.project);
+    // A local project's lists never leave this machine (projects D6).
+    let syncs = gruntas_client::project::syncs(project);
     let changed = crate::sync::shared_lists::update(
         dir,
         now,
-        shared,
-        Some(project),
-        |store, round| match a {
+        shared.filter(|_| syncs),
+        syncs.then_some(project.as_str()),
+        |store, round| {
+            if let Some(from) = &who.adopts {
+                store.adopt_local(from, project);
+            }
+            match a {
             Activity::List { key, .. } if key.starts_with(permission::LIST_PREFIX) => {
                 Err(Refusal::Invalid(format!(
                     "list keys starting {:?} are gruntas's own, for the permission prompts it holds: name another",
@@ -1252,7 +1283,7 @@ pub fn take(
                 ))
             }
             _ => Err(Refusal::Invalid("not a list's change".into())),
-        },
+        }},
     );
     changed.map_err(|e| {
         Refusal::Invalid(format!(

@@ -28,7 +28,7 @@ struct StatusArgs {
 
 pub(super) fn status(args: &Value) -> Outcome {
     let a: StatusArgs = arguments(args, "gruntas_status takes optionally a project and a page")?;
-    let only = a.project.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(|p| gruntas_client::presence::normalise_origin(p).unwrap_or_else(|| p.to_string()));
+    let only = a.project.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(|p| gruntas_client::project::canonicalise(p).unwrap_or_else(|| p.to_string()));
     let (machines, unopened, notes) = crate::cli::boards()?;
     let mut out = told_status(&machines, only.as_deref(), a.page.unwrap_or(1), jiff::Timestamp::now());
     for (_, name, e) in &unopened {

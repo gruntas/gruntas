@@ -433,7 +433,7 @@ pub(crate) fn read_store(shared: &gruntas_harness::sync::shared_lists::Shared, e
         Some(p) => Some(p.strip_prefix(STORE).and_then(|c| c.strip_prefix('/'))?.to_string()),
         None => None,
     };
-    let project = a.project.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(|p| gruntas_client::presence::normalise_origin(p).unwrap_or_else(|| p.to_string()));
+    let project = a.project.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(|p| gruntas_client::project::canonicalise(p).unwrap_or_else(|| p.to_string()));
     let q = ListsQuery { project, key: a.list.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()), page };
     // This machine's own lists not in the store yet show too.
     let local = gruntas_harness::daemon::dir(env).ok().and_then(|d| gruntas_harness::daemon::lists::Store::read(&d, jiff::Timestamp::now()).ok());
@@ -453,7 +453,7 @@ type Others<'a> = &'a dyn Fn(&dyn Fn(&str, bool) -> bool, &ListsQuery) -> Result
 /// set up here.
 fn read_from(env: &dyn Fn(&str) -> String, args: &Value, frame: bool, others: Others, me: Option<String>) -> Outcome {
     let a: ReadArgs = arguments(args, "gruntas_lists takes optionally a project, a list (its key) and a page")?;
-    let project = a.project.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(|p| gruntas_client::presence::normalise_origin(p).unwrap_or_else(|| p.to_string()));
+    let project = a.project.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(|p| gruntas_client::project::canonicalise(p).unwrap_or_else(|| p.to_string()));
     let (only, cursor) = match a.page.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
         Some(p) => {
             let (d, c) = p.split_once('/').ok_or_else(|| fail("bad_arguments", "page is the next a gruntas_lists call returned"))?;

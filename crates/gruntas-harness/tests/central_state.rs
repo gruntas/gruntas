@@ -452,7 +452,7 @@ mod cs04 {
 
     /// A session of `project` on a machine whose daemon has `here`.
     pub(super) fn who(session: &str, here: &[&str]) -> Asker {
-        Asker { caller: Caller { session: session.into(), ..Caller::default() }, project: PROJECT.into(), here: here.iter().map(|s| s.to_string()).collect::<HashSet<_>>(), hosted: here.iter().map(|s| s.to_string()).collect() }
+        Asker { caller: Caller { session: session.into(), ..Caller::default() }, project: PROJECT.into(), adopts: None, here: here.iter().map(|s| s.to_string()).collect::<HashSet<_>>(), hosted: here.iter().map(|s| s.to_string()).collect() }
     }
 
     pub(super) fn now() -> jiff::Timestamp {
@@ -573,7 +573,7 @@ mod cs04 {
         take(&p.desk.dir, &list(&old, KEY, vec![task("b")]), &who(&old, &[&old]), Some(&desk), now()).unwrap();
         assert_eq!(p.read(KEY).map(|r| r.0), Some(2));
 
-        let rolled = Asker { caller: Caller { session: new.clone(), started_by: None, continues: Some(old.clone()) }, project: PROJECT.into(), here: HashSet::from([new.clone()]), hosted: HashSet::from([new.clone()]) };
+        let rolled = Asker { caller: Caller { session: new.clone(), started_by: None, continues: Some(old.clone()) }, project: PROJECT.into(), adopts: None, here: HashSet::from([new.clone()]), hosted: HashSet::from([new.clone()]) };
         let (l, _) = take(&p.laptop.dir, &list(&new, KEY, vec![task("c")]), &rolled, Some(&laptop), now()).unwrap();
         assert_eq!(l.holder.session, new);
         assert_eq!(p.read(KEY), Some((3, new.clone(), vec!["a".into(), "b".into(), "c".into()])), "one write took it over");
@@ -812,7 +812,7 @@ mod cs05 {
         assert!(list_outbox::pending(&p.desk.dir));
         assert_eq!(p.read(KEY).map(|r| r.0), Some(1), "nothing reached the store");
 
-        let kid = Asker { caller: Caller { session: child.clone(), started_by: Some(s.clone()), continues: None }, project: PROJECT.into(), here: HashSet::from([child.clone()]), hosted: HashSet::from([child.clone()]) };
+        let kid = Asker { caller: Caller { session: child.clone(), started_by: Some(s.clone()), continues: None }, project: PROJECT.into(), adopts: None, here: HashSet::from([child.clone()]), hosted: HashSet::from([child.clone()]) };
         take(&p.laptop.dir, &list(&child, KEY, vec![task("c")]), &kid, Some(&laptop), now()).unwrap();
         assert_eq!(p.read(KEY).map(sorted), Some((2, s.clone(), ids(&["a", "c"]))));
 
@@ -1101,7 +1101,7 @@ mod cs06 {
         p.config(&p.desk, "attended");
         let desk = p.shared(&p.desk);
         p.head(&p.desk, &desk, &[HOLDER], jiff::Timestamp::now());
-        let me = Asker { caller: Caller { session: HOLDER.into(), ..Caller::default() }, project: PROJECT.into(), here: HashSet::from([HOLDER.to_string()]), hosted: HashSet::from([HOLDER.to_string()]) };
+        let me = Asker { caller: Caller { session: HOLDER.into(), ..Caller::default() }, project: PROJECT.into(), adopts: None, here: HashSet::from([HOLDER.to_string()]), hosted: HashSet::from([HOLDER.to_string()]) };
         let list = Activity::List { session_id: HOLDER.into(), key: KEY.into(), title: "Train".into(), reference: None, tasks: vec![NewTask { id: "a".into(), title: "a".into(), ..NewTask::default() }], state: None, pr: None };
         take(&p.desk.dir, &list, &me, Some(&desk), now()).unwrap();
         let ask = LocalCall::Ask { session: HOLDER.into(), list: KEY.into(), decision: Box::new(serde_json::from_value(serde_json::json!({ "key": "store", "question": "Which store?", "options": ["json", "sqlite"], "reversible": true })).unwrap()) };
@@ -1613,7 +1613,7 @@ mod cs07 {
         let shared = |d: &Daemon| Shared::connect(Keys { api: d.a.api.clone(), device: d.a.device, signing: gruntas_client::e2e::SigningKey::from_secret(&d.signing.secret_bytes()[..]).unwrap(), keys: gruntas_client::user_key::UserKeys::new(d.a.keys.newest().clone(), []).unwrap(), chain: d.a.chain.clone() }).unwrap();
         let (on_alpha, on_bravo) = (Arc::new(shared(&p.alpha)), shared(&p.bravo));
         // bravo's session holds a list in the store.
-        let who = Asker { caller: Caller { session: HOLDER.into(), ..Caller::default() }, project: PROJECT.into(), here: [HOLDER.to_string()].into(), hosted: [HOLDER.to_string()].into() };
+        let who = Asker { caller: Caller { session: HOLDER.into(), ..Caller::default() }, project: PROJECT.into(), adopts: None, here: [HOLDER.to_string()].into(), hosted: [HOLDER.to_string()].into() };
         let list = gruntas_client::protocol::Activity::List { session_id: HOLDER.into(), key: "billing".into(), title: "Billing".into(), reference: None, tasks: Vec::new(), state: None, pr: None };
         take(&bravo_dir, &list, &who, Some(&on_bravo), Timestamp::now()).unwrap();
 
@@ -2323,7 +2323,7 @@ mod cs10 {
 
     /// `session` asking on its own machine, which has it.
     fn me(session: &str) -> Asker {
-        Asker { caller: Caller { session: session.into(), ..Caller::default() }, project: PROJECT.into(), here: HashSet::from([session.to_string()]), hosted: HashSet::from([session.to_string()]) }
+        Asker { caller: Caller { session: session.into(), ..Caller::default() }, project: PROJECT.into(), adopts: None, here: HashSet::from([session.to_string()]), hosted: HashSet::from([session.to_string()]) }
     }
 
     impl Person {
@@ -2460,7 +2460,7 @@ mod cs10 {
         // decision; a session continuing the holder takes it over there.
         let id = p.list_id();
         hostile(&p.url, &format!("serve&id={id}&index=0"));
-        let rolled = Asker { caller: Caller { session: AGENT.into(), started_by: None, continues: Some(HOLDER.into()) }, project: PROJECT.into(), here: HashSet::from([AGENT.to_string()]), hosted: HashSet::from([AGENT.to_string()]) };
+        let rolled = Asker { caller: Caller { session: AGENT.into(), started_by: None, continues: Some(HOLDER.into()) }, project: PROJECT.into(), adopts: None, here: HashSet::from([AGENT.to_string()]), hosted: HashSet::from([AGENT.to_string()]) };
         let over = Activity::List { session_id: AGENT.into(), key: KEY.into(), title: "Train".into(), reference: None, tasks: vec![task("c")], state: None, pr: None };
         take(&p.laptop.dir, &over, &rolled, Some(&p.shared(&p.laptop)), now()).unwrap();
         for reader in [&third, &desk] {

@@ -76,6 +76,8 @@ mod rules;
 #[cfg(all(feature = "harness", unix))]
 mod cluster;
 #[cfg(all(feature = "harness", unix))]
+mod project;
+#[cfg(all(feature = "harness", unix))]
 mod placed;
 #[cfg(feature = "harness")]
 mod providers;
@@ -578,6 +580,8 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["cluster", "add-person", ..] => cluster::named(ctx, rest(2), cluster::Named::AddPerson),
         #[cfg(all(feature = "harness", unix))]
         ["cluster", "remove-person", ..] => cluster::named(ctx, rest(2), cluster::Named::RemovePerson),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "remote", ..] => project::remote(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["instance", "share", ..] => cluster::instance_share(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]

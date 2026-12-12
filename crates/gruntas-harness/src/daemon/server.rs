@@ -738,8 +738,12 @@ async fn sweep(state: Shared) {
         let reads = state.borrow_mut().sweep();
         for (id, cwd) in reads {
             let state = state.clone();
+            let registration = state.borrow().registry.get(&id).cloned();
             tokio::task::spawn_local(async move {
-                let git = tokio::task::spawn_blocking(move || super::tasks::git(&cwd)).await;
+                // Its project resolved again beside its git context (projects
+                // D13): the cache reads git only when a file it came from
+                // changed, so a remote set mid-session is seen here.
+                let read = tokio::task::spawn_blocking(move || (super::tasks::git(&cwd), registration.map(|r| super::registry::project_of(&r).key()))).await;
                 let mut s = state.borrow_mut();
                 if s.stopping {
                     return;
@@ -747,8 +751,14 @@ async fn sweep(state: Shared) {
                 if let Some(c) = s.git.get_mut(&id) {
                     c.running = false;
                 }
+                let Ok((git, project)) = read else { return };
+                if let Some(project) = project
+                    && s.tasks.set_project(&id, project)
+                {
+                    s.tasks_changed = true;
+                }
                 // A read git could not finish leaves the last one standing.
-                if let Ok(Some(git)) = git
+                if let Some(git) = git
                     && s.tasks.set_git(&id, git)
                 {
                     s.tasks_changed = true;
@@ -1268,7 +1278,7 @@ async fn lists_call(state: Shared, client: u64, cmd_id: u64, call: gruntas_clien
         let session = match &call {
             LocalCall::Ask { session, .. } | LocalCall::Decisions { session, .. } | LocalCall::Resolve { session, .. } => session,
         };
-        let project = s.registry.get(session).and_then(|r| r.repository.as_deref()).and_then(gruntas_client::presence::normalise_origin);
+        let project = s.registry.get(session).and_then(|r| super::registry::project_of(r).key());
         let sessions = s.sessions_dir.clone().or_else(|| crate::log::sessions_dir(&|k| std::env::var(k).unwrap_or_default()).ok());
         (s.opts.socket.parent().unwrap_or(Path::new("/")).to_path_buf(), sessions, project)
     };
@@ -1700,11 +1710,11 @@ impl State {
         let dir = self.opts.socket.parent().unwrap_or(Path::new("/")).to_path_buf();
         let now = jiff::Timestamp::now();
         if let Activity::PermissionRequest { session_id, tool_name: Some(tool), tool_input } = a {
-            let (attendance, repository) = self.registry.get(session_id).map(|r| (r.attendance, r.repository.clone()))?;
+            let (attendance, project) = self.registry.get(session_id).map(|r| (r.attendance, super::registry::project_of(r).key()))?;
             let sessions = self.sessions_dir.clone().or_else(|| crate::log::sessions_dir(&|k| std::env::var(k).unwrap_or_default()).ok())?;
             let input = tool_input.clone().unwrap_or(serde_json::Value::Null);
             // blocking: a small file, as a list's change is.
-            return match super::held::open(&dir, &sessions, session_id, tool, &input, attendance, repository.as_deref(), now) {
+            return match super::held::open(&dir, &sessions, session_id, tool, &input, attendance, project.as_deref(), now) {
                 Ok(Some(id)) => {
                     self.holding.insert(session_id.clone());
                     Some(id)

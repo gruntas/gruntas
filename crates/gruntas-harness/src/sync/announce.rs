@@ -381,17 +381,17 @@ pub fn acceptance(accept: bool, on_battery: bool) -> Option<presence::NotAccepti
 }
 
 /// The repositories among `directories`, in order, at most `MAX_REPOSITORIES`:
-/// each with its `origin` remote's URL normalised, so never with a
-/// credential. A directory with no origin, or a local one, is left out.
+/// each with its project's canonical origin (the resolver's, projects D2),
+/// so never with a credential. A directory with no project that syncs (a
+/// local project, an unresolved one, none) is left out.
 pub fn repositories(directories: &[String]) -> Vec<presence::AnnouncedRepository> {
     let mut out = Vec::new();
     for d in directories {
         if out.len() >= MAX_REPOSITORIES {
             break;
         }
-        let url = gruntas_api::git::query(Path::new(d)).and_then(|mut c| c.args(["config", "--get", "remote.origin.url"]).output());
-        let Some(origin) = url.ok().filter(|o| o.status.success()).and_then(|o| presence::normalise_origin(String::from_utf8_lossy(&o.stdout).trim())) else { continue };
-        out.push(presence::AnnouncedRepository { directory: d.clone(), origin });
+        let gruntas_client::project::Resolution::Project(p) = gruntas_client::project::cached(Path::new(d)) else { continue };
+        out.push(presence::AnnouncedRepository { directory: d.clone(), origin: p.origin });
     }
     out
 }

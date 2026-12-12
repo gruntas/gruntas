@@ -43,21 +43,19 @@ use std::time::{Duration, Instant};
 pub const HOLD: Duration = Duration::from_secs(540);
 /// How often the waiting hook reads the decision.
 pub const POLL: Duration = Duration::from_millis(250);
-/// The project a per-session list is filed under when the session is in
-/// no repository with an origin.
-const NO_PROJECT: &str = "local";
 
 /// The prompt `session` asks for `tool` with `input`, held when this
 /// machine's `permissions` (in the config beside `sessions`) is on: the
 /// decision's id; none when it is off or the tool is never held. `attendance`
-/// and `repository` are the session's registration's.
+/// is the session's registration's, `project` its resolved project
+/// (`registry::project_of`): `not a repo` outside git.
 #[allow(clippy::too_many_arguments)]
-pub fn open(dir: &Path, sessions: &Path, session: &str, tool: &str, input: &Value, attendance: Option<Attendance>, repository: Option<&str>, now: jiff::Timestamp) -> Result<Option<String>, String> {
+pub fn open(dir: &Path, sessions: &Path, session: &str, tool: &str, input: &Value, attendance: Option<Attendance>, project: Option<&str>, now: jiff::Timestamp) -> Result<Option<String>, String> {
     if crate::sync::remote::permission_prompts(sessions) == "off" {
         return Ok(None);
     }
     let Some(prompt) = Prompt::new(session, tool, input, attendance != Some(Attendance::Unattended)) else { return Ok(None) };
-    let project = repository.and_then(gruntas_client::presence::normalise_origin).unwrap_or_else(|| NO_PROJECT.into());
+    let project = project.unwrap_or(gruntas_client::project::NOT_A_REPO).to_string();
     let held = Store::update(dir, now, |s| s.hold(session, &project, prompt, now, gruntas_store::new_id).map(|d| d.id.clone()));
     match held {
         Ok(Ok(id)) => Ok(Some(id)),
