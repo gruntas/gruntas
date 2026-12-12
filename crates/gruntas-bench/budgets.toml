@@ -75,7 +75,14 @@ unit = "bytes"
 # gruntas's own agent (OAuth sign-in, persistent connections, images in tool
 # results) and images in `gruntas -p` and `gruntas sync attach`, with no new
 # crate.
-max = { x86_64-linux = 20_971_520 }
+# Raised 20.00 -> 22.00 MiB to release 2026.12.17, the Projects build
+# (gruntas/gruntas#774, #834): the resolver, Project records and the ledger,
+# the project views, grouping, sharing with its workspace and project keys,
+# restriction and key rotation, with no new crate (Cargo.lock's packages
+# unchanged since 2026.12.16; about 16,900 lines of Rust). 2026.12.16
+# measured 20,379,416 bytes (19.44 MiB); this release's tag measured
+# 21,400,984 (20.41 MiB), 1,667,688 under this.
+max = { x86_64-linux = 23_068_672 }
 status = "enforced"
 
 # --- Startup: a new process each run, no daemon ---
