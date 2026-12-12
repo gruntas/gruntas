@@ -276,7 +276,14 @@ pub fn flush(dir: &Path, now: jiff::Timestamp, personal: &Shared) -> bool {
             Ok(Some(Ok(done))) => mine.iter().zip(done).for_each(|(q, r)| settle(dir, q, Ok(r))),
             Ok(Some(Err(_))) => {
                 for q in mine {
-                    match shared_lists::rounds(dir, now, sh, project, &mut |s, round| Ok(replay(s, round, q, now))) {
+                    let mut one = |s: &mut Store, round: &shared_lists::Round<'_>| Ok(replay(s, round, q, now));
+                    let done = match shared_lists::rounds(dir, now, sh, project, &mut one) {
+                        // A list of a name another reader of the shared
+                        // project holds is kept in the person's own store.
+                        Ok(Some(Err(Refusal::Invalid(why)))) if scoped.is_some() && why == shared_lists::FOREIGN => shared_lists::rounds(dir, now, personal, project, &mut one),
+                        other => other,
+                    };
+                    match done {
                         Ok(None) | Err(_) => return false,
                         Ok(Some(done)) => settle(dir, q, done),
                     }

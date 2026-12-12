@@ -766,10 +766,16 @@ mod pj09 {
 
     /// `record` put in the person's own store through `personal`: its id.
     fn put_personal(api: &Client, personal: &shared_lists::Shared, record: &ListRecord) -> gruntas_client::store::RecordId {
+        put_personal_over(api, personal, record, 0)
+    }
+
+    /// `record` put in the person's own store over a tombstone at `gone`.
+    fn put_personal_over(api: &Client, personal: &shared_lists::Shared, record: &ListRecord, gone: u64) -> gruntas_client::store::RecordId {
         let ids = personal.ids();
         let id = ids.list(&ids.canonical_project(&record.list.project), &record.list.key);
-        let sealed = store::seal(&store::Write { kind: StoreKind::List, id, version: 1, previous: None, body: &serde_json::to_vec(record).unwrap() }, &personal.writer()).unwrap();
-        api.put_state_record(&Put { id: &id.to_string(), kind: WireKind::List, version: 1, replaces: 0, hint: Hint::NeedsYou, sealed: &sealed.bytes }).unwrap();
+        let previous = (gone > 0).then_some(&[][..]);
+        let sealed = store::seal(&store::Write { kind: StoreKind::List, id, version: gone + 1, previous, body: &serde_json::to_vec(record).unwrap() }, &personal.writer()).unwrap();
+        api.put_state_record(&Put { id: &id.to_string(), kind: WireKind::List, version: gone + 1, replaces: gone, hint: Hint::NeedsYou, sealed: &sealed.bytes }).unwrap();
         id
     }
 
@@ -1051,6 +1057,18 @@ mod pj09 {
         assert_eq!(v.lists[0].record.list.key, "cache");
         let feed = ds.client().state_feed(0, Duration::ZERO).unwrap();
         assert!(feed.records.iter().any(|r| r.kind == WireKind::List && r.id == scoped.to_string()));
+        // Removed from the project (a tombstone), then made again while
+        // this machine kept it personal: it moves again over the tombstone.
+        let held = store.client().state_feed(0, Duration::ZERO).unwrap().records.into_iter().find(|r| r.id == scoped.to_string()).unwrap();
+        store.client().remove_state_record(&scoped.to_string(), held.version).unwrap();
+        let mine = personal.lists(None).unwrap().len();
+        // The personal copy's tombstone: the version after the one removed.
+        let gone = 2;
+        let _ = personal_id;
+        put_personal_over(&w.maya.devices[0].api, &personal, &list(APP, "cache", "working"), gone);
+        assert_eq!(personal.lists(None).unwrap().len(), mine + 1);
+        assert_eq!(share::adopt(&mw, &p, &store, &personal).unwrap(), 1, "moved over the tombstone");
+        assert_eq!(personal.lists(None).unwrap().len(), mine);
         // Dana's own list of that name stays personal: Maya's is never
         // written over.
         let dana_personal = w.dana.personal(&w.url, 1);

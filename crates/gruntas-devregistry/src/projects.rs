@@ -107,7 +107,7 @@ pub fn route(a: &App, req: &mut Req, m: &str, ws: &str, rest: &[&str]) -> Option
     let get = m == "GET" || m == "HEAD";
     Some(match (m, rest) {
         (_, ["projects"]) if get => crate::sync::signed(a, req, |a, req, _| projects(a, req, ws)),
-        ("PUT", ["workspace_keys", generation, user]) => crate::sync::signed(a, req, |a, req, _| put_wrap(a, req, ws, generation, user)),
+        ("PUT", ["workspace_keys", generation, user]) => crate::sync::signed(a, req, |a, req, by| put_wrap(a, req, ws, generation, user, by)),
         (_, ["workspace_keys"]) if get => crate::sync::signed(a, req, |a, req, _| wraps(a, req, ws)),
         ("POST", ["share_requests"]) => crate::sync::signed(a, req, |a, req, _| file_request(a, req, ws)),
         (_, ["share_requests"]) if get => crate::sync::signed(a, req, |a, req, _| requests(a, req, ws)),
@@ -161,11 +161,16 @@ fn projects(a: &App, req: &Req, ws: &str) -> Resp {
 }
 
 /// PUT /v1/workspaces/:ws/workspace_keys/:generation/:user.
-fn put_wrap(a: &App, req: &mut Req, ws: &str, generation: &str, user: &str) -> Resp {
+fn put_wrap(a: &App, req: &mut Req, ws: &str, generation: &str, user: &str, by: &str) -> Resp {
     let mut run = || -> Result<Resp, Resp> {
         let generation: u32 = generation.parse().ok().filter(|g| *g >= 1).ok_or_else(|| invalid("generation", "must be a whole number from 1"))?;
         let f = body(req, "wrap")?;
         let from = text(&f, "from")?;
+        // A wrap is the signing device's own: no one puts one in another's
+        // name.
+        if from != by {
+            return Err(invalid("from", "must be the signing device"));
+        }
         let sealed = sealed(&f)?;
         let mut s = a.lock();
         crate::invites::role(&mut s.sync, req, ws).ok_or_else(not_a_member)?;

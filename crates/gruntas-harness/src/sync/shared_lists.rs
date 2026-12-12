@@ -140,7 +140,7 @@ struct Read {
 
 /// A change to a list another reader of a shared project holds under the
 /// same name: it is made in the person's own store instead.
-const FOREIGN: &str = "another reader of the shared project holds a list of that name";
+pub(crate) const FOREIGN: &str = "another reader of the shared project holds a list of that name";
 
 /// A list record sealed, to be written.
 struct Sealed {
@@ -739,13 +739,18 @@ pub(crate) fn rounds<T>(dir: &Path, now: jiff::Timestamp, sh: &Shared, project: 
             // Kept to send later only once the whole change stands.
             let mut unsent = Vec::new();
             let ruled = round.rulings.take();
+            // A change to a list another reader holds is refused before
+            // anything is written, so none of it lands in two stores.
+            if !read.foreign.is_empty() && s.records(project).iter().any(|(key, record)| read.foreign.contains(key) && before.get(key) != Some(record)) {
+                return Err(Refusal::Invalid(FOREIGN.into()));
+            }
             for (key, record) in s.records(project) {
                 let new: Vec<_> = ruled.iter().filter(|(k, _)| *k == key).map(|(_, r)| r.clone()).collect();
                 if before.get(&key) == Some(&record) && !round.send.borrow().contains(&key) && new.is_empty() {
                     continue;
                 }
                 if read.foreign.contains(&key) {
-                    return Err(Refusal::Invalid(FOREIGN.into()));
+                    continue;
                 }
                 let over = read.held.iter().find(|h| h.record.list.key == key);
                 let kept = record.clone();

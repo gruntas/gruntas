@@ -627,12 +627,23 @@ impl ProjectStore {
         let id = self.ids.list(&self.ids.canonical_project(&record.list.project), &record.list.key);
         let body = serde_json::to_vec(record).expect("a list record encodes");
         let hint = if record.decisions.iter().any(|d| d.state == gruntas_client::lists::DecisionState::Open) { Hint::NeedsYou } else { Hint::None };
-        let replaces = tombstone.unwrap_or(0);
-        let sealed = store::seal(&Write { kind: Kind::List, id, version: replaces + 1, previous: None, body: &body }, &self.writer()).map_err(|r| refused("seal_refused", r.to_string()))?;
-        match self.api.put_state_record(&Put { id: &id.to_string(), kind: wire::Kind::List, version: replaces + 1, replaces, hint, sealed: &sealed.bytes }) {
-            Ok(_) => Ok(true),
-            Err(e) if e.code() == wire::CONFLICT => Ok(false),
-            Err(e) => Err(api(e)),
+        let mut tombstone = tombstone;
+        loop {
+            let replaces = tombstone.unwrap_or(0);
+            // Over a tombstone, the chain goes on from its empty bytes.
+            let previous = tombstone.map(|_| &[][..]);
+            let sealed = store::seal(&Write { kind: Kind::List, id, version: replaces + 1, previous, body: &body }, &self.writer()).map_err(|r| refused("seal_refused", r.to_string()))?;
+            match self.api.put_state_record(&Put { id: &id.to_string(), kind: wire::Kind::List, version: replaces + 1, replaces, hint, sealed: &sealed.bytes }) {
+                Ok(_) => return Ok(true),
+                // A tombstone the feed's snapshot leaves out: once more,
+                // over it. A live record there is another write's.
+                Err(e) if e.code() == wire::CONFLICT && tombstone.is_none() => match wire::conflict_version(&e) {
+                    Some(v) if !self.snapshot()?.iter().any(|r| r.id == id.to_string() && !r.sealed.is_empty()) => tombstone = Some(v),
+                    _ => return Ok(false),
+                },
+                Err(e) if e.code() == wire::CONFLICT => return Ok(false),
+                Err(e) => return Err(api(e)),
+            }
         }
     }
 
@@ -715,15 +726,30 @@ pub fn adopt(w: &Workspace, p: &Project, project: &ProjectStore, personal: &shar
         // from a move that stopped before its personal copy went, or another
         // reader's of the same key, which is never written over.
         let there = match held.iter().find(|r| r.id == at) {
-            Some(r) if !r.sealed.is_empty() => match project.written_by_me(r) {
+            Some(r) if !r.sealed.is_empty() => Ok(match project.written_by_me(r) {
                 // Changed here while it went to the person's store (publish
                 // off, the project not reached): the newer copy wins.
-                Some(theirs) if theirs != mine.record && mine.record.list.updated_at.parse::<jiff::Timestamp>().ok() > theirs.list.updated_at.parse::<jiff::Timestamp>().ok() => project.put_list(&mine.record).is_ok(),
+                Some(theirs) if theirs != mine.record && mine.record.list.updated_at.parse::<jiff::Timestamp>().ok() > theirs.list.updated_at.parse::<jiff::Timestamp>().ok() => match project.put_list(&mine.record) {
+                    Ok(_) => true,
+                    Err(e) => {
+                        eprintln!("gruntas: your list {} could not move into the shared project yet ({e})", l.key);
+                        continue;
+                    }
+                },
+                // The project's copy is as new or newer (the last writer's
+                // clock decides, as for any two machines' writes).
                 Some(_) => true,
                 None => false,
-            },
-            Some(gone) => project.create_list(&mine.record, Some(gone.version))?,
-            None => project.create_list(&mine.record, None)?,
+            }),
+            Some(r) => project.create_list(&mine.record, Some(r.version)),
+            None => project.create_list(&mine.record, None),
+        };
+        let there = match there {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("gruntas: your list {} could not move into the shared project yet ({e})", l.key);
+                continue;
+            }
         };
         if !there {
             eprintln!("gruntas: your list {} stays personal: another reader of the project holds a list of that name", l.key);
