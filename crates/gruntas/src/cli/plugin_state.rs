@@ -43,7 +43,7 @@ pub(super) enum Agent {
 }
 
 impl Agent {
-    fn harness(self) -> &'static super::plugins::Harness {
+    pub fn harness(self) -> &'static super::plugins::Harness {
         &HARNESSES[match self {
             Agent::Claude => 0,
             Agent::Codex => 1,
@@ -67,7 +67,7 @@ impl Agent {
     }
 
     /// The plugin's version as this gruntas was built with it.
-    fn ours(self) -> String {
+    pub fn ours(self) -> String {
         let shipped = match self {
             Agent::Claude => include_str!("../../../../.claude-plugin/plugin.json"),
             Agent::Codex => include_str!("../../../../.codex-plugin/plugin.json"),
@@ -104,14 +104,20 @@ impl Row {
         [self.plugin, self.mcp, self.hooks].iter().any(|s| *s != State::Current)
     }
 
+    /// The variable and home the agent's commands run with for this row:
+    /// none for the agent's default home, which needs no variable.
+    pub fn on(&self, user_home: &str, env: &dyn Fn(&str) -> String) -> Option<(&'static str, &Path)> {
+        let set = env(self.agent.var());
+        let default = gruntas_api::home::lexical(&if set.is_empty() { Path::new(user_home).join(self.agent.default_dir()) } else { PathBuf::from(set) });
+        (user_home.is_empty() || self.home != default).then_some((self.agent.var(), self.home.as_path()))
+    }
+
     /// The command that fixes the row, run against its home: none when
     /// nothing needs fixing. `user_home` and `env` tell whether the home is
     /// the agent's default, which needs no variable.
     pub fn fix(&self, user_home: &str, env: &dyn Fn(&str) -> String) -> Option<String> {
         let h = self.agent.harness();
-        let set = env(self.agent.var());
-        let default = gruntas_api::home::lexical(&if set.is_empty() { Path::new(user_home).join(self.agent.default_dir()) } else { PathBuf::from(set) });
-        let on = if !user_home.is_empty() && self.home == default { String::new() } else { format!("{}={} ", self.agent.var(), gruntas_harness::worktree::manage::quote(&self.home)) };
+        let on = self.on(user_home, env).map_or_else(String::new, |(var, home)| format!("{var}={} ", gruntas_harness::worktree::manage::quote(home)));
         let states = [self.plugin, self.mcp, self.hooks];
         Some(if states.contains(&State::Foreign) {
             format!("{} && {}", h.remove_in(&on), h.by_hand_in(&on))

@@ -145,7 +145,7 @@ pub(crate) fn upgrade(ctx: &mut Ctx) -> Result<(), Error> {
     if !version_less(VERSION, &latest) {
         // The plugin may have moved on without gruntas (R-ONB-7).
         #[cfg(feature = "harness")]
-        let plugins = super::plugins::update(ctx);
+        let plugins = plugin_lines(ctx, &latest);
         #[cfg(not(feature = "harness"))]
         let plugins: Vec<String> = Vec::new();
         let mut human = format!("gruntas {VERSION} is the latest release");
@@ -169,9 +169,9 @@ pub(crate) fn upgrade(ctx: &mut Ctx) -> Result<(), Error> {
         ));
     }
     let replaced = self_upgrade(exe.parent().unwrap_or(Path::new(".")), &latest)?;
-    // The plugin in each harness that has it, updated with it (R-ONB-7).
+    // The plugin in each harness, updated with it (R-ONB-7, FL08).
     #[cfg(feature = "harness")]
-    let plugins = super::plugins::update(ctx);
+    let plugins = plugin_lines(ctx, &latest);
     #[cfg(not(feature = "harness"))]
     let plugins: Vec<String> = Vec::new();
     let mut human = format!("upgraded {VERSION} → {latest}\n  {}", replaced.join("\n  "));
@@ -179,6 +179,15 @@ pub(crate) fn upgrade(ctx: &mut Ctx) -> Result<(), Error> {
         human.push_str(&format!("\n{line}"));
     }
     report(ctx, json!({ "upgraded": true, "version": latest, "from": VERSION, "binaries": replaced, "plugins": plugins }), &human)
+}
+
+/// The plugin at `latest` in every Claude Code and Codex config home, offered
+/// (FL08), and pi's updated where it has it.
+#[cfg(feature = "harness")]
+fn plugin_lines(ctx: &mut Ctx, latest: &str) -> Vec<String> {
+    let mut lines = super::plugins::offer(ctx, Some(latest));
+    lines.extend(super::plugins::update(ctx, &["pi"]));
+    lines
 }
 
 fn report(ctx: &mut Ctx, data: Value, human: &str) -> Result<(), Error> {
