@@ -35,8 +35,9 @@ pub const PLUGINS: &str = "plugins";
 pub const LIVE_PLUGINS: &str = "livePlugins";
 
 /// The live version's plugin archive as the record has it, when it names a
-/// dot-prefixed file beside the binaries with a SHA-256.
-fn live_plugins(s: &BinaryState) -> Option<(String, Kept)> {
+/// dot-prefixed file beside the binaries with a SHA-256: its version and
+/// the file. A trial's confirmation keeps it as the confirmed version's.
+pub fn live_plugins(s: &BinaryState) -> Option<(String, Kept)> {
     let v = s.rest.get(LIVE_PLUGINS)?;
     let version = v.get("version")?.as_str()?.to_string();
     let path = v.get("path")?.as_str()?.to_string();
@@ -44,6 +45,16 @@ fn live_plugins(s: &BinaryState) -> Option<(String, Kept)> {
     let plain = path.starts_with('.') && path != "." && path != ".." && !path.contains(['/', '\\', '\0']);
     let hex = sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit());
     (plain && hex).then(|| (version, Kept { name: PLUGINS.into(), path, sha256, ..Kept::default() }))
+}
+
+/// Records `live`, a release's version and its plugin bundle archive, as
+/// the live one (`LIVE_PLUGINS`), or that none is: a swap and a rollback
+/// both say which bundle is in place.
+pub fn set_live_plugins(s: &mut BinaryState, live: Option<(&str, &Kept)>) {
+    match live {
+        Some((version, k)) => s.rest.insert(LIVE_PLUGINS.into(), serde_json::json!({ "version": version, "path": k.path, "sha256": k.sha256 })),
+        None => s.rest.remove(LIVE_PLUGINS),
+    };
 }
 
 /// A plugin bundle put in place with a swap (R-AUP-16), what was there
@@ -427,10 +438,7 @@ pub fn swap_with(dir: &Path, how: &Swap, plugins: Option<PlacePlugins>, rename: 
     }
     // The staged bundles are the live ones now, kept for the next swap;
     // ones that were never put in place are not.
-    match staged.plugins.as_ref().filter(|_| placed.is_some()) {
-        Some(k) => s.rest.insert(LIVE_PLUGINS.into(), serde_json::json!({ "version": staged.version, "path": k.path, "sha256": k.sha256 })),
-        None => s.rest.remove(LIVE_PLUGINS),
-    };
+    set_live_plugins(&mut s, staged.plugins.as_ref().filter(|_| placed.is_some()).map(|k| (staged.version.as_str(), k)));
     if let Err(e) = held.write(&s) {
         let undone_plugins = placed.map(|p| p.undo());
         let why = match undone_plugins {

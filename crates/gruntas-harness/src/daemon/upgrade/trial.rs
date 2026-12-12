@@ -32,6 +32,7 @@
 
 use super::{Options, RunMode};
 use crate::daemon::service;
+use gruntas_api::autoupgrade::place;
 use gruntas_api::autoupgrade::seams::Seams;
 use gruntas_api::autoupgrade::state::{self, Binaries, BinaryState, Failure, Halt, HaltKind, Kept, Trial};
 use jiff::{SignedDuration, Timestamp};
@@ -461,10 +462,20 @@ fn confirm(dir: &Path, started: &str, version: &str) -> Result<String, String> {
         }
         // The plugin bundles kept for the last confirmed version were the
         // earlier version's: kept with this one they would come back with
-        // the wrong binaries. This version's are the staged ones the swap
-        // put in place (AU08's), when the record still names them; none
-        // otherwise, and a rollback then leaves the plugins as they are.
-        let plugins = s.staged.as_ref().filter(|st| st.version == version).and_then(|st| st.plugins.clone());
+        // the wrong binaries. This version's are the ones the swap put in
+        // place: the live bundle it recorded (`place::LIVE_PLUGINS`), or
+        // the staged one should the record still name it; none otherwise,
+        // and a rollback then leaves the plugins as they are.
+        let live = place::live_plugins(s).filter(|(v, _)| v == version).map(|(_, k)| k);
+        let plugins = live.or_else(|| s.staged.as_ref().filter(|st| st.version == version).and_then(|st| st.plugins.clone()));
+        // The earlier version's bundle goes, unless the record names it
+        // for something else.
+        if let Some(k) = old.plugins.as_ref() {
+            let named = |p: &str| plugins.iter().chain(s.staged.iter().flat_map(|st| st.plugins.iter())).any(|n| n.path == p) || place::live_plugins(s).is_some_and(|(_, n)| n.path == p);
+            if !named(&k.path) {
+                let _ = std::fs::remove_file(dir.join(&k.path));
+            }
+        }
         s.confirmed = Some(Binaries { version: version.into(), files, plugins, ..Binaries::default() });
         s.failures = 0;
         s.trial = None;
@@ -540,6 +551,9 @@ fn roll_back(dir: &Path, started: &str, why: &str, seams: &Seams, home: &Path, e
             None => Err("there is no last confirmed version to go back to".to_string()),
             Some(c) => restore(dir, c).map(|()| c.version.clone()),
         };
+        if restored.is_ok() {
+            live_again(dir, s, plugins.as_ref());
+        }
         let done = match restored {
             Ok(to) if s.failures >= PAUSE_AFTER => {
                 let reason = format!("{} failed its first start ({why}), the second new version in a row to fail: rolled back to {to}, and auto-upgrade is paused here until `gruntas upgrade` runs", t.version);
@@ -580,6 +594,21 @@ fn roll_back(dir: &Path, started: &str, why: &str, seams: &Seams, home: &Path, e
             started?;
             Ok(format!("started the daemon again ({})", mode_name(mode)))
         }
+    }
+}
+
+/// After a rollback, the last confirmed version's plugin bundle `plugins`
+/// recorded as the live one again, which the next swap keeps with its
+/// binaries (`place::LIVE_PLUGINS`), and the failed version's let go,
+/// unless the record names it for something else. Left as it was, the
+/// next swap would keep the confirmed binaries without their plugins.
+fn live_again(dir: &Path, s: &mut BinaryState, plugins: Option<&(Kept, String)>) {
+    let was = place::live_plugins(s);
+    place::set_live_plugins(s, plugins.map(|(k, v)| (v.as_str(), k)));
+    let Some((_, k)) = was else { return };
+    let named = [&s.confirmed, &s.staged].into_iter().flatten().filter_map(|b| b.plugins.as_ref()).any(|n| n.path == k.path);
+    if !named {
+        let _ = std::fs::remove_file(dir.join(&k.path));
     }
 }
 
