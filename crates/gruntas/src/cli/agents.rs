@@ -711,6 +711,23 @@ mod tests {
         t
     }
 
+    /// PJ02 (projects D3, D4, D6): `gruntas status` heads a session outside
+    /// git `not a repo` and one whose remote can't be chosen with the fix;
+    /// `(no project)` and a bare `local` are gone.
+    #[test]
+    fn pj02_status_heads_not_a_repo_and_unresolved_with_the_fix() {
+        let mut outside = task("a", TaskState::Working, "claude", None, "x");
+        outside.metadata.gruntas.project = None;
+        let mut unresolved = task("b", TaskState::Working, "claude", None, "y");
+        unresolved.metadata.gruntas.project = Some(Field::harness(gruntas_client::project::UNRESOLVED.into()));
+        let tasks = [outside, unresolved, task("c", TaskState::Working, "claude", None, "z")];
+        let groups: Vec<String> = tasks.iter().map(project_of).collect();
+        assert_eq!(groups, ["not a repo", "unresolved", "github.com/acme/app"]);
+        let headings: Vec<String> = groups.iter().map(|g| project_heading(g)).collect();
+        assert_eq!(headings, ["not a repo", "unresolved — pick a remote: gruntas project remote <name>", "github.com/acme/app"]);
+        assert!(headings.iter().all(|h| !h.contains("(no project)") && h != "local"));
+    }
+
     /// RL04 (D6): a session continued on the other harness, twice, is one
     /// chain in `gruntas status`: its newest session's row, naming the
     /// ones it continues, oldest first.
