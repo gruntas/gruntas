@@ -9,6 +9,8 @@
 
 #![cfg(all(feature = "harness", unix))]
 
+#[path = "common/plugins.rs"]
+mod plugins;
 #[path = "common/pty.rs"]
 mod pty;
 
@@ -67,7 +69,17 @@ impl Sandbox {
             std::fs::write(&stub, text).unwrap();
             std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+        // The gruntas plugin current in both agents, so setup at a terminal
+        // has nothing to offer: `without_plugins` takes it away.
+        plugins::install_current(&root.join("home"));
         Sandbox { root: root.canonicalize().unwrap() }
+    }
+
+    /// No gruntas plugin in this home's Claude Code or Codex (FL08).
+    fn without_plugins(&self) {
+        for dir in [".claude", ".codex"] {
+            std::fs::remove_dir_all(self.root.join("home").join(dir)).unwrap();
+        }
     }
 
     /// `gruntas args…` on this home, signing in at the stand-in registry
@@ -97,6 +109,7 @@ impl Sandbox {
     /// device name, in the same sandbox.
     fn second_home(&self, api: &str, args: &[&str]) -> Command {
         std::fs::create_dir_all(self.root.join("home2")).unwrap();
+        plugins::install_current(&self.root.join("home2"));
         let mut c = self.command(api, args);
         c.env("HOME", self.root.join("home2")).env("GRUNTAS_DEVICE_NAME", "second");
         c
@@ -259,9 +272,17 @@ fn wide(c: Command) -> pty::Pty {
 fn a_fresh_home_sets_up_locally_first_and_signs_in_last() {
     let (r, api) = registry(Default::default());
     let b = Sandbox::new("fresh");
+    b.without_plugins();
     let mut t = wide(b.command(&api, &[]));
     says(&t, "Found on this machine");
     says(&t, "0 sessions in 0 projects");
+    // FL08: one question for the plugin in every agent home, yes by default.
+    says(&t, "Install or update the gruntas plugin in 2 agent homes?");
+    types(&mut t, b"\r");
+    says(&t, "Claude Code   ~/.claude: plugin installed");
+    says(&t, "Codex         ~/.codex: plugin installed");
+    says(&t, "type /hooks and trust the gruntas hooks");
+    assert_eq!(std::fs::read_to_string(b.root.join("fake.log")).unwrap_or_default().matches("argv plugin install gruntas@gruntas").count(), 1);
     // D2: no question; the line says what is true (no sudo, no crontab here).
     says(&t, SERVER_ON);
     connects_claude(&mut t);
@@ -290,6 +311,8 @@ fn a_fresh_home_sets_up_locally_first_and_signs_in_last() {
     // The answer is kept where `server uninstall` keeps it: a setup that
     // forgot it asked does not ask again.
     b.begun("{\"kit_offered\": true}\n");
+    // The fakes keep no plugin files: in place, as the agents would have them.
+    plugins::install_current(&b.root.join("home"));
     let mut t = wide(b.command(&api, &[]));
     says(&t, "gruntas machines add <host>");
     ends(&mut t);

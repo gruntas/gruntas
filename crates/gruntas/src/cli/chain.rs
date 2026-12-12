@@ -83,6 +83,16 @@ pub(super) fn ask(ctx: &mut Ctx, question: &str) -> Result<bool, Error> {
     inquire::Confirm::new(question).prompt().map_err(|_| fail("selection_cancelled", "not answered, so nothing was done"))
 }
 
+/// A yes or no whose default is yes: Enter alone is yes, and a question not
+/// answered (Ctrl-C, the end of input) is no.
+pub(super) fn ask_yes(ctx: &mut Ctx, question: &str) -> bool {
+    super::journey::record(super::journey::Event::Question(question));
+    if let Some(a) = test_answer(ctx) {
+        return !matches!(a.trim(), "n" | "no");
+    }
+    inquire::Confirm::new(question).with_default(true).prompt().unwrap_or(false)
+}
+
 /// One answer from a set of keys, in plain text on stderr: `title`, then the
 /// keys and what each does. When every key is a single character (or Enter),
 /// the answer is the key pressed, with no Enter needed: `""` for Enter alone.

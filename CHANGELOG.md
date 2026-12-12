@@ -29,6 +29,24 @@ breaking changes may affect it without notice.
   read of your machines' announcements, so the session start never waits
   on the network, and it says nothing when you have no other machines or
   the daemon does not answer.
+
+- **First run and `gruntas upgrade` put the gruntas plugin in every
+  Claude Code and Codex config home, after one question.** Until the
+  plugin is in an account's home, that account's sessions don't count
+  toward your fleet, and installing it meant two commands per harness and
+  per account. Now bare `gruntas` on its first run (and `gruntas setup` at
+  a terminal) and `gruntas upgrade` list each home — the default
+  `~/.claude` and `~/.codex`, and every connected account's — ask
+  "Install or update the gruntas plugin in N agent homes?" (Enter is yes),
+  and run each agent's own plugin commands against that home. Each home
+  then reads `plugin installed`, `plugin updated`, `plugin already
+  current`, or `failed` with the reason and the command to run by hand; a
+  failure never stops the other homes, and Codex's `/hooks` trust is said
+  once. With nobody to ask (a pipe, `--json`, CI), nothing is installed
+  and each home's line says what would be run. `gruntas setup` off a
+  terminal, which the installer runs, still adds the plugin to the default
+  homes without asking.
+
 - **`gruntas doctor` shows where the gruntas plugin stands in every
   Claude Code and Codex config home, and the command that fixes each.**
   A session counts toward your fleet only when its agent has the plugin,
