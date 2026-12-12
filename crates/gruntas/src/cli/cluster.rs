@@ -233,13 +233,15 @@ pub(super) fn show(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 }
 
 /// The cluster `typed` names, `<name>` or `<workspace>/<name>`, as a
-/// Project record holds it: `<workspace>/<name>` (the projects spec, D22).
-/// A qualified name is taken as spelt, the registry not asked: placement
-/// narrows by it only from a repository of that workspace, and only to
-/// machines in it. A name alone is in the workspace this machine's key is
-/// for, and must be one the person can use there: `default`, or a named
-/// cluster the people list puts them in.
-pub(super) fn qualified(ctx: &Ctx, typed: &str) -> Result<String, Error> {
+/// Project record holds it: `<workspace id>/<name>` (the projects spec,
+/// D22), and how a line names it (`design in Acme`). A name alone, or one
+/// qualified by the workspace this machine's key is for (by its id or its
+/// name), is in that workspace, and must be one the person can use there:
+/// `default`, or a named cluster the people list puts them in. One
+/// qualified by another workspace, or with no registry to ask, is taken
+/// as spelt: placement narrows by it only from a repository of that
+/// workspace.
+pub(super) fn qualified(ctx: &Ctx, typed: &str) -> Result<(String, String), Error> {
     let typed = typed.trim();
     let (workspace, name) = match typed.split_once('/') {
         Some((ws, name)) => (Some(ws.trim()), name.trim()),
@@ -249,14 +251,18 @@ pub(super) fn qualified(ctx: &Ctx, typed: &str) -> Result<String, Error> {
     if !spelt {
         return Err(fail("bad_argument", format!("{typed:?} names no cluster: gruntas project set cluster <name>, or <workspace>/<name> — gruntas cluster lists yours")));
     }
-    if let Some(ws) = workspace {
-        return Ok(format!("{ws}/{name}"));
+    let h = match (workspace, here(ctx, "gruntas project set cluster <name>")) {
+        (Some(ws), Err(_)) => return Ok((format!("{ws}/{name}"), format!("{name} in {ws}"))),
+        (_, Err(e)) => return Err(e),
+        (_, Ok(h)) => h,
+    };
+    if let Some(ws) = workspace.filter(|ws| *ws != h.ws && !ws.eq_ignore_ascii_case(&h.ws_name)) {
+        return Ok((format!("{ws}/{name}"), format!("{name} in {ws}")));
     }
-    let h = here(ctx, "gruntas project set cluster <name>")?;
     if !usable(&h, h.people().as_ref(), &h.named()?).iter().any(|(c, _)| c == name) {
         return Err(fail("not_a_cluster_you_are_in", view::not_yours(name)));
     }
-    Ok(format!("{}/{name}", h.ws))
+    Ok((format!("{}/{name}", h.ws), format!("{name} in {}", h.ws_name)))
 }
 
 fn one(args: &[String], what: &str) -> Result<String, Error> {

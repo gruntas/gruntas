@@ -219,6 +219,11 @@ impl Fleet for Registry {
         super::team::team(&a.api, &a.chain, &a.keys, a.device, home, cwd, false)
     }
 
+    fn project_cluster(&self, cwd: &Path) -> Option<super::placement::ProjectCluster> {
+        let dir = crate::daemon::dir(&gruntas_api::home::process_env).ok()?;
+        super::team::project_cluster(&dir, super::shared_lists::installed().as_deref(), cwd)
+    }
+
     fn repository(&self, cwd: &Path) -> Option<(String, String)> {
         gruntas_client::project::remote_url(cwd)
     }

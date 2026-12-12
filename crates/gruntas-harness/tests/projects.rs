@@ -1488,6 +1488,11 @@ mod pj08 {
         let on_laptop = seen(&laptop_dir, &laptop, &s.resolver());
         let r = on_laptop.records.iter().find(|r| r.alias == "gruntas").unwrap();
         assert_eq!((r.cluster.as_deref(), r.name.as_str()), (Some("acme/ops"), "Gruntas CLI"));
+
+        // The repository renamed: placement still finds its project's
+        // cluster, the directory reconciled as every command's is.
+        s.git(&repo, &["remote", "set-url", "origin", "https://github.com/gruntas/gruntas"]);
+        assert_eq!(team::project_cluster(&desk_dir, Some(&desk), &repo).map(|c| c.name), Some("ops".into()));
     }
 
     #[test]

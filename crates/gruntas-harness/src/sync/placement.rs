@@ -1043,6 +1043,11 @@ pub trait Fleet: Send + Sync {
     fn team(&self, _cwd: &std::path::Path) -> (Team, Vec<Candidate>) {
         (Team::default(), Vec::new())
     }
+    /// The cluster attached to `cwd`'s project (the projects spec, D22):
+    /// read for an unpinned task alone, which it may narrow. None here.
+    fn project_cluster(&self, _cwd: &std::path::Path) -> Option<ProjectCluster> {
+        None
+    }
     /// Whether a teammate's machine can run a task `send_teammate_run`
     /// hands it: until it can, unpinned placement never picks one, so a
     /// busy machine runs its task here at once as before. A pin
@@ -1342,6 +1347,11 @@ impl Placer {
             if spec.host.is_some() || (!room && f.sends_to_teammates()) {
                 let (t, theirs) = f.team(&spec.cwd);
                 team = Team { strict: spec.strict, ..t };
+                // The project's cluster narrows only an unpinned task
+                // (the projects spec, D22): read only for one.
+                if spec.host.is_none() && team.project.is_none() {
+                    team.project = f.project_cluster(&spec.cwd);
+                }
                 for mut c in theirs {
                     c.placed_recently = self.recently(&c.announcement.device);
                     all.push(c);

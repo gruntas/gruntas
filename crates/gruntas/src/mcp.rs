@@ -884,15 +884,17 @@ mod delegation {
             f => fail("task_failed", f.to_string()),
         })?;
         // Whose machine it ran on (R-CLU-21): "you", or the teammate's name.
-        let owner = placer.owner(&h);
+        let placed = placer.whose(&h);
+        let owner = placed.as_ref().map(|(o, _)| o.clone());
         let whose = owner.as_deref().unwrap_or("you");
         // A teammate's machine new to the person's 30-day set (R-CLU-23).
         let notice = placer.notice(&h).map(|n| format!("\n{}", n.chars().filter(|c| !c.is_control()).collect::<String>())).unwrap_or_default();
         match progress {
             Progress::Done(o) => {
                 let mut text = gruntas_harness::sync::placement::told(&o);
-                if let Some(o) = &owner {
-                    text.push_str(&format!("\n{} is {o}'s machine, shared with you.", o.chars().filter(|c| !c.is_control()).collect::<String>()));
+                if let Some((teammate, cluster)) = &placed {
+                    let clean = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>();
+                    text.push_str(&format!("\n{} is {}'s machine, in {}, shared with you.", clean(&o.machine), clean(teammate), clean(cluster)));
                 }
                 text.push_str(&notice);
                 let u = o.usage;

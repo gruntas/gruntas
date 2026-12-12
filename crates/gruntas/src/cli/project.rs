@@ -231,12 +231,12 @@ pub(super) fn set(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         _ => return Err(fail("unexpected_argument", format!("usage: gruntas project set cluster <cluster>|none, and got `{}`", args.join(" ")))),
     };
     let typed = typed.strip_prefix("cluster:").unwrap_or(typed);
-    let cluster = if typed == "none" { None } else { Some(super::cluster::qualified(ctx, typed)?) };
+    let (cluster, said) = if typed == "none" { (None, None) } else { super::cluster::qualified(ctx, typed).map(|(c, said)| (Some(c), Some(said)))? };
     let (dir, shared, known, _) = this_one(ctx)?;
     let record = projects::change(&dir, shared.as_ref(), &known, |r| r.cluster.clone_from(&cluster)).map_err(|why| fail("not_recorded", why))?;
     say_notices(ctx);
-    let line = match &record.cluster {
-        Some(c) => format!("{}'s cluster is {c} now: its work goes there when your machines are busy, unless --on or the repo's committed cluster says otherwise", record.alias),
+    let line = match said {
+        Some(said) => format!("{}'s cluster is {said} now: work you hand to another machine from it goes there when your own are busy, unless --on or the repo's committed cluster names another", record.alias),
         None => format!("{} has no cluster now", record.alias),
     };
     if ctx.format == Format::Human {

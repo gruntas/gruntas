@@ -24,10 +24,10 @@ breaking changes may affect it without notice.
 - **A project can say which cluster its work goes to.** `gruntas project set
   cluster design` attaches a cluster to the project you're in, and
   `gruntas project set cluster none` detaches it; several projects can
-  share one. When your own machines are busy, work from that project goes
-  to that cluster's machines, and the placement line says why (`→ rig
-  (Maya's, design) — gruntas's cluster`). `--on` and a cluster committed in
-  the repo's `.gruntas/config.json` still come first. The cluster shows in
+  share one. When your own machines are busy, work an agent hands to
+  another machine from that project goes to that cluster's machines, and
+  says why: `gruntas's cluster`. `--on` and a cluster committed in the
+  repo's `.gruntas/config.json` still come first. The cluster shows in
   `gruntas projects` and `gruntas project`, on all your machines.
 - **`gruntas project activity` shows what a project's sessions, decisions
   and lists did lately, on all your machines**: sessions that finished,
