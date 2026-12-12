@@ -150,6 +150,10 @@ pub struct Options {
     /// writes from its session store beside its sessions' status, with the
     /// price table `gruntas sessions` uses. None writes no ledger.
     pub ledger: Option<crate::host::Pricer>,
+    /// The daemon's own auto-upgrade (R-AUP-17, R-AUP-18): read into each
+    /// announcement, and the machine's upgrade events into the changes
+    /// log. None announces none, which every reader shows as nothing.
+    pub upgrade: Option<super::upgrades::Source>,
 }
 
 /// The host's default permission mode for a directory.
@@ -640,7 +644,7 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     let mut last: Option<Announcer> = None;
     // The status board (R-STA-5) is checked every `boards::POLL` between
     // refreshes, and owed with each.
-    let mut board = Boards { due: boards::Coalescer::default(), said: HashSet::new(), statistics_id: boards::statistics_id(c.gruntas_home.as_deref()).unwrap_or_else(gruntas_client::status::statistics_id), store: {
+    let mut board = Boards { due: boards::Coalescer::default(), said: HashSet::new(), upgrade: o.upgrade.clone(), statistics_id: boards::statistics_id(c.gruntas_home.as_deref()).unwrap_or_else(gruntas_client::status::statistics_id), store: {
             let publisher = super::status_store::Publisher::new(c.gruntas_home.clone());
             match &o.ledger {
                 Some(pricer) => publisher.with_ledger(Box::new(super::ledger::FromStore { pricer: pricer.clone() })),
@@ -762,6 +766,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     let (in_use, total) = processor_load(&capacity);
     t.load.record(jiff::Timestamp::now(), in_use, total);
     fill(&mut record, &policy, capacity, (o.on_battery)());
+    record.auto_upgrade = o.upgrade.as_ref().map(super::upgrades::Source::read);
     record.teammates = c.gruntas_home.as_deref().and_then(|home| teammates_offer(home, &a.chain.root(), &record, &t.shareable));
     if let Some(shared) = record.teammates.as_mut() {
         shared.spend = t.spend.clone();
@@ -862,13 +867,16 @@ struct Boards {
     /// The sessions' records and the head in the central store (central
     /// state D3, D8), published beside the board for one release (D22).
     store: super::status_store::Publisher,
+    /// Where the machine's auto-upgrade events are read from (R-AUP-18).
+    upgrade: Option<super::upgrades::Source>,
 }
 
 impl Boards {
     /// One check of the board, beside the socket's registrations; a
     /// refusal said once per code in host.log.
     fn tick(&mut self, socket: &Path, a: &Announcer, load: &[gruntas_client::status::LoadSample]) {
-        match boards::tick(&mut self.due, Some(&mut self.store), socket.parent().unwrap_or(Path::new("/")), a, &self.statistics_id, load) {
+        let upgrade = self.upgrade.as_ref().and_then(super::upgrades::Source::seen);
+        match boards::tick(&mut self.due, Some(&mut self.store), socket.parent().unwrap_or(Path::new("/")), a, &self.statistics_id, load, upgrade.as_ref()) {
             Ok(()) => {}
             Err((code, message)) => {
                 if self.said.insert(code.clone()) {

@@ -57,6 +57,9 @@ pub(super) struct Inputs {
     /// What this machine draws from now: on battery it takes no one
     /// else's work (R-SRV-8).
     pub power: Power,
+    /// This machine's auto-upgrade as its daemon announces it, and the
+    /// line that says it (R-AUP-17); none where it could not be read.
+    pub auto_upgrade: Option<(gruntas_client::presence::AutoUpgrade, String)>,
 }
 
 /// One thing keeping this machine from serving.
@@ -230,6 +233,7 @@ impl Inputs {
             "service": { "platform": file, "file": self.service_file, "unit": unit },
             "socket": socket,
             "daemon": daemon,
+            "autoUpgrade": self.auto_upgrade.as_ref().map(|(u, _)| u),
         });
         // What `gruntas host status --json` printed, where it printed it,
         // so a script written against it still reads it (R-SRV-13). Its
@@ -304,6 +308,9 @@ impl Inputs {
             };
             out.push(format!("  up {}, gruntas {}{announced}", super::host::uptime(d.uptime_ms), d.gruntas_version));
         }
+        if let Some((_, line)) = &self.auto_upgrade {
+            out.push(format!("  auto-upgrade: {line}"));
+        }
         if self.reachability_unexplained(&blockers) {
             let every = gruntas_harness::sync::announce::EVERY.as_secs();
             let said = match self.daemon.as_ref().and_then(|d| d.last_announced_ms) {
@@ -367,7 +374,15 @@ impl Inputs {
         };
         let idle_minutes = daemon::idle_window(ctx.io.env, Some(&config)).ok().flatten().unwrap_or(daemon::DEFAULT_IDLE).as_secs() / 60;
         let power = super::power::power_unless_pinned(&ctx.env("GRUNTAS_TEST_POWER"));
-        Ok(Inputs { platform, service_file, login, linger, user, daemon, version: super::running_version(), accept_setting, config_unreadable, signed_in, machine, accounts_ready, name, idle_minutes, power })
+        // The daemon's mode decides when its restart is due; a daemon not
+        // running starts as the service, when there is one, or on demand.
+        let run_mode = gruntas_harness::daemon::upgrade::RunMode::of(daemon.as_ref().and_then(|d| d.mode.as_deref()).or(service_file.as_ref().map(|_| "service")));
+        let auto_upgrade = super::upgrade::shown_here(ctx.io.env, run_mode).map(|s| {
+            let u = s.read();
+            let line = gruntas_harness::sync::upgrades::line(&u, s.opts.seams.clock.now(), &s.opts.seams.clock.zone());
+            (u, line)
+        });
+        Ok(Inputs { platform, service_file, login, linger, user, daemon, version: super::running_version(), accept_setting, config_unreadable, signed_in, machine, accounts_ready, name, idle_minutes, power, auto_upgrade })
     }
 }
 
@@ -794,6 +809,7 @@ mod tests {
             name: "desk".into(),
             idle_minutes: 10,
             power: Power::Ac,
+            auto_upgrade: None,
         }
     }
 

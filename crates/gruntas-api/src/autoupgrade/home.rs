@@ -23,7 +23,7 @@ pub struct HomeState {
     /// nothing is staged, or the daemon runs what is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_since: Option<String>,
-    /// The notice's own keys (`latest`, `security`, `shown`) and anything
+    /// The notice's own keys (`latest`, `marked`, `shown`) and anything
     /// else, as they were.
     #[serde(flatten)]
     pub rest: Map<String, Value>,

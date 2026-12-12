@@ -351,6 +351,26 @@ pub fn read(dir: &Path) -> Result<BinaryState, String> {
     lock(dir)?.read()
 }
 
+/// `dir`'s record as it stands, read without the lock, for showing it
+/// (R-AUP-17, R-AUP-18): each write is a rename, so this reads one whole
+/// record or the one before. None where there is no record, and nothing
+/// is made beside the binaries, not even the lock.
+pub fn peek(dir: &Path) -> Result<Option<BinaryState>, String> {
+    let path = BinaryState::path(dir);
+    let data = match open_options().read(true).open(&path) {
+        Ok(mut f) => {
+            let mut data = Vec::new();
+            std::io::Read::read_to_end(&mut f, &mut data).map_err(|e| format!("{} could not be read: {e}", path.display()))?;
+            data
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{} could not be read: {e}", path.display())),
+    };
+    let state: BinaryState = serde_json::from_slice(&data).map_err(|e| format!("{} does not read: {e}", path.display()))?;
+    state.check()?;
+    Ok(Some(state))
+}
+
 /// `dir`'s record changed by `edit` under the lock, and written back when
 /// it says it changed something.
 pub fn modify<R>(dir: &Path, edit: impl FnOnce(&mut BinaryState) -> (R, bool)) -> Result<R, String> {

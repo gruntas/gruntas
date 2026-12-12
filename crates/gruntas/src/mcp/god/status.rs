@@ -229,9 +229,14 @@ fn quoted(s: &str) -> String {
     format!("\"{}\"", one_line(s).replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// A change on one line: a session's state and report, or one of a list's
-/// events with the list's key and title, quoted as the agent's own text.
+/// A change on one line: a session's state and report, one of a list's
+/// events with the list's key and title, quoted as the agent's own text,
+/// or one of the machine's auto-upgrade events in its words.
 fn change_line(c: &Change) -> String {
+    // One of the machine's own auto-upgrade events (R-AUP-18): its words.
+    if c.upgrade.is_some() {
+        return format!("  {}  {}  {}", c.at, one_line(&c.session), one_line(c.summary.as_deref().unwrap_or("auto-upgrade changed")));
+    }
     if let Some(l) = &c.list {
         let what = match l.event {
             ListEvent::DecisionOpened => "decision opened",
@@ -383,5 +388,14 @@ mod tests {
         assert_eq!(change_line(&change("s2", list(ListEvent::HolderGone, None))), format!("  {at}  s2  holder gone  list \"integration/lists\" in github.com/acme/app: \"Lists and decisions\""));
         let faked = ListChange { key: "k\" in x: \"t\"  list finished  list \"y".into(), title: "Café — हिन्दी ❤️ \\".into(), ..list(ListEvent::ListFailed, None) };
         assert_eq!(change_line(&change("s3", faked)), format!(r#"  {at}  s3  list failed  list "k\" in x: \"t\"  list finished  list \"y" in github.com/acme/app: "Café — हिन्दी ❤️ \\""#));
+    }
+
+    /// R-AUP-18: one of the machine's auto-upgrade events is told in its
+    /// words, under its machine.
+    #[test]
+    fn r_aup_18_a_machine_event_is_told_in_its_words() {
+        use gruntas_client::host_command::{UpgradeChange, UpgradeEvent, MACHINE_SESSION};
+        let c = Change { session: MACHINE_SESSION.into(), at: AT.into(), state: None, summary: Some("auto-upgrade: 2026.12.16 staged".into()), list: None, project: None, upgrade: Some(UpgradeChange { event: UpgradeEvent::Staged, version: "2026.12.16".into(), from: None, reason: None }) };
+        assert_eq!(change_line(&c), format!("  {AT}  machine  auto-upgrade: 2026.12.16 staged"));
     }
 }

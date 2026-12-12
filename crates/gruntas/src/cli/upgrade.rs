@@ -340,6 +340,18 @@ fn write_binary(r: &mut dyn Read, dest: &Path) -> std::io::Result<()> {
     result
 }
 
+/// Where this machine's own auto-upgrade is read from, as its daemon
+/// announces it (R-AUP-17): this binary, gruntas's home and the seams, the
+/// daemon running in `mode`. For `gruntas server status` and the notice.
+#[cfg(all(feature = "harness", unix))]
+pub(crate) fn shown_here(env: &dyn Fn(&str) -> String, mode: gruntas_harness::daemon::upgrade::RunMode) -> Option<gruntas_harness::sync::upgrades::Source> {
+    let exe = std::env::current_exe().ok()?;
+    let home = gruntas_api::home::dir(env).ok()?;
+    let seams = auto::seams(env);
+    let supported = gruntas_api::autoupgrade::policy::supported(&seams.version, &exe, env);
+    Some(gruntas_harness::sync::upgrades::Source { opts: gruntas_harness::daemon::upgrade::Options { exe, home, seams, supported }, mode })
+}
+
 /// `cache/update-check.json` in gruntas's home; none without one. It holds
 /// when the releases were last asked about, the newest, the signed security
 /// marker of each newer one (`marked`), and the notice already given for
@@ -448,6 +460,49 @@ fn mark_shown(state: &mut Value, line: &str, now: jiff::Timestamp) {
     }
 }
 
+/// The notice that `n` is out, for a gruntas that does not upgrade itself:
+/// run `gruntas upgrade`.
+#[cfg(not(all(feature = "harness", unix)))]
+fn notice(n: &Newer, current: &str) -> String {
+    let what = if n.security { "with a security fix " } else { "" };
+    format!("gruntas {} is available {what}(this is {current}) — run `gruntas upgrade`", n.latest)
+}
+
+/// The notice that `n` is out (R-AUP-19), as this machine's auto-upgrade
+/// stands (`upgrade`: its state, its window and how its daemon runs): with
+/// auto-upgrade on, when the machine upgrades; paused or blocked, why, and
+/// what resumes it; off, unsupported or unknown, run `gruntas upgrade`.
+#[cfg(all(feature = "harness", unix))]
+fn notice(n: &Newer, current: &str, upgrade: Option<(&gruntas_client::presence::AutoUpgrade, gruntas_api::autoupgrade::Window, gruntas_harness::daemon::upgrade::RunMode)>, now: jiff::Timestamp, tz: &jiff::tz::TimeZone) -> String {
+    use gruntas_client::presence::UpgradeState;
+    use gruntas_harness::daemon::upgrade::RunMode;
+    let what = if n.security { "with a security fix " } else { "" };
+    let head = format!("gruntas {} is available {what}(this is {current})", n.latest);
+    let reason = |u: &gruntas_client::presence::AutoUpgrade| u.reason.as_deref().map(|r| r.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|r| !r.is_empty());
+    let Some((u, window, mode)) = upgrade else { return format!("{head} — run `gruntas upgrade`") };
+    match u.state {
+        UpgradeState::On | UpgradeState::Asap if u.staged.as_deref() == Some(n.latest.as_str()) => {
+            format!("{head} — auto-upgrade has staged it and {}", gruntas_harness::sync::upgrades::restarts(u.restart_due_ms, now, tz))
+        }
+        UpgradeState::On | UpgradeState::Asap => {
+            let when = if n.security || u.state == UpgradeState::Asap { "at its next check" } else { "once it is a day old" };
+            let restart = match mode {
+                _ if n.security => "restarting at the first idle moment".to_string(),
+                RunMode::OnDemand => "restarting as the daemon next exits idle".to_string(),
+                _ => {
+                    let w = window.to_string();
+                    let (start, end) = w.split_once('-').unwrap_or((&w, ""));
+                    format!("restarting when idle between {start} and {end}")
+                }
+            };
+            format!("{head} — auto-upgrade installs it {when}, {restart}")
+        }
+        UpgradeState::Paused => format!("{head} — auto-upgrade is paused here: {}. `gruntas upgrade` installs it and resumes auto-upgrade", reason(u).unwrap_or_else(|| "two new versions in a row failed to start".into()).trim_end_matches('.')),
+        UpgradeState::Blocked => format!("{head} — auto-upgrade is blocked here: {}. Reinstall to resume it: curl -fsSL https://gruntas.com/install | bash", reason(u).unwrap_or_else(|| "a release could not be verified".into()).trim_end_matches('.')),
+        UpgradeState::Off | UpgradeState::Unsupported | UpgradeState::Other => format!("{head} — run `gruntas upgrade`"),
+    }
+}
+
 /// After a command that worked: a line on stderr when a newer release is
 /// worth one. The check itself runs at most once a day, waiting up to two
 /// seconds, as it always has here.
@@ -462,8 +517,21 @@ pub(crate) fn maybe_notify(ctx: &mut Ctx) {
     let mut state = read_state(&path);
     let now = jiff::Timestamp::now();
     let Some(n) = newer(&state, VERSION, now).filter(|n| n.due) else { return };
-    let what = if n.security { "with a security fix " } else { "" };
-    let _ = writeln!(ctx.io.stderr, "gruntas {} is available {what}(this is {VERSION}) — run `gruntas upgrade`", n.latest);
+    #[cfg(all(feature = "harness", unix))]
+    let line = {
+        use gruntas_harness::daemon::{service, upgrade::RunMode};
+        // An installed service's daemon restarts in the window; one gruntas
+        // starts restarts as it exits idle.
+        let mode = if service::path(service::Platform::here(), ctx.io.env).is_ok_and(|p| p.is_file()) { RunMode::Service } else { RunMode::OnDemand };
+        let here = shown_here(ctx.io.env, mode);
+        let upgrade = here.as_ref().map(|s| (s.read(), gruntas_harness::sync::upgrades::settings(&s.opts.home).map(|s| s.window).unwrap_or_default()));
+        let clock = here.as_ref().map(|s| (s.opts.seams.clock.now(), s.opts.seams.clock.zone()));
+        let (at, tz) = clock.unwrap_or_else(|| (now, jiff::tz::TimeZone::system()));
+        notice(&n, VERSION, upgrade.as_ref().map(|(u, w)| (u, *w, mode)), at, &tz)
+    };
+    #[cfg(not(all(feature = "harness", unix)))]
+    let line = notice(&n, VERSION);
+    let _ = writeln!(ctx.io.stderr, "{line}");
     mark_shown(&mut state, &n.line, now);
     write_state(&path, &state);
 }
@@ -572,6 +640,41 @@ mod tests {
         assert!(!start(&mut s, "2026.11.0", "2026-11-25T09:00:00Z"), "a same-month patch");
         let n = newer(&s, "2026.11.0", ts("2026-11-25T09:00:00Z")).unwrap();
         assert!(n.latest == "2026.11.1" && !n.due, "known, for the details overlay, but not said");
+    }
+
+    /// R-AUP-19: with auto-upgrade on, the notice says when the machine
+    /// upgrades; paused or blocked, why and what resumes it; off, run
+    /// `gruntas upgrade`, as before.
+    #[cfg(all(feature = "harness", unix))]
+    #[test]
+    fn r_aup_19_the_notice_says_when_the_machine_upgrades_or_why_it_does_not() {
+        use gruntas_api::autoupgrade::Window;
+        use gruntas_client::presence::{AutoUpgrade, UpgradeState};
+        use gruntas_harness::daemon::upgrade::RunMode;
+        let now = ts("2026-12-16T14:00:00Z");
+        let utc = jiff::tz::TimeZone::UTC;
+        let n = newer(&json!({ "latest": "2026.12.16" }), "2026.12.15", now).unwrap();
+        let w = Window::default();
+        let say = |u: Option<AutoUpgrade>, mode: RunMode| notice(&n, "2026.12.15", u.as_ref().map(|u| (u, w, mode)), now, &utc);
+        let on = AutoUpgrade { state: UpgradeState::On, ..AutoUpgrade::default() };
+        assert_eq!(say(Some(on.clone()), RunMode::Service), "gruntas 2026.12.16 is available (this is 2026.12.15) — auto-upgrade installs it once it is a day old, restarting when idle between 03:00 and 06:00");
+        assert_eq!(say(Some(on.clone()), RunMode::OnDemand), "gruntas 2026.12.16 is available (this is 2026.12.15) — auto-upgrade installs it once it is a day old, restarting as the daemon next exits idle");
+        let staged = AutoUpgrade { staged: Some("2026.12.16".into()), restart_due_ms: Some(ts("2026-12-17T03:00:00Z").as_millisecond()), ..on.clone() };
+        assert_eq!(say(Some(staged), RunMode::Service), "gruntas 2026.12.16 is available (this is 2026.12.15) — auto-upgrade has staged it and restarts tonight");
+        let asap = AutoUpgrade { state: UpgradeState::Asap, ..AutoUpgrade::default() };
+        assert_eq!(say(Some(asap), RunMode::Started), "gruntas 2026.12.16 is available (this is 2026.12.15) — auto-upgrade installs it at its next check, restarting when idle between 03:00 and 06:00");
+        let paused = AutoUpgrade { state: UpgradeState::Paused, reason: Some("2026.12.16 failed to start twice".into()), ..AutoUpgrade::default() };
+        assert_eq!(say(Some(paused), RunMode::Service), "gruntas 2026.12.16 is available (this is 2026.12.15) — auto-upgrade is paused here: 2026.12.16 failed to start twice. `gruntas upgrade` installs it and resumes auto-upgrade");
+        let blocked = AutoUpgrade { state: UpgradeState::Blocked, reason: Some("can't verify 2026.12.16.".into()), ..AutoUpgrade::default() };
+        assert_eq!(say(Some(blocked), RunMode::Service), "gruntas 2026.12.16 is available (this is 2026.12.15) — auto-upgrade is blocked here: can't verify 2026.12.16. Reinstall to resume it: curl -fsSL https://gruntas.com/install | bash");
+        for u in [None, Some(AutoUpgrade { state: UpgradeState::Off, ..AutoUpgrade::default() }), Some(AutoUpgrade { state: UpgradeState::Unsupported, reason: Some("npm".into()), ..AutoUpgrade::default() })] {
+            assert_eq!(say(u, RunMode::Service), "gruntas 2026.12.16 is available (this is 2026.12.15) — run `gruntas upgrade`");
+        }
+        let mut s = json!({ "latest": "2026.12.16", "marked": { "2026.12.16": true } });
+        let fix = newer(&s, "2026.12.15", now).unwrap();
+        assert_eq!(notice(&fix, "2026.12.15", Some((&on, w, RunMode::Service)), now, &utc), "gruntas 2026.12.16 is available with a security fix (this is 2026.12.15) — auto-upgrade installs it at its next check, restarting at the first idle moment");
+        s["marked"] = json!({});
+        assert!(!newer(&s, "2026.12.15", now).unwrap().security);
     }
 
     #[test]

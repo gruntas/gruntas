@@ -146,11 +146,13 @@ pub fn board(dir: &Path, device: &DeviceId) -> Board {
 
 /// One check of the board, `c` deciding: published when due, with its
 /// counts under `statistics_id`; and its sessions' records in the central
-/// store, `store` deciding. An error is `(code, message)`.
-pub fn tick(c: &mut Coalescer, store: Option<&mut super::status_store::Publisher>, dir: &Path, a: &Announcer, statistics_id: &str, load: &[status::LoadSample]) -> Result<(), (String, String)> {
+/// store, `store` deciding. The changes log takes the machine's
+/// auto-upgrade events from `upgrade` (R-AUP-18). An error is `(code,
+/// message)`.
+pub fn tick(c: &mut Coalescer, store: Option<&mut super::status_store::Publisher>, dir: &Path, a: &Announcer, statistics_id: &str, load: &[status::LoadSample], upgrade: Option<&super::god::changes::UpgradeSeen>) -> Result<(), (String, String)> {
     let mut b = board(dir, &a.device);
     b.load_history = load.to_vec();
-    c.changes.observe(dir, &b.tasks, jiff::Timestamp::now());
+    c.changes.observe_with(dir, &b.tasks, upgrade, jiff::Timestamp::now());
     let now = Instant::now();
     // Each session's record, on its own pace (central state D3); its
     // failures are the publisher's to say.
