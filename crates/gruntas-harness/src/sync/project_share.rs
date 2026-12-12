@@ -1203,7 +1203,9 @@ pub fn leave(me: &Me, device_key: &DeviceKey, ws: &str, origin: &str, lists: Opt
     if !p.reads {
         return Err(refused("not_a_reader", "you don't read this project"));
     }
-    prefs.left.entry(p.hex()).or_insert(w.list.head().seq);
+    // Each leave binds to its own head: one an admin overtook before this
+    // machine saw it must not end this one.
+    prefs.left.insert(p.hex(), w.list.head().seq);
     prefs.read.retain(|x| *x != p.hex());
     prefs.save(me.home).map_err(|e| refused("prefs_unsaved", e))?;
     if let Some(personal) = personal {
