@@ -3493,9 +3493,16 @@ mod wsrot {
         let to: Vec<_> = ravi.chain.devices().iter().map(|d| d.device).collect();
         let sealed = gruntas_client::workspace_key::seal_to_person_devices(&g2, &w.ws, &w.maya.devices[1].device.id(), &w.maya.devices[1].signing, &to).unwrap();
         w.maya.devices[1].api.put_workspace_key(&w.ws, 1, &ravi.user, &w.maya.devices[1].device.id().to_string(), &sealed).unwrap();
-        assert_eq!(generations(&ravi.workspace(&w.ws, 0)), vec![1, 2], "a generation-2 wrap labelled 1 still opens to 2");
-        // The next admin device online wraps him the newest too.
+        let g1 = w.maya.workspace(&w.ws, 0).ring[0].clone();
+        let sealed = gruntas_client::workspace_key::seal_to_person_devices(&g1, &w.ws, &w.maya.devices[1].device.id(), &w.maya.devices[1].signing, &to).unwrap();
+        w.maya.devices[1].api.put_workspace_key(&w.ws, 2, &ravi.user, &w.maya.devices[1].device.id().to_string(), &sealed).unwrap();
+        assert_eq!(generations(&ravi.workspace(&w.ws, 0)), vec![1, 2], "wraps the registry labels 1 and 2 the wrong way round still open to 2");
+        // The next admin device online wraps him the newest itself.
         online(&w, &w.maya, 0, T + 402);
+        let desk = w.maya.devices[0].device.id();
+        let wrap = ravi.devices[0].api.workspace_keys(&w.ws).unwrap().into_iter().find(|x| x.from == desk.to_string() && x.generation == 2).expect("the desk wrapped him generation 2");
+        let k = gruntas_client::workspace_key::open_from_admin(&wrap.sealed, &ravi.workspace(&w.ws, 0).list, &desk, &w.maya.devices[0].signing.public(), &ravi.devices[0].device).unwrap();
+        assert_eq!(k.generation(), 2);
         let rw = ravi.workspace(&w.ws, 0);
         assert_eq!(generations(&rw), vec![1, 2]);
         assert!(rw.find(WEB).is_some_and(|p| p.reads));
