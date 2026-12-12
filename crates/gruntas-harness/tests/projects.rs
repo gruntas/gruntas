@@ -2739,6 +2739,7 @@ mod pj11 {
     const NOTES: &str = "github.com/acme/notes";
     const NOTEBOOK: &str = "github.com/acme/notebook";
     const MOVED: &str = "github.com/acme/application";
+    const YESTERDAY: &str = "2026-12-11";
 
     /// One machine's status publisher writing its ledger from `days`.
     struct Ledger {
@@ -2890,10 +2891,14 @@ mod pj11 {
         let laptop = scopes(w, &w.maya, 1, T + 150);
         laptop.mirror(&session(&w.maya.devices[1], APP, "0190f3c2-0000-7000-8000-0000000000c1")).unwrap();
         // Its day, as the ledger writer copies it after writing the
-        // laptop's own: app's and web's activity here summed, nothing of
-        // another project's.
-        let days = [day(Some(APP), TODAY, 2, 20), day(Some(WEB), TODAY, 1, 5), day(Some(NOTES), TODAY, 9, 90)];
-        laptop.mirror_activity(&days, &[(WEB.into(), TODAY.into(), "2026-12-12T09:00:00Z".into())]).unwrap();
+        // laptop's own: app's and web's activity here summed and stamped
+        // with the newer of the two, nothing of another project's.
+        let days = [day(Some(APP), TODAY, 2, 20), day(Some(WEB), TODAY, 1, 5), day(Some(NOTES), TODAY, 9, 90), day(Some(APP), YESTERDAY, 4, 40)];
+        laptop.mirror_activity(&[(&days[0], "2026-12-12T08:00:00Z"), (&days[1], "2026-12-12T09:00:00Z"), (&days[2], "2026-12-12T10:00:00Z")]).unwrap();
+        // A later view sends the day from before it published, and leaves
+        // the one the store holds already as it is.
+        let later = scopes(w, &w.maya, 1, T + 160);
+        later.mirror_activity(&[(&days[0], "2026-12-12T11:00:00Z"), (&days[1], "2026-12-12T09:00:00Z"), (&days[3], "2026-12-11T09:00:00Z")]).unwrap();
         for i in 0..2 {
             let dw = w.dana.workspace(&w.ws, i);
             let v = ProjectStore::open(&w.dana.me(i), &dw, &project(&dw, WEB)).view().unwrap();
@@ -2901,8 +2906,10 @@ mod pj11 {
             let record = v.record.clone().unwrap();
             assert_eq!(record.repos.iter().map(|r| r.current()).collect::<Vec<_>>(), [APP, WEB]);
             assert_eq!(keys(&v), ["cache", "docs"]);
-            assert_eq!((v.status.len(), v.activity.len()), (1, 1));
-            assert_eq!(v.activity[0].part.activity, Activity { sessions: 2, turns: 3, active_minutes: 25 }, "one record for the project's day");
+            assert_eq!((v.status.len(), v.activity.len()), (1, 2));
+            let today = v.activity.iter().find(|d| d.part.day == TODAY).unwrap();
+            assert_eq!((today.part.activity, today.part.written_at.as_str()), (Activity { sessions: 2, turns: 3, active_minutes: 25 }, "2026-12-12T09:00:00Z"), "one record for the project's day");
+            assert!(v.activity.iter().any(|d| d.part.day == YESTERDAY && d.part.activity.turns == 4), "{:?}", v.activity);
             assert!(v.status[0].record.task.history.is_empty(), "never a transcript");
         }
     }
@@ -2964,7 +2971,7 @@ mod pj11 {
         assert_eq!(share::take_notices(home), [share::notice_line("app", NAME, 1)], "told once that her status here is visible");
         let v = maya_view(w);
         assert!(v.refused.is_empty(), "{:?}", v.refused);
-        assert_eq!((v.status.len(), keys(&v).len(), v.activity.len()), (2, 2, 1), "both people's lines, Maya's lists and day, all under the new key");
+        assert_eq!((v.status.len(), keys(&v).len(), v.activity.len()), (2, 2, 2), "both people's lines, Maya's lists and days, all under the new key");
         held
     }
 
@@ -3046,6 +3053,42 @@ mod pj11 {
         a_non_readers_hint_then_adoption(&w);
     }
 
+    /// The ledger writer's own pass, with the process's shared projects
+    /// installed as the daemon installs them: each day it writes reaches
+    /// the shared project's store as its activity part, and a changed day
+    /// replaces it. The install is the process's for good, so this runs
+    /// under nextest only, where each test is its own process (`make`'s
+    /// gates); under `cargo test` it would reach every other test.
+    #[test]
+    fn pj11_the_ledger_writer_copies_a_days_activity_to_its_shared_project() {
+        if std::env::var_os("NEXTEST").is_none() {
+            eprintln!("skipped: installs the process's shared projects, so nextest only");
+            return;
+        }
+        let w = world("pj11-ledger", "business");
+        let t = Target { origin: APP.into(), alias: "app".into(), name: "app".into(), also: Vec::new() };
+        // Shared now: the installed view opens at the clock's time, and
+        // holds a people list signed long before it stale.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let share::Shared::Shared { .. } = share::share(&w.maya.me(0), &w.maya.devices[0].device, &w.ws, NAME, &t, now).unwrap() else { panic!("an admin's share is made") };
+        let once = std::sync::Mutex::new(Some((w.maya.opener(&w.url, &w.ws, 1), w.maya.personal(&w.url, 1))));
+        share::install(Box::new(move || once.lock().unwrap().take().ok_or_else(|| "opened once".to_string())));
+        let mut laptop = Ledger::of(&w, &w.maya, 1);
+        let turns = |n: usize| {
+            let dw = w.dana.workspace(&w.ws, 0);
+            let v = ProjectStore::open(&w.dana.me(0), &dw, &project(&dw, APP)).view().unwrap();
+            assert!(v.refused.is_empty(), "{:?}", v.refused);
+            assert_eq!(v.activity.len(), n, "{:?}", v.activity);
+            v.activity.first().map(|d| (d.part.day.clone(), d.part.activity.turns))
+        };
+        laptop.publish(APP, 3);
+        assert_eq!(turns(1), Some((TODAY.into(), 3)));
+        laptop.publish(APP, 5);
+        assert_eq!(turns(1), Some((TODAY.into(), 5)));
+        laptop.publish(NOTES, 9);
+        assert_eq!(turns(1), Some((TODAY.into(), 5)), "another project's day stays out");
+    }
+
     /// A personal Project record, renamed on the desk (version 2), then
     /// rolled back — the stand-in serves version 1, un-renaming it — and
     /// forked: the laptop, which never saw version 2 (it can't tell),
@@ -3113,8 +3156,8 @@ mod pj11 {
         record.name = "Acme App".into();
         admin_store.put_record(&record).unwrap();
         let laptop = scopes(w, &w.maya, 1, T + 150);
-        laptop.mirror_activity(&[day(Some(APP), TODAY, 3, 30)], &[(APP.into(), TODAY.into(), "2026-12-12T09:00:00Z".into())]).unwrap();
-        laptop.mirror_activity(&[day(Some(APP), TODAY, 8, 80)], &[(APP.into(), TODAY.into(), "2026-12-12T10:00:00Z".into())]).unwrap();
+        laptop.mirror_activity(&[(&day(Some(APP), TODAY, 3, 30), "2026-12-12T09:00:00Z")]).unwrap();
+        laptop.mirror_activity(&[(&day(Some(APP), TODAY, 8, 80), "2026-12-12T10:00:00Z")]).unwrap();
         let dana_view = |i: usize| {
             let dw = w.dana.workspace(&w.ws, i);
             ProjectStore::open(&w.dana.me(i), &dw, &project(&dw, APP)).view().unwrap()

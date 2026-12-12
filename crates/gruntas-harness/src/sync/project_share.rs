@@ -765,6 +765,26 @@ impl ProjectStore {
         Err(refused("registry", "the record kept changing in the project's store — try again"))
     }
 
+    /// This machine's days held in the store, by day: what the ledger
+    /// writer's copy is measured against.
+    fn own_activity(&self) -> Result<BTreeMap<String, ledger::Activity>, Refused> {
+        let mut held = BTreeMap::new();
+        for r in self.snapshot()? {
+            if !matches!(r.kind, wire::Kind::Ledger) || r.sealed.is_empty() {
+                continue;
+            }
+            let Some(id) = RecordId::parse(&r.id) else { continue };
+            let stored = Stored { id, kind: Kind::Ledger, version: r.version, sealed: r.sealed };
+            if let Ok((rec, o)) = ledger::open_ledger_shared(&stored, None, &self.ids, &self.reader())
+                && o.signer == self.device
+                && id == self.ids.ledger(&self.device, &rec.project, &rec.day)
+            {
+                held.insert(rec.day, rec.activity);
+            }
+        }
+        Ok(held)
+    }
+
     /// The project's record, written over the one held.
     pub fn put_record(&self, record: &ProjectRecord) -> Result<(), Refused> {
         let project = record.project().ok_or_else(|| refused("invalid", "the project record's id is not one"))?;
@@ -1665,6 +1685,9 @@ pub struct Scoped {
     pub workspace_name: String,
     pub others: usize,
     home: PathBuf,
+    /// This machine's days held in the store, by day, as last read or
+    /// written (`Scopes::mirror_activity`); none until first read.
+    mirrored: Mutex<Option<BTreeMap<String, ledger::Activity>>>,
 }
 
 /// How a process opens what its shared projects need: blocking.
@@ -1779,7 +1802,7 @@ impl Scopes {
                 }
                 let alias = store.view().ok().and_then(|v| v.record).map_or_else(|| p.hex()[..8].to_owned(), |r| r.alias);
                 let others = w.readers(&p).len().saturating_sub(1);
-                Arc::new(Scoped { project: p, store, lists, alias, workspace_name: o.workspace_name.clone(), others, home: o.home.clone() })
+                Arc::new(Scoped { project: p, store, lists, alias, workspace_name: o.workspace_name.clone(), others, home: o.home.clone(), mirrored: Mutex::new(None) })
             })
             .collect();
         for s in &scoped {
@@ -1899,32 +1922,54 @@ impl Scopes {
     }
 
     /// The activity part of this machine's ledger copied to the shared
-    /// projects it publishes to (D27): for each day in `wrote` (an origin
-    /// as `ledger::Day` names it, the day, and when its record was
-    /// written), the day's activity in every repository of that project
-    /// here, summed from `days`, as one record per project and day. Never
-    /// the cost part. The first refusal is returned; the rest are tried.
-    pub fn mirror_activity(&self, days: &[super::ledger::Day], wrote: &[(String, String, String)]) -> Result<(), Refused> {
-        let mut due: BTreeMap<([u8; 32], String), (Arc<Scoped>, String)> = BTreeMap::new();
-        for (origin, day, at) in wrote {
-            let Some(s) = self.find(origin) else { continue };
-            let e = due.entry((s.project.id, day.clone())).or_insert_with(|| (s.clone(), String::new()));
-            if *at > e.1 {
-                e.1.clone_from(at);
+    /// projects it publishes to (D27). `days` are the ledger's live days
+    /// this machine recorded, each with when its record was written: per
+    /// project and day, the activity of every repository of that project
+    /// here, summed, as one record stamped with the newest of theirs.
+    /// Never the cost part. Written only where the store doesn't hold that
+    /// figure already, as this view last read or wrote it, so a copy that
+    /// failed goes again next time, and days from before a machine
+    /// published go too. The first refusal is returned; the rest are tried.
+    pub fn mirror_activity(&self, days: &[(&super::ledger::Day, &str)]) -> Result<(), Refused> {
+        type Copy = (Arc<Scoped>, String, ledger::Activity);
+        // By project and day: its project, the newest time, the sum.
+        let mut due: BTreeMap<([u8; 32], String), Copy> = BTreeMap::new();
+        for (d, at) in days {
+            let Some(s) = d.project.as_deref().and_then(|o| self.find(o)) else { continue };
+            let e = due.entry((s.project.id, d.day.clone())).or_insert_with(|| (s.clone(), String::new(), ledger::Activity::default()));
+            if *at > e.1.as_str() {
+                e.1 = (*at).to_owned();
             }
+            e.2.sessions = e.2.sessions.saturating_add(d.activity.sessions);
+            e.2.turns = e.2.turns.saturating_add(d.activity.turns);
+            e.2.active_minutes = e.2.active_minutes.saturating_add(d.activity.active_minutes);
         }
         let mut first = None;
-        for ((id, day), (s, at)) in due {
-            let mut sum = ledger::Activity::default();
-            for d in days.iter().filter(|d| d.day == day) {
-                if d.project.as_deref().and_then(|o| self.find(o)).is_some_and(|x| x.project.id == id) {
-                    sum.sessions = sum.sessions.saturating_add(d.activity.sessions);
-                    sum.turns = sum.turns.saturating_add(d.activity.turns);
-                    sum.active_minutes = sum.active_minutes.saturating_add(d.activity.active_minutes);
+        for ((id, day), (s, at, sum)) in due {
+            let mut held = s.mirrored.lock().unwrap_or_else(|e| e.into_inner());
+            if held.as_ref().is_some_and(|h| h.get(&day) == Some(&sum)) {
+                continue;
+            }
+            if held.is_none() {
+                match s.store.own_activity() {
+                    Ok(h) => *held = Some(h),
+                    Err(e) => {
+                        first.get_or_insert(e);
+                        continue;
+                    }
                 }
             }
-            if let Err(e) = s.store.put_activity(&id, &day, &at, sum) {
-                first.get_or_insert(e);
+            let h = held.get_or_insert_with(BTreeMap::new);
+            if h.get(&day) == Some(&sum) {
+                continue;
+            }
+            match s.store.put_activity(&id, &day, &at, sum) {
+                Ok(()) => {
+                    h.insert(day, sum);
+                }
+                Err(e) => {
+                    first.get_or_insert(e);
+                }
             }
         }
         first.map_or(Ok(()), Err)
@@ -2025,13 +2070,13 @@ pub fn withdraw_status(task: &Task) {
 
 /// The ledger's activity part copied to the shared projects this machine
 /// publishes to (`Scopes::mirror_activity`), after the ledger writer wrote
-/// `wrote`; best effort, said once.
-pub fn mirror_activity(days: &[super::ledger::Day], wrote: &[(String, String, String)]) {
-    if wrote.is_empty() {
+/// `days`; best effort, said once.
+pub fn mirror_activity(days: &[(&super::ledger::Day, &str)]) {
+    if !days.iter().any(|(d, _)| d.project.is_some()) {
         return;
     }
     let Some(scopes) = installed() else { return };
-    if let Err(e) = scopes.mirror_activity(days, wrote) {
+    if let Err(e) = scopes.mirror_activity(days) {
         static SAID: std::sync::Once = std::sync::Once::new();
         SAID.call_once(|| eprintln!("gruntas: a day's activity could not be published to the shared project ({e})"));
     }
