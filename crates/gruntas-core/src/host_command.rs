@@ -399,7 +399,8 @@ pub struct ChangesSince {
     pub changes: Vec<Change>,
 }
 
-/// One session's state transition or report.
+/// One session's state transition or report, one of a list's events, or
+/// one of the machine's own auto-upgrade events.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Change {
@@ -423,6 +424,52 @@ pub struct Change {
     /// (projects R-PRJ-16). Absent from an older daemon's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// For one of the machine's auto-upgrade events (auto-upgrade
+    /// R-AUP-18), what happened to its binaries; `session` is then
+    /// `MACHINE_SESSION`, and `summary` says it in words, which is what a
+    /// reader older than the event shows. Absent from an older daemon's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upgrade: Option<UpgradeChange>,
+}
+
+/// What a change's `session` holds for an event of the machine's own, not
+/// of a session: an auto-upgrade event (`Change::upgrade`).
+pub const MACHINE_SESSION: &str = "machine";
+
+/// One of the machine's auto-upgrade events in `changes` (R-AUP-18), from
+/// what the binary-state record says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UpgradeChange {
+    pub event: UpgradeEvent,
+    /// The release the event is about: the one staged, restarted onto,
+    /// rolled back from, or that blocked it.
+    pub version: String,
+    /// The version it ran before, for a restart or a rollback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// Why, for a rollback (the failure), a pause or a block (the error).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// What happened to the machine's binaries. One this build does not know
+/// reads as `other`, rather than refusing the whole answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum UpgradeEvent {
+    /// A release was verified and staged beside the live binaries.
+    Staged,
+    /// The daemon restarted onto a new version.
+    Restarted,
+    /// A new version failed its trial and the last confirmed came back.
+    RolledBack,
+    /// A second failure in a row paused auto-upgrade.
+    Paused,
+    /// A release this binary cannot verify blocked it.
+    Blocked,
+    #[serde(other)]
+    Other,
 }
 
 /// One of a list's events in `changes` (D13, R-CHG-1).

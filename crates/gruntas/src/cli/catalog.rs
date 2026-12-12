@@ -245,16 +245,21 @@ const CONFIG_ABOUT: &str = concat!(
     "assistant's answers and plan steps. `config set permissions off|deny|allow`\n",
     "sets whether a Claude Code permission prompt here waits up to 9 minutes for\n",
     "your phone, which may deny it, or with allow also allow it once with a second\n",
-    "Face ID. Each asks for a yes on a terminal, and refuses without one."
+    "Face ID. Each asks for a yes on a terminal, and refuses without one. `config\n",
+    "set autoUpgrade on|asap|off` sets whether this machine keeps itself current:\n",
+    "`on` (the default) takes a release once it is a day old, `asap` as soon as it\n",
+    "is out, and either takes a security fix at once. `config set autoUpgradeWindow\n",
+    "HH:MM-HH:MM` sets the local time the server restarts onto a new release in,\n",
+    "03:00-06:00 by default; it may cross midnight."
 );
 #[cfg(not(feature = "harness"))]
 const CONFIG_ABOUT: &str = "Pins a repository, or the machine, to a workspace: `gruntas help workspaces`.\n`config get <key>` prints one key's effective value and its source.";
 #[cfg(feature = "harness")]
-const CONFIG_GET_KEYS: &str = "workspace, defaultMode, rollover, steer, decide, assistant, remote or permissions";
+const CONFIG_GET_KEYS: &str = "workspace, defaultMode, rollover, steer, decide, assistant, remote, permissions, autoUpgrade or autoUpgradeWindow";
 #[cfg(not(feature = "harness"))]
 const CONFIG_GET_KEYS: &str = "workspace";
 #[cfg(feature = "harness")]
-const CONFIG_SET_KEYS: &str = "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide`, `assistant`, `remote` and `permissions`, which always write the global config";
+const CONFIG_SET_KEYS: &str = "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide`, `assistant`, `remote`, `permissions`, `autoUpgrade` and `autoUpgradeWindow`, which always write the global config";
 #[cfg(not(feature = "harness"))]
 const CONFIG_SET_KEYS: &str = "A configuration key, e.g. `workspace`";
 

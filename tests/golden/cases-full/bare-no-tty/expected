@@ -745,7 +745,7 @@ stdout:
           "args": [
             {
               "name": "key",
-              "summary": "workspace, defaultMode, rollover, steer, decide, assistant, remote or permissions",
+              "summary": "workspace, defaultMode, rollover, steer, decide, assistant, remote, permissions, autoUpgrade or autoUpgradeWindow",
               "required": true
             }
           ],
@@ -758,7 +758,7 @@ stdout:
           "args": [
             {
               "name": "key",
-              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide`, `assistant`, `remote` and `permissions`, which always write the global config",
+              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide`, `assistant`, `remote`, `permissions`, `autoUpgrade` and `autoUpgradeWindow`, which always write the global config",
               "required": true
             },
             {
@@ -4024,7 +4024,7 @@ tty:
           "args": [
             {
               "name": "key",
-              "summary": "workspace, defaultMode, rollover, steer, decide, assistant, remote or permissions",
+              "summary": "workspace, defaultMode, rollover, steer, decide, assistant, remote, permissions, autoUpgrade or autoUpgradeWindow",
               "required": true
             }
           ],
@@ -4037,7 +4037,7 @@ tty:
           "args": [
             {
               "name": "key",
-              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide`, `assistant`, `remote` and `permissions`, which always write the global config",
+              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide`, `assistant`, `remote`, `permissions`, `autoUpgrade` and `autoUpgradeWindow`, which always write the global config",
               "required": true
             },
             {

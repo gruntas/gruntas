@@ -123,7 +123,7 @@ mod tests {
     use crate::status::TaskState;
 
     fn change(at: &str, summary: &str) -> Change {
-        Change { session: "s1".into(), at: at.into(), state: Some(TaskState::Working), summary: (!summary.is_empty()).then(|| summary.to_string()), list: None, project: None }
+        Change { session: "s1".into(), at: at.into(), state: Some(TaskState::Working), summary: (!summary.is_empty()).then(|| summary.to_string()), list: None, project: None, upgrade: None }
     }
 
     /// D21: a segment per hour, in order; an hour too full for one split

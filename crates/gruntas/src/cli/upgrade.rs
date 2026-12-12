@@ -4,6 +4,8 @@
 //! npm install are told their own command rather than having files swapped
 //! under a manager that believes it owns them.
 
+#[cfg(all(feature = "harness", unix))]
+pub(crate) mod auto;
 mod sigstore;
 
 use super::{Ctx, VERSION};
@@ -22,21 +24,12 @@ const RELEASES_API: &str = "https://api.github.com/repos/gruntas/gruntas/release
 const DAY: i64 = 24 * 3600;
 const RELEASE_DOWNLOAD: &str = "https://github.com/gruntas/gruntas/releases/download";
 
-/// A release version: three numbers, none with a leading zero — a calendar
-/// version, `YYYY.M.N` (scripts/release_tag.sh), or a `0.x` one from before.
-/// `dev`, `0.9.0-12-gabc` and the golden stamp are source builds, and nothing
-/// here touches a build git owns.
-pub(crate) fn is_release(v: &str) -> bool {
-    let parts: Vec<&str> = v.split('.').collect();
-    parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && (p.len() == 1 || !p.starts_with('0')))
-}
+/// A release version, and which of two is older: auto-upgrade's, shared
+/// (`gruntas_api::autoupgrade::release`).
+pub(crate) use gruntas_api::autoupgrade::release::{is_release, version_less};
 
 fn numbers(v: &str) -> Vec<u64> {
     v.split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect()
-}
-
-pub(crate) fn version_less(a: &str, b: &str) -> bool {
-    is_release(a) && is_release(b) && numbers(a) < numbers(b)
 }
 
 /// How far behind `current` is. A calendar version's number promises

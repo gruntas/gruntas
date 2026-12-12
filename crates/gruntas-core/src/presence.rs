@@ -38,6 +38,8 @@ pub const MAX_CAPABILITIES: usize = 16;
 /// The most teammate spend rows (`Teammates::spend`): the largest bills
 /// are kept when there are more.
 pub const MAX_SPEND: usize = 32;
+/// The most bytes an auto-upgrade reason takes (`AutoUpgrade::reason`).
+pub const MAX_UPGRADE_REASON: usize = 256;
 /// The most bytes a record's JSON takes, before padding.
 pub const MAX_JSON: usize = 12 * 1024;
 /// The JSON is padded with spaces to a multiple of this before it is
@@ -117,6 +119,56 @@ pub struct Announcement {
     /// cannot read reads as none.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub teammates: Option<Teammates>,
+    /// Its auto-upgrade state, the release it has staged and when its
+    /// restart onto it is due (auto-upgrade R-AUP-17). None from a host
+    /// older than auto-upgrade, which a reader shows as nothing, never as
+    /// off; one this device cannot read reads as none.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub auto_upgrade: Option<AutoUpgrade>,
+}
+
+/// A machine's auto-upgrade as it announces it (`Announcement::auto_upgrade`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoUpgrade {
+    pub state: UpgradeState,
+    /// Why it is blocked (the error) or unsupported, in words. The host
+    /// trims it to `MAX_UPGRADE_REASON` bytes before it seals; a longer one
+    /// opened (a newer peer's) is read all the same, the record's own size
+    /// bound holding it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The release staged beside its binaries, waiting for a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged: Option<String>,
+    /// When the restart onto `staged` is due at the earliest, in
+    /// milliseconds since the Unix epoch: the window's start, or now for a
+    /// security fix or after three missed windows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restart_due_ms: Option<i64>,
+}
+
+/// What a machine's auto-upgrade is doing (R-AUP-17). One this build does
+/// not know reads as `other`, rather than refusing the record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UpgradeState {
+    /// It takes each release a day after it is out (`autoUpgrade on`).
+    #[default]
+    On,
+    /// It takes each release as soon as it is out.
+    Asap,
+    /// `autoUpgrade off`.
+    Off,
+    /// Two failed trials in a row: `gruntas upgrade` there resumes it.
+    Paused,
+    /// A release it cannot verify; `reason` says what failed.
+    Blocked,
+    /// An install auto-upgrade does not touch (npm, a source build, a
+    /// directory it does not own); `reason` says which.
+    Unsupported,
+    #[serde(other)]
+    Other,
 }
 
 /// A shared machine's offer to teammates, as it announces it
@@ -281,6 +333,7 @@ impl Announcement {
             assistant_record: 0,
             capabilities: Vec::new(),
             teammates: Some(offer),
+            auto_upgrade: None,
         })
     }
 
@@ -488,7 +541,8 @@ impl Announcement {
         });
         let repositories = self.repositories.iter().flat_map(|r| [r.directory.as_str(), r.origin.as_str()]);
         let teammates = self.teammates.iter().flat_map(|t| std::iter::once(t.owner.as_str()).chain(t.shareable.iter().map(String::as_str)).chain(t.clusters.iter().flat_map(|c| [c.workspace.as_str(), c.cluster.as_str()])).chain(t.spend.iter().flat_map(|s| [s.teammate.as_str(), s.name.as_str(), s.instance.as_str()])));
-        top.chain(instances).chain(self.directories.iter().map(String::as_str)).chain(self.sessions.iter().map(String::as_str)).chain(repositories).chain(self.capabilities.iter().map(String::as_str)).chain(teammates)
+        let upgrade = self.auto_upgrade.iter().flat_map(|u| u.reason.iter().chain(&u.staged)).map(String::as_str);
+        top.chain(instances).chain(self.directories.iter().map(String::as_str)).chain(self.sessions.iter().map(String::as_str)).chain(repositories).chain(self.capabilities.iter().map(String::as_str)).chain(teammates).chain(upgrade)
     }
 }
 
