@@ -18,10 +18,12 @@
 //! }
 //! ```
 //!
-//! Every field may be absent, at every level, and a field this build does
-//! not know, at every level, is kept as it was on every write: the binaries beside the record may be newer or
-//! older than whichever gruntas writes it next. A `path` is a file name in
-//! the record's own directory, never a path, and is refused otherwise.
+//! Every field may be absent, at every level, save a receipt's `by` and
+//! `version`; and a field or a name this build does not know, at every
+//! level, is kept as it was on every write: the binaries beside the record
+//! may be newer or older than whichever gruntas writes it next. A `path` is
+//! a file name in the record's own directory, never a path, and is refused
+//! otherwise, as is a kept file with no SHA-256.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -73,22 +75,24 @@ fn is_zero(n: &u32) -> bool {
     *n == 0
 }
 
-/// Who installed the binaries (D12).
+/// Who installed the binaries (D12). Unlike the record's other parts, a
+/// receipt that does not say who and what is no receipt: the record that
+/// holds one is refused, and auto-upgrade then acts on nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default)]
 pub struct Receipt {
     pub by: Installer,
     /// The version they installed.
     pub version: String,
     /// When, RFC 3339.
+    #[serde(default)]
     pub at: String,
     /// What a newer gruntas wrote here that this one does not know.
     #[serde(flatten)]
     pub rest: Map<String, Value>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
 pub enum Installer {
     /// scripts/install.sh.
     Installer,
@@ -99,10 +103,38 @@ pub enum Installer {
     /// A release binary found with no receipt in `~/.local/bin` or `~/bin`,
     /// adopted once (R-AUP-2).
     Adopted,
-    /// One a newer gruntas names, or none named.
-    #[default]
-    #[serde(other)]
-    Other,
+    /// One a newer gruntas names, kept as it was written.
+    Other(String),
+}
+
+impl Default for Installer {
+    fn default() -> Installer {
+        Installer::Other(String::new())
+    }
+}
+
+impl From<String> for Installer {
+    fn from(s: String) -> Installer {
+        match s.as_str() {
+            "installer" => Installer::Installer,
+            "machinesAdd" => Installer::MachinesAdd,
+            "upgrade" => Installer::Upgrade,
+            "adopted" => Installer::Adopted,
+            _ => Installer::Other(s),
+        }
+    }
+}
+
+impl From<Installer> for String {
+    fn from(i: Installer) -> String {
+        match i {
+            Installer::Installer => "installer".into(),
+            Installer::MachinesAdd => "machinesAdd".into(),
+            Installer::Upgrade => "upgrade".into(),
+            Installer::Adopted => "adopted".into(),
+            Installer::Other(s) => s,
+        }
+    }
 }
 
 /// One version's binaries (and plugin bundles) kept beside the live ones.
@@ -171,18 +203,42 @@ pub struct Halt {
     pub rest: Map<String, Value>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
 pub enum HaltKind {
     /// Two failed trials in a row (R-AUP-14): `gruntas upgrade` resumes it.
     Paused,
     /// A release this binary cannot verify (R-AUP-7).
     Blocked,
-    /// One a newer gruntas names, or none named: held as a halt all the
-    /// same.
-    #[default]
-    #[serde(other)]
-    Other,
+    /// One a newer gruntas names, or none named, kept as it was written:
+    /// held as a halt all the same.
+    Other(String),
+}
+
+impl Default for HaltKind {
+    fn default() -> HaltKind {
+        HaltKind::Other(String::new())
+    }
+}
+
+impl From<String> for HaltKind {
+    fn from(s: String) -> HaltKind {
+        match s.as_str() {
+            "paused" => HaltKind::Paused,
+            "blocked" => HaltKind::Blocked,
+            _ => HaltKind::Other(s),
+        }
+    }
+}
+
+impl From<HaltKind> for String {
+    fn from(k: HaltKind) -> String {
+        match k {
+            HaltKind::Paused => "paused".into(),
+            HaltKind::Blocked => "blocked".into(),
+            HaltKind::Other(s) => s,
+        }
+    }
 }
 
 impl BinaryState {
@@ -191,12 +247,16 @@ impl BinaryState {
         dir.join(FILE)
     }
 
-    /// Every kept file's name is a plain, dot-prefixed file name.
+    /// Every kept file's name is a plain, dot-prefixed file name, and its
+    /// SHA-256 is one: what it is checked against before it runs.
     fn check(&self) -> Result<(), String> {
         let kept = [&self.staged, &self.confirmed].into_iter().flatten().flat_map(|b| b.files.iter().chain(&b.plugins));
         for k in kept {
             if !plain(&k.path) || !k.path.starts_with('.') || !plain(&k.name) {
                 return Err(format!("{FILE} names {:?} for {:?}, which is not a dot-prefixed file name beside the binaries", k.path, k.name));
+            }
+            if k.sha256.len() != 64 || !k.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+                return Err(format!("{FILE} gives {:?} no SHA-256 to check it against", k.path));
             }
         }
         Ok(())
@@ -350,9 +410,9 @@ mod tests {
     #[test]
     fn r_aup_20_a_newer_gruntas_fields_are_kept_and_its_names_read() {
         let dir = scratch("newer");
-        std::fs::write(dir.join(FILE), json!({"failures": 2, "canary": {"x": 1}, "receipt": {"by": "brew", "version": "1.2.3", "at": "t"}, "halt": {"kind": "frozen", "reason": "r", "at": "t"}, "staged": {"version": "1.2.4", "signer": "s", "files": [{"name": "gruntas", "path": ".g", "sha256": "ab", "mode": 493}]}, "trial": {"version": "1.2.4"}}).to_string()).unwrap();
+        std::fs::write(dir.join(FILE), json!({"failures": 2, "canary": {"x": 1}, "receipt": {"by": "brew", "version": "1.2.3", "at": "t"}, "halt": {"kind": "frozen", "reason": "r", "at": "t"}, "staged": {"version": "1.2.4", "signer": "s", "files": [{"name": "gruntas", "path": ".g", "sha256": "abababababababababababababababababababababababababababababababab", "mode": 493}]}, "trial": {"version": "1.2.4"}}).to_string()).unwrap();
         let s = read(&dir).unwrap();
-        assert_eq!((s.failures, s.receipt.as_ref().unwrap().by, s.halt.as_ref().unwrap().kind), (2, Installer::Other, HaltKind::Other));
+        assert_eq!((s.failures, &s.receipt.as_ref().unwrap().by, &s.halt.as_ref().unwrap().kind), (2, &Installer::Other("brew".into()), &HaltKind::Other("frozen".into())));
         modify(&dir, |s| {
             s.failures = 0;
             ((), true)
@@ -363,6 +423,7 @@ mod tests {
         assert!(on_disk.get("failures").is_none());
         assert_eq!((&on_disk["staged"]["signer"], &on_disk["staged"]["files"][0]["mode"]), (&json!("s"), &json!(493)), "nor does one inside a part it knows");
         assert_eq!(on_disk["trial"]["version"], "1.2.4", "a part missing what it would hold still reads");
+        assert_eq!((&on_disk["receipt"]["by"], &on_disk["halt"]["kind"]), (&json!("brew"), &json!("frozen")), "a name it does not know is written back as it was");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -375,6 +436,12 @@ mod tests {
         assert!(read(&dir).unwrap_err().contains("not a dot-prefixed file name"));
         std::fs::write(dir.join(FILE), json!({"staged": {"version": "1.2.3", "files": [{"name": "gruntas", "path": "gruntas", "sha256": ""}]}}).to_string()).unwrap();
         assert!(read(&dir).is_err(), "a staged file must not be the live one");
+        std::fs::write(dir.join(FILE), json!({"staged": {"version": "1.2.3", "files": [{"name": "gruntas", "path": ".gruntas.staged-1"}]}}).to_string()).unwrap();
+        assert!(read(&dir).unwrap_err().contains("no SHA-256"), "a kept file is checked against its hash");
+        for receipt in [json!({}), json!({"by": "installer"}), json!({"version": "1.2.3"})] {
+            std::fs::write(dir.join(FILE), json!({ "receipt": receipt }).to_string()).unwrap();
+            assert!(read(&dir).is_err(), "{receipt} is no receipt");
+        }
         let mut bad = sample();
         bad.staged.as_mut().unwrap().files[0].path = "/tmp/x".into();
         assert!(lock(&dir).unwrap().write(&bad).is_err());
