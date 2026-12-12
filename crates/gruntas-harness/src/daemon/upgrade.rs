@@ -14,10 +14,15 @@
 //!   and the daemon back on the new binary by its mode (`RunMode`,
 //!   R-AUP-10, R-AUP-11); a code it answers is the process's exit code.
 //! - `begin_trial` (AU07): called as the daemon process starts, before it
-//!   binds its socket: a version's first start is watched (R-AUP-12).
+//!   binds its socket: a version's first start is watched (R-AUP-12), by
+//!   the watcher in `trial`, which also rolls a failed one back (R-AUP-13,
+//!   R-AUP-14). The restart step records the trial of the version it swaps
+//!   in itself (`trial::begin`), before the daemon comes back.
 //! - `mark_deliberate_exit` (AU07): called on every way out of the serve
 //!   loop, an idle exit, `server stop`, a handover, a signal and a restart,
 //!   so the watcher takes none of them for a failure (R-AUP-12).
+
+pub mod trial;
 
 use gruntas_api::autoupgrade::seams::Seams;
 use std::path::PathBuf;
@@ -147,15 +152,40 @@ pub fn restart(opts: &Options, mode: RunMode, ended: &Ending) -> Result<Option<i
     Ok(None)
 }
 
-/// AU07 fills this: as the daemon process starts, a version's first start
-/// is put on trial and its watcher started (R-AUP-12, R-AUP-13).
-pub fn begin_trial(opts: &Options) {
-    let _ = opts;
+/// As the daemon process starts, running in `mode` (`trial::mode_here`):
+/// its version's first start put on trial and the watcher started, unless
+/// it is the last confirmed version or a watcher watches it already
+/// (R-AUP-12, R-AUP-13). Whatever the trial cannot do is said in the log;
+/// the daemon starts all the same.
+pub fn begin_trial(opts: &Options, mode: RunMode) {
+    let start = trial::Start { version: opts.seams.version.clone(), mode, daemon: Some(std::process::id()), start: false };
+    match trial::begin(opts, &start, &gruntas_api::home::process_env) {
+        Ok(trial::Begun::Watching(at)) => eprintln!("auto-upgrade: {} is on trial from {at}: it is confirmed after 5 minutes, or rolled back", start.version),
+        Ok(_) => {}
+        Err(e) => eprintln!("auto-upgrade: {e}"),
+    }
 }
 
-/// AU07 fills this: the deliberate-exit mark, written to the binary-state
-/// record before the daemon exits however it `ended` (R-AUP-12). Blocking:
-/// on the way out, with nobody left to serve.
+/// The deliberate-exit mark, written to the binary-state record before the
+/// daemon exits, however it `ended` (each way is deliberate), when its
+/// version is on trial for its home (R-AUP-12). Another home's trial of the
+/// same binaries is that home's daemon's to end. Blocking: on the way out,
+/// with nobody left to serve.
 pub fn mark_deliberate_exit(opts: &Options, ended: &Ending) {
-    let _ = (opts, ended);
+    let _ = ended;
+    let Some(dir) = opts.exe.parent() else { return };
+    if opts.supported.is_err() || !gruntas_api::autoupgrade::state::BinaryState::path(dir).exists() {
+        return;
+    }
+    let (home, me, now) = (opts.home.display().to_string(), std::process::id(), opts.seams.clock.now());
+    let marked = gruntas_api::autoupgrade::state::modify(dir, |s| match s.trial.as_mut() {
+        Some(t) if t.version == opts.seams.version && t.home == home && t.daemon.is_none_or(|d| d == me) && t.deliberate_exit.is_none() => {
+            t.deliberate_exit = Some(now.to_string());
+            ((), true)
+        }
+        _ => ((), false),
+    });
+    if let Err(e) = marked {
+        eprintln!("auto-upgrade: the deliberate-exit mark could not be written: {e}");
+    }
 }

@@ -1580,6 +1580,29 @@ stdout:
           "hidden": true
         },
         {
+          "name": "trial",
+          "usage": "gruntas host trial <dir> <started> [start]",
+          "summary": "Watch a new version's first start (auto-upgrade)",
+          "args": [
+            {
+              "name": "dir",
+              "summary": "The directory of the binaries on trial",
+              "required": true
+            },
+            {
+              "name": "started",
+              "summary": "When the trial started, as the record says",
+              "required": true
+            },
+            {
+              "name": "start",
+              "summary": "`start`: start the daemon first",
+              "required": false
+            }
+          ],
+          "hidden": true
+        },
+        {
           "name": "enable",
           "usage": "gruntas host enable",
           "summary": "The same as gruntas server install",
@@ -4856,6 +4879,29 @@ tty:
           "name": "serve",
           "usage": "gruntas host serve",
           "summary": "The same as gruntas server run",
+          "hidden": true
+        },
+        {
+          "name": "trial",
+          "usage": "gruntas host trial <dir> <started> [start]",
+          "summary": "Watch a new version's first start (auto-upgrade)",
+          "args": [
+            {
+              "name": "dir",
+              "summary": "The directory of the binaries on trial",
+              "required": true
+            },
+            {
+              "name": "started",
+              "summary": "When the trial started, as the record says",
+              "required": true
+            },
+            {
+              "name": "start",
+              "summary": "`start`: start the daemon first",
+              "required": false
+            }
+          ],
           "hidden": true
         },
         {
