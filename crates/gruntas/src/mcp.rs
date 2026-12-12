@@ -279,6 +279,9 @@ impl Server<'_> {
     fn call(&self, params: Option<&Value>, notify: &mut dyn FnMut(Value)) -> Result<Value, Value> {
         let name = params.and_then(|p| p.get("name")).and_then(Value::as_str).ok_or_else(|| rpc_error(-32602, "tools/call needs a name and arguments"))?;
         let args = params.and_then(|p| p.get("arguments")).cloned().unwrap_or(Value::Null);
+        // Only gruntas_collect waits long enough to say how it goes.
+        #[cfg(not(all(feature = "harness", unix)))]
+        let _ = notify;
         let outcome = match name {
             "gruntas_push" => self.push(&args),
             "gruntas_list_artifacts" => self.list_artifacts(&args),
@@ -963,6 +966,8 @@ mod delegation {
         };
         let progress = waiting(most, PROGRESS_EVERY, |slice| placer.wait(&h, slice), tick).map_err(|f| match f {
             Failure::Unknown(_) => unknown(),
+            // Picked here, so the failure says which task it was.
+            f if picked => fail("task_failed", format!("Task {} (the newest you delegated that had not finished): {f}", h.id)),
             f => fail("task_failed", f.to_string()),
         })?;
         // Whose machine it ran on (R-CLU-21): "you", or the teammate's name.
