@@ -21,6 +21,19 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **`gruntas doctor` shows where the gruntas plugin stands in every
+  Claude Code and Codex config home, and the command that fixes each.**
+  A session counts toward your fleet only when its agent has the plugin,
+  so doctor now lists each account's home (the default `~/.claude` and
+  `~/.codex`, and every connected account's) with the plugin, its MCP
+  server and its hooks as `current`, `outdated`, `missing`, `untrusted`
+  (Codex hasn't trusted the hooks in `/hooks`) or `foreign` (something
+  else sits where the plugin goes). Each row that needs fixing ends with
+  the command for that home, such as
+  `CLAUDE_CONFIG_DIR=… claude plugin install gruntas@gruntas`, and doctor
+  exits non-zero until every row is current; `--json` carries the same
+  rows. It reads the agents' own files, so no `claude` or `codex` is run.
+
 - **Every repo you work in resolves to one project, however you cloned
   it.** `git@github-work:trip1/gruntas` (an ssh Host alias),
   `https://github.com/Trip1/Gruntas.git`,

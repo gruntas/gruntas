@@ -32,6 +32,8 @@ mod first_run;
 mod setup;
 #[cfg(feature = "harness")]
 mod plugins;
+#[cfg(feature = "harness")]
+mod plugin_state;
 #[cfg(all(feature = "harness", unix))]
 mod delegate;
 #[cfg(all(feature = "harness", unix))]
