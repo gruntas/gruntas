@@ -1300,3 +1300,208 @@ fn r_srv_1_server_status_reads_a_live_daemons_mode_and_announcement() {
     let (code, v) = read(&p.homes[a], &["server", "status", "--check", "--json"]);
     assert_eq!((code, v["error"]["error"].as_str(), v["error"]["details"]["state"].as_str()), (Some(4), Some("server_limited"), Some("limited")), "{v}");
 }
+
+// ---- PJ05 (projects D18, R-PRJ-16, R-PRJ-17): the project you're in ----
+//
+// Three of PJ05's acceptance tests, moved here from
+// crates/gruntas-harness/tests/projects.rs: `gruntas status`, `gruntas
+// project activity` and the god tools need a synced home and every
+// machine's boards, which `Person` sets up. The goldens (lists, the page)
+// are tests/golden/cases-full/projects-defaults.
+
+/// The line a view defaulted to its project starts with.
+const APP_HEADER: &str = "app (github.com/acme/app) · --all for every project";
+
+/// A git repository at `dir` with `origin` its origin.
+fn repo_at(dir: &std::path::Path, origin: &str) -> std::path::PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    for args in [&["init", "-q"][..], &["remote", "add", "origin", origin]] {
+        assert!(std::process::Command::new("git").args(args).current_dir(dir).env("HOME", dir).status().unwrap().success());
+    }
+    dir.to_path_buf()
+}
+
+/// `gruntas <args>` on machine `i`, run in `cwd`: its exit code, stdout
+/// and stderr.
+fn run_in(p: &Person, i: usize, args: &[&str], cwd: &std::path::Path) -> (i32, String, String) {
+    let o = p.homes[i].command(args).current_dir(cwd).stdin(std::process::Stdio::null()).output().unwrap();
+    (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+}
+
+#[test]
+fn pj05_inside_a_repo_status_and_lists_show_only_that_project_with_the_hint_and_all_or_outside_a_repo_show_everything() {
+    let mut p = Person::new("pj05-views");
+    let (laptop, server, desk) = (p.machine("laptop"), p.machine("server"), p.machine("desk"));
+    let mut boards = two_machines().into_iter();
+    put_board(&p, laptop, boards.next().unwrap(), 60);
+    put_board(&p, server, boards.next().unwrap(), 60);
+    let app = repo_at(&p.homes[desk].home.join("code/app"), "git@github.com:acme/app.git");
+    // desk's own lists, one on each project.
+    let at = "2026-12-01T00:00:00Z";
+    let list = |project: &str, key: &str| serde_json::json!({"project": project, "key": key, "title": key, "state": "working", "holder": {"session": "s1", "since": at}, "tasks": [{"id": "t1", "title": "one", "state": "done"}], "createdAt": at, "updatedAt": at});
+    let lists = serde_json::json!({"lists": [list("github.com/acme/app", "app-train"), list("github.com/acme/site", "site-train")], "decisions": []});
+    std::fs::write(p.homes[desk].dir().join("lists.json"), lists.to_string()).unwrap();
+
+    let app_tree = "\
+github.com/acme/app
+  laptop  SERVING
+    p1  working  SERVING  quiet 1m  splitting the train
+      c1  input-required  SERVING  quiet 10m  waiting on a permission
+  server  SERVING
+    s1  canceled  NOT_SERVING  quiet 29m  fixing CI
+";
+    let site_tree = "\
+github.com/acme/site
+  laptop  SERVING
+    o1  completed  SERVING  quiet 1h  shipped
+";
+    let said = "laptop needs updating to show here live\nserver needs updating to show here live\n";
+    // Inside the repository: its project alone, headed by it and the hint.
+    let (code, out, err) = run_in(&p, desk, &["status", "--format", "human"], &app);
+    assert_eq!((code, out.as_str()), (0, format!("{APP_HEADER}\n{app_tree}{said}").as_str()), "{err}");
+    // In a directory under it too, and its JSON names the project.
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    let (code, out, err) = run_in(&p, desk, &["status", "--json"], &app.join("src"));
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}{err}"));
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(v["data"]["projects"].as_array().unwrap().iter().map(|p| p["project"].as_str().unwrap()).collect::<Vec<_>>(), ["github.com/acme/app"]);
+    assert_eq!((v["data"]["defaulted"]["alias"].as_str(), v["data"]["defaulted"]["origin"].as_str(), v["data"]["defaulted"]["hint"].as_str()), (Some("app"), Some("github.com/acme/app"), Some("--all for every project")), "{v}");
+    // --all, and outside any repository: every project, no header.
+    let everything = format!("{app_tree}{site_tree}{said}");
+    let (code, out, err) = run_in(&p, desk, &["status", "--all", "--format", "human"], &app);
+    assert_eq!((code, out.as_str()), (0, everything.as_str()), "{err}");
+    let (code, out, err) = run(&p, desk, &["status", "--format", "human"]);
+    assert_eq!((code, out.as_str()), (0, everything.as_str()), "{err}");
+    let (_, out, _) = run(&p, desk, &["status", "--json"]);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&out).unwrap()["data"]["defaulted"], serde_json::Value::Null);
+    // Another project named inside the repository is that one's, unheaded.
+    let (code, out, err) = run_in(&p, desk, &["status", "site", "--format", "human"], &app);
+    assert_eq!((code, out.as_str()), (0, format!("{site_tree}{said}").as_str()), "{err}");
+    let (code, _, err) = run_in(&p, desk, &["status", "site", "--all"], &app);
+    assert!(code != 0 && err.contains("a project or --all, not both"), "{err}");
+
+    // `gruntas lists` the same way.
+    let (code, out, err) = run_in(&p, desk, &["lists", "--format", "human"], &app);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.lines().next(), Some(APP_HEADER), "{out}");
+    assert!(out.contains("app-train") && !out.contains("site-train"), "only the repo's project: {out}");
+    let (code, out, err) = run_in(&p, desk, &["lists", "-", "app-train", "--format", "human"], &app);
+    assert!(code == 0 && out.starts_with(APP_HEADER) && out.contains("tasks 1–1 of 1:"), "- is no project named, so the repo's: {out}{err}");
+    for (args, cwd) in [(&["lists", "--all", "--format", "human"][..], app.as_path()), (&["lists", "--format", "human"][..], p.homes[desk].home.as_path())] {
+        let (code, out, err) = run_in(&p, desk, args, cwd);
+        assert_eq!(code, 0, "{err}");
+        assert!(!out.contains("--all for every project") && out.contains("app-train") && out.contains("site-train"), "{args:?}: every project: {out}");
+    }
+}
+
+/// Machines a and b serving on one stand-in, each reading the other: a
+/// works in two projects (app and site, a session in each, a list on
+/// site), b in app alone (one session, the only one registered there, and
+/// a list). Once b reads every session's change from a's change log: the
+/// person, b's checkout of app, and the three sessions' ids (a's app, a's
+/// site, b's app).
+fn pj05_two_projects(name: &str) -> (Person, std::path::PathBuf) {
+    let mut p = Person::new(name);
+    let (a, b) = (p.machine("a"), p.machine("b"));
+    for i in [a, b] {
+        p.homes[i].serve();
+    }
+    p.board_of(b, a, |_| true);
+    p.board_of(a, b, |_| true);
+    let a_app = repo_at(&p.homes[a].home.join("app"), "https://github.com/acme/app.git");
+    let a_site = repo_at(&p.homes[a].home.join("site"), "https://github.com/acme/site.git");
+    let b_app = repo_at(&p.homes[b].home.join("code/app"), "git@github.com:acme/app.git");
+    // a's site session alone, as it makes its list; then its app session.
+    p.homes[a].session(A_SITE, &a_site, true, false);
+    ok(&p.homes[a].tool("gruntas_list", serde_json::json!({ "key": "site-train", "title": "Site" })));
+    p.homes[a].session(A_APP, &a_app, true, false);
+    p.homes[b].session(B_APP, &b_app, true, false);
+    ok(&p.homes[b].tool("gruntas_list", serde_json::json!({ "key": "app-train", "title": "App" })));
+    // Until b reads all three sessions' changes and both lists.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let (_, out, err) = run_in(&p, b, &["project", "activity", "--all", "--json"], &b_app);
+        let lists = p.homes[b].tool("gruntas_lists", serde_json::json!({ "all": true })).to_string();
+        if [A_APP, A_SITE, B_APP].iter().all(|s| out.contains(s)) && lists.contains("site-train") && lists.contains("app-train") {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "b never read every change and list: {out}{err}\n{lists}\n{}", p.homes[a].logs());
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    (p, b_app)
+}
+
+const A_APP: &str = "01a0ec7b-0000-7000-8000-0000000005a1";
+const A_SITE: &str = "01a0ec7b-0000-7000-8000-0000000005a2";
+const B_APP: &str = "01a0ec7b-0000-7000-8000-0000000005b1";
+
+/// The sessions whose changes `v` (gruntas_changes' or `project activity
+/// --json`'s data) holds, sorted, each once.
+fn changed(v: &serde_json::Value) -> Vec<String> {
+    let mut s: Vec<String> = v["machines"].as_array().into_iter().flatten().flat_map(|m| m["changes"].as_array().into_iter().flatten().filter_map(|c| c["session"].as_str().map(String::from))).collect();
+    s.sort();
+    s.dedup();
+    s
+}
+
+#[test]
+fn pj05_gruntas_lists_from_a_session_in_a_repo_defaults_to_its_project_and_gruntas_status_and_gruntas_changes_do_not() {
+    let (p, _) = pj05_two_projects("pj05-tools");
+    let b = &p.homes[B];
+    // gruntas_lists: the calling session's project, headed by it.
+    let r = b.tool("gruntas_lists", serde_json::json!({}));
+    let text = r["content"][0]["text"].as_str().unwrap();
+    assert_eq!(text.lines().next(), Some(APP_HEADER), "{text}");
+    let read = ok(&r);
+    assert_eq!(read["defaulted"]["origin"], "github.com/acme/app", "{read}");
+    assert!(read.to_string().contains("app-train") && !read.to_string().contains("site-train"), "{read}");
+    let every = ok(&b.tool("gruntas_lists", serde_json::json!({ "all": true })));
+    assert!(every.to_string().contains("site-train") && every["defaulted"].is_null(), "all: every project's: {every}");
+    let named = ok(&b.tool("gruntas_lists", serde_json::json!({ "project": "site" })));
+    assert!(named.to_string().contains("site-train") && !named.to_string().contains("app-train") && named["defaulted"].is_null(), "{named}");
+    // gruntas_projects too: the project's page.
+    let page = ok(&b.tool("gruntas_projects", serde_json::json!({})));
+    assert_eq!((page["alias"].as_str(), page["defaulted"]["alias"].as_str()), (Some("app"), Some("app")), "{page}");
+    let overview = ok(&b.tool("gruntas_projects", serde_json::json!({ "all": true })));
+    assert!(overview["projects"].as_array().is_some_and(|p| p.len() >= 2), "{overview}");
+    // The god tools keep every project.
+    let status = ok(&b.tool("gruntas_status", serde_json::json!({})));
+    let projects: std::collections::BTreeSet<&str> = status["rows"].as_array().unwrap().iter().filter_map(|r| r["project"].as_str()).collect();
+    assert!(projects.contains("github.com/acme/app") && projects.contains("github.com/acme/site"), "{status}");
+    let since = (jiff::Timestamp::now() - jiff::SignedDuration::from_hours(1)).to_string();
+    let changes = ok(&b.tool("gruntas_changes", serde_json::json!({ "since": since })));
+    assert_eq!(changed(&changes), [A_APP, A_SITE, B_APP], "{changes}");
+}
+
+#[test]
+fn pj05_project_activity_since_1d_prints_that_projects_changes_only_and_gruntas_changes_project_filters_alike() {
+    let (p, b_app) = pj05_two_projects("pj05-activity");
+    // In b's checkout of app: app's changes, on both machines, not site's.
+    let (code, out, err) = run_in(&p, B, &["project", "activity", "--since", "1d", "--format", "human"], &b_app);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.lines().next(), Some(APP_HEADER), "{out}");
+    assert!(out.contains(A_APP) && out.contains(B_APP) && !out.contains(A_SITE), "{out}");
+    assert!(out.lines().any(|l| l.starts_with("a: since ")) && out.lines().any(|l| l.starts_with("b: since ")), "each machine's: {out}");
+    assert!(!out.contains("since: "), "the agents' next since is not a person's: {out}");
+    let (code, out, err) = run_in(&p, B, &["project", "activity", "--since", "1d", "--json"], &b_app);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}{err}"));
+    assert_eq!(code, 0);
+    assert_eq!(changed(&v["data"]), [A_APP, B_APP], "{v}");
+    assert_eq!(v["data"]["project"]["origin"], "github.com/acme/app", "{v}");
+    // Named, from anywhere: that project's.
+    let (_, out, _) = run(&p, B, &["project", "activity", "site", "--since", "1d", "--json"]);
+    assert_eq!(changed(&serde_json::from_str::<serde_json::Value>(&out).unwrap()["data"]), [A_SITE], "{out}");
+    // Since later than every change: none.
+    let (_, out, _) = run_in(&p, B, &["project", "activity", "--since", &jiff::Timestamp::now().to_string(), "--json"], &b_app);
+    assert_eq!(changed(&serde_json::from_str::<serde_json::Value>(&out).unwrap()["data"]), Vec::<String>::new(), "{out}");
+    let (code, _, err) = run_in(&p, B, &["project", "activity", "--since", "yesterday"], &b_app);
+    assert!(code != 0 && err.contains("bad_since"), "{err}");
+    // gruntas_changes {project} filters the same way.
+    let since = (jiff::Timestamp::now() - jiff::SignedDuration::from_hours(24)).to_string();
+    for (project, want) in [("app", &[A_APP, B_APP][..]), ("github.com/acme/site", &[A_SITE][..])] {
+        let c = ok(&p.homes[B].tool("gruntas_changes", serde_json::json!({ "since": since, "project": project })));
+        assert_eq!(changed(&c), want, "{project}: {c}");
+    }
+    let r = p.homes[B].tool("gruntas_changes", serde_json::json!({ "since": since, "project": "nothing-like-it" }));
+    assert!(refused(&r).1.contains("No project \"nothing-like-it\""), "{r}");
+}

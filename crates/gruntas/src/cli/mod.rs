@@ -199,7 +199,7 @@ pub use god::{this_device, this_machine};
 #[cfg(all(feature = "harness", unix))]
 pub(crate) use synced::store_lists;
 #[cfg(all(feature = "harness", unix))]
-pub(crate) use project::{named, say_notices};
+pub(crate) use project::{default_header, default_in, default_json, named, say_notices};
 #[cfg(all(feature = "harness", unix))]
 pub(crate) use projects::tool as projects_tool;
 
@@ -618,6 +618,8 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["project", "alias", ..] => project::alias(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["project", "name", ..] => project::name(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "activity", ..] => projects::activity(ctx, rest(2)),
         // The page, by any project name D10 takes: after every verb's arm.
         #[cfg(all(feature = "harness", unix))]
         ["project", ..] => projects::project(ctx, rest(1)),
@@ -890,11 +892,14 @@ fn filter_has_something_to_read(filtering: bool, f: &Flags, p: &[String]) -> Res
     ))
 }
 
-/// Who takes `--all`: `help` (handled before this check), and `sessions` in
-/// the builds that have it.
-#[cfg(feature = "sessions")]
+/// Who takes `--all`: `help` (handled before this check), `sessions` in
+/// the builds that have it, and in the agent's build the views a repository
+/// defaults to its project (projects D18).
+#[cfg(all(feature = "harness", unix))]
+const ALL_OWNERS: &str = "`gruntas sessions`, `gruntas status`, `gruntas lists`, `gruntas project`, `gruntas project activity` and `gruntas help`";
+#[cfg(all(feature = "sessions", not(all(feature = "harness", unix))))]
 const ALL_OWNERS: &str = "`gruntas sessions` and `gruntas help`";
-#[cfg(not(feature = "sessions"))]
+#[cfg(not(any(feature = "sessions", all(feature = "harness", unix))))]
 const ALL_OWNERS: &str = "`gruntas help`";
 
 /// Who takes `--harness`: `sessions`, which filters by it, and in the
@@ -930,13 +935,17 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
         words.starts_with(&["sessions", "rebuild"]),
         words.starts_with(&["sessions", "sync"]),
     );
+    // The views a repository defaults to its project (projects D18):
+    // `project` alone or with a project, not one of its verbs.
+    let project_view = matches!(words.as_slice(), ["status" | "agents" | "lists", ..] | ["project"] | ["project", "activity", ..]);
     let owners = [
         ("dry-run", DRY_RUN_OWNERS, import || (cfg!(feature = "harness") && words.first() == Some(&"setup"))),
         ("file", "`gruntas verify`", words.first() == Some(&"verify")),
         ("from", "`gruntas sessions import`, `gruntas sessions restore`, `gruntas worktrees add` and `gruntas providers next`", import || words.starts_with(&["sessions", "restore"]) || words.starts_with(&["worktrees", "add"]) || words.starts_with(&["providers", "next"])),
         ("harness", HARNESS_OWNERS, list || (cfg!(all(feature = "harness", unix)) && (words.starts_with(&["assistant", "on"]) || words.starts_with(&["assistant", "move"])))),
         ("worktree", WORKTREE_OWNERS, list),
-        ("all", ALL_OWNERS, list),
+        ("all", ALL_OWNERS, list || (cfg!(all(feature = "harness", unix)) && project_view)),
+        ("since", "`gruntas project activity`", cfg!(all(feature = "harness", unix)) && words.starts_with(&["project", "activity"])),
         ("thinking", "`gruntas sessions show`", show),
         ("older-than", "`gruntas sessions archive`", words.starts_with(&["sessions", "archive"])),
         ("weekly", "`gruntas sessions archive`", words.starts_with(&["sessions", "archive"])),

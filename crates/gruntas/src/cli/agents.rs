@@ -233,8 +233,14 @@ pub(super) fn running(ctx: &Ctx, max: usize) -> Option<Vec<Running>> {
 pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let asked = match args {
         [] => None,
+        [_] if ctx.f.all => return Err(fail("bad_args", "`gruntas status` takes a project or --all, not both")),
         [p] => Some(p.clone()),
         _ => return Err(fail("bad_args", "`gruntas status` takes at most one project, e.g. gruntas status gruntas")),
+    };
+    // Inside a repository, its project (D18); --all, every one.
+    let here = match &asked {
+        None if !ctx.f.all => std::env::current_dir().ok().and_then(|d| super::default_in(&d)),
+        _ => None,
     };
     // The machines that joined, until seen here (R-ONB-32): shown first, so
     // a status that cannot read the store still shows them.
@@ -252,20 +258,26 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let k = keys(ctx)?;
     let (_, (machines, unopened, notes)) = read(ctx, &k, "gruntas status")?;
     // The project by D10, its sessions under any of its origins.
-    let named = match &asked {
+    let named = match asked.as_ref().or(here.as_ref()) {
         Some(p) => Some(super::named(ctx.io.env, super::store_lists().as_ref(), p, projects_of(&machines))?),
         None => None,
     };
     super::say_notices(ctx);
+    let defaulted = named.as_ref().filter(|_| here.is_some());
     let only = named.as_ref().map(|k| k.shown());
     let (tree, n) = tree(&machines, named.as_ref().map(|k| &k.origins[..]), jiff::Timestamp::now());
     let unopened_json: Vec<Value> = unopened.iter().map(|(d, n, e)| json!({"device": d, "name": n, "error": e})).collect();
-    let assistant = if only.is_none() { super::assistant::status_line(ctx) } else { None };
+    // The assistant's line and the cluster nudge are the person's and the
+    // machine's, not a project's: shown unless a project was named.
+    let assistant = if asked.is_none() { super::assistant::status_line(ctx) } else { None };
     let said = said(&machines, &notes);
     if ctx.format != Format::Human {
-        return super::sessions::emit_data(ctx, json!({"projects": tree, "unopened": unopened_json, "said": said, "assistant": assistant.map(|(_, v)| v), "joined": joined}), format!("{n} agents"));
+        return super::sessions::emit_data(ctx, json!({"projects": tree, "unopened": unopened_json, "said": said, "assistant": assistant.map(|(_, v)| v), "joined": joined, "defaulted": defaulted.map(super::default_json)}), format!("{n} agents"));
     }
     let out = &mut *ctx.io.stdout;
+    if let Some(k) = defaulted {
+        let _ = writeln!(out, "{}", printable(&super::default_header(k)));
+    }
     for p in &tree {
         let _ = writeln!(out, "{}", project_heading(p["project"].as_str().unwrap_or_default()));
         for m in p["machines"].as_array().into_iter().flatten() {
@@ -290,7 +302,7 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if let Some((line, _)) = assistant {
         let _ = writeln!(out, "{line}");
     }
-    if only.is_none()
+    if asked.is_none()
         && let Some(line) = super::cluster::nudge(ctx)
     {
         let _ = writeln!(ctx.io.stdout, "{line}");
@@ -599,14 +611,22 @@ pub(super) fn ping(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 pub(super) fn lists(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     // `-` for none: `gruntas lists - - <page>` reads on through every list.
     let given = |s: &String| (s != "-").then(|| s.clone());
-    let a = match args {
+    let mut a = match args {
         [] => json!({}),
         [p] => json!({ "project": given(p) }),
         [p, l] => json!({ "project": given(p), "list": given(l) }),
         [p, l, page] => json!({ "project": given(p), "list": given(l), "page": page }),
         _ => return Err(fail("bad_args", "`gruntas lists` takes at most a project, a list's key and a page, e.g. gruntas lists gruntas integration/x")),
     };
-    let (text, data) = crate::mcp::lists::read(ctx.io.env, &a, false)?;
+    if ctx.f.all {
+        if !a["project"].is_null() {
+            return Err(fail("bad_args", "`gruntas lists` takes a project or --all, not both: - in its place with --all reads every project's"));
+        }
+        a["all"] = json!(true);
+    }
+    // Inside a repository, its project (D18).
+    let here = std::env::current_dir().ok();
+    let (text, data) = crate::mcp::lists::read(ctx.io.env, &a, false, here.as_deref())?;
     super::say_notices(ctx);
     if ctx.format != Format::Human {
         return super::sessions::emit_data(ctx, data, "lists".into());
@@ -643,12 +663,21 @@ pub(crate) fn ask_some(want: impl Fn(&str, bool) -> bool, command: impl Fn(&str)
     ask_where(want, |_| None, command).map(|(me, asked, _)| (me, asked))
 }
 
-/// gruntas-mcp's gruntas_changes (central state D21, R-CST-17): each
-/// machine whose change log is in the store answered from it after
-/// `since` its device, with nothing sent; every other asked, as
-/// `ask_every`. With the answers, "last known <age> ago" by device for
-/// each machine read from the store whose head is not fresh.
-pub(crate) fn changes_every(since: impl Fn(&str) -> String + Sync) -> Result<(Vec<Asked>, BTreeMap<String, String>), Error> {
+/// What `changes_every` read: each machine's answer; "last known <age>
+/// ago" by device for each machine read from the store whose head is not
+/// fresh; and the key each session on a board is filed under, by its id,
+/// which tells an older daemon's change's project (projects R-PRJ-16).
+pub(crate) struct Changes {
+    pub(crate) asked: Vec<Asked>,
+    pub(crate) last_known: BTreeMap<String, String>,
+    pub(crate) projects: BTreeMap<String, String>,
+}
+
+/// gruntas-mcp's gruntas_changes (central state D21, R-CST-17) and
+/// `gruntas project activity`: each machine whose change log is in the
+/// store answered from it after `since` its device, with nothing sent;
+/// every other asked, as `ask_every`.
+pub(crate) fn changes_every(since: impl Fn(&str) -> String + Sync) -> Result<Changes, Error> {
     let now = jiff::Timestamp::now();
     let mut known = BTreeMap::new();
     let (_, asked, machines) = ask_where(
@@ -666,7 +695,8 @@ pub(crate) fn changes_every(since: impl Fn(&str) -> String + Sync) -> Result<(Ve
             known.insert(m.device.clone(), format!("last known {} ago", span(age)));
         }
     }
-    Ok((asked, known))
+    let projects = machines.iter().flat_map(|m| m.board.tasks.iter().map(|t| (t.id.clone(), project_of(t)))).collect();
+    Ok(Changes { asked, last_known: known, projects })
 }
 
 /// `ask_some`, each machine `here` answers for left unasked; with the

@@ -699,8 +699,9 @@ pub fn catalog(version: &str) -> Catalog {
     c.commands.push(cmd("t3", "gruntas t3", "Write T3 Code a launcher per Claude Code and Codex account"));
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(Command {
-        args: vec![arg("project", "Only this project, e.g. github.com/acme/app", false)],
-        ..cmd("status", "gruntas status [project]", "Every agent on your machines, by project and machine")
+        args: vec![arg("project", "Only this project, e.g. github.com/acme/app; inside a repo, its project when left out", false)],
+        flags: vec![flag("all", BOOL, "Every project, even inside a repo")],
+        ..cmd("status", "gruntas status [project] [--all]", "Every agent on your machines, by project and machine")
     });
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(Command {
@@ -722,8 +723,9 @@ pub fn catalog(version: &str) -> Catalog {
     });
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(Command {
-        args: vec![arg("project", "Only this project, e.g. github.com/acme/app, or - for every one", false), arg("list", "One list's tasks, by its key", false), arg("page", "Where the last one said the rest starts", false)],
-        ..cmd("lists", "gruntas lists [project] [list] [page]", "Every machine's agent lists: progress and open decisions")
+        args: vec![arg("project", "Only this project, e.g. github.com/acme/app; inside a repo, its project when left out or -", false), arg("list", "One list's tasks, by its key", false), arg("page", "Where the last one said the rest starts", false)],
+        flags: vec![flag("all", BOOL, "Every project's lists, even inside a repo")],
+        ..cmd("lists", "gruntas lists [project] [list] [page] [--all]", "Every machine's agent lists: progress and open decisions")
     });
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(assistant_command());
@@ -1153,6 +1155,11 @@ fn project_command() -> Command {
             Command { args: vec![arg("name", "One of this repo's remotes, e.g. upstream", true)], ..cmd("remote", "gruntas project remote <name>", "Read this repo's project from this remote") },
             Command { args: vec![arg("name", "a–z, 0–9, '.', '_' and '-', never local", true)], ..cmd("alias", "gruntas project alias <name>", "Name this repo's project by this alias") },
             Command { args: vec![arg("text", "Any words, e.g. \"Gruntas CLI\"", true)], ..cmd("name", "gruntas project name \"<text>\"", "Set this repo's project's display name") },
+            Command {
+                args: vec![arg("project", "This repo's when left out", false)],
+                flags: vec![flag("since", STRING, "How far back: 30m, 12h, 1d or an RFC 3339 time (default 1d)"), flag("all", BOOL, "Every project's, even inside a repo")],
+                ..cmd("activity", "gruntas project activity [<project>] [--since <time>] [--all]", "What its sessions, decisions and lists did lately")
+            },
             Command { args: vec![arg("project", "This repo's when left out, or its origin, e.g. github.com/acme/app", false)], ..cmd("share", "gruntas project share [<project>] [--yes]", "Share it with your workspace, or ask an admin to") },
             cmd("requests", "gruntas project requests", "Members' requests to share a project"),
             Command { args: vec![arg("request", "Its id, as gruntas project requests shows it", true)], ..cmd("approve", "gruntas project approve <request>", "Share what a member asked for") },
@@ -1163,8 +1170,9 @@ fn project_command() -> Command {
             Command { args: vec![arg("project", "This repo's when left out", false)], ..cmd("open", "gruntas project open [<project>]", "Open a restricted one to everyone again") },
             Command { args: vec![arg("project", "This repo's when left out", false)], ..cmd("leave", "gruntas project leave [<project>]", "Unfollow an open one, or stop reading a restricted one") },
         ],
-        args: vec![arg("project", "Its alias, origin, local:<alias>, the end of its origin's path, or . for this repo's", false)],
-        ..cmd("project", "gruntas project [<project>]", "One project whole: its agents, activity, lists and decisions")
+        args: vec![arg("project", "Its alias, origin, local:<alias>, the end of its origin's path, or . for this repo's; inside a repo, its project when left out", false)],
+        flags: vec![flag("all", BOOL, "Every project's overview, even inside a repo")],
+        ..cmd("project", "gruntas project [<project>] [--all]", "One project whole: its agents, activity, lists and decisions")
     }
 }
 

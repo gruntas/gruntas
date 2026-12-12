@@ -909,29 +909,11 @@ mod pj04 {
 
 /// PJ05 — Default to the project you're in, and add the project activity feed.
 mod pj05 {
-    #[test]
-    #[ignore = "pending PJ05: Default to the project you're in, and add the project activity feed"]
-    fn pj05_inside_a_repo_status_and_lists_show_only_that_project_with_the_hint_and_all_or_outside_a_repo_show_everything() {
-        unimplemented!("PJ05");
-    }
-
-    #[test]
-    #[ignore = "pending PJ05: Default to the project you're in, and add the project activity feed"]
-    fn pj05_gruntas_lists_from_a_session_in_a_repo_defaults_to_its_project_and_gruntas_status_and_gruntas_changes_do_not() {
-        unimplemented!("PJ05");
-    }
-
-    #[test]
-    #[ignore = "pending PJ05: Default to the project you're in, and add the project activity feed"]
-    fn pj05_project_activity_since_1d_prints_that_projects_changes_only_and_gruntas_changes_project_filters_alike() {
-        unimplemented!("PJ05");
-    }
-
-    #[test]
-    #[ignore = "pending PJ05: Default to the project you're in, and add the project activity feed"]
-    fn pj05_golden_tests_for_each_default_and_the_header_line() {
-        unimplemented!("PJ05");
-    }
+    // PJ05's acceptance tests live beside the CLI they run: `gruntas
+    // status`, `gruntas lists`, `gruntas project activity` and the MCP
+    // tools in crates/gruntas/tests/status_layer.rs (`pj05_*`, a synced
+    // home with every machine's boards), and the goldens for each default
+    // and the header line in tests/golden/cases-full/projects-defaults.
 }
 
 /// PJ06 — Record each project's day in the ledger, and find sessions by project.

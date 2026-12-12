@@ -121,6 +121,21 @@ breaking changes may affect it without notice.
   wrapped to each person's machines, seals it. Free shares one project.
 ### Changed
 
+- **Inside a repo, `gruntas status`, `gruntas lists` and `gruntas project`
+  show that repo's project only.** The view starts with a line naming the
+  project and `--all for every project`; `--all` shows every project, as
+  running them outside a repo still does. Naming a project works as
+  before. An agent's `gruntas_lists` and `gruntas_projects` do the same for
+  the repo its session runs in, and take `all` to widen; `gruntas_status`,
+  `gruntas_changes` and the assistant still see every project. A script
+  that read every project's `gruntas status --json` or `gruntas lists
+  --json` from inside a repo needs `--all` now.
+- **`gruntas project activity` shows what a project's sessions, decisions
+  and lists did lately, on all your machines**: sessions that finished,
+  failed, got blocked or reported, decisions opened or answered, and lists
+  finished or failed, from the last day or `--since 2h`. Inside a repo it
+  is that repo's project; `gruntas project activity <name>` names another.
+  An agent's `gruntas_changes` takes `project` to filter the same way.
 - **`gruntas status` shows a session outside any git repo under
   `not a repo`**, in place of `(no project)`, and a permission prompt held
   for your phone from such a session is filed there instead of under
