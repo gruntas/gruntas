@@ -9,7 +9,6 @@ mod sigstore;
 
 use super::{Ctx, VERSION};
 use crate::output::Format;
-use gruntas_api::autoupgrade::release::{checksum, CHECKSUMS, CHECKSUMS_BUNDLE};
 use gruntas_api::autoupgrade::seams::Seams;
 use gruntas_api::{fail, Error};
 use serde_json::{json, Value};
@@ -336,7 +335,9 @@ fn stage(seams: &Seams, dir: &Path, version: &str) -> Result<String, Error> {
 /// `seams`, refuses a checksum the release workflow did not sign
 /// (`sigstore`, the verifier) and a mismatch, and answers the binaries in
 /// it, by name, with their bytes.
+#[cfg(unix)]
 fn verified_binaries(seams: &Seams, archive: &str, version: &str) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    use gruntas_api::autoupgrade::release::{checksum, CHECKSUMS, CHECKSUMS_BUNDLE};
     let fetch = |name: &str, limit: u64| seams.source.fetch(version, name, limit).map_err(|e| fail("network_unreachable", format!("{e} — nothing was installed")));
     let sums = fetch(CHECKSUMS, 1 << 20)?;
     let bundle = fetch(CHECKSUMS_BUNDLE, 1 << 20)?;

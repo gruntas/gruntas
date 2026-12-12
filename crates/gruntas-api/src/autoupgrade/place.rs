@@ -162,15 +162,22 @@ fn write_fresh(dir: &Path, prefix: &str, data: &[u8]) -> std::io::Result<String>
     Ok(path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
 }
 
-/// The live binaries in `dir`, version `version`, kept under fresh
-/// dot-prefixed names by hard link: never by opening a path, so nothing
-/// is written anywhere. Each must be a regular file this user owns. None
-/// when there is no live `gruntas` to keep.
-fn keep(dir: &Path, version: &str) -> Result<Option<Binaries>, String> {
-    if std::fs::symlink_metadata(dir.join(BINARIES[0])).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
-        return Ok(None);
-    }
-    let mut kept: Vec<Kept> = Vec::new();
+/// A live binary set aside before a swap: a hard link to it at a fresh
+/// dot-prefixed name, made without opening any path, so nothing is written
+/// anywhere. What an undo puts back, and what becomes the last confirmed
+/// copy when the live version is one (`keep`).
+struct Aside {
+    name: &'static str,
+    /// Its file name in the directory.
+    path: String,
+    /// The live binary as found: what the link must be.
+    meta: std::fs::Metadata,
+}
+
+/// Each live binary in `dir` there is, set aside (`Aside`). A failure
+/// removes the links it made.
+fn set_aside(dir: &Path) -> Result<Vec<Aside>, String> {
+    let mut aside: Vec<Aside> = Vec::new();
     let result = (|| {
         for name in BINARIES {
             let live = dir.join(name);
@@ -179,30 +186,48 @@ fn keep(dir: &Path, version: &str) -> Result<Option<Binaries>, String> {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(format!("{} could not be read: {e}", live.display())),
             };
-            ours(&live, &meta).map_err(|e| format!("{e}, so gruntas cannot keep it to come back to"))?;
-            let at = link_fresh(&live, &mut fresh_names(dir, &format!(".{name}.confirmed-"))).map_err(|e| format!("{} could not be kept: {e}", live.display()))?;
-            let file = at.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            kept.push(Kept { name: name.into(), path: file, sha256: String::new(), ..Kept::default() });
+            let at = link_fresh(&live, &mut fresh_names(dir, &format!(".{name}.confirmed-"))).map_err(|e| format!("{} could not be set aside: {e}", live.display()))?;
+            let path = at.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            aside.push(Aside { name, path, meta: meta.clone() });
             let linked = std::fs::symlink_metadata(&at).map_err(|e| format!("{} could not be read: {e}", at.display()))?;
             if (linked.dev(), linked.ino()) != (meta.dev(), meta.ino()) {
-                return Err(format!("{} changed while it was kept", live.display()));
+                return Err(format!("{} changed while it was set aside", live.display()));
             }
-            kept.last_mut().expect("pushed").sha256 = sha256_of(&at)?;
         }
         Ok(())
     })();
     match result {
         Ok(()) => {
             sync_dir(dir);
-            Ok(Some(Binaries { version: version.into(), files: kept, ..Binaries::default() }))
+            Ok(aside)
         }
         Err(e) => {
-            for k in &kept {
-                let _ = std::fs::remove_file(dir.join(&k.path));
-            }
+            remove_aside(dir, &aside);
             Err(e)
         }
     }
+}
+
+fn remove_aside(dir: &Path, aside: &[Aside]) {
+    for a in aside {
+        let _ = std::fs::remove_file(dir.join(&a.path));
+    }
+}
+
+/// The binaries set aside, kept as the last confirmed version `version`:
+/// each a regular file this user owns, with its SHA-256. None when there
+/// was no live `gruntas`.
+fn keep(dir: &Path, aside: &[Aside], version: &str) -> Result<Option<Binaries>, String> {
+    if !aside.iter().any(|a| a.name == BINARIES[0]) {
+        return Ok(None);
+    }
+    let mut files = Vec::new();
+    for a in aside {
+        let live = dir.join(a.name);
+        ours(&live, &a.meta).map_err(|e| format!("{e}, so gruntas cannot keep it to come back to"))?;
+        files.push(Kept { name: a.name.into(), path: a.path.clone(), sha256: sha256_of(&dir.join(&a.path))?, ..Kept::default() });
+    }
+    Ok(Some(Binaries { version: version.into(), files, ..Binaries::default() }))
 }
 
 /// How a swap runs: which version the live binaries are, and who, if
@@ -248,24 +273,26 @@ pub fn swap_with(dir: &Path, how: &Swap, rename: &mut dyn FnMut(&Path, &Path) ->
             return Err(format!("the staged {name} ({}) does not match its SHA-256 in the record", k.path));
         }
     }
+    // Every live binary set aside first, whatever its version, so a failed
+    // rename always has what was there to put back.
+    let aside = set_aside(dir)?;
     // A trial ends confirmed (and cleared) or rolled back; one still in the
     // record, a deliberate exit marked or not, is a version not confirmed.
     let on_trial = |v: &str| s.trial.as_ref().is_some_and(|t| t.version == v);
     let kept = match how.live.as_deref().filter(|v| is_release(v) && !on_trial(v)) {
-        Some(v) => keep(dir, v)?,
+        Some(v) => keep(dir, &aside, v).inspect_err(|_| remove_aside(dir, &aside))?,
         None => None,
     };
-    let drop_kept = || remove_unnamed(dir, kept.as_ref(), None);
 
-    // Each live name, and what was there before it, for the undo.
+    // Each live name swapped so far, for the undo.
     let mut done: Vec<&str> = Vec::new();
     let undo = |done: &[&str]| -> Vec<String> {
         let mut failed = Vec::new();
         for name in done.iter().rev() {
             let live = dir.join(name);
-            let before = kept.as_ref().and_then(|b| b.files.iter().find(|k| k.name == *name));
-            let back = match before {
-                Some(k) => link_fresh(&dir.join(&k.path), &mut fresh_names(dir, &format!(".{name}.undo-"))).and_then(|tmp| std::fs::rename(&tmp, &live).inspect_err(|_| drop(std::fs::remove_file(&tmp)))),
+            let back = match aside.iter().find(|a| a.name == *name) {
+                Some(a) => link_fresh(&dir.join(&a.path), &mut fresh_names(dir, &format!(".{name}.undo-"))).and_then(|tmp| std::fs::rename(&tmp, &live).inspect_err(|_| drop(std::fs::remove_file(&tmp)))),
+                // Nothing was there before.
                 None => std::fs::remove_file(&live),
             };
             if let Err(e) = back {
@@ -277,7 +304,7 @@ pub fn swap_with(dir: &Path, how: &Swap, rename: &mut dyn FnMut(&Path, &Path) ->
     };
     let undone = |why: String, done: &[&str]| -> String {
         let failed = undo(done);
-        drop_kept();
+        remove_aside(dir, &aside);
         if failed.is_empty() {
             format!("{why} — the live binaries are as they were")
         } else {
@@ -321,6 +348,8 @@ pub fn swap_with(dir: &Path, how: &Swap, rename: &mut dyn FnMut(&Path, &Path) ->
     remove_unnamed(dir, Some(&staged), None);
     if kept.is_some() {
         remove_unnamed(dir, old_confirmed.as_ref(), s.confirmed.as_ref());
+    } else {
+        remove_aside(dir, &aside);
     }
     sync_dir(dir);
     Ok(staged.version)
@@ -554,6 +583,30 @@ mod tests {
     }
 
     #[test]
+    fn r_aup_11_a_failed_rename_puts_back_live_binaries_that_were_not_kept_too() {
+        let dir = scratch("undo-unkept");
+        live(&dir, "2026.12.11");
+        let before = read_live(&dir);
+        stage(&dir, "2026.12.12", &release("2026.12.12")).unwrap();
+        // The live version unknown (`None`), as an installer may find it.
+        let unknown = Swap { live: None, ..how("2026.12.11", Some(Installer::Installer)) };
+        let mut calls = 0;
+        let e = swap_with(&dir, &unknown, &mut |from, to| {
+            calls += 1;
+            if calls == 2 { Err(std::io::Error::other("disk on fire")) } else { std::fs::rename(from, to) }
+        })
+        .unwrap_err();
+        assert!(e.contains("as they were"), "{e}");
+        assert_eq!(read_live(&dir), before, "the first is put back, not removed");
+        assert_eq!(kept_names(&dir).len(), 2, "only the staged files are left: {:?}", kept_names(&dir));
+        swap(&dir, &unknown).unwrap();
+        let s = state::read(&dir).unwrap();
+        assert!(s.confirmed.is_none(), "an unknown version is not kept as confirmed");
+        assert_eq!(kept_names(&dir), Vec::<String>::new(), "and what was set aside is let go");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn r_aup_11_a_staged_binary_that_changed_is_not_swapped_in() {
         let dir = scratch("changed");
         live(&dir, "2026.12.11");
@@ -600,10 +653,13 @@ mod tests {
         assert!(link_fresh(&dir.join("gruntas"), &mut only_planted).is_err(), "with no other name, it is refused");
         assert_eq!(std::fs::read_to_string(dir.join("victim")).unwrap(), "untouched");
 
-        // A live binary that is itself a symlink is not kept.
+        // A live binary that is itself a symlink is not kept, and nothing
+        // set aside for it is left.
         std::fs::remove_file(dir.join("gruntas")).unwrap();
         std::os::unix::fs::symlink(dir.join("victim"), dir.join("gruntas")).unwrap();
-        assert!(keep(&dir, "2026.12.11").unwrap_err().contains("not a regular file"));
+        let aside = set_aside(&dir).unwrap();
+        assert!(keep(&dir, &aside, "2026.12.11").unwrap_err().contains("not a regular file"));
+        remove_aside(&dir, &aside);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
