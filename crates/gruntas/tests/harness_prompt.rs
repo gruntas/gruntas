@@ -197,7 +197,7 @@ fn r_pres_6_gruntas_p_on_a_terminal_reports_working_then_done_or_error() {
 
 /// R-PRES-6: with stderr in a file nothing is reported, and a terminal on
 /// stderr changes nothing on stdout, in any format: text byte for byte,
-/// JSON but for what differs between any two runs (ids, times).
+/// JSON but for what differs between any two runs (ids, times, memory).
 #[cfg(unix)]
 #[test]
 fn r_pres_6_stderr_in_a_file_gets_no_report_and_stdout_is_the_same_either_way() {
@@ -251,7 +251,7 @@ fn steady(out: &str) -> String {
         match v {
             Value::Object(o) => {
                 for (k, v) in o.iter_mut() {
-                    if k.ends_with("Ms") || k.ends_with("At") || k == "ts" {
+                    if k.ends_with("Ms") || k.ends_with("At") || k == "ts" || k == "peakMemoryBytes" {
                         *v = Value::Null;
                     }
                     mask(v);

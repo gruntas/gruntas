@@ -1039,6 +1039,15 @@
                 }
               ]
             },
+            "peakMemoryBytes": {
+              "description": "The most memory the backend's process has held, in bytes, where\nthe machine says (a Claude Code or Codex process, on Linux):\nwhat a delegated task's result line reports. Absent for a turn\nrun in gruntas's own process, and from a host older than it.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
             "type": {
               "type": "string",
               "const": "turn.completed"
@@ -2363,6 +2372,15 @@
               "type": "null"
             }
           ]
+        },
+        "peakMemoryBytes": {
+          "description": "The turn's `turn.completed` `peakMemoryBytes`, when it has one.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
         }
       },
       "required": [

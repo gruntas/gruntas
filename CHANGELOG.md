@@ -227,6 +227,14 @@ breaking changes may affect it without notice.
   (`running on mac-mini, 4m12s`), which keeps it from timing out the call.
   Its `task_id` is optional now: without one it waits for the newest task
   you delegated that hasn't finished, and says which.
+- **A delegated task's result starts with one line of where it ran and
+  what it used**: `done on mac-mini in 6m41s · 182k tokens (claude:work) ·
+  peak 3.1G memory`, or `failed on mac-mini after 2m10s`. The same comes
+  back as `machine`, `wall_seconds`, `tokens`, `account` and
+  `peak_memory_bytes` in `gruntas_collect`'s structured result, so an
+  agent can size its next task from the last. Peak memory is the Claude
+  Code or Codex process's, on Linux; a machine that doesn't report it, or
+  runs an older gruntas, leaves that part out.
 
 ### Breaking change
 

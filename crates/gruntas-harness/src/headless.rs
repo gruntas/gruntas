@@ -445,6 +445,7 @@ mod tests {
             unread_steers: Vec::new(),
             switch_offer: None,
             worktree: None,
+            peak_memory_bytes: None,
         };
         StreamLine::Live(LiveEvent::Result(r))
     }

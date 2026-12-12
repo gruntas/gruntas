@@ -530,6 +530,8 @@ pub struct CodexEngine {
     /// Where a stop of one child thread goes while a turn runs: its
     /// children live only that long.
     stopper: Mutex<Option<mpsc::UnboundedSender<StopAsk>>>,
+    /// The process's id, the latest one started: 0 before the first.
+    pid: std::sync::atomic::AtomicU32,
 }
 
 /// A stop of one child thread (R-SUB-10), handed to the running turn:
@@ -570,7 +572,7 @@ impl CodexEngine {
         if instance.backend.is_none() {
             return Err(EngineError::new("bad_config", format!("{} is not a Codex instance", instance.name)));
         }
-        Ok(CodexEngine { instance, gruntas_version: gruntas_version.into(), proc: tokio::sync::Mutex::new(None), stopper: Mutex::new(None) })
+        Ok(CodexEngine { instance, gruntas_version: gruntas_version.into(), proc: tokio::sync::Mutex::new(None), stopper: Mutex::new(None), pid: Default::default() })
     }
 
     fn backend(&self) -> &Backend {
@@ -579,6 +581,10 @@ impl CodexEngine {
 }
 
 impl Engine for CodexEngine {
+    fn peak_memory_bytes(&self) -> Option<u64> {
+        crate::group::peak_rss(self.pid.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
     fn provider(&self) -> &str {
         &self.instance.provider
     }
@@ -618,7 +624,9 @@ impl Engine for CodexEngine {
                 if let (Some(home), Some(own)) = (&self.backend().config_dir, &self.backend().shared_home) {
                     let _ = share(home, own);
                 }
-                *slot = Some(Proc::spawn(self.backend(), &ctx.cwd, (bypass, ctx.foreign), fence, &ask, &self.instance.name).await?);
+                let p = Proc::spawn(self.backend(), &ctx.cwd, (bypass, ctx.foreign), fence, &ask, &self.instance.name).await?;
+                self.pid.store(p.child.id().unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
+                *slot = Some(p);
             }
             let p = slot.as_mut().expect("spawned above");
             let (stopper, mut stops) = mpsc::unbounded_channel();
