@@ -570,7 +570,7 @@ mod cl03 {
         s.set(WS, "default", 1, true);
         s.save(&home).unwrap();
         let mut a = announcement(None);
-        a.capacity = Some(presence::Capacity { cores: 8, load_1m: 0.0, free_memory: 0, build_slots: presence::Slots::default(), agent_slots: presence::Slots { in_use: 1, total: 4 } });
+        a.capacity = Some(presence::Capacity { cores: 8, load_1m: 0.0, free_memory: 0, memory_pressure: None, build_slots: presence::Slots::default(), agent_slots: presence::Slots { in_use: 1, total: 4 } });
         let owner = [9; 32];
         a.teammates = gruntas_harness::sync::announce::teammates_offer(&home, &owner, &a, &["work-api".to_string()]);
         let t = a.teammates.clone().unwrap();
@@ -1214,7 +1214,7 @@ mod cl04 {
         let clusters = vec![ClusterRef { workspace: w.ws.clone(), cluster: "default".into() }];
         let to = team::recipients(&w.maya.d.api, &w.maya.d.home, &l, &w.maya.chain.root(), &clusters);
         assert_eq!(to.iter().map(|d| d.id()).collect::<Vec<_>>(), vec![w.dana.d.device.id()], "sealed to Dana's laptop alone");
-        let capacity = Capacity { cores: 8, load_1m: 0.5, free_memory: 16 << 30, build_slots: Slots { in_use: 0, total: 4 }, agent_slots: Slots { in_use: 0, total: 4 } };
+        let capacity = Capacity { cores: 8, load_1m: 0.5, free_memory: 16 << 30, memory_pressure: None, build_slots: Slots { in_use: 0, total: 4 }, agent_slots: Slots { in_use: 0, total: 4 } };
         let offer = Teammates { owner: hex(&w.maya.chain.root()), clusters, shareable: vec!["work-api".into()], slots: Slots { in_use: 0, total: 2 }, spend: Vec::new(), people_list_at: now };
         let copy = Announcement { device: w.maya.d.device.id().to_string(), name: "desk".into(), os: "linux".into(), version: "dev".into(), online_since_ms: 0, instances: vec![instance("work-api", "claude")], directories: Vec::new(), sessions: Vec::new(), capacity: Some(capacity), repositories: vec![AnnouncedRepository { directory: String::new(), origin: "github.com/acme/app".into() }], accepting: true, not_accepting_reason: None, steer: None, form: None, capabilities: Vec::new(), assistant_record: 0, teammates: Some(offer) };
         team::publish(&w.maya.d.api, &w.ws, &copy, &w.maya.d.device.id(), &w.maya.d.signing, &to, 60).unwrap();
@@ -1290,7 +1290,7 @@ mod cl05 {
     }
 
     fn announcement(name: &str, instance: &str) -> Announcement {
-        let capacity = Capacity { cores: 8, load_1m: 1.0, free_memory: 16 << 30, build_slots: Slots { in_use: 0, total: 4 }, agent_slots: Slots { in_use: 0, total: 8 } };
+        let capacity = Capacity { cores: 8, load_1m: 1.0, free_memory: 16 << 30, memory_pressure: None, build_slots: Slots { in_use: 0, total: 4 }, agent_slots: Slots { in_use: 0, total: 8 } };
         let i = AnnouncedInstance { name: instance.into(), kind: "anthropic".into(), ready: true, state: "ready".into(), fix: None, models: vec!["claude-sonnet-5-5".into()], limit: None };
         Announcement { device: format!("{name}-id"), name: name.into(), os: "linux".into(), version: "dev".into(), online_since_ms: 0, instances: vec![i], directories: Vec::new(), sessions: Vec::new(), capacity: Some(capacity), repositories: vec![AnnouncedRepository { directory: String::new(), origin: ORIGIN.into() }], accepting: true, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None }
     }
@@ -1834,7 +1834,7 @@ mod cl07 {
     }
 
     fn capacity(builds_in_use: u32) -> Capacity {
-        Capacity { cores: 8, load_1m: 0.5, free_memory: 16 << 30, build_slots: Slots { in_use: builds_in_use, total: 4 }, agent_slots: Slots { in_use: 0, total: 4 } }
+        Capacity { cores: 8, load_1m: 0.5, free_memory: 16 << 30, memory_pressure: None, build_slots: Slots { in_use: builds_in_use, total: 4 }, agent_slots: Slots { in_use: 0, total: 4 } }
     }
 
     /// A machine's own announcement: a clone of the origin, the API-key

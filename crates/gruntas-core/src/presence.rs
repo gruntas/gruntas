@@ -314,6 +314,11 @@ pub struct Capacity {
     pub load_1m: f64,
     /// Memory free for new work (available, not merely unused), in bytes.
     pub free_memory: u64,
+    /// Linux's memory pressure, `/proc/pressure/memory`'s `some avg10`: the
+    /// percentage of the last 10 s some task stalled waiting for memory.
+    /// Absent where the OS has none, and from a machine older than it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_pressure: Option<f64>,
     pub build_slots: Slots,
     pub agent_slots: Slots,
 }

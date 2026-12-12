@@ -163,7 +163,7 @@ mod tests {
             instances: vec![AnnouncedInstance { name: "claude".into(), kind: "claude".into(), ready: true, state: "ready".into(), fix: None, models: Vec::new(), limit: None }],
             directories: Vec::new(),
             sessions: Vec::new(),
-            capacity: Some(Capacity { cores: 8, load_1m: 1.0, free_memory: 8 << 30, build_slots: Slots { in_use: 0, total: 2 }, agent_slots: Slots { in_use: 0, total: 4 } }),
+            capacity: Some(Capacity { cores: 8, load_1m: 1.0, free_memory: 8 << 30, memory_pressure: None, build_slots: Slots { in_use: 0, total: 2 }, agent_slots: Slots { in_use: 0, total: 4 } }),
             repositories: vec![AnnouncedRepository { directory: "/src/app".into(), origin: "github.com/acme/app".into() }],
             accepting: true,
             not_accepting_reason: None,

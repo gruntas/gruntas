@@ -21,11 +21,13 @@
 //! placements on it of the last `RECENT` as slots in use, D9, added
 //! saturating; this machine only for the model). Then this machine unless
 //! it is `busy` (D5) or the best of the others has `ROOMIER_BY` more
-//! `headroom` and is not near its usage limit (the server's D5, in place
-//! of D4's "unless it is busy"); else the others ranked by free agent
-//! slots, then free build slots, then lowest load per core, then most free
-//! memory; a machine whose instance of the model reports it is near its
-//! usage limit comes after every one whose does not (how this reads D6's
+//! `headroom` and is neither near its usage limit nor under memory
+//! pressure (the server's D5, in place of D4's "unless it is busy"); else
+//! the others ranked by free agent slots, then free build slots, then
+//! lowest load per core, then most free memory; a machine under memory
+//! pressure (`builds::MAX_PRESSURE`, FL02) comes after every one that is
+//! not, then one whose instance of the model reports it is near its
+//! usage limit after every one whose does not (how this reads D6's
 //! "less preferred"). Both `busy` and the ranking weigh a machine's free
 //! memory less `TASK_MEMORY` for each of this supervisor's placements on
 //! it of the last `RECENT`, this machine's included (`weighed`, FL03): a
@@ -373,6 +375,9 @@ pub fn busy(c: &Capacity) -> Option<String> {
     if c.free_memory < MIN_FREE_MEMORY {
         return Some(format!("{:.1} GiB of memory free", c.free_memory as f64 / (1u64 << 30) as f64));
     }
+    if let Some(p) = c.memory_pressure.filter(|p| *p >= crate::builds::MAX_PRESSURE) {
+        return Some(format!("memory under pressure, {p:.0}% stalled"));
+    }
     None
 }
 
@@ -463,10 +468,20 @@ fn near_limit(c: &Candidate, ask: &Ask<'_>) -> bool {
     instance(c, ask).and_then(|i| i.limit.as_ref()).is_some_and(|l| l.status != LimitState::Allowed)
 }
 
+/// Whether a machine announces its memory under pressure (FL02): it ranks
+/// after every machine that is not, and is never "clearly roomier".
+fn pressured(c: &Candidate) -> bool {
+    c.announcement.capacity.and_then(|c| c.memory_pressure).is_some_and(|p| p >= crate::builds::MAX_PRESSURE)
+}
+
+/// A machine's rank: under memory pressure and near its usage limit, then
+/// free agent slots, free build slots, load per core and free memory.
+type Rank = ((bool, bool), std::cmp::Reverse<u32>, std::cmp::Reverse<u32>, f64, std::cmp::Reverse<u64>);
+
 /// How a machine ranks among the others (D5, D6): lower sorts first.
-fn rank(c: &Candidate, ask: &Ask<'_>) -> (bool, std::cmp::Reverse<u32>, std::cmp::Reverse<u32>, f64, std::cmp::Reverse<u64>) {
+fn rank(c: &Candidate, ask: &Ask<'_>) -> Rank {
     let cap = weighed(c).unwrap_or_default();
-    let near = near_limit(c, ask);
+    let near = (pressured(c), near_limit(c, ask));
     let agents = cap.agent_slots.total.saturating_sub(cap.agent_slots.in_use).saturating_sub(c.placed_recently);
     let builds = cap.build_slots.total.saturating_sub(cap.build_slots.in_use);
     (near, std::cmp::Reverse(agents), std::cmp::Reverse(builds), cap.load_1m / f64::from(cap.cores.max(1)), std::cmp::Reverse(cap.free_memory))
@@ -547,12 +562,13 @@ fn choose_in(candidates: &[Candidate], base: &[usize], ask: &Ask<'_>) -> Result<
             let others: Vec<usize> = can.iter().copied().filter(|&i| !candidates[i].here).collect();
             let order = ranked(&others, candidates, ask);
             let mut why = here_busy.map(|b| format!("this machine is busy ({b})"));
-            // Here unless busy, or the best of the others is clearly roomier
-            // and not near its usage limit, as this machine never is.
+            // Here unless busy, or the best of the others is clearly roomier,
+            // not near its usage limit and not under memory pressure, as
+            // this machine is not.
             if let (Some(h), None) = (here, &why) {
                 let mine = headroom(&candidates[h]);
                 match order.first().map(|&i| (&candidates[i], headroom(&candidates[i]))) {
-                    Some((best, theirs)) if !near_limit(best, ask) && roomier(theirs, mine) => {
+                    Some((best, theirs)) if !near_limit(best, ask) && !pressured(best) && roomier(theirs, mine) => {
                         why = Some(format!("it has more room (headroom {theirs:.2}, here {mine:.2})"));
                     }
                     _ => return Ok(Choice { picks: vec![Pick::Here], why: "this machine has room".into() }),
@@ -1661,7 +1677,7 @@ mod tests {
     /// `ORIGIN`, a ready `anthropic` instance and `capacity`: 8 cores, load
     /// 1, 16 GiB free, 0 of 4 build slots and 0 of 8 agent slots in use.
     fn machine(name: &str, here: bool) -> Candidate {
-        let capacity = Capacity { cores: 8, load_1m: 1.0, free_memory: 16 << 30, build_slots: Slots { in_use: 0, total: 4 }, agent_slots: Slots { in_use: 0, total: 8 } };
+        let capacity = Capacity { cores: 8, load_1m: 1.0, free_memory: 16 << 30, memory_pressure: None, build_slots: Slots { in_use: 0, total: 4 }, agent_slots: Slots { in_use: 0, total: 8 } };
         let instance = AnnouncedInstance { name: "anthropic".into(), kind: "anthropic".into(), ready: true, state: "ready".into(), fix: None, models: vec!["claude-opus-5-5".into()], limit: None };
         let announcement = Announcement {
             device: format!("{name}-id"),
@@ -1734,6 +1750,32 @@ mod tests {
         let mut m = machine("m", true);
         cap(&mut m).free_memory = MIN_FREE_MEMORY - 1;
         assert!(busy(cap(&mut m)).is_some(), "under 2 GiB free");
+    }
+
+    /// FL02: a machine whose memory is under pressure is busy, the reason
+    /// in the placement line; a remote under pressure ranks after one that
+    /// is not, and is never clearly roomier than here.
+    #[test]
+    fn fl02_a_machine_under_memory_pressure_is_busy_for_placement() {
+        let none = anthropic();
+        let mut m = machine("m", true);
+        cap(&mut m).memory_pressure = Some(9.9);
+        assert_eq!(busy(cap(&mut m)), None, "under 10%: room");
+        cap(&mut m).memory_pressure = Some(23.4);
+        assert_eq!(busy(cap(&mut m)).as_deref(), Some("memory under pressure, 23% stalled"));
+        let got = choose(&[m, machine("b", false)], &ask(&none, None)).unwrap();
+        assert_eq!(got.picks, [Pick::There(1), Pick::Here]);
+        assert_eq!(got.why, "this machine is busy (memory under pressure, 23% stalled)");
+
+        let mut here = machine("here", true);
+        cap(&mut here).build_slots.in_use = 2;
+        let mut pressed = machine("b", false);
+        cap(&mut pressed).memory_pressure = Some(50.0);
+        assert_eq!(choose(&[here.clone(), pressed.clone()], &ask(&none, None)).unwrap().picks, [Pick::Here], "an idle remote under pressure is not roomier");
+        let mut fuller = machine("c", false);
+        cap(&mut fuller).build_slots.in_use = 3;
+        cap(&mut here).build_slots.in_use = 4;
+        assert_eq!(choose(&[here, pressed, fuller], &ask(&none, None)).unwrap().picks[0], Pick::There(2), "the one not under pressure first");
     }
 
     /// Slice 07 (D6, D7, D9, D14): each reason a machine is ruled out, the
