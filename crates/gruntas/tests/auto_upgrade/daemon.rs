@@ -32,7 +32,9 @@ pub struct Machine {
 
 impl Drop for Machine {
     fn drop(&mut self) {
-        for pid in self.pids.borrow().iter().copied().chain(self.daemon_pid()) {
+        // The daemon answering now, and a trial's watcher.
+        let watcher = state::read(&self.bin).ok().and_then(|s| s.trial).and_then(|t| t.watcher);
+        for pid in self.pids.borrow().iter().copied().chain(self.daemon_pid()).chain(watcher) {
             // SAFETY: kill with a pid this test started has no preconditions.
             unsafe { libc::kill(pid as i32, libc::SIGKILL) };
         }

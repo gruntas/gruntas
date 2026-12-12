@@ -94,18 +94,24 @@ fn r_aup_11_a_started_daemon_comes_back_still_told_to_stay() {
 }
 
 /// R-AUP-10: an on-demand daemon's idle exit swaps the staged release in,
-/// at any hour, and starts nothing: the next start runs it.
+/// at any hour; the trial's watcher (AU07) then starts it on demand, so
+/// its first start is watched at once.
 #[test]
 fn r_aup_10_an_on_demand_daemons_idle_exit_swaps_in_the_staged_release() {
     let m = machine("on-demand", "2099.1.2", true, "2099-02-01T12:00:00Z");
-    // Staged before it starts: its idle exit comes in two seconds.
+    // Staged before it starts: its idle exit comes in a few seconds, a
+    // minute later by the clock, so the trial its own start began and the
+    // one its exit begins are two.
     let archive = m.releases.healthy("2099.1.3", "2099-01-02T00:00:00Z", false);
     place::stage(&m.bin, "2099.1.3", &fixture::unpack(&archive), None).unwrap();
-    let mut d = m.serve(&[("GRUNTAS_HOST_IDLE", "2")]);
+    let mut d = m.serve(&[("GRUNTAS_HOST_IDLE", "4")]);
+    m.said("listening on", 30);
+    m.releases.clock("2099-02-01T12:01:00Z");
     assert_eq!(exited(&mut d, 60, &m), Some(0), "{}", m.log());
     assert!(m.log().contains("auto-upgrade: swapped in 2099.1.3 as the daemon exits idle"), "{}", m.log());
     assert_eq!(m.live_version(), "2099.1.3");
-    assert!(m.status().is_none(), "nothing was started");
+    m.said("auto-upgrade: 2099.1.3 is on trial from", 30);
+    m.said("gruntas server 2099.1.3 listening on", 30);
 
     // A daemon told to stop, rather than idle, swaps nothing.
     let stopped = machine("on-demand-stopped", "2099.1.2", true, "2099-02-01T12:00:00Z");
