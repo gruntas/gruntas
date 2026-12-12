@@ -530,8 +530,7 @@ pub fn list(ctx: &mut Ctx) -> Result<(), Error> {
 fn project_worktrees(ctx: &Ctx, conn: &Connection, arg: &str) -> Result<Vec<String>, Error> {
     use gruntas_client::project::{self, Resolution};
     let rows = gruntas_store::worktrees(conn).map_err(|e| store_fail(&e, &db_path_string(ctx)))?;
-    // id origin → (origin, alias, worktree ids)
-    let mut projects: BTreeMap<String, (String, String, Vec<String>)> = BTreeMap::new();
+    let mut projects = Projects::new();
     for r in rows {
         let resolution = if !r.common_dir.is_empty() {
             project::resolve_common_dir(Path::new(&r.common_dir))
@@ -558,6 +557,14 @@ fn project_worktrees(ctx: &Ctx, conn: &Connection, arg: &str) -> Result<Vec<Stri
     Ok(projects.remove(&key).map(|(_, _, ids)| ids).unwrap_or_default())
 }
 
+/// The projects the store's worktrees resolve to: id origin → (origin,
+/// alias, worktree ids).
+#[cfg(feature = "harness")]
+type Projects = BTreeMap<String, Known>;
+/// One of them: its origin, alias and worktree ids.
+#[cfg(feature = "harness")]
+type Known = (String, String, Vec<String>);
+
 #[cfg(not(feature = "harness"))]
 fn project_worktrees(_: &Ctx, _: &Connection, _: &str) -> Result<Vec<String>, Error> {
     Err(fail("bad_flag", "--project needs gruntas's full build, which resolves a repository to its project"))
@@ -568,7 +575,7 @@ fn project_worktrees(_: &Ctx, _: &Connection, _: &str) -> Result<Vec<String>, Er
 /// `home`. None: a
 /// directory's project with nothing stored.
 #[cfg(feature = "harness")]
-fn named(arg: &str, projects: &BTreeMap<String, (String, String, Vec<String>)>, home: &str, here: impl Fn(&Path) -> Result<String, Error>) -> Result<Option<String>, Error> {
+fn named(arg: &str, projects: &Projects, home: &str, here: impl Fn(&Path) -> Result<String, Error>) -> Result<Option<String>, Error> {
     let arg = arg.trim();
     if arg == "." || arg.starts_with('/') || arg.starts_with("./") || arg.starts_with("~/") {
         let dir = match arg.strip_prefix("~/") {
@@ -579,7 +586,7 @@ fn named(arg: &str, projects: &BTreeMap<String, (String, String, Vec<String>)>, 
         return Ok(projects.contains_key(&key).then_some(key));
     }
     let lower = arg.to_lowercase();
-    let pick = |hit: &dyn Fn(&(String, String, Vec<String>)) -> bool| projects.iter().filter(|(_, p)| hit(p)).map(|(k, _)| k.clone()).collect::<Vec<_>>();
+    let pick = |hit: &dyn Fn(&Known) -> bool| projects.iter().filter(|(_, p)| hit(p)).map(|(k, _)| k.clone()).collect::<Vec<_>>();
     let normalised = gruntas_client::presence::normalise_origin(arg).map(|o| o.to_lowercase());
     let trailing = lower.trim_matches('/').to_string();
     let tiers: [Vec<String>; 3] = [

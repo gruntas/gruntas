@@ -92,6 +92,11 @@ pub struct Publisher {
     ended: BTreeSet<String>,
 }
 
+/// What a ledger failure's code starts with: it waits for the ledger's
+/// next turn (`ledger::EVERY`), a conflict's for the next tick, and rests
+/// nothing else.
+pub const LEDGER: &str = "ledger_";
+
 /// How long a failed publish rests before it is tried again: a presence
 /// refresh, so a passing failure costs a head no more than one refresh.
 pub const REST: Duration = super::announce::EVERY;
@@ -133,6 +138,11 @@ struct Mine {
     /// The generation those were sealed under: after a new one, each is
     /// written again.
     ledger_generation: u32,
+    /// Ledger records the registry says this device wrote that are sealed
+    /// under an older generation than this daemon can still open (a key
+    /// rotated while it was down): no reader opens them either, so they
+    /// are removed, and their days written again from the store.
+    ledger_unreadable: BTreeSet<RecordId>,
 }
 
 /// A segment this daemon writes: its id, the changes last written, and
@@ -212,17 +222,19 @@ impl Publisher {
                 self.rest_until = None;
             }
             Err((code, message)) => {
-                if code != wire::CONFLICT {
+                if code != wire::CONFLICT && !code.starts_with(LEDGER) {
                     self.rest_until = Some(now + REST);
                 }
                 if self.said.insert(code.clone()) {
-                    eprintln!("gruntas: this machine could not publish its sessions' status to your store: {message} ({code}); it tries again shortly");
+                    let what = if code.starts_with(LEDGER) { "its projects' ledger" } else { "its sessions' status" };
+                    eprintln!("gruntas: this machine could not publish {what} to your store: {message} ({code}); it tries again shortly");
                 }
             }
         }
     }
 
-    /// `tick`, its error returned.
+    /// `tick`, its error returned: the ledger's, last, under a code
+    /// starting `LEDGER`.
     pub fn publish(&mut self, board: &Board, a: &Announcer, now: Instant) -> Result<(), Failed> {
         if self.mine.as_ref().is_none_or(|m| m.device != a.device) {
             self.mine = Some(self.setup(a)?);
@@ -263,9 +275,16 @@ impl Publisher {
         let ledger = match &self.ledger {
             Some(source) if due => {
                 let today = source.today();
-                let written = source.days(&today).map_err(|e| ("ledger_unread".to_string(), format!("this machine's session store could not be read for its ledger: {e}"))).and_then(|days| mine.write_ledger(&days, &today, a));
-                if written.is_ok() {
-                    (self.ledger_at, self.ended) = (Some(now), ended);
+                let written = source
+                    .days(&today)
+                    .map_err(|e| ("unread".to_string(), format!("this machine's session store could not be read for its ledger: {e}")))
+                    .and_then(|days| mine.write_ledger(&days, &today, a))
+                    // Its own codes: a ledger that fails waits for its own
+                    // next turn, and holds up no session's status (`tick`).
+                    .map_err(|(code, message)| (format!("{LEDGER}{code}"), message));
+                match &written {
+                    Err((code, _)) if code == &format!("{LEDGER}{}", wire::CONFLICT) => {}
+                    _ => (self.ledger_at, self.ended) = (Some(now), ended),
                 }
                 written
             }
@@ -288,7 +307,7 @@ impl Publisher {
         let writer = store::Writer { device: a.device, signing: &signing, keys: &a.keys, current_generation: a.chain.generation() };
         let reader = store::Reader { keys: &a.keys, chain: &a.chain };
         let (ids, _) = id_key::establish(&Registry(&a.api), &person, &writer, &reader).map_err(|e| ("id_key".to_string(), e.to_string()))?;
-        Ok(Mine { device: a.device, generation: a.chain.generation(), signing, ids, synced: false, stored: BTreeMap::new(), written: BTreeMap::new(), segments: BTreeMap::new(), taken: BTreeMap::new(), conflicted: false, named: None, ledger: BTreeMap::new(), ledger_generation: a.chain.generation() })
+        Ok(Mine { device: a.device, generation: a.chain.generation(), signing, ids, synced: false, stored: BTreeMap::new(), written: BTreeMap::new(), segments: BTreeMap::new(), taken: BTreeMap::new(), conflicted: false, named: None, ledger: BTreeMap::new(), ledger_generation: a.chain.generation(), ledger_unreadable: BTreeSet::new() })
     }
 }
 
@@ -308,6 +327,7 @@ impl Mine {
         if whole {
             self.segments.clear();
             self.ledger.clear();
+            self.ledger_unreadable.clear();
         }
         for r in feed.records {
             let Some(id) = RecordId::parse(&r.id) else { continue };
@@ -324,6 +344,9 @@ impl Mine {
                         self.ledger.insert(id, record);
                     }
                     Ok(_) => continue,
+                    Err(Refusal::OlderGeneration { .. }) if r.device.eq_ignore_ascii_case(&self.device.to_string()) => {
+                        self.ledger_unreadable.insert(id);
+                    }
                     Err(_) => {}
                 }
             }
@@ -501,20 +524,37 @@ impl Mine {
 
     /// This machine's ledger (projects D21): each of `days` within
     /// retention of `today` written whose figures changed since it was
-    /// last written (all of them after a new generation), and this
-    /// device's own records past retention removed. Each on its own, so
-    /// one that fails holds up no other; the first failure is returned.
+    /// last written, and after a new generation every record it holds
+    /// resealed; this device's own records past retention, or sealed under
+    /// a generation no one opens any more, removed. A record's
+    /// `written_at` moves only when its activity does — a new price or a
+    /// reseal keeps it — so "last active" is never one a write made up.
+    /// Each on its own, so one that fails holds up no other; the first
+    /// failure is returned.
     fn write_ledger(&mut self, days: &[super::ledger::Day], today: &str, a: &Announcer) -> Result<(), Failed> {
         let writer = store::Writer { device: self.device, signing: &self.signing, keys: &a.keys, current_generation: a.chain.generation() };
         let reseal = self.ledger_generation != self.generation;
+        let now = jiff::Timestamp::now().to_string();
         let mut first: Option<Failed> = None;
+        let mut due: BTreeMap<RecordId, LedgerRecord> = BTreeMap::new();
         for d in days.iter().filter(|d| !day_ledger::expired(&d.day, today)) {
             let project = d.project.as_deref().map_or(LedgerProject::Unattributed, |origin| LedgerProject::Project(self.ids.canonical_project(origin)));
             let id = self.ids.ledger(&self.device, &project, &d.day);
-            if !reseal && self.ledger.get(&id).is_some_and(|r| r.activity == d.activity && r.cost == d.cost) {
+            let before = self.ledger.get(&id);
+            if !reseal && before.is_some_and(|r| r.activity == d.activity && r.cost == d.cost) {
                 continue;
             }
-            let record = LedgerRecord { device: self.device.to_string(), project, day: d.day.clone(), written_at: jiff::Timestamp::now().to_string(), activity: d.activity, cost: d.cost.clone() };
+            let written_at = before.filter(|r| r.activity == d.activity).map_or_else(|| now.clone(), |r| r.written_at.clone());
+            due.insert(id, LedgerRecord { device: self.device.to_string(), project, day: d.day.clone(), written_at, activity: d.activity, cost: d.cost.clone() });
+        }
+        if reseal {
+            for (id, r) in &self.ledger {
+                if !day_ledger::expired(&r.day, today) {
+                    due.entry(*id).or_insert_with(|| r.clone());
+                }
+            }
+        }
+        for (id, record) in due {
             let ids = &self.ids;
             match put(&mut self.stored, a, wire::Kind::Ledger, id, wire::Hint::None, |version, previous| seal_ledger(&record, version, previous, ids, &writer).map(|(_, s)| s)) {
                 Ok(()) => {
@@ -529,20 +569,23 @@ impl Mine {
         if first.is_none() {
             self.ledger_generation = self.generation;
         }
-        let expired: Vec<RecordId> = self.ledger.iter().filter(|(_, r)| day_ledger::expired(&r.day, today)).map(|(id, _)| *id).collect();
-        for id in expired {
+        let gone: Vec<RecordId> = self.ledger.iter().filter(|(_, r)| day_ledger::expired(&r.day, today)).map(|(id, _)| *id).chain(self.ledger_unreadable.iter().copied()).collect();
+        for id in gone {
             let Some((version, _)) = self.stored.get(&id).cloned().filter(|(_, b)| !b.is_empty()) else {
                 self.ledger.remove(&id);
+                self.ledger_unreadable.remove(&id);
                 continue;
             };
             match a.api.remove_state_record(&id.to_string(), version) {
                 Ok(t) => {
                     self.ledger.remove(&id);
+                    self.ledger_unreadable.remove(&id);
                     self.stored.insert(id, (t.version.max(version.saturating_add(1)), Vec::new()));
                 }
                 Err(e) if e.code() == wire::CONFLICT || e.status == 404 => {
                     self.conflicted |= e.code() == wire::CONFLICT;
                     self.ledger.remove(&id);
+                    self.ledger_unreadable.remove(&id);
                     self.stored.remove(&id);
                 }
                 Err(e) => {
@@ -899,8 +942,8 @@ type Changed = BTreeMap<String, Option<Cached>>;
 /// what it held, a cursor's records and tombstones are applied over it. A
 /// cursor the registry no longer knows starts again from the snapshot.
 /// Every page is read before any is applied, so a catch-up that fails
-/// part way changes nothing. Only session, head and change-log records
-/// are kept.
+/// part way changes nothing. Only session, head, change-log and ledger
+/// records are kept.
 fn catch_up(cache: &mut Cache, source: &dyn Source, now: jiff::Timestamp) -> Result<Changed, gruntas_api::Error> {
     let mut since = cache.cursor;
     let mut pages = Vec::new();

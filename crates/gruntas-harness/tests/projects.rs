@@ -475,12 +475,12 @@ mod pj05 {
 
 /// PJ06 — Record each project's day in the ledger, and find sessions by project.
 mod pj06 {
-    //! Two daemons' publishers (`status_store::Publisher`, as `boards::tick`
-    //! runs it, writing their ledger from a days source) against one
-    //! stand-in, read back as `status_store::read` reads every machine's
-    //! records, and summed into the strip (`sync::ledger::strip`). The CLI's
-    //! `gruntas sessions --project` test lives with the CLI:
-    //! `crates/gruntas/tests/sessions_project.rs`.
+    // Two daemons' publishers (`status_store::Publisher`, as `boards::tick`
+    // runs it, writing their ledger from a days source) against one
+    // stand-in, read back as `status_store::read` reads every machine's
+    // records, and summed into the strip (`sync::ledger::strip`). The CLI's
+    // `gruntas sessions --project` test lives with the CLI:
+    // `crates/gruntas/tests/sessions_project.rs`.
 
     use gruntas_api::sync::ListPost;
     use gruntas_api::Client;
@@ -647,6 +647,18 @@ mod pj06 {
         let before = p.raw("GET /_state_store");
         p.alpha.publish();
         assert_eq!(p.raw("GET /_state_store")["records"], before["records"], "an unchanged day is not rewritten");
+
+        // A new price rewrites the cost part; the activity, and when it was
+        // reported, stay as they were.
+        std::thread::sleep(Duration::from_millis(1100));
+        let mut priced = day(Some(ORIGIN), TODAY, 3, 30);
+        priced.cost = vec![gruntas_client::store::ledger::Cost { account: "anthropic".into(), model: "claude-x".into(), input_tokens: 10, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, usd_micros: 42 }];
+        p.alpha.days.set(TODAY, vec![priced, day(Some(ORIGIN), "2026-12-10", 5, 60)]);
+        p.alpha.publish();
+        let again = p.bravo.read(&p.cache);
+        let alpha_today = |r: &Reading| of_day(r, TODAY).into_iter().find(|x| p.name(&x.record.device) == "alpha" && x.record.project == project).unwrap().record.clone();
+        let (was, now_) = (alpha_today(&reading), alpha_today(&again));
+        assert_eq!((now_.cost.len(), now_.written_at.as_str()), (1, was.written_at.as_str()), "rewritten for its cost, reported when its activity was");
     }
 
     #[test]

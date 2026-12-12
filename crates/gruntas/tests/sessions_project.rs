@@ -76,29 +76,30 @@ fn pj06_sessions_project_gruntas_lists_sessions_from_every_worktree_including_on
     let code = home.join("code");
     let (main, wt, gone) = (code.join("gruntas"), code.join("gruntas-fix"), code.join("gruntas-old"));
     repo(&main, "git@github.com:Trip1/Gruntas.git", Some(&wt));
-    std::fs::create_dir_all(&gone).unwrap();
-    std::fs::write(gone.join(".git"), format!("gitdir: {}\n", main.join(".git/worktrees/gruntas-fix").display())).unwrap();
+    repo(&main, "git@github.com:Trip1/Gruntas.git", Some(&gone));
     repo(&code.join("other"), "https://github.com/trip1/other", None);
 
     let env = |k: &str| if k == "HOME" { home.display().to_string() } else { String::new() };
+    // Sessions a build before this one stored: the file then had no common
+    // directory for any worktree.
     let conn = gruntas_store::open(&env).unwrap();
-    for (dir, title) in [(&main, "on main"), (&wt, "in a worktree"), (&gone, "in a removed worktree"), (&code.join("other"), "elsewhere"), (&home, "no repo")] {
+    for (dir, title) in [(&main, "on main"), (&wt, "in a worktree"), (&code.join("other"), "elsewhere"), (&home, "no repo")] {
         gruntas_store::Writer::new(&conn).ingest(&thread(dir, title)).unwrap();
     }
-    std::fs::remove_dir_all(&gone).unwrap();
-    // The file as a build before this one left it: no worktree records its
-    // common directory. Opening it fills them in from the paths still on
-    // disk.
     conn.execute_batch("ALTER TABLE worktree DROP COLUMN common_dir").unwrap();
     drop(conn);
+    // This build opens it, filling them in from the paths, and stores a
+    // session in another worktree, which is then removed as `git worktree
+    // remove` removes one: its directory and its entry in the repository.
     let conn = gruntas_store::open(&env).unwrap();
+    gruntas_store::Writer::new(&conn).ingest(&thread(&gone, "in a removed worktree")).unwrap();
     let rows = gruntas_store::worktrees(&conn).unwrap();
     let common = |p: &Path| rows.iter().find(|r| r.path == p.display().to_string()).unwrap().common_dir.clone();
-    assert!(!common(&main).is_empty() && !common(&wt).is_empty() && common(&gone).is_empty(), "{rows:?}");
-    // A worktree this build stored before it was removed keeps the common
-    // directory it was stored with.
-    conn.execute("UPDATE worktree SET common_dir = ?1 WHERE path = ?2", [common(&main), gone.display().to_string()]).unwrap();
+    let want = main.join(".git").display().to_string();
+    assert_eq!([common(&main), common(&wt), common(&gone)], [want.clone(), want.clone(), want], "{rows:?}");
     drop(conn);
+    std::fs::remove_dir_all(&gone).unwrap();
+    std::fs::remove_dir_all(main.join(".git/worktrees/gruntas-old")).unwrap();
 
     let all = ["in a removed worktree", "in a worktree", "on main"];
     assert_eq!(titles(&home, &home, "gruntas"), all, "by its alias");

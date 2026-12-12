@@ -217,10 +217,10 @@ pub struct LedgerTurn {
     pub worktree_path: String,
     pub common_dir: String,
     /// Milliseconds since the Unix epoch: when the turn started and when
-    /// it last moved, from its messages' own times (the transcript's
-    /// `timestamp`, opencode's `time.created`, or a native log event's
-    /// UUIDv7 id); a turn whose messages carry none, the time it was
-    /// stored instead.
+    /// it last moved, from its first and last messages' own times (the
+    /// transcript's `timestamp`, opencode's `time.created`, or a native log
+    /// event's UUIDv7 id); a turn whose messages carry none (a source that
+    /// records no time), the time it was stored instead.
     pub started_ms: i64,
     pub ended_ms: i64,
     pub provider: String,
@@ -250,67 +250,50 @@ fn uuid7_ms(id: &str) -> Option<i64> {
 /// never before it ran) as the ledger counts it: a superset of the turns
 /// that ran since then, which the caller narrows by `started_ms`.
 pub fn ledger_turns(conn: &Connection, since_ms: i64) -> Result<Vec<LedgerTurn>, StoreError> {
+    // A turn's span is its first and last messages' times: two JSON
+    // reads a turn, whatever its length.
+    let end = |order: &str| format!("(SELECT {MESSAGE_TIME} FROM message m WHERE m.turn_id = t.id ORDER BY m.seq {order} LIMIT 1), (SELECT COALESCE(m.foreign_id, '') FROM message m WHERE m.turn_id = t.id ORDER BY m.seq {order} LIMIT 1)");
     let sql = format!(
-        "SELECT t.id, t.session_id, COALESCE(w.path, ''), COALESCE(w.common_dir, ''), t.time_created, t.time_updated, \
+        "SELECT t.session_id, COALESCE(w.path, ''), COALESCE(w.common_dir, ''), t.time_created, t.time_updated, \
          COALESCE((SELECT m.provider {TURN_MODEL_FROM}), s.provider), COALESCE((SELECT m.model {TURN_MODEL_FROM}), s.model), \
-         t.cost_input_tokens, t.cost_output_tokens, t.cost_cache_read_tokens, t.cost_cache_write_tokens, t.cost_reasoning_tokens, t.cost_usd_micros \
+         t.cost_input_tokens, t.cost_output_tokens, t.cost_cache_read_tokens, t.cost_cache_write_tokens, t.cost_reasoning_tokens, t.cost_usd_micros, \
+         {first}, {last} \
          FROM turn t JOIN session s ON s.id = t.session_id LEFT JOIN worktree w ON w.id = s.worktree_id \
          WHERE t.time_updated >= ?1 AND t.status NOT IN ('{observed}', '{duplicate}') ORDER BY t.session_id, t.seq",
+        first = end("ASC"),
+        last = end("DESC"),
         observed = crate::STATUS_OBSERVED,
         duplicate = crate::STATUS_DUPLICATE,
     );
-    let mut turns: Vec<(String, LedgerTurn)> = Vec::new();
-    {
-        let mut st = conn.prepare(&sql).map_err(|e| other("ledger turns", e))?;
-        let rows = st
-            .query_map([since_ms], |r| {
-                let created: i64 = r.get(4)?;
-                Ok((
-                    r.get::<_, String>(0)?,
-                    LedgerTurn {
-                        session_id: r.get(1)?,
-                        worktree_path: r.get(2)?,
-                        common_dir: r.get(3)?,
-                        started_ms: created,
-                        ended_ms: r.get::<_, i64>(5)?.max(created),
-                        provider: string(r, 6)?,
-                        model: string(r, 7)?,
-                        input: r.get(8)?,
-                        output: r.get(9)?,
-                        cache_read: r.get(10)?,
-                        cache_write: r.get(11)?,
-                        reasoning: r.get(12)?,
-                        usd_micros: r.get::<_, Option<i64>>(13)?.filter(|u| *u > 0),
-                    },
-                ))
+    let mut st = conn.prepare(&sql).map_err(|e| other("ledger turns", e))?;
+    let rows = st
+        .query_map([since_ms], |r| {
+            let own = |time: Option<i64>, foreign: String| time.filter(|t| *t > 0).or_else(|| uuid7_ms(&foreign));
+            let (first, last) = (own(r.get(13)?, string(r, 14)?), own(r.get(15)?, string(r, 16)?));
+            let created: i64 = r.get(3)?;
+            let (started_ms, ended_ms) = match (first, last) {
+                (Some(a), Some(b)) => (a.min(b), a.max(b)),
+                (Some(a), None) | (None, Some(a)) => (a, a),
+                (None, None) => (created, r.get::<_, i64>(4)?.max(created)),
+            };
+            Ok(LedgerTurn {
+                session_id: r.get(0)?,
+                worktree_path: r.get(1)?,
+                common_dir: r.get(2)?,
+                started_ms,
+                ended_ms,
+                provider: string(r, 5)?,
+                model: string(r, 6)?,
+                input: r.get(7)?,
+                output: r.get(8)?,
+                cache_read: r.get(9)?,
+                cache_write: r.get(10)?,
+                reasoning: r.get(11)?,
+                usd_micros: r.get::<_, Option<i64>>(12)?.filter(|u| *u > 0),
             })
-            .map_err(|e| other("ledger turns", e))?;
-        for row in rows {
-            turns.push(row.map_err(|e| other("scan ledger turn", e))?);
-        }
-    }
-    // Each turn's span from its messages' own times, where they carry one.
-    let mut spans: HashMap<String, (i64, i64)> = HashMap::new();
-    let mut st = conn
-        .prepare(&format!("SELECT m.turn_id, COALESCE(m.foreign_id, ''), {MESSAGE_TIME} FROM message m JOIN turn t ON t.id = m.turn_id WHERE t.time_updated >= ?1"))
-        .map_err(|e| other("ledger turn times", e))?;
-    let rows = st.query_map([since_ms], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?))).map_err(|e| other("ledger turn times", e))?;
-    for row in rows {
-        let (turn, foreign, at) = row.map_err(|e| other("scan ledger turn time", e))?;
-        if let Some(at) = at.filter(|t| *t > 0).or_else(|| uuid7_ms(&foreign)) {
-            let span = spans.entry(turn).or_insert((at, at));
-            *span = (span.0.min(at), span.1.max(at));
-        }
-    }
-    Ok(turns
-        .into_iter()
-        .map(|(id, mut t)| {
-            if let Some((start, end)) = spans.get(&id) {
-                (t.started_ms, t.ended_ms) = (*start, *end);
-            }
-            t
         })
-        .collect())
+        .map_err(|e| other("ledger turns", e))?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| other("scan ledger turn", e))
 }
 
 fn escape_like(s: &str) -> String {
@@ -777,7 +760,12 @@ mod project_tests {
         let common = |p: &std::path::Path| rows.iter().find(|r| r.path == p.display().to_string()).unwrap().common_dir.clone();
         let want = repo.join(".git").canonicalize().unwrap();
         assert_eq!(std::path::PathBuf::from(common(&repo)).canonicalize().unwrap(), want);
-        assert_eq!(std::path::PathBuf::from(common(&wt)).canonicalize().unwrap(), want, "a linked worktree records its repository's common directory");
+        assert_eq!(common(&wt), want.display().to_string(), "a linked worktree records its repository's common directory, canonical");
+        // Removed as `git worktree remove` removes it: what was recorded
+        // still names the repository.
+        std::fs::remove_dir_all(repo.join(".git/worktrees/wt")).unwrap();
+        std::fs::remove_dir_all(&wt).unwrap();
+        assert!(std::path::Path::new(&common(&wt)).is_dir(), "still names the repository's common directory");
         assert_eq!(rows.iter().find(|r| r.path == "cursor:slug").unwrap().common_dir, "", "no directory on disk, none recorded");
 
         // The project filter: by worktree ids.
@@ -794,7 +782,9 @@ mod project_tests {
         drop(conn);
         let conn = open(&env).unwrap();
         let rows = worktrees(&conn).unwrap();
-        assert_eq!(std::path::PathBuf::from(&rows.iter().find(|r| r.path == wt.display().to_string()).unwrap().common_dir).canonicalize().unwrap(), want, "filled from its path on open");
+        let after = |p: &std::path::Path| rows.iter().find(|r| r.path == p.display().to_string()).unwrap().common_dir.clone();
+        assert_eq!(after(&repo), want.display().to_string(), "filled from its path on open");
+        assert_eq!(after(&wt), "", "a worktree gone before the upgrade has nothing to read it from");
         drop(conn);
         drop(open(&env).unwrap());
         assert_eq!(check(&env).status, "pass");

@@ -317,6 +317,36 @@ fn made(tmp: &Path, prefix: &str) -> std::io::Result<PathBuf> {
     Err(std::io::Error::other(format!("could not make a directory in {}", tmp.display())))
 }
 
+/// The common git directory of the repository `dir` is in, by walking up
+/// for `.git` and following a linked worktree's `gitdir:` and its
+/// `commondir` (projects D3, D13), reading files only: no git runs. None
+/// outside git. The resolver's (`gruntas_client::project::common_dir`),
+/// here so the session store, which links no resolver, records it too.
+pub fn common_dir(dir: &Path) -> Option<PathBuf> {
+    let mut at = dir.canonicalize().ok()?;
+    loop {
+        let dot = at.join(".git");
+        if dot.is_dir() {
+            return Some(dot);
+        }
+        if dot.is_file() {
+            let text = std::fs::read_to_string(&dot).ok()?;
+            let gitdir = at.join(text.trim().strip_prefix("gitdir:")?.trim());
+            // Canonical: `<repo>/.git/worktrees/<name>/../..` stops resolving
+            // once `git worktree remove` deletes `<name>`, and a session
+            // store keeps what it read after the worktree is gone.
+            let common = match std::fs::read_to_string(gitdir.join("commondir")) {
+                Ok(c) => gitdir.join(c.trim()),
+                Err(_) => gitdir,
+            };
+            return Some(common.canonicalize().unwrap_or(common));
+        }
+        if !at.pop() {
+            return None;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -452,31 +482,5 @@ mod tests {
             out.push('\n');
         }
         out
-    }
-}
-
-/// The common git directory of the repository `dir` is in, by walking up
-/// for `.git` and following a linked worktree's `gitdir:` and its
-/// `commondir` (projects D3, D13), reading files only: no git runs. None
-/// outside git. The resolver's (`gruntas_client::project::common_dir`),
-/// here so the session store, which links no resolver, records it too.
-pub fn common_dir(dir: &Path) -> Option<PathBuf> {
-    let mut at = dir.canonicalize().ok()?;
-    loop {
-        let dot = at.join(".git");
-        if dot.is_dir() {
-            return Some(dot);
-        }
-        if dot.is_file() {
-            let text = std::fs::read_to_string(&dot).ok()?;
-            let gitdir = at.join(text.trim().strip_prefix("gitdir:")?.trim());
-            return Some(match std::fs::read_to_string(gitdir.join("commondir")) {
-                Ok(c) => gitdir.join(c.trim()),
-                Err(_) => gitdir,
-            });
-        }
-        if !at.pop() {
-            return None;
-        }
     }
 }

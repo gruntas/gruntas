@@ -136,8 +136,8 @@ pub fn days(turns: &[LedgerTurn], mut project_of: impl FnMut(&LedgerTurn) -> Opt
         // the turn, and so its minutes, count on its start day.
         let (first, last) = (t.started_ms.div_euclid(60_000), t.ended_ms.max(t.started_ms).div_euclid(60_000));
         acc.minutes.extend(first..=last.min(first + i64::from(ledger::MINUTES_PER_DAY)));
-        let named = |s: &str| if s.is_empty() || (s.starts_with('<') && s.ends_with('>')) { "unknown".to_string() } else { s.chars().take(ledger::MAX_NAME).collect() };
-        let (account, model) = (named(&t.provider), named(&t.model));
+
+        let (account, model) = (cost_name(&t.provider), cost_name(&t.model));
         let usage = Usage { input_tokens: t.input, output_tokens: t.output, cache_read_tokens: t.cache_read, cache_write_tokens: t.cache_write, reasoning_tokens: t.reasoning };
         let usd_micros = match t.usd_micros {
             Some(m) => m.max(0) as u64,
@@ -171,6 +171,21 @@ pub fn days(turns: &[LedgerTurn], mut project_of: impl FnMut(&LedgerTurn) -> Opt
         .collect()
 }
 
+/// A cost line's account or model as the record holds it: no control
+/// character, at most `ledger::MAX_NAME` bytes, cut on a character;
+/// `unknown` for none (Claude's `<synthetic>` names no model).
+fn cost_name(s: &str) -> String {
+    let clean: String = s.chars().filter(|c| !c.is_control()).collect();
+    if clean.trim().is_empty() || (clean.starts_with('<') && clean.ends_with('>')) {
+        return "unknown".into();
+    }
+    let mut end = clean.len().min(ledger::MAX_NAME);
+    while !clean.is_char_boundary(end) {
+        end -= 1;
+    }
+    clean[..end].to_string()
+}
+
 // ---- Reading ----
 
 /// A ledger record as a reader received it.
@@ -199,8 +214,9 @@ pub struct Strip {
     pub minutes: [u32; 7],
     /// Turns per day, likewise.
     pub turns: [u32; 7],
-    /// When any machine last reported a turn for it: the newest
-    /// `written_at` of a record with one, within retention.
+    /// When it was last active on any machine: the newest `written_at` of
+    /// a record with a turn, within retention, each no later than the end
+    /// of the day it counts.
     pub last_active: Option<jiff::Timestamp>,
     /// Each machine that reported any day of it, newest report first.
     pub machines: Vec<Machine>,
@@ -232,8 +248,11 @@ pub fn strip(records: &[LedgerRecord], project: &LedgerProject, today: &str) -> 
         }
         let seen = machines.entry(device).or_insert(at);
         *seen = (*seen).max(at);
+        // Never later than the day it counts: a day's figures written
+        // late (an import catching up) say nothing of today.
+        let day_end = day.parse::<jiff::civil::Date>().ok().and_then(|d| d.tomorrow().ok()).and_then(|d| d.to_zoned(jiff::tz::TimeZone::UTC).ok()).map(|z| z.timestamp());
         if r.activity.turns > 0 {
-            last_active = last_active.max(Some(at));
+            last_active = last_active.max(Some(day_end.map_or(at, |end| at.min(end))));
         }
         if let Some(i) = days.iter().position(|d| d == day) {
             minutes[i] = minutes[i].saturating_add(r.activity.active_minutes);
@@ -364,5 +383,18 @@ mod tests {
         assert_eq!(s.reported_text(|d| if d == "aa" { "desk".into() } else { "laptop".into() }, now), "as last reported: laptop 4m ago · desk 1h ago");
         let none = strip(&records, &LedgerProject::Project(gruntas_client::store::id_key::ProjectId([7; 32])), "2026-12-12");
         assert_eq!((none.bars().as_str(), none.last_active_text(now).as_str(), none.reported_text(|d| d.into(), now).as_str()), ("▁▁▁▁▁▁▁", "no activity recorded", ""));
+        // A day's figures written late say nothing of today.
+        let late = strip(&[record("aa", "2026-12-01", "2026-12-12T09:59:00Z", 5, 1)], &LedgerProject::Unattributed, "2026-12-12");
+        assert_eq!(late.last_active, Some("2026-12-02T00:00:00Z".parse().unwrap()));
+        assert_eq!(late.machines[0].reported_at, "2026-12-12T09:59:00Z".parse::<jiff::Timestamp>().unwrap());
+    }
+
+    #[test]
+    fn a_cost_line_is_named_within_the_records_bounds() {
+        assert_eq!(cost_name("claude\u{7}-x\n"), "claude-x");
+        assert_eq!((cost_name(""), cost_name("<synthetic>")), ("unknown".to_string(), "unknown".to_string()));
+        let long = "ü".repeat(100);
+        let cut = cost_name(&long);
+        assert!(cut.len() <= ledger::MAX_NAME && cut.chars().all(|c| c == 'ü') && cut.len() == 128, "{}", cut.len());
     }
 }

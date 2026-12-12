@@ -268,25 +268,31 @@ fn ensure_schema(conn: &Connection, path: &Path) -> Result<(), StoreError> {
 /// `worktree.common_dir` gains it, each row's filled from its path, read
 /// from files only. A worktree whose path is gone keeps '' until
 /// `gruntas sessions rebuild` or its next import; a rebuild re-derives
-/// every row. Two opens racing: the loser finds the column there.
+/// every row. The ledger's index on when turns were stored comes with it.
+/// The directories are read before the write lock is taken; two opens
+/// racing, the one that takes it second finds the column there.
 fn add_common_dir(conn: &Connection) -> rusqlite::Result<()> {
     let has = |conn: &Connection| -> rusqlite::Result<bool> { conn.query_row("SELECT COUNT(*) FROM pragma_table_info('worktree') WHERE name = 'common_dir'", [], |r| r.get::<_, i64>(0)).map(|n| n > 0) };
     if has(conn)? {
         return Ok(());
     }
-    let tx = conn.unchecked_transaction()?;
-    if !has(&tx)? {
-        tx.execute_batch("ALTER TABLE worktree ADD COLUMN common_dir TEXT NOT NULL DEFAULT ''")?;
-        let rows: Vec<(String, String)> = tx.prepare("SELECT id, path FROM worktree")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
-        let mut st = tx.prepare("UPDATE worktree SET common_dir = ? WHERE id = ?")?;
-        for (id, path) in rows {
-            let common = writer::common_dir_of(&path);
-            if !common.is_empty() {
+    let rows: Vec<(String, String)> = conn.prepare("SELECT id, path FROM worktree")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    let found: Vec<(String, String)> = rows.into_iter().map(|(id, path)| (id, writer::common_dir_of(&path))).filter(|(_, c)| !c.is_empty()).collect();
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let done = (|| {
+        if !has(conn)? {
+            conn.execute_batch("ALTER TABLE worktree ADD COLUMN common_dir TEXT NOT NULL DEFAULT ''; CREATE INDEX IF NOT EXISTS idx_turn_updated ON turn(time_updated);")?;
+            let mut st = conn.prepare("UPDATE worktree SET common_dir = ? WHERE id = ?")?;
+            for (id, common) in &found {
                 st.execute(rusqlite::params![common, id])?;
             }
         }
+        conn.execute_batch("COMMIT")
+    })();
+    if done.is_err() {
+        let _ = conn.execute_batch("ROLLBACK");
     }
-    tx.commit()
+    done
 }
 
 /// The store's health, in the shape every doctor check reads as.
