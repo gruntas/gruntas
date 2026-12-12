@@ -74,7 +74,7 @@ mod pj02 {
         }
 
         fn resolver(&self) -> Resolver {
-            Resolver { home: Some(self.home()), files_only: false }
+            Resolver { home: Some(self.home()), ..Resolver::default() }
         }
 
         fn resolve(&self, dir: &Path) -> Resolution {
@@ -181,6 +181,22 @@ mod pj02 {
         s.git(&sole, &["remote", "add", "origin", "https://github.com/someone/else"]);
         assert_eq!(origin(&s.resolve(&sole)), "github.com/trip1/sole");
 
+        // A sole remote that is a local path keeps the repository local only
+        // until it has a remote that names a project.
+        let backup = s.repo("backup", &[("backup", "/srv/git/backup.git")]);
+        local_id(&s.resolve(&backup));
+        s.git(&backup, &["remote", "add", "origin", "https://github.com/trip1/backup"]);
+        assert_eq!(origin(&s.resolve(&backup)), "github.com/trip1/backup");
+        // The cache, from a subdirectory: an edit to an included file (named
+        // relative to the work tree) is seen.
+        std::fs::write(main.join(".git/remotes.inc"), "").unwrap();
+        s.git(&main, &["config", "include.path", "remotes.inc"]);
+        let deep = main.join("deep/er");
+        assert_eq!(origin(&s.resolver().cached(&deep)), gruntas);
+        std::fs::write(main.join(".git/remotes.inc"), "[url \"https://github.com/trip1/moved\"]\n\tinsteadOf = git@github-work:trip1/gruntas\n").unwrap();
+        assert_eq!(origin(&s.resolver().cached(&deep)), "github.com/trip1/moved", "the include's edit is seen");
+        std::fs::write(main.join(".git/remotes.inc"), "").unwrap();
+        assert_eq!(origin(&s.resolver().cached(&deep)), gruntas);
         let (n, f, pth) = (local_id(&s.resolve(&none)), local_id(&s.resolve(&file)), local_id(&s.resolve(&path)));
         assert!(n != f && f != pth && n.len() == 16, "each local project has an id of its own: {n} {f} {pth}");
         assert_eq!(local_id(&s.resolve(&none)), n, "written once, read back");
@@ -188,7 +204,7 @@ mod pj02 {
 
         // The files-only reading (a hook's fallback) agrees wherever the
         // answer lives in the repository's own config.
-        let files = Resolver { home: Some(s.home()), files_only: true };
+        let files = Resolver { home: Some(s.home()), files_only: true, ..Resolver::default() };
         for dir in [&main, &s.0.join("main-wt"), &main.join("vendor/lib"), &bare, &s.0.join("bare-wt"), &sole, &none, &several, &s.0.join("gone-wt"), &outside] {
             assert_eq!(files.resolve(dir).0, s.resolve(dir), "files only: {}", dir.display());
         }

@@ -166,10 +166,11 @@ pub fn is_local(key: &str) -> bool {
     key.starts_with(LOCAL_PREFIX)
 }
 
-/// Whether a list or status line filed under `key` goes to the central
-/// store: a canonical origin's does; a local project's (D6), and the
-/// `unresolved` and `not a repo` a held prompt files under, never leave
-/// this machine.
+/// Whether a list filed under `key` goes to the central store: a canonical
+/// origin's does; a local project's (D6), and the `unresolved` and `not a
+/// repo` a held prompt files under, never leave this machine. (A session's
+/// status line goes to the person's other machines whatever its project:
+/// D6 shows a local project's sessions there.)
 pub fn syncs(key: &str) -> bool {
     !is_local(key) && key != UNRESOLVED && key != NOT_A_REPO
 }
@@ -202,6 +203,11 @@ pub struct Resolver {
     pub home: Option<PathBuf>,
     /// Files only (D13): no git process.
     pub files_only: bool,
+    /// Writes nothing into the repository: for one another person's work
+    /// could have written (a teammate's task's), whose `.git` is not
+    /// followed into for a write. A local project's id is then derived
+    /// from where its common directory is.
+    pub read_only: bool,
 }
 
 /// The project of `dir`, with git (D13): the daemon's and the CLI's
@@ -242,8 +248,9 @@ const MOST_CACHED: usize = 4096;
 
 /// Where `dir` is, in git's terms.
 enum Located {
-    /// In a repository whose common git directory is this.
-    Repo(PathBuf),
+    /// In a repository whose common git directory is the first, found
+    /// from the second: its work tree's top, or a bare one's own directory.
+    Repo(PathBuf, PathBuf),
     /// In a linked worktree whose git directory is gone with its main
     /// checkout (D3).
     Orphaned(PathBuf),
@@ -258,7 +265,7 @@ fn locate(dir: &Path) -> Located {
     loop {
         let dot = at.join(".git");
         if dot.is_dir() {
-            return Located::Repo(dot);
+            return Located::Repo(dot, at);
         }
         if dot.is_file() {
             let Some(gitdir) = std::fs::read_to_string(&dot).ok().and_then(|t| t.lines().next().and_then(|l| l.trim().strip_prefix("gitdir:")).map(|g| at.join(g.trim()))) else { return Located::NotARepo };
@@ -270,13 +277,13 @@ fn locate(dir: &Path) -> Located {
                 Err(_) => gitdir,
             };
             return match common.canonicalize() {
-                Ok(c) if c.join("config").is_file() => Located::Repo(c),
+                Ok(c) if c.join("config").is_file() => Located::Repo(c, at),
                 _ => Located::Orphaned(at),
             };
         }
         // A bare repository, or the inside of a git directory.
         if at.join("HEAD").is_file() && at.join("objects").is_dir() && at.join("refs").is_dir() {
-            return Located::Repo(at);
+            return Located::Repo(at.clone(), at);
         }
         if !at.pop() {
             return Located::NotARepo;
@@ -290,7 +297,7 @@ fn locate(dir: &Path) -> Located {
 /// checkout is gone.
 pub fn common_dir(dir: &Path) -> Option<PathBuf> {
     match locate(dir) {
-        Located::Repo(c) => Some(c),
+        Located::Repo(c, _) => Some(c),
         Located::Orphaned(_) | Located::NotARepo => None,
     }
 }
@@ -324,14 +331,14 @@ impl Resolver {
         match locate(dir) {
             Located::NotARepo => (Resolution::NotARepo, Vec::new()),
             Located::Orphaned(worktree) => (Resolution::Unresolved(Unresolved::OrphanedWorktree { worktree }), Vec::new()),
-            Located::Repo(common) => self.resolve_repo(dir, common),
+            Located::Repo(common, top) => self.resolve_repo(&top, common),
         }
     }
 
     /// `resolve` through the process's cache (`cached`).
     pub fn cached(&self, dir: &Path) -> Resolution {
-        let common = match locate(dir) {
-            Located::Repo(c) => c,
+        let (common, top) = match locate(dir) {
+            Located::Repo(c, top) => (c, top),
             Located::Orphaned(worktree) => return Resolution::Unresolved(Unresolved::OrphanedWorktree { worktree }),
             Located::NotARepo => return Resolution::NotARepo,
         };
@@ -341,10 +348,12 @@ impl Resolver {
             return answer.clone();
         }
         // Stamped before the read: a file changed while it ran is read again
-        // next time.
+        // next time. What the resolver itself writes beside the common
+        // directory is stamped after, as it left it.
+        let own = [common.join(OWN_DIR).join(REMOTE_FILE), common.join(OWN_DIR).join(LOCAL_ID_FILE)];
         let mut paths = self.always_read(&common);
-        let before: Vec<Stamp> = paths.iter().map(|p| stamp(p)).collect();
-        let (answer, read) = self.resolve_repo(dir, common.clone());
+        let before: Vec<Stamp> = paths.iter().filter(|p| !own.contains(p)).map(|p| stamp(p)).collect();
+        let (answer, read) = self.resolve_repo(&top, common.clone());
         paths.extend(read);
         paths.sort();
         paths.dedup();
@@ -375,9 +384,11 @@ impl Resolver {
         v
     }
 
-    fn resolve_repo(&self, dir: &Path, common: PathBuf) -> (Resolution, Vec<PathBuf>) {
+    /// The answer for the repository whose common directory is `common`,
+    /// git run at `top`.
+    fn resolve_repo(&self, top: &Path, common: PathBuf) -> (Resolution, Vec<PathBuf>) {
         let mut read = vec![common.join("config")];
-        let config = match (!self.files_only).then(|| self.git_config(dir)).flatten() {
+        let config = match (!self.files_only).then(|| self.git_config(top, &common)).flatten() {
             Some((c, files)) => {
                 read.extend(files);
                 c
@@ -385,41 +396,53 @@ impl Resolver {
             None => files_config(&common),
         };
         let own = common.join(OWN_DIR);
+        let named = |name: &str| config.remotes.iter().find(|(n, _)| n == name);
         let remembered = read_own(&own.join(REMOTE_FILE));
-        let chosen = match remembered.as_deref().and_then(|r| config.remotes.iter().find(|(n, _)| n == r)) {
-            Some(r) => Some(r),
-            None => {
-                let pick = config.remotes.iter().find(|(n, _)| n == "origin").or(match config.remotes.as_slice() {
-                    [only] => Some(only),
-                    _ => None,
-                });
-                if let Some((name, _)) = pick {
-                    write_own(&own, REMOTE_FILE, name);
-                }
-                pick
-            }
-        };
+        let default = named("origin").or(match config.remotes.as_slice() {
+            [only] => Some(only),
+            _ => None,
+        });
         let alias = default_alias(&basename(&common));
-        let Some((remote, url)) = chosen else {
+        let Some(mut chosen) = remembered.as_deref().and_then(named).or(default) else {
             if config.remotes.len() > 1 {
                 let remotes = config.remotes.iter().map(|(n, _)| n.clone()).collect();
                 return (Resolution::Unresolved(Unresolved::SeveralRemotes { remotes }), read);
             }
-            return (local(&common, alias), read);
+            return (self.local(&common, alias), read);
         };
-        let (origin, ssh_files) = self.canonical(url, &config.instead_of);
+        let (mut origin, ssh_files) = self.canonical(&chosen.1, &config.instead_of);
         read.extend(ssh_files);
+        // A remembered remote that names no project (a local path) never
+        // keeps the repository local once it has another to read: the
+        // default takes over (D6: gaining an origin adopts it).
+        if origin.is_none()
+            && let Some(d) = default.filter(|d| d.0 != chosen.0)
+        {
+            let (o, ssh_files) = self.canonical(&d.1, &config.instead_of);
+            read.extend(ssh_files);
+            if o.is_some() {
+                (chosen, origin) = (d, o);
+            }
+        }
         match origin {
-            Some(origin) => (Resolution::Project(Project { alias: default_alias(&origin), id_origin: origin.clone(), origin, remote: remote.clone(), common_dir: common }), read),
-            None => (local(&common, alias), read),
+            Some(origin) => {
+                // Remembered once it names a project, so adding a remote
+                // later never changes the choice (D4).
+                if remembered.as_deref() != Some(chosen.0.as_str()) && !self.read_only {
+                    write_own(&own, REMOTE_FILE, &chosen.0);
+                }
+                (Resolution::Project(Project { alias: default_alias(&origin), id_origin: origin.clone(), origin, remote: chosen.0.clone(), common_dir: common }), read)
+            }
+            None => (self.local(&common, alias), read),
         }
     }
 
     /// The repository's remotes and insteadOf rules as git reads them, from
     /// every file it reads (includeIf, global, system), and those files.
     /// None when git can't say: the files-only reading answers then.
-    fn git_config(&self, dir: &Path) -> Option<(Config, Vec<PathBuf>)> {
-        let mut c = gruntas_api::git::query(dir).ok()?;
+    /// git is run at `top`, which the relative paths it names are against.
+    fn git_config(&self, top: &Path, common: &Path) -> Option<(Config, Vec<PathBuf>)> {
+        let mut c = gruntas_api::git::query(top).ok()?;
         for (k, _) in std::env::vars_os() {
             if k.to_string_lossy().starts_with("GIT_") {
                 c.env_remove(k);
@@ -438,14 +461,35 @@ impl Resolver {
         let text = String::from_utf8_lossy(&out);
         let mut fields = text.split('\0');
         while let (Some(origin), Some(entry)) = (fields.next(), fields.next()) {
-            if let Some(path) = origin.strip_prefix("file:") {
-                let path = dir.join(path);
+            let from = origin.strip_prefix("file:").map(|path| top.join(path));
+            if let Some(path) = &from
+                && !files.contains(path)
+            {
+                files.push(path.clone());
+            }
+            let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
+            // An included file is stamped though it holds nothing yet (or
+            // isn't there): what is added to it later counts. Its path is
+            // relative to the file naming it.
+            let lower = key.to_ascii_lowercase();
+            if (lower == "include.path" || (lower.starts_with("includeif.") && lower.ends_with(".path")))
+                && let Some(named) = from.as_deref().and_then(Path::parent)
+            {
+                let path = match value.strip_prefix("~/") {
+                    Some(rest) => self.home().map_or_else(|| PathBuf::from(value), |h| h.join(rest)),
+                    None => named.join(value),
+                };
                 if !files.contains(&path) {
                     files.push(path);
                 }
             }
-            let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
             config.take(key, value);
+        }
+        // A repository git won't read as the person (another owner's, without
+        // safe.directory) still has its remotes in its own config.
+        let own = common.join("config");
+        if !files.iter().any(|f| f.canonicalize().is_ok_and(|f| f == own)) {
+            config.remotes = files_config(common).remotes;
         }
         Some((config, files))
     }
@@ -456,11 +500,7 @@ impl Resolver {
     /// the path lower-cased on the hosts that fold case. None for a
     /// `file://` or plain-path URL: a local project.
     fn canonical(&self, url: &str, instead_of: &[(String, String)]) -> (Option<String>, Vec<PathBuf>) {
-        let url = url.trim();
-        let url = match instead_of.iter().filter(|(_, prefix)| !prefix.is_empty() && url.starts_with(prefix.as_str())).max_by_key(|(_, prefix)| prefix.len()) {
-            Some((base, prefix)) => format!("{base}{}", &url[prefix.len()..]),
-            None => url.to_string(),
-        };
+        let url = rewrite(url, instead_of);
         let mut files = Vec::new();
         let url = match ssh_host(&url) {
             Some((start, end)) if !url[start..end].contains('.') && !url[start..end].starts_with('[') => {
@@ -488,7 +528,10 @@ pub fn canonicalise(url: &str) -> Option<String> {
     if is_local(url) || url.starts_with('/') || url.starts_with("./") || url.starts_with("../") || url.starts_with('~') {
         return None;
     }
-    let origin = normalise_origin(url)?;
+    // Already in canonical form (`github.com/Acme/App`, as a person types a
+    // project): read as the https URL it names.
+    let bare = !url.contains("://") && url.find(':').is_none_or(|c| url.find('/').is_some_and(|s| s < c));
+    let origin = if bare { normalise_origin(&format!("https://{url}"))? } else { normalise_origin(url)? };
     let (host, path) = origin.split_once('/')?;
     let host = match host {
         "ssh.github.com" => "github.com",
@@ -572,6 +615,12 @@ fn ssh_file(home: &Path, path: &Path, host: &str, applies: &mut bool, found: &mu
                         None if Path::new(pattern).is_absolute() => PathBuf::from(pattern),
                         None => home.join(".ssh").join(pattern),
                     };
+                    // A file added under a glob's directory changes it.
+                    if p.file_name().is_some_and(|n| n.to_string_lossy().contains(['*', '?']))
+                        && let Some(parent) = p.parent()
+                    {
+                        files.push(parent.to_path_buf());
+                    }
                     for f in glob(&p) {
                         ssh_file(home, &f, host, applies, found, files, depth + 1);
                     }
@@ -643,19 +692,36 @@ fn files_config(common: &Path) -> Config {
     config
 }
 
-/// The local project of `common` (D6): its id read, or written once.
-fn local(common: &Path, alias: String) -> Resolution {
-    let own = common.join(OWN_DIR);
-    let id = read_own(&own.join(LOCAL_ID_FILE)).filter(|id| id.bytes().all(|b| b.is_ascii_alphanumeric())).unwrap_or_else(|| {
-        let id = crate::e2e::hex(&crate::e2e::random::<8>());
-        match write_once(&own, LOCAL_ID_FILE, &id) {
-            Some(won) => won,
-            // Nowhere to write it (a read-only checkout): an id from where it
-            // is, the same every time it is read there.
-            None => crate::e2e::hex(&crate::e2e::labelled_hash(b"gruntas local project", common.as_os_str().as_encoded_bytes())[..8]),
-        }
-    });
-    Resolution::Local(LocalProject { id, alias, common_dir: common.to_path_buf() })
+/// `url` with its longest-prefix `url.<base>.insteadOf` rewrite applied, as
+/// git applies it (D5 step 1).
+fn rewrite(url: &str, instead_of: &[(String, String)]) -> String {
+    let url = url.trim();
+    match instead_of.iter().filter(|(_, prefix)| !prefix.is_empty() && url.starts_with(prefix.as_str())).max_by_key(|(_, prefix)| prefix.len()) {
+        Some((base, prefix)) => format!("{base}{}", &url[prefix.len()..]),
+        None => url.to_string(),
+    }
+}
+
+/// A local project's id as gruntas writes it: letters and digits.
+fn an_id(id: String) -> Option<String> {
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(id)
+}
+
+impl Resolver {
+    /// The local project of `common` (D6): its id read, or written once.
+    fn local(&self, common: &Path, alias: String) -> Resolution {
+        let own = common.join(OWN_DIR);
+        let id = read_own(&own.join(LOCAL_ID_FILE)).and_then(an_id).or_else(|| {
+            if self.read_only {
+                return None;
+            }
+            write_once(&own, LOCAL_ID_FILE, &crate::e2e::hex(&crate::e2e::random::<8>())).and_then(an_id)
+        });
+        // Nowhere to write it (a read-only checkout, another's repository):
+        // an id from where it is, the same every time it is read there.
+        let id = id.unwrap_or_else(|| crate::e2e::hex(&crate::e2e::labelled_hash(b"gruntas local project", common.as_os_str().as_encoded_bytes())[..8]));
+        Resolution::Local(LocalProject { id, alias, common_dir: common.to_path_buf() })
+    }
 }
 
 /// Whether `path` is what gruntas writes there, a plain file or directory,
@@ -723,13 +789,13 @@ fn write_new(path: &Path, value: &str) -> std::io::Result<()> {
 /// (D4: `gruntas project remote <name>`). Refused outside a repository and
 /// for a remote it does not have, naming the ones it has.
 pub fn choose_remote(dir: &Path, remote: &str) -> Result<Resolution, String> {
-    let common = match locate(dir) {
-        Located::Repo(c) => c,
+    let (common, top) = match locate(dir) {
+        Located::Repo(c, top) => (c, top),
         Located::Orphaned(worktree) => return Err(Unresolved::OrphanedWorktree { worktree }.line()),
         Located::NotARepo => return Err("Not in a git repository: run gruntas project remote in one".into()),
     };
     let r = Resolver::default();
-    let config = r.git_config(dir).map(|(c, _)| c).unwrap_or_else(|| files_config(&common));
+    let config = r.git_config(&top, &common).map(|(c, _)| c).unwrap_or_else(|| files_config(&common));
     if !config.remotes.iter().any(|(n, _)| n == remote) {
         let names: Vec<&str> = config.remotes.iter().map(|(n, _)| n.as_str()).collect();
         return Err(match names.as_slice() {
@@ -745,13 +811,15 @@ pub fn choose_remote(dir: &Path, remote: &str) -> Result<Resolution, String> {
     Ok(r.cached(dir))
 }
 
-/// The URL `dir`'s project's remote has, as this clone has it (a clone
-/// elsewhere clones from it): none without a project.
+/// `dir`'s project's canonical origin, and the URL a clone elsewhere is
+/// made from: its remote's, insteadOf applied as git applies it. None
+/// without a project.
 pub fn remote_url(dir: &Path) -> Option<(String, String)> {
     let Resolution::Project(p) = cached(dir) else { return None };
-    let config = Resolver::default().git_config(dir).map(|(c, _)| c).unwrap_or_else(|| files_config(&p.common_dir));
-    let url = config.remotes.into_iter().find(|(n, _)| *n == p.remote)?.1;
-    Some((p.origin, url))
+    let Located::Repo(_, top) = locate(dir) else { return None };
+    let config = Resolver::default().git_config(&top, &p.common_dir).map(|(c, _)| c).unwrap_or_else(|| files_config(&p.common_dir));
+    let url = config.remotes.iter().find(|(n, _)| *n == p.remote)?.1.clone();
+    Some((p.origin, rewrite(&url, &config.instead_of)))
 }
 
 /// What `cmd` prints, when it ends well before `deadline` passes; killed
@@ -846,6 +914,14 @@ mod tests {
         for (origin, alias) in [("github.com/x/local", "local-repo"), ("github.com/x/A+B~c", "a-b-c"), ("github.com/x/Grüntas", "gr-ntas")] {
             assert_eq!(default_alias(origin), alias);
             assert_eq!(crate::store::project::check_alias(&default_alias(origin)), Ok(()), "{origin}");
+        }
+        // A project typed in canonical form reads as itself, case folded
+        // where the host folds it; a key that is no origin is none.
+        for (typed, want) in [("github.com/Acme/App", Some("github.com/acme/app")), ("git.example.com/Acme/App", Some("git.example.com/Acme/App")), ("ssh://git@ssh.github.com:443/A/B", Some("github.com/a/b")), ("local:0123abcd", None), ("unresolved", None), ("/srv/x.git", None), ("file:///srv/x.git", None)] {
+            assert_eq!(canonicalise(typed).as_deref(), want, "{typed}");
+            if let Some(w) = want {
+                assert_eq!(canonicalise(w).as_deref(), Some(w), "idempotent: {w}");
+            }
         }
         let u = Resolution::Unresolved(Unresolved::SeveralRemotes { remotes: vec!["a".into(), "b".into()] });
         assert_eq!(u.label(), "unresolved");

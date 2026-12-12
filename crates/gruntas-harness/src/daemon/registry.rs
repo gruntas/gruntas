@@ -337,12 +337,13 @@ pub fn alive(pid: u32) -> bool {
 /// The project a registered session works in (projects D2, D13): its
 /// working directory resolved, through the daemon's cache, so a remote
 /// changed mid-session is seen at the next read. A teammate's task's
-/// repository is read files only: git is never run there as its owner. A
+/// repository is read files only, and written nothing: git is never run
+/// there as its owner. A
 /// registration with no directory in a repository, from a hook of before
 /// the resolver that named its origin remote, is filed under that origin.
 pub fn project_of(r: &Registration) -> Resolution {
     let answer = match r.cwd.as_deref().map(Path::new) {
-        Some(cwd) if crate::worktree::in_apart(cwd) => project::resolve_files_only(cwd),
+        Some(cwd) if crate::worktree::in_apart(cwd) => project::Resolver { files_only: true, read_only: true, ..project::Resolver::default() }.resolve(cwd).0,
         Some(cwd) => project::cached(cwd),
         None => Resolution::NotARepo,
     };

@@ -1273,14 +1273,22 @@ const ANSWER_POLL: Duration = Duration::from_millis(250);
 async fn lists_call(state: Shared, client: u64, cmd_id: u64, call: gruntas_client::lists::LocalCall) {
     use gruntas_client::lists::{LocalCall, Refusal};
     use super::lists::{Caller, Store};
-    let (dir, sessions, project) = {
+    let (dir, sessions, resolution) = {
         let s = state.borrow();
         let session = match &call {
             LocalCall::Ask { session, .. } | LocalCall::Decisions { session, .. } | LocalCall::Resolve { session, .. } => session,
         };
-        let project = s.registry.get(session).and_then(|r| super::registry::project_of(r).key());
+        let resolution = s.registry.get(session).map(super::registry::project_of);
         let sessions = s.sessions_dir.clone().or_else(|| crate::log::sessions_dir(&|k| std::env::var(k).unwrap_or_default()).ok());
-        (s.opts.socket.parent().unwrap_or(Path::new("/")).to_path_buf(), sessions, project)
+        (s.opts.socket.parent().unwrap_or(Path::new("/")).to_path_buf(), sessions, resolution)
+    };
+    let project = resolution.as_ref().and_then(gruntas_client::project::Resolution::key);
+    // A repository gaining an origin brings its local lists with it (projects
+    // D6); one whose remote can't be chosen asks nothing until it is (D4).
+    let adopts = resolution.as_ref().and_then(|r| r.project()).and_then(|p| gruntas_client::project::former_local(&p.common_dir));
+    let unresolved = match &resolution {
+        Some(r @ gruntas_client::project::Resolution::Unresolved(_)) => r.refusal(),
+        _ => None,
     };
     // The caller as the daemon knows it (D3): the session that started it
     // is its start record's, never the call's word.
@@ -1310,9 +1318,16 @@ async fn lists_call(state: Shared, client: u64, cmd_id: u64, call: gruntas_clien
             LocalCall::Decisions { .. } => Store::read(&dir, now).map_err(failed).and_then(|mut s| super::lists::local(&mut s, &call, &caller, project.as_deref(), now, gruntas_store::new_id)),
             // Asking and resolving change the list record: through the
             // store when there is one (central state D4).
+            _ if unresolved.is_some() => Err(Refusal::Invalid(unresolved.unwrap_or_default())),
             _ => {
                 let shared = crate::sync::shared_lists::installed();
-                crate::sync::shared_lists::update(&dir, now, shared.as_deref(), project.as_deref(), |s, _| super::lists::local(s, &call, &caller, project.as_deref(), now, gruntas_store::new_id)).unwrap_or_else(|e| Err(failed(e)))
+                crate::sync::shared_lists::update(&dir, now, shared.as_deref(), project.as_deref(), |s, _| {
+                    if let (Some(from), Some(to)) = (&adopts, &project) {
+                        s.adopt_local(from, to);
+                    }
+                    super::lists::local(s, &call, &caller, project.as_deref(), now, gruntas_store::new_id)
+                })
+                .unwrap_or_else(|e| Err(failed(e)))
             }
         }
     })

@@ -619,6 +619,27 @@ mod cs04 {
         assert_eq!(p.read(KEY).map(|r| r.0), Some(1));
     }
 
+    /// PJ02 (projects D6): a local project's list, and a decision asked on
+    /// it, never reach the store, though the machine has one installed:
+    /// every write through `shared_lists::update` keeps it here.
+    #[test]
+    fn pj02_a_local_projects_list_and_its_decision_never_reach_the_store() {
+        let p = person();
+        let (desk, third) = (p.shared(&p.desk), p.shared(&p.third));
+        let s = session(1);
+        p.head(&p.desk, &desk, &[&s], now());
+        let local = "local:0123456789abcdef";
+        let who = Asker { caller: Caller { session: s.clone(), ..Caller::default() }, project: local.into(), adopts: None, here: HashSet::from([s.clone()]), hosted: HashSet::from([s.clone()]) };
+        take(&p.desk.dir, &list(&s, KEY, vec![task("a")]), &who, Some(&desk), now()).unwrap();
+        let ask = gruntas_client::lists::LocalCall::Ask { session: s.clone(), list: KEY.into(), decision: Box::new(serde_json::from_value(serde_json::json!({ "key": "order", "question": "Which first?", "options": ["a", "b"] })).unwrap()) };
+        shared_lists::update(&p.desk.dir, now(), Some(&desk), Some(local), |st, _| gruntas_harness::daemon::lists::local(st, &ask, &who.caller, Some(local), now(), gruntas_store::new_id)).unwrap().unwrap();
+        let kept = Store::read(&p.desk.dir, now()).unwrap();
+        assert!(kept.list(local, KEY).is_some() && kept.decisions().iter().any(|d| d.project == local), "kept on this machine");
+        assert!(third.lists(None).unwrap().is_empty(), "nothing in the store");
+        let outbox = std::fs::read_to_string(p.desk.dir.join("list-outbox.json")).unwrap_or_default();
+        assert!(!outbox.contains(local), "nothing waits to be sent: {outbox}");
+    }
+
     /// R-CST-17: gruntas_lists on a third machine reads the list from the
     /// store alone — no machine is asked anything — with its tasks, its
     /// open decision and its holder live.
