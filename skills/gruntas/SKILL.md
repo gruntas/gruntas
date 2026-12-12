@@ -495,6 +495,13 @@ key and its task's id. Only the holder and the sessions it started may write. A
 task you hand to `gruntas_delegate` you report yourself: when you start it, and
 from what `gruntas_collect` returns.
 
+`gruntas_collect` waits 540 seconds unless told otherwise (`wait_seconds`, at
+most 1500), under the 1800 seconds Claude Code gives a tool call; pass less if
+your client gives a tool call less time. A client that sends a `progressToken`
+hears how the task goes about every 30 seconds meanwhile. If it says the task is
+still running, call it again. Without a `task_id` it waits for the newest task
+you delegated that has not finished, and names it.
+
 ### Ask a decision instead of stopping
 
 Ask when the spec, the ticket and the repository cannot answer the question and
