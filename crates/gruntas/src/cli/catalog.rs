@@ -1211,7 +1211,7 @@ fn host_command() -> Command {
             Command {
                 hidden: true,
                 args: vec![arg("dir", "The directory of the binaries on trial", true), arg("started", "When the trial started, as the record says", true), arg("start", "`start`: start the daemon first", false)],
-                ..cmd("trial", "gruntas host trial <dir> <started> [start]", "Watch a new version's first start, and roll it back if it fails (auto-upgrade's watcher)")
+                ..cmd("trial", "gruntas host trial <dir> <started> [start]", "Watch a new version's first start; roll it back if it fails")
             },
             Command { hidden: true, ..cmd("enable", "gruntas host enable", "The same as gruntas server install") },
             Command { hidden: true, ..cmd("disable", "gruntas host disable", "The same as gruntas server uninstall") },
