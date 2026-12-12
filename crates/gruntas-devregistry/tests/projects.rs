@@ -66,7 +66,7 @@ fn hostile(server: &Server, act: &str) {
 }
 
 fn record(ids: &IdKey, name: &str) -> ProjectRecord {
-    ProjectRecord { id: e2e::hex(&ids.canonical_project(ORIGIN).0), name: name.into(), alias: "gruntas".into(), cluster: None, scope: Scope::Personal, repos: vec![Repo { origins: vec![ORIGIN.into()], path: None }] }
+    ProjectRecord { id: e2e::hex(&ids.canonical_project(ORIGIN).0), name: name.into(), alias: "gruntas".into(), cluster: None, scope: Scope::Personal, repos: vec![Repo { origins: vec![ORIGIN.into()], path: None, extra: Default::default() }], extra: Default::default() }
 }
 
 #[test]

@@ -158,9 +158,18 @@ fn from_url(url: Option<&str>, common_dir: PathBuf) -> Resolution {
 }
 
 /// The default alias of a canonical origin (D11): its last path segment,
-/// lower-cased.
+/// lower-cased, with anything outside `[a-z0-9._-]` as `-`, within the
+/// alias's length, and never the reserved `local` (`local-repo` then).
+/// PJ03 adds the fallbacks for a colliding one.
 pub fn default_alias(origin: &str) -> String {
-    origin.rsplit('/').next().unwrap_or(origin).to_ascii_lowercase()
+    let seg = origin.rsplit('/').next().unwrap_or(origin).to_lowercase();
+    let mut alias: String = seg.chars().map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c) { c } else { '-' }).collect();
+    alias.truncate(crate::store::project::MAX_ALIAS);
+    match alias.as_str() {
+        "" => "repo".into(),
+        "local" => "local-repo".into(),
+        _ => alias,
+    }
 }
 
 fn basename(common_dir: &Path) -> String {
@@ -236,6 +245,16 @@ mod tests {
         // not a repo.
         if common_dir(&dir.join("plain")).is_none() {
             assert_eq!(resolve_files_only(&dir.join("plain")), Resolution::NotARepo);
+        }
+        // The id lists are filed under today (D7): unchanged.
+        let ids = IdKey::mint();
+        let p = Project { origin: "github.com/Trip1/Gruntas".into(), id_origin: "github.com/Trip1/Gruntas".into(), alias: "gruntas".into(), remote: "origin".into(), common_dir: dir.clone() };
+        for spelling in ["git@github.com:Trip1/Gruntas.git", "https://github.com/Trip1/Gruntas"] {
+            assert_eq!(Some(p.id(&ids)), ids.project(spelling), "{spelling}");
+        }
+        for (origin, alias) in [("github.com/x/local", "local-repo"), ("github.com/x/A+B~c", "a-b-c"), ("github.com/x/Grüntas", "gr-ntas")] {
+            assert_eq!(default_alias(origin), alias);
+            assert_eq!(crate::store::project::check_alias(&default_alias(origin)), Ok(()), "{origin}");
         }
         let u = Resolution::Unresolved(Unresolved::SeveralRemotes { remotes: vec!["a".into(), "b".into()] });
         assert_eq!(u.label(), "unresolved");

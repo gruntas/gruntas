@@ -25,12 +25,23 @@
 //!
 //! `repos[].path` is reserved for monorepo path scopes (D16) and is always
 //! null in this build: a record carrying one is refused, so a later build
-//! that sets it is never half-read by this one.
+//! that sets it is never half-read by this one. Any other field a later
+//! build adds is kept as it was read (`extra`) and written back on a
+//! rewrite, so a device on this build that renames a project never drops
+//! what a newer one recorded.
+//!
+//! A personal project's record lists, among its origins, the one its id
+//! derives from (D7): a reader refuses one that lists none, so the id can
+//! always be told from the record.
 
 use super::id_key::ProjectId;
 use super::{IdKey, Kind, Opened, Pin, Reader, RecordId, Refusal, Sealed, Stored, Write, Writer};
 use crate::e2e;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// Fields a later build added, kept as read and written back on rewrite.
+pub type Extra = BTreeMap<String, serde_json::Value>;
 
 /// The most repositories one project holds.
 pub const MAX_REPOS: usize = 64;
@@ -59,6 +70,9 @@ pub struct Repo {
     pub origins: Vec<String>,
     /// Reserved for monorepo path scopes (D16); always null in this build.
     pub path: Option<String>,
+    /// Fields a later build added.
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: Extra,
 }
 
 impl Repo {
@@ -83,6 +97,9 @@ pub struct ProjectRecord {
     pub cluster: Option<String>,
     pub scope: Scope,
     pub repos: Vec<Repo>,
+    /// Fields a later build added.
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: Extra,
 }
 
 impl ProjectRecord {
@@ -163,12 +180,24 @@ fn text(what: &str, s: &str, most: usize) -> Result<(), String> {
     Ok(())
 }
 
+/// A personal project's record lists the origin its id derives from (D7).
+/// A workspace's project is keyed under the project's own keys (D28),
+/// which this build does not hold.
+fn holds_its_id(record: &ProjectRecord, project: &ProjectId, ids: &IdKey) -> Result<(), Refusal> {
+    if record.scope == Scope::Personal && !record.origins().any(|o| ids.canonical_project(o) == *project) {
+        return Err(Refusal::Unreadable("the project record lists no origin its id derives from".into()));
+    }
+    Ok(())
+}
+
 /// `record` sealed at its id (`IdKey::project_record` of its project), at
 /// `version`, replacing the sealed bytes `previous` (none at the first).
-/// Refused when it is out of its bounds (`ProjectRecord::check`).
+/// Refused when it is out of its bounds (`ProjectRecord::check`), or, for
+/// a personal project, when it lists no origin its id derives from.
 pub fn seal_project(record: &ProjectRecord, version: u64, previous: Option<&[u8]>, ids: &IdKey, by: &Writer<'_>) -> Result<(RecordId, Sealed), Refusal> {
     record.check().map_err(Refusal::Unreadable)?;
     let project = record.project().ok_or_else(|| Refusal::Unreadable("the project record's id is not 32 bytes of hex".into()))?;
+    holds_its_id(record, &project, ids)?;
     let body = serde_json::to_vec(record).expect("a project record encodes");
     let id = ids.project_record(&project);
     super::seal(&Write { kind: Kind::Project, id, version, previous, body: &body }, by).map(|s| (id, s))
@@ -177,7 +206,8 @@ pub fn seal_project(record: &ProjectRecord, version: u64, previous: Option<&[u8]
 /// The Project record `stored`, opened against the reader's pin for it
 /// (a rollback, a fork and a broken chain refused as the store refuses
 /// them) and held to its id: the project its body names is the one it is
-/// stored under, and its body is within bounds.
+/// stored under, it lists the origin that id derives from when personal,
+/// and its body is within bounds.
 pub fn open_project(stored: &Stored, pin: Option<&Pin>, ids: &IdKey, r: &Reader<'_>) -> Result<(ProjectRecord, Opened), Refusal> {
     let opened = super::open(stored, pin, r)?;
     if opened.kind != Kind::Project {
@@ -188,5 +218,6 @@ pub fn open_project(stored: &Stored, pin: Option<&Pin>, ids: &IdKey, r: &Reader<
     if record.project().map(|p| ids.project_record(&p)) != Some(opened.id) {
         return Err(Refusal::Unreadable("the project record describes another project than its id names".into()));
     }
+    holds_its_id(&record, &record.project().expect("checked"), ids)?;
     Ok((record, opened))
 }

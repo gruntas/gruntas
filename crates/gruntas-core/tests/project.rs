@@ -121,16 +121,31 @@ fn pj01_ids_are_the_vectors_byte_for_byte() {
     assert_ne!(w.ids.project_record(&project), w.ids.list(&project, ""), "a project's record is not a list of it");
 }
 
+/// PJ01: a record written by a later build keeps the fields it added
+/// when this build rewrites it, so a rename here never drops them.
+#[test]
+fn pj01_a_later_builds_fields_survive_a_rewrite_here() {
+    let v = vectors();
+    let w = World::from(&v);
+    let c = v["records"].as_array().unwrap().iter().find(|c| c["case"] == "a project record from a later build opens with the fields it added").unwrap();
+    let (mut r, _) = project::open_project(&stored(c), None, &w.ids, &w.reader()).unwrap();
+    r.name = "renamed here".into();
+    let again: Value = serde_json::to_value(&r).unwrap();
+    assert_eq!(again["restricted"], json!({"cluster": "acme/design"}));
+    assert_eq!(again["repos"][0]["label"], json!("web"));
+    assert_eq!(again["name"], "renamed here");
+}
+
 /// PJ01: the bodies' bounds and the ledger's 90 days.
 #[test]
 fn pj01_bounds_and_retention() {
-    let rec = |alias: &str| project::ProjectRecord { id: "ab".repeat(32), name: "gruntas".into(), alias: alias.into(), cluster: None, scope: project::Scope::Personal, repos: vec![project::Repo { origins: vec!["github.com/trip1/gruntas".into()], path: None }] };
+    let rec = |alias: &str| project::ProjectRecord { id: "ab".repeat(32), name: "gruntas".into(), alias: alias.into(), cluster: None, scope: project::Scope::Personal, repos: vec![project::Repo { origins: vec!["github.com/trip1/gruntas".into()], path: None, extra: Default::default() }], extra: Default::default() };
     assert_eq!(rec("gruntas").check(), Ok(()));
     for bad in ["", "local", "Gruntas", "grun tas", "g/x"] {
         assert!(rec(bad).check().is_err(), "alias {bad:?}");
     }
     let mut twice = rec("gruntas");
-    twice.repos.push(project::Repo { origins: vec!["github.com/trip1/gruntas".into()], path: None });
+    twice.repos.push(project::Repo { origins: vec!["github.com/trip1/gruntas".into()], path: None, extra: Default::default() });
     assert!(twice.check().unwrap_err().contains("held twice"), "an origin is in one repository of a project (D14)");
     let mut scoped = rec("gruntas");
     scoped.repos[0].path = Some("packages/web".into());
@@ -141,6 +156,10 @@ fn pj01_bounds_and_retention() {
     clustered.cluster = Some("design".into());
     assert!(clustered.check().is_err());
 
+    let cost = |m: &str| ledger::Cost { account: "claude:work".into(), model: m.into(), input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, usd_micros: 1 };
+    let day = |cost: Vec<ledger::Cost>| ledger::LedgerRecord { device: "11".repeat(16), project: LedgerProject::Unattributed, day: "2026-12-12".into(), written_at: "2026-12-12T00:00:00Z".into(), activity: ledger::Activity::default(), cost };
+    assert_eq!(day(vec![cost("a"), cost("b")]).check(), Ok(()));
+    assert!(day(vec![cost("a"), cost("a")]).check().unwrap_err().contains("two cost lines"), "one line per account and model");
     assert!(!ledger::expired("2026-09-13", "2026-12-12"), "90 days old is kept");
     assert!(ledger::expired("2026-09-12", "2026-12-12"), "91 days old is deleted");
     assert!(ledger::expired("not a day", "2026-12-12"));
@@ -236,7 +255,7 @@ mod native {
 
         fn project(&self, alias: &str) -> ProjectRecord {
             let id = self.ids.canonical_project(ORIGIN);
-            ProjectRecord { id: e2e::hex(&id.0), name: "gruntas".into(), alias: alias.into(), cluster: None, scope: Scope::Personal, repos: vec![Repo { origins: vec![ORIGIN.into(), "github-work/trip1/gruntas".into()], path: None }] }
+            ProjectRecord { id: e2e::hex(&id.0), name: "gruntas".into(), alias: alias.into(), cluster: None, scope: Scope::Personal, repos: vec![Repo { origins: vec![ORIGIN.into(), "github-work/trip1/gruntas".into()], path: None, extra: Default::default() }], extra: Default::default() }
         }
 
         fn ledger(&self, by: &Dev, project: LedgerProject) -> LedgerRecord {
@@ -279,12 +298,20 @@ mod native {
         let (_, v2) = project::seal_project(&r2, 2, Some(&v1.bytes), &g.ids, &g.writer(&g.bravo)).unwrap();
         let fork = ProjectRecord { alias: "gruntas-fork".into(), ..g.project("gruntas") };
         let (_, v2_fork) = project::seal_project(&fork, 2, Some(&v1.bytes), &g.ids, &g.writer(&g.alpha)).unwrap();
-        let theirs = { let mut r = other.project("gruntas"); r.id = r1.id.clone(); r };
-        let (_, other_person) = project::seal_project(&theirs, 1, None, &other.ids, &other.writer(&other.alpha)).unwrap();
+        // Their own record of the same repository, written where the registry
+        // could serve it to this person: under this person's id for it.
+        let theirs = other.project("gruntas");
+        let other_person = store::seal(&store::Write { kind: Kind::Project, id: pid, version: 1, previous: None, body: body(&theirs).as_bytes() }, &other.writer(&other.alpha)).unwrap();
         let elsewhere = g.ids.canonical_project("github.com/trip1/elsewhere");
         let moved = store::seal(&store::Write { kind: Kind::Project, id: g.ids.project_record(&elsewhere), version: 1, previous: None, body: body(&r1).as_bytes() }, &g.writer(&g.alpha)).unwrap();
         let scoped = { let mut r = g.project("gruntas"); r.repos[0].path = Some("packages/web".into()); r };
         let scoped_sealed = store::seal(&store::Write { kind: Kind::Project, id: pid, version: 1, previous: None, body: body(&scoped).as_bytes() }, &g.writer(&g.alpha)).unwrap();
+
+        let (_, v3_unchained) = project::seal_project(&ProjectRecord { name: "gruntas 3".into(), ..g.project("gruntas") }, 3, Some(&v1.bytes), &g.ids, &g.writer(&g.alpha)).unwrap();
+        let unrooted = ProjectRecord { repos: vec![Repo { origins: vec!["github.com/someone/else".into()], path: None, extra: Default::default() }], ..g.project("gruntas") };
+        let unrooted_sealed = store::seal(&store::Write { kind: Kind::Project, id: pid, version: 1, previous: None, body: body(&unrooted).as_bytes() }, &g.writer(&g.alpha)).unwrap();
+        let newer = { let mut b: Value = serde_json::to_value(&r1).unwrap(); b["restricted"] = json!({"cluster": "acme/design"}); b["repos"][0]["label"] = json!("web"); b.to_string() };
+        let newer_sealed = store::seal(&store::Write { kind: Kind::Project, id: pid, version: 1, previous: None, body: newer.as_bytes() }, &g.writer(&g.alpha)).unwrap();
 
         let l = g.ledger(&g.alpha, LedgerProject::Project(project));
         let (lid, l1) = ledger::seal_ledger(&l, 1, None, &g.ids, &g.writer(&g.alpha)).unwrap();
@@ -293,6 +320,8 @@ mod native {
         let un = g.ledger(&g.bravo, LedgerProject::Unattributed);
         let (uid, u1) = ledger::seal_ledger(&un, 1, None, &g.ids, &g.writer(&g.bravo)).unwrap();
         let impostor = store::seal(&store::Write { kind: Kind::Ledger, id: lid, version: 1, previous: None, body: body(&l).as_bytes() }, &g.writer(&g.bravo)).unwrap();
+        let other_project = LedgerRecord { project: LedgerProject::Project(elsewhere), ..l.clone() };
+        let wrong_project = store::seal(&store::Write { kind: Kind::Ledger, id: lid, version: 1, previous: None, body: body(&other_project).as_bytes() }, &g.writer(&g.alpha)).unwrap();
         let other_day = LedgerRecord { day: "2026-12-11".into(), ..l.clone() };
         let wrong_day = store::seal(&store::Write { kind: Kind::Ledger, id: lid, version: 1, previous: None, body: body(&other_day).as_bytes() }, &g.writer(&g.alpha)).unwrap();
 
@@ -305,12 +334,16 @@ mod native {
             rec("a forked project record is refused", Kind::Project, pid, 2, &v2_fork.bytes, Some(v2.pin), refused("fork")),
             rec("another person's project record is refused", Kind::Project, pid, 1, &other_person.bytes, None, refused("record_unreadable")),
             rec("a project record moved to another project's id is refused", Kind::Project, g.ids.project_record(&elsewhere), 1, &moved.bytes, None, refused("record_unreadable")),
+            rec("a project record whose version 3 does not chain from the pinned version 2 is refused", Kind::Project, pid, 3, &v3_unchained.bytes, Some(v2.pin), refused("broken_chain")),
+            rec("a personal project record listing no origin its id derives from is refused", Kind::Project, pid, 1, &unrooted_sealed.bytes, None, refused("record_unreadable")),
+            rec("a project record from a later build opens with the fields it added", Kind::Project, pid, 1, &newer_sealed.bytes, None, ok(newer.clone())),
             rec("a project record with a path scope is refused", Kind::Project, pid, 1, &scoped_sealed.bytes, None, refused("record_unreadable")),
             rec("a ledger record opens", Kind::Ledger, lid, 1, &l1.bytes, None, ok(body(&l))),
             rec("a ledger record rewritten later chains from the pinned one", Kind::Ledger, lid, 2, &l2.bytes, Some(l1.pin), ok(body(&l_later))),
             rec("a stale ledger record served again is refused", Kind::Ledger, lid, 1, &l1.bytes, Some(l2.pin), refused("rollback")),
             rec("an unattributed ledger record opens", Kind::Ledger, uid, 1, &u1.bytes, None, ok(body(&un))),
             rec("a ledger record signed by another device than its own is refused", Kind::Ledger, lid, 1, &impostor.bytes, None, refused("record_unreadable")),
+            rec("a ledger record of another project than its id names is refused", Kind::Ledger, lid, 1, &wrong_project.bytes, None, refused("record_unreadable")),
             rec("a ledger record of another day than its id names is refused", Kind::Ledger, lid, 1, &wrong_day.bytes, None, refused("record_unreadable")),
         ];
         json!({

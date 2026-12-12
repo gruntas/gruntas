@@ -140,8 +140,8 @@ impl LedgerRecord {
 
     /// Held to the record's bounds: a device id, a real UTC day, an RFC
     /// 3339 time, no more active minutes than a day has, at most
-    /// `MAX_COSTS` cost lines, each account and model named within
-    /// `MAX_NAME` bytes, with no control character.
+    /// `MAX_COSTS` cost lines, one per account and model, each named
+    /// within `MAX_NAME` bytes, with no control character.
     pub fn check(&self) -> Result<(), String> {
         DeviceId::parse(&self.device).filter(|d| d.to_string() == self.device).ok_or("the ledger record's device is not a device id")?;
         day(&self.day)?;
@@ -152,7 +152,11 @@ impl LedgerRecord {
         if self.cost.len() > MAX_COSTS {
             return Err(format!("a ledger record holds at most {MAX_COSTS} cost lines"));
         }
+        let mut seen = std::collections::BTreeSet::new();
         for c in &self.cost {
+            if !seen.insert((c.account.as_str(), c.model.as_str())) {
+                return Err(format!("the ledger record holds two cost lines for {} on {}", c.model.escape_debug(), c.account.escape_debug()));
+            }
             for (what, s) in [("account", &c.account), ("model", &c.model)] {
                 if s.is_empty() || s.len() > MAX_NAME || s.chars().any(char::is_control) {
                     return Err(format!("a cost line's {what} is empty, over {MAX_NAME} bytes or holds a control character"));
