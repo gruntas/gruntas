@@ -24,6 +24,44 @@ use std::path::{Path, PathBuf};
 /// swapped together.
 pub const BINARIES: [&str; 2] = ["gruntas", "gruntas-mcp"];
 
+/// The name a kept plugin bundle archive stands for.
+pub const PLUGINS: &str = "plugins";
+
+/// The record's key for the live version's plugin bundle archive, kept
+/// beside the binaries after the swap that brought it in, so the next swap
+/// keeps it as the last confirmed one with its binaries: `{ "version",
+/// "path", "sha256" }`. Among the record's fields this build does not name
+/// (`BinaryState::rest`), so every gruntas keeps it.
+pub const LIVE_PLUGINS: &str = "livePlugins";
+
+/// The live version's plugin archive as the record has it, when it names a
+/// dot-prefixed file beside the binaries with a SHA-256.
+fn live_plugins(s: &BinaryState) -> Option<(String, Kept)> {
+    let v = s.rest.get(LIVE_PLUGINS)?;
+    let version = v.get("version")?.as_str()?.to_string();
+    let path = v.get("path")?.as_str()?.to_string();
+    let sha256 = v.get("sha256")?.as_str()?.to_string();
+    let plain = path.starts_with('.') && path != "." && path != ".." && !path.contains(['/', '\\', '\0']);
+    let hex = sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit());
+    (plain && hex).then(|| (version, Kept { name: PLUGINS.into(), path, sha256, ..Kept::default() }))
+}
+
+/// A plugin bundle put in place with a swap (R-AUP-16), what was there
+/// before it held until the swap keeps or undoes it
+/// (`gruntas_harness::plugins::Placed`).
+pub trait Placement {
+    /// The swap is done: what was there before goes.
+    fn keep(self: Box<Self>);
+    /// The swap failed after it: what was there before comes back.
+    fn undo(self: Box<Self>) -> Result<(), String>;
+}
+
+/// A swap's plugin step: the staged bundle archive kept beside the binaries
+/// in the directory given, of the release given, put in place where the
+/// harnesses read it. The caller knows where that is (the gruntas home);
+/// a build with no plugins gives none.
+pub type PlacePlugins<'a> = &'a dyn Fn(&Path, &Kept, &str) -> Result<Box<dyn Placement>, String>;
+
 /// `data`'s SHA-256, lower-case hex.
 pub fn sha256(data: &[u8]) -> String {
     use sha2::Digest;
@@ -107,10 +145,11 @@ fn remove_unnamed(dir: &Path, old: Option<&Binaries>, new: Option<&Binaries>) {
 /// Release `version`'s binaries, by name and bytes, staged in `dir` beside
 /// the live ones (R-AUP-6): each written to a fresh, exclusively created
 /// dot-prefixed name, synced, then recorded as `staged` with its SHA-256.
-/// Every one of `BINARIES` must be there. A failure removes what this wrote
-/// and leaves the live binaries and any earlier staging as they were; once
-/// recorded, the staging it replaces is removed.
-pub fn stage(dir: &Path, version: &str, files: &[(String, Vec<u8>)]) -> Result<(), String> {
+/// Every one of `BINARIES` must be there. The release's plugin bundle
+/// archive, when it carries one (R-AUP-16), is staged with them. A failure
+/// removes what this wrote and leaves the live binaries and any earlier
+/// staging as they were; once recorded, the staging it replaces is removed.
+pub fn stage(dir: &Path, version: &str, files: &[(String, Vec<u8>)], plugins: Option<&[u8]>) -> Result<(), String> {
     if !is_release(version) {
         return Err(format!("{version:?} is not a release version"));
     }
@@ -135,8 +174,20 @@ pub fn stage(dir: &Path, version: &str, files: &[(String, Vec<u8>)]) -> Result<(
             }
         }
     }
+    let mut bundles = None;
+    if let Some(data) = plugins {
+        match write_fresh(dir, ".gruntas-plugins.staged-", data) {
+            Ok(path) => bundles = Some(Kept { name: PLUGINS.into(), path, sha256: sha256(data), ..Kept::default() }),
+            Err(e) => {
+                undo(&written);
+                return Err(format!("the plugins of release v{version} could not be staged in {}: {e}", dir.display()));
+            }
+        }
+    }
+    written.extend(bundles.clone());
     sync_dir(dir);
-    let new = Binaries { version: version.into(), files: written.clone(), ..Binaries::default() };
+    let files = written.iter().filter(|k| k.name != PLUGINS).cloned().collect();
+    let new = Binaries { version: version.into(), files, plugins: bundles, ..Binaries::default() };
     let recorded = state::modify(dir, |s| (s.staged.replace(new.clone()), true));
     match recorded {
         Ok(old) => {
@@ -256,13 +307,13 @@ pub struct Swap {
 /// version is the last confirmed, nothing is staged, and the receipt is
 /// `Swap::by`'s. Answers the version swapped in. Holds the record's lock
 /// throughout.
-pub fn swap(dir: &Path, how: &Swap) -> Result<String, String> {
-    swap_with(dir, how, &mut |from, to| std::fs::rename(from, to))
+pub fn swap(dir: &Path, how: &Swap, plugins: Option<PlacePlugins>) -> Result<String, String> {
+    swap_with(dir, how, plugins, &mut |from, to| std::fs::rename(from, to))
 }
 
 /// `swap`, renaming each staged binary into place with `rename`: a test's
 /// way to make one fail.
-pub fn swap_with(dir: &Path, how: &Swap, rename: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>) -> Result<String, String> {
+pub fn swap_with(dir: &Path, how: &Swap, plugins: Option<PlacePlugins>, rename: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>) -> Result<String, String> {
     let held = state::lock(dir)?;
     let mut s = held.read()?;
     let staged = s.staged.clone().ok_or_else(|| format!("nothing is staged in {}", dir.display()))?;
@@ -279,10 +330,15 @@ pub fn swap_with(dir: &Path, how: &Swap, rename: &mut dyn FnMut(&Path, &Path) ->
     // A trial ends confirmed (and cleared) or rolled back; one still in the
     // record, a deliberate exit marked or not, is a version not confirmed.
     let on_trial = |v: &str| s.trial.as_ref().is_some_and(|t| t.version == v);
-    let kept = match how.live.as_deref().filter(|v| is_release(v) && !on_trial(v)) {
+    let live_bundles = live_plugins(&s);
+    let mut kept = match how.live.as_deref().filter(|v| is_release(v) && !on_trial(v)) {
         Some(v) => keep(dir, &aside, v).inspect_err(|_| remove_aside(dir, &aside))?,
         None => None,
     };
+    // The live version's plugins go with its binaries.
+    if let Some(k) = kept.as_mut() {
+        k.plugins = live_bundles.as_ref().filter(|(v, _)| *v == k.version).map(|(_, p)| p.clone());
+    }
 
     // Each live name swapped so far, for the undo.
     let mut done: Vec<&str> = Vec::new();
@@ -324,9 +380,15 @@ pub fn swap_with(dir: &Path, how: &Swap, rename: &mut dyn FnMut(&Path, &Path) ->
         }
         done.push(name);
     }
-    if let Err(e) = swap_plugins(dir, &staged, kept.as_ref()) {
-        return Err(undone(format!("the plugins could not be swapped in: {e}"), &done));
-    }
+    // The plugins move with the binaries (R-AUP-16): put in place now, and
+    // put back with them should anything after fail.
+    let placed = match (plugins, &staged.plugins) {
+        (Some(place), Some(k)) => match place(dir, k, &staged.version) {
+            Ok(p) => Some(p),
+            Err(e) => return Err(undone(format!("the plugins could not be swapped in: {e}"), &done)),
+        },
+        _ => None,
+    };
     sync_dir(dir);
 
     let old_confirmed = s.confirmed.clone();
@@ -342,25 +404,37 @@ pub fn swap_with(dir: &Path, how: &Swap, rename: &mut dyn FnMut(&Path, &Path) ->
             s.halt = None;
         }
     }
+    // The staged bundles are the live ones now, kept for the next swap.
+    match &staged.plugins {
+        Some(k) => s.rest.insert(LIVE_PLUGINS.into(), serde_json::json!({ "version": staged.version, "path": k.path, "sha256": k.sha256 })),
+        None => s.rest.remove(LIVE_PLUGINS),
+    };
     if let Err(e) = held.write(&s) {
-        return Err(undone(format!("the record could not be written: {e}"), &done));
+        let undone_plugins = placed.map(|p| p.undo());
+        let why = match undone_plugins {
+            Some(Err(u)) => format!("the record could not be written: {e}; {u}"),
+            _ => format!("the record could not be written: {e}"),
+        };
+        return Err(undone(why, &done));
     }
-    remove_unnamed(dir, Some(&staged), None);
-    if kept.is_some() {
-        remove_unnamed(dir, old_confirmed.as_ref(), s.confirmed.as_ref());
-    } else {
+    if let Some(p) = placed {
+        p.keep();
+    }
+    // What no part of the record names any more goes: the staged binaries
+    // (their bundles live on), the confirmed ones replaced, and the earlier
+    // live bundles not kept as confirmed.
+    let named = |p: &str| [&s.confirmed, &s.staged].into_iter().flatten().flat_map(|b| b.files.iter().chain(&b.plugins)).any(|k| k.path == p) || live_plugins(&s).is_some_and(|(_, k)| k.path == p);
+    let gone: Vec<&Kept> = staged.files.iter().chain(old_confirmed.iter().flat_map(|b| b.files.iter().chain(&b.plugins))).chain(live_bundles.iter().map(|(_, k)| k)).collect();
+    for k in gone {
+        if !named(&k.path) {
+            let _ = std::fs::remove_file(dir.join(&k.path));
+        }
+    }
+    if kept.is_none() {
         remove_aside(dir, &aside);
     }
     sync_dir(dir);
     Ok(staged.version)
-}
-
-/// AU08 fills this: the staged plugin bundles (`staged.plugins`) moved in
-/// with the binaries, the live ones kept with `kept`. An error undoes the
-/// binaries' swap. Nothing to move until releases carry the bundles.
-fn swap_plugins(dir: &Path, staged: &Binaries, kept: Option<&Binaries>) -> Result<(), String> {
-    let _ = (dir, staged, kept);
-    Ok(())
 }
 
 /// What adoption (R-AUP-2) is judged on: the binary as found, and who asks.
@@ -500,7 +574,7 @@ mod tests {
         let dir = scratch("stage");
         live(&dir, "2026.12.11");
         let before = read_live(&dir);
-        stage(&dir, "2026.12.12", &release("2026.12.12")).unwrap();
+        stage(&dir, "2026.12.12", &release("2026.12.12"), None).unwrap();
         assert_eq!(read_live(&dir), before, "the live binaries are byte for byte as they were");
         let staged = state::read(&dir).unwrap().staged.unwrap();
         assert_eq!(staged.version, "2026.12.12");
@@ -516,13 +590,13 @@ mod tests {
     fn r_aup_6_an_incomplete_release_stages_nothing_and_a_newer_one_replaces_the_older() {
         let dir = scratch("replace");
         live(&dir, "2026.12.11");
-        stage(&dir, "2026.12.12", &release("2026.12.12")).unwrap();
+        stage(&dir, "2026.12.12", &release("2026.12.12"), None).unwrap();
         let first = state::read(&dir).unwrap().staged.unwrap();
         let only_one = vec![release("2026.12.13").remove(0)];
-        assert!(stage(&dir, "2026.12.13", &only_one).unwrap_err().contains("holds no gruntas-mcp"));
+        assert!(stage(&dir, "2026.12.13", &only_one, None).unwrap_err().contains("holds no gruntas-mcp"));
         assert_eq!(state::read(&dir).unwrap().staged.unwrap(), first, "the earlier staging stands");
         assert_eq!(kept_names(&dir).len(), 2, "nothing of the failed one is left: {:?}", kept_names(&dir));
-        stage(&dir, "2026.12.13", &release("2026.12.13")).unwrap();
+        stage(&dir, "2026.12.13", &release("2026.12.13"), None).unwrap();
         let second = state::read(&dir).unwrap().staged.unwrap();
         assert_eq!(second.version, "2026.12.13");
         assert!(first.files.iter().all(|k| !dir.join(&k.path).exists()), "the older staging is gone");
@@ -536,8 +610,8 @@ mod tests {
         live(&dir, "2026.12.11");
         let before = read_live(&dir);
         let inode = std::fs::metadata(dir.join("gruntas")).unwrap().ino();
-        stage(&dir, "2026.12.12", &release("2026.12.12")).unwrap();
-        assert_eq!(swap(&dir, &how("2026.12.11", Some(Installer::Upgrade))).unwrap(), "2026.12.12");
+        stage(&dir, "2026.12.12", &release("2026.12.12"), None).unwrap();
+        assert_eq!(swap(&dir, &how("2026.12.11", Some(Installer::Upgrade)), None).unwrap(), "2026.12.12");
         assert_eq!(read_live(&dir), release("2026.12.12").into_iter().map(|(_, d)| d).collect::<Vec<_>>());
         let s = state::read(&dir).unwrap();
         assert!(s.staged.is_none());
@@ -553,8 +627,8 @@ mod tests {
         assert_eq!(kept_names(&dir).len(), 2, "only the kept copies are left: {:?}", kept_names(&dir));
 
         // The next swap keeps the next version and lets the older copies go.
-        stage(&dir, "2026.12.13", &release("2026.12.13")).unwrap();
-        swap(&dir, &how("2026.12.12", None)).unwrap();
+        stage(&dir, "2026.12.13", &release("2026.12.13"), None).unwrap();
+        swap(&dir, &how("2026.12.12", None), None).unwrap();
         let s = state::read(&dir).unwrap();
         assert_eq!((s.confirmed.unwrap().version.as_str(), s.receipt.unwrap().version.as_str()), ("2026.12.12", "2026.12.12"), "the daemon's swap leaves the receipt");
         assert_eq!(kept_names(&dir).len(), 2, "{:?}", kept_names(&dir));
@@ -566,10 +640,10 @@ mod tests {
         let dir = scratch("undo");
         live(&dir, "2026.12.11");
         let before = read_live(&dir);
-        stage(&dir, "2026.12.12", &release("2026.12.12")).unwrap();
+        stage(&dir, "2026.12.12", &release("2026.12.12"), None).unwrap();
         let staged = state::read(&dir).unwrap();
         let mut calls = 0;
-        let e = swap_with(&dir, &how("2026.12.11", Some(Installer::Upgrade)), &mut |from, to| {
+        let e = swap_with(&dir, &how("2026.12.11", Some(Installer::Upgrade)), None, &mut |from, to| {
             calls += 1;
             if calls == 2 { Err(std::io::Error::other("disk on fire")) } else { std::fs::rename(from, to) }
         })
@@ -578,7 +652,7 @@ mod tests {
         assert_eq!(read_live(&dir), before, "both live binaries are byte for byte as before");
         assert_eq!(state::read(&dir).unwrap(), staged, "the record is untouched, the staging there for the next try");
         assert_eq!(kept_names(&dir).len(), 2, "only the staged files are left: {:?}", kept_names(&dir));
-        assert_eq!(swap(&dir, &how("2026.12.11", None)).unwrap(), "2026.12.12", "and the next try swaps");
+        assert_eq!(swap(&dir, &how("2026.12.11", None), None).unwrap(), "2026.12.12", "and the next try swaps");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -587,11 +661,11 @@ mod tests {
         let dir = scratch("undo-unkept");
         live(&dir, "2026.12.11");
         let before = read_live(&dir);
-        stage(&dir, "2026.12.12", &release("2026.12.12")).unwrap();
+        stage(&dir, "2026.12.12", &release("2026.12.12"), None).unwrap();
         // The live version unknown (`None`), as an installer may find it.
         let unknown = Swap { live: None, ..how("2026.12.11", Some(Installer::Installer)) };
         let mut calls = 0;
-        let e = swap_with(&dir, &unknown, &mut |from, to| {
+        let e = swap_with(&dir, &unknown, None, &mut |from, to| {
             calls += 1;
             if calls == 2 { Err(std::io::Error::other("disk on fire")) } else { std::fs::rename(from, to) }
         })
@@ -599,10 +673,62 @@ mod tests {
         assert!(e.contains("as they were"), "{e}");
         assert_eq!(read_live(&dir), before, "the first is put back, not removed");
         assert_eq!(kept_names(&dir).len(), 2, "only the staged files are left: {:?}", kept_names(&dir));
-        swap(&dir, &unknown).unwrap();
+        swap(&dir, &unknown, None).unwrap();
         let s = state::read(&dir).unwrap();
         assert!(s.confirmed.is_none(), "an unknown version is not kept as confirmed");
         assert_eq!(kept_names(&dir), Vec::<String>::new(), "and what was set aside is let go");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A plugin step that writes what it is told to a log.
+    struct Logged(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
+
+    impl Placement for Logged {
+        fn keep(self: Box<Self>) {
+            self.0.borrow_mut().push("keep".into());
+        }
+        fn undo(self: Box<Self>) -> Result<(), String> {
+            self.0.borrow_mut().push("undo".into());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn r_aup_16_the_plugins_are_staged_and_swapped_with_the_binaries() {
+        let dir = scratch("plugins");
+        live(&dir, "2026.12.11");
+        let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let step = |log: std::rc::Rc<std::cell::RefCell<Vec<String>>>, fail: bool| {
+            move |d: &Path, k: &Kept, v: &str| -> Result<Box<dyn Placement>, String> {
+                assert_eq!(std::fs::read(d.join(&k.path)).unwrap(), format!("bundles {v}").into_bytes());
+                log.borrow_mut().push(format!("place {v}"));
+                if fail { Err("the harness directory is gone".into()) } else { Ok(Box::new(Logged(log.clone()))) }
+            }
+        };
+        stage(&dir, "2026.12.12", &release("2026.12.12"), Some(b"bundles 2026.12.12")).unwrap();
+        let staged = state::read(&dir).unwrap().staged.unwrap().plugins.unwrap();
+        assert!(staged.path.starts_with(".gruntas-plugins.staged-") && staged.sha256 == sha256(b"bundles 2026.12.12"));
+
+        // The plugins failing undoes the binaries.
+        let before = read_live(&dir);
+        let failing = step(log.clone(), true);
+        assert!(swap(&dir, &how("2026.12.11", None), Some(&failing)).unwrap_err().contains("the harness directory is gone"));
+        assert_eq!(read_live(&dir), before);
+        assert!(state::read(&dir).unwrap().staged.is_some());
+
+        let placing = step(log.clone(), false);
+        swap(&dir, &how("2026.12.11", None), Some(&placing)).unwrap();
+        assert_eq!(*log.borrow(), ["place 2026.12.12", "place 2026.12.12", "keep"]);
+        assert!(dir.join(&staged.path).exists(), "the swapped-in bundles stay, the live version's now");
+
+        // The next swap keeps them as the last confirmed, with their binaries.
+        stage(&dir, "2026.12.13", &release("2026.12.13"), Some(b"bundles 2026.12.13")).unwrap();
+        swap(&dir, &how("2026.12.12", None), Some(&placing)).unwrap();
+        let s = state::read(&dir).unwrap();
+        let confirmed = s.confirmed.unwrap();
+        assert_eq!((confirmed.version.as_str(), confirmed.plugins.map(|k| k.path)), ("2026.12.12", Some(staged.path.clone())));
+        assert_eq!(live_plugins(&state::read(&dir).unwrap()).unwrap().0, "2026.12.13");
+        assert_eq!(kept_names(&dir).len(), 4, "the confirmed binaries and bundles, and the live bundles: {:?}", kept_names(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -610,10 +736,10 @@ mod tests {
     fn r_aup_11_a_staged_binary_that_changed_is_not_swapped_in() {
         let dir = scratch("changed");
         live(&dir, "2026.12.11");
-        stage(&dir, "2026.12.12", &release("2026.12.12")).unwrap();
+        stage(&dir, "2026.12.12", &release("2026.12.12"), None).unwrap();
         let k = state::read(&dir).unwrap().staged.unwrap().files[1].clone();
         std::fs::write(dir.join(&k.path), "#!/bin/sh\necho planted\n").unwrap();
-        assert!(swap(&dir, &how("2026.12.11", None)).unwrap_err().contains("does not match"));
+        assert!(swap(&dir, &how("2026.12.11", None), None).unwrap_err().contains("does not match"));
         assert_eq!(read_live(&dir), release("2026.12.11").into_iter().map(|(_, d)| d).collect::<Vec<_>>());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -630,8 +756,8 @@ mod tests {
             ((), true)
         })
         .unwrap();
-        stage(&dir, "2026.12.13", &release("2026.12.13")).unwrap();
-        swap(&dir, &how("2026.12.12", None)).unwrap();
+        stage(&dir, "2026.12.13", &release("2026.12.13"), None).unwrap();
+        swap(&dir, &how("2026.12.12", None), None).unwrap();
         assert_eq!(state::read(&dir).unwrap().confirmed, Some(earlier), "the last confirmed stays the one that passed its trial");
         assert!(dir.join(".gruntas.confirmed-old").exists());
         let _ = std::fs::remove_dir_all(&dir);

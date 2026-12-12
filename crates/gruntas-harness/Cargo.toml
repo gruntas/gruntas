@@ -59,6 +59,13 @@ sha2 = "0.11"
 ring = "0.17"
 base64 = "0.22"
 url = "2"
+# The plugin bundles' archive from a signed release, unpacked into the
+# directory each harness takes the plugin from (`plugins`, R-AUP-16): the
+# daemon's swap and the trial's rollback place it, not only the CLI. The
+# full build links both already through `gruntas upgrade`, so they cost no
+# new crate.
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 # Killing a timed-out setup command's whole process group, and the local

@@ -127,7 +127,7 @@ pub(crate) fn upgrade(ctx: &mut Ctx) -> Result<(), Error> {
         let auto = if npm { Vec::new() } else { settle(ctx, &seams, &exe) };
         // The plugin may have moved on without gruntas (R-ONB-7).
         #[cfg(feature = "harness")]
-        let plugins = super::plugins::update(ctx);
+        let plugins = super::plugins::update(ctx, &current);
         #[cfg(not(feature = "harness"))]
         let plugins: Vec<String> = Vec::new();
         let mut human = format!("gruntas {current} is the latest release");
@@ -148,11 +148,12 @@ pub(crate) fn upgrade(ctx: &mut Ctx) -> Result<(), Error> {
         ));
     }
     let dir = exe.parent().unwrap_or(Path::new("."));
-    let replaced = self_upgrade(&seams, dir, &current, &latest)?;
+    let replaced = self_upgrade(ctx.io.env, &seams, dir, &current, &latest)?;
     let auto = settle(ctx, &seams, &exe);
-    // The plugin in each harness that has it, updated with it (R-ONB-7).
+    // The plugin in each harness that has it, updated with it from the
+    // same release (R-ONB-7, R-AUP-16).
     #[cfg(feature = "harness")]
-    let plugins = super::plugins::update(ctx);
+    let plugins = super::plugins::update(ctx, &latest);
     #[cfg(not(feature = "harness"))]
     let plugins: Vec<String> = Vec::new();
     let mut human = format!("upgraded {current} → {latest}\n  {}", replaced.join("\n  "));
@@ -214,9 +215,11 @@ pub(crate) fn place(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         .map(|n| std::fs::read(from.join(n)).map(|d| (n.to_string(), d)).map_err(|e| fail("not_upgradable", format!("{} could not be read: {e}", from.join(n).display()))))
         .collect::<Result<Vec<_>, _>>()?;
     let live = live_version(&into.join(place::BINARIES[0]));
-    place::stage(into, version, &files).map_err(|e| fail("not_upgradable", e))?;
+    place::stage(into, version, &files, None).map_err(|e| fail("not_upgradable", e))?;
     let how = place::Swap { live: live.clone(), by: Some(by), now: auto::seams(ctx.io.env).clock.now() };
-    place::swap(into, &how).map_err(|e| fail("not_upgradable", e))?;
+    // The installer and `machines add` bring no plugin bundles: `gruntas
+    // setup`, which follows each, puts this release's in place.
+    place::swap(into, &how, None).map_err(|e| fail("not_upgradable", e))?;
     let kept = live.filter(|v| is_release(v));
     let human = match &kept {
         Some(v) => format!("gruntas {version} is in place; {v} is kept to come back to"),
@@ -307,17 +310,30 @@ pub(crate) fn full_build_for(seams: &Seams, version: &str, os: &str, arch: &str)
 /// upgrade`'s (R-AUP-2, R-AUP-11, R-AUP-15). A failure leaves the live
 /// binaries as they were. Answers the binaries' paths.
 #[cfg(unix)]
-fn self_upgrade(seams: &Seams, dir: &Path, current: &str, version: &str) -> Result<Vec<String>, Error> {
+fn self_upgrade(env: &dyn Fn(&str) -> String, seams: &Seams, dir: &Path, current: &str, version: &str) -> Result<Vec<String>, Error> {
     use gruntas_api::autoupgrade::place;
     use gruntas_api::autoupgrade::state::Installer;
     stage(seams, dir, version)?;
     let how = place::Swap { live: Some(current.to_string()), by: Some(Installer::Upgrade), now: seams.clock.now() };
-    place::swap(dir, &how).map_err(|e| fail("not_upgradable", format!("{e} — nothing was installed")))?;
+    // The plugins move with the binaries, into the gruntas home the
+    // harnesses read them from (R-AUP-16); a build without them has none.
+    #[cfg(feature = "harness")]
+    let home = gruntas_api::home::dir(env);
+    #[cfg(feature = "harness")]
+    let step = home.as_ref().ok().map(|h| gruntas_harness::plugins::swap_step(h));
+    #[cfg(feature = "harness")]
+    let plugins = step.as_ref().map(|s| s as place::PlacePlugins);
+    #[cfg(not(feature = "harness"))]
+    let plugins = {
+        let _ = env;
+        None
+    };
+    place::swap(dir, &how, plugins).map_err(|e| fail("not_upgradable", format!("{e} — nothing was installed")))?;
     Ok(place::BINARIES.iter().map(|n| dir.join(n).display().to_string()).collect())
 }
 
 #[cfg(not(unix))]
-fn self_upgrade(_seams: &Seams, _dir: &Path, _current: &str, _version: &str) -> Result<Vec<String>, Error> {
+fn self_upgrade(_env: &dyn Fn(&str) -> String, _seams: &Seams, _dir: &Path, _current: &str, _version: &str) -> Result<Vec<String>, Error> {
     Err(fail("not_upgradable", "gruntas does not replace itself here"))
 }
 
@@ -326,18 +342,51 @@ fn self_upgrade(_seams: &Seams, _dir: &Path, _current: &str, _version: &str) -> 
 /// checker (`auto::stage`) share.
 #[cfg(unix)]
 fn stage(seams: &Seams, dir: &Path, version: &str) -> Result<String, Error> {
-    let files = verified_binaries(seams, &archive_name(version), version)?;
-    gruntas_api::autoupgrade::place::stage(dir, version, &files).map_err(|e| fail("not_upgradable", format!("{e} — nothing was installed")))?;
+    let sums = verified_sums(seams, version)?;
+    let files = binaries_in(seams, &sums, &archive_name(version), version)?;
+    let plugins = plugins_in(seams, &sums, version)?;
+    gruntas_api::autoupgrade::place::stage(dir, version, &files, plugins.as_deref()).map_err(|e| fail("not_upgradable", format!("{e} — nothing was installed")))?;
     Ok(version.to_string())
+}
+
+/// The plugin bundle archive of release `version`, when its signed
+/// `release.json` names one (R-AUP-16), checked against `sums`. A release
+/// from before the metadata, whose checksums cover no `release.json`, has
+/// none.
+#[cfg(unix)]
+fn plugins_in(seams: &Seams, sums: &str, version: &str) -> Result<Option<Vec<u8>>, Error> {
+    use gruntas_api::autoupgrade::release::{checksum, covered, SignedMetadata, METADATA};
+    if checksum(sums, METADATA).is_none() {
+        return Ok(None);
+    }
+    let fetch = |name: &str, limit: u64| seams.source.fetch(version, name, limit).map_err(|e| fail("network_unreachable", format!("{e} — nothing was installed")));
+    let unsigned = |name: &str| fail("malformed_response", format!("{name} on release v{version} does not match its signed checksum — nothing was installed"));
+    let metadata = fetch(METADATA, 1 << 20)?;
+    if !covered(sums, METADATA, &metadata) {
+        return Err(unsigned(METADATA));
+    }
+    let Some(bundles) = SignedMetadata::read(&metadata, version).map_err(|e| fail("malformed_response", e))?.plugins else { return Ok(None) };
+    let data = fetch(&bundles.archive, 1 << 28)?;
+    if !covered(sums, &bundles.archive, &data) {
+        return Err(unsigned(&bundles.archive));
+    }
+    Ok(Some(data))
 }
 
 /// Downloads `archive` of release `version` and its checksum through
 /// `seams`, refuses a checksum the release workflow did not sign
 /// (`sigstore`, the verifier) and a mismatch, and answers the binaries in
 /// it, by name, with their bytes.
-#[cfg(unix)]
+#[cfg(all(feature = "harness", unix))]
 fn verified_binaries(seams: &Seams, archive: &str, version: &str) -> Result<Vec<(String, Vec<u8>)>, Error> {
-    use gruntas_api::autoupgrade::release::{checksum, CHECKSUMS, CHECKSUMS_BUNDLE};
+    binaries_in(seams, &verified_sums(seams, version)?, archive, version)
+}
+
+/// Release `version`'s checksums.txt, its signature checked by `seams`'
+/// verifier (Sigstore, against the release workflow's identity).
+#[cfg(unix)]
+fn verified_sums(seams: &Seams, version: &str) -> Result<String, Error> {
+    use gruntas_api::autoupgrade::release::{CHECKSUMS, CHECKSUMS_BUNDLE};
     let fetch = |name: &str, limit: u64| seams.source.fetch(version, name, limit).map_err(|e| fail("network_unreachable", format!("{e} — nothing was installed")));
     let sums = fetch(CHECKSUMS, 1 << 20)?;
     let bundle = fetch(CHECKSUMS_BUNDLE, 1 << 20)?;
@@ -349,8 +398,16 @@ fn verified_binaries(seams: &Seams, archive: &str, version: &str) -> Result<Vec<
             ),
         )
     })?;
-    let sums = String::from_utf8_lossy(&sums).into_owned();
-    let want = checksum(&sums, archive)
+    Ok(String::from_utf8_lossy(&sums).into_owned())
+}
+
+/// The binaries in `archive` of release `version`, the archive checked
+/// against the verified `sums`.
+#[cfg(unix)]
+fn binaries_in(seams: &Seams, sums: &str, archive: &str, version: &str) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    use gruntas_api::autoupgrade::release::checksum;
+    let fetch = |name: &str, limit: u64| seams.source.fetch(version, name, limit).map_err(|e| fail("network_unreachable", format!("{e} — nothing was installed")));
+    let want = checksum(sums, archive)
         .map(str::to_string)
         .ok_or_else(|| fail("malformed_response", format!("checksums.txt on release v{version} does not cover {archive} — nothing was installed")))?;
     let data = fetch(archive, 1 << 30)?;
