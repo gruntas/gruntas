@@ -31,10 +31,27 @@
 //!   7 cluster-add      cluster, root [32]
 //!   8 cluster-remove   cluster, root [32]
 //!   9 refresh          (nothing)       re-signs the head, for freshness
-//!   10–19              reserved for Projects (PJ09): sharing a project,
-//!                      restricting it to a cluster, a member's filed
-//!                      removal and the workspace key. This version refuses
-//!                      them as newer than it reads.
+//!   10 workspace-key   generation u32 ‖ key id [16] ‖ link u16+bytes
+//!                      the workspace key (the projects spec, R-PRJ-21):
+//!                      generation 1 first, each next one more; the key
+//!                      itself is never here, only its id
+//!                      (`workspace_key::WorkspaceKey::id`) and, from
+//!                      generation 2, the one before it wrapped under it
+//!                      (`LINK_LEN` bytes; none at 1)
+//!   11 share           project [32] ‖ generation u32 ‖ keys [104] ‖
+//!                      count u8 ‖ count × origin tag [32]
+//!                      shares a project with the workspace, open: its id,
+//!                      its keys wrapped under that generation of the
+//!                      workspace key (`workspace_key::ProjectKeys::wrap`)
+//!                      and 1–16 blinded origin tags (`workspace_key::
+//!                      origin_tag`)
+//!   12 restrict        project [32] ‖ cluster
+//!   13 open            project [32]
+//!   14 removal         project [32] ‖ root [32]
+//!                      a reader's removal from a restricted project, which
+//!                      they filed and an admin signs (PJ10)
+//!   15–19              reserved for Projects. This version refuses them
+//!                      as newer than it reads.
 //! time       u64       Unix seconds by the signer's clock: the head's is
 //!                      how fresh the list is (`STALE_AFTER`)
 //! signer     root [32] ‖ device seq u64 ‖ device id [16]
@@ -79,6 +96,14 @@
 //! - Its change makes sense: a person added once (re-added after removal),
 //!   a removal, admin change or cluster change about someone on the list,
 //!   a cluster created once (`Code::Invalid`).
+//! - A project change makes sense too (`Code::Invalid`): a workspace key
+//!   one generation past the last (its link present from generation 2),
+//!   a share under the current generation of a project not shared yet,
+//!   none of whose origin tags any share holds already — at most one
+//!   project per workspace and origin, which every reader enforces here
+//!   and never takes on the registry's word (D23); a restriction to a
+//!   named cluster that exists, an open of a restricted project, a
+//!   removal from a shared project of someone on the list.
 //!
 //! A pinned reader refuses a list shorter than its pin (`Code::Rollback`)
 //! and one whose entry at the pin's seq has another hash (`Code::Fork`).
@@ -106,8 +131,17 @@ pub const CLOCK_SKEW: u64 = 24 * 60 * 60;
 /// How often an admin's device re-signs the head while it runs (R-CLU-4):
 /// 3 days, in seconds.
 pub const REFRESH_EVERY: u64 = 3 * 24 * 60 * 60;
-/// The kinds reserved for Projects (PJ09), refused by this version.
-pub const RESERVED_KINDS: std::ops::RangeInclusive<u8> = 10..=19;
+/// The kinds reserved for Projects, refused by this version.
+pub const RESERVED_KINDS: std::ops::RangeInclusive<u8> = 15..=19;
+/// A workspace key's link: the generation before it wrapped under it,
+/// nonce ‖ key ‖ tag (`workspace_key::WorkspaceKey::link`).
+pub const LINK_LEN: usize = 24 + 32 + 16;
+/// A share's project keys wrapped under the workspace key: nonce ‖
+/// project key ‖ project id key ‖ tag (`workspace_key::ProjectKeys::wrap`).
+pub const WRAPPED_KEYS_LEN: usize = 24 + 32 + 32 + 16;
+/// The most origin tags one share carries: a project and its sibling
+/// repositories (D14, D15).
+pub const MOST_TAGS: usize = 16;
 
 const ID_MAX: usize = 64;
 const NAME_MAX: usize = 64;
@@ -213,6 +247,35 @@ pub enum Change {
     ClusterAdd(String, [u8; 32]),
     ClusterRemove(String, [u8; 32]),
     Refresh,
+    /// The workspace key's next generation (R-PRJ-21).
+    WorkspaceKey(KeyEntry),
+    /// A project shared with the workspace, open (R-PRJ-21, D23).
+    Share(Share),
+    /// A shared project restricted to a named cluster's people (D25).
+    Restrict([u8; 32], String),
+    /// A restricted project opened to the workspace again (D25).
+    Open([u8; 32]),
+    /// A reader's removal from a shared project, which they filed (D30).
+    Removal([u8; 32], [u8; 32]),
+}
+
+/// A workspace key entry: the generation, the key's id, and from
+/// generation 2 the one before it wrapped under it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyEntry {
+    pub generation: u32,
+    pub id: [u8; 16],
+    pub link: Vec<u8>,
+}
+
+/// A share entry: the project's id, the workspace key generation its
+/// keys are wrapped under, the wrapped keys and the project's origin tags.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Share {
+    pub project: [u8; 32],
+    pub generation: u32,
+    pub keys: [u8; WRAPPED_KEYS_LEN],
+    pub tags: Vec<[u8; 32]>,
 }
 
 impl Change {
@@ -227,6 +290,11 @@ impl Change {
             Change::ClusterAdd(..) => 7,
             Change::ClusterRemove(..) => 8,
             Change::Refresh => 9,
+            Change::WorkspaceKey(_) => 10,
+            Change::Share(_) => 11,
+            Change::Restrict(..) => 12,
+            Change::Open(_) => 13,
+            Change::Removal(..) => 14,
         }
     }
 }
@@ -309,6 +377,35 @@ impl Entry {
                 b.extend_from_slice(r);
             }
             Change::Refresh => {}
+            Change::WorkspaceKey(k) => {
+                b.extend_from_slice(&k.generation.to_be_bytes());
+                b.extend_from_slice(&k.id);
+                let want = if k.generation == 1 { 0 } else { LINK_LEN };
+                if k.generation == 0 || k.link.len() != want {
+                    return Err(refuse(Code::Invalid, self.seq, format!("a workspace key at generation {} carries a link of {want} bytes", k.generation)));
+                }
+                b.extend_from_slice(&(k.link.len() as u16).to_be_bytes());
+                b.extend_from_slice(&k.link);
+            }
+            Change::Share(x) => {
+                b.extend_from_slice(&x.project);
+                b.extend_from_slice(&x.generation.to_be_bytes());
+                b.extend_from_slice(&x.keys);
+                if x.tags.is_empty() || x.tags.len() > MOST_TAGS {
+                    return Err(refuse(Code::Invalid, self.seq, format!("a share carries 1–{MOST_TAGS} origin tags")));
+                }
+                b.push(x.tags.len() as u8);
+                x.tags.iter().for_each(|t| b.extend_from_slice(t));
+            }
+            Change::Restrict(p, c) => {
+                b.extend_from_slice(p);
+                put_text(&mut b, self.seq, "cluster", c, check_cluster)?;
+            }
+            Change::Open(p) => b.extend_from_slice(p),
+            Change::Removal(p, r) => {
+                b.extend_from_slice(p);
+                b.extend_from_slice(r);
+            }
         }
         b.extend_from_slice(&self.time.to_be_bytes());
         b.extend_from_slice(&self.signer.root);
@@ -335,6 +432,23 @@ impl Entry {
             7 => Change::ClusterAdd(r.text()?, r.array()?),
             8 => Change::ClusterRemove(r.text()?, r.array()?),
             9 => Change::Refresh,
+            10 => {
+                let generation = u32::from_be_bytes(r.array()?);
+                let id = r.array()?;
+                let n = u16::from_be_bytes(r.array()?) as usize;
+                Change::WorkspaceKey(KeyEntry { generation, id, link: r.take(n)?.to_vec() })
+            }
+            11 => {
+                let project = r.array()?;
+                let generation = u32::from_be_bytes(r.array()?);
+                let keys = r.array()?;
+                let n = r.u8()? as usize;
+                let tags = (0..n).map(|_| r.array()).collect::<Result<_, _>>()?;
+                Change::Share(Share { project, generation, keys, tags })
+            }
+            12 => Change::Restrict(r.array()?, r.text()?),
+            13 => Change::Open(r.array()?),
+            14 => Change::Removal(r.array()?, r.array()?),
             k if RESERVED_KINDS.contains(&k) => {
                 return Err(refuse(
                     Code::Newer,
@@ -484,6 +598,25 @@ pub struct Cluster {
     pub people: Vec<[u8; 32]>,
 }
 
+/// A project shared on the list, as its entries leave it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedProject {
+    /// The project's id, as its share names it.
+    pub project: [u8; 32],
+    /// The seq of its share entry.
+    pub seq: u64,
+    /// The workspace key generation its keys are wrapped under.
+    pub generation: u32,
+    /// Its keys, wrapped under that generation.
+    pub keys: [u8; WRAPPED_KEYS_LEN],
+    /// Its origins' blinded tags.
+    pub tags: Vec<[u8; 32]>,
+    /// The named cluster it is restricted to, or None while open.
+    pub restricted: Option<String>,
+    /// The readers whose removal from it an admin signed.
+    pub removed: Vec<[u8; 32]>,
+}
+
 /// A people list verified up to its head.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeopleList {
@@ -497,6 +630,10 @@ pub struct PeopleList {
     clusters: Vec<Cluster>,
     /// The highest device seq each admin has signed at.
     signed_at: Vec<([u8; 32], u64)>,
+    /// The workspace key's generations, oldest first.
+    workspace_keys: Vec<KeyEntry>,
+    /// The projects shared, in the order they were.
+    projects: Vec<SharedProject>,
 }
 
 impl PeopleList {
@@ -598,6 +735,8 @@ impl PeopleList {
             admins: Vec::new(),
             clusters: Vec::new(),
             signed_at: Vec::new(),
+            workspace_keys: Vec::new(),
+            projects: Vec::new(),
         };
         list.floor(person);
         list.check_signature(&e, entry, chains)?;
@@ -776,6 +915,58 @@ impl PeopleList {
                 cluster.people.retain(|p| p != r);
             }
             Change::Refresh => {}
+            Change::WorkspaceKey(k) => {
+                let next = self.workspace_keys.last().map_or(1, |l| l.generation.saturating_add(1));
+                if k.generation != next {
+                    return Err(bad("a workspace key must be the generation after the last"));
+                }
+                if self.workspace_keys.iter().any(|l| l.id == k.id) {
+                    return Err(bad("it repeats a workspace key's id"));
+                }
+                self.workspace_keys.push(k.clone());
+            }
+            Change::Share(x) => {
+                if self.workspace_keys.last().map(|k| k.generation) != Some(x.generation) {
+                    return Err(bad("a share's keys must be wrapped under the current workspace key"));
+                }
+                if self.project(&x.project).is_some() {
+                    return Err(bad("the project is shared already"));
+                }
+                let mut seen = Vec::with_capacity(x.tags.len());
+                for t in &x.tags {
+                    if seen.contains(&t) || self.shared_as(t).is_some() {
+                        return Err(bad("an origin it shares is shared already"));
+                    }
+                    seen.push(t);
+                }
+                self.projects.push(SharedProject { project: x.project, seq: e.seq, generation: x.generation, keys: x.keys, tags: x.tags.clone(), restricted: None, removed: Vec::new() });
+            }
+            Change::Restrict(p, c) => {
+                if self.cluster(c).is_none() {
+                    return Err(bad("no such cluster"));
+                }
+                let project = self.projects.iter_mut().find(|x| x.project == *p).ok_or_else(|| bad("the project is not shared"))?;
+                if project.restricted.as_deref() == Some(c.as_str()) {
+                    return Err(bad("the project is restricted to that cluster already"));
+                }
+                project.restricted = Some(c.clone());
+            }
+            Change::Open(p) => {
+                let project = self.projects.iter_mut().find(|x| x.project == *p).ok_or_else(|| bad("the project is not shared"))?;
+                if project.restricted.take().is_none() {
+                    return Err(bad("the project is open already"));
+                }
+            }
+            Change::Removal(p, r) => {
+                if self.person(r).is_none() {
+                    return Err(bad("it removes a person not on the list from a project"));
+                }
+                let project = self.projects.iter_mut().find(|x| x.project == *p).ok_or_else(|| bad("the project is not shared"))?;
+                if project.removed.contains(r) {
+                    return Err(bad("they are removed from the project already"));
+                }
+                project.removed.push(*r);
+            }
         }
         Ok(())
     }
@@ -882,6 +1073,30 @@ impl PeopleList {
 
     pub fn cluster(&self, name: &str) -> Option<&Cluster> {
         self.clusters.iter().find(|c| c.name == name)
+    }
+
+    /// The workspace key's generations, oldest first.
+    pub fn workspace_keys(&self) -> &[KeyEntry] {
+        &self.workspace_keys
+    }
+
+    /// The workspace key's current generation, if it has one.
+    pub fn workspace_key(&self) -> Option<&KeyEntry> {
+        self.workspace_keys.last()
+    }
+
+    /// The projects shared, in the order they were.
+    pub fn projects(&self) -> &[SharedProject] {
+        &self.projects
+    }
+
+    pub fn project(&self, id: &[u8; 32]) -> Option<&SharedProject> {
+        self.projects.iter().find(|p| p.project == *id)
+    }
+
+    /// The shared project one of whose origins has the tag `tag`.
+    pub fn shared_as(&self, tag: &[u8; 32]) -> Option<&SharedProject> {
+        self.projects.iter().find(|p| p.tags.contains(tag))
     }
 
     /// Whether `root` is in cluster `name`: for `default`, whether they are

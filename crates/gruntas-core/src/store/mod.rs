@@ -440,6 +440,27 @@ impl Opened {
 /// so the versions between are gone (`docs/security/crypto.md` names what
 /// that leaves).
 pub fn open(stored: &Stored, pin: Option<&Pin>, r: &Reader<'_>) -> Result<Opened, Refusal> {
+    open_by(stored, pin, r.keys, r.chain.generation(), std::slice::from_ref(r.chain))
+}
+
+/// What a reader of a shared project's store holds its records to (the
+/// projects spec, D28): the project's key, as a ring of its generations
+/// (`workspace_key::ProjectKeys::sealing`), and the verified device lists
+/// of the people who read it — any of whose devices may write there.
+pub struct SharedReader<'a> {
+    pub keys: &'a UserKeys,
+    pub chains: &'a [Chain],
+}
+
+/// `stored`, from a shared project's store, opened and checked as `open`
+/// does a person's: sealed under the project key's newest generation (an
+/// answer under any), signed by a device on one of `r.chains`. The
+/// caller tells whose by the signer.
+pub fn open_shared(stored: &Stored, pin: Option<&Pin>, r: &SharedReader<'_>) -> Result<Opened, Refusal> {
+    open_by(stored, pin, r.keys, r.keys.newest().generation(), r.chains)
+}
+
+fn open_by(stored: &Stored, pin: Option<&Pin>, keys: &UserKeys, current: u32, chains: &[Chain]) -> Result<Opened, Refusal> {
     let (kind, size) = (stored.kind, stored.sealed.len());
     if size > MAX_SEALED {
         return Err(Refusal::TooLarge { kind, size, most: MAX_SEALED });
@@ -448,16 +469,16 @@ pub fn open(stored: &Stored, pin: Option<&Pin>, r: &Reader<'_>) -> Result<Opened
         return Err(Refusal::Unpadded { kind, size });
     }
     let generation = e2e::person_generation(&stored.sealed).map_err(|e| Refusal::Unreadable(e.0))?;
-    if generation < r.chain.generation() && !kind.write_once() {
-        return Err(Refusal::OlderGeneration { got: generation, current: r.chain.generation() });
+    if generation < current && !kind.write_once() {
+        return Err(Refusal::OlderGeneration { got: generation, current });
     }
-    let plain = e2e::open_from_person(&stored.sealed, Label::StoreRecord, &binding(kind, &stored.id), r.keys).map_err(|e| Refusal::Unreadable(e.0))?;
+    let plain = e2e::open_from_person(&stored.sealed, Label::StoreRecord, &binding(kind, &stored.id), keys).map_err(|e| Refusal::Unreadable(e.0))?;
     let signed: Signed = serde_json::from_slice(&plain).map_err(|e| Refusal::Unreadable(format!("it does not decode: {}", e.to_string().escape_debug())))?;
     if signed.kind != kind || signed.id != stored.id.to_string() {
         return Err(Refusal::Unreadable(format!("it is signed as {} {}, but the registry served it as {} {}", signed.kind.wire(), signed.id.escape_debug(), kind.wire(), stored.id)));
     }
     let signer = DeviceId::parse(&signed.signer).filter(|d| d.to_string() == signed.signer).ok_or_else(|| Refusal::Unreadable("its signer is not a device id".into()))?;
-    let listed = r.chain.devices().iter().find(|d| d.id() == signer && d.kind != DeviceKind::Recovery).ok_or(Refusal::UnlistedSigner { signer: signer.to_string() })?;
+    let listed = chains.iter().flat_map(|c| c.devices()).find(|d| d.id() == signer && d.kind != DeviceKind::Recovery).ok_or(Refusal::UnlistedSigner { signer: signer.to_string() })?;
     let previous: [u8; 32] = e2e::unhex(&signed.previous).filter(|_| signed.previous.len() == 64).and_then(|b| b.try_into().ok()).ok_or_else(|| Refusal::Unreadable("its previous hash is not 32 bytes of hex".into()))?;
     let signature = e2e::unhex(&signed.signature).ok_or_else(|| Refusal::Unreadable("its signature is not hex".into()))?;
     let message = signed_message(kind, &stored.id, signed.version, &previous, &signer, signed.body.as_bytes());
