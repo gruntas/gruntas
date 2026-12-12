@@ -343,7 +343,12 @@ pub fn alive(pid: u32) -> bool {
 /// the resolver that named its origin remote, is filed under that origin.
 pub fn project_of(r: &Registration) -> Resolution {
     let answer = match r.cwd.as_deref().map(Path::new) {
-        Some(cwd) if crate::worktree::in_apart(cwd) => project::Resolver { files_only: true, read_only: true, ..project::Resolver::default() }.resolve(cwd).0,
+        // Where its repository is told by the location, never by the task's
+        // own `.git` file, which it could point at one of the person's.
+        Some(cwd) if crate::worktree::in_apart(cwd) => match crate::worktree::apart_of(cwd) {
+            Some(a) => project::Resolver::default().resolve_common(&a.common),
+            None => Resolution::NotARepo,
+        },
         Some(cwd) => project::cached(cwd),
         None => Resolution::NotARepo,
     };
@@ -354,6 +359,17 @@ pub fn project_of(r: &Registration) -> Resolution {
         },
         a => a,
     }
+}
+
+/// The local project whose lists the session's project adopts as its
+/// repository gained an origin (projects D6): none in a teammate's task's
+/// repository, whose files are not the person's word.
+pub fn adopts(r: &Registration, resolution: &Resolution) -> Option<String> {
+    let cwd = Path::new(r.cwd.as_deref()?);
+    if crate::worktree::in_apart(cwd) {
+        return None;
+    }
+    resolution.project().and_then(|p| project::former_local(&p.common_dir))
 }
 
 #[cfg(test)]

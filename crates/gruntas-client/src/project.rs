@@ -179,8 +179,11 @@ pub fn syncs(key: &str) -> bool {
 /// (D6), when it had a local id: what its project adopts once it gains an
 /// origin.
 pub fn former_local(common_dir: &Path) -> Option<String> {
-    read_own(&common_dir.join(OWN_DIR).join(LOCAL_ID_FILE)).map(|id| format!("{LOCAL_PREFIX}{id}"))
+    read_own(&common_dir.join(OWN_DIR).join(LOCAL_ID_FILE)).and_then(an_id).map(|id| format!("{LOCAL_PREFIX}{id}"))
 }
+
+/// The longest host name looked up in the ssh config: DNS's own bound.
+const MOST_HOST: usize = 253;
 
 /// The directory under a repository's common git directory the resolver
 /// writes into: the remote chosen and a local project's id.
@@ -333,6 +336,16 @@ impl Resolver {
             Located::Orphaned(worktree) => (Resolution::Unresolved(Unresolved::OrphanedWorktree { worktree }), Vec::new()),
             Located::Repo(common, top) => self.resolve_repo(&top, common),
         }
+    }
+
+    /// The answer for the repository whose common git directory is
+    /// `common`, told by the caller rather than by the repository's own
+    /// `.git` file (a teammate's task's, whose `gitdir` and `commondir` it
+    /// could have pointed anywhere): its config read as a file, nothing
+    /// written, its local id derived from where it is.
+    pub fn resolve_common(&self, common: &Path) -> Resolution {
+        let r = Resolver { files_only: true, read_only: true, ..self.clone() };
+        r.resolve_repo(common, common.to_path_buf()).0
     }
 
     /// `resolve` through the process's cache (`cached`).
@@ -503,7 +516,7 @@ impl Resolver {
         let url = rewrite(url, instead_of);
         let mut files = Vec::new();
         let url = match ssh_host(&url) {
-            Some((start, end)) if !url[start..end].contains('.') && !url[start..end].starts_with('[') => {
+            Some((start, end)) if end - start <= MOST_HOST && !url[start..end].contains('.') && !url[start..end].starts_with('[') => {
                 let host = url[start..end].to_ascii_lowercase();
                 let (name, read) = self.home().map(|h| ssh_hostname(&h, &host)).unwrap_or_default();
                 files = read;
@@ -711,7 +724,7 @@ impl Resolver {
     /// The local project of `common` (D6): its id read, or written once.
     fn local(&self, common: &Path, alias: String) -> Resolution {
         let own = common.join(OWN_DIR);
-        let id = read_own(&own.join(LOCAL_ID_FILE)).and_then(an_id).or_else(|| {
+        let id = (!self.read_only).then(|| read_own(&own.join(LOCAL_ID_FILE)).and_then(an_id)).flatten().or_else(|| {
             if self.read_only {
                 return None;
             }
@@ -734,6 +747,11 @@ fn plain(path: &Path, dir: bool) -> bool {
 /// `own` there as a plain directory, made when it is not: false when it
 /// can't be, or is a link.
 fn own_dir(own: &Path) -> bool {
+    // The common directory itself a link (`.git` linked elsewhere): nothing
+    // is written through it.
+    if !own.parent().is_some_and(|c| plain(c, true)) {
+        return false;
+    }
     if !plain(own, true) {
         let _ = std::fs::create_dir(own);
     }
@@ -741,7 +759,8 @@ fn own_dir(own: &Path) -> bool {
 }
 
 fn read_own(path: &Path) -> Option<String> {
-    if !plain(path.parent()?, true) || !plain(path, false) {
+    let own = path.parent()?;
+    if !plain(own.parent()?, true) || !plain(own, true) || !plain(path, false) {
         return None;
     }
     let text = std::fs::read_to_string(path).ok()?;
@@ -800,7 +819,7 @@ pub fn choose_remote(dir: &Path, remote: &str) -> Result<Resolution, String> {
         let names: Vec<&str> = config.remotes.iter().map(|(n, _)| n.as_str()).collect();
         return Err(match names.as_slice() {
             [] => format!("This repo has no remote {remote:?}, and no remotes at all: add one with git remote add"),
-            _ => format!("This repo has no remote {remote:?}. Its remotes: {}", names.join(", ")),
+            _ => format!("This repo has no remote {remote:?}. Its remotes: {}", names.iter().map(|n| n.escape_debug().to_string()).collect::<Vec<_>>().join(", ")),
         });
     }
     let own = common.join(OWN_DIR);
@@ -923,6 +942,25 @@ mod tests {
                 assert_eq!(canonicalise(w).as_deref(), Some(w), "idempotent: {w}");
             }
         }
+        // Told its common directory, the resolver reads that one's config,
+        // never a planted local id, and writes nothing there.
+        let planted = dir.join("planted/.git");
+        std::fs::create_dir_all(planted.join(OWN_DIR)).unwrap();
+        std::fs::write(planted.join("config"), "[core]\n").unwrap();
+        std::fs::write(planted.join(OWN_DIR).join(LOCAL_ID_FILE), "0123456789abcdef\n").unwrap();
+        let Resolution::Local(l) = Resolver::default().resolve_common(&planted) else { panic!("no remote: local") };
+        assert_ne!(l.id, "0123456789abcdef", "a planted id is not taken in another's repository");
+        assert_eq!(former_local(&planted).as_deref(), Some("local:0123456789abcdef"));
+        std::fs::write(planted.join(OWN_DIR).join(LOCAL_ID_FILE), "../../etc\n").unwrap();
+        assert_eq!(former_local(&planted), None, "only an id gruntas could have written is adopted");
+        // A `.git` linked elsewhere is never written through.
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("config"), "[core]\n").unwrap();
+        std::fs::create_dir_all(dir.join("linked")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, dir.join("linked/.git")).unwrap();
+        assert!(matches!(resolve_files_only(&dir.join("linked")), Resolution::Local(_)));
+        assert!(!elsewhere.join(OWN_DIR).exists(), "nothing written through the link");
         let u = Resolution::Unresolved(Unresolved::SeveralRemotes { remotes: vec!["a".into(), "b".into()] });
         assert_eq!(u.label(), "unresolved");
         assert_eq!(u.refusal().as_deref(), Some("This repo has several remotes and none is origin — pick one: gruntas project remote <name>"));

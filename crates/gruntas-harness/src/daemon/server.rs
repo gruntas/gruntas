@@ -1278,16 +1278,16 @@ async fn lists_call(state: Shared, client: u64, cmd_id: u64, call: gruntas_clien
         let session = match &call {
             LocalCall::Ask { session, .. } | LocalCall::Decisions { session, .. } | LocalCall::Resolve { session, .. } => session,
         };
-        let resolution = s.registry.get(session).map(super::registry::project_of);
+        let resolution = s.registry.get(session).map(|r| (super::registry::project_of(r), r.clone()));
         let sessions = s.sessions_dir.clone().or_else(|| crate::log::sessions_dir(&|k| std::env::var(k).unwrap_or_default()).ok());
         (s.opts.socket.parent().unwrap_or(Path::new("/")).to_path_buf(), sessions, resolution)
     };
-    let project = resolution.as_ref().and_then(gruntas_client::project::Resolution::key);
+    let project = resolution.as_ref().and_then(|(r, _)| r.key());
     // A repository gaining an origin brings its local lists with it (projects
     // D6); one whose remote can't be chosen asks nothing until it is (D4).
-    let adopts = resolution.as_ref().and_then(|r| r.project()).and_then(|p| gruntas_client::project::former_local(&p.common_dir));
+    let adopts = resolution.as_ref().and_then(|(r, reg)| super::registry::adopts(reg, r));
     let unresolved = match &resolution {
-        Some(r @ gruntas_client::project::Resolution::Unresolved(_)) => r.refusal(),
+        Some((r @ gruntas_client::project::Resolution::Unresolved(_), _)) => r.refusal(),
         _ => None,
     };
     // The caller as the daemon knows it (D3): the session that started it

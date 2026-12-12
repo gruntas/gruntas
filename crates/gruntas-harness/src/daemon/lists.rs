@@ -1129,7 +1129,7 @@ pub fn asker(
         return Err(Refusal::Invalid(why));
     }
     let project = resolution.key().unwrap_or_default();
-    let adopts = resolution.project().and_then(|p| gruntas_client::project::former_local(&p.common_dir));
+    let adopts = super::registry::adopts(r, &resolution);
     let caller = Caller {
         session: session.to_string(),
         started_by: sessions
