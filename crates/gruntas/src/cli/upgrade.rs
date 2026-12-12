@@ -138,7 +138,7 @@ pub(crate) fn upgrade(ctx: &mut Ctx) -> Result<(), Error> {
     if !version_less(VERSION, &latest) {
         // The plugin may have moved on without gruntas (R-ONB-7).
         #[cfg(feature = "harness")]
-        let plugins = super::plugins::update(ctx);
+        let plugins = super::plugins::update(ctx, VERSION);
         #[cfg(not(feature = "harness"))]
         let plugins: Vec<String> = Vec::new();
         let mut human = format!("gruntas {VERSION} is the latest release");
@@ -162,9 +162,10 @@ pub(crate) fn upgrade(ctx: &mut Ctx) -> Result<(), Error> {
         ));
     }
     let replaced = self_upgrade(exe.parent().unwrap_or(Path::new(".")), &latest)?;
-    // The plugin in each harness that has it, updated with it (R-ONB-7).
+    // The plugin in each harness that has it, updated with it from the
+    // same release (R-ONB-7, R-AUP-16).
     #[cfg(feature = "harness")]
-    let plugins = super::plugins::update(ctx);
+    let plugins = super::plugins::update(ctx, &latest);
     #[cfg(not(feature = "harness"))]
     let plugins: Vec<String> = Vec::new();
     let mut human = format!("upgraded {VERSION} → {latest}\n  {}", replaced.join("\n  "));

@@ -100,6 +100,7 @@ pub mod host;
 pub mod http;
 pub mod images;
 pub mod pasted;
+pub mod plugins;
 pub mod upload;
 pub mod usage;
 pub mod instances;

@@ -888,6 +888,7 @@ name = "gruntas-harness"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
+ "flate2",
  "futures-util",
  "gruntas-api",
  "gruntas-client",
@@ -911,6 +912,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tar",
  "tokio",
  "tokio-tungstenite",
  "tower-layer",
