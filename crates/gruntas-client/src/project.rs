@@ -934,6 +934,15 @@ mod tests {
             assert_eq!(default_alias(origin), alias);
             assert_eq!(crate::store::project::check_alias(&default_alias(origin)), Ok(()), "{origin}");
         }
+        let u = Resolution::Unresolved(Unresolved::SeveralRemotes { remotes: vec!["a".into(), "b".into()] });
+        assert_eq!(u.label(), "unresolved");
+        assert_eq!(u.refusal().as_deref(), Some("This repo has several remotes and none is origin — pick one: gruntas project remote <name>"));
+        assert_eq!(Resolution::NotARepo.label(), "not a repo");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// PJ02 (D5): a project typed in canonical form reads as itself.
+    #[test]
+    fn pj02_canonicalise_is_idempotent_and_folds_case_where_the_host_does() {
         // A project typed in canonical form reads as itself, case folded
         // where the host folds it; a key that is no origin is none.
         for (typed, want) in [("github.com/Acme/App", Some("github.com/acme/app")), ("git.example.com/Acme/App", Some("git.example.com/Acme/App")), ("ssh://git@ssh.github.com:443/A/B", Some("github.com/a/b")), ("local:0123abcd", None), ("unresolved", None), ("/srv/x.git", None), ("file:///srv/x.git", None)] {
@@ -942,6 +951,15 @@ mod tests {
                 assert_eq!(canonicalise(w).as_deref(), Some(w), "idempotent: {w}");
             }
         }
+    }
+
+    /// PJ02 (D6, D13): told its common directory, the resolver reads that
+    /// one's config, never a planted local id; nothing goes through a link.
+    #[cfg(unix)]
+    #[test]
+    fn pj02_a_planted_id_and_a_linked_git_dir_are_not_trusted() {
+        let dir = std::env::temp_dir().join(format!("gruntas-pj02-planted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         // Told its common directory, the resolver reads that one's config,
         // never a planted local id, and writes nothing there.
         let planted = dir.join("planted/.git");
@@ -961,10 +979,6 @@ mod tests {
         std::os::unix::fs::symlink(&elsewhere, dir.join("linked/.git")).unwrap();
         assert!(matches!(resolve_files_only(&dir.join("linked")), Resolution::Local(_)));
         assert!(!elsewhere.join(OWN_DIR).exists(), "nothing written through the link");
-        let u = Resolution::Unresolved(Unresolved::SeveralRemotes { remotes: vec!["a".into(), "b".into()] });
-        assert_eq!(u.label(), "unresolved");
-        assert_eq!(u.refusal().as_deref(), Some("This repo has several remotes and none is origin — pick one: gruntas project remote <name>"));
-        assert_eq!(Resolution::NotARepo.label(), "not a repo");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
