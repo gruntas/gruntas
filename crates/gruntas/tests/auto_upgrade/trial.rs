@@ -350,6 +350,7 @@ fn r_aup_13_a_broken_release_rolls_back_and_is_skipped() {
         m.at(31);
         let s = m.until(&format!("{starter:?}: roll 2099.1.3 back"), |s| s.trial.is_none());
         assert_eq!((&s.skipped, s.failures, s.halt.is_none()), (&vec!["2099.1.3".to_string()], 1, true), "{starter:?}");
+        assert!(s.failure.as_ref().is_some_and(|f| f.version == "2099.1.3" && !f.reason.is_empty()), "{starter:?}: why it failed, for its rollback event: {:?}", s.failure);
         assert_eq!(m.live(), stamped(OLD).1, "{starter:?}");
         assert_eq!(std::fs::read(m.bin.join("gruntas-mcp")).unwrap(), mcp(OLD), "{starter:?}");
         assert!(m.bin.join(".gruntas.confirmed").exists(), "{starter:?}: the kept copy stays");

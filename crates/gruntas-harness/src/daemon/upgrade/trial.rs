@@ -33,7 +33,7 @@
 use super::{Options, RunMode};
 use crate::daemon::service;
 use gruntas_api::autoupgrade::seams::Seams;
-use gruntas_api::autoupgrade::state::{self, Binaries, BinaryState, Halt, HaltKind, Kept, Trial};
+use gruntas_api::autoupgrade::state::{self, Binaries, BinaryState, Failure, Halt, HaltKind, Kept, Trial};
 use jiff::{SignedDuration, Timestamp};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -530,6 +530,8 @@ fn roll_back(dir: &Path, started: &str, why: &str, seams: &Seams, home: &Path, e
             s.skipped.push(t.version.clone());
         }
         s.failures += 1;
+        // What its rollback event tells (R-AUP-18).
+        s.failure = Some(Failure { version: t.version.clone(), reason: why.to_string(), ..Failure::default() });
         let plugins = s.confirmed.as_ref().and_then(|c| c.plugins.clone().map(|p| (p, c.version.clone())));
         let restored = match &s.confirmed {
             None => Err("there is no last confirmed version to go back to".to_string()),

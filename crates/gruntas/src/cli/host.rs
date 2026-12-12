@@ -141,7 +141,9 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
     // thread and the daemon's status (R-SRV-1).
     let announced = Arc::new(std::sync::atomic::AtomicI64::new(0));
     // Its auto-upgrade, announced and logged as changes (R-AUP-17, R-AUP-18).
-    let shown = upgrade.clone().map(|opts| gruntas_harness::sync::upgrades::Source { opts, mode: run_mode });
+    // In the trial's mode: a "service" no service manager started is the
+    // detached one.
+    let shown = upgrade.clone().map(|opts| gruntas_harness::sync::upgrades::Source { opts, mode: daemon::upgrade::trial::mode_here(run_mode, ctx.io.env) });
     let auto = gruntas_harness::sync::auto::Supervisor::spawn(auto_sync(ctx, &socket, log::sessions_dir(ctx.io.env)?, bridged.clone(), announced_store, mode_for, introductions.clone(), joins, announced.clone(), shown), turns_rx);
     // The store's lists (central state D4): this daemon's handle on them,
     // connected at the first list change that needs it, off its thread.
