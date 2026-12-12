@@ -20,7 +20,9 @@
 //! spec's D13). It starts the daemon when none runs. A repository whose
 //! project can't be told (several remotes, none origin; a worktree whose
 //! main checkout is gone) still runs, with a visible warning naming the fix,
-//! read from its files alone. `SessionEnd` hands its deregistration to a detached copy of
+//! read from its files alone. Once the daemon answered, Claude Code and
+//! Codex are told of the person's other machines as start context
+//! (`sync::fleet_view`, FL07). `SessionEnd` hands its deregistration to a detached copy of
 //! itself and returns at once (`background`).
 //!
 //! Every tool call's end (`PostToolUse`) tells the daemon the session did
@@ -671,14 +673,14 @@ pub fn run_holding(args: &[String], stdin: impl Read, env: &dyn Fn(&str) -> Stri
         Activity::Deregister { .. } | Activity::HeavyStart { .. } | Activity::HeavyEnd { .. } | Activity::TurnEnd { .. } | Activity::ToolEnd { .. } | Activity::Report { .. } | Activity::PermissionRequest { .. } | Activity::Active { .. } | Activity::List { .. } | Activity::ListTask { .. } => std::os::unix::net::UnixStream::connect(&socket).map_err(|e| format!("no daemon on {}: {e}", socket.display())),
     };
     let active = matches!(ev, HookEvent::Stop { active: true, .. });
-    let warning = match &ev {
-        HookEvent::SessionStart { session, .. } => unresolved_warning(h, session.cwd.as_deref()),
-        _ => None,
-    };
     let answered = stream.and_then(|s| talk(s, &cwd, version, activity));
-    // The session runs whatever the daemon said; the warning shows.
-    if warning.is_some() {
-        return (warning, answered.err().map(|e| format!("{event}: {e}")));
+    // The session runs whatever the daemon said; the warning shows. A
+    // daemon that answered the registration in time tells Claude Code and
+    // Codex of the other machines too (FL07), from its view of them.
+    if let HookEvent::SessionStart { session, .. } = &ev {
+        let warning = unresolved_warning(h, session.cwd.as_deref());
+        let context = answered.as_ref().ok().filter(|_| h != PluginHarness::Pi).and_then(|_| crate::sync::fleet_view::context(socket.parent()?, session.cwd.as_deref(), jiff::Timestamp::now().as_millisecond()));
+        return (start_output(warning, context), answered.err().map(|e| format!("{event}: {e}")));
     }
     if let Ok(Answer { hold: Some(id), .. }) = &answered {
         holding();
@@ -695,6 +697,15 @@ pub fn run_holding(args: &[String], stdin: impl Read, env: &dyn Fn(&str) -> Stri
         Ok(_) => (None, None),
         Err(e) => (None, Some(format!("{event}: {e}"))),
     }
+}
+
+/// What a `SessionStart` prints: the warning, if any, and `context` for the
+/// agent as `additionalContext`, the shape Claude Code and Codex both read.
+pub fn start_output(warning: Option<String>, context: Option<String>) -> Option<String> {
+    let Some(context) = context else { return warning };
+    let mut out = warning.and_then(|w| serde_json::from_str::<Value>(&w).ok()).filter(Value::is_object).unwrap_or_else(|| serde_json::json!({}));
+    out["hookSpecificOutput"] = serde_json::json!({ "hookEventName": "SessionStart", "additionalContext": context });
+    Some(out.to_string())
 }
 
 /// What a `SessionStart` in a repository whose project can't be told
@@ -895,6 +906,17 @@ fn append(path: &PathBuf, why: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FL07: the start context goes beside the warning, in the shape
+    /// Claude Code and Codex read; without it the warning stands as it was.
+    #[test]
+    fn fl07_the_start_context_goes_beside_the_warning() {
+        let warning = Some(serde_json::json!({ "systemMessage": "gruntas: fix it" }).to_string());
+        assert_eq!(start_output(warning.clone(), None), warning);
+        assert_eq!(start_output(None, None), None);
+        let both: Value = serde_json::from_str(&start_output(warning, Some("two machines".into())).unwrap()).unwrap();
+        assert_eq!(both, serde_json::json!({ "systemMessage": "gruntas: fix it", "hookSpecificOutput": { "hookEventName": "SessionStart", "additionalContext": "two machines" } }));
+    }
 
     #[test]
     fn kt01_an_unknown_harness_or_event_does_nothing() {
