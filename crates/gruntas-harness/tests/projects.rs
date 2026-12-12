@@ -1467,6 +1467,8 @@ mod pj10 {
         .unwrap()
         .unwrap();
         let kept = project(&w.dana.workspace(&w.ws, 0), APP);
+        // Dana's own unfinished list in the project.
+        ProjectStore::open(&w.dana.me(0), &w.dana.workspace(&w.ws, 0), &kept).put_list(&list(APP, "hers", "working")).unwrap();
         let mw = w.maya.workspace(&w.ws, 0);
         assert_eq!(ProjectStore::open(&w.maya.me(0), &mw, &project(&mw, APP)).view().unwrap().status.len(), 1);
         // An admin takes Dana out of the cluster; the admin's machine makes
@@ -1481,6 +1483,9 @@ mod pj10 {
         let laptop = scopes(&w, &w.dana, 0, T + 402);
         assert!(laptop.scoped.is_empty() && laptop.find(APP).is_none());
         assert!(!lists_here(home).iter().any(|(p, _)| p == APP), "dropped: {:?}", lists_here(home));
+        // Her own unfinished list went back to her: her work stays hers.
+        let mine: Vec<_> = w.dana.personal(&w.url, 0).lists(None).unwrap().into_iter().map(|h| h.record.list.key).collect();
+        assert_eq!(mine, vec!["hers".to_owned()]);
         laptop.mirror(&session(&w.dana.devices[0], APP, "0190f3c2-0000-7000-8000-000000000003")).unwrap();
         let rig = scopes(&w, &w.dana, 1, T + 402);
         assert!(rig.scoped.is_empty());
@@ -1488,7 +1493,7 @@ mod pj10 {
         let ms = ProjectStore::open(&w.maya.me(1), &w.maya.workspace(&w.ws, 1), &project(&w.maya.workspace(&w.ws, 1), APP));
         ms.put_list(&list(APP, "after", "working")).unwrap();
         let v = ms.view().unwrap();
-        assert_eq!(v.lists.iter().map(|l| l.record.list.key.as_str()).collect::<Vec<_>>(), vec!["after"]);
+        assert_eq!(v.lists.iter().map(|l| l.record.list.key.as_str()).collect::<Vec<_>>(), vec!["after"], "hers left the project");
         assert!(v.status.is_empty(), "Dana's line is no longer taken: {:?}", v.status);
         let theirs = ProjectStore::open(&w.dana.me(0), &w.dana.workspace(&w.ws, 0), &kept).view().unwrap();
         assert!(theirs.lists.is_empty(), "{:?}", theirs.lists);
@@ -1513,7 +1518,7 @@ mod pj10 {
         })
         .unwrap()
         .unwrap();
-        let left = share::leave(&w.dana.me(0), &w.dana.devices[0].device, &w.ws, APP, Some(home), T + 310).unwrap();
+        let left = share::leave(&w.dana.me(0), &w.dana.devices[0].device, &w.ws, APP, Some(home), None, T + 310).unwrap();
         assert_eq!(left, Left::Left { signed: false });
         // At once, in the running process too, and what it held is gone.
         assert!(laptop.find(APP).is_none(), "stopped at once");
@@ -1524,6 +1529,7 @@ mod pj10 {
         let id = project(&w.maya.workspace(&w.ws, 1), APP).id;
         assert!(l.project(&id).unwrap().removed.is_empty());
         assert!(share::requests(&w.maya.me(1), &w.maya.devices[1].device, &w.ws).unwrap().is_empty());
+        let filed = w.maya.devices[1].api.share_requests(&w.ws).unwrap().remove(0);
         // Maya's laptop is the next admin device online: it signs the
         // removal and makes the key again.
         let before = project(&w.maya.workspace(&w.ws, 1), APP).keys.generation();
@@ -1542,10 +1548,21 @@ mod pj10 {
         let laptop = scopes(&w, &w.dana, 0, T + 330);
         laptop.mirror(&session(&w.dana.devices[0], APP, "0190f3c2-0000-7000-8000-000000000004")).unwrap();
         assert!(share::take_notices(home).is_empty());
+        // An admin lets her back (out of the cluster and in again); the
+        // registry replays her old request: nothing is signed from it.
+        admin(&w, Change::ClusterRemove("design".into(), w.dana.chain.root()), T + 340);
+        admin(&w, Change::ClusterAdd("design".into(), w.dana.chain.root()), T + 341);
+        admin_online(&w, T + 342);
+        assert!(project(&w.dana.workspace(&w.ws, 1), APP).reads, "back in");
+        w.dana.devices[0].api.file_share_request(&w.ws, &filed.from, &filed.sealed).unwrap();
+        admin_online(&w, T + 343);
+        let l = pinned(people::read(&w.maya.me(0), &w.ws).unwrap());
+        assert!(l.project(&id).unwrap().removed.is_empty(), "a stale leave signs nothing");
+        assert!(w.maya.devices[0].api.share_requests(&w.ws).unwrap().is_empty(), "and is ended");
         // Leaving an open project is unfollowing it.
         let open = world("leave-open", "");
         open.maya.share(&open.ws, 0, WEB).unwrap();
-        assert_eq!(share::leave(&open.dana.me(0), &open.dana.devices[0].device, &open.ws, WEB, None, T + 300).unwrap(), Left::Unfollowed);
+        assert_eq!(share::leave(&open.dana.me(0), &open.dana.devices[0].device, &open.ws, WEB, None, None, T + 300).unwrap(), Left::Unfollowed);
         let p = open.dana.workspace(&open.ws, 0).find(WEB).unwrap();
         assert!(!share::Prefs::load(&open.dana.devices[0].home).followed(&p.hex()) && p.reads);
     }
@@ -1600,11 +1617,29 @@ mod pj10 {
         let l = pinned(people::read(&w.dana.me(0), &w.ws).unwrap());
         let forged = p.keys.at_share().rotate(l.head().seq);
         let to = [w.dana.devices[0].device.public()];
-        let sealed = workspace_key::seal_rotation(&forged, &w.ws, &p.id, l.head().seq, &w.dana.devices[1].device.id(), &w.dana.devices[1].signing, &to).unwrap();
+        // The registry seals a key of its own, naming Dana's rig as sender
+        // (it can't sign as it).
+        let registry = gruntas_client::e2e::SigningKey::generate();
+        let sealed = workspace_key::seal_rotation(&forged, &w.ws, &p.id, l.head().seq, &w.dana.devices[1].device.id(), &registry, &to).unwrap();
         let rig: &Client = &w.dana.devices[1].api;
         rig.put_project_key(&w.ws, &p.hex(), forged.generation(), &w.dana.user, &w.dana.devices[1].device.id().to_string(), &sealed).unwrap();
         let dw = w.dana.workspace(&w.ws, 0);
-        assert!(dw.rotations.is_empty() && dw.projects().is_empty(), "a key from a member's machine is not taken");
+        assert!(dw.rotations.is_empty() && dw.projects().is_empty(), "a key no admin's machine, nor her own, signed is not taken");
+        // Even one her own machine wraps her makes her no reader.
+        let sealed = workspace_key::seal_rotation(&forged, &w.ws, &p.id, l.head().seq, &w.dana.devices[1].device.id(), &w.dana.devices[1].signing, &to).unwrap();
+        rig.put_project_key(&w.ws, &p.hex(), forged.generation(), &w.dana.user, &w.dana.devices[1].device.id().to_string(), &sealed).unwrap();
+        let dw = w.dana.workspace(&w.ws, 0);
+        assert!(dw.projects().is_empty() && !dw.closed()[0].reads);
+        // Nor one an admin's machine dated past the list's head, which a
+        // later removal would then not rotate.
+        let mw = w.maya.workspace(&w.ws, 0);
+        let ahead = l.head().seq + 5;
+        let future = project(&mw, APP).keys.at_share().rotate(ahead);
+        let to: Vec<_> = w.maya.chain.devices().iter().map(|d| d.device).collect();
+        let sealed = workspace_key::seal_rotation(&future, &w.ws, &p.id, ahead, &w.maya.devices[0].device.id(), &w.maya.devices[0].signing, &to).unwrap();
+        w.maya.devices[0].api.put_project_key(&w.ws, &p.hex(), future.generation(), &w.maya.user, &w.maya.devices[0].device.id().to_string(), &sealed).unwrap();
+        let mp = project(&w.maya.workspace(&w.ws, 1), APP);
+        assert!(mp.since <= l.head().seq && mp.keys.generation() != future.generation(), "{mp:?}");
         let e = l.next_entry(Change::ClusterAdd("design".into(), w.dana.chain.root()), by(&w.dana, 0), T + 500).sign(&w.dana.devices[0].signing).unwrap();
         inject(&w.url, &w.ws, &e);
         for (who, i) in [(&w.maya, 0), (&w.dana, 0), (&w.dana, 1)] {

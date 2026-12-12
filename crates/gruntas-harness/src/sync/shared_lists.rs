@@ -507,6 +507,23 @@ impl Shared {
         Ok(Sealed { id, version, replaces, hint, bytes: s.bytes, pin: s.pin })
     }
 
+    /// `record` put in this handle's store where no list of its key is live,
+    /// over a tombstone if one is there: whether it was; false when one is
+    /// live, or another write won.
+    pub(crate) fn create(&self, record: &ListRecord) -> Result<bool, String> {
+        if self.list(&record.list.project, &record.list.key)?.is_some() {
+            return Ok(false);
+        }
+        let id = self.ids.list(&self.ids.canonical_project(&record.list.project), &record.list.key).to_string();
+        let gone = self.mirror.lock().unwrap_or_else(|e| e.into_inner()).gone.get(&id).copied();
+        let s = self.seal(record, None, gone).map_err(|e| e.to_string())?;
+        match self.put(&s) {
+            Ok(()) => Ok(true),
+            Err(Fault::Conflict) => Ok(false),
+            Err(Fault::Failed(why)) => Err(why),
+        }
+    }
+
     fn put(&self, s: &Sealed) -> Result<(), Fault> {
         let id = s.id.to_string();
         match self.k.api.put_state_record(&Put { id: &id, kind: wire::Kind::List, version: s.version, replaces: s.replaces, hint: s.hint, sealed: &s.bytes }) {

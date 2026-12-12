@@ -266,7 +266,8 @@ pub(super) fn leave(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let h = held(ctx, "`gruntas project leave`")?;
     let (_, _, name) = h.open()?;
     let lists = gruntas_harness::daemon::dir(ctx.io.env).ok();
-    let done = share::leave(&h.me(&name), &device_key(ctx)?, &h.workspace, &t.origin, lists.as_deref(), now()).map_err(refusal)?;
+    let personal = super::synced::shared_lists(ctx).ok();
+    let done = share::leave(&h.me(&name), &device_key(ctx)?, &h.workspace, &t.origin, lists.as_deref(), personal.as_ref(), now()).map_err(refusal)?;
     let summary = match done {
         Left::Unfollowed => format!("Unfollowed {}: it sorts last in gruntas projects. Follow it again: gruntas project follow", t.alias),
         Left::Left { signed: true } => format!("Left {}. This machine publishes nothing more to it; only an admin can let you back.", t.alias),

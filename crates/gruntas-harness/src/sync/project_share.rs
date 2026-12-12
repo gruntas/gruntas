@@ -157,18 +157,23 @@ fn admin_machine<'a>(list: &PeopleList, chains: &'a [Chain], from: &DeviceId) ->
 }
 
 /// The shared projects' rotated keys wrapped to this device, each from a
-/// machine of an admin on the list, for a project the list shares and at
-/// the generation its seq makes; the rest passed over, so a registry can
-/// withhold a key, never hand one in. None when the registry serves none.
+/// machine of an admin on the list (who makes them) or of this person's
+/// own (who hands one on to their new machine), for a project the list
+/// shares, made between its share and the list's head as this device
+/// verified it, at the generation that seq makes; the rest passed over, so
+/// a registry can withhold a key, never hand one in, and no key is dated
+/// past a removal it would then outlive. None when the registry serves
+/// none.
 fn rotations(me: &Me, device_key: &DeviceKey, list: &PeopleList, chains: &[Chain]) -> Vec<Rotation> {
     let Ok(wraps) = me.api.project_keys(list.workspace()) else { return Vec::new() };
     let mut out = Vec::new();
     for w in wraps {
         let Some(project) = e2e::unhex(&w.project).and_then(|b| <[u8; 32]>::try_from(b).ok()) else { continue };
         let (Some(from), Some(shared)) = (DeviceId::parse(&w.from), list.project(&project)) else { continue };
-        let Some(sender) = admin_machine(list, chains, &from) else { continue };
+        let own = me.chain.devices().iter().find(|d| d.id() == from && d.kind == DeviceKind::Device);
+        let Some(sender) = admin_machine(list, chains, &from).or(own) else { continue };
         let Ok((since, key)) = workspace_key::open_rotation(&w.sealed, list.workspace(), &project, &from, &sender.signing, device_key) else { continue };
-        if since <= shared.seq || ProjectKeys::generation_at(since) != w.generation {
+        if since <= shared.seq || since > list.head().seq || ProjectKeys::generation_at(since) != w.generation {
             continue;
         }
         out.push(Rotation { project, since, key });
@@ -257,7 +262,9 @@ impl Workspace {
 
     /// The line a person who can't read the project shared for `origin`
     /// sees (D29), naming the cluster of a restricted one; None when there
-    /// is none, or they read it.
+    /// is none, or they read it. (Everyone holding the workspace key reads
+    /// an open project, and one who doesn't hold it can't tell its tag, so
+    /// only a restricted project's line is ever shown in this build.)
     pub fn hint(&self, origin: &str, workspace_name: &str) -> Option<String> {
         let p = self.find(origin).filter(|p| !p.reads)?;
         Some(hint_line(workspace_name, p.restricted.as_deref()))
@@ -753,8 +760,8 @@ impl ProjectStore {
     }
 
     /// This person's own records in the project's store sealed under an
-    /// older key than the newest, sealed again under it, each opened under
-    /// the generation of `held` it is sealed with (R-PRJ-25: as after a user
+    /// older key than the newest (or another key of its generation), sealed
+    /// again under it, each opened under the key of `held` it is sealed with (R-PRJ-25: as after a user
     /// key rotation, every writer reseals what it wrote): a list written by
     /// any of `mine`'s devices, a status line or day by this machine. The
     /// project's record stays under generation 1. How many were.
@@ -768,10 +775,17 @@ impl ProjectStore {
                 _ => continue,
             };
             let (Some(id), Ok(g)) = (RecordId::parse(&r.id), e2e::person_generation(&r.sealed)) else { continue };
-            let Some(keys) = held.iter().find(|k| k.generation() == g).filter(|_| g < self.generation) else { continue };
-            let ring = keys.sealing();
+            if g > self.generation {
+                continue;
+            }
             let stored = Stored { id, kind, version: r.version, sealed: r.sealed.clone() };
-            let Ok(o) = store::open_shared(&stored, None, &SharedReader { keys: &ring, chains: std::slice::from_ref(mine) }) else { continue };
+            let mine = std::slice::from_ref(mine);
+            // At the newest generation, one sealed under another admin's key
+            // of it (two who rotated at once, and readers took the other).
+            if g == self.generation && store::open_shared(&stored, None, &SharedReader { keys: &self.keys, chains: mine }).is_ok() {
+                continue;
+            }
+            let Some(o) = held.iter().filter(|k| k.generation() == g).find_map(|k| store::open_shared(&stored, None, &SharedReader { keys: &k.sealing(), chains: mine }).ok()) else { continue };
             if kind != Kind::List && o.signer != self.device {
                 continue;
             }
@@ -934,12 +948,17 @@ fn save_marks(home: &Path, file: &str, marks: &[String]) {
 struct Leaving {
     workspace: String,
     leave: String,
+    /// The list's head when they left: a request from before an admin let
+    /// them back is stale, and never signed.
+    at: u64,
 }
 
 /// On an admin's device, the removals readers filed by leaving a project
 /// signed onto the list (D30): each from a machine of the person it
-/// removes, about a project shared on the list; each request ended once
-/// signed, or once there is nothing to sign. The list as it stands after.
+/// removes, about a restricted project they read and have read since
+/// before they filed it, so a request replayed after an admin let them
+/// back signs nothing; each request ended once signed, or once there is
+/// nothing to sign. The list as it stands after.
 fn sign_leaves(me: &Me, device_key: &DeviceKey, w: Workspace, now: u64) -> Workspace {
     let Ok(open) = me.api.share_requests(w.ws()) else { return w };
     let mut list = w.list.clone();
@@ -953,7 +972,7 @@ fn sign_leaves(me: &Me, device_key: &DeviceKey, w: Workspace, now: u64) -> Works
         if leaving.workspace != w.ws() {
             continue;
         }
-        let due = list.project(&project).is_some_and(|p| !p.removed.contains(&person.root));
+        let due = list.project(&project).is_some_and(|p| p.restricted.is_some() && p.joined_at(&person.root) <= leaving.at) && list.reads(&person.root, &project);
         if due {
             match people::append(me, &list, Change::Removal(project, person.root), now) {
                 Ok(l) => list = l,
@@ -965,74 +984,124 @@ fn sign_leaves(me: &Me, device_key: &DeviceKey, w: Workspace, now: u64) -> Works
     Workspace { list, ..w }
 }
 
-/// On an admin's device, each shared project's key made again when a reader
-/// was taken away since it was last (R-PRJ-25), and the newest wrapped to
-/// every reader it is not wrapped to yet at their device list as it stands:
-/// a person added to its cluster, or a new machine. A project never
-/// restricted and never left keeps generation 1, which the workspace key
-/// carries. A key is made at most once per change here; another admin's,
-/// made at the same seq, is told from it by its id. How many people were
-/// wrapped a key; the first refusal, if any.
-pub fn rotate_and_wrap(me: &Me, w: &Workspace) -> (usize, Option<Refused>) {
-    if !w.list.is_admin(&me.chain.root()) {
-        return (0, None);
-    }
-    let ws = w.ws().to_owned();
-    let (mut made, mut done) = (marks(me.home, ROTATED), marks(me.home, KEY_WRAPS));
-    let (before, mut n, mut first) = (made.len(), 0, None);
-    for sp in w.list.projects().iter().filter(|sp| sp.rotate_after > sp.seq) {
-        let Some(p) = w.open(sp) else { continue };
-        let readers: Vec<(&Person, &Chain)> = w.list.readers(&sp.project).into_iter().filter_map(|r| Some((r, w.chains.iter().find(|c| c.root() == r.root)?))).collect();
-        let mark = |kid: &[u8; 16], r: &Person, c: &Chain| format!("{ws}:{}:{}:{}:{}", p.hex(), e2e::hex(kid), e2e::hex(&r.root), c.head().seq);
-        let wrapped_all = |kid: &[u8; 16], done: &[String]| readers.iter().all(|(r, c)| done.contains(&mark(kid, r, c)));
-        // The key to hand out: the one this machine reads by, if late
-        // enough; else the last it made, while every reader holds it; else
-        // a new one, made at the list's head.
-        let (keys, since) = if p.current && p.keys.generation() > 1 {
-            (p.keys.clone(), p.since)
-        } else {
-            let last = made.iter().filter_map(|m| m.strip_prefix(&format!("{ws}:{}:", p.hex()))).filter_map(|m| m.split_once(':')).filter_map(|(since, kid)| Some((since.parse::<u64>().ok()?, e2e::unhex(kid)?.try_into().ok()?))).max_by_key(|(since, _)| *since);
-            if last.is_some_and(|(since, kid): (u64, [u8; 16])| since >= sp.rotate_after && wrapped_all(&kid, &done)) {
-                continue;
+/// Held while this machine makes or wraps a project's key, so its daemon
+/// and a command never make two keys at one seq.
+const KEYS_LOCK: &str = "projects/keys.lock";
+
+/// `p`'s key, sealing now, wrapped to each person of `to` it is not wrapped
+/// to yet by this machine (`done`, marks `workspace:project:key id:root`),
+/// to every device of theirs but a recovery kit. How many; the first
+/// refusal, if any.
+fn wrap_key(me: &Me, w: &Workspace, p: &Project, keys: &ProjectKeys, since: u64, to: &[(&Person, &Chain)], done: &mut Vec<String>) -> (usize, Option<Refused>) {
+    let kid = keys.key_id(w.ws(), &p.id);
+    let (mut n, mut first) = (0, None);
+    for (r, c) in to {
+        let mark = format!("{}:{}:{}:{}", w.ws(), p.hex(), e2e::hex(&kid), e2e::hex(&r.root));
+        let devices: Vec<DevicePublic> = c.devices().iter().filter(|d| d.kind != DeviceKind::Recovery).map(|d| d.device).take(e2e::MAX_DEVICE_RECIPIENTS).collect();
+        if done.contains(&mark) || devices.is_empty() {
+            continue;
+        }
+        let put = workspace_key::seal_rotation(keys, w.ws(), &p.id, since, &me.device, me.signing, &devices)
+            .map_err(|e| refused("wrap_refused", e.0))
+            .and_then(|sealed| me.api.put_project_key(w.ws(), &p.hex(), keys.generation(), &r.user, &me.device.to_string(), &sealed).map_err(api));
+        match put {
+            Ok(()) => {
+                done.push(mark);
+                n += 1;
             }
-            // Made again for a reader the last key can't reach from here (a
-            // new machine, while this admin doesn't read the project): past
-            // the last, so every reader takes the new one.
-            let since = last.map_or(w.list.head().seq, |(since, _)| w.list.head().seq.max(since + 1));
-            let keys = p.keys.at_share().rotate(since);
-            made.push(format!("{ws}:{}:{since}:{}", p.hex(), e2e::hex(&keys.key_id(&ws, &p.id))));
-            (keys, since)
-        };
-        let kid = keys.key_id(&ws, &p.id);
-        for (r, c) in &readers {
-            if done.contains(&mark(&kid, r, c)) {
-                continue;
-            }
-            let to: Vec<DevicePublic> = c.devices().iter().filter(|d| d.kind != DeviceKind::Recovery).map(|d| d.device).take(e2e::MAX_DEVICE_RECIPIENTS).collect();
-            if to.is_empty() {
-                continue;
-            }
-            let put = workspace_key::seal_rotation(&keys, &ws, &p.id, since, &me.device, me.signing, &to)
-                .map_err(|e| refused("wrap_refused", e.0))
-                .and_then(|sealed| me.api.put_project_key(&ws, &p.hex(), keys.generation(), &r.user, &me.device.to_string(), &sealed).map_err(api));
-            match put {
-                Ok(()) => {
-                    done.push(mark(&kid, r, c));
-                    n += 1;
-                }
-                Err(e) => {
-                    first.get_or_insert(e);
-                }
+            Err(e) => {
+                first.get_or_insert(e);
             }
         }
     }
-    if made.len() > before {
+    (n, first)
+}
+
+/// On an admin's device, each shared project's key made again when a reader
+/// was taken away since it was last (R-PRJ-25), and the newest wrapped to
+/// every reader it is not wrapped to yet: a person added to its cluster. A
+/// reader's own machines hand it on to a machine they add (`wrap_own`). A
+/// project never restricted and never left keeps generation 1, which the
+/// workspace key carries. A key is made at the list's head, at most once
+/// per seq, so none is dated past an entry that would then not rotate it;
+/// another admin's, made at the same seq, is told from it by its id. An
+/// admin who left the project makes none while another admin could. How
+/// many people were wrapped a key; the first refusal, if any.
+pub fn rotate_and_wrap(me: &Me, w: &Workspace) -> (usize, Option<Refused>) {
+    let mine = me.chain.root();
+    if !w.list.is_admin(&mine) {
+        return (0, None);
+    }
+    let Ok(lock) = std::fs::create_dir_all(me.home.join("projects")).and_then(|()| std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(me.home.join(KEYS_LOCK))) else { return (0, None) };
+    if lock.lock().is_err() {
+        return (0, None);
+    }
+    let ws = w.ws().to_owned();
+    // Read under the lock: another process here may have made a key since.
+    let (mut made, mut done) = (marks(me.home, ROTATED), marks(me.home, KEY_WRAPS));
+    let (made_before, done_before) = (made.len(), done.len());
+    let (mut n, mut first) = (0, None);
+    for sp in w.list.projects().iter().filter(|sp| sp.rotate_after > sp.seq) {
+        let Some(p) = w.open(sp) else { continue };
+        let others = w.list.admins().iter().any(|a| *a != mine && !sp.removed.contains(a));
+        if sp.removed.contains(&mine) && others {
+            continue;
+        }
+        let readers: Vec<(&Person, &Chain)> = w.list.readers(&sp.project).into_iter().filter_map(|r| Some((r, w.chains.iter().find(|c| c.root() == r.root)?))).filter(|(_, c)| c.devices().iter().any(|d| d.kind != DeviceKind::Recovery)).collect();
+        let (keys, since) = if p.current && p.keys.generation() > 1 {
+            (p.keys.clone(), p.since)
+        } else {
+            // The last key this machine made: while late enough and wrapped
+            // to every reader, nothing to do; at this seq already, none
+            // again (the next entry, at most 3 days off, lets it).
+            let prefix = format!("{ws}:{}:", p.hex());
+            let last = made.iter().filter_map(|m| m.strip_prefix(&prefix)?.split_once(':')).filter_map(|(since, kid)| Some((since.parse::<u64>().ok()?, kid.to_owned()))).max_by_key(|(since, _)| *since);
+            let head = w.list.head().seq;
+            if let Some((since, kid)) = &last
+                && ((*since >= sp.rotate_after && readers.iter().all(|(r, _)| done.contains(&format!("{prefix}{kid}:{}", e2e::hex(&r.root))))) || *since >= head)
+            {
+                continue;
+            }
+            let keys = p.keys.at_share().rotate(head);
+            made.push(format!("{prefix}{head}:{}", e2e::hex(&keys.key_id(&ws, &p.id))));
+            (keys, head)
+        };
+        let (k, e) = wrap_key(me, w, &p, &keys, since, &readers, &mut done);
+        n += k;
+        if let Some(e) = e {
+            first.get_or_insert(e);
+        }
+    }
+    if made.len() > made_before {
         save_marks(me.home, ROTATED, &made);
     }
-    if n > 0 {
+    if done.len() > done_before {
         save_marks(me.home, KEY_WRAPS, &done);
     }
     (n, first)
+}
+
+/// On a reader's machine, the key each of its projects seals under handed
+/// on to this person's own machines (a machine added since an admin's
+/// wrapped it), once per key and device list.
+fn wrap_own(me: &Me, w: &Workspace, projects: &[Project]) {
+    let mut done = marks(me.home, KEY_WRAPS);
+    let before = done.len();
+    let me_person = w.list.person(&me.chain.root()).cloned();
+    let Some(person) = me_person else { return };
+    for p in projects.iter().filter(|p| p.current && p.keys.generation() > 1) {
+        let mark = format!("{}:{}:{}:own:{}", w.ws(), p.hex(), e2e::hex(&p.keys.key_id(w.ws(), &p.id)), me.chain.head().seq);
+        if done.contains(&mark) {
+            continue;
+        }
+        let mut scratch = Vec::new();
+        if wrap_key(me, w, p, &p.keys, p.since, &[(&person, me.chain)], &mut scratch).0 > 0 {
+            done.push(mark);
+        }
+    }
+    if done.len() > before {
+        save_marks(me.home, KEY_WRAPS, &done);
+    }
 }
 
 /// What an admin's device does each time it reads the workspace (R-PRJ-25:
@@ -1117,10 +1186,11 @@ pub enum Left {
 /// `gruntas project leave` (D30). Leaving an open project is unfollowing
 /// it. Leaving a restricted one takes effect here at once — this machine
 /// publishes nothing more to it and drops what it holds of it (`lists`,
-/// its lists' directory) — and files the removal for an admin to sign: on
-/// an admin's own device, signed now and the key made again. There is no
-/// coming back but an admin adding them to its cluster again.
-pub fn leave(me: &Me, device_key: &DeviceKey, ws: &str, origin: &str, lists: Option<&Path>, now: u64) -> Result<Left, Refused> {
+/// its lists' directory), its unfinished lists going back to the person's
+/// own store (`personal`) — and files the removal for an admin to sign: on
+/// an admin's own device, signed now. There is no coming back but an admin
+/// adding them to its cluster again.
+pub fn leave(me: &Me, device_key: &DeviceKey, ws: &str, origin: &str, lists: Option<&Path>, personal: Option<&shared_lists::Shared>, now: u64) -> Result<Left, Refused> {
     let origin = &Target { origin: origin.to_owned(), alias: "project".into(), name: "project".into() }.canonical()?.origin;
     let w = read(me, device_key, ws)?;
     let p = w.find(origin).ok_or_else(|| refused("not_shared", format!("{origin} isn't a shared project")))?;
@@ -1138,22 +1208,49 @@ pub fn leave(me: &Me, device_key: &DeviceKey, ws: &str, origin: &str, lists: Opt
     }
     prefs.read.retain(|x| *x != p.hex());
     prefs.save(me.home).map_err(|e| refused("prefs_unsaved", e))?;
+    if let Some(personal) = personal {
+        reclaim(me, &w, &p, personal);
+    }
     if let Some(dir) = lists {
         drop_held(dir, &w, &p);
     }
+    // An admin signs their own removal; the key is made again by another
+    // admin's machine (`rotate_and_wrap`).
     if w.list.is_admin(&me.chain.root()) {
-        let list = people::append(me, &w.list, Change::Removal(p.id, me.chain.root()), now)?;
-        keep(me, device_key, Workspace { list, ..w }, now);
+        people::append(me, &w.list, Change::Removal(p.id, me.chain.root()), now)?;
         return Ok(Left::Left { signed: true });
     }
     let to: Vec<DevicePublic> = w.chains.iter().filter(|c| w.list.is_admin(&c.root())).flat_map(|c| c.devices()).filter(|d| d.kind == DeviceKind::Device).map(|d| d.device).take(e2e::MAX_DEVICE_RECIPIENTS).collect();
     if to.is_empty() {
         return Err(refused("no_admin", "this machine left the project, but no admin's machine can be reached to sign it — run this again later"));
     }
-    let body = serde_json::to_vec(&Leaving { workspace: ws.to_owned(), leave: p.hex() }).expect("a leaving encodes");
+    let body = serde_json::to_vec(&Leaving { workspace: ws.to_owned(), leave: p.hex(), at: w.list.head().seq }).expect("a leaving encodes");
     let sealed = e2e::seal_to_devices(LABEL_REQUEST, LABEL_REQUEST_KEY, &me.device, me.signing, &to, &body).map_err(|e| refused("request_refused", e.0))?;
     me.api.file_share_request(ws, &me.device.to_string(), &sealed).map_err(api)?;
     Ok(Left::Left { signed: false })
+}
+
+/// This person's unfinished lists in `p`'s store, which they no longer
+/// read, moved back to their own store (D29: one who can't read a project
+/// works personally): each opened under a key they held, written by one of
+/// their devices, put where no personal list of its key is, then removed
+/// from the project. How many.
+pub fn reclaim(me: &Me, w: &Workspace, p: &Project, personal: &shared_lists::Shared) -> usize {
+    let store = ProjectStore::open(me, w, p);
+    let Ok(held) = store.snapshot() else { return 0 };
+    let mut n = 0;
+    for r in held.iter().filter(|r| r.kind == wire::Kind::List && !r.sealed.is_empty()) {
+        let (Some(id), Ok(g)) = (RecordId::parse(&r.id), e2e::person_generation(&r.sealed)) else { continue };
+        let stored = Stored { id, kind: Kind::List, version: r.version, sealed: r.sealed.clone() };
+        let opened = w.held(p).iter().filter(|k| k.generation() == g).find_map(|k| store::open_shared(&stored, None, &SharedReader { keys: &k.sealing(), chains: std::slice::from_ref(me.chain) }).ok());
+        let Some(record) = opened.and_then(|o| o.body::<ListRecord>().ok()) else { continue };
+        if record.list.state.is_finished() || !personal.create(&record).unwrap_or(false) {
+            continue;
+        }
+        let _ = store.api.remove_state_record(&r.id, r.version);
+        n += 1;
+    }
+    n
 }
 
 /// What this machine holds of `p`'s lists in `lists.json` (central state
@@ -1385,15 +1482,23 @@ impl Scopes {
         // admin signed ends this machine's own leaving: the list says it.
         for p in w.list.projects().iter().filter_map(|sp| w.open(sp)) {
             if prefs.read.contains(&p.hex()) && (!p.reads || prefs.left.contains(&p.hex())) {
+                reclaim(&me, &w, &p, personal);
                 if let Some(dir) = &o.lists {
                     drop_held(dir, &w, &p);
                 }
                 prefs.read.retain(|x| *x != p.hex());
             }
-            if !p.reads && w.list.project(&p.id).is_some_and(|x| x.removed.contains(&w.me)) {
+            if !p.reads && w.list.project(&p.id).is_some_and(|x| x.removed.contains(&w.me)) && prefs.left.contains(&p.hex()) {
                 prefs.left.retain(|x| *x != p.hex());
+                prefs.follow.insert(p.hex(), false);
+            }
+            // Opened before an admin signed it: leaving it is unfollowing.
+            if p.restricted.is_none() && prefs.left.contains(&p.hex()) {
+                prefs.left.retain(|x| *x != p.hex());
+                prefs.follow.insert(p.hex(), false);
             }
         }
+        wrap_own(&me, &w, &reads);
         let fresh = !w.list.stale(now);
         let scoped: Vec<Arc<Scoped>> = reads
             .into_iter()
@@ -1445,7 +1550,9 @@ impl Scopes {
         let Some(w) = self.workspace.as_ref() else { return false };
         let (Some(p), Some(line)) = (w.find(origin), w.hint(origin, &self.workspace_name)) else { return false };
         let mut prefs = Prefs::load(&self.home);
-        if prefs.hinted.contains(&p.hex()) || prefs.left.contains(&p.hex()) || w.list.project(&p.id).is_some_and(|x| x.removed.contains(&w.me)) {
+        // Not for a restricted project they left; for an open one they left
+        // while it was restricted, "ask an admin" is the way back.
+        if prefs.hinted.contains(&p.hex()) || prefs.left.contains(&p.hex()) || (p.restricted.is_some() && w.list.project(&p.id).is_some_and(|x| x.removed.contains(&w.me))) {
             return false;
         }
         prefs.hinted.push(p.hex());
