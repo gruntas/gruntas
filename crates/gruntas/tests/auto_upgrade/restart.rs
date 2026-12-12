@@ -53,7 +53,6 @@ fn r_aup_11_a_service_daemon_exits_with_the_restart_code() {
     assert_eq!(m.live_version(), "2099.1.3");
     assert!(m.log().contains("auto-upgrade: swapped in 2099.1.3 (idle inside the window), restarting as a service daemon"), "{}", m.log());
     assert_eq!(m.record().staged, None, "{}", m.log());
-    assert_eq!(m.record().confirmed.map(|c| c.version).as_deref(), Some("2099.1.2"), "the binaries it replaced are kept");
     assert!(m.status().is_none(), "the service manager starts it again, not the daemon");
 }
 

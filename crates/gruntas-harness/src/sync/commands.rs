@@ -288,6 +288,11 @@ impl Commands {
                     }
                 }
                 Ok((from, Ok(command))) => {
+                    // Counted until its thread ends, unless the daemon is
+                    // restarting onto a new release: then it is not
+                    // started, and runs when delivered again, to the
+                    // daemon that comes back.
+                    let Some(flight) = InFlight::enter() else { continue };
                     me.lock().working.insert(id.clone());
                     let sent = sent_at(&d.created_at);
                     let (me2, c2, id2, host) = (me.clone(), c.clone(), id.clone(), host.to_string());
@@ -303,6 +308,7 @@ impl Commands {
                         }
                         // However it ended, the id is no longer worked on.
                         me2.lock().working.remove(&id2);
+                        drop(flight);
                     });
                     if spawned.is_err() {
                         // Not started: delivered again, it is tried again.
@@ -1448,12 +1454,13 @@ fn take(me: &Arc<Commands>, c: &Config, o: &Options, host: &str, session: &str, 
     let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
         return tell(HostAnswer::refused("host_failed", format!("{host} has no async runtime for the take — try again")));
     };
+    // Counted from before it starts until it is reaped, past the command's
+    // own thread: the daemon does not restart under it.
+    let running = InFlight::new();
     let (mut child, log) = match up(session, Path::new(cwd), from_log) {
         Ok(started) => started,
         Err(e) => return tell(HostAnswer::refused("host_failed", format!("{host} couldn't run gruntas sessions take: {e}"))),
     };
-    // Counted until it is reaped: the daemon does not restart under it.
-    let running = TakeRunning::new();
     let moved = moved_line(session);
     let read = {
         let log = log.clone();
@@ -1514,28 +1521,57 @@ fn take(me: &Arc<Commands>, c: &Config, o: &Options, host: &str, session: &str, 
     drop(held);
 }
 
-/// `gruntas sync take`s this daemon started that still run.
-static TAKES_RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Work from the person's other devices this daemon runs: each command on
+/// its thread, and each `gruntas sync take` it started until it is reaped.
+static IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Set once the daemon has decided to restart onto a new release: no
+/// command starts from then (`InFlight::enter`).
+static RESTARTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// How many `gruntas sync take`s this daemon started still run: each one is
-/// work a restart would cut short (R-AUP-8).
-pub fn takes_running() -> usize {
-    TAKES_RUNNING.load(std::sync::atomic::Ordering::SeqCst)
+/// How much work from the person's other devices runs now: a restart would
+/// cut each (R-AUP-8).
+pub fn in_flight() -> usize {
+    IN_FLIGHT.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// One take counted in `takes_running` until dropped.
-struct TakeRunning;
+/// The daemon restarts now, unless a command started meanwhile: from here
+/// none starts (`InFlight::enter` sees the mark), and one that started
+/// before is seen in the count. Each side marks before it looks at the
+/// other's, so one of them always sees the other. Whether it may.
+pub fn hold_for_restart() -> bool {
+    RESTARTING.store(true, std::sync::atomic::Ordering::SeqCst);
+    if in_flight() == 0 {
+        return true;
+    }
+    RESTARTING.store(false, std::sync::atomic::Ordering::SeqCst);
+    false
+}
 
-impl TakeRunning {
-    fn new() -> TakeRunning {
-        TAKES_RUNNING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        TakeRunning
+/// Commands may start again: a daemon starting in this process (a test's
+/// next one) is not restarting.
+pub fn release_restart_hold() {
+    RESTARTING.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// One piece of work counted in `in_flight` until dropped.
+struct InFlight;
+
+impl InFlight {
+    fn new() -> InFlight {
+        IN_FLIGHT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        InFlight
+    }
+
+    /// Counted, unless the daemon is restarting.
+    fn enter() -> Option<InFlight> {
+        let flight = InFlight::new();
+        (!RESTARTING.load(std::sync::atomic::Ordering::SeqCst)).then_some(flight)
     }
 }
 
-impl Drop for TakeRunning {
+impl Drop for InFlight {
     fn drop(&mut self) {
-        TAKES_RUNNING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 

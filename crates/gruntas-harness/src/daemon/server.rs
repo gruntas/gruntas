@@ -471,6 +471,7 @@ fn bind(path: &Path) -> Result<UnixListener, String> {
 pub async fn serve(opts: Options, factory: Factory) -> Result<(Option<Handover>, super::upgrade::Ending), String> {
     let listener = bind(&opts.socket)?;
     let ours = inode(&opts.socket);
+    crate::sync::commands::release_restart_hold();
     let wake = Rc::new(Notify::new());
     let socket = opts.socket.clone();
     let websocket = match opts.websocket {
@@ -1678,13 +1679,19 @@ impl State {
             turns: self.working,
             clients: self.clients.values().filter(|c| !c.background).count(),
             busy_backends: self.hosts.values().map(|h| h.background() as usize).sum(),
-            spawned: self.tasks.launched().len() + crate::sync::commands::takes_running(),
+            spawned: self.tasks.at_work(),
+            commands: crate::sync::commands::in_flight(),
             moving: self.moving.values().filter(|(_, _, done)| !done).count(),
             held_prompts: self.holding.len(),
             list_changes: self.clients.values().map(|c| c.pending.get()).sum(),
             handover: self.handover.is_some(),
         };
         if let Some(r) = self.upgrade.decide(opts, quiet, Instant::now()) {
+            // A command from another device that started since is run
+            // first; from here none starts.
+            if !crate::sync::commands::hold_for_restart() {
+                return;
+            }
             eprintln!("upgrade-idle: restarting onto {}", r.version);
             self.restart = Some(r);
             // No turn starts from here: a prompt that arrives before the

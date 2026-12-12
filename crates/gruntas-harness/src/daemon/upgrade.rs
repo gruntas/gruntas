@@ -112,9 +112,12 @@ pub struct Quiet {
     pub clients: usize,
     /// Backends busy with work of their own between turns (`Host::background`).
     pub busy_backends: usize,
-    /// Processes it spawned that still run: a `gruntas sync take`, a
-    /// launched session still at work.
+    /// Launched sessions whose process may still run, one waiting on the
+    /// person included (`Tasks::at_work`).
     pub spawned: usize,
+    /// Commands from the person's other devices being run, and the
+    /// `gruntas sync take`s they started (`sync::commands::in_flight`).
+    pub commands: usize,
     /// Launched sessions rollover is moving to another account.
     pub moving: usize,
     /// Permission prompts held for a phone.
@@ -508,8 +511,9 @@ mod tests {
     }
 
     /// R-AUP-8: each thing upgrade-idle counts holds the restart, however
-    /// long it runs: a turn, a client, a busy backend, a spawned take or
-    /// launched session, a move, a held prompt, a list change, a handover.
+    /// long it runs: a turn, a client, a busy backend, a launched session, a
+    /// command from another device or the take it started, a move, a held
+    /// prompt, a list change, a handover.
     #[test]
     fn r_aup_8_each_thing_upgrade_idle_counts_holds_the_restart() {
         let s = setup("each", "2099-02-01T03:00:00Z", Some(("2099.1.3", false)), "{}");
@@ -518,6 +522,7 @@ mod tests {
             Quiet { clients: 1, ..Quiet::default() },
             Quiet { busy_backends: 1, ..Quiet::default() },
             Quiet { spawned: 1, ..Quiet::default() },
+            Quiet { commands: 1, ..Quiet::default() },
             Quiet { moving: 1, ..Quiet::default() },
             Quiet { held_prompts: 1, ..Quiet::default() },
             Quiet { list_changes: 1, ..Quiet::default() },
