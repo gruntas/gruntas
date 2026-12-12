@@ -946,6 +946,21 @@ impl Store {
     }
 }
 
+/// A grouping proposal `call` makes refused when the list's `project` or
+/// the repo it names is part of a project shared in the workspace, or
+/// whether either is can't be told (projects D17): a shared project's repos
+/// are its admins' to change. Called before the store is locked, since
+/// telling may open the workspace, whose reading takes that lock too.
+pub fn refuse_shared(call: &lists::LocalCall, project: Option<&str>) -> Result<(), Refusal> {
+    let lists::LocalCall::Ask { decision, .. } = call else { return Ok(()) };
+    let (Some(g), Some(project)) = (&decision.group, project) else { return Ok(()) };
+    let origin = gruntas_client::project::canonicalise_typed(g).unwrap_or_else(|| g.clone());
+    if crate::sync::projects::shared_either(project, &origin) {
+        return Err(Refusal::NotPermitted { why: "a shared project's repos are its admins' to change, never an agent's proposal — or this machine can't tell yet whether it is shared".into() });
+    }
+    Ok(())
+}
+
 /// A session's `LocalCall` on `store` (R-DEC-1, R-DEC-4), but a wait,
 /// which the daemon holds: its reply. The caller saves the store
 /// (`Store::update`).
@@ -985,9 +1000,8 @@ pub fn local(
                 if !gruntas_client::project::syncs(&project) {
                     return Err(Refusal::Invalid("this list's repo has no remote, so no other repo joins its project".into()));
                 }
-                if crate::sync::projects::shared_either(&project, &origin) {
-                    return Err(Refusal::NotPermitted { why: "a shared project's repos are its admins' to change, never an agent's proposal".into() });
-                }
+                // A shared project's (D17) is refused before the store is
+                // locked: telling one may open the workspace (`refuse_shared`).
                 decision.group = Some(origin);
             }
             Ok(one(store.ask(

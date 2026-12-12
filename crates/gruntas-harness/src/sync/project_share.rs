@@ -1953,11 +1953,22 @@ pub fn scope_for(origin: &str) -> Option<Arc<Scoped>> {
 }
 
 /// Whether `origin` is part of a project shared in this person's
-/// workspace, whether they read it, publish to it or neither (projects
-/// D17): no grouping reaches one. None when this process can't tell (it
-/// opens no workspace's projects); false where no workspace opens.
+/// workspace, whether they read it, publish to it or neither, a repo of it
+/// renamed here counted too (projects D17, D8): no grouping reaches one.
+/// False in a process that opens no workspace's projects, or for a person
+/// with no workspace; None when a workspace is held and couldn't be read,
+/// or this device can't tell its projects' repos yet.
 pub fn shared(origin: &str) -> Option<bool> {
-    Some(installed()?.workspace.as_ref().is_some_and(|w| w.find(origin).is_some()))
+    let Some(s) = installed() else { return Some(false) };
+    let Some(w) = s.workspace.as_ref() else { return s.workspace_name.is_empty().then_some(false) };
+    let Some(tag) = tag_here(w, &Prefs::load(&s.home), origin) else { return w.list.projects().is_empty().then_some(false) };
+    Some(w.list.shared_as(&tag).is_some())
+}
+
+/// Whether this process tells shared projects at all: one that doesn't
+/// never joins a repo on its own (projects D15).
+pub fn judged() -> bool {
+    INSTALLED.get().is_some()
 }
 
 /// Every shared project this process writes to.

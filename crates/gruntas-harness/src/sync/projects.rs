@@ -529,8 +529,7 @@ fn join_upstream(dir: &Path, shared: Option<&Shared>, origin: &str, up: &str) ->
     let recs = standing(kept(dir));
     // A shared project's repos are its admins' (D17): never joined here,
     // nor where this process can't tell.
-    let unshared = |o: &str| super::project_share::shared(o) == Some(false);
-    if recs.iter().any(|k| k.record.origins().any(|o| o == up)) || !unshared(up) || !unshared(origin) {
+    if recs.iter().any(|k| k.record.origins().any(|o| o == up)) || !super::project_share::judged() || shared_either(up, origin) {
         return false;
     }
     let all = keys(dir, None);
@@ -699,9 +698,9 @@ pub fn typed_origin(name: &str, canonical: Option<&str>, line: &str) -> Option<S
 /// it was, and standing again once that repository is split back out, so
 /// grouping rewrites nothing and is reversible.
 /// Whether either origin is part of a shared project (D17), whose repos
-/// only an admin's share sets.
+/// only an admin's share sets, or might be: this machine can't tell yet.
 pub(crate) fn shared_either(a: &str, b: &str) -> bool {
-    super::project_share::shared(a) == Some(true) || super::project_share::shared(b) == Some(true)
+    super::project_share::shared(a) != Some(false) || super::project_share::shared(b) != Some(false)
 }
 
 fn joined_elsewhere(k: &Kept, all: &[Kept]) -> bool {
@@ -749,7 +748,7 @@ pub fn add_repo(dir: &Path, shared: Option<&Shared>, target: &Known, catalog: &C
     }
     // A shared project's repos are set when it is shared, by an admin (D17).
     if shared_either(&target.origin, origin) {
-        return Err(format!("{} or this repo is shared with your workspace: its repos are set when an admin shares it (gruntas project share offers them)", target.shown()));
+        return Err(format!("{} or this repo is shared with your workspace: its repos are set when an admin shares it (gruntas project share offers them) — or your workspace could not be read just now: try again once online", target.shown()));
     }
     let recs = standing(records(dir, shared));
     let own = recs.iter().find(|k| k.record.origins().any(|o| o == origin));
@@ -805,7 +804,7 @@ pub fn remove_repo(dir: &Path, shared: Option<&Shared>, origin: &str) -> Result<
     }
     // A shared project's repos are set by an admin's share (D17).
     if shared_either(&k.id_origin, origin) {
-        return Err(format!("{} is shared with your workspace: its repos are set when an admin shares it", known.shown()));
+        return Err(format!("{} is shared with your workspace: its repos are set when an admin shares it — or your workspace could not be read just now: try again once online", known.shown()));
     }
     // Split out by hand: never suggested, nor joined as an upstream, again.
     let record = change(dir, shared, &known, |r| {

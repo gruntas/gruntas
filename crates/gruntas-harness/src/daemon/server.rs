@@ -1327,6 +1327,7 @@ async fn lists_call(state: Shared, client: u64, cmd_id: u64, call: gruntas_clien
             // store when there is one (central state D4).
             _ if unresolved.is_some() => Err(Refusal::Invalid(unresolved.unwrap_or_default())),
             _ => {
+                super::lists::refuse_shared(&call, project.as_deref())?;
                 let shared = crate::sync::shared_lists::installed();
                 crate::sync::shared_lists::update(&dir, now, shared.as_deref(), project.as_deref(), |s, _| {
                     if let (Some(from), Some(to)) = (&adopts, &project) {
