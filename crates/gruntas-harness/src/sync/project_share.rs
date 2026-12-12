@@ -1685,10 +1685,13 @@ pub struct Scoped {
     pub workspace_name: String,
     pub others: usize,
     home: PathBuf,
-    /// This machine's days held in the store, by day, as last read or
-    /// written (`Scopes::mirror_activity`); none until first read.
-    mirrored: Mutex<Option<BTreeMap<String, ledger::Activity>>>,
 }
+
+/// This machine's days held in each shared project's store, by device and
+/// project, then by day, as this process last read or wrote them
+/// (`Scopes::mirror_activity`): the store is read once a process.
+type Mirrored = BTreeMap<(String, [u8; 32]), BTreeMap<String, ledger::Activity>>;
+static MIRRORED: Mutex<Mirrored> = Mutex::new(BTreeMap::new());
 
 /// How a process opens what its shared projects need: blocking.
 pub type OpenScopes = Box<dyn Fn() -> Result<(Opener, Arc<shared_lists::Shared>), String> + Send + Sync>;
@@ -1802,7 +1805,7 @@ impl Scopes {
                 }
                 let alias = store.view().ok().and_then(|v| v.record).map_or_else(|| p.hex()[..8].to_owned(), |r| r.alias);
                 let others = w.readers(&p).len().saturating_sub(1);
-                Arc::new(Scoped { project: p, store, lists, alias, workspace_name: o.workspace_name.clone(), others, home: o.home.clone(), mirrored: Mutex::new(None) })
+                Arc::new(Scoped { project: p, store, lists, alias, workspace_name: o.workspace_name.clone(), others, home: o.home.clone() })
             })
             .collect();
         for s in &scoped {
@@ -1922,50 +1925,55 @@ impl Scopes {
     }
 
     /// The activity part of this machine's ledger copied to the shared
-    /// projects it publishes to (D27). `days` are the ledger's live days
-    /// this machine recorded, each with when its record was written: per
-    /// project and day, the activity of every repository of that project
-    /// here, summed, as one record stamped with the newest of theirs.
-    /// Never the cost part. Written only where the store doesn't hold that
-    /// figure already, as this view last read or wrote it, so a copy that
-    /// failed goes again next time, and days from before a machine
-    /// published go too. The first refusal is returned; the rest are tried.
-    pub fn mirror_activity(&self, days: &[(&super::ledger::Day, &str)]) -> Result<(), Refused> {
+    /// projects it publishes to (D27). `days` are the ledger's records this
+    /// machine wrote, each with the origin it names: per project and day,
+    /// the activity of every repository of that project here, summed, as
+    /// one record stamped with the newest of theirs. Never the cost part.
+    /// Written only where the store doesn't hold that figure, as this
+    /// process last read or wrote it, so a copy that failed goes again
+    /// next time. The first refusal is returned; the rest are tried, but
+    /// not in a project whose store couldn't be read.
+    pub fn mirror_activity(&self, days: &[(&str, &LedgerRecord)]) -> Result<(), Refused> {
         type Copy = (Arc<Scoped>, String, ledger::Activity);
         // By project and day: its project, the newest time, the sum.
         let mut due: BTreeMap<([u8; 32], String), Copy> = BTreeMap::new();
-        for (d, at) in days {
-            let Some(s) = d.project.as_deref().and_then(|o| self.find(o)) else { continue };
-            let e = due.entry((s.project.id, d.day.clone())).or_insert_with(|| (s.clone(), String::new(), ledger::Activity::default()));
-            if *at > e.1.as_str() {
-                e.1 = (*at).to_owned();
+        for (origin, r) in days {
+            let Some(s) = self.find(origin) else { continue };
+            let e = due.entry((s.project.id, r.day.clone())).or_insert_with(|| (s.clone(), String::new(), ledger::Activity::default()));
+            if r.written_at > e.1 {
+                e.1.clone_from(&r.written_at);
             }
-            e.2.sessions = e.2.sessions.saturating_add(d.activity.sessions);
-            e.2.turns = e.2.turns.saturating_add(d.activity.turns);
-            e.2.active_minutes = e.2.active_minutes.saturating_add(d.activity.active_minutes);
+            e.2.sessions = e.2.sessions.saturating_add(r.activity.sessions);
+            e.2.turns = e.2.turns.saturating_add(r.activity.turns);
+            e.2.active_minutes = e.2.active_minutes.saturating_add(r.activity.active_minutes);
         }
+        let mut mirrored = MIRRORED.lock().unwrap_or_else(|e| e.into_inner());
         let mut first = None;
+        let mut unread: Vec<[u8; 32]> = Vec::new();
         for ((id, day), (s, at, sum)) in due {
-            let mut held = s.mirrored.lock().unwrap_or_else(|e| e.into_inner());
-            if held.as_ref().is_some_and(|h| h.get(&day) == Some(&sum)) {
-                continue;
-            }
-            if held.is_none() {
+            let key = (s.store.device.to_string(), id);
+            if !mirrored.contains_key(&key) {
+                if unread.contains(&id) {
+                    continue;
+                }
                 match s.store.own_activity() {
-                    Ok(h) => *held = Some(h),
+                    Ok(h) => {
+                        mirrored.insert(key.clone(), h);
+                    }
                     Err(e) => {
+                        unread.push(id);
                         first.get_or_insert(e);
                         continue;
                     }
                 }
             }
-            let h = held.get_or_insert_with(BTreeMap::new);
-            if h.get(&day) == Some(&sum) {
+            let held = mirrored.entry(key).or_default();
+            if held.get(&day) == Some(&sum) {
                 continue;
             }
             match s.store.put_activity(&id, &day, &at, sum) {
                 Ok(()) => {
-                    h.insert(day, sum);
+                    held.insert(day, sum);
                 }
                 Err(e) => {
                     first.get_or_insert(e);
@@ -2071,8 +2079,8 @@ pub fn withdraw_status(task: &Task) {
 /// The ledger's activity part copied to the shared projects this machine
 /// publishes to (`Scopes::mirror_activity`), after the ledger writer wrote
 /// `days`; best effort, said once.
-pub fn mirror_activity(days: &[(&super::ledger::Day, &str)]) {
-    if !days.iter().any(|(d, _)| d.project.is_some()) {
+pub fn mirror_activity(days: &[(&str, &LedgerRecord)]) {
+    if days.is_empty() {
         return;
     }
     let Some(scopes) = installed() else { return };

@@ -576,15 +576,18 @@ impl Mine {
                 }
             }
         }
-        // Each live day as recorded, by origin: its activity part goes to a
-        // shared project's store too (D27).
-        let recorded: Vec<(&super::ledger::Day, &str)> = days
+        // Today's and yesterday's records, as last written, by origin: their
+        // activity part goes to a shared project's store too (D27). Never
+        // an older day, so a machine that starts publishing sends no days
+        // from before.
+        let yesterday = today.parse::<jiff::civil::Date>().ok().and_then(|d| d.yesterday().ok()).map(|d| d.to_string());
+        let recorded: Vec<(&str, &LedgerRecord)> = days
             .iter()
-            .filter(|d| !day_ledger::expired(&d.day, today))
+            .filter(|d| d.day == today || yesterday.as_deref() == Some(d.day.as_str()))
             .filter_map(|d| {
-                let project = LedgerProject::Project(self.ids.canonical_project(d.project.as_deref()?));
-                let r = self.ledger.get(&self.ids.ledger(&self.device, &project, &d.day))?;
-                (r.activity == d.activity).then_some((d, r.written_at.as_str()))
+                let origin = d.project.as_deref()?;
+                let project = LedgerProject::Project(self.ids.canonical_project(origin));
+                Some((origin, self.ledger.get(&self.ids.ledger(&self.device, &project, &d.day))?))
             })
             .collect();
         super::project_share::mirror_activity(&recorded);

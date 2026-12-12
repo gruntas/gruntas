@@ -2722,7 +2722,7 @@ mod pj11 {
     use gruntas_client::project::Resolution;
     use gruntas_client::status::Board;
     use gruntas_client::store::id_key::ProjectId;
-    use gruntas_client::store::ledger::{Activity, LedgerProject};
+    use gruntas_client::store::ledger::{Activity, LedgerProject, LedgerRecord};
     use gruntas_client::user_key::UserKeys;
     use gruntas_harness::sync::announce::Announcer;
     use gruntas_harness::sync::ledger;
@@ -2771,6 +2771,11 @@ mod pj11 {
             let r = status_store::Reader { api: &self.a.api, keys: &self.a.keys, chain: &self.a.chain, cache: Some(&cache.join(status_store::CACHE_FILE)) };
             status_store::read(&r).unwrap()
         }
+    }
+
+    /// `d` as the ledger writer recorded it, at `at`.
+    fn rec(d: &ledger::Day, at: &str) -> LedgerRecord {
+        LedgerRecord { device: String::new(), project: LedgerProject::Unattributed, day: d.day.clone(), written_at: at.into(), activity: d.activity, cost: Vec::new() }
     }
 
     /// The stand-in told to misbehave with the central store's records
@@ -2894,11 +2899,12 @@ mod pj11 {
         // laptop's own: app's and web's activity here summed and stamped
         // with the newer of the two, nothing of another project's.
         let days = [day(Some(APP), TODAY, 2, 20), day(Some(WEB), TODAY, 1, 5), day(Some(NOTES), TODAY, 9, 90), day(Some(APP), YESTERDAY, 4, 40)];
-        laptop.mirror_activity(&[(&days[0], "2026-12-12T08:00:00Z"), (&days[1], "2026-12-12T09:00:00Z"), (&days[2], "2026-12-12T10:00:00Z")]).unwrap();
-        // A later view sends the day from before it published, and leaves
-        // the one the store holds already as it is.
+        let origin_at = |i: usize| days[i].project.as_deref().unwrap();
+        laptop.mirror_activity(&[(origin_at(0), &rec(&days[0], "2026-12-12T08:00:00Z")), (origin_at(1), &rec(&days[1], "2026-12-12T09:00:00Z")), (origin_at(2), &rec(&days[2], "2026-12-12T10:00:00Z"))]).unwrap();
+        // A later pass sends yesterday's day too, and leaves today's, which
+        // the store holds already, as it is.
         let later = scopes(w, &w.maya, 1, T + 160);
-        later.mirror_activity(&[(&days[0], "2026-12-12T11:00:00Z"), (&days[1], "2026-12-12T09:00:00Z"), (&days[3], "2026-12-11T09:00:00Z")]).unwrap();
+        later.mirror_activity(&[(origin_at(0), &rec(&days[0], "2026-12-12T11:00:00Z")), (origin_at(1), &rec(&days[1], "2026-12-12T09:00:00Z")), (origin_at(3), &rec(&days[3], "2026-12-11T09:00:00Z"))]).unwrap();
         for i in 0..2 {
             let dw = w.dana.workspace(&w.ws, i);
             let v = ProjectStore::open(&w.dana.me(i), &dw, &project(&dw, WEB)).view().unwrap();
@@ -3156,8 +3162,8 @@ mod pj11 {
         record.name = "Acme App".into();
         admin_store.put_record(&record).unwrap();
         let laptop = scopes(w, &w.maya, 1, T + 150);
-        laptop.mirror_activity(&[(&day(Some(APP), TODAY, 3, 30), "2026-12-12T09:00:00Z")]).unwrap();
-        laptop.mirror_activity(&[(&day(Some(APP), TODAY, 8, 80), "2026-12-12T10:00:00Z")]).unwrap();
+        laptop.mirror_activity(&[(APP, &rec(&day(Some(APP), TODAY, 3, 30), "2026-12-12T09:00:00Z"))]).unwrap();
+        laptop.mirror_activity(&[(APP, &rec(&day(Some(APP), TODAY, 8, 80), "2026-12-12T10:00:00Z"))]).unwrap();
         let dana_view = |i: usize| {
             let dw = w.dana.workspace(&w.ws, i);
             ProjectStore::open(&w.dana.me(i), &dw, &project(&dw, APP)).view().unwrap()
