@@ -1108,6 +1108,12 @@ pub enum LogBody {
         reported_tokens: Option<i64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<ErrorInfo>,
+        /// The most memory the backend's process has held, in bytes, where
+        /// the machine says (a Claude Code or Codex process, on Linux):
+        /// what a delegated task's result line reports. Absent for a turn
+        /// run in gruntas's own process, and from a host older than it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        peak_memory_bytes: Option<u64>,
     },
 }
 
@@ -1271,6 +1277,9 @@ pub struct RunResult {
     /// the worktree was removed, and on every other result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<Box<KeptWorktree>>,
+    /// The turn's `turn.completed` `peakMemoryBytes`, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_memory_bytes: Option<u64>,
 }
 
 /// A session's own worktree (`gruntas --worktree`), kept because the session

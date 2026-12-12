@@ -494,6 +494,8 @@ struct Status {
     /// whichever of a turn and the idle loop holds it (R-SUB-10); none
     /// before the first process.
     stopper: Mutex<Option<mpsc::UnboundedSender<StopAsk>>>,
+    /// The process's id, the latest one started: 0 before the first.
+    pid: std::sync::atomic::AtomicU32,
 }
 
 /// A stop of one agent, by its task id: told once it is written to
@@ -616,6 +618,10 @@ impl Drop for ClaudeEngine {
 }
 
 impl Engine for ClaudeEngine {
+    fn peak_memory_bytes(&self) -> Option<u64> {
+        crate::group::peak_rss(self.status.pid.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
     fn provider(&self) -> &str {
         &self.instance.provider
     }
@@ -1280,6 +1286,7 @@ impl Proc {
         })?;
         let pid = child.id();
         crate::group::register(pid);
+        status.pid.store(pid.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
         let stdin = child.stdin.take();
         // One reader for the life of the process: between turns too, when
         // Claude Code goes on without gruntas. A line that is not JSON (a

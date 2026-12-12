@@ -993,6 +993,12 @@ pub struct Outcome {
     pub machine: String,
     /// Why there: what `Progress` said as it started.
     pub why: String,
+    /// The account (instance) it ran on: `claude:work`.
+    pub account: String,
+    /// The most memory the child's process held, where its machine says;
+    /// none from a machine older than it, or a child run in gruntas's own
+    /// process.
+    pub peak_memory_bytes: Option<u64>,
 }
 
 /// Why a task did not run, or did not finish.
@@ -1054,6 +1060,8 @@ pub struct LocalRun {
     /// no worktree to land.
     pub worktree: Option<crate::worktree::Worktree>,
     pub denied: Vec<String>,
+    /// Its result's `peakMemoryBytes`.
+    pub peak_memory_bytes: Option<u64>,
 }
 
 /// What the `Placer` needs of the world outside it: this machine, the
@@ -1156,6 +1164,8 @@ struct Task {
     /// Placed on a teammate's machine not yet in the person's 30-day set,
     /// on a plan with a machine limit: that it now counts (R-CLU-23).
     notice: Mutex<Option<String>>,
+    /// From its start to its end, its result landed or its failure known.
+    took: Mutex<Option<Duration>>,
 }
 
 impl Task {
@@ -1239,8 +1249,10 @@ impl Placer {
         let handle = Handle { id, cwd: spec.cwd.clone() };
         let me = self.clone();
         let t = task.clone();
+        let began = Instant::now();
         let spawned = std::thread::Builder::new().name("gruntas-placing".into()).spawn(move || {
             let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| me.drive(&t, spec, here)));
+            *t.took.lock().unwrap_or_else(|e| e.into_inner()) = Some(began.elapsed());
             match ran {
                 Ok(Ok(Some(outcome))) => t.set(State::Done(Ok(outcome))),
                 // Placed here for the caller to run: already said.
@@ -1275,6 +1287,13 @@ impl Placer {
     pub fn whose(&self, h: &Handle) -> Option<(String, String)> {
         let t = self.tasks.lock().unwrap_or_else(|e| e.into_inner()).get(&h.id).cloned()?;
         t.owner.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// How long the task took, from its start to its end, once it has
+    /// ended: its result landed, or its failure known.
+    pub fn took(&self, h: &Handle) -> Option<Duration> {
+        let t = self.tasks.lock().unwrap_or_else(|e| e.into_inner()).get(&h.id).cloned()?;
+        *t.took.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// What placing the task on a teammate's machine new to the person's
@@ -1466,7 +1485,7 @@ impl Placer {
                         let _ = f.stop(&session_id);
                         return Err(Failure::Failed { machine: name, reason: "the task was interrupted".into() });
                     }
-                    return self.follow(task, &spec, &bundle, &name, &to.device, &session_id).map(|o| Some(Outcome { why, ..o }));
+                    return self.follow(task, &spec, &bundle, &name, &to.device, &session_id).map(|o| Some(Outcome { why, account: model.instance.clone(), ..o }));
                 }
                 Ok(Some(HostAnswer::Started { session_id })) => refused.push((name, "bad_answer".into(), format!("it answered with {session_id:?}, which is no session id"))),
                 Ok(Some(HostAnswer::Refused { code, message })) => refused.push((name, code, message)),
@@ -1509,7 +1528,7 @@ impl Placer {
             }
             None => (Vec::new(), None),
         };
-        Ok(Some(Outcome { summary: ran.summary, applied, kept, denied: ran.denied, usage: ran.usage, machine: name.to_string(), why }))
+        Ok(Some(Outcome { summary: ran.summary, applied, kept, denied: ran.denied, usage: ran.usage, machine: name.to_string(), why, account: model.instance.clone(), peak_memory_bytes: ran.peak_memory_bytes }))
     }
 
     /// Follows the child `child` on `machine` until its one turn is over,
@@ -1577,7 +1596,7 @@ impl Placer {
             }
             _ => (Vec::new(), None),
         };
-        Ok(Outcome { summary: done.summary, applied, kept, denied: done.denied, usage: done.usage, machine: machine.to_string(), why: String::new() })
+        Ok(Outcome { summary: done.summary, applied, kept, denied: done.denied, usage: done.usage, machine: machine.to_string(), why: String::new(), account: String::new(), peak_memory_bytes: done.peak_memory_bytes })
     }
 }
 
@@ -1609,6 +1628,7 @@ struct Finish {
     transport: Option<String>,
     key: Option<String>,
     denied: Vec<String>,
+    peak_memory_bytes: Option<u64>,
 }
 
 /// Whether the child's turn has completed, in whatever way.
@@ -1623,11 +1643,11 @@ fn finished(events: &[Value], child: &str) -> Option<Result<Finish, String>> {
     for e in events.iter().filter(|e| e.session_id == child) {
         match &e.body {
             LogBody::ItemCompleted { item: Item::AssistantText { text }, .. } => summary = text.clone(),
-            LogBody::TurnCompleted { status, usage, error, .. } => turn = Some((*status, *usage, error.clone())),
+            LogBody::TurnCompleted { status, usage, error, peak_memory_bytes, .. } => turn = Some((*status, *usage, error.clone(), *peak_memory_bytes)),
             _ => {}
         }
     }
-    let (status, usage, error) = turn?;
+    let (status, usage, error, peak_memory_bytes) = turn?;
     if status != TurnStatus::Completed {
         let why = error.map_or_else(|| "its turn was interrupted".to_string(), |e| e.message);
         return Some(Err(why));
@@ -1635,13 +1655,71 @@ fn finished(events: &[Value], child: &str) -> Option<Result<Finish, String>> {
     match result_of(&events, child) {
         Err(e) => Some(Err(e)),
         Ok(None) => None,
-        Ok(Some(r)) => Some(Ok(Finish { summary, usage, transport: r.transport, key: r.key, denied: r.denied })),
+        Ok(Some(r)) => Some(Ok(Finish { summary, usage, transport: r.transport, key: r.key, denied: r.denied, peak_memory_bytes })),
     }
 }
 
 /// The `Placer` gruntas-mcp's delegation tools (R-ALLOC-11) place by, made
 /// on first use: none when sync is not set up here.
 pub type PlacerSource = Arc<dyn Fn() -> Option<Arc<Placer>> + Send + Sync>;
+
+/// The one line a finished task's answer starts with: where it ran, how
+/// long it took, what it spent and on which account, and its peak memory
+/// where its machine said: `done on mac-mini in 6m41s · 182k tokens
+/// (claude:work) · peak 3.1G memory`.
+pub fn done_line(o: &Outcome, took: Duration) -> String {
+    let mut line = format!("done on {} in {} · {} tokens", clean(&o.machine), duration(took), count(o.usage.total().max(0) as u64));
+    if !o.account.is_empty() {
+        line.push_str(&format!(" ({})", clean(&o.account)));
+    }
+    if let Some(peak) = o.peak_memory_bytes {
+        line.push_str(&format!(" · peak {} memory", bytes(peak)));
+    }
+    line
+}
+
+/// A failed task's: `failed on mac-mini after 2m10s`, or `failed after 3s`
+/// for one that never reached a machine.
+pub fn failed_line(f: &Failure, took: Duration) -> String {
+    match f {
+        Failure::Failed { machine, .. } | Failure::Offline { machine } => format!("failed on {} after {}", clean(machine), duration(took)),
+        _ => format!("failed after {}", duration(took)),
+    }
+}
+
+fn clean(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).collect()
+}
+
+/// `46s`, `6m41s`, `1h02m`.
+fn duration(d: Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        0..60 => format!("{s}s"),
+        60..3600 => format!("{}m{:02}s", s / 60, s % 60),
+        _ => format!("{}h{:02}m", s / 3600, s % 3600 / 60),
+    }
+}
+
+/// `740`, `182k`, `1.2M`.
+fn count(n: u64) -> String {
+    match n {
+        0..1_000 => n.to_string(),
+        1_000..1_000_000 => format!("{}k", n / 1_000),
+        _ => format!("{:.1}M", n as f64 / 1e6),
+    }
+}
+
+/// `640M`, `3.1G`.
+fn bytes(n: u64) -> String {
+    const M: u64 = 1 << 20;
+    const G: u64 = 1 << 30;
+    match n {
+        0..M => format!("{}K", n >> 10),
+        M..G => format!("{}M", n / M),
+        _ => format!("{:.1}G", n as f64 / G as f64),
+    }
+}
 
 /// A delegated task's answer once it ran on another machine: its summary,
 /// where it ran, what landed in the working tree or was kept, and the
@@ -1936,7 +2014,7 @@ mod tests {
         use gruntas_client::protocol::{LogBody, TurnStatus};
         const CHILD: &str = "0190f3c2-0000-7000-8000-00000000000c";
         let ev = |session: &str, body: LogBody| LogEvent { id: "0190f3c2-0000-7000-8000-0000000000e0".into(), parent_id: None, session_id: session.into(), time_ms: 0, body };
-        let done = || ev(CHILD, LogBody::TurnCompleted { turn_id: "t".into(), status: TurnStatus::Completed, usage: Usage::default(), duration_ms: 1, reported_cost_usd: None, reported_tokens: None, error: None });
+        let done = || ev(CHILD, LogBody::TurnCompleted { turn_id: "t".into(), status: TurnStatus::Completed, usage: Usage::default(), duration_ms: 1, reported_cost_usd: None, reported_tokens: None, error: None, peak_memory_bytes: None });
         let result = |session: &str, transport: Option<&str>, key: Option<String>| ev(session, LogBody::TaskResult { turn_id: "t".into(), transport: transport.map(String::from), key, against: "abc".into(), denied: vec!["bash: rm".into()], error: None });
         let key = || Some("ab".repeat(32));
         assert_eq!(result_of(&[], CHILD), Ok(None), "its turn still runs");
@@ -2063,6 +2141,8 @@ mod tests {
         announcing: Option<(Instant, Duration)>,
         /// What placing among teammates' machines reads, when it may.
         team: Option<(Team, Vec<Candidate>)>,
+        /// A child run here (`Here::Worktree`) spends this, with this peak.
+        local: Option<(Usage, Option<u64>)>,
     }
 
     struct Shared(Arc<Fake>);
@@ -2102,6 +2182,10 @@ mod tests {
         }
         fn spend_job(&self, _: &JobRef) {
             self.0.spent.fetch_add(1, Ordering::SeqCst);
+        }
+        fn run_local(&self, _spec: &TaskSpec, _model: &ModelRef) -> Result<LocalRun, String> {
+            let (usage, peak_memory_bytes) = self.0.local.ok_or("this machine has no way to run a child of its own here")?;
+            Ok(LocalRun { summary: "ran here".into(), usage, worktree: None, denied: Vec::new(), peak_memory_bytes })
         }
         fn stop(&self, child: &str) -> Result<(), String> {
             self.0.stopped.lock().unwrap().push(child.to_string());
@@ -2150,7 +2234,7 @@ mod tests {
     fn completed_child() -> Vec<Value> {
         vec![
             event(LogBody::ItemCompleted { turn_id: "t".into(), item_id: "i".into(), item: Item::AssistantText { text: "added fixed.rs".into() } }),
-            event(LogBody::TurnCompleted { turn_id: "t".into(), status: TurnStatus::Completed, usage: Usage { output_tokens: 7, ..Usage::default() }, duration_ms: 1, reported_cost_usd: None, reported_tokens: None, error: None }),
+            event(LogBody::TurnCompleted { turn_id: "t".into(), status: TurnStatus::Completed, usage: Usage { output_tokens: 7, ..Usage::default() }, duration_ms: 1, reported_cost_usd: None, reported_tokens: None, error: None, peak_memory_bytes: Some(3 << 30) }),
             event(LogBody::TaskResult { turn_id: "t".into(), transport: Some("art_rslug".into()), key: Some("ab".repeat(32)), against: "snap".into(), denied: vec!["bash: rm -rf".into()], error: None }),
         ]
     }
@@ -2282,6 +2366,9 @@ mod tests {
         assert_eq!((out.machine.as_str(), out.summary.as_str(), out.applied.as_slice(), out.kept.as_deref()), ("b", "added fixed.rs", &["fixed.rs".to_string()][..], None));
         assert_eq!((out.usage.output_tokens, out.denied), (7, vec!["bash: rm -rf".to_string()]));
         assert_eq!(out.why, "this machine is busy (4 of 4 build slots in use)", "the outcome says why b");
+        // FL05: the account it ran on, and the peak its machine reported.
+        assert_eq!((out.account.as_str(), out.peak_memory_bytes), ("anthropic", Some(3 << 30)));
+        assert!(p.took(&h).is_some(), "how long it took is kept once it is done");
         assert_eq!(f.landed.lock().unwrap().as_slice(), [format!("{CHILD} -> /work/app")]);
         let sent = f.sent.lock().unwrap();
         let run = &sent[0].1;
@@ -2389,7 +2476,7 @@ mod tests {
     #[test]
     fn a_child_that_fails_after_it_started_is_the_tool_result() {
         let f = fleet(true, &["b"], &[("b", vec![started()])]);
-        *f.events.lock().unwrap() = vec![event(LogBody::TurnCompleted { turn_id: "t".into(), status: TurnStatus::Failed, usage: Usage::default(), duration_ms: 1, reported_cost_usd: None, reported_tokens: None, error: Some(ErrorInfo { code: "x".into(), message: "the model quit".into(), http_status: None, resets_at_ms: None }) })];
+        *f.events.lock().unwrap() = vec![event(LogBody::TurnCompleted { turn_id: "t".into(), status: TurnStatus::Failed, usage: Usage::default(), duration_ms: 1, reported_cost_usd: None, reported_tokens: None, error: Some(ErrorInfo { code: "x".into(), message: "the model quit".into(), http_status: None, resets_at_ms: None }), peak_memory_bytes: None })];
         let p = placer(&f);
         let h = p.start(spec(), Here::Caller);
         assert_eq!(p.wait(&h, Duration::from_secs(5)).unwrap_err(), Failure::Failed { machine: "b".into(), reason: "the model quit".into() });
@@ -2499,6 +2586,35 @@ mod tests {
         let Err(Failure::Failed { machine, reason }) = p.wait(&h, Duration::from_secs(5)) else { panic!("ran") };
         assert_eq!(machine, "here");
         assert!(reason.contains("no way to run"), "{reason}");
+    }
+
+    /// FL05: a child run here ends with the line of where it ran and what
+    /// it spent; a machine that reports no peak leaves that part out.
+    #[test]
+    fn fl05_a_local_task_says_where_it_ran_and_what_it_used() {
+        let mut f = Arc::try_unwrap(fleet(false, &[], &[])).ok().unwrap();
+        f.local = Some((Usage { input_tokens: 150_000, output_tokens: 32_400, ..Usage::default() }, None));
+        let f = Arc::new(f);
+        let p = placer(&f);
+        let h = p.start(spec(), Here::Worktree);
+        let Ok(Progress::Done(out)) = p.wait(&h, Duration::from_secs(5)) else { panic!("not done") };
+        let line = done_line(&out, p.took(&h).unwrap());
+        assert!(line.starts_with("done on here in 0s · 182k tokens (anthropic)"), "{line}");
+        assert!(!line.contains("peak"), "{line}");
+    }
+
+    /// FL05: the line's parts, as they read.
+    #[test]
+    fn fl05_the_done_and_failed_lines() {
+        let out = Outcome { summary: String::new(), applied: Vec::new(), kept: None, denied: Vec::new(), usage: Usage { input_tokens: 182_400, ..Usage::default() }, machine: "mac-mini".into(), why: String::new(), account: "claude:work".into(), peak_memory_bytes: Some(3_328_599_654) };
+        assert_eq!(done_line(&out, Duration::from_secs(401)), "done on mac-mini in 6m41s · 182k tokens (claude:work) · peak 3.1G memory");
+        // An older target: no peak, and no account named.
+        let old = Outcome { peak_memory_bytes: None, account: String::new(), usage: Usage { output_tokens: 740, ..Usage::default() }, ..out };
+        assert_eq!(done_line(&old, Duration::from_secs(46)), "done on mac-mini in 46s · 740 tokens");
+        assert_eq!(failed_line(&Failure::Failed { machine: "b".into(), reason: "x".into() }, Duration::from_secs(130)), "failed on b after 2m10s");
+        assert_eq!(failed_line(&Failure::Offline { machine: "b".into() }, Duration::from_secs(3700)), "failed on b after 1h01m");
+        assert_eq!(failed_line(&Failure::MachineLimit, Duration::from_secs(3)), "failed after 3s");
+        assert_eq!((count(1_234_567), bytes(640 << 20), bytes(512 << 10)), ("1.2M".to_string(), "640M".to_string(), "512K".to_string()));
     }
 
     /// A child whose turn ended and whose bridge never logged a result
