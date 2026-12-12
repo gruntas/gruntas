@@ -81,7 +81,22 @@ pub(super) enum Standing {
 impl Harness {
     /// The command a person runs to add the plugin by hand.
     pub fn by_hand(&self) -> String {
-        self.add.iter().map(|args| format!("{} {}", self.bin, args.join(" "))).collect::<Vec<_>>().join(" && ")
+        self.by_hand_in("")
+    }
+
+    /// The same, each command after `on` (a config home's `VAR=dir `).
+    pub fn by_hand_in(&self, on: &str) -> String {
+        commands(on, self.bin, self.add)
+    }
+
+    /// The commands that update the plugin, each after `on`.
+    pub fn update_in(&self, on: &str) -> String {
+        commands(on, self.bin, self.update)
+    }
+
+    /// The command that removes the plugin, after `on`.
+    pub fn remove_in(&self, on: &str) -> String {
+        commands(on, self.bin, &[self.remove])
     }
 
     /// The harness's binary on this machine's `PATH`.
@@ -103,6 +118,10 @@ impl Harness {
             Err(_) => Standing::Unknown,
         }
     }
+}
+
+fn commands(on: &str, bin: &str, each: &[&[&str]]) -> String {
+    each.iter().map(|args| format!("{on}{bin} {}", args.join(" "))).collect::<Vec<_>>().join(" && ")
 }
 
 #[cfg(unix)]
