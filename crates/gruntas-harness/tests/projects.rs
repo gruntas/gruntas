@@ -1567,6 +1567,52 @@ mod pj10 {
         assert!(!share::Prefs::load(&open.dana.devices[0].home).followed(&p.hex()) && p.reads);
     }
 
+    /// A machine `n` added to Dana's device list by her first.
+    fn add_machine(w: &mut World, n: &'static str) {
+        use gruntas_client::device_chain::{Change as DeviceChange, Kind, Subject};
+        use gruntas_client::e2e::{hex, DeviceKey, SigningKey};
+        let (d, s) = (DeviceKey::generate(), SigningKey::generate());
+        let first = &w.dana.devices[0];
+        let subject = Subject { kind: Kind::Device, name: n.into(), os: "linux".into(), device: d.public(), signing: s.public() };
+        let (next, added) = w.dana.chain.batch(&w.dana.newest, vec![DeviceChange::Add(subject)], first.device.id(), &first.signing, T + 200).unwrap();
+        let entries = added.entries.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect();
+        let post = gruntas_api::sync::ListPost { entries, links: Vec::new(), wraps: vec![(d.id().to_string(), hex(&added.newest.wrap_to(&d.public()).unwrap()))], start_over: false };
+        first.api.append_device_list(&post).unwrap();
+        let token = format!("{}#{n}", first.token.split_once('#').unwrap().0);
+        let api = signed(&w.url, &token, &d, &s);
+        api.claim_key_device().unwrap();
+        let home = w.root.join(format!("dana-{n}"));
+        std::fs::create_dir_all(&home).unwrap();
+        (w.dana.chain, w.dana.newest) = (next, added.newest);
+        w.dana.keys = gruntas_client::user_key::UserKeys::new(w.dana.newest.clone(), []).unwrap();
+        w.dana.devices.push(Device { api, token, device: d, signing: s, name: n, home });
+    }
+
+    /// Round 2: a machine a reader adds gets the key from an admin's alone,
+    /// with none of theirs online; a leave an admin overtakes by letting
+    /// them back holds that machine no longer.
+    #[test]
+    fn pj10_a_readers_new_machine_is_wrapped_the_key_and_a_leave_ends_when_an_admin_lets_them_back() {
+        let mut w = restricted("readd", true);
+        add_machine(&mut w, "phone");
+        assert!(w.dana.workspace(&w.ws, 2).find(APP).is_none_or(|p| !p.current), "not wrapped to the phone yet");
+        admin_online(&w, T + 300);
+        let p = project(&w.dana.workspace(&w.ws, 2), APP);
+        assert!(p.reads && p.current && p.keys.generation() > 1, "{p:?}");
+        // Dana leaves on her laptop; before any admin's machine signs it,
+        // an admin takes her out of the cluster and adds her back.
+        assert_eq!(share::leave(&w.dana.me(0), &w.dana.devices[0].device, &w.ws, APP, None, None, T + 310).unwrap(), Left::Left { signed: false });
+        assert!(scopes(&w, &w.dana, 0, T + 311).scoped.is_empty());
+        admin(&w, Change::ClusterRemove("design".into(), w.dana.chain.root()), T + 320);
+        admin(&w, Change::ClusterAdd("design".into(), w.dana.chain.root()), T + 321);
+        admin_online(&w, T + 322);
+        let id = project(&w.maya.workspace(&w.ws, 0), APP).id;
+        assert!(pinned(people::read(&w.maya.me(0), &w.ws).unwrap()).project(&id).unwrap().removed.is_empty(), "the overtaken leave signs nothing");
+        let laptop = scopes(&w, &w.dana, 0, T + 323);
+        assert_eq!(laptop.scoped.len(), 1, "let back: the laptop publishes again");
+        assert!(share::Prefs::load(&w.dana.devices[0].home).left.is_empty());
+    }
+
     #[test]
     fn pj10_adding_a_non_reader_moves_their_unfinished_lists_for_that_repo_into_the_project() {
         let w = restricted("adopt", false);

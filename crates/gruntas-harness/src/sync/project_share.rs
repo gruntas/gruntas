@@ -989,14 +989,14 @@ fn sign_leaves(me: &Me, device_key: &DeviceKey, w: Workspace, now: u64) -> Works
 const KEYS_LOCK: &str = "projects/keys.lock";
 
 /// `p`'s key, sealing now, wrapped to each person of `to` it is not wrapped
-/// to yet by this machine (`done`, marks `workspace:project:key id:root`),
+/// to yet by this machine (`done`, marks `workspace:project:key id:root:device list seq`),
 /// to every device of theirs but a recovery kit. How many; the first
 /// refusal, if any.
 fn wrap_key(me: &Me, w: &Workspace, p: &Project, keys: &ProjectKeys, since: u64, to: &[(&Person, &Chain)], done: &mut Vec<String>) -> (usize, Option<Refused>) {
     let kid = keys.key_id(w.ws(), &p.id);
     let (mut n, mut first) = (0, None);
     for (r, c) in to {
-        let mark = format!("{}:{}:{}:{}", w.ws(), p.hex(), e2e::hex(&kid), e2e::hex(&r.root));
+        let mark = format!("{}:{}:{}:{}:{}", w.ws(), p.hex(), e2e::hex(&kid), e2e::hex(&r.root), c.head().seq);
         let devices: Vec<DevicePublic> = c.devices().iter().filter(|d| d.kind != DeviceKind::Recovery).map(|d| d.device).take(e2e::MAX_DEVICE_RECIPIENTS).collect();
         if done.contains(&mark) || devices.is_empty() {
             continue;
@@ -1058,7 +1058,7 @@ pub fn rotate_and_wrap(me: &Me, w: &Workspace) -> (usize, Option<Refused>) {
             let last = made.iter().filter_map(|m| m.strip_prefix(&prefix)?.split_once(':')).filter_map(|(since, kid)| Some((since.parse::<u64>().ok()?, kid.to_owned()))).max_by_key(|(since, _)| *since);
             let head = w.list.head().seq;
             if let Some((since, kid)) = &last
-                && ((*since >= sp.rotate_after && readers.iter().all(|(r, _)| done.contains(&format!("{prefix}{kid}:{}", e2e::hex(&r.root))))) || *since >= head)
+                && ((*since >= sp.rotate_after && readers.iter().all(|(r, c)| done.contains(&format!("{prefix}{kid}:{}:{}", e2e::hex(&r.root), c.head().seq)))) || *since >= head)
             {
                 continue;
             }
@@ -1203,9 +1203,7 @@ pub fn leave(me: &Me, device_key: &DeviceKey, ws: &str, origin: &str, lists: Opt
     if !p.reads {
         return Err(refused("not_a_reader", "you don't read this project"));
     }
-    if !prefs.left.contains(&p.hex()) {
-        prefs.left.push(p.hex());
-    }
+    prefs.left.entry(p.hex()).or_insert(w.list.head().seq);
     prefs.read.retain(|x| *x != p.hex());
     prefs.save(me.home).map_err(|e| refused("prefs_unsaved", e))?;
     if let Some(personal) = personal {
@@ -1283,9 +1281,10 @@ pub struct Prefs {
     pub pending: Vec<String>,
     /// The workspace an origin is bound to on this machine.
     pub here: BTreeMap<String, String>,
-    /// Restricted projects this person left here (D30): nothing more is
-    /// published to them, until the list says an admin let them back.
-    pub left: Vec<String>,
+    /// Restricted projects this person left here (D30), each with the
+    /// list's head when they left: nothing more is published to them, until
+    /// the list signs the removal or says an admin let them back after it.
+    pub left: BTreeMap<String, u64>,
     /// Projects this machine has read and written to: one it no longer may
     /// is dropped from it once (R-PRJ-25).
     pub read: Vec<String>,
@@ -1481,28 +1480,31 @@ impl Scopes {
         // Removed, or left here: dropped once (R-PRJ-25, D30). A removal an
         // admin signed ends this machine's own leaving: the list says it.
         for p in w.list.projects().iter().filter_map(|sp| w.open(sp)) {
-            if prefs.read.contains(&p.hex()) && (!p.reads || prefs.left.contains(&p.hex())) {
+            if prefs.read.contains(&p.hex()) && (!p.reads || prefs.left.contains_key(&p.hex())) {
                 reclaim(&me, &w, &p, personal);
                 if let Some(dir) = &o.lists {
                     drop_held(dir, &w, &p);
                 }
                 prefs.read.retain(|x| *x != p.hex());
             }
-            if !p.reads && w.list.project(&p.id).is_some_and(|x| x.removed.contains(&w.me)) && prefs.left.contains(&p.hex()) {
-                prefs.left.retain(|x| *x != p.hex());
+            if !p.reads && w.list.project(&p.id).is_some_and(|x| x.removed.contains(&w.me)) && prefs.left.remove(&p.hex()).is_some() {
                 prefs.follow.insert(p.hex(), false);
             }
             // Opened before an admin signed it: leaving it is unfollowing.
-            if p.restricted.is_none() && prefs.left.contains(&p.hex()) {
-                prefs.left.retain(|x| *x != p.hex());
+            if p.restricted.is_none() && prefs.left.remove(&p.hex()).is_some() {
                 prefs.follow.insert(p.hex(), false);
+            }
+            // Let back after it, whether or not this machine saw the
+            // removal: an admin's act, which leaving here doesn't outlast.
+            if p.reads && prefs.left.get(&p.hex()).is_some_and(|at| w.list.project(&p.id).is_some_and(|x| x.joined_at(&w.me) > *at)) {
+                prefs.left.remove(&p.hex());
             }
         }
         wrap_own(&me, &w, &reads);
         let fresh = !w.list.stale(now);
         let scoped: Vec<Arc<Scoped>> = reads
             .into_iter()
-            .filter(|p| fresh && p.current && prefs.publishing(&p.hex()) && !prefs.left.contains(&p.hex()))
+            .filter(|p| fresh && p.current && prefs.publishing(&p.hex()) && !prefs.left.contains_key(&p.hex()))
             .filter(|p| p.tags.iter().all(|t| bound_elsewhere(&prefs, &w, t).is_none()))
             .map(|p| {
                 let store = ProjectStore::open(&me, &w, &p);
@@ -1539,7 +1541,7 @@ impl Scopes {
         let tag = w.tag(origin)?;
         let s = self.scoped.iter().find(|s| s.project.tags.contains(&tag))?;
         let prefs = Prefs::load(&s.home);
-        (prefs.publishing(&s.project.hex()) && !prefs.left.contains(&s.project.hex()) && prefs.bound(origin).is_none_or(|ws| ws == w.ws())).then(|| s.clone())
+        (prefs.publishing(&s.project.hex()) && !prefs.left.contains_key(&s.project.hex()) && prefs.bound(origin).is_none_or(|ws| ws == w.ws())).then(|| s.clone())
     }
 
     /// The non-reader's line (D29) queued once per machine and project, for
@@ -1552,7 +1554,7 @@ impl Scopes {
         let mut prefs = Prefs::load(&self.home);
         // Not for a restricted project they left; for an open one they left
         // while it was restricted, "ask an admin" is the way back.
-        if prefs.hinted.contains(&p.hex()) || prefs.left.contains(&p.hex()) || (p.restricted.is_some() && w.list.project(&p.id).is_some_and(|x| x.removed.contains(&w.me))) {
+        if prefs.hinted.contains(&p.hex()) || prefs.left.contains_key(&p.hex()) || (p.restricted.is_some() && w.list.project(&p.id).is_some_and(|x| x.removed.contains(&w.me))) {
             return false;
         }
         prefs.hinted.push(p.hex());
