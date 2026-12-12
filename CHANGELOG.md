@@ -19,6 +19,166 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- **Every repo you work in resolves to one project, however you cloned
+  it.** `git@github-work:trip1/gruntas` (an ssh Host alias),
+  `https://github.com/Trip1/Gruntas.git`,
+  `ssh://git@ssh.github.com:443/trip1/gruntas` and an `insteadOf`
+  shorthand from any git config file are all `github.com/trip1/gruntas`
+  now, in status, lists, held prompts and what your machines announce.
+  Every worktree of a repo is the same project; a submodule is its own.
+  Changing a repo's remote mid-session is picked up without restarting
+  anything.
+- **A repo with no remote is a project too.** It gets a `local:<id>`
+  project kept in its `.git` folder, so moving the folder keeps it. Lists
+  work there and stay on this machine; when the repo later gets a remote,
+  its unfinished lists move to that project.
+- **`gruntas project remote <name>` picks the remote a repo's project is
+  read from**, for a fork whose `origin` is upstream, or a repo with
+  several remotes and none named `origin`. Such a repo's sessions still
+  run, with a warning naming this fix; `gruntas status` shows them under
+  `unresolved — pick a remote: gruntas project remote <name>`, and list
+  writes there wait until you pick one.
+- **Name a project the way you think of it.** `gruntas status`,
+  `gruntas lists` and the MCP tools' `project` argument take a project's
+  alias (`gruntas`), any spelling of its origin, `local:<alias>`, the end
+  of its path (`trip1/gruntas`) or `.` for the repo you're in. A typo is an
+  error naming the close matches, and a name that fits two projects lists
+  both, instead of an empty result.
+- **`gruntas project alias <name>` and `gruntas project name "<text>"`.**
+  A project is named by its repo's folder name; a second repo with the
+  same name takes `<owner>-<name>` and the first keeps its name. An alias
+  another project holds is refused, naming that project.
+- **Renaming a repo keeps its project.** When a repo's remote changes, its
+  project follows the new address, says so once (`<alias> now follows …
+  (was …)`), and keeps its lists and rules. Your other machines still on
+  the old address resolve to the same project, and `gruntas doctor` there
+  prints the `git remote set-url` line to catch up. Your projects' names
+  and addresses sync across your machines, end-to-end encrypted.
+- **`gruntas projects` and `gruntas project <name>` show each project
+  whole, across all your machines.** `gruntas projects` lists one row per
+  project: agents working (●) and waiting (○), its lists' tasks done and
+  blocked, open decisions and when it was last active; a shared project
+  shows its workspace, and a muted one sorts last. `gruntas project
+  <name>` shows who can read it, the last 7 days of activity, each
+  machine's sessions, every list with its blocked tasks named, and its
+  open decisions with the command that answers one. Figures from another
+  machine say when that machine last reported them. Name a project by its
+  alias, its origin or the end of its path (`trip1/gruntas`); a typo gets
+  the close matches. Agents read the same through the new
+  `gruntas_projects` MCP tool, and both commands take `--json`.
+- **`gruntas project activity` shows what a project's sessions, decisions
+  and lists did lately, on all your machines**: sessions that finished,
+  failed, got blocked or reported, decisions opened or answered, and lists
+  finished or failed, from the last day or `--since 2h`. Inside a repo it
+  is that repo's project; `gruntas project activity <name>` names another.
+  An agent's `gruntas_changes` takes `project` to filter the same way.
+- **`gruntas sessions --project` lists one project's sessions.** Name it
+  as `gruntas`, `trip1/gruntas`, its origin, or `.` for the repository
+  you're in, and it lists the sessions from every clone and worktree of
+  that repository on this machine — sessions from before this release
+  included, and ones whose worktree you've since removed. A name that
+  matches nothing, or several projects, says so and names the candidates.
+- **Each machine keeps a daily ledger of its projects.** The background
+  daemon now keeps one record per project per day — refreshed at most
+  every 15 minutes and when a session ends — of how many sessions and
+  turns ran and for how many minutes, plus tokens and cost by provider and
+  model, sealed to you like the rest of your store. Each machine deletes
+  its own records after 90 days. It is what `gruntas project`'s 7-day
+  activity strip and `gruntas projects`' "last active" read, across all
+  your machines.
+- **Several repos can be one project.** In a second repo, `gruntas project
+  add-repo <project>` joins it to a project you already have, and `gruntas
+  project remove-repo` splits it back out. Nothing is moved or renamed: each
+  repo's lists stay where they are, and a list with the same name in two of
+  the project's repos shows as one row with a line per repo. gruntas also
+  notices repos that belong together — a session working in a second repo or
+  opening a pull request there, or the same list in both within a week — and
+  suggests them in `gruntas project` and `gruntas projects`, with the command
+  to join them and `gruntas project ignore <origin>` to never suggest that
+  pair again. A fork's `upstream` joins its project on its own, said once;
+  `gruntas project remove-repo <origin>` splits it out for good. An agent can
+  propose a grouping as a decision on its list; only your yes applies it.
+  `gruntas project share` offers the project's other repos and the
+  suggested ones in the same prompt. A shared project's repos are set only
+  by that share. In a monorepo, a session's status line
+  shows which package it works in (pnpm, npm or yarn workspaces, Turborepo,
+  Nx, Cargo or `go.work`), as `[web]`.
+- **A project can say which cluster its work goes to.** `gruntas project set
+  cluster design` attaches a cluster to the project you're in, and
+  `gruntas project set cluster none` detaches it; several projects can
+  share one. When your own machines are busy, work an agent hands to
+  another machine from that project goes to that cluster's machines, and
+  says why: `gruntas's cluster`. `--on` and a cluster committed in the
+  repo's `.gruntas/config.json` still come first. The cluster shows in
+  `gruntas projects` and `gruntas project`, on all your machines.
+- **Share a project with your workspace.** In a repository, `gruntas
+  project share` lets everyone on your workspace's people list see that
+  project's lists, decisions, who is working on what and its activity —
+  never transcripts, and never what it costs. An admin's machine asks once
+  and shares it; a member's asks the admins, and `gruntas project requests`
+  and `gruntas project approve` are an admin's one-step yes. Your
+  unfinished lists for it move into the shared project. The first time a
+  machine publishes there it says so once, and `gruntas project publish
+  off` keeps that machine's work personal; `gruntas project follow` and
+  `mute` are this machine's own. The registry never learns the project's
+  name or origin: a workspace key, named on the signed people list and
+  wrapped to each person's machines, seals it. Free shares one project.
+- **Renaming a shared project's repo keeps it one project.** When a shared
+  project's remote moves to a new URL, each machine that sees it asks once
+  whether it is the same project renamed (the default) or a different one.
+  An admin's yes adds the new URL to the shared project for everyone,
+  keeping its lists, rules and history; a no keeps the new repo's work out
+  of the shared project and takes back what went there. Until someone answers, and in sessions nobody is watching,
+  work under the new URL keeps going to the shared project, and
+  `gruntas status` shows the question waiting. Answers to decisions on a
+  shared project's lists, from any of your devices, now reach the machine
+  holding the list, and only that machine rules on them. A machine that
+  has read a status line, list or record of a shared project refuses an
+  older copy the registry serves later.
+- **A shared project can be closed to one cluster, and people can leave
+  it.** On Business, `gruntas project restrict <cluster>` lets only that
+  named cluster's people read a project. Everyone else in the workspace
+  still sees its name, and working in its repo tells them once to ask an
+  admin to add them to the cluster. Their work stays their own until an
+  admin does, and then their unfinished lists for the repo move in.
+  `gruntas project open` lifts the restriction. Taking someone out of the
+  cluster, or `gruntas project leave`, stops their machines publishing to
+  the project at once. An admin's next machine online makes the project a
+  new key, so nothing written after that is readable by them. Leaving an
+  open project just unfollows it. Below Business, `restrict` says so and
+  changes nothing.
+
+### Changed
+
+- **`gruntas status` shows a session outside any git repo under
+  `not a repo`**, in place of `(no project)`, and a permission prompt held
+  for your phone from such a session is filed there instead of under
+  `local`. A worktree whose main checkout was deleted is reported with
+  `git worktree repair` as the fix.
+- **Lists of a GitHub, GitLab, Bitbucket or Codeberg repo whose remote
+  URL has capitals now file under the lower-case name**
+  (`github.com/trip1/gruntas`), since those hosts ignore case. Lists
+  already filed under an old spelling (mixed case, or an ssh alias host
+  such as `github-work/trip1/gruntas`) show under the project again and
+  keep their ids: the first machine that finds one records the spelling
+  for all of them.
+
+### Breaking change
+
+- **Inside a repo, `gruntas status`, `gruntas lists` and `gruntas project`
+  show that repo's project only.** The view starts with a line naming the
+  project and `--all for every project`; `--all` shows every project, as
+  running them outside a repo still does. Naming a project works as
+  before, and `-` in `gruntas lists`' project place now means the repo's
+  project too, not every one. An agent's `gruntas_lists` and
+  `gruntas_projects` do the same for the repo its session runs in, and
+  take `all` to widen; `gruntas_status`, `gruntas_changes` and the
+  assistant still see every project. A script that reads every project's
+  `gruntas status --json` or `gruntas lists --json` from inside a repo
+  needs `--all` now.
+
 ## [2026.12.16] - 2026-12-11
 
 **A teammate's code shows on every machine of yours.** When someone you

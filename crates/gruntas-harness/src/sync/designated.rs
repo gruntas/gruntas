@@ -843,13 +843,18 @@ impl Reads<'_> {
                 let page = s("page");
                 let store_page = page.as_deref().and_then(|p| p.strip_prefix(STORE_PAGE)).map(str::to_string);
                 let named = self.reach.named(s("machine").as_deref())?;
+                // The project by D10, its other origins' lists its too.
+                let (project, also) = match s("project") {
+                    Some(p) => crate::sync::projects::named_here(self.ledger_dir, &p).map(|(o, also)| (Some(o), also))?,
+                    None => (None, Vec::new()),
+                };
                 let fleet = self.reach.fleet;
                 let mut out = Vec::new();
                 // A store that does not read: every machine asked.
                 let mut stored = false;
                 if (page.is_none() || store_page.is_some())
                     && named.iter().any(|m| fleet.in_store(m))
-                    && let Some(page) = fleet.stored_lists(&ListsQuery { project: s("project"), key: s("key"), page: store_page.clone() })
+                    && let Some(page) = fleet.stored_lists(&ListsQuery { project: project.clone(), key: s("key"), page: store_page.clone(), also: also.clone() })
                 {
                     let page = page.map(|mut p| {
                         p.next = p.next.map(|n| format!("{STORE_PAGE}{n}"));
@@ -867,7 +872,7 @@ impl Reads<'_> {
                     // Another machine's page is that machine's, never the
                     // store's machines'.
                     let skip = stored || page.is_some();
-                    let command = HostCommand::Lists(ListsQuery { project: s("project"), key: s("key"), page });
+                    let command = HostCommand::Lists(ListsQuery { project, key: s("key"), page, also });
                     for m in named.iter().filter(|m| !(skip && fleet.in_store(m))) {
                         out.extend(self.each(Some(m), &command)?);
                     }

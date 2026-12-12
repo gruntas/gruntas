@@ -566,7 +566,7 @@ mod native {
             cases.push(("trailing bytes", trailing, Value::Null, "malformed"));
             let mut newer = es[..12].to_vec();
             let kind_at = newer[11].bytes.len() - (8 + 32 + 8 + 16) - 1;
-            newer[11].bytes[kind_at] = 10;
+            newer[11].bytes[kind_at] = 16;
             cases.push((
                 "a kind Projects reserves, newer than this version reads",
                 newer,

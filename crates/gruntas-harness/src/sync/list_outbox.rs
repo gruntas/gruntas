@@ -127,6 +127,10 @@ fn with<T>(dir: &Path, f: impl FnOnce(&mut Outbox) -> (T, bool)) -> std::io::Res
 /// later; `before`, the copy the change started from, counts only for the
 /// first unsent change.
 pub(crate) fn queue(dir: &Path, project: &str, key: &str, before: Option<&ListRecord>, record: &ListRecord) -> std::io::Result<()> {
+    // A local project's lists never leave this machine (projects D6).
+    if !gruntas_client::project::syncs(project) {
+        return Ok(());
+    }
     with(dir, |o| {
         match o.queued.iter_mut().find(|q| q.project == project && q.key == key) {
             Some(q) => {
@@ -249,8 +253,10 @@ fn replay(s: &mut Store, round: &Round<'_>, q: &Queued, now: jiff::Timestamp) ->
 /// store's cap — or a list claimed elsewhere drops one, the session told;
 /// one that lost every race stays for the next time. Whether the store
 /// was reached for all of them: false at the first it was not read for,
-/// the rest left for later. Blocking.
-pub fn flush(dir: &Path, now: jiff::Timestamp, sh: &Shared) -> bool {
+/// the rest left for later. Each project's through its own store: a
+/// shared project's (`project_share::scope_for`), else the person's,
+/// `personal`. Blocking.
+pub fn flush(dir: &Path, now: jiff::Timestamp, personal: &Shared) -> bool {
     if upload(dir, now).is_err() {
         return false;
     }
@@ -260,6 +266,8 @@ pub fn flush(dir: &Path, now: jiff::Timestamp, sh: &Shared) -> bool {
     projects.dedup();
     for project in projects {
         let mine: Vec<&Queued> = queued.iter().filter(|q| q.project == project).collect();
+        let scoped = super::project_share::scope_for(project);
+        let sh = scoped.as_ref().map_or(personal, |s| &*s.lists);
         // One round for the project's changes; when the store refuses it,
         // one each, so one list over the cap holds back no other.
         let together = shared_lists::rounds(dir, now, sh, project, &mut |s, round| Ok(mine.iter().map(|q| replay(s, round, q, now)).collect::<Vec<_>>()));
@@ -268,7 +276,14 @@ pub fn flush(dir: &Path, now: jiff::Timestamp, sh: &Shared) -> bool {
             Ok(Some(Ok(done))) => mine.iter().zip(done).for_each(|(q, r)| settle(dir, q, Ok(r))),
             Ok(Some(Err(_))) => {
                 for q in mine {
-                    match shared_lists::rounds(dir, now, sh, project, &mut |s, round| Ok(replay(s, round, q, now))) {
+                    let mut one = |s: &mut Store, round: &shared_lists::Round<'_>| Ok(replay(s, round, q, now));
+                    let done = match shared_lists::rounds(dir, now, sh, project, &mut one) {
+                        // A list of a name another reader of the shared
+                        // project holds is kept in the person's own store.
+                        Ok(Some(Err(Refusal::Invalid(why)))) if scoped.is_some() && why == shared_lists::FOREIGN => shared_lists::rounds(dir, now, personal, project, &mut one),
+                        other => other,
+                    };
+                    match done {
                         Ok(None) | Err(_) => return false,
                         Ok(Some(done)) => settle(dir, q, done),
                     }
@@ -325,7 +340,7 @@ pub fn upload(dir: &Path, now: jiff::Timestamp) -> std::io::Result<()> {
     // Read and queued under the lists' lock, so no round puts the store's
     // copies over them in between.
     Store::update(dir, now, |s| {
-        let mut projects: Vec<String> = s.lists().iter().map(|l| l.project.clone()).collect();
+        let mut projects: Vec<String> = s.lists().iter().map(|l| l.project.clone()).filter(|p| gruntas_client::project::syncs(p)).collect();
         projects.sort_unstable();
         projects.dedup();
         let mut queued = Vec::new();

@@ -177,8 +177,8 @@ fn kt01_a_hook_never_fails_its_session_whatever_it_is_given() {
 // ---- The later tickets' acceptance, KT02 to KT07. ----
 
 /// KT02: `SessionStart` starts the daemon when none runs and registers the
-/// session with D4's fields (the harness process, the repository's origin,
-/// attendance); `SessionEnd` deregisters it and still returns at once.
+/// session with D4's fields (the harness process, its directory, which the
+/// daemon resolves to its project, attendance); `SessionEnd` deregisters it and still returns at once.
 #[test]
 fn kt02_session_start_registers_with_d4s_fields_and_session_end_deregisters() {
     use gruntas_harness::daemon::registry::Registry;
@@ -201,7 +201,8 @@ fn kt02_session_start_registers_with_d4s_fields_and_session_end_deregisters() {
         assert!(Instant::now() < deadline, "never registered");
         std::thread::sleep(Duration::from_millis(20));
     };
-    assert_eq!(r.repository.as_deref(), Some("git@github.com:o/r.git"));
+    assert_eq!(r.repository, None, "the hook runs no git: the daemon resolves the directory");
+    assert_eq!(gruntas_harness::daemon::registry::project_of(&r).key().as_deref(), Some("github.com/o/r"));
     assert!(r.harness_pid.is_some() && r.attendance.is_some(), "{r:?}");
     assert_eq!(r.harness_pid, Some(std::process::id()), "the hook's parent is the harness");
     assert_eq!(r.config_home, Some(s.0.join("home/.claude").display().to_string()));
@@ -402,7 +403,7 @@ fn kt04_session_info_answers_the_calling_sessions_registration() {
     let answers = mcp(false);
     let mut names: Vec<&str> = answers[1]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     names.sort_unstable();
-    assert_eq!(names, ["gruntas_ask", "gruntas_changes", "gruntas_claim_artifact", "gruntas_clusters", "gruntas_collect", "gruntas_decide", "gruntas_decisions", "gruntas_delegate", "gruntas_get_artifact", "gruntas_get_run", "gruntas_history", "gruntas_interrupt", "gruntas_invite", "gruntas_list", "gruntas_list_artifacts", "gruntas_list_task", "gruntas_lists", "gruntas_machines", "gruntas_message", "gruntas_ping", "gruntas_push", "gruntas_read", "gruntas_report", "gruntas_resolve", "gruntas_session_info", "gruntas_status", "gruntas_verify_key"]);
+    assert_eq!(names, ["gruntas_ask", "gruntas_changes", "gruntas_claim_artifact", "gruntas_clusters", "gruntas_collect", "gruntas_decide", "gruntas_decisions", "gruntas_delegate", "gruntas_get_artifact", "gruntas_get_run", "gruntas_history", "gruntas_interrupt", "gruntas_invite", "gruntas_list", "gruntas_list_artifacts", "gruntas_list_task", "gruntas_lists", "gruntas_machines", "gruntas_message", "gruntas_ping", "gruntas_projects", "gruntas_push", "gruntas_read", "gruntas_report", "gruntas_resolve", "gruntas_session_info", "gruntas_status", "gruntas_verify_key"]);
     let info = &answers[2]["result"];
     assert_eq!(info["isError"], false, "{info}");
     assert_eq!(info["structuredContent"]["registered"], true, "{info}");

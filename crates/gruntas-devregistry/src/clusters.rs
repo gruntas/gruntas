@@ -63,6 +63,14 @@ pub struct Workspace {
     /// Shared machines' announcements to their teammates, by device: the
     /// owner's person and the presence.
     pub teammate_presences: HashMap<String, (String, crate::sync::Presence)>,
+    /// The workspace key's generations wrapped to each person, by
+    /// (generation, person) (`projects.rs`).
+    pub workspace_keys: HashMap<(u32, String, String), crate::projects::Wrap>,
+    /// Shared projects' rotated keys wrapped to each person, by (project,
+    /// generation, person, sender) (`projects.rs`).
+    pub project_keys: HashMap<(String, u32, String, String), crate::projects::Wrap>,
+    /// Members' share requests, oldest first (`projects.rs`).
+    pub share_requests: Vec<crate::projects::Request>,
 }
 
 /// The most bytes a teammates' announcement takes: the record and up to
@@ -194,6 +202,7 @@ pub fn append_people(app: &App, req: &mut Req, ws: &str) -> Resp {
         if !business && given.iter().any(|e| people_list::Entry::decode(&e.bytes).is_ok_and(|e| matches!(e.change, people_list::Change::CreateCluster(_)))) {
             return Err(error(402, "named_clusters_need_business", "Named clusters are on Business — default works now: --on cluster:default", None));
         }
+        crate::projects::gate(req, &held, &given)?;
         for e in given {
             let (seq, prev) =
                 people_list::link(&e.bytes).map_err(|x| invalid("entries", &x.message))?;

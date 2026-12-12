@@ -21,6 +21,8 @@ Accounts
   billing       Choose or manage the workspace's plan
 
 Work
+  projects      Every project, all your machines: agents, lists, decisions
+  project       One project whole: its agents, activity, lists and decisions
   sessions      List and read agent sessions on this machine
   machines      Your machines, and what each can take
   server        This machine as a server for your other machines
@@ -63,6 +65,25 @@ Accounts
   billing                Choose or manage the workspace's plan
 
 Work
+  projects               Every project, all your machines: agents, lists,
+                         decisions
+  project remote         Read this repo's project from this remote
+  project alias          Name this repo's project by this alias
+  project name           Set this repo's project's display name
+  project activity       What its sessions, decisions and lists did lately
+  project add-repo       Join this repo to another project
+  project remove-repo    Split this repo, or one named, out of its project
+  project ignore         Never suggest that repo for this project again
+  project set            Set this repo's project's cluster
+  project share          Share it with your workspace, or ask an admin to
+  project requests       Members' requests to share a project
+  project approve        Share what a member asked for
+  project follow         Follow a shared project here
+  project mute           Mute it here: it sorts last
+  project publish        Publish this machine's work, or keep it
+  project restrict       Business: only a cluster's people read it
+  project open           Open a restricted one to everyone again
+  project leave          Unfollow an open one, or stop reading a restricted one
   sessions               List and read agent sessions on this machine
   sessions show          Read one session back: its turns, messages and parts
   sessions import        Import this machine's agent transcripts
@@ -128,6 +149,7 @@ More
   workspace join         Join the people list with an admin's code
   workspace people       Members, admins, and who hasn't joined yet
   workspace admin        Make or unmake an admin (the owner)
+  workspace use          This repo's workspace on this machine
   auth login             The long form of `gruntas login`
   auth logout            The long form of `gruntas logout`
   auth token             Print the stored token

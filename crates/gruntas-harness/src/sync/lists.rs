@@ -168,6 +168,11 @@ pub fn answer_with(dir: &Path, sessions: &Path, user: &str, device: &str, reques
         Ok((d, holder))
     })?;
     Ok(done.map(|(d, holder)| {
+        // A grouping proposal a person said yes to is the daemon's to apply
+        // (projects D17), never the agent's: it comes back closed.
+        if super::suggestions::apply_proposal(dir, &d, now) {
+            return Store::read(dir, now).ok().and_then(|s| s.decision(&d.id).cloned()).unwrap_or(d);
+        }
         if let Some(holder) = holder {
             nudge(dir, sessions, &holder, &d, o);
         }
@@ -228,6 +233,10 @@ pub(crate) fn nudge(dir: &Path, sessions: &Path, holder: &str, d: &Decision, ori
 /// text `steer` too.
 pub(crate) fn permitted(s: &Store, d: &Decision, origin: &Origin, ancestry: &[String], choice: &Choice, sessions: &Path) -> Result<(), Refusal> {
     let refuse = |why: String| Refusal::NotPermitted { why };
+    // A grouping proposal (projects D17): a person's alone.
+    if d.group.is_some() && (origin.kind != OriginKind::Person || origin.role.is_some()) {
+        return Err(refuse("only a person answers a proposal to group repos into one project".into()));
+    }
     if origin.kind == OriginKind::Agent {
         // An agent that names no session could be the one that asked.
         let Some(from) = origin.session_id.as_deref() else {

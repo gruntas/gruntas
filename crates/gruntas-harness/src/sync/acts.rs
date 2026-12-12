@@ -200,7 +200,11 @@ fn decide(h: &Here<'_>, from: &DeviceId, message: i64, decision: &str, choice: &
         s.answer(decision, choice, by, h.target.now).cloned()
     });
     let refusal = match done {
-        Ok(Ok(d)) => return Ok(d),
+        Ok(Ok(d)) => {
+            // A grouping proposal is the daemon's to apply (projects D17).
+            super::suggestions::apply_proposal(h.dir, &d, h.target.now);
+            return Ok(d);
+        }
         Err(e) => return Err(HostAnswer::refused("host_failed", format!("{}'s lists could not be read or written: {e}", h.name))),
         Ok(Err(r)) => r,
     };

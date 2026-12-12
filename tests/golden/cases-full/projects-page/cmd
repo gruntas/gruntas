@@ -1,0 +1,13 @@
+# PJ04 (the projects spec, D10, D19, R-PRJ-8, R-PRJ-16): `gruntas project
+# <p>`, one project whole: who can read it, its activity, each list with its
+# blocked tasks named (by their note, or what they wait on), and its open
+# decisions with the command that answers one. The project is named by D10:
+# an alias, the end of its origin's path; one that names nothing is an
+# error naming the close matches, never an empty page.
+@env XDG_RUNTIME_DIR={home}/run
+@fixture projects
+gruntas project gruntas --format human
+gruntas project trip1/gruntas --json --jq '.data | {alias, origin, readers, lists: (.lists | map({key, done, total, blocked, blockedTasks})), decisions}'
+gruntas project grunt --format human
+gruntas project nothing-like-it --format human
+gruntas project gruntas extra --format human

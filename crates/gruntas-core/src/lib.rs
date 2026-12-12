@@ -107,6 +107,7 @@ pub mod store;
 pub mod teammate;
 pub mod user_key;
 pub mod workspace_invite;
+pub mod workspace_key;
 
 /// A secret the caller holds for a moment — the kit's words — wiped on drop.
 pub use zeroize::Zeroizing;

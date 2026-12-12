@@ -219,10 +219,13 @@ impl Fleet for Registry {
         super::team::team(&a.api, &a.chain, &a.keys, a.device, home, cwd, false)
     }
 
+    fn project_cluster(&self, cwd: &Path) -> Option<super::placement::ProjectCluster> {
+        let dir = crate::daemon::dir(&gruntas_api::home::process_env).ok()?;
+        super::team::project_cluster(&dir, super::shared_lists::installed().as_deref(), cwd)
+    }
+
     fn repository(&self, cwd: &Path) -> Option<(String, String)> {
-        let out = gruntas_api::git::query(cwd).and_then(|mut c| c.args(["remote", "get-url", "origin"]).output()).ok().filter(|o| o.status.success())?;
-        let url = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        presence::normalise_origin(&url).map(|origin| (origin, url))
+        gruntas_client::project::remote_url(cwd)
     }
 
     fn open_store(&self, given: Option<&JobStore>) -> Result<JobStore, String> {

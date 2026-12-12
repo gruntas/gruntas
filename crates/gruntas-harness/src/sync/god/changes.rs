@@ -126,7 +126,7 @@ impl Watch {
             let reported = !summary.is_empty() && was.is_none_or(|w| w.1 != summary);
             if moved || reported {
                 at += jiff::SignedDuration::from_nanos(1);
-                log.changes.push(Change { session: t.id.clone(), at: at.to_string(), state: Some(state), summary: reported.then(|| summary.clone()), list: None });
+                log.changes.push(Change { session: t.id.clone(), at: at.to_string(), state: Some(state), summary: reported.then(|| summary.clone()), list: None, project: t.metadata.gruntas.project.as_ref().map(|p| p.value.clone()) });
                 changed = true;
             }
             if was != Some(&(state, summary.clone())) {
@@ -236,7 +236,7 @@ impl Log {
         let changed = !events.is_empty() || first || seen != was;
         for (session, list) in events {
             *at += jiff::SignedDuration::from_nanos(1);
-            self.changes.push(Change { session, at: at.to_string(), state: None, summary: None, list: Some(list) });
+            self.changes.push(Change { session, at: at.to_string(), state: None, summary: None, list: Some(list), project: None });
         }
         self.lists = Some(seen);
         changed
@@ -470,6 +470,22 @@ mod tests {
         assert_eq!(Log::load(d).changes.len(), 3);
         assert_eq!(since_in(d, "2026-11-24T10:00:00.000000002Z").changes.len(), 1);
         assert_eq!(since_in(d, &all.at).at, all.at);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// PJ05 (projects R-PRJ-16): a session's change carries the key its
+    /// Task files it under, so its project is told after it leaves the board.
+    #[test]
+    fn pj05_a_sessions_change_carries_its_project() {
+        let dir = std::env::temp_dir().join(format!("gruntas-pj05-changes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut filed = task("a", TaskState::Working, "");
+        filed.metadata.gruntas.project = Some(gruntas_client::status::Field::harness("github.com/acme/app".to_string()));
+        let mut w = Watch::default();
+        w.observe(&dir, &[filed, task("b", TaskState::Working, "")], at("2026-11-24T10:00:00Z"));
+        let projects: Vec<Option<String>> = since_in(&dir, "2026-11-24T00:00:00Z").changes.into_iter().map(|c| c.project).collect();
+        assert_eq!(projects, [Some("github.com/acme/app".to_string()), None]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

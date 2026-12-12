@@ -1,0 +1,35 @@
+$ gruntas project gruntas --format human
+stdout:
+gruntas  github.com/trip1/gruntas  only you
+Activity   ▁▁▁▁▁▁▁  last 7 days · no activity recorded
+  no agents working on it now
+Lists      docs            1/2 · 1 blocked: D2 — waiting on the shared key's review
+           release-train   2/5 · 1 blocked: PJ04 — waiting on PJ03
+Decisions  1 open: "Merge order for the train?" on release-train — gruntas decide <uuid_1> <option>
+Only this machine was read: sync isn't set up here — run gruntas to set it up
+exit: 0
+
+$ gruntas project trip1/gruntas --json --jq '.data | {alias, origin, readers, lists: (.lists | map({key, done, total, blocked, blockedTasks})), decisions}'
+stdout:
+{"alias":"gruntas","decisions":[{"id":"<uuid_1>","list":"release-train","question":"Merge order for the train?"}],"lists":[{"blocked":1,"blockedTasks":[{"id":"D2","title":"threat model","why":"waiting on the shared key's review"}],"done":1,"key":"docs","total":2},{"blocked":1,"blockedTasks":[{"id":"PJ04","title":"views","why":"waiting on PJ03"}],"done":2,"key":"release-train","total":5}],"origin":"github.com/trip1/gruntas","readers":"only you"}
+exit: 0
+
+$ gruntas project grunt --format human
+stderr:
+✗ No project "grunt". Did you mean: gruntas (github.com/trip1/gruntas)? All: gruntas projects.
+  Code: unknown_project
+exit: 1
+
+$ gruntas project nothing-like-it --format human
+stderr:
+✗ No project "nothing-like-it". All: gruntas projects.
+  Code: unknown_project
+exit: 1
+
+$ gruntas project gruntas extra --format human
+stderr:
+✗ `gruntas project` takes one project, and got `gruntas extra`.
+  E.g. gruntas project gruntas.
+  Code: unexpected_argument
+exit: 1
+

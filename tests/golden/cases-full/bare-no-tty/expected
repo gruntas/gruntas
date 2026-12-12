@@ -21,6 +21,8 @@ Accounts
   billing       Choose or manage the workspace's plan
 
 Work
+  projects      Every project, all your machines: agents, lists, decisions
+  project       One project whole: its agents, activity, lists and decisions
   sessions      List and read agent sessions on this machine
   machines      Your machines, and what each can take
   server        This machine as a server for your other machines
@@ -876,6 +878,12 @@ stdout:
           "usage": "Only sessions in this worktree, by path"
         },
         {
+          "name": "project",
+          "type": "string",
+          "default": "",
+          "usage": "Only this project's sessions, from every worktree of its repository: its name (gruntas), origin (github.com/trip1/gruntas), trailing path (trip1/gruntas), or . for the one you're in"
+        },
+        {
           "name": "limit",
           "type": "int",
           "default": "50",
@@ -1783,6 +1791,24 @@ stdout:
             }
           ],
           "hidden": false
+        },
+        {
+          "name": "use",
+          "usage": "gruntas workspace use --here [<workspace>]",
+          "summary": "This repo's workspace on this machine",
+          "args": [
+            {
+              "name": "--here",
+              "summary": "This repo, on this machine",
+              "required": true
+            },
+            {
+              "name": "workspace",
+              "summary": "The workspace; the key's when left out",
+              "required": false
+            }
+          ],
+          "hidden": false
         }
       ],
       "hidden": true
@@ -1922,6 +1948,281 @@ stdout:
       "hidden": true
     },
     {
+      "name": "project",
+      "usage": "gruntas project [<project>] [--all]",
+      "summary": "One project whole: its agents, activity, lists and decisions",
+      "args": [
+        {
+          "name": "project",
+          "summary": "Its alias, origin, local:<alias>, the end of its origin's path, or . for this repo's; inside a repo, its project when left out",
+          "required": false
+        }
+      ],
+      "flags": [
+        {
+          "name": "all",
+          "type": "bool",
+          "default": "false",
+          "usage": "Every project's overview, even inside a repo"
+        }
+      ],
+      "subcommands": [
+        {
+          "name": "remote",
+          "usage": "gruntas project remote <name>",
+          "summary": "Read this repo's project from this remote",
+          "args": [
+            {
+              "name": "name",
+              "summary": "One of this repo's remotes, e.g. upstream",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "alias",
+          "usage": "gruntas project alias <name>",
+          "summary": "Name this repo's project by this alias",
+          "args": [
+            {
+              "name": "name",
+              "summary": "a–z, 0–9, '.', '_' and '-', never local",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "name",
+          "usage": "gruntas project name \"<text>\"",
+          "summary": "Set this repo's project's display name",
+          "args": [
+            {
+              "name": "text",
+              "summary": "Any words, e.g. \"Gruntas CLI\"",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "activity",
+          "usage": "gruntas project activity [<project>] [--since <time>] [--all]",
+          "summary": "What its sessions, decisions and lists did lately",
+          "args": [
+            {
+              "name": "project",
+              "summary": "This repo's when left out",
+              "required": false
+            }
+          ],
+          "flags": [
+            {
+              "name": "since",
+              "type": "string",
+              "default": "",
+              "usage": "How far back: 30m, 12h, 1d or an RFC 3339 time (default 1d)"
+            },
+            {
+              "name": "all",
+              "type": "bool",
+              "default": "false",
+              "usage": "Every project's, even inside a repo"
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "add-repo",
+          "usage": "gruntas project add-repo <project>",
+          "summary": "Join this repo to another project",
+          "args": [
+            {
+              "name": "project",
+              "summary": "The project this repo joins: its alias or origin",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "remove-repo",
+          "usage": "gruntas project remove-repo [<origin>]",
+          "summary": "Split this repo, or one named, out of its project",
+          "args": [
+            {
+              "name": "origin",
+              "summary": "Another repo of this project to split out, e.g. a fork's upstream",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "ignore",
+          "usage": "gruntas project ignore <origin>",
+          "summary": "Never suggest that repo for this project again",
+          "args": [
+            {
+              "name": "origin",
+              "summary": "The repo a suggestion named, e.g. github.com/acme/api",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "set",
+          "usage": "gruntas project set cluster <cluster>|none",
+          "summary": "Set this repo's project's cluster",
+          "subcommands": [
+            {
+              "name": "cluster",
+              "usage": "gruntas project set cluster <cluster>|none",
+              "summary": "Place this repo's project's work on a cluster",
+              "args": [
+                {
+                  "name": "cluster",
+                  "summary": "A cluster, e.g. design or <workspace>/design, or none to detach it",
+                  "required": true
+                }
+              ],
+              "hidden": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "share",
+          "usage": "gruntas project share [<project>] [--yes]",
+          "summary": "Share it with your workspace, or ask an admin to",
+          "args": [
+            {
+              "name": "project",
+              "summary": "This repo's when left out, or its origin, e.g. github.com/acme/app",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "requests",
+          "usage": "gruntas project requests",
+          "summary": "Members' requests to share a project",
+          "hidden": false
+        },
+        {
+          "name": "approve",
+          "usage": "gruntas project approve <request>",
+          "summary": "Share what a member asked for",
+          "args": [
+            {
+              "name": "request",
+              "summary": "Its id, as gruntas project requests shows it",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "follow",
+          "usage": "gruntas project follow [<project>]",
+          "summary": "Follow a shared project here",
+          "args": [
+            {
+              "name": "project",
+              "summary": "This repo's when left out",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "mute",
+          "usage": "gruntas project mute [<project>]",
+          "summary": "Mute it here: it sorts last",
+          "args": [
+            {
+              "name": "project",
+              "summary": "This repo's when left out",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "publish",
+          "usage": "gruntas project publish on|off [<project>]",
+          "summary": "Publish this machine's work, or keep it",
+          "args": [
+            {
+              "name": "on|off",
+              "summary": "Publish this machine's work to the project's readers, or keep it personal",
+              "required": true
+            },
+            {
+              "name": "project",
+              "summary": "This repo's when left out",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "restrict",
+          "usage": "gruntas project restrict <cluster> [<project>]",
+          "summary": "Business: only a cluster's people read it",
+          "args": [
+            {
+              "name": "cluster",
+              "summary": "A named cluster, e.g. design",
+              "required": true
+            },
+            {
+              "name": "project",
+              "summary": "This repo's when left out",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "open",
+          "usage": "gruntas project open [<project>]",
+          "summary": "Open a restricted one to everyone again",
+          "args": [
+            {
+              "name": "project",
+              "summary": "This repo's when left out",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "leave",
+          "usage": "gruntas project leave [<project>]",
+          "summary": "Unfollow an open one, or stop reading a restricted one",
+          "args": [
+            {
+              "name": "project",
+              "summary": "This repo's when left out",
+              "required": false
+            }
+          ],
+          "hidden": false
+        }
+      ],
+      "hidden": false
+    },
+    {
+      "name": "projects",
+      "usage": "gruntas projects",
+      "summary": "Every project, all your machines: agents, lists, decisions",
+      "hidden": false
+    },
+    {
       "name": "instance",
       "summary": "One instance's settings",
       "subcommands": [
@@ -2005,13 +2306,21 @@ stdout:
     },
     {
       "name": "status",
-      "usage": "gruntas status [project]",
+      "usage": "gruntas status [project] [--all]",
       "summary": "Every agent on your machines, by project and machine",
       "args": [
         {
           "name": "project",
-          "summary": "Only this project, e.g. github.com/acme/app",
+          "summary": "Only this project, e.g. github.com/acme/app; inside a repo, its project when left out",
           "required": false
+        }
+      ],
+      "flags": [
+        {
+          "name": "all",
+          "type": "bool",
+          "default": "false",
+          "usage": "Every project, even inside a repo"
         }
       ],
       "hidden": false
@@ -2076,12 +2385,12 @@ stdout:
     },
     {
       "name": "lists",
-      "usage": "gruntas lists [project] [list] [page]",
+      "usage": "gruntas lists [project] [list] [page] [--all]",
       "summary": "Every machine's agent lists: progress and open decisions",
       "args": [
         {
           "name": "project",
-          "summary": "Only this project, e.g. github.com/acme/app, or - for every one",
+          "summary": "Only this project, e.g. github.com/acme/app; inside a repo, its project when left out or -",
           "required": false
         },
         {
@@ -2093,6 +2402,14 @@ stdout:
           "name": "page",
           "summary": "Where the last one said the rest starts",
           "required": false
+        }
+      ],
+      "flags": [
+        {
+          "name": "all",
+          "type": "bool",
+          "default": "false",
+          "usage": "Every project's lists, even inside a repo"
         }
       ],
       "hidden": true
@@ -2929,6 +3246,8 @@ Accounts
   billing       Choose or manage the workspace's plan
 
 Work
+  projects      Every project, all your machines: agents, lists, decisions
+  project       One project whole: its agents, activity, lists and decisions
   sessions      List and read agent sessions on this machine
   machines      Your machines, and what each can take
   server        This machine as a server for your other machines
@@ -2981,6 +3300,8 @@ tty:
   billing       Choose or manage the workspace's plan
 
 \e[1mWork\e[0m
+  projects      Every project, all your machines: agents, lists, decisions
+  project       One project whole: its agents, activity, lists and decisions
   sessions      List and read agent sessions on this machine
   machines      Your machines, and what each can take
   server        This machine as a server for your other machines
@@ -3836,6 +4157,12 @@ tty:
           "usage": "Only sessions in this worktree, by path"
         },
         {
+          "name": "project",
+          "type": "string",
+          "default": "",
+          "usage": "Only this project's sessions, from every worktree of its repository: its name (gruntas), origin (github.com/trip1/gruntas), trailing path (trip1/gruntas), or . for the one you're in"
+        },
+        {
           "name": "limit",
           "type": "int",
           "default": "50",
@@ -4743,6 +5070,24 @@ tty:
             }
           ],
           "hidden": false
+        },
+        {
+          "name": "use",
+          "usage": "gruntas workspace use --here [<workspace>]",
+          "summary": "This repo's workspace on this machine",
+          "args": [
+            {
+              "name": "--here",
+              "summary": "This repo, on this machine",
+              "required": true
+            },
+            {
+              "name": "workspace",
+              "summary": "The workspace; the key's when left out",
+              "required": false
+            }
+          ],
+          "hidden": false
         }
       ],
       "hidden": true
@@ -4882,6 +5227,281 @@ tty:
       "hidden": true
     },
     {
+      "name": "project",
+      "usage": "gruntas project [<project>] [--all]",
+      "summary": "One project whole: its agents, activity, lists and decisions",
+      "args": [
+        {
+          "name": "project",
+          "summary": "Its alias, origin, local:<alias>, the end of its origin's path, or . for this repo's; inside a repo, its project when left out",
+          "required": false
+        }
+      ],
+      "flags": [
+        {
+          "name": "all",
+          "type": "bool",
+          "default": "false",
+          "usage": "Every project's overview, even inside a repo"
+        }
+      ],
+      "subcommands": [
+        {
+          "name": "remote",
+          "usage": "gruntas project remote <name>",
+          "summary": "Read this repo's project from this remote",
+          "args": [
+            {
+              "name": "name",
+              "summary": "One of this repo's remotes, e.g. upstream",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "alias",
+          "usage": "gruntas project alias <name>",
+          "summary": "Name this repo's project by this alias",
+          "args": [
+            {
+              "name": "name",
+              "summary": "a–z, 0–9, '.', '_' and '-', never local",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "name",
+          "usage": "gruntas project name \"<text>\"",
+          "summary": "Set this repo's project's display name",
+          "args": [
+            {
+              "name": "text",
+              "summary": "Any words, e.g. \"Gruntas CLI\"",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "activity",
+          "usage": "gruntas project activity [<project>] [--since <time>] [--all]",
+          "summary": "What its sessions, decisions and lists did lately",
+          "args": [
+            {
+              "name": "project",
+              "summary": "This repo's when left out",
+              "required": false
+            }
+          ],
+          "flags": [
+            {
+              "name": "since",
+              "type": "string",
+              "default": "",
+              "usage": "How far back: 30m, 12h, 1d or an RFC 3339 time (default 1d)"
+            },
+            {
+              "name": "all",
+              "type": "bool",
+              "default": "false",
+              "usage": "Every project's, even inside a repo"
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "add-repo",
+          "usage": "gruntas project add-repo <project>",
+          "summary": "Join this repo to another project",
+          "args": [
+            {
+              "name": "project",
+              "summary": "The project this repo joins: its alias or origin",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "remove-repo",
+          "usage": "gruntas project remove-repo [<origin>]",
+          "summary": "Split this repo, or one named, out of its project",
+          "args": [
+            {
+              "name": "origin",
+              "summary": "Another repo of this project to split out, e.g. a fork's upstream",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "ignore",
+          "usage": "gruntas project ignore <origin>",
+          "summary": "Never suggest that repo for this project again",
+          "args": [
+            {
+              "name": "origin",
+              "summary": "The repo a suggestion named, e.g. github.com/acme/api",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "set",
+          "usage": "gruntas project set cluster <cluster>|none",
+          "summary": "Set this repo's project's cluster",
+          "subcommands": [
+            {
+              "name": "cluster",
+              "usage": "gruntas project set cluster <cluster>|none",
+              "summary": "Place this repo's project's work on a cluster",
+              "args": [
+                {
+                  "name": "cluster",
+                  "summary": "A cluster, e.g. design or <workspace>/design, or none to detach it",
+                  "required": true
+                }
+              ],
+              "hidden": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "share",
+          "usage": "gruntas project share [<project>] [--yes]",
+          "summary": "Share it with your workspace, or ask an admin to",
+          "args": [
+            {
+              "name": "project",
+              "summary": "This repo's when left out, or its origin, e.g. github.com/acme/app",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "requests",
+          "usage": "gruntas project requests",
+          "summary": "Members' requests to share a project",
+          "hidden": false
+        },
+        {
+          "name": "approve",
+          "usage": "gruntas project approve <request>",
+          "summary": "Share what a member asked for",
+          "args": [
+            {
+              "name": "request",
+              "summary": "Its id, as gruntas project requests shows it",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "follow",
+          "usage": "gruntas project follow [<project>]",
+          "summary": "Follow a shared project here",
+          "args": [
+            {
+              "name": "project",
+              "summary": "This repo's when left out",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "mute",
+          "usage": "gruntas project mute [<project>]",
+          "summary": "Mute it here: it sorts last",
+          "args": [
+            {
+              "name": "project",
+              "summary": "This repo's when left out",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "publish",
+          "usage": "gruntas project publish on|off [<project>]",
+          "summary": "Publish this machine's work, or keep it",
+          "args": [
+            {
+              "name": "on|off",
+              "summary": "Publish this machine's work to the project's readers, or keep it personal",
+              "required": true
+            },
+            {
+              "name": "project",
+              "summary": "This repo's when left out",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "restrict",
+          "usage": "gruntas project restrict <cluster> [<project>]",
+          "summary": "Business: only a cluster's people read it",
+          "args": [
+            {
+              "name": "cluster",
+              "summary": "A named cluster, e.g. design",
+              "required": true
+            },
+            {
+              "name": "project",
+              "summary": "This repo's when left out",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "open",
+          "usage": "gruntas project open [<project>]",
+          "summary": "Open a restricted one to everyone again",
+          "args": [
+            {
+              "name": "project",
+              "summary": "This repo's when left out",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "leave",
+          "usage": "gruntas project leave [<project>]",
+          "summary": "Unfollow an open one, or stop reading a restricted one",
+          "args": [
+            {
+              "name": "project",
+              "summary": "This repo's when left out",
+              "required": false
+            }
+          ],
+          "hidden": false
+        }
+      ],
+      "hidden": false
+    },
+    {
+      "name": "projects",
+      "usage": "gruntas projects",
+      "summary": "Every project, all your machines: agents, lists, decisions",
+      "hidden": false
+    },
+    {
       "name": "instance",
       "summary": "One instance's settings",
       "subcommands": [
@@ -4965,13 +5585,21 @@ tty:
     },
     {
       "name": "status",
-      "usage": "gruntas status [project]",
+      "usage": "gruntas status [project] [--all]",
       "summary": "Every agent on your machines, by project and machine",
       "args": [
         {
           "name": "project",
-          "summary": "Only this project, e.g. github.com/acme/app",
+          "summary": "Only this project, e.g. github.com/acme/app; inside a repo, its project when left out",
           "required": false
+        }
+      ],
+      "flags": [
+        {
+          "name": "all",
+          "type": "bool",
+          "default": "false",
+          "usage": "Every project, even inside a repo"
         }
       ],
       "hidden": false
@@ -5036,12 +5664,12 @@ tty:
     },
     {
       "name": "lists",
-      "usage": "gruntas lists [project] [list] [page]",
+      "usage": "gruntas lists [project] [list] [page] [--all]",
       "summary": "Every machine's agent lists: progress and open decisions",
       "args": [
         {
           "name": "project",
-          "summary": "Only this project, e.g. github.com/acme/app, or - for every one",
+          "summary": "Only this project, e.g. github.com/acme/app; inside a repo, its project when left out or -",
           "required": false
         },
         {
@@ -5053,6 +5681,14 @@ tty:
           "name": "page",
           "summary": "Where the last one said the rest starts",
           "required": false
+        }
+      ],
+      "flags": [
+        {
+          "name": "all",
+          "type": "bool",
+          "default": "false",
+          "usage": "Every project's lists, even inside a repo"
         }
       ],
       "hidden": true

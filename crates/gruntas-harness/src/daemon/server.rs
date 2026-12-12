@@ -322,6 +322,9 @@ pub(super) struct State {
     /// Telegram spec, D12): withdrawn at their next activity, which says
     /// the prompt was answered in the session's own dialog.
     holding: std::collections::HashSet<String>,
+    /// The directories and pull requests each session was seen touch,
+    /// looked at once each for a sibling repository (projects D15).
+    signed: HashMap<String, HashSet<String>>,
 }
 
 /// How often the daemon looks for harnesses gone, git context due and
@@ -511,6 +514,7 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<Option<Handover>, 
         moving: HashMap::new(),
         handed: HashMap::new(),
         holding: std::collections::HashSet::new(),
+        signed: HashMap::new(),
         working: 0,
         started: Instant::now(),
         opts,
@@ -738,8 +742,12 @@ async fn sweep(state: Shared) {
         let reads = state.borrow_mut().sweep();
         for (id, cwd) in reads {
             let state = state.clone();
+            let registration = state.borrow().registry.get(&id).cloned();
             tokio::task::spawn_local(async move {
-                let git = tokio::task::spawn_blocking(move || super::tasks::git(&cwd)).await;
+                // Its project resolved again beside its git context (projects
+                // D13): the cache reads git only when a file it came from
+                // changed, so a remote set mid-session is seen here.
+                let read = tokio::task::spawn_blocking(move || (super::tasks::git(&cwd), registration.map(|r| super::registry::project_of(&r).key()), gruntas_client::project::package::label(&cwd))).await;
                 let mut s = state.borrow_mut();
                 if s.stopping {
                     return;
@@ -747,8 +755,17 @@ async fn sweep(state: Shared) {
                 if let Some(c) = s.git.get_mut(&id) {
                     c.running = false;
                 }
+                let Ok((git, project, package)) = read else { return };
+                if s.tasks.set_package(&id, package) {
+                    s.tasks_changed = true;
+                }
+                if let Some(project) = project
+                    && s.tasks.set_project(&id, project)
+                {
+                    s.tasks_changed = true;
+                }
                 // A read git could not finish leaves the last one standing.
-                if let Ok(Some(git)) = git
+                if let Some(git) = git
                     && s.tasks.set_git(&id, git)
                 {
                     s.tasks_changed = true;
@@ -1263,14 +1280,22 @@ const ANSWER_POLL: Duration = Duration::from_millis(250);
 async fn lists_call(state: Shared, client: u64, cmd_id: u64, call: gruntas_client::lists::LocalCall) {
     use gruntas_client::lists::{LocalCall, Refusal};
     use super::lists::{Caller, Store};
-    let (dir, sessions, project) = {
+    let (dir, sessions, resolution) = {
         let s = state.borrow();
         let session = match &call {
             LocalCall::Ask { session, .. } | LocalCall::Decisions { session, .. } | LocalCall::Resolve { session, .. } => session,
         };
-        let project = s.registry.get(session).and_then(|r| r.repository.as_deref()).and_then(gruntas_client::presence::normalise_origin);
+        let resolution = s.registry.get(session).map(|r| (super::registry::project_of(r), r.clone()));
         let sessions = s.sessions_dir.clone().or_else(|| crate::log::sessions_dir(&|k| std::env::var(k).unwrap_or_default()).ok());
-        (s.opts.socket.parent().unwrap_or(Path::new("/")).to_path_buf(), sessions, project)
+        (s.opts.socket.parent().unwrap_or(Path::new("/")).to_path_buf(), sessions, resolution)
+    };
+    let project = resolution.as_ref().and_then(|(r, _)| r.key());
+    // A repository gaining an origin brings its local lists with it (projects
+    // D6); one whose remote can't be chosen asks nothing until it is (D4).
+    let adopts = resolution.as_ref().and_then(|(r, reg)| super::registry::adopts(reg, r));
+    let unresolved = match &resolution {
+        Some((r @ gruntas_client::project::Resolution::Unresolved(_), _)) => r.refusal(),
+        _ => None,
     };
     // The caller as the daemon knows it (D3): the session that started it
     // is its start record's, never the call's word.
@@ -1300,9 +1325,17 @@ async fn lists_call(state: Shared, client: u64, cmd_id: u64, call: gruntas_clien
             LocalCall::Decisions { .. } => Store::read(&dir, now).map_err(failed).and_then(|mut s| super::lists::local(&mut s, &call, &caller, project.as_deref(), now, gruntas_store::new_id)),
             // Asking and resolving change the list record: through the
             // store when there is one (central state D4).
+            _ if unresolved.is_some() => Err(Refusal::Invalid(unresolved.unwrap_or_default())),
             _ => {
+                super::lists::refuse_shared(&call, project.as_deref())?;
                 let shared = crate::sync::shared_lists::installed();
-                crate::sync::shared_lists::update(&dir, now, shared.as_deref(), project.as_deref(), |s, _| super::lists::local(s, &call, &caller, project.as_deref(), now, gruntas_store::new_id)).unwrap_or_else(|e| Err(failed(e)))
+                crate::sync::shared_lists::update(&dir, now, shared.as_deref(), project.as_deref(), |s, _| {
+                    if let (Some(from), Some(to)) = (&adopts, &project) {
+                        s.adopt_local(from, to);
+                    }
+                    super::lists::local(s, &call, &caller, project.as_deref(), now, gruntas_store::new_id)
+                })
+                .unwrap_or_else(|e| Err(failed(e)))
             }
         }
     })
@@ -1326,8 +1359,12 @@ fn list_activity(state: &Shared, id: u64, cmd_id: u64, activity: Activity) {
             let Some(c) = s.clients.get(&id) else { return };
             let held = (c.pending.clone(), c.settled.clone());
             held.0.set(held.0.get() + 1);
+            // The session's project reconciled with its record first (a
+            // rename, a fallback alias: projects D7, D8, D11), but in a
+            // teammate's task's repository.
+            let reconciles = super::tasks::activity_session(&activity).and_then(|session| s.registry.get(session)).filter(|r| r.cwd.as_deref().is_none_or(|c| !crate::worktree::in_apart(Path::new(c)))).map(super::registry::project_of);
             drop(s);
-            tokio::task::spawn_local(list_change(state.clone(), id, cmd_id, dir, activity, who, held));
+            tokio::task::spawn_local(list_change(state.clone(), id, cmd_id, dir, (activity, reconciles), who, held));
         }
         Err(r) => {
             let error = Some(error_info(&EngineError::new(r.code(), r.to_string())));
@@ -1339,9 +1376,12 @@ fn list_activity(state: &Shared, id: u64, cmd_id: u64, activity: Activity) {
 /// A session's list change (`Activity::List` or `ListTask`) by `who`, made
 /// off the daemon's thread (`lists::take`: it may read and write the
 /// store), answered on `client`.
-async fn list_change(state: Shared, client: u64, cmd_id: u64, dir: PathBuf, activity: Activity, who: super::lists::Asker, (pending, settled): (Rc<std::cell::Cell<u32>>, Rc<Notify>)) {
+async fn list_change(state: Shared, client: u64, cmd_id: u64, dir: PathBuf, (activity, reconciles): (Activity, Option<gruntas_client::project::Resolution>), who: super::lists::Asker, (pending, settled): (Rc<std::cell::Cell<u32>>, Rc<Notify>)) {
     let done = tokio::task::spawn_blocking(move || {
         let shared = crate::sync::shared_lists::installed();
+        if let Some(r) = reconciles {
+            crate::sync::projects::reconcile(&dir, shared.as_deref(), r);
+        }
         super::lists::take(&dir, &activity, &who, shared.as_deref(), jiff::Timestamp::now())
     })
     .await
@@ -1700,11 +1740,11 @@ impl State {
         let dir = self.opts.socket.parent().unwrap_or(Path::new("/")).to_path_buf();
         let now = jiff::Timestamp::now();
         if let Activity::PermissionRequest { session_id, tool_name: Some(tool), tool_input } = a {
-            let (attendance, repository) = self.registry.get(session_id).map(|r| (r.attendance, r.repository.clone()))?;
+            let (attendance, project) = self.registry.get(session_id).map(|r| (r.attendance, super::registry::project_of(r).key()))?;
             let sessions = self.sessions_dir.clone().or_else(|| crate::log::sessions_dir(&|k| std::env::var(k).unwrap_or_default()).ok())?;
             let input = tool_input.clone().unwrap_or(serde_json::Value::Null);
             // blocking: a small file, as a list's change is.
-            return match super::held::open(&dir, &sessions, session_id, tool, &input, attendance, repository.as_deref(), now) {
+            return match super::held::open(&dir, &sessions, session_id, tool, &input, attendance, project.as_deref(), now) {
                 Ok(Some(id)) => {
                     self.holding.insert(session_id.clone());
                     Some(id)
@@ -1717,7 +1757,7 @@ impl State {
             };
         }
         let (session, prompt) = match a {
-            Activity::ToolEnd { session_id, prompt: Some(p) } | Activity::HeavyEnd { session_id, prompt: Some(p), .. } => (session_id, Some(p.as_str())),
+            Activity::ToolEnd { session_id, prompt: Some(p), .. } | Activity::HeavyEnd { session_id, prompt: Some(p), .. } => (session_id, Some(p.as_str())),
             Activity::TurnEnd { session_id } | Activity::Deregister { session_id } => (session_id, None),
             _ => return None,
         };
@@ -1801,6 +1841,7 @@ impl State {
                 }
             });
         }
+        self.sign(a);
         let applied = self.registry.apply(a);
         let now = super::tasks::now();
         if self.tasks.apply(a, &now) {
@@ -1829,6 +1870,47 @@ impl State {
             self.registry_changed();
         }
         self.stop_finished();
+    }
+
+    /// A session's sign that a second repository is its project's sibling
+    /// (projects D15): a tool call's directory outside its own, or a pull
+    /// request it reported. Each looked at once a session, off the thread.
+    fn sign(&mut self, a: &Activity) {
+        /// The most a session's signs are looked at: past it, no more.
+        const MOST_SIGNS: usize = 64;
+        /// The most sessions whose signs are kept, and looks under way at
+        /// once: past them a sign waits for the session's next call.
+        const MOST_SESSIONS: usize = 256;
+        const AT_ONCE: usize = 2;
+        static UNDER_WAY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let (session, touched, pr) = match a {
+            Activity::ToolEnd { session_id, dir: Some(d), .. } => (session_id, Some(d.clone()), None),
+            Activity::Report { session_id, report, .. } if report.pr.is_some() => (session_id, None, report.pr.clone()),
+            Activity::Deregister { session_id } => {
+                self.signed.remove(session_id);
+                return;
+            }
+            _ => return,
+        };
+        let Some(home) = self.registry.get(session).and_then(|r| r.cwd.clone()).filter(|h| Path::new(h).is_absolute()) else { return };
+        // Under its own directory: its own repository.
+        if touched.as_deref().is_some_and(|d| !Path::new(d).is_absolute() || Path::new(d).starts_with(&home)) {
+            return;
+        }
+        let key = touched.clone().or_else(|| pr.clone()).unwrap_or_default();
+        if self.signed.get(session).is_some_and(|seen| seen.len() >= MOST_SIGNS || seen.contains(&key)) || (!self.signed.contains_key(session) && self.signed.len() >= MOST_SESSIONS) {
+            return;
+        }
+        let Some(dir) = self.opts.socket.parent().map(Path::to_path_buf) else { return };
+        if UNDER_WAY.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= AT_ONCE {
+            UNDER_WAY.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            return;
+        }
+        self.signed.entry(session.clone()).or_default().insert(key);
+        tokio::task::spawn_blocking(move || {
+            crate::sync::suggestions::sign(&dir, &home, touched.as_deref(), pr.as_deref(), jiff::Timestamp::now());
+            UNDER_WAY.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        });
     }
 
     /// The launched background sessions that are done stopped, off the
@@ -1861,6 +1943,7 @@ impl State {
         self.stop_finished();
         let registry = &self.registry;
         self.git.retain(|id, _| registry.get(id).is_some());
+        self.signed.retain(|id, _| registry.get(id).is_some());
         let mut reads = Vec::new();
         for (id, c) in &mut self.git {
             if !c.due || c.running || c.last.is_some_and(|at| at.elapsed() < GIT_EVERY) {

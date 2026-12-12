@@ -364,6 +364,13 @@
               "type": "null"
             }
           ]
+        },
+        "project": {
+          "description": "A session's change: the key its session's project is filed under\n(an origin, `local:<id>`), as its Task said when it was logged, so a\nproject's feed is read after the session has left its board\n(projects R-PRJ-16). Absent from an older daemon's.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -842,6 +849,13 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "group": {
+          "description": "For an agent's grouping proposal (the projects spec's D17, kind\n`grouping`): the origin of the repository that joins the list's\nproject when a person answers yes (its first option). Only a person\nanswers it (`Refusal::PersonOnly`), and gruntas's daemon, never the\nagent, applies it.",
+          "type": [
+            "string",
+            "null"
           ]
         },
         "resolvedAt": {

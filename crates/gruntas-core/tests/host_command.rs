@@ -448,7 +448,7 @@ fn ga01_an_answer_too_big_goes_in_the_answer_record() {
     let c = chain(&w);
     let small = [
         HostAnswer::Delivered { session: GOD_SESSION.into() },
-        HostAnswer::Changes(ChangesSince { since: "2026-11-24T10:00:00Z".into(), at: "2026-11-24T10:05:00Z".into(), changes: vec![Change { session: GOD_SESSION.into(), at: "2026-11-24T10:01:00Z".into(), state: Some(gruntas_core::status::TaskState::Completed), summary: Some("PR opened".into()), list: None }] }),
+        HostAnswer::Changes(ChangesSince { since: "2026-11-24T10:00:00Z".into(), at: "2026-11-24T10:05:00Z".into(), changes: vec![Change { session: GOD_SESSION.into(), at: "2026-11-24T10:01:00Z".into(), state: Some(gruntas_core::status::TaskState::Completed), summary: Some("PR opened".into()), list: None, project: None }] }),
         HostAnswer::refused(host_command::refusal::NOTHING_RUNNING, "nothing is running"),
     ];
     for answer in small {
@@ -508,6 +508,7 @@ fn a_decision() -> gruntas_core::lists::Decision {
         state: DecisionState::Answered,
         answer: Some(Answer { choice: Choice::Option("b".into()), by: Answerer { role: None, user: "usr_1".into(), device: "00".repeat(16), kind: OriginKind::Person, session: None, via: Some("chat".into()) }, at: "2026-11-28T10:05:00Z".into(), replaced: None }),
         permission: None,
+        group: None,
         resolved_at: None,
         asked_again: None,
     }
@@ -524,7 +525,7 @@ fn ld01_the_lists_and_decide_commands_open_on_the_other_side() {
     let via = gruntas_core::protocol::Origin { via: Some("chat".into()), ..agent() };
     let commands = [
         HostCommand::Lists(ListsQuery::default()),
-        HostCommand::Lists(ListsQuery { project: Some("github.com/acme/app".into()), key: Some("integration/lists".into()), page: Some("tasks:50".into()) }),
+        HostCommand::Lists(ListsQuery { project: Some("github.com/acme/app".into()), key: Some("integration/lists".into()), page: Some("tasks:50".into()), also: Vec::new() }),
         HostCommand::Decide(DecideRequest { decision: DECISION.into(), choice: Choice::Option("b".into()), origin: agent(), approval: None }),
         HostCommand::Decide(DecideRequest { decision: DECISION.into(), choice: Choice::Text("both, json first".into()), origin: via.clone(), approval: None }),
     ];
@@ -555,8 +556,8 @@ fn ld01_lists_and_decide_are_held_to_their_shapes() {
         HostCommand::Lists(ListsQuery { project: Some("p\u{1b}".into()), ..ListsQuery::default() }),
         HostCommand::Lists(ListsQuery { key: Some("a\u{200b}b".into()), ..ListsQuery::default() }),
         HostCommand::Lists(ListsQuery { key: Some("ab ".into()), ..ListsQuery::default() }),
-        HostCommand::Lists(ListsQuery { project: Some("p".into()), key: Some("k".repeat(121)), page: None }),
-        HostCommand::Lists(ListsQuery { project: Some("p".into()), key: Some("k".into()), page: Some(String::new()) }),
+        HostCommand::Lists(ListsQuery { project: Some("p".into()), key: Some("k".repeat(121)), page: None, also: Vec::new() }),
+        HostCommand::Lists(ListsQuery { project: Some("p".into()), key: Some("k".into()), page: Some(String::new()), also: Vec::new() }),
         decide("../d", Choice::Option("a".into()), agent()),
         decide(DECISION, Choice::Option("g".into()), agent()),
         decide(DECISION, Choice::Text(" ".into()), agent()),
@@ -627,6 +628,7 @@ fn ld01_older_peers_decode_the_new_optional_fields() {
         state: None,
         summary: None,
         list: Some(ListChange { event: ListEvent::DecisionOpened, project: "github.com/acme/app".into(), key: "integration/lists".into(), title: "Lists".into(), decision: Some(DECISION.into()) }),
+        project: Some("github.com/acme/app".into()),
     };
     let older: OlderChange = serde_json::from_value(serde_json::to_value(&change).unwrap()).unwrap();
     assert_eq!((older.session.as_str(), older.summary), (GOD_SESSION, None));

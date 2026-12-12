@@ -105,11 +105,11 @@ fn kt01_a_payload_missing_its_session_or_tool_call_is_an_error_not_a_guess() {
 
 #[test]
 fn kt01_session_start_registers_and_session_end_deregisters() {
-    let ctx = Context { harness_pid: Some(7), config_home: Some("/home/user/.claude".into()), repository: Some("git@github.com:o/r.git".into()), attendance: Some(Attendance::Attended), heavy: gruntas_harness::builds::BuildsConfig::default().heavy_list() };
+    let ctx = Context { harness_pid: Some(7), config_home: Some("/home/user/.claude".into()), attendance: Some(Attendance::Attended), heavy: gruntas_harness::builds::BuildsConfig::default().heavy_list() };
     let c = PluginHarness::Claude;
     assert_eq!(
         hook::to_activity(c, &normalised(c, "SessionStart"), &ctx),
-        Some(Activity::Register(Registration { session_id: CLAUDE.into(), harness: c, harness_pid: Some(7), config_home: Some("/home/user/.claude".into()), cwd: Some("/home/user/repo".into()), repository: Some("git@github.com:o/r.git".into()), transcript_path: claude_session().transcript_path, attendance: Some(Attendance::Attended) }))
+        Some(Activity::Register(Registration { session_id: CLAUDE.into(), harness: c, harness_pid: Some(7), config_home: Some("/home/user/.claude".into()), cwd: Some("/home/user/repo".into()), repository: None, transcript_path: claude_session().transcript_path, attendance: Some(Attendance::Attended) }))
     );
     assert_eq!(hook::to_activity(PluginHarness::Codex, &normalised(PluginHarness::Codex, "SessionEnd"), &ctx), Some(Activity::Deregister { session_id: CODEX.into() }));
     // A tool call off the heavy list (`echo hi`) is plain activity as it
@@ -120,8 +120,8 @@ fn kt01_session_start_registers_and_session_end_deregisters() {
     let ended = normalised(c, "PostToolUse");
     let HookEvent::ToolEnd { tool_name, input, .. } = &ended else { panic!("{ended:?}") };
     let prompt = gruntas_client::permission::call_key(CLAUDE, tool_name, input);
-    assert_eq!(hook::to_activity(c, &ended, &ctx), Some(Activity::ToolEnd { session_id: CLAUDE.into(), prompt: Some(prompt) }));
-    assert_eq!(hook::to_activity(PluginHarness::Codex, &ended, &ctx), Some(Activity::ToolEnd { session_id: CLAUDE.into(), prompt: None }));
+    assert_eq!(hook::to_activity(c, &ended, &ctx), Some(Activity::ToolEnd { session_id: CLAUDE.into(), prompt: Some(prompt), dir: Some("/home/user/repo".into()) }));
+    assert_eq!(hook::to_activity(PluginHarness::Codex, &ended, &ctx), Some(Activity::ToolEnd { session_id: CLAUDE.into(), prompt: None, dir: Some("/home/user/repo".into()) }));
 }
 
 /// SL03: the report tool's own call is the report, not work to report.
@@ -134,7 +134,7 @@ fn sl03_the_report_tools_own_call_is_not_unreported_work() {
     }
     for name in ["mcp__other__not_gruntas_report_x", "mcp__other__my_gruntas_report"] {
         let ev = HookEvent::ToolEnd { session: claude_session(), tool_call_id: "t".into(), tool_name: name.into(), input: serde_json::json!({}) };
-        assert!(matches!(hook::to_activity(c, &ev, &Context::default()), Some(Activity::ToolEnd { session_id, prompt: Some(_) }) if session_id == CLAUDE), "{name}");
+        assert!(matches!(hook::to_activity(c, &ev, &Context::default()), Some(Activity::ToolEnd { session_id, prompt: Some(_), .. }) if session_id == CLAUDE), "{name}");
     }
     let mut active: serde_json::Value = serde_json::from_slice(&std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hooks/claude/Stop.json")).unwrap()).unwrap();
     active["stop_hook_active"] = true.into();

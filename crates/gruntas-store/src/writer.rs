@@ -299,18 +299,35 @@ fn add(total: &mut IngestResult, r: &IngestResult) {
     total.events += r.events;
 }
 
+/// The common git directory of the worktree at `path` (projects R-PRJ-6),
+/// read from files only — the store runs no git — or '' outside git, for a
+/// path that is not a directory on this disk (`cursor:<slug>`), or one gone.
+pub fn common_dir_of(path: &str) -> String {
+    let p = std::path::Path::new(path);
+    if !p.is_absolute() {
+        return String::new();
+    }
+    gruntas_api::git::common_dir(p).map(|d| d.display().to_string()).unwrap_or_default()
+}
+
+/// The worktree row at `wt.path`, made or updated, with its common git
+/// directory read again; one no longer readable keeps the one it had.
 fn upsert_worktree(tx: &Connection, now: i64, wt: &Worktree) -> Result<(String, bool), StoreError> {
+    let common = common_dir_of(&wt.path);
     let found: Option<String> =
         tx.query_row("SELECT id FROM worktree WHERE path = ?", [&wt.path], |r| r.get(0)).optional().map_err(e("find worktree"))?;
     if let Some(id) = found {
-        tx.execute("UPDATE worktree SET vcs = ?, name = ?, time_updated = ? WHERE id = ?", params![wt.vcs, wt.name, now, id])
-            .map_err(e("update worktree"))?;
+        tx.execute(
+            "UPDATE worktree SET vcs = ?, name = ?, time_updated = ?, common_dir = CASE WHEN ?4 = '' THEN common_dir ELSE ?4 END WHERE id = ?5",
+            params![wt.vcs, wt.name, now, common, id],
+        )
+        .map_err(e("update worktree"))?;
         return Ok((id, false));
     }
     let id = clock::new_id();
     tx.execute(
-        "INSERT INTO worktree (id, path, vcs, name, time_created, time_updated) VALUES (?, ?, ?, ?, ?, ?)",
-        params![id, wt.path, wt.vcs, wt.name, now, now],
+        "INSERT INTO worktree (id, path, vcs, name, time_created, time_updated, common_dir) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        params![id, wt.path, wt.vcs, wt.name, now, now, common],
     )
     .map_err(e("insert worktree"))?;
     Ok((id, true))

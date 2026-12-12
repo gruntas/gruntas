@@ -490,6 +490,7 @@ mod native {
                 resolved_at: None,
                 asked_again: None,
                 permission: None,
+                group: None,
             }
         }
 

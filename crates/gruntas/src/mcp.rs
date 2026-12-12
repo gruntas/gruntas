@@ -21,10 +21,16 @@ use std::path::{Path, PathBuf};
 /// The god agent's tools (D1, D2).
 #[cfg(all(feature = "harness", unix))]
 mod god;
+#[cfg(all(feature = "harness", unix))]
+pub(crate) use god::{of_project, told_changes};
 
 /// Lists and decisions' tools (lists-and-decisions spec, D12).
 #[cfg(all(feature = "harness", unix))]
 pub(crate) mod lists;
+
+/// gruntas_projects (the projects spec, D19).
+#[cfg(all(feature = "harness", unix))]
+mod projects;
 
 const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const MAX_LINE: usize = 4 << 20;
@@ -293,7 +299,7 @@ impl Server<'_> {
             "gruntas_report" => report(self.env, &self.version, &args),
             other => {
                 #[cfg(all(feature = "harness", unix))]
-                let god = god::call(other, &args).or_else(|| lists::call(other, &args, self.env, &self.version));
+                let god = god::call(other, &args).or_else(|| lists::call(other, &args, self.env, &self.version)).or_else(|| projects::call(other, &args, self.env));
                 #[cfg(not(all(feature = "harness", unix)))]
                 let god: Option<Outcome> = None;
                 match god {
@@ -878,15 +884,17 @@ mod delegation {
             f => fail("task_failed", f.to_string()),
         })?;
         // Whose machine it ran on (R-CLU-21): "you", or the teammate's name.
-        let owner = placer.owner(&h);
+        let placed = placer.whose(&h);
+        let owner = placed.as_ref().map(|(o, _)| o.clone());
         let whose = owner.as_deref().unwrap_or("you");
         // A teammate's machine new to the person's 30-day set (R-CLU-23).
         let notice = placer.notice(&h).map(|n| format!("\n{}", n.chars().filter(|c| !c.is_control()).collect::<String>())).unwrap_or_default();
         match progress {
             Progress::Done(o) => {
                 let mut text = gruntas_harness::sync::placement::told(&o);
-                if let Some(o) = &owner {
-                    text.push_str(&format!("\n{} is {o}'s machine, shared with you.", o.chars().filter(|c| !c.is_control()).collect::<String>()));
+                if let Some((teammate, cluster)) = &placed {
+                    let clean = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>();
+                    text.push_str(&format!("\n{} is {}'s machine, in {}, shared with you.", clean(&o.machine), clean(teammate), clean(cluster)));
                 }
                 text.push_str(&notice);
                 let u = o.usage;
@@ -1246,6 +1254,14 @@ pub use session::{enclosing_session, enclosing_sessions};
 #[cfg(all(feature = "harness", unix))]
 use session::{registered, report, session_info, this_session};
 
+/// The directory the calling session runs in, by its registration: what
+/// gruntas_lists and gruntas_projects default their project to (projects
+/// D18). None for a client no session registered.
+#[cfg(all(feature = "harness", unix))]
+fn caller_dir(env: &dyn Fn(&str) -> String) -> Option<PathBuf> {
+    this_session(env)?.cwd.map(PathBuf::from)
+}
+
 fn tool_schemas() -> Value {
     let slug = "Artifact slug, e.g. art_9f3c2e1a7b04d6c8e5f1a2b3 — or any link carrying it, like https://gruntas.com/a/art_9f3c2e1a7b04d6c8e5f1a2b3.";
     #[cfg_attr(not(all(feature = "harness", unix)), allow(unused_mut))]
@@ -1349,6 +1365,7 @@ fn tool_schemas() -> Value {
         list.extend(delegation_schemas());
         list.extend(god::schemas());
         list.extend(lists::schemas());
+        list.extend(projects::schemas());
     }
     tools
 }
@@ -1400,6 +1417,35 @@ fn delegation_schemas() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PJ07 (the projects spec's D17, R-PRJ-14): agents read projects
+    /// (gruntas_projects) and may propose a grouping as a decision
+    /// (gruntas_ask's `group`), and no tool groups repos into a project,
+    /// shares one or changes who can read one. gruntas_invite, the Clusters
+    /// spec's, puts a person on the workspace's people list, and so among an
+    /// open project's readers: only an admin's attended session can, the
+    /// person typing its code; it is named here so a tool like it is a
+    /// choice made in review, never an accident.
+    #[test]
+    fn pj07_no_mcp_tool_groups_shares_or_changes_readers() {
+        let tools = tool_schemas();
+        let tools = tools.as_array().unwrap();
+        let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+        for n in names.iter().filter(|n| **n != "gruntas_invite") {
+            let words: Vec<&str> = n.split('_').collect();
+            for verb in ["repo", "repos", "group", "grouping", "share", "restrict", "reader", "readers", "member", "members", "people", "follow", "mute", "publish", "open", "leave", "approve"] {
+                assert!(!words.contains(&verb), "{n} looks like it changes a project's repos or readers");
+            }
+        }
+        #[cfg(all(feature = "harness", unix))]
+        {
+            let projects = tools.iter().find(|t| t["name"] == "gruntas_projects").expect("gruntas_projects");
+            let args: Vec<&String> = projects["inputSchema"]["properties"].as_object().unwrap().keys().collect();
+            assert!(args.iter().all(|a| ["project", "all"].contains(&a.as_str())), "gruntas_projects only reads: a project and whether all of them, never a repo or a reader");
+            let ask = tools.iter().find(|t| t["name"] == "gruntas_ask").expect("gruntas_ask");
+            assert!(ask["inputSchema"]["properties"]["group"]["description"].as_str().unwrap().contains("you never group them yourself"));
+        }
+    }
 
     #[test]
     fn credential_names_are_caught_wherever_they_sit() {
@@ -1530,7 +1576,7 @@ mod tests {
         let listed: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
         let mut names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         names.sort_unstable();
-        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_history", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_collect", "gruntas_machines", "gruntas_clusters", "gruntas_invite", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve"];
+        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_history", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_collect", "gruntas_machines", "gruntas_clusters", "gruntas_invite", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve", "gruntas_projects"];
         want.sort_unstable();
         assert_eq!(names, want);
     }

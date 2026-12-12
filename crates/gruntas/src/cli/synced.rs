@@ -406,12 +406,10 @@ fn capacity_line(a: &gruntas_client::presence::Announcement) -> String {
 }
 
 /// The repository of the current directory, as the other machines name it
-/// (the normalised origin) and as this clone has it: none outside a clone,
-/// and for one whose origin is a local path.
+/// (its project's canonical origin, the resolver's) and as this clone has
+/// its remote: none outside a clone, and for a local or unresolved one.
 fn repository_here() -> Option<(String, String)> {
-    let out = gruntas_api::git::query(std::path::Path::new(".")).ok()?.args(["remote", "get-url", "origin"]).output().ok().filter(|o| o.status.success())?;
-    let url = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    Some((gruntas_client::presence::normalise_origin(&url)?, url))
+    gruntas_client::project::remote_url(std::path::Path::new("."))
 }
 
 /// The lines under an announced host: online or when it was last seen,
@@ -651,6 +649,34 @@ pub(crate) fn shared_lists(ctx: &mut Ctx) -> Result<gruntas_harness::sync::share
 pub(super) fn install_store_lists(ctx: &Ctx) {
     let f = ctx.f.clone();
     gruntas_harness::sync::shared_lists::install(Box::new(move || super::host::own_ctx(&f, shared_lists).map_err(|e| e.fix())));
+    // A shared project's lists and status lines go to its own store (the
+    // projects spec, D28): opened when first needed, and kept a while.
+    #[cfg(unix)]
+    {
+        let f = ctx.f.clone();
+        gruntas_harness::sync::project_share::install(Box::new(move || super::host::own_ctx(&f, project_opener).map_err(|e| e.fix())));
+    }
+}
+
+/// How this process opens its person's shared projects when it sees a
+/// repository renamed, with the default flags, for a command that writes
+/// to none (`install_store_lists` not called): a shared project's rename
+/// is asked about, never taken as a personal one (D8).
+#[cfg(unix)]
+pub(crate) fn install_project_scopes() {
+    gruntas_harness::sync::project_share::install_for_renames(Box::new(|| super::host::own_ctx(&super::flags::Flags::default(), project_opener).map_err(|e| e.fix())));
+}
+
+/// What this process opens its person's shared projects with: its keys,
+/// its key's workspace, and its handle on the person's own lists.
+#[cfg(unix)]
+fn project_opener(ctx: &mut Ctx) -> Result<(gruntas_harness::sync::project_share::Opener, Arc<gruntas_harness::sync::shared_lists::Shared>), Error> {
+    let personal = Arc::new(shared_lists(ctx)?);
+    let h = super::people::held(ctx, "shared projects")?;
+    let device_key = keystore(ctx)?.device().map_err(|e| fail("keys_unreadable", e))?.ok_or_else(|| fail("not_set_up", "this machine has no sync keys"))?;
+    let lists = gruntas_harness::daemon::dir(ctx.io.env).ok();
+    let o = gruntas_harness::sync::project_share::Opener { lists, api: h.client, chain: h.chain, keys: h.keys, epoch: h.epoch, device: h.device, device_key, signing: h.signing, user: h.user, home: h.home, workspace: h.workspace, workspace_name: h.workspace_name };
+    Ok((o, personal))
 }
 
 /// This machine's handle on the store's lists, for a reader outside the

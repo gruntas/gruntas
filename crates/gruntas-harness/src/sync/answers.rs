@@ -41,6 +41,28 @@ use gruntas_client::store::Kind;
 use std::path::Path;
 
 use super::shared_lists::{Held, Shared};
+use std::sync::Arc;
+
+/// The handles on the shared projects this process writes to
+/// (`project_share::scopes`): a list there is the person's too, in the
+/// project's store (projects D28), and its answers are in the person's.
+pub fn projects() -> Vec<Arc<Shared>> {
+    super::project_share::scopes().iter().map(|s| s.lists.clone()).collect()
+}
+
+/// Every list of this person's the store holds: in their own store, and
+/// their own in each shared project's (`projects`, another reader's being
+/// theirs to answer).
+fn held_lists(shared: &Shared, projects: &[Arc<Shared>]) -> Result<Vec<Held>, String> {
+    let mut out = shared.lists(None)?;
+    for p in projects {
+        match p.lists(None) {
+            Ok(more) => out.extend(more.into_iter().filter(|h| p.own(h))),
+            Err(why) => eprintln!("gruntas: a shared project's lists could not be read ({why})"),
+        }
+    }
+    Ok(out)
+}
 
 /// An answer about to be sent: the decision, the choice, and who gives it.
 /// The most refusals of one decision's answers a list record keeps.
@@ -92,7 +114,12 @@ impl Status {
 
 /// The decision `decision` in the store, with the list record holding it.
 pub fn find(shared: &Shared, decision: &str) -> Result<Option<(Held, Decision)>, String> {
-    Ok(shared.lists(None)?.into_iter().find_map(|h| {
+    find_in(shared, &projects(), decision)
+}
+
+/// `find`, in the person's store and the shared projects' `projects`.
+pub fn find_in(shared: &Shared, projects: &[Arc<Shared>], decision: &str) -> Result<Option<(Held, Decision)>, String> {
+    Ok(held_lists(shared, projects)?.into_iter().find_map(|h| {
         let d = h.record.decisions.iter().find(|d| d.id == decision)?.clone();
         Some((h, d))
     }))
@@ -104,7 +131,13 @@ pub fn find(shared: &Shared, decision: &str) -> Result<Option<(Held, Decision)>,
 /// the decision, it was applied or withdrawn already, or the choice is not
 /// one it takes. Err when the store is not reached.
 pub fn send(shared: &Shared, a: &Answering, approver: Option<&SigningKey>, now: jiff::Timestamp) -> Result<Result<Status, Refusal>, String> {
-    let Some((held, d)) = find(shared, &a.decision)? else { return Ok(Err(Refusal::UnknownDecision(lists::clean(&a.decision)))) };
+    send_in(shared, &projects(), a, approver, now)
+}
+
+/// `send`, the decision found in the person's store or a shared project's
+/// (`projects`): the intent goes to the person's own store either way.
+pub fn send_in(shared: &Shared, projects: &[Arc<Shared>], a: &Answering, approver: Option<&SigningKey>, now: jiff::Timestamp) -> Result<Result<Status, Refusal>, String> {
+    let Some((held, d)) = find_in(shared, projects, &a.decision)? else { return Ok(Err(Refusal::UnknownDecision(lists::clean(&a.decision)))) };
     if let Some(r) = closed(&d, a.origin.kind) {
         return Ok(Err(r));
     }
@@ -137,7 +170,7 @@ pub fn send(shared: &Shared, a: &Answering, approver: Option<&SigningKey>, now: 
     };
     let (id, sealed) = intent::seal_intent(&intent, approver, shared.ids(), &shared.writer()).map_err(|r| r.to_string())?;
     shared.put_once(Kind::Answer, &id, &sealed.bytes)?;
-    Ok(status(shared, &answer, now)?.ok_or_else(|| Refusal::UnknownDecision(lists::clean(&a.decision))))
+    Ok(status_in(shared, projects, &answer, now)?.ok_or_else(|| Refusal::UnknownDecision(lists::clean(&a.decision))))
 }
 
 /// The refusal an answer to `d` meets before it is sent: applied (or
@@ -156,7 +189,8 @@ fn closed(d: &Decision, kind: OriginKind) -> Option<Refusal> {
 /// holder has not ruled on it or applied it. Err when the store is not
 /// reached.
 pub fn retract(shared: &Shared, answer: &str, now: jiff::Timestamp) -> Result<Result<Status, Refusal>, String> {
-    let Some((held, intent, signer)) = intent_of(shared, answer)? else { return Ok(Err(Refusal::Invalid(format!("no answer {} in the store", lists::clean(answer))))) };
+    let projects = projects();
+    let Some((held, intent, signer)) = intent_of(shared, &projects, answer)? else { return Ok(Err(Refusal::Invalid(format!("no answer {} in the store", lists::clean(answer))))) };
     if signer != shared.device() {
         return Ok(Err(Refusal::NotPermitted { why: "an answer is retracted only by the device that sent it".into() }));
     }
@@ -166,12 +200,12 @@ pub fn retract(shared: &Shared, answer: &str, now: jiff::Timestamp) -> Result<Re
     }
     let (id, sealed) = intent::seal_retraction(answer, &intent.decision, &now.to_string(), shared.ids(), &shared.writer()).map_err(|r| r.to_string())?;
     shared.put_once(Kind::Retraction, &id, &sealed.bytes)?;
-    Ok(status(shared, answer, now)?.ok_or_else(|| Refusal::Invalid("the retracted answer is no longer in the store".into())))
+    Ok(status_in(shared, &projects, answer, now)?.ok_or_else(|| Refusal::Invalid("the retracted answer is no longer in the store".into())))
 }
 
 /// The intent `answer` in the store, with its list record and its signer.
-fn intent_of(shared: &Shared, answer: &str) -> Result<Option<(Held, AnswerIntent, DeviceId)>, String> {
-    for held in shared.lists(None)? {
+fn intent_of(shared: &Shared, projects: &[Arc<Shared>], answer: &str) -> Result<Option<(Held, AnswerIntent, DeviceId)>, String> {
+    for held in held_lists(shared, projects)? {
         for a in shared.answers(&held.id)? {
             if let Answer::Intent { intent, .. } = a.what
                 && intent.answer == answer
@@ -189,7 +223,12 @@ fn intent_of(shared: &Shared, answer: &str) -> Result<Option<(Held, AnswerIntent
 /// approved answer as a person's until the holder's ruling says otherwise,
 /// and takes no key on that account.
 pub fn status(shared: &Shared, answer: &str, now: jiff::Timestamp) -> Result<Option<Status>, String> {
-    let Some((held, intent, _)) = intent_of(shared, answer)? else { return Ok(None) };
+    status_in(shared, &projects(), answer, now)
+}
+
+/// `status`, the list read in the person's store or a shared project's.
+pub fn status_in(shared: &Shared, projects: &[Arc<Shared>], answer: &str, now: jiff::Timestamp) -> Result<Option<Status>, String> {
+    let Some((held, intent, _)) = intent_of(shared, projects, answer)? else { return Ok(None) };
     let Some(d) = held.record.decisions.iter().find(|d| d.id == intent.decision).cloned() else { return Ok(None) };
     let host = shared.host_of(&held.record.list.holder.session, now)?;
     let holder = host.map_or(held.signer, |(d, _)| d);
@@ -278,19 +317,46 @@ pub struct Holder<'a> {
 /// Ruling): rulings written, then what stands applied. The decisions
 /// applied, by id.
 pub fn rule(h: &Holder<'_>, shared: &Shared, now: jiff::Timestamp) -> Result<Vec<String>, String> {
-    let held = shared.lists(None)?;
-    let mut projects: Vec<String> = held.iter().filter(|held| held.record.decisions.iter().any(|d| d.state == DecisionState::Open)).map(|held| held.record.list.project.clone()).collect();
-    projects.sort();
-    projects.dedup();
+    rule_in(h, shared, &projects(), now)
+}
+
+/// `rule`, over the person's own store and their lists in each shared
+/// project's (`scoped`, projects D28): a list there is ruled on through
+/// its project's handle, its answers read from the person's store.
+pub fn rule_in(h: &Holder<'_>, shared: &Shared, scoped: &[Arc<Shared>], now: jiff::Timestamp) -> Result<Vec<String>, String> {
+    let open = |held: &Held| held.record.decisions.iter().any(|d| d.state == DecisionState::Open);
+    let mut held = shared.lists(None)?;
+    // Each project with an open decision, with the handle its lists are
+    // written through: the person's own (None), or a shared project's.
+    let mut projects: Vec<(String, Option<Arc<Shared>>)> = held.iter().filter(|l| open(l)).map(|l| (l.record.list.project.clone(), None)).collect();
+    projects.sort_by(|a, b| a.0.cmp(&b.0));
+    projects.dedup_by(|a, b| a.0 == b.0);
+    for p in scoped {
+        let mine: Vec<Held> = match p.lists(None) {
+            Ok(all) => all.into_iter().filter(|l| p.own(l)).collect(),
+            Err(why) => {
+                eprintln!("gruntas: a shared project's lists could not be read ({why})");
+                continue;
+            }
+        };
+        let mut names: Vec<String> = mine.iter().filter(|l| open(l)).map(|l| l.record.list.project.clone()).collect();
+        names.sort();
+        names.dedup();
+        projects.extend(names.into_iter().map(|n| (n, Some(p.clone()))));
+        held.extend(mine);
+    }
     // A config that does not read pins nothing, and proves nothing either
     // way: no approval is refused on it.
     let pins = super::remote::pins_read(h.sessions);
     let (mut applied, mut failed) = (Vec::new(), Vec::new());
-    'projects: for project in projects {
+    'projects: for (project, handle) in projects {
         // Rulings, then the feed read again before applying (D13).
         for apply in [false, true] {
             let mut done = Vec::new();
-            let changed = super::shared_lists::update(h.dir, now, Some(shared), Some(&project), |s, round| {
+            // A list in the person's own store is ruled on there, its
+            // project shared or not (one kept personal, `FOREIGN`).
+            let scope = |_: &str| handle.clone();
+            let changed = super::shared_lists::update_in(h.dir, now, Some(shared), Some(&project), scope, |s, round| {
                 done.clear();
                 // A ruling or an apply that does not reach the store is not
                 // kept here either: the next pass tries again.
@@ -335,6 +401,12 @@ pub fn rule(h: &Holder<'_>, shared: &Shared, now: jiff::Timestamp) -> Result<Vec
             }
             // Told only once the store took it.
             for (holder, d, origin) in done {
+                // A grouping proposal a person said yes to is the daemon's to
+                // apply (projects D17), never the agent's.
+                if super::suggestions::apply_proposal(h.dir, &d, now) {
+                    applied.push(d.id);
+                    continue;
+                }
                 super::lists::nudge(h.dir, h.sessions, &holder, &d, &origin);
                 applied.push(d.id);
             }

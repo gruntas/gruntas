@@ -16,7 +16,7 @@
 //! hook reminds it of.
 
 use crate::protocol::{Activity, PluginHarness, Registration};
-use gruntas_client::presence::normalise_origin;
+use gruntas_client::project::{self, Resolution};
 use gruntas_client::status::{self, Field, Health, Message, MessageMetadata, Provenance, Report, Task, TaskMetadata, TaskState, TaskStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -239,7 +239,7 @@ impl Registry {
                     PluginHarness::Codex => "codex".into(),
                     PluginHarness::Pi => "pi".into(),
                 }));
-                g.project = r.repository.as_deref().and_then(normalise_origin).map(Field::harness);
+                g.project = project_of(r).key().map(Field::harness);
                 t
             })
             .collect()
@@ -332,6 +332,44 @@ pub fn alive(pid: u32) -> bool {
     }
     // SAFETY: signal 0 sends nothing; it only asks whether the process exists.
     unsafe { libc::kill(pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
+}
+
+/// The project a registered session works in (projects D2, D13): its
+/// working directory resolved, through the daemon's cache, so a remote
+/// changed mid-session is seen at the next read. A teammate's task's
+/// repository is read files only, and written nothing: git is never run
+/// there as its owner. A
+/// registration with no directory in a repository, from a hook of before
+/// the resolver that named its origin remote, is filed under that origin.
+pub fn project_of(r: &Registration) -> Resolution {
+    let answer = match r.cwd.as_deref().map(Path::new) {
+        // Where its repository is told by the location, never by the task's
+        // own `.git` file, which it could point at one of the person's.
+        Some(cwd) if crate::worktree::in_apart(cwd) => match crate::worktree::apart_of(cwd) {
+            Some(a) => project::Resolver::default().resolve_common(&a.common),
+            None => Resolution::NotARepo,
+        },
+        Some(cwd) => project::cached(cwd),
+        None => Resolution::NotARepo,
+    };
+    match answer {
+        Resolution::NotARepo => match r.repository.as_deref().and_then(project::canonicalise) {
+            Some(origin) => Resolution::Project(project::Project { alias: project::default_alias(&origin), id_origin: origin.clone(), origin, remote: "origin".into(), common_dir: std::path::PathBuf::new() }),
+            None => Resolution::NotARepo,
+        },
+        a => a,
+    }
+}
+
+/// The local project whose lists the session's project adopts as its
+/// repository gained an origin (projects D6): none in a teammate's task's
+/// repository, whose files are not the person's word.
+pub fn adopts(r: &Registration, resolution: &Resolution) -> Option<String> {
+    let cwd = Path::new(r.cwd.as_deref()?);
+    if crate::worktree::in_apart(cwd) {
+        return None;
+    }
+    resolution.project().and_then(|p| project::former_local(&p.common_dir))
 }
 
 #[cfg(test)]
@@ -489,18 +527,18 @@ mod tests {
     #[test]
     fn sl03_work_is_due_until_reported_or_reminded_and_goes_with_its_session() {
         let mut r = Registry::default();
-        assert!(!r.apply(&Activity::ToolEnd { session_id: "a".into(), prompt: None }), "not registered");
+        assert!(!r.apply(&Activity::ToolEnd { session_id: "a".into(), prompt: None, dir: None }), "not registered");
         r.apply(&Activity::Register(reg("a", None)));
         assert!(!r.report_due("a"));
-        assert!(r.apply(&Activity::ToolEnd { session_id: "a".into(), prompt: None }));
-        assert!(!r.apply(&Activity::ToolEnd { session_id: "a".into(), prompt: None }), "already due");
+        assert!(r.apply(&Activity::ToolEnd { session_id: "a".into(), prompt: None, dir: None }));
+        assert!(!r.apply(&Activity::ToolEnd { session_id: "a".into(), prompt: None, dir: None }), "already due");
         assert!(r.report_due("a"));
         r.report("a", "done", &report(None), jiff::Timestamp::now());
         assert!(!r.report_due("a"), "reported");
-        r.apply(&Activity::ToolEnd { session_id: "a".into(), prompt: None });
+        r.apply(&Activity::ToolEnd { session_id: "a".into(), prompt: None, dir: None });
         assert!(r.apply(&Activity::TurnEnd { session_id: "a".into() }));
         assert!(!r.report_due("a"), "reminded once");
-        r.apply(&Activity::ToolEnd { session_id: "a".into(), prompt: None });
+        r.apply(&Activity::ToolEnd { session_id: "a".into(), prompt: None, dir: None });
         r.apply(&Activity::Deregister { session_id: "a".into() });
         assert!(!r.report_due("a") && r.task("a").is_none(), "gone with its session");
         // And with a harness that went.

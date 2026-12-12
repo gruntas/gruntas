@@ -66,12 +66,18 @@ impl std::fmt::Display for Refused {
     }
 }
 
-fn refused(code: &'static str, message: impl Into<String>) -> Refused {
+pub(crate) fn refused(code: &'static str, message: impl Into<String>) -> Refused {
     Refused { code, message: message.into() }
 }
 
 fn api(e: gruntas_api::Error) -> Refused {
-    refused("registry", super::announce::words(&e))
+    // A share past Free's one (`project_share`), by the registry's code.
+    let code = match e.code() {
+        c if c == gruntas_api::projects::NEED_PRO => "need_pro",
+        c if c == gruntas_api::projects::NEED_BUSINESS => "need_business",
+        _ => "registry",
+    };
+    refused(code, super::announce::words(&e))
 }
 
 fn list(e: people_list::Refusal) -> Refused {
@@ -86,6 +92,8 @@ fn failed() -> Refused {
 }
 
 /// A workspace's list as this device reads it.
+// A list is read once per command; boxing it buys nothing here.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
     /// The registry holds no list for it yet.
@@ -331,7 +339,7 @@ pub fn open(me: &Me, ws: &str, role: &str, now: u64) -> Result<State, Refused> {
 }
 
 /// `change` signed by this device onto `l`, posted and pinned.
-fn append(me: &Me, l: &PeopleList, change: Change, now: u64) -> Result<PeopleList, Refused> {
+pub(crate) fn append(me: &Me, l: &PeopleList, change: Change, now: u64) -> Result<PeopleList, Refused> {
     append_all(me, l, vec![change], now)
 }
 
@@ -353,7 +361,7 @@ fn append_all(me: &Me, l: &PeopleList, changes: Vec<Change>, now: u64) -> Result
     Ok(next)
 }
 
-fn pinned(me: &Me, ws: &str) -> Result<PeopleList, Refused> {
+pub(crate) fn pinned(me: &Me, ws: &str) -> Result<PeopleList, Refused> {
     match read(me, ws)? {
         State::Pinned(l) => Ok(l),
         State::NoList => Err(refused("no_people_list", "this workspace has no people list yet — an owner's or admin's machine starts it when it opens the workspace")),

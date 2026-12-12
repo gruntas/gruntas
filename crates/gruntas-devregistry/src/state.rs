@@ -1,7 +1,7 @@
 //! The central state store (central state spec, D1, D9, D20; R-CST-1,
 //! R-CST-2, R-CST-5), standing in for the registry's (gruntas/cloud
 //! `registry/`): a person's sealed records — session, list, answer,
-//! retraction, head, change-log segment and machine_added — keyed by HMAC id, their bytes
+//! retraction, head, change-log segment, machine_added, project and ledger — keyed by HMAC id, their bytes
 //! never opened. Beside the bytes it keeps D9's envelope and nothing else:
 //! the id, the kind, the device that signed the write, the version, its own
 //! sequence and time, and a push hint. A write names the version it
@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 /// those written once and never removed: a machine's announcement, held
 /// under an id the client derives from the added device, which the
 /// registry cannot check (gruntas/cloud's `state_record.rb`).
-const KINDS: [&str; 7] = ["session", "list", "answer", "retraction", "head", "changes", "machine_added"];
+const KINDS: [&str; 9] = ["session", "list", "answer", "retraction", "head", "changes", "machine_added", "project", "ledger"];
 const WRITE_ONCE: [&str; 3] = ["answer", "retraction", "machine_added"];
 const KEPT: [&str; 1] = ["machine_added"];
 /// What a browser (the inbox) may not write.
@@ -209,6 +209,12 @@ fn envelope(id: &str, r: &Record, sealed: bool) -> Json {
 /// kind_mismatch`); an answer or retraction id is written once, tombstone
 /// or not (`409 record_written`).
 pub fn put(app: &App, req: &mut Req, id: &str, device: &str) -> Resp {
+    put_in(app, req, id, device, None)
+}
+
+/// `put`, into the store `at` names (a shared project's, `projects.rs`)
+/// rather than the caller's person's.
+pub fn put_in(app: &App, req: &mut Req, id: &str, device: &str, at: Option<&str>) -> Resp {
     let mut run = || -> Result<Resp, Resp> {
         let id = id_of(id)?;
         let given = record_of(req)?;
@@ -237,7 +243,7 @@ pub fn put(app: &App, req: &mut Req, id: &str, device: &str) -> Resp {
         let now = s.now();
         burst(&mut s.sync, &caller(req), "state_records", now)?;
         let recorded = s.sync.state_recorded;
-        let store = s.sync.state.entry(person(req)).or_default();
+        let store = s.sync.state.entry(at.map_or_else(|| person(req), str::to_owned)).or_default();
         if recorded && store.hostile.history.is_none() {
             store.hostile.history = Some(HashMap::new());
         }
@@ -277,6 +283,11 @@ pub fn put(app: &App, req: &mut Req, id: &str, device: &str) -> Resp {
 /// rather than undoing the removal; `404 no_record` for none, or one
 /// already removed.
 pub fn remove(app: &App, req: &mut Req, id: &str, device: &str) -> Resp {
+    remove_in(app, req, id, device, None)
+}
+
+/// `remove`, from the store `at` names.
+pub fn remove_in(app: &App, req: &mut Req, id: &str, device: &str, at: Option<&str>) -> Resp {
     let mut run = || -> Result<Resp, Resp> {
         let id = id_of(id)?;
         let given = record_of(req)?;
@@ -284,7 +295,7 @@ pub fn remove(app: &App, req: &mut Req, id: &str, device: &str) -> Resp {
         let mut s = app.lock();
         let now = s.now();
         burst(&mut s.sync, &caller(req), "state_records", now)?;
-        let store = s.sync.state.entry(person(req)).or_default();
+        let store = s.sync.state.entry(at.map_or_else(|| person(req), str::to_owned)).or_default();
         let r = store.records.get(&id).filter(|r| !r.removed).cloned().ok_or_else(|| error(404, "no_record", "there is no such record", None))?;
         if KEPT.contains(&r.kind.as_str()) {
             return Err(error(409, "record_written", &format!("a {} is never removed", r.kind), None));
@@ -330,6 +341,11 @@ fn wait_of(req: &Req) -> Result<Duration, Resp> {
 /// device is revoked or removed meanwhile is refused when it wakes
 /// (revocation and removal wake it).
 pub fn feed(app: &App, req: &Req, device: &str) -> Resp {
+    feed_in(app, req, device, None)
+}
+
+/// `feed`, of the store `at` names, which carries no host commands.
+pub fn feed_in(app: &App, req: &Req, device: &str, at: Option<&str>) -> Resp {
     let run = || -> Result<Resp, Resp> {
         let since = match req.query_get("since") {
             s if s.is_empty() => 0,
@@ -345,13 +361,14 @@ pub fn feed(app: &App, req: &Req, device: &str) -> Resp {
             }
             let now = s.now();
             let empty = Store::default();
-            let store = s.sync.state.get(&who).unwrap_or(&empty);
+            let key = at.map_or_else(|| who.clone(), str::to_owned);
+            let store = s.sync.state.get(&key).unwrap_or(&empty);
             if since > store.head() {
                 return Err(invalid("since", &format!("is past this feed's last sequence ({}); start again from 0", store.head())));
             }
             // Records and commands, one sequence: (seq, bytes, the JSON).
             let records = store.records.iter().filter(|(_, r)| r.seq > since && !(since == 0 && r.removed) && !store.hostile.hides(r)).map(|(id, r)| (r.seq, r.sealed.len(), Item::Record(id, r)));
-            let commands = crate::commands::after(&s.sync, device, since, now).map(|(id, c)| (c.seq, c.sealed.len(), Item::Command(id, c)));
+            let commands = crate::commands::after(&s.sync, device, since, now).filter(|_| at.is_none()).map(|(id, c)| (c.seq, c.sealed.len(), Item::Command(id, c)));
             let mut after: Vec<(u64, usize, Item)> = records.chain(commands).collect();
             let left = deadline.saturating_duration_since(Instant::now());
             if after.is_empty() && since > 0 && !left.is_zero() {

@@ -570,6 +570,7 @@ pub fn catalog(version: &str) -> Catalog {
                 flags: vec![
                     flag("harness", STRING, "Only sessions from this harness, e.g. claude"),
                     flag("worktree", STRING, "Only sessions in this worktree, by path"),
+                    flag("project", STRING, "Only this project's sessions, from every worktree of its repository: its name (gruntas), origin (github.com/trip1/gruntas), trailing path (trip1/gruntas), or . for the one you're in"),
                     with_default(flag("limit", INT, "List at most this many sessions (default 50)"), "50"),
                     flag("all", BOOL, "List every session, ignoring --limit"),
                 ],
@@ -670,6 +671,7 @@ pub fn catalog(version: &str) -> Catalog {
                 args: vec![arg("person", "Their name as `gruntas workspace people` shows it, or their user id", true), arg("on|off", "Make them an admin, or not", true)],
                 ..cmd("admin", "gruntas workspace admin <person> on|off", "Make or unmake an admin (the owner)")
             },
+            Command { args: vec![arg("--here", "This repo, on this machine", true), arg("workspace", "The workspace; the key's when left out", false)], ..cmd("use", "gruntas workspace use --here [<workspace>]", "This repo's workspace on this machine") },
         ],
         ..cmd("workspace", "", "Who's on your workspace's people list, and joining it")
     });
@@ -679,6 +681,10 @@ pub fn catalog(version: &str) -> Catalog {
     c.commands.push(cmd("budget", "gruntas budget", "What teammates spent on this machine's shared keys"));
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(cluster_command());
+    #[cfg(all(feature = "harness", unix))]
+    c.commands.push(project_command());
+    #[cfg(all(feature = "harness", unix))]
+    c.commands.push(cmd("projects", "gruntas projects", "Every project, all your machines: agents, lists, decisions"));
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(Command {
         subcommands: vec![Command {
@@ -693,8 +699,9 @@ pub fn catalog(version: &str) -> Catalog {
     c.commands.push(cmd("t3", "gruntas t3", "Write T3 Code a launcher per Claude Code and Codex account"));
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(Command {
-        args: vec![arg("project", "Only this project, e.g. github.com/acme/app", false)],
-        ..cmd("status", "gruntas status [project]", "Every agent on your machines, by project and machine")
+        args: vec![arg("project", "Only this project, e.g. github.com/acme/app; inside a repo, its project when left out", false)],
+        flags: vec![flag("all", BOOL, "Every project, even inside a repo")],
+        ..cmd("status", "gruntas status [project] [--all]", "Every agent on your machines, by project and machine")
     });
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(Command {
@@ -716,8 +723,9 @@ pub fn catalog(version: &str) -> Catalog {
     });
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(Command {
-        args: vec![arg("project", "Only this project, e.g. github.com/acme/app, or - for every one", false), arg("list", "One list's tasks, by its key", false), arg("page", "Where the last one said the rest starts", false)],
-        ..cmd("lists", "gruntas lists [project] [list] [page]", "Every machine's agent lists: progress and open decisions")
+        args: vec![arg("project", "Only this project, e.g. github.com/acme/app; inside a repo, its project when left out or -", false), arg("list", "One list's tasks, by its key", false), arg("page", "Where the last one said the rest starts", false)],
+        flags: vec![flag("all", BOOL, "Every project's lists, even inside a repo")],
+        ..cmd("lists", "gruntas lists [project] [list] [page] [--all]", "Every machine's agent lists: progress and open decisions")
     });
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(assistant_command());
@@ -1135,6 +1143,43 @@ fn cluster_command() -> Command {
             Command { args: vec![cluster(), person()], ..cmd("remove-person", "gruntas cluster remove-person <cluster> <person>", "Business: take a person out of a named cluster") },
         ],
         ..cmd("cluster", "", "Share this machine with your team's clusters")
+    }
+}
+
+/// `gruntas project` (the projects spec): the project this repository is
+/// part of. One subcommand per verb.
+#[cfg(all(feature = "harness", unix))]
+fn project_command() -> Command {
+    Command {
+        subcommands: vec![
+            Command { args: vec![arg("name", "One of this repo's remotes, e.g. upstream", true)], ..cmd("remote", "gruntas project remote <name>", "Read this repo's project from this remote") },
+            Command { args: vec![arg("name", "a–z, 0–9, '.', '_' and '-', never local", true)], ..cmd("alias", "gruntas project alias <name>", "Name this repo's project by this alias") },
+            Command { args: vec![arg("text", "Any words, e.g. \"Gruntas CLI\"", true)], ..cmd("name", "gruntas project name \"<text>\"", "Set this repo's project's display name") },
+            Command {
+                args: vec![arg("project", "This repo's when left out", false)],
+                flags: vec![flag("since", STRING, "How far back: 30m, 12h, 1d or an RFC 3339 time (default 1d)"), flag("all", BOOL, "Every project's, even inside a repo")],
+                ..cmd("activity", "gruntas project activity [<project>] [--since <time>] [--all]", "What its sessions, decisions and lists did lately")
+            },
+            Command { args: vec![arg("project", "The project this repo joins: its alias or origin", true)], ..cmd("add-repo", "gruntas project add-repo <project>", "Join this repo to another project") },
+            Command { args: vec![arg("origin", "Another repo of this project to split out, e.g. a fork's upstream", false)], ..cmd("remove-repo", "gruntas project remove-repo [<origin>]", "Split this repo, or one named, out of its project") },
+            Command { args: vec![arg("origin", "The repo a suggestion named, e.g. github.com/acme/api", true)], ..cmd("ignore", "gruntas project ignore <origin>", "Never suggest that repo for this project again") },
+            Command {
+                subcommands: vec![Command { args: vec![arg("cluster", "A cluster, e.g. design or <workspace>/design, or none to detach it", true)], ..cmd("cluster", "gruntas project set cluster <cluster>|none", "Place this repo's project's work on a cluster") }],
+                ..cmd("set", "gruntas project set cluster <cluster>|none", "Set this repo's project's cluster")
+            },
+            Command { args: vec![arg("project", "This repo's when left out, or its origin, e.g. github.com/acme/app", false)], ..cmd("share", "gruntas project share [<project>] [--yes]", "Share it with your workspace, or ask an admin to") },
+            cmd("requests", "gruntas project requests", "Members' requests to share a project"),
+            Command { args: vec![arg("request", "Its id, as gruntas project requests shows it", true)], ..cmd("approve", "gruntas project approve <request>", "Share what a member asked for") },
+            Command { args: vec![arg("project", "This repo's when left out", false)], ..cmd("follow", "gruntas project follow [<project>]", "Follow a shared project here") },
+            Command { args: vec![arg("project", "This repo's when left out", false)], ..cmd("mute", "gruntas project mute [<project>]", "Mute it here: it sorts last") },
+            Command { args: vec![arg("on|off", "Publish this machine's work to the project's readers, or keep it personal", true), arg("project", "This repo's when left out", false)], ..cmd("publish", "gruntas project publish on|off [<project>]", "Publish this machine's work, or keep it") },
+            Command { args: vec![arg("cluster", "A named cluster, e.g. design", true), arg("project", "This repo's when left out", false)], ..cmd("restrict", "gruntas project restrict <cluster> [<project>]", "Business: only a cluster's people read it") },
+            Command { args: vec![arg("project", "This repo's when left out", false)], ..cmd("open", "gruntas project open [<project>]", "Open a restricted one to everyone again") },
+            Command { args: vec![arg("project", "This repo's when left out", false)], ..cmd("leave", "gruntas project leave [<project>]", "Unfollow an open one, or stop reading a restricted one") },
+        ],
+        args: vec![arg("project", "Its alias, origin, local:<alias>, the end of its origin's path, or . for this repo's; inside a repo, its project when left out", false)],
+        flags: vec![flag("all", BOOL, "Every project's overview, even inside a repo")],
+        ..cmd("project", "gruntas project [<project>] [--all]", "One project whole: its agents, activity, lists and decisions")
     }
 }
 
@@ -1704,6 +1749,10 @@ pub const GROUPS: &[(&str, &[&str])] = &[
     (
         "Work",
         &[
+            #[cfg(all(feature = "harness", unix))]
+            "projects",
+            #[cfg(all(feature = "harness", unix))]
+            "project",
             #[cfg(feature = "sessions")]
             "sessions",
             #[cfg(all(feature = "harness", unix))]
@@ -1901,11 +1950,11 @@ mod tests {
             .filter(|n| !ALL_ONLY.contains(n))
             .collect();
         let want: &[&str] = if cfg!(feature = "harness") {
-            &["connect", "disconnect", "login", "whoami", "billing", "sessions", "machines", "server", "worktrees", "mcp", "trust", "push", "status", "doctor", "upgrade", "config"]
+            &["connect", "disconnect", "login", "whoami", "billing", "projects", "project", "sessions", "machines", "server", "worktrees", "mcp", "trust", "push", "status", "doctor", "upgrade", "config"]
         } else {
             &["login", "whoami", "billing", "sessions", "push", "doctor", "upgrade", "config"]
         };
-        let want: Vec<&str> = want.iter().copied().filter(|n| cfg!(unix) || !["machines", "server", "status"].contains(n)).filter(|n| cfg!(feature = "sessions") || *n != "sessions").collect();
+        let want: Vec<&str> = want.iter().copied().filter(|n| cfg!(unix) || !["projects", "project", "machines", "server", "status"].contains(n)).filter(|n| cfg!(feature = "sessions") || *n != "sessions").collect();
         assert_eq!(shown, want);
         // The catalog says the same: every other command is hidden.
         // (A build without `sessions` still names `sessions` and `pricing`.)

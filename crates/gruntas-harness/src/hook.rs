@@ -15,9 +15,12 @@
 //! the hook is done well inside the 2 seconds it is allowed.
 //!
 //! `SessionStart` registers the session with what the hook can find beside
-//! the payload (D4): the harness's process, the working directory's origin
-//! remote, and whether a person is at it; it starts the daemon when none
-//! runs. `SessionEnd` hands its deregistration to a detached copy of
+//! the payload (D4): the harness's process and whether a person is at it;
+//! the daemon resolves its working directory to its project (the projects
+//! spec's D13). It starts the daemon when none runs. A repository whose
+//! project can't be told (several remotes, none origin; a worktree whose
+//! main checkout is gone) still runs, with a visible warning naming the fix,
+//! read from its files alone. `SessionEnd` hands its deregistration to a detached copy of
 //! itself and returns at once (`background`).
 //!
 //! Every tool call's end (`PostToolUse`) tells the daemon the session did
@@ -140,8 +143,6 @@ pub struct Context {
     pub harness_pid: Option<u32>,
     /// The account's config home.
     pub config_home: Option<String>,
-    /// The working directory's origin remote.
-    pub repository: Option<String>,
     pub attendance: Option<Attendance>,
     /// The commands that count toward the busy build slots
     /// (`builds.heavy`); read for a tool call only.
@@ -235,7 +236,7 @@ pub fn to_activity(harness: PluginHarness, event: &HookEvent, ctx: &Context) -> 
             harness_pid: ctx.harness_pid,
             config_home: ctx.config_home.clone(),
             cwd: session.cwd.clone(),
-            repository: ctx.repository.clone(),
+            repository: None,
             transcript_path: session.transcript_path.clone(),
             attendance: ctx.attendance,
         })),
@@ -246,7 +247,7 @@ pub fn to_activity(harness: PluginHarness, event: &HookEvent, ctx: &Context) -> 
         }),
         HookEvent::ToolEnd { session, tool_call_id, tool_name, input } if heavy(input, ctx) => Some(Activity::HeavyEnd { session_id: session.id.clone(), tool_call_id: tool_call_id.clone(), prompt: prompted(harness, &session.id, tool_name, input) }),
         HookEvent::ToolEnd { tool_name, .. } if reports(tool_name) => None,
-        HookEvent::ToolEnd { session, tool_name, input, .. } => Some(Activity::ToolEnd { session_id: session.id.clone(), prompt: prompted(harness, &session.id, tool_name, input) }),
+        HookEvent::ToolEnd { session, tool_name, input, .. } => Some(Activity::ToolEnd { session_id: session.id.clone(), prompt: prompted(harness, &session.id, tool_name, input), dir: worked_in(session, input) }),
         HookEvent::Stop { session, .. } => Some(Activity::TurnEnd { session_id: session.id.clone() }),
         // Held for the phone (D12): Claude Code's prompts only, so only its
         // hook tells the tool.
@@ -307,6 +308,19 @@ pub struct Answer {
     pub renewed: bool,
     /// For a permission prompt held for the phone: the decision to wait on.
     pub hold: Option<String>,
+}
+
+/// The directory a tool call worked in (the projects spec's D15): the
+/// directory of the file it named, when absolute, else the session's
+/// working directory as the hook saw it.
+fn worked_in(session: &Session, input: &Value) -> Option<String> {
+    let named = ["file_path", "notebook_path", "path"].iter().find_map(|k| input.get(*k).and_then(Value::as_str)).map(std::path::Path::new).filter(|p| p.is_absolute());
+    let dir = match named {
+        Some(p) if p.is_dir() => Some(p.to_string_lossy().into_owned()),
+        Some(p) => p.parent().map(|d| d.to_string_lossy().into_owned()),
+        None => session.cwd.clone(),
+    };
+    dir.filter(|d| d.len() <= 4096)
 }
 
 /// A Claude Code tool call's `permission::call_key`, which names the
@@ -389,13 +403,6 @@ fn process(pid: u32) -> Option<(u32, String)> {
     let (ppid, comm) = line.trim().split_once(char::is_whitespace)?;
     let name = comm.trim().rsplit('/').next()?.trim_start_matches('-');
     Some((ppid.parse().ok()?, name.to_string()))
-}
-
-/// `cwd`'s origin remote, as git reads it (with its own hooks and
-/// fsmonitor off): none outside a repository or without one.
-pub fn repository(cwd: &str) -> Option<String> {
-    let out = gruntas_api::git::query(Path::new(cwd)).ok()?.env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").args(["remote", "get-url", "origin"]).stderr(std::process::Stdio::null()).output().ok().filter(|o| o.status.success())?;
-    Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|u| !u.is_empty())
 }
 
 /// Whether a person is at the session: the harness runs on a terminal. The
@@ -632,9 +639,9 @@ pub fn run_holding(args: &[String], stdin: impl Read, env: &dyn Fn(&str) -> Stri
         return (Some(deny), None);
     }
     let ctx = match &ev {
-        HookEvent::SessionStart { session, .. } => {
+        HookEvent::SessionStart { .. } => {
             let pid = harness_pid();
-            Context { harness_pid: pid, config_home: config_home(h, env), repository: session.cwd.as_deref().and_then(repository), attendance: Some(attendance(pid, env)), heavy: Vec::new() }
+            Context { harness_pid: pid, config_home: config_home(h, env), attendance: Some(attendance(pid, env)), heavy: Vec::new() }
         }
         HookEvent::ToolStart { .. } | HookEvent::ToolEnd { .. } => Context { config_home: config_home(h, env), heavy: heavy_list(env), ..Context::default() },
         _ => Context { config_home: config_home(h, env), ..Context::default() },
@@ -664,7 +671,15 @@ pub fn run_holding(args: &[String], stdin: impl Read, env: &dyn Fn(&str) -> Stri
         Activity::Deregister { .. } | Activity::HeavyStart { .. } | Activity::HeavyEnd { .. } | Activity::TurnEnd { .. } | Activity::ToolEnd { .. } | Activity::Report { .. } | Activity::PermissionRequest { .. } | Activity::Active { .. } | Activity::List { .. } | Activity::ListTask { .. } => std::os::unix::net::UnixStream::connect(&socket).map_err(|e| format!("no daemon on {}: {e}", socket.display())),
     };
     let active = matches!(ev, HookEvent::Stop { active: true, .. });
+    let warning = match &ev {
+        HookEvent::SessionStart { session, .. } => unresolved_warning(h, session.cwd.as_deref()),
+        _ => None,
+    };
     let answered = stream.and_then(|s| talk(s, &cwd, version, activity));
+    // The session runs whatever the daemon said; the warning shows.
+    if warning.is_some() {
+        return (warning, answered.err().map(|e| format!("{event}: {e}")));
+    }
     if let Ok(Answer { hold: Some(id), .. }) = &answered {
         holding();
         let until = std::time::Instant::now() + hold;
@@ -679,6 +694,20 @@ pub fn run_holding(args: &[String], stdin: impl Read, env: &dyn Fn(&str) -> Stri
         Ok(a) if !active || a.renewed => (block(a.report_due, &a.answered), None),
         Ok(_) => (None, None),
         Err(e) => (None, Some(format!("{event}: {e}"))),
+    }
+}
+
+/// What a `SessionStart` in a repository whose project can't be told
+/// prints (projects D4): the fix, as a message the person sees. Read from
+/// the repository's files alone (D13: the hook runs no git). Claude Code
+/// and pi show a `systemMessage`; Codex is told nothing.
+pub fn unresolved_warning(h: PluginHarness, cwd: Option<&str>) -> Option<String> {
+    if h == PluginHarness::Codex {
+        return None;
+    }
+    match gruntas_client::project::resolve_files_only(Path::new(cwd?)) {
+        gruntas_client::project::Resolution::Unresolved(u) => Some(serde_json::json!({ "systemMessage": format!("gruntas: {}", u.line()) }).to_string()),
+        _ => None,
     }
 }
 
@@ -984,16 +1013,19 @@ mod tests {
     }
 
     #[test]
-    fn kt02_the_repository_is_the_origin_remote_and_none_without_one() {
-        let root = std::env::temp_dir().join(format!("gruntas-hook-origin-{}", std::process::id()));
+    fn pj02_a_session_start_in_an_unresolved_repository_warns_with_the_fix() {
+        let root = std::env::temp_dir().join(format!("gruntas-hook-unresolved-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("sub")).unwrap();
         let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&root).status().unwrap().success());
         git(&["init", "-q"]);
-        assert_eq!(repository(&root.display().to_string()), None, "no origin");
-        git(&["remote", "add", "origin", "https://github.com/o/r.git"]);
-        assert_eq!(repository(&root.join("sub").display().to_string()).as_deref(), Some("https://github.com/o/r.git"));
-        assert_eq!(repository("/nonexistent/gruntas"), None);
+        let cwd = root.join("sub").display().to_string();
+        assert_eq!(unresolved_warning(PluginHarness::Claude, Some(&cwd)), None, "a local project: no warning");
+        git(&["remote", "add", "a", "https://github.com/o/a.git"]);
+        git(&["remote", "add", "b", "https://github.com/o/b.git"]);
+        let w = unresolved_warning(PluginHarness::Claude, Some(&cwd)).unwrap();
+        assert!(w.contains("systemMessage") && w.contains("pick one: gruntas project remote <name>"), "{w}");
+        assert_eq!(unresolved_warning(PluginHarness::Codex, Some(&cwd)), None);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

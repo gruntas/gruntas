@@ -76,6 +76,10 @@ mod rules;
 #[cfg(all(feature = "harness", unix))]
 mod cluster;
 #[cfg(all(feature = "harness", unix))]
+mod project;
+#[cfg(all(feature = "harness", unix))]
+mod projects;
+#[cfg(all(feature = "harness", unix))]
 mod placed;
 #[cfg(feature = "harness")]
 mod providers;
@@ -100,6 +104,8 @@ mod t3;
 mod trust;
 mod upgrade;
 mod workspace;
+#[cfg(all(feature = "harness", unix))]
+mod project_share;
 #[cfg(feature = "harness")]
 mod worktrees;
 
@@ -186,12 +192,16 @@ pub use delegate::invite_for_agent;
 pub use agents::ask_holder;
 /// gruntas-mcp's gruntas_status, gruntas_changes and gruntas_ping (GA03).
 #[cfg(all(feature = "harness", unix))]
-pub(crate) use agents::{ask_every, ask_some, boards, changes_every, last_known_words, ping_data, said, span, state_word, tree, Asked, Machine};
+pub(crate) use agents::{ask_every, ask_some, boards, changes_every, last_known_words, ping_data, projects_of, said, span, state_word, tree, Asked, Machine};
 /// gruntas-mcp's steering tools: this machine's name, for a steer's origin.
 #[cfg(all(feature = "harness", unix))]
 pub use god::{this_device, this_machine};
 #[cfg(all(feature = "harness", unix))]
 pub(crate) use synced::store_lists;
+#[cfg(all(feature = "harness", unix))]
+pub(crate) use project::{default_header, default_in, default_json, named, say_notices};
+#[cfg(all(feature = "harness", unix))]
+pub(crate) use projects::tool as projects_tool;
 
 pub fn run(args: &[String], io: &mut Io) -> i32 {
     // `gruntas run <harness> …`: the words after the harness are the
@@ -445,6 +455,26 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["workspace"] | ["workspace", "people", ..] => people::list(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["workspace", "admin", ..] => people::admin(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["workspace", "use", ..] => project_share::use_here(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "share", ..] => project_share::share(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "requests"] => project_share::requests(ctx),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "approve", ..] => project_share::approve(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "follow", ..] => project_share::follow(ctx, true, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "mute", ..] => project_share::follow(ctx, false, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "publish", ..] => project_share::publish(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "restrict", ..] => project_share::restrict(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "open", ..] => project_share::open(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "leave", ..] => project_share::leave(ctx, rest(2)),
         #[cfg(feature = "sessions")]
         ["sessions"] => sessions::list(ctx),
         #[cfg(feature = "sessions")]
@@ -501,7 +531,11 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["mcp"] | ["mcp", "list", ..] => mcp::list(ctx),
         // The agent tree; `agents` is the name it had for a release.
         #[cfg(all(feature = "harness", unix))]
-        ["status", ..] | ["agents", ..] => agents::agents(ctx, rest(1)),
+        ["status", ..] | ["agents", ..] => {
+            // A shared project's publishing notice, once (D30, D33).
+            project_share::show_notices(ctx);
+            agents::agents(ctx, rest(1))
+        }
         #[cfg(all(feature = "harness", unix))]
         ["ping", ..] => agents::ping(ctx, rest(1)),
         #[cfg(all(feature = "harness", unix))]
@@ -578,6 +612,27 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["cluster", "add-person", ..] => cluster::named(ctx, rest(2), cluster::Named::AddPerson),
         #[cfg(all(feature = "harness", unix))]
         ["cluster", "remove-person", ..] => cluster::named(ctx, rest(2), cluster::Named::RemovePerson),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "remote", ..] => project::remote(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "alias", ..] => project::alias(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "name", ..] => project::name(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "activity", ..] => projects::activity(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "add-repo", ..] => project::add_repo(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "remove-repo", ..] => project::remove_repo(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "ignore", ..] => project::ignore(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "set", ..] => project::set(ctx, rest(2)),
+        // The page, by any project name D10 takes: after every verb's arm.
+        #[cfg(all(feature = "harness", unix))]
+        ["project", ..] => projects::project(ctx, rest(1)),
+        #[cfg(all(feature = "harness", unix))]
+        ["projects", ..] => projects::projects(ctx, rest(1)),
         #[cfg(all(feature = "harness", unix))]
         ["instance", "share", ..] => cluster::instance_share(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
@@ -845,11 +900,14 @@ fn filter_has_something_to_read(filtering: bool, f: &Flags, p: &[String]) -> Res
     ))
 }
 
-/// Who takes `--all`: `help` (handled before this check), and `sessions` in
-/// the builds that have it.
-#[cfg(feature = "sessions")]
+/// Who takes `--all`: `help` (handled before this check), `sessions` in
+/// the builds that have it, and in the agent's build the views a repository
+/// defaults to its project (projects D18).
+#[cfg(all(feature = "harness", unix))]
+const ALL_OWNERS: &str = "`gruntas sessions`, `gruntas status`, `gruntas lists`, `gruntas project`, `gruntas project activity` and `gruntas help`";
+#[cfg(all(feature = "sessions", not(all(feature = "harness", unix))))]
 const ALL_OWNERS: &str = "`gruntas sessions` and `gruntas help`";
-#[cfg(not(feature = "sessions"))]
+#[cfg(not(any(feature = "sessions", all(feature = "harness", unix))))]
 const ALL_OWNERS: &str = "`gruntas help`";
 
 /// Who takes `--harness`: `sessions`, which filters by it, and in the
@@ -885,13 +943,22 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
         words.starts_with(&["sessions", "rebuild"]),
         words.starts_with(&["sessions", "sync"]),
     );
+    // The views a repository defaults to its project (projects D18):
+    // `project` alone or with a project (which then refuses --all beside
+    // it, saying so), not one of its verbs but `activity`.
+    let project_view = match words.as_slice() {
+        ["status" | "agents" | "lists", ..] | ["project"] | ["project", "activity", ..] => true,
+        ["project", w, ..] => catalog::catalog("").find(&["project".to_string(), w.to_string()]).is_none(),
+        _ => false,
+    };
     let owners = [
         ("dry-run", DRY_RUN_OWNERS, import || (cfg!(feature = "harness") && words.first() == Some(&"setup"))),
         ("file", "`gruntas verify`", words.first() == Some(&"verify")),
         ("from", "`gruntas sessions import`, `gruntas sessions restore`, `gruntas worktrees add` and `gruntas providers next`", import || words.starts_with(&["sessions", "restore"]) || words.starts_with(&["worktrees", "add"]) || words.starts_with(&["providers", "next"])),
         ("harness", HARNESS_OWNERS, list || (cfg!(all(feature = "harness", unix)) && (words.starts_with(&["assistant", "on"]) || words.starts_with(&["assistant", "move"])))),
         ("worktree", WORKTREE_OWNERS, list),
-        ("all", ALL_OWNERS, list),
+        ("all", ALL_OWNERS, list || (cfg!(all(feature = "harness", unix)) && project_view)),
+        ("since", "`gruntas project activity`", cfg!(all(feature = "harness", unix)) && words.starts_with(&["project", "activity"])),
         ("thinking", "`gruntas sessions show`", show),
         ("older-than", "`gruntas sessions archive`", words.starts_with(&["sessions", "archive"])),
         ("weekly", "`gruntas sessions archive`", words.starts_with(&["sessions", "archive"])),

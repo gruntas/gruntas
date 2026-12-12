@@ -156,7 +156,7 @@ mod tests {
     #[test]
     fn changes_keep_the_counts_between_briefs() {
         use gruntas_client::host_command::ListChange;
-        let change = |event| Change { session: "s".into(), at: "2026-11-29T09:00:00Z".into(), state: None, summary: None, list: Some(ListChange { event, project: "p".into(), key: "k".into(), title: "t".into(), decision: None }) };
+        let change = |event| Change { session: "s".into(), at: "2026-11-29T09:00:00Z".into(), state: None, summary: None, list: Some(ListChange { event, project: "p".into(), key: "k".into(), title: "t".into(), decision: None }), project: None };
         let mut n = counted(1, 0, 0);
         changed(&mut n, &[change(ListEvent::DecisionOpened), change(ListEvent::DecisionOpened), change(ListEvent::DecisionAnswered), change(ListEvent::ListFailed), change(ListEvent::ListFinished)]);
         assert_eq!((n.counts.open_decisions, n.counts.failed_lists), (2, 1));

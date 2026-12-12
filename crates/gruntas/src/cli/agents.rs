@@ -36,8 +36,9 @@ const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 const ANSWER_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
 /// Why a machine that announces the store has no change log there.
 const NONE_YET: &str = "it publishes to your store, but the store served none of its records: it may have just started, or the registry withheld them";
-/// The project a session with none is listed under.
-const NO_PROJECT: &str = "(no project)";
+/// The project a session outside any git repository is listed under
+/// (projects D3).
+const NO_PROJECT: &str = gruntas_client::project::NOT_A_REPO;
 
 /// One machine's board as read: the machine's name on the device list, its
 /// health, and the board with when it was received.
@@ -77,6 +78,12 @@ fn read(ctx: &Ctx, k: &Keys, what: &str) -> Result<(Client, Seen), Error> {
 
 /// `read` through `api`.
 fn read_with(ctx: &Ctx, k: &Keys, api: Client) -> Result<(Client, Seen), Error> {
+    read_ledger(ctx, k, api).map(|(api, seen, _)| (api, seen))
+}
+
+/// `read_with`, and every machine's ledger records as each last reported
+/// them (projects D21): what `gruntas projects` reads.
+pub(crate) fn read_ledger(ctx: &Ctx, k: &Keys, api: Client) -> Result<(Client, Seen, Vec<gruntas_harness::sync::ledger::Reported>), Error> {
     let mut machines = Vec::new();
     let mut unopened = Vec::new();
     let cache = super::chain::home(ctx).ok().map(|h| h.join(status_store::CACHE_FILE));
@@ -96,7 +103,7 @@ fn read_with(ctx: &Ctx, k: &Keys, api: Client) -> Result<(Client, Seen), Error> 
         }
     }
     machines.sort_by(|a, b| a.name.cmp(&b.name).then(a.device.cmp(&b.device)));
-    Ok((api, (machines, unopened, reading.notes)))
+    Ok((api, (machines, unopened, reading.notes), reading.ledger))
 }
 
 /// What a person reads beside the tree: each machine still read through
@@ -118,7 +125,7 @@ pub(crate) fn last_known(m: &Machine, now: jiff::Timestamp) -> Option<jiff::Sign
 }
 
 /// A device's name on the verified list, else its id.
-fn name_of(k: &Keys, device: &str) -> String {
+pub(crate) fn name_of(k: &Keys, device: &str) -> String {
     k.chain.devices().iter().find(|d| d.id().to_string().eq_ignore_ascii_case(device)).map_or_else(|| device.to_string(), |d| printable(&d.name))
 }
 
@@ -224,10 +231,16 @@ pub(super) fn running(ctx: &Ctx, max: usize) -> Option<Vec<Running>> {
 
 /// `gruntas status [project]`.
 pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
-    let only = match args {
+    let asked = match args {
         [] => None,
-        [p] => Some(gruntas_client::presence::normalise_origin(p).unwrap_or_else(|| p.trim().to_string())),
-        _ => return Err(fail("bad_args", "`gruntas status` takes at most one project, e.g. gruntas status github.com/acme/app")),
+        [_] if ctx.f.all => return Err(fail("bad_args", "`gruntas status` takes a project or --all, not both")),
+        [p] => Some(p.clone()),
+        _ => return Err(fail("bad_args", "`gruntas status` takes at most one project, e.g. gruntas status gruntas")),
+    };
+    // Inside a repository, its project (D18); --all, every one.
+    let here = match &asked {
+        None if !ctx.f.all => std::env::current_dir().ok().and_then(|d| super::default_in(&d)),
+        _ => None,
     };
     // The machines that joined, until seen here (R-ONB-32): shown first, so
     // a status that cannot read the store still shows them.
@@ -244,16 +257,33 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     }
     let k = keys(ctx)?;
     let (_, (machines, unopened, notes)) = read(ctx, &k, "gruntas status")?;
-    let (tree, n) = tree(&machines, only.as_deref(), jiff::Timestamp::now());
+    // The project by D10, its sessions under any of its origins.
+    let named = match asked.as_ref().or(here.as_ref()) {
+        Some(p) => Some(super::named(ctx.io.env, super::store_lists().as_ref(), p, projects_of(&machines))?),
+        None => None,
+    };
+    super::say_notices(ctx);
+    let defaulted = named.as_ref().filter(|_| here.is_some());
+    let only = named.as_ref().map(|k| k.shown());
+    let (tree, n) = tree(&machines, named.as_ref().map(|k| &k.origins[..]), jiff::Timestamp::now());
     let unopened_json: Vec<Value> = unopened.iter().map(|(d, n, e)| json!({"device": d, "name": n, "error": e})).collect();
-    let assistant = if only.is_none() { super::assistant::status_line(ctx) } else { None };
+    // The assistant's line and the cluster nudge are the person's and the
+    // machine's, not a project's: shown unless a project was named.
+    let assistant = if asked.is_none() { super::assistant::status_line(ctx) } else { None };
     let said = said(&machines, &notes);
     if ctx.format != Format::Human {
-        return super::sessions::emit_data(ctx, json!({"projects": tree, "unopened": unopened_json, "said": said, "assistant": assistant.map(|(_, v)| v), "joined": joined}), format!("{n} agents"));
+        let mut data = json!({"projects": tree, "unopened": unopened_json, "said": said, "assistant": assistant.map(|(_, v)| v), "joined": joined});
+        if let Some(k) = defaulted {
+            data["defaulted"] = super::default_json(k);
+        }
+        return super::sessions::emit_data(ctx, data, format!("{n} agents"));
     }
     let out = &mut *ctx.io.stdout;
+    if let Some(k) = defaulted {
+        let _ = writeln!(out, "{}", printable(&super::default_header(k)));
+    }
     for p in &tree {
-        let _ = writeln!(out, "{}", printable(p["project"].as_str().unwrap_or_default()));
+        let _ = writeln!(out, "{}", project_heading(p["project"].as_str().unwrap_or_default()));
         for m in p["machines"].as_array().into_iter().flatten() {
             let _ = writeln!(out, "  {}  {}{}", printable(m["name"].as_str().unwrap_or_default()), m["health"].as_str().unwrap_or_default(), last_known_words(m));
             for s in m["sessions"].as_array().into_iter().flatten() {
@@ -276,7 +306,7 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if let Some((line, _)) = assistant {
         let _ = writeln!(out, "{line}");
     }
-    if only.is_none()
+    if asked.is_none()
         && let Some(line) = super::cluster::nudge(ctx)
     {
         let _ = writeln!(ctx.io.stdout, "{line}");
@@ -284,23 +314,42 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     Ok(())
 }
 
+/// A project's heading in `gruntas status`: its key, and for the sessions
+/// whose remote can't be chosen, the fix (projects D4).
+fn project_heading(project: &str) -> String {
+    match project {
+        gruntas_client::project::UNRESOLVED => format!("{} — pick a remote: gruntas project remote <name>", gruntas_client::project::UNRESOLVED),
+        p => printable(p),
+    }
+}
+
+/// The keys every session on `machines` is filed under: what a project
+/// argument is named among (D10), with the records and lists.
+#[cfg(unix)]
+pub(crate) fn projects_of(machines: &[Machine]) -> Vec<String> {
+    let mut v: Vec<String> = machines.iter().flat_map(|m| m.board.tasks.iter().map(project_of)).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
 /// `machines`' sessions as `gruntas status --json` gives them: by project,
 /// `only` that one when given, then machine, then parent session; and how
 /// many sessions that is. "Quiet for" is as of `now`.
-pub(crate) fn tree(machines: &[Machine], only: Option<&str>, now: jiff::Timestamp) -> (Vec<Value>, usize) {
+pub(crate) fn tree(machines: &[Machine], only: Option<&[String]>, now: jiff::Timestamp) -> (Vec<Value>, usize) {
     // Project → machine (by its place in `machines`) → its Tasks.
     let mut projects: BTreeMap<String, BTreeMap<usize, Vec<&Task>>> = BTreeMap::new();
     for (i, m) in machines.iter().enumerate() {
         for t in &m.board.tasks {
             let p = project_of(t);
-            if only.is_none_or(|o| o == p) {
+            if only.is_none_or(|o| o.contains(&p)) {
                 projects.entry(p).or_default().entry(i).or_default().push(t);
             }
         }
     }
     let session = |m: &Machine, t: &Task| {
         let g = &t.metadata.gruntas;
-        json!({
+        let mut v = json!({
             "id": t.id,
             "state": t.status.state,
             "health": g.health.as_ref().map_or(Health::Unknown, |h| h.value),
@@ -308,7 +357,12 @@ pub(crate) fn tree(machines: &[Machine], only: Option<&str>, now: jiff::Timestam
             "summary": t.status.message.as_ref().map(|s| s.summary()),
             "lastActivity": g.last_activity.as_ref().map(|l| &l.value),
             "harness": g.harness.as_ref().map(|h| &h.value),
-        })
+        });
+        // The monorepo member it works in (projects D16): a label only.
+        if let Some(p) = &g.package {
+            v["package"] = json!(p.value);
+        }
+        v
     };
     let tree: Vec<Value> = projects
         .iter()
@@ -421,8 +475,9 @@ fn print_session(out: &mut dyn std::io::Write, s: &Value, depth: usize) {
     let state = serde_json::from_value::<TaskState>(s["state"].clone()).map_or_else(|_| "unspecified".into(), state_word);
     let quiet = s["quietForSeconds"].as_i64().map_or_else(|| "quiet ?".to_string(), |q| format!("quiet {}", span(jiff::SignedDuration::from_secs(q))));
     let summary = s["summary"].as_str().map(|m| format!("  {}", printable(m))).unwrap_or_default();
+    let package = s["package"].as_str().map(|p| format!("  [{}]", printable(p))).unwrap_or_default();
     let ids: Vec<&str> = s["continuedFrom"].as_array().into_iter().flatten().chain([&s["id"]]).filter_map(Value::as_str).collect();
-    let _ = writeln!(out, "{:indent$}{}  {state}  {}  {quiet}{summary}", "", printable(&ids.join(" → ")), s["health"].as_str().unwrap_or_default(), indent = depth * 2);
+    let _ = writeln!(out, "{:indent$}{}  {state}  {}  {quiet}{package}{summary}", "", printable(&ids.join(" → ")), s["health"].as_str().unwrap_or_default(), indent = depth * 2);
     for c in s["children"].as_array().into_iter().flatten() {
         print_session(out, c, depth + 1);
     }
@@ -566,14 +621,23 @@ pub(super) fn ping(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 pub(super) fn lists(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     // `-` for none: `gruntas lists - - <page>` reads on through every list.
     let given = |s: &String| (s != "-").then(|| s.clone());
-    let a = match args {
+    let mut a = match args {
         [] => json!({}),
         [p] => json!({ "project": given(p) }),
         [p, l] => json!({ "project": given(p), "list": given(l) }),
         [p, l, page] => json!({ "project": given(p), "list": given(l), "page": page }),
-        _ => return Err(fail("bad_args", "`gruntas lists` takes at most a project, a list's key and a page, e.g. gruntas lists github.com/acme/app integration/x")),
+        _ => return Err(fail("bad_args", "`gruntas lists` takes at most a project, a list's key and a page, e.g. gruntas lists gruntas integration/x")),
     };
-    let (text, data) = crate::mcp::lists::read(ctx.io.env, &a, false)?;
+    if ctx.f.all {
+        if !a["project"].is_null() {
+            return Err(fail("bad_args", "`gruntas lists` takes a project or --all, not both: - in its place with --all reads every project's"));
+        }
+        a["all"] = json!(true);
+    }
+    // Inside a repository, its project (D18).
+    let here = std::env::current_dir().ok();
+    let (text, data) = crate::mcp::lists::read(ctx.io.env, &a, false, here.as_deref())?;
+    super::say_notices(ctx);
     if ctx.format != Format::Human {
         return super::sessions::emit_data(ctx, data, "lists".into());
     }
@@ -609,12 +673,21 @@ pub(crate) fn ask_some(want: impl Fn(&str, bool) -> bool, command: impl Fn(&str)
     ask_where(want, |_| None, command).map(|(me, asked, _)| (me, asked))
 }
 
-/// gruntas-mcp's gruntas_changes (central state D21, R-CST-17): each
-/// machine whose change log is in the store answered from it after
-/// `since` its device, with nothing sent; every other asked, as
-/// `ask_every`. With the answers, "last known <age> ago" by device for
-/// each machine read from the store whose head is not fresh.
-pub(crate) fn changes_every(since: impl Fn(&str) -> String + Sync) -> Result<(Vec<Asked>, BTreeMap<String, String>), Error> {
+/// What `changes_every` read: each machine's answer; "last known <age>
+/// ago" by device for each machine read from the store whose head is not
+/// fresh; and the key each session on a board is filed under, by its id,
+/// which tells an older daemon's change's project (projects R-PRJ-16).
+pub(crate) struct Changes {
+    pub(crate) asked: Vec<Asked>,
+    pub(crate) last_known: BTreeMap<String, String>,
+    pub(crate) projects: BTreeMap<String, String>,
+}
+
+/// gruntas-mcp's gruntas_changes (central state D21, R-CST-17) and
+/// `gruntas project activity`: each machine whose change log is in the
+/// store answered from it after `since` its device, with nothing sent;
+/// every other asked, as `ask_every`.
+pub(crate) fn changes_every(since: impl Fn(&str) -> String + Sync) -> Result<Changes, Error> {
     let now = jiff::Timestamp::now();
     let mut known = BTreeMap::new();
     let (_, asked, machines) = ask_where(
@@ -632,7 +705,8 @@ pub(crate) fn changes_every(since: impl Fn(&str) -> String + Sync) -> Result<(Ve
             known.insert(m.device.clone(), format!("last known {} ago", span(age)));
         }
     }
-    Ok((asked, known))
+    let projects = machines.iter().flat_map(|m| m.board.tasks.iter().map(|t| (t.id.clone(), project_of(t)))).collect();
+    Ok(Changes { asked, last_known: known, projects })
 }
 
 /// `ask_some`, each machine `here` answers for left unasked; with the
@@ -699,6 +773,23 @@ mod tests {
         g.continued_from = from.map(|f| Field::harness(f.into()));
         g.last_activity = Some(Field::harness("2026-11-24T12:00:00Z".into()));
         t
+    }
+
+    /// PJ02 (projects D3, D4, D6): `gruntas status` heads a session outside
+    /// git `not a repo` and one whose remote can't be chosen with the fix;
+    /// `(no project)` and a bare `local` are gone.
+    #[test]
+    fn pj02_status_heads_not_a_repo_and_unresolved_with_the_fix() {
+        let mut outside = task("a", TaskState::Working, "claude", None, "x");
+        outside.metadata.gruntas.project = None;
+        let mut unresolved = task("b", TaskState::Working, "claude", None, "y");
+        unresolved.metadata.gruntas.project = Some(Field::harness(gruntas_client::project::UNRESOLVED.into()));
+        let tasks = [outside, unresolved, task("c", TaskState::Working, "claude", None, "z")];
+        let groups: Vec<String> = tasks.iter().map(project_of).collect();
+        assert_eq!(groups, ["not a repo", "unresolved", "github.com/acme/app"]);
+        let headings: Vec<String> = groups.iter().map(|g| project_heading(g)).collect();
+        assert_eq!(headings, ["not a repo", "unresolved — pick a remote: gruntas project remote <name>", "github.com/acme/app"]);
+        assert!(headings.iter().all(|h| !h.contains("(no project)") && h != "local"));
     }
 
     /// RL04 (D6): a session continued on the other harness, twice, is one

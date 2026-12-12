@@ -241,6 +241,7 @@ fn auto_sync(ctx: &Ctx, socket: &std::path::Path, sessions: std::path::PathBuf, 
             joins: Some(joins),
             announced: Some(announced),
             on_battery: Box::new(move || super::power::power_unless_pinned(&pin) == super::power::Power::Battery),
+            ledger: Some(prompt::pricer(&env)),
         }),
     }
 }

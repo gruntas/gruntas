@@ -198,6 +198,11 @@ impl Store {
             .ok_or_else(|| Refusal::UnknownDecision(lists::clean(id)))?;
         let choice = choice.cleaned(&d.options)?;
         let person = by.kind == OriginKind::Person && by.role.is_none();
+        // A grouping proposal (projects D17): a person's alone, never a
+        // rule's or an agent's, since a yes changes a project.
+        if d.group.is_some() && !person {
+            return Err(Refusal::NotPermitted { why: "only a person answers a proposal to group repos into one project".into() });
+        }
         // A permission prompt (the Telegram spec, D12): a person's, and one
         // of its two options.
         if d.permission.is_some() {
@@ -250,6 +255,30 @@ impl Store {
             DecisionState::Answered,
         );
         Ok(d)
+    }
+
+    /// The unfinished lists filed under the local project `from` moved to
+    /// `to`, with their decisions, as the repository gained an origin
+    /// (projects D6); one whose key `to` already has stays. How many moved.
+    pub fn adopt_local(&mut self, from: &str, to: &str) -> usize {
+        let taken: std::collections::HashSet<String> = self.lists.iter().filter(|l| l.project == to).map(|l| l.key.clone()).collect();
+        let mut moved = std::collections::HashSet::new();
+        for l in self.lists.iter_mut().filter(|l| l.project == from && !l.state.is_finished() && !taken.contains(&l.key)) {
+            l.project = to.to_string();
+            moved.insert(l.key.clone());
+        }
+        for d in self.decisions.iter_mut().filter(|d| d.project == from && moved.contains(&d.list)) {
+            d.project = to.to_string();
+        }
+        moved.len()
+    }
+
+    /// Every list, and its decisions, of a project `of` says yes to: what
+    /// a machine holds of a shared project it no longer reads, dropped
+    /// (the projects spec, R-PRJ-25).
+    pub fn forget(&mut self, of: impl Fn(&str) -> bool) {
+        self.lists.retain(|l| !of(&l.project));
+        self.decisions.retain(|d| !of(&d.project));
     }
 
     pub fn lists(&self) -> &[List] {
@@ -917,6 +946,21 @@ impl Store {
     }
 }
 
+/// A grouping proposal `call` makes refused when the list's `project` or
+/// the repo it names is part of a project shared in the workspace, or
+/// whether either is can't be told (projects D17): a shared project's repos
+/// are its admins' to change. Called before the store is locked, since
+/// telling may open the workspace, whose reading takes that lock too.
+pub fn refuse_shared(call: &lists::LocalCall, project: Option<&str>) -> Result<(), Refusal> {
+    let lists::LocalCall::Ask { decision, .. } = call else { return Ok(()) };
+    let (Some(g), Some(project)) = (&decision.group, project) else { return Ok(()) };
+    let origin = gruntas_client::project::canonicalise_typed(g).unwrap_or_else(|| g.clone());
+    if crate::sync::projects::shared_either(project, &origin) {
+        return Err(Refusal::NotPermitted { why: "a shared project's repos are its admins' to change, never an agent's proposal — or this machine can't tell yet whether it is shared".into() });
+    }
+    Ok(())
+}
+
 /// A session's `LocalCall` on `store` (R-DEC-1, R-DEC-4), but a wait,
 /// which the daemon holds: its reply. The caller saves the store
 /// (`Store::update`).
@@ -945,10 +989,25 @@ pub fn local(
                     permission::LIST_PREFIX
                 )));
             }
+            let mut decision = (**decision).clone();
+            // A grouping proposal (projects D17): its repo by its
+            // canonical origin, for a project that syncs and is the
+            // person's own — never a shared one.
+            if let Some(g) = &decision.group {
+                let origin = gruntas_client::project::canonicalise_typed(g)
+                    .filter(|o| gruntas_client::project::syncs(o) && o.contains('/'))
+                    .ok_or_else(|| Refusal::Invalid("group names a repo by its origin, like github.com/acme/api".into()))?;
+                if !gruntas_client::project::syncs(&project) {
+                    return Err(Refusal::Invalid("this list's repo has no remote, so no other repo joins its project".into()));
+                }
+                // A shared project's (D17) is refused before the store is
+                // locked: telling one may open the workspace (`refuse_shared`).
+                decision.group = Some(origin);
+            }
             Ok(one(store.ask(
                 &project,
                 &key,
-                (**decision).clone(),
+                decision,
                 &caller.session,
                 now,
                 mint,
@@ -1081,8 +1140,13 @@ impl Caller {
 #[derive(Debug, Clone, Default)]
 pub struct Asker {
     pub caller: Caller,
-    /// Its project: its registration's repository's origin, normalised.
+    /// Its project's key (`project::Resolution::key`): the canonical
+    /// origin, or `local:<id>` for a repository with no remote.
     pub project: String,
+    /// The local project's key this repository's lists were filed under
+    /// before it gained an origin: its unfinished ones move to `project`
+    /// with this change (projects D6).
+    pub adopts: Option<String>,
     /// The sessions this daemon has registered now: each a live holder.
     pub here: std::collections::HashSet<String>,
     /// The sessions this daemon has hosted, its tasks keeping them.
@@ -1101,11 +1165,14 @@ pub fn asker(
 ) -> Result<Asker, Refusal> {
     let session = super::tasks::activity_session(a).unwrap_or_default();
     let r = registry.get(session).ok_or_else(|| Refusal::Invalid("this session is not registered with the gruntas daemon, so it holds no list: its SessionStart hook registers it".into()))?;
-    let project = r
-        .repository
-        .as_deref()
-        .and_then(gruntas_client::presence::normalise_origin)
-        .ok_or_else(|| Refusal::Invalid("this session's working directory is in no repository with an origin remote: a list belongs to a project".into()))?;
+    // Resolved at each change, so a remote set mid-session is seen; an
+    // unresolved repository's writes wait for its remote (projects D4).
+    let resolution = super::registry::project_of(r);
+    if let Some(why) = resolution.refusal() {
+        return Err(Refusal::Invalid(why));
+    }
+    let project = resolution.key().unwrap_or_default();
+    let adopts = super::registry::adopts(r, &resolution);
     let caller = Caller {
         session: session.to_string(),
         started_by: sessions
@@ -1119,6 +1186,7 @@ pub fn asker(
     Ok(Asker {
         caller,
         project,
+        adopts,
         here: registry.sessions().map(|r| r.session_id.clone()).collect(),
         hosted: tasks.tasks().map(|t| t.id.clone()).collect(),
     })
@@ -1139,13 +1207,26 @@ pub fn take(
     now: jiff::Timestamp,
 ) -> Result<(List, Vec<Decision>), Refusal> {
     use gruntas_client::protocol::Activity;
-    let (caller, project) = (&who.caller, &who.project);
+    let caller = &who.caller;
+    // A list filed under another origin of the project (a former one, an
+    // old spelling) is written where it is, keeping its id (projects D7).
+    let filed = match a {
+        Activity::List { key, .. } | Activity::ListTask { key, .. } => crate::sync::projects::filing(dir, shared, &who.project, key),
+        _ => who.project.clone(),
+    };
+    let project = &filed;
+    // A local project's lists never leave this machine (projects D6).
+    let syncs = gruntas_client::project::syncs(project);
     let changed = crate::sync::shared_lists::update(
         dir,
         now,
-        shared,
-        Some(project),
-        |store, round| match a {
+        shared.filter(|_| syncs),
+        syncs.then_some(project.as_str()),
+        |store, round| {
+            if let Some(from) = &who.adopts {
+                store.adopt_local(from, project);
+            }
+            match a {
             Activity::List { key, .. } if key.starts_with(permission::LIST_PREFIX) => {
                 Err(Refusal::Invalid(format!(
                     "list keys starting {:?} are gruntas's own, for the permission prompts it holds: name another",
@@ -1252,7 +1333,7 @@ pub fn take(
                 ))
             }
             _ => Err(Refusal::Invalid("not a list's change".into())),
-        },
+        }},
     );
     changed.map_err(|e| {
         Refusal::Invalid(format!(
@@ -1285,7 +1366,7 @@ pub fn page(
     health: Observe,
 ) -> Result<ListsPage, Refusal> {
     let named = |l: &List| {
-        q.project.as_deref().is_none_or(|p| l.project == p)
+        q.project.as_deref().is_none_or(|p| l.project == p || q.also.contains(&l.project))
             && q.key.as_deref().is_none_or(|k| l.key == k)
     };
     let lists: Vec<ListSummary> = store

@@ -94,6 +94,10 @@ pub enum Kind {
     /// A machine joined the person's device chain (onboarding R-ONB-32):
     /// written once per added device, and never removed.
     MachineAdded,
+    /// A project's record (projects D9).
+    Project,
+    /// One device's day for one project (projects D21).
+    Ledger,
     #[default]
     #[serde(other)]
     Unknown,
@@ -220,7 +224,7 @@ impl Client {
             "kind": put.kind, "version": put.version, "replaces": put.replaces, "hint": put.hint,
             "sealed": crate::client::hex(put.sealed),
         } });
-        let path = format!("{}/state/records/{}", self.user_path()?, slug_path(put.id));
+        let path = format!("{}/state/records/{}", self.state_path()?, slug_path(put.id));
         let (answer, _): (StoredAnswer, u16) = self.call_as_device("PUT", &path, Some(body), 1, None)?;
         Ok(answer.record)
     }
@@ -229,7 +233,7 @@ impl Client {
     /// one version above it, which the feed carries. Signed by this device; sent once.
     pub fn remove_state_record(&self, id: &str, version: u64) -> Result<Stored, Error> {
         let body = json!({ "record": { "version": version } });
-        let path = format!("{}/state/records/{}", self.user_path()?, slug_path(id));
+        let path = format!("{}/state/records/{}", self.state_path()?, slug_path(id));
         let (answer, _): (StoredAnswer, u16) = self.call_as_device("DELETE", &path, Some(body), 1, None)?;
         Ok(answer.record)
     }
@@ -240,7 +244,7 @@ impl Client {
     /// Signed by this device.
     pub fn state_feed(&self, since: u64, wait: Duration) -> Result<Feed, Error> {
         let wait = wait.min(LONGEST_WAIT).as_millis().div_ceil(1000);
-        let path = format!("{}/state/feed?since={since}&wait={wait}", self.user_path()?);
+        let path = format!("{}/state/feed?since={since}&wait={wait}", self.state_path()?);
         Ok(self.call_as_device("GET", &path, None, 3, None)?.0)
     }
 }
