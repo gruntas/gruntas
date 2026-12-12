@@ -544,7 +544,7 @@ impl Mine {
         let reseal = self.ledger_generation != self.generation;
         let now = jiff::Timestamp::now().to_string();
         let mut first: Option<Failed> = None;
-        let mut due: BTreeMap<RecordId, LedgerRecord> = BTreeMap::new();
+        let mut due: BTreeMap<RecordId, (LedgerRecord, Option<String>)> = BTreeMap::new();
         for d in days.iter().filter(|d| !day_ledger::expired(&d.day, today)) {
             let project = d.project.as_deref().map_or(LedgerProject::Unattributed, |origin| LedgerProject::Project(self.ids.canonical_project(origin)));
             let id = self.ids.ledger(&self.device, &project, &d.day);
@@ -553,19 +553,25 @@ impl Mine {
                 continue;
             }
             let written_at = before.filter(|r| r.activity == d.activity).map_or_else(|| now.clone(), |r| r.written_at.clone());
-            due.insert(id, LedgerRecord { device: self.device.to_string(), project, day: d.day.clone(), written_at, activity: d.activity, cost: d.cost.clone() });
+            due.insert(id, (LedgerRecord { device: self.device.to_string(), project, day: d.day.clone(), written_at, activity: d.activity, cost: d.cost.clone() }, d.project.clone()));
         }
         if reseal {
             for (id, r) in &self.ledger {
                 if !day_ledger::expired(&r.day, today) {
-                    due.entry(*id).or_insert_with(|| r.clone());
+                    due.entry(*id).or_insert_with(|| (r.clone(), None));
                 }
             }
         }
-        for (id, record) in due {
+        // The days written whose figures changed, by origin: their activity
+        // part goes to a shared project's store too (D27).
+        let mut wrote: Vec<(String, String, String)> = Vec::new();
+        for (id, (record, origin)) in due {
             let ids = &self.ids;
             match put(&mut self.stored, a, wire::Kind::Ledger, id, wire::Hint::None, |version, previous| seal_ledger(&record, version, previous, ids, &writer).map(|(_, s)| s)) {
                 Ok(()) => {
+                    if let Some(origin) = origin {
+                        wrote.push((origin, record.day.clone(), record.written_at.clone()));
+                    }
                     // Written again, readable: no longer one to remove.
                     self.ledger_unreadable.remove(&id);
                     self.ledger.insert(id, record);
@@ -576,6 +582,7 @@ impl Mine {
                 }
             }
         }
+        super::project_share::mirror_activity(days, &wrote);
         if first.is_none() {
             self.ledger_generation = self.generation;
         }

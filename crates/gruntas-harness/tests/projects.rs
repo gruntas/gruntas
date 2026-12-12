@@ -2717,6 +2717,7 @@ mod pj11 {
     use super::pj06::{day, Days, TODAY};
     use super::pj09::*;
     use super::pj10::{admin, admin_online, lists_here, scopes, withhold};
+    use gruntas_harness::daemon::lists::Store;
     use gruntas_client::people_list::{Change, Share, WRAPPED_KEYS_LEN};
     use gruntas_client::project::Resolution;
     use gruntas_client::status::Board;
@@ -2888,7 +2889,11 @@ mod pj11 {
         assert!(maya_desk.lists(None).unwrap().is_empty(), "no personal copy of an unfinished list remains");
         let laptop = scopes(w, &w.maya, 1, T + 150);
         laptop.mirror(&session(&w.maya.devices[1], APP, "0190f3c2-0000-7000-8000-0000000000c1")).unwrap();
-        laptop.find(APP).unwrap().store.put_activity(&id, TODAY, &jiff::Timestamp::now().to_string(), Activity { sessions: 1, turns: 2, active_minutes: 20 }).unwrap();
+        // Its day, as the ledger writer copies it after writing the
+        // laptop's own: app's and web's activity here summed, nothing of
+        // another project's.
+        let days = [day(Some(APP), TODAY, 2, 20), day(Some(WEB), TODAY, 1, 5), day(Some(NOTES), TODAY, 9, 90)];
+        laptop.mirror_activity(&days, &[(WEB.into(), TODAY.into(), "2026-12-12T09:00:00Z".into())]).unwrap();
         for i in 0..2 {
             let dw = w.dana.workspace(&w.ws, i);
             let v = ProjectStore::open(&w.dana.me(i), &dw, &project(&dw, WEB)).view().unwrap();
@@ -2897,6 +2902,7 @@ mod pj11 {
             assert_eq!(record.repos.iter().map(|r| r.current()).collect::<Vec<_>>(), [APP, WEB]);
             assert_eq!(keys(&v), ["cache", "docs"]);
             assert_eq!((v.status.len(), v.activity.len()), (1, 1));
+            assert_eq!(v.activity[0].part.activity, Activity { sessions: 2, turns: 3, active_minutes: 25 }, "one record for the project's day");
             assert!(v.status[0].record.task.history.is_empty(), "never a transcript");
         }
     }
@@ -2967,6 +2973,16 @@ mod pj11 {
     /// and what Maya writes next is closed to `held`, the keys she kept.
     fn a_removal_rotates_the_key(w: &World, held: &share::Project) {
         let home = &w.dana.devices[0].home;
+        // What her laptop holds of it: a list of the project.
+        let now = jiff::Timestamp::now();
+        let cached = list(APP, "cached", "working");
+        Store::update(home, now, |s| {
+            s.adopt([&cached], now);
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+        assert!(lists_here(home).iter().any(|(p, _)| p == APP));
         admin(w, Change::ClusterRemove("design".into(), w.dana.chain.root()), T + 400);
         let after = project(&admin_online(w, T + 401), APP);
         assert!(after.current && after.keys.generation() > held.keys.generation(), "rotated: {held:?} → {after:?}");
@@ -2974,7 +2990,13 @@ mod pj11 {
         assert!(!lists_here(home).iter().any(|(p, _)| p == APP), "dropped what she held");
         let ms = ProjectStore::open(&w.maya.me(1), &w.maya.workspace(&w.ws, 1), &project(&w.maya.workspace(&w.ws, 1), APP));
         ms.put_list(&list(APP, "after", "working")).unwrap();
-        assert!(maya_view(w).status.iter().all(|l| l.who != w.dana.name), "Dana's line is no longer taken: {:?}", maya_view(w).status);
+        // Maya's machines reseal what they wrote under the new key.
+        for i in 0..2 {
+            assert!(scopes(w, &w.maya, i, T + 403).find(APP).is_some());
+        }
+        let dana = w.maya.workspace(&w.ws, 1).list.person(&w.dana.chain.root()).unwrap().name.clone();
+        let lines: Vec<String> = maya_view(w).status.iter().map(|l| l.who.clone()).collect();
+        assert!(lines.len() == 1 && !lines.contains(&dana), "Dana's line is no longer taken: {lines:?}");
         let theirs = ProjectStore::open(&w.dana.me(0), &w.dana.workspace(&w.ws, 0), held).view().unwrap();
         assert!(!keys(&theirs).contains(&"after".to_string()) && theirs.refused.iter().any(|r| r.starts_with("list")), "{theirs:?}");
     }
@@ -3090,8 +3112,9 @@ mod pj11 {
         let mut record = admin_store.view().unwrap().record.unwrap();
         record.name = "Acme App".into();
         admin_store.put_record(&record).unwrap();
-        ms.put_activity(&id, TODAY, "2026-12-12T09:00:00Z", Activity { sessions: 1, turns: 3, active_minutes: 30 }).unwrap();
-        ms.put_activity(&id, TODAY, "2026-12-12T10:00:00Z", Activity { sessions: 1, turns: 8, active_minutes: 80 }).unwrap();
+        let laptop = scopes(w, &w.maya, 1, T + 150);
+        laptop.mirror_activity(&[day(Some(APP), TODAY, 3, 30)], &[(APP.into(), TODAY.into(), "2026-12-12T09:00:00Z".into())]).unwrap();
+        laptop.mirror_activity(&[day(Some(APP), TODAY, 8, 80)], &[(APP.into(), TODAY.into(), "2026-12-12T10:00:00Z".into())]).unwrap();
         let dana_view = |i: usize| {
             let dw = w.dana.workspace(&w.ws, i);
             ProjectStore::open(&w.dana.me(i), &dw, &project(&dw, APP)).view().unwrap()

@@ -798,7 +798,8 @@ impl ProjectStore {
     }
 
     /// This machine's day in the project: the activity part alone, never
-    /// its cost (D27). PJ06's ledger writer calls it for a shared project.
+    /// its cost (D27). The ledger writer calls it through
+    /// `Scopes::mirror_activity` for a shared project.
     pub fn put_activity(&self, project: &[u8; 32], day: &str, written_at: &str, activity: ledger::Activity) -> Result<(), Refused> {
         let record = LedgerRecord { device: self.device.to_string(), project: LedgerProject::Project(ProjectId(*project)), day: day.to_owned(), written_at: written_at.to_owned(), activity, cost: Vec::new() };
         let id = self.ids.ledger(&self.device, &record.project, day);
@@ -1897,6 +1898,38 @@ impl Scopes {
         }
     }
 
+    /// The activity part of this machine's ledger copied to the shared
+    /// projects it publishes to (D27): for each day in `wrote` (an origin
+    /// as `ledger::Day` names it, the day, and when its record was
+    /// written), the day's activity in every repository of that project
+    /// here, summed from `days`, as one record per project and day. Never
+    /// the cost part. The first refusal is returned; the rest are tried.
+    pub fn mirror_activity(&self, days: &[super::ledger::Day], wrote: &[(String, String, String)]) -> Result<(), Refused> {
+        let mut due: BTreeMap<([u8; 32], String), (Arc<Scoped>, String)> = BTreeMap::new();
+        for (origin, day, at) in wrote {
+            let Some(s) = self.find(origin) else { continue };
+            let e = due.entry((s.project.id, day.clone())).or_insert_with(|| (s.clone(), String::new()));
+            if *at > e.1 {
+                e.1.clone_from(at);
+            }
+        }
+        let mut first = None;
+        for ((id, day), (s, at)) in due {
+            let mut sum = ledger::Activity::default();
+            for d in days.iter().filter(|d| d.day == day) {
+                if d.project.as_deref().and_then(|o| self.find(o)).is_some_and(|x| x.project.id == id) {
+                    sum.sessions = sum.sessions.saturating_add(d.activity.sessions);
+                    sum.turns = sum.turns.saturating_add(d.activity.turns);
+                    sum.active_minutes = sum.active_minutes.saturating_add(d.activity.active_minutes);
+                }
+            }
+            if let Err(e) = s.store.put_activity(&id, &day, &at, sum) {
+                first.get_or_insert(e);
+            }
+        }
+        first.map_or(Ok(()), Err)
+    }
+
     /// A session's status line mirrored to its shared project's store,
     /// when its project is one of these; the publishing notice queued the
     /// first time (D30).
@@ -1987,6 +2020,20 @@ fn bound_elsewhere<'a>(prefs: &'a Prefs, w: &Workspace, tag: &[u8; 32]) -> Optio
 pub fn withdraw_status(task: &Task) {
     if let Some(scopes) = installed() {
         let _ = scopes.withdraw(task);
+    }
+}
+
+/// The ledger's activity part copied to the shared projects this machine
+/// publishes to (`Scopes::mirror_activity`), after the ledger writer wrote
+/// `wrote`; best effort, said once.
+pub fn mirror_activity(days: &[super::ledger::Day], wrote: &[(String, String, String)]) {
+    if wrote.is_empty() {
+        return;
+    }
+    let Some(scopes) = installed() else { return };
+    if let Err(e) = scopes.mirror_activity(days, wrote) {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| eprintln!("gruntas: a day's activity could not be published to the shared project ({e})"));
     }
 }
 
