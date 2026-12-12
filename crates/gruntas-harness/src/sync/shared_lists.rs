@@ -210,7 +210,13 @@ impl Shared {
 
     /// This device's writer: what its records are signed and sealed with.
     pub fn writer(&self) -> Writer<'_> {
-        Writer { device: self.k.device, signing: &self.k.signing, keys: &self.k.keys, current_generation: self.k.chain.generation() }
+        Writer { device: self.k.device, signing: &self.k.signing, keys: &self.k.keys, current_generation: self.generation() }
+    }
+
+    /// The generation this handle seals under: the person's device list's,
+    /// or for a shared project's the project key's newest (PJ10).
+    fn generation(&self) -> u32 {
+        if self.scope.is_some() { self.k.keys.newest().generation() } else { self.k.chain.generation() }
     }
 
     /// Every answer intent for the list `list` in the store, and every
@@ -495,7 +501,7 @@ impl Shared {
             None => None,
         };
         let body = serde_json::to_vec(record).expect("a list record encodes");
-        let writer = Writer { device: self.k.device, signing: &self.k.signing, keys: &self.k.keys, current_generation: self.k.chain.generation() };
+        let writer = Writer { device: self.k.device, signing: &self.k.signing, keys: &self.k.keys, current_generation: self.generation() };
         let s = store::seal(&Write { kind: Kind::List, id, version, previous, body: &body }, &writer)?;
         let hint = if record.decisions.iter().any(|d| d.state == DecisionState::Open) { Hint::NeedsYou } else { Hint::None };
         Ok(Sealed { id, version, replaces, hint, bytes: s.bytes, pin: s.pin })

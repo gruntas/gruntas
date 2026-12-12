@@ -49,7 +49,8 @@
 //!   13 open            project [32]
 //!   14 removal         project [32] ‖ root [32]
 //!                      a reader's removal from a restricted project, which
-//!                      they filed and an admin signs (PJ10)
+//!                      they filed and an admin signs (PJ10); an admin
+//!                      adding them to its cluster again lets them back
 //!   15–19              reserved for Projects. This version refuses them
 //!                      as newer than it reads.
 //! time       u64       Unix seconds by the signer's clock: the head's is
@@ -110,6 +111,11 @@
 //! Any entry refused refuses the whole list.
 //!
 //! The default cluster is every person on the list and is never an entry.
+//!
+//! A shared project's readers (`PeopleList::readers`) are its cluster's
+//! people while it is restricted, everyone on the list while it is open,
+//! less those removed from it. An entry that takes a reader away marks the
+//! project's key as due to be made again (`SharedProject::rotate_after`).
 
 use crate::device_chain::{Chain, Head, refused_in_name};
 use crate::e2e::{DeviceId, SigningKey};
@@ -613,8 +619,14 @@ pub struct SharedProject {
     pub tags: Vec<[u8; 32]>,
     /// The named cluster it is restricted to, or None while open.
     pub restricted: Option<String>,
-    /// The readers whose removal from it an admin signed.
+    /// The readers whose removal from it an admin signed, and not re-added
+    /// to its cluster since.
     pub removed: Vec<[u8; 32]>,
+    /// The seq of the latest entry that restricted it or took a reader away
+    /// from it — a removal from its cluster or from the list, a reader's
+    /// removal — else of its share: its key must have been made at this
+    /// seq or later before anyone writes under it (PJ10, R-PRJ-25).
+    pub rotate_after: u64,
 }
 
 /// A people list verified up to its head.
@@ -839,6 +851,22 @@ impl PeopleList {
     }
 
     fn apply(&mut self, e: &Entry) -> Result<(), Refusal> {
+        // Who reads each project before the change: one who doesn't after
+        // it was taken away, and its key must be made again.
+        let before: Vec<Vec<[u8; 32]>> = self.projects.iter().map(|p| self.readers(&p.project).iter().map(|x| x.root).collect()).collect();
+        self.change(e)?;
+        for (i, was) in before.into_iter().enumerate() {
+            let id = self.projects[i].project;
+            // A restriction always: generation 1 is wrapped under the
+            // workspace key, which every newcomer to the list is handed.
+            if was.iter().any(|r| !self.reads(r, &id)) || matches!(&e.change, Change::Restrict(p, _) if *p == id) {
+                self.projects[i].rotate_after = e.seq;
+            }
+        }
+        Ok(())
+    }
+
+    fn change(&mut self, e: &Entry) -> Result<(), Refusal> {
         let bad = |why: &str| refuse(Code::Invalid, e.seq, why);
         match &e.change {
             Change::Start(_) => return Err(bad("only entry 0 starts a list")),
@@ -902,6 +930,9 @@ impl PeopleList {
                     return Err(bad("they are already in the cluster"));
                 }
                 cluster.people.push(*r);
+                // An admin adding them back to the cluster is the only way
+                // back into a project they left (D30).
+                self.projects.iter_mut().filter(|p| p.restricted.as_deref() == Some(c.as_str())).for_each(|p| p.removed.retain(|x| x != r));
             }
             Change::ClusterRemove(c, r) => {
                 let cluster = self
@@ -939,7 +970,7 @@ impl PeopleList {
                     }
                     seen.push(t);
                 }
-                self.projects.push(SharedProject { project: x.project, seq: e.seq, generation: x.generation, keys: x.keys, tags: x.tags.clone(), restricted: None, removed: Vec::new() });
+                self.projects.push(SharedProject { project: x.project, seq: e.seq, generation: x.generation, keys: x.keys, tags: x.tags.clone(), restricted: None, removed: Vec::new(), rotate_after: e.seq });
             }
             Change::Restrict(p, c) => {
                 if self.cluster(c).is_none() {
@@ -1097,6 +1128,20 @@ impl PeopleList {
     /// The shared project one of whose origins has the tag `tag`.
     pub fn shared_as(&self, tag: &[u8; 32]) -> Option<&SharedProject> {
         self.projects.iter().find(|p| p.tags.contains(tag))
+    }
+
+    /// Who reads shared project `project` (D25, D30): while it is
+    /// restricted, its cluster's people; while open, everyone on the list;
+    /// either way but those whose removal from it an admin signed. Nobody
+    /// when it is not shared.
+    pub fn readers(&self, project: &[u8; 32]) -> Vec<&Person> {
+        let Some(p) = self.project(project) else { return Vec::new() };
+        self.people.iter().filter(|x| !p.removed.contains(&x.root) && p.restricted.as_deref().is_none_or(|c| self.in_cluster(&x.root, c))).collect()
+    }
+
+    /// Whether `root` reads shared project `project` (`readers`).
+    pub fn reads(&self, root: &[u8; 32], project: &[u8; 32]) -> bool {
+        self.readers(project).iter().any(|x| x.root == *root)
     }
 
     /// Whether `root` is in cluster `name`: for `default`, whether they are

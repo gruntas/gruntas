@@ -1,6 +1,7 @@
-//! `gruntas project share | requests | approve | follow | mute | publish`
-//! and `gruntas workspace use --here` (the projects spec, R-PRJ-22,
-//! R-PRJ-24, R-PRJ-27, D23–D25, D30, D33). What they do is
+//! `gruntas project share | requests | approve | follow | mute | publish |
+//! restrict | open | leave` and `gruntas workspace use --here` (the
+//! projects spec, R-PRJ-22, R-PRJ-24, R-PRJ-25, R-PRJ-27, D23–D25, D30,
+//! D33). What they do is
 //! `gruntas_harness::sync::project_share`; here is this machine's keys,
 //! the project the directory resolves to, the prompts and the copy.
 
@@ -11,7 +12,7 @@ use crate::output::Format;
 use gruntas_api::{fail, Error};
 use gruntas_client::e2e::DeviceKey;
 use gruntas_client::project::{self, Resolution};
-use gruntas_harness::sync::project_share::{self as share, Prefs, Shared, Target, Workspace};
+use gruntas_harness::sync::project_share::{self as share, Left, Prefs, Shared, Target, Workspace};
 use serde_json::json;
 
 pub(super) fn device_key(ctx: &Ctx) -> Result<DeviceKey, Error> {
@@ -197,6 +198,85 @@ pub(super) fn publish(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let summary = if on { format!("This machine publishes its agents' status on {alias} again.") } else { format!("This machine keeps its work on {alias} personal: nothing from here is published to its readers.") };
     let _ = writeln!(ctx.io.stdout, "{summary}");
     Ok(())
+}
+
+/// After an admin changes a cluster's people: each project restricted to it
+/// gets its key made again for those left, or wrapped to the newcomer, at
+/// once (R-PRJ-25), when this machine reads the workspace.
+pub(super) fn after_cluster_change(ctx: &Ctx, me: &gruntas_harness::sync::people::Me, ws: &str) {
+    let Ok(dk) = device_key(ctx) else { return };
+    if let Ok(w) = share::read(me, &dk, ws) {
+        share::keep(me, &dk, w, now());
+    }
+}
+
+/// `gruntas project restrict <cluster> [p]` (D25, R-PRJ-25): an admin's,
+/// on Business.
+pub(super) fn restrict(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
+    show_notices(ctx);
+    let (cluster, p) = match args {
+        [c] => (c.trim(), None),
+        [c, p] => (c.trim(), Some(p.as_str())),
+        _ => return Err(fail("bad_argument", "usage: gruntas project restrict <cluster> [<project>]")),
+    };
+    gruntas_client::people_list::check_cluster(cluster).map_err(|why| fail("bad_argument", format!("{cluster:?} {why}")))?;
+    // An agent never changes who can read a project (D17).
+    super::chain::need_person(ctx, "`gruntas project restrict` changes who can read a project", false)?;
+    let t = target(p)?;
+    let h = held(ctx, "`gruntas project restrict`")?;
+    let (_, _, name) = h.open()?;
+    let readers = share::restrict(&h.me(&name), &device_key(ctx)?, &h.workspace, &h.workspace_name, &t.origin, cluster, now()).map_err(refusal)?;
+    let summary = format!("Restricted {} to {cluster}: {readers} {} can read it; everyone in {} still sees its name. Open it again: gruntas project open", t.alias, if readers == 1 { "person" } else { "people" }, h.workspace_name);
+    if ctx.format == Format::Human {
+        let _ = writeln!(ctx.io.stdout, "{summary}");
+        return Ok(());
+    }
+    super::sessions::emit_data(ctx, json!({ "origin": t.origin, "alias": t.alias, "restricted": cluster, "readers": readers }), summary)
+}
+
+/// `gruntas project open [p]` (D25): an admin's.
+pub(super) fn open(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
+    show_notices(ctx);
+    if args.len() > 1 {
+        return Err(fail("bad_argument", "usage: gruntas project open [<project>]"));
+    }
+    super::chain::need_person(ctx, "`gruntas project open` changes who can read a project", false)?;
+    let t = target(args.first().map(String::as_str))?;
+    let h = held(ctx, "`gruntas project open`")?;
+    let (_, _, name) = h.open()?;
+    let readers = share::open(&h.me(&name), &device_key(ctx)?, &h.workspace, &t.origin, now()).map_err(refusal)?;
+    let summary = format!("Opened {} to everyone in {} ({readers} {}).", t.alias, h.workspace_name, if readers == 1 { "person" } else { "people" });
+    if ctx.format == Format::Human {
+        let _ = writeln!(ctx.io.stdout, "{summary}");
+        return Ok(());
+    }
+    super::sessions::emit_data(ctx, json!({ "origin": t.origin, "alias": t.alias, "restricted": null, "readers": readers }), summary)
+}
+
+/// `gruntas project leave [p]` (D30): an open project unfollowed; a
+/// restricted one left on this machine at once, its removal filed for an
+/// admin.
+pub(super) fn leave(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
+    show_notices(ctx);
+    if args.len() > 1 {
+        return Err(fail("bad_argument", "usage: gruntas project leave [<project>]"));
+    }
+    super::chain::need_person(ctx, "`gruntas project leave` takes you out of a project, and only an admin lets you back", false)?;
+    let t = target(args.first().map(String::as_str))?;
+    let h = held(ctx, "`gruntas project leave`")?;
+    let (_, _, name) = h.open()?;
+    let lists = gruntas_harness::daemon::dir(ctx.io.env).ok();
+    let done = share::leave(&h.me(&name), &device_key(ctx)?, &h.workspace, &t.origin, lists.as_deref(), now()).map_err(refusal)?;
+    let summary = match done {
+        Left::Unfollowed => format!("Unfollowed {}: it sorts last in gruntas projects. Follow it again: gruntas project follow", t.alias),
+        Left::Left { signed: true } => format!("Left {}. This machine publishes nothing more to it; only an admin can let you back.", t.alias),
+        Left::Left { signed: false } => format!("Left {}. This machine publishes nothing more to it, and an admin's machine signs your leaving when it next runs; only an admin can let you back.", t.alias),
+    };
+    if ctx.format == Format::Human {
+        let _ = writeln!(ctx.io.stdout, "{summary}");
+        return Ok(());
+    }
+    super::sessions::emit_data(ctx, json!({ "origin": t.origin, "alias": t.alias, "left": matches!(done, Left::Left { .. }) }), summary)
 }
 
 /// `gruntas workspace use --here [<workspace>]` (D24): this repository's

@@ -665,7 +665,8 @@ fn project_opener(ctx: &mut Ctx) -> Result<(gruntas_harness::sync::project_share
     let personal = Arc::new(shared_lists(ctx)?);
     let h = super::people::held(ctx, "shared projects")?;
     let device_key = keystore(ctx)?.device().map_err(|e| fail("keys_unreadable", e))?.ok_or_else(|| fail("not_set_up", "this machine has no sync keys"))?;
-    let o = gruntas_harness::sync::project_share::Opener { api: h.client, chain: h.chain, keys: h.keys, epoch: h.epoch, device: h.device, device_key, signing: h.signing, user: h.user, home: h.home, workspace: h.workspace, workspace_name: h.workspace_name };
+    let lists = gruntas_harness::daemon::dir(ctx.io.env).ok();
+    let o = gruntas_harness::sync::project_share::Opener { lists, api: h.client, chain: h.chain, keys: h.keys, epoch: h.epoch, device: h.device, device_key, signing: h.signing, user: h.user, home: h.home, workspace: h.workspace, workspace_name: h.workspace_name };
     Ok((o, personal))
 }
 
