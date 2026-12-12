@@ -110,7 +110,7 @@ impl Row {
     pub fn fix(&self, user_home: &str, env: &dyn Fn(&str) -> String) -> Option<String> {
         let h = self.agent.harness();
         let set = env(self.agent.var());
-        let default = if set.is_empty() { Path::new(user_home).join(self.agent.default_dir()) } else { PathBuf::from(set) };
+        let default = gruntas_api::home::lexical(&if set.is_empty() { Path::new(user_home).join(self.agent.default_dir()) } else { PathBuf::from(set) });
         let on = if !user_home.is_empty() && self.home == default { String::new() } else { format!("{}={} ", self.agent.var(), gruntas_harness::worktree::manage::quote(&self.home)) };
         let states = [self.plugin, self.mcp, self.hooks];
         Some(if states.contains(&State::Foreign) {
@@ -196,7 +196,8 @@ fn codex(home: &Path, ours: &str) -> Parts {
     // Codex keeps a copy per version: this gruntas's if there, else the newest.
     let cache = home.join("plugins/cache/gruntas/gruntas");
     let mut versions: Vec<PathBuf> = std::fs::read_dir(&cache).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
-    versions.sort();
+    // Calendar versions, compared by number: 2026.12 is after 2026.9.
+    versions.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().split('.').map(|n| n.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>()));
     let Some(dir) = versions.iter().find(|p| p.file_name().is_some_and(|n| n == ours)).or(versions.last()).cloned() else { return missing };
     installed(&dir, ".codex-plugin/plugin.json", ours, |m, plugin| {
         let Some(rel) = m["hooks"].as_str().map(|p| p.trim_start_matches("./").to_string()) else { return State::Missing };
@@ -243,7 +244,19 @@ fn hook_keys(declared: &Value, rel: &str) -> Vec<String> {
 fn toml_keys(text: &str) -> Vec<(Vec<String>, String)> {
     let mut table: Vec<String> = Vec::new();
     let mut out = Vec::new();
+    // Inside a multi-line string, whose lines are none of the file's own.
+    let mut within: Option<&str> = None;
     for line in text.lines().map(str::trim) {
+        if let Some(q) = within {
+            if line.matches(q).count() % 2 == 1 {
+                within = None;
+            }
+            continue;
+        }
+        if let Some(q) = ["\"\"\"", "'''"].into_iter().find(|q| line.matches(q).count() % 2 == 1) {
+            within = Some(q);
+            continue;
+        }
         if line.starts_with("[[") {
             // An array of tables: nothing here is read from one.
             table = vec!["[[".into()];
@@ -309,8 +322,9 @@ fn unquote(s: &str) -> String {
 }
 
 /// The agent installs on this machine: each Claude Code and Codex config
-/// home gruntas knows (every connected account's, and the agent's default
-/// one), that exists or whose agent is on the `PATH`.
+/// home gruntas knows whose agent is here — the agent's default home when
+/// it is on the `PATH`, and each connected account's that exists and whose
+/// binary was found. A home left behind by an agent since removed is none.
 pub(super) fn rows(ctx: &super::Ctx) -> Vec<Row> {
     use gruntas_harness::protocol::WireApi;
     let user_home = ctx.env("HOME");
@@ -325,7 +339,7 @@ pub(super) fn rows(ctx: &super::Ctx) -> Vec<Row> {
     for agent in [Agent::Claude, Agent::Codex] {
         let set = ctx.env(agent.var());
         let default = if !set.is_empty() { Some(PathBuf::from(set)) } else { Some(user_home.as_str()).filter(|h| !h.trim().is_empty()).map(|h| Path::new(h).join(agent.default_dir())) };
-        if let Some(d) = default.filter(|d| d.is_dir() || agent.harness().found(ctx).is_some()) {
+        if let Some(d) = default.filter(|_| agent.harness().found(ctx).is_some()) {
             add(agent, d, None);
         }
     }
@@ -337,7 +351,7 @@ pub(super) fn rows(ctx: &super::Ctx) -> Vec<Row> {
                 WireApi::CodexAppServer => Agent::Codex,
                 _ => continue,
             };
-            if let Some(home) = i.backend.as_ref().and_then(|b| b.home.clone()).filter(|h| h.is_dir()) {
+            if let Some(home) = i.backend.as_ref().filter(|b| b.path.is_some()).and_then(|b| b.home.clone()).filter(|h| h.is_dir()) {
                 add(agent, home, Some(name.clone()));
             }
         }
@@ -496,6 +510,10 @@ mod tests {
         let codex = Row::read(Agent::Codex, &codex_home(&s, "2020.01.01", true), vec![]);
         assert_eq!(parts(&codex), ["outdated"; 3]);
         assert!(codex.fix("/u", &no_env).unwrap().ends_with("codex plugin marketplace upgrade gruntas"));
+        // Of two older copies, the newer by number is the one said.
+        let home = codex_home(&s, "2026.9.1", true);
+        codex_home(&s, "2026.12.0", true);
+        assert_eq!(Row::read(Agent::Codex, &home, vec![]).version.as_deref(), Some("2026.12.0"));
     }
 
     #[test]
@@ -521,6 +539,9 @@ mod tests {
         assert_eq!(get(&["hooks", "state", "x.y", "trusted_hash"]).as_deref(), Some("sha256:2"));
         assert_eq!(get(&["hooks", "state", "x.y", "enabled"]).as_deref(), Some("false"));
         assert_eq!(get(&["command"]), None);
+        // A multi-line string's lines are not the file's tables.
+        let keys = toml_keys("[a]\nnote = \"\"\"\n[hooks.state.\"k\"]\ntrusted_hash = \"x\"\n\"\"\"\nb = 1\n");
+        assert_eq!(keys, [(vec!["a".to_string(), "b".to_string()], "1".to_string())]);
         assert_eq!(hook_keys(&json!({ "hooks": { "SessionStart": [{ "hooks": [{}] }], "PreToolUse": [{ "hooks": [] }, { "hooks": [{}, {}] }] } }), "hooks/codex.json"), [
             "gruntas@gruntas:hooks/codex.json:session_start:0:0",
             "gruntas@gruntas:hooks/codex.json:pre_tool_use:1:0",
