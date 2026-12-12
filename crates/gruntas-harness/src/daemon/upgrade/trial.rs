@@ -26,7 +26,9 @@
 //! records the release as skipped and one more failure in a row (a second
 //! pauses auto-upgrade), and starts the daemon again by its mode. A copy
 //! that does not check out is refused: nothing is restored, and the machine
-//! is left paused with the reason.
+//! is left paused with the reason. The last confirmed plugin bundles, when
+//! the record keeps them, are put back after the daemon has started again
+//! (`plugins::place`, then each harness's own update, `plugins::refresh`).
 
 use super::{Options, RunMode};
 use crate::daemon::service;
@@ -454,9 +456,13 @@ fn confirm(dir: &Path, started: &str, version: &str) -> Result<String, String> {
                 let _ = std::fs::remove_file(dir.join(&k.path));
             }
         }
-        // The plugin bundles move with the binaries (AU08's), and stay as
-        // they are recorded until then.
-        s.confirmed = Some(Binaries { version: version.into(), files, plugins: old.plugins, ..Binaries::default() });
+        // The plugin bundles kept for the last confirmed version were the
+        // earlier version's: kept with this one they would come back with
+        // the wrong binaries. This version's are the staged ones the swap
+        // put in place (AU08's), when the record still names them; none
+        // otherwise, and a rollback then leaves the plugins as they are.
+        let plugins = s.staged.as_ref().filter(|st| st.version == version).and_then(|st| st.plugins.clone());
+        s.confirmed = Some(Binaries { version: version.into(), files, plugins, ..Binaries::default() });
         s.failures = 0;
         s.trial = None;
         (Ok(format!("{version} ran its first 5 minutes: it is the last confirmed version")), true)
@@ -503,8 +509,9 @@ enum Rolled {
     /// The daemon exited on purpose after all.
     Deliberate(String),
     /// Restored, or refused with the reason; then whether the daemon is to
-    /// start again, and how.
-    Done { said: String, restart: Option<RunMode> },
+    /// start again, and how, and the last confirmed plugin bundles and
+    /// their version, to put back with the binaries.
+    Done { said: String, restart: Option<RunMode>, plugins: Option<(Kept, String)> },
 }
 
 /// The trial failed for `why`: the last confirmed binaries restored once
@@ -523,6 +530,7 @@ fn roll_back(dir: &Path, started: &str, why: &str, seams: &Seams, home: &Path, e
             s.skipped.push(t.version.clone());
         }
         s.failures += 1;
+        let plugins = s.confirmed.as_ref().and_then(|c| c.plugins.clone().map(|p| (p, c.version.clone())));
         let restored = match &s.confirmed {
             None => Err("there is no last confirmed version to go back to".to_string()),
             Some(c) => restore(dir, c).map(|()| c.version.clone()),
@@ -531,13 +539,13 @@ fn roll_back(dir: &Path, started: &str, why: &str, seams: &Seams, home: &Path, e
             Ok(to) if s.failures >= PAUSE_AFTER => {
                 let reason = format!("{} failed its first start ({why}), the second new version in a row to fail: rolled back to {to}, and auto-upgrade is paused here until `gruntas upgrade` runs", t.version);
                 s.halt = Some(paused(&reason, now));
-                Rolled::Done { said: reason, restart: Some(RunMode::of(t.mode.as_deref())) }
+                Rolled::Done { said: reason, restart: Some(RunMode::of(t.mode.as_deref())), plugins }
             }
-            Ok(to) => Rolled::Done { said: format!("{} failed its first start ({why}): rolled back to {to}, and {} is skipped", t.version, t.version), restart: Some(RunMode::of(t.mode.as_deref())) },
+            Ok(to) => Rolled::Done { said: format!("{} failed its first start ({why}): rolled back to {to}, and {} is skipped", t.version, t.version), restart: Some(RunMode::of(t.mode.as_deref())), plugins },
             Err(e) => {
                 let reason = format!("{} failed its first start ({why}) and was not rolled back: {e}. Auto-upgrade is paused here until `gruntas upgrade` runs", t.version);
                 s.halt = Some(paused(&reason, now));
-                Rolled::Done { said: reason, restart: None }
+                Rolled::Done { said: reason, restart: None, plugins: None }
             }
         };
         (done, true)
@@ -545,12 +553,26 @@ fn roll_back(dir: &Path, started: &str, why: &str, seams: &Seams, home: &Path, e
     match rolled {
         Rolled::Gone => Ok("the trial is no longer this watcher's".into()),
         Rolled::Deliberate(v) => Ok(format!("{v} exited on purpose during its trial: no failure, and its next start is tried again")),
-        Rolled::Done { said, restart: None } => Err(said),
-        Rolled::Done { said, restart: Some(mode) } => {
+        Rolled::Done { said, restart: None, .. } => Err(said),
+        Rolled::Done { said, restart: Some(mode), plugins } => {
             eprintln!("auto-upgrade: {said}");
             // The daemon this starts is the watcher's child no longer once
             // the watcher exits: nothing to reap.
-            start_daemon(mode, &dir.join("gruntas"), home, env).map_err(|e| format!("{said}; the daemon could not be started again: {e}"))?;
+            let started = start_daemon(mode, &dir.join("gruntas"), home, env).map_err(|e| format!("{said}; the daemon could not be started again: {e}"));
+            // The plugins after the daemon, which they can wait for: the
+            // harnesses' own updates take up to their budget (R-AUP-16).
+            if let Some((kept, version)) = plugins {
+                match crate::plugins::place(home, dir, &kept, &version) {
+                    Ok(placed) => {
+                        placed.keep();
+                        for line in crate::plugins::refresh(&crate::plugins::Here { env, note: &|_| {} }, home) {
+                            eprintln!("auto-upgrade: {line}");
+                        }
+                    }
+                    Err(e) => eprintln!("auto-upgrade: the last confirmed plugins were not put back: {e}"),
+                }
+            }
+            started?;
             Ok(format!("started the daemon again ({})", mode_name(mode)))
         }
     }
@@ -571,9 +593,9 @@ fn check_all(dir: &Path, c: &Binaries) -> Result<Vec<(Kept, FileId)>, String> {
         let (id, _) = check(&dir.join(&k.path), Some(&k.sha256)).map_err(|e| format!("the last confirmed {} {e}", k.name))?;
         out.push((k.clone(), id));
     }
-    if let Some(p) = &c.plugins {
-        check(&dir.join(&p.path), Some(&p.sha256)).map_err(|e| format!("the last confirmed plugin bundles {e}"))?;
-    }
+    // The plugin bundles are checked as they are put back
+    // (`plugins::place`): one missing or changed costs the plugins'
+    // rollback, never the binaries'.
     Ok(out)
 }
 

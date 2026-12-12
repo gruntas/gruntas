@@ -71,6 +71,8 @@ struct Machine {
     run: PathBuf,
     bin: PathBuf,
     releases: Releases,
+    /// The `PATH` its gruntas runs with.
+    path: String,
     /// The daemons this test started itself, reaped as they end.
     daemons: Vec<Child>,
 }
@@ -92,7 +94,7 @@ impl Machine {
         }
         let releases = Releases::new(&root.join("releases"));
         releases.clock(T0);
-        let m = Machine { root, run, bin, releases, daemons: Vec::new() };
+        let m = Machine { root, run, bin, releases, path: std::env::var("PATH").unwrap_or_default(), daemons: Vec::new() };
         m.put(OLD, true);
         let (_, sha) = stamped(OLD);
         std::fs::hard_link(m.bin.join("gruntas"), m.bin.join(".gruntas.confirmed")).unwrap();
@@ -135,7 +137,7 @@ impl Machine {
         let mut v = vec![
             ("HOME".to_string(), self.root.join("home").display().to_string()),
             ("XDG_RUNTIME_DIR".to_string(), self.run.display().to_string()),
-            ("PATH".to_string(), std::env::var("PATH").unwrap_or_default()),
+            ("PATH".to_string(), self.path.clone()),
             ("GRUNTAS_TEST_POWER".to_string(), "ac".to_string()),
         ];
         v.extend(self.releases.env().into_iter().map(|(k, x)| (k.to_string(), x)));
@@ -353,6 +355,54 @@ fn r_aup_13_a_broken_release_rolls_back_and_is_skipped() {
         assert_eq!(mode.as_deref(), Some(if matches!(starter, Starter::Detached) { "service" } else { "on_demand" }), "{starter:?}: started again in its mode");
         assert!(matches!(m.begin("2099.1.3", RunMode::OnDemand), Ok(Begun::NotNeeded(_))), "{starter:?}: a skipped release is not tried again");
     }
+}
+
+/// A plugin bundle archive for `version`: each harness's bundle, a file in
+/// it that says the version.
+fn bundle(version: &str) -> Vec<u8> {
+    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+    let data = version.as_bytes();
+    for dir in ["claude-code", "codex", "pi"] {
+        let mut h = tar::Header::new_gnu();
+        h.set_size(data.len() as u64);
+        h.set_mode(0o644);
+        h.set_cksum();
+        tar.append_data(&mut h, format!("{dir}/version"), data).unwrap();
+    }
+    tar.into_inner().unwrap().finish().unwrap()
+}
+
+/// R-AUP-13, R-AUP-16: a rollback puts the last confirmed plugin bundles
+/// back in place with the binaries.
+#[test]
+fn r_aup_13_a_rollback_puts_the_last_confirmed_plugins_back() {
+    use gruntas_harness::plugins;
+    let mut m = Machine::new("plugins");
+    // No harness CLI to update: this machine's own `PATH`, empty.
+    let nothing = m.root.join("no-harnesses");
+    std::fs::create_dir_all(&nothing).unwrap();
+    m.path = nothing.display().to_string();
+    let old = bundle(OLD);
+    std::fs::write(m.bin.join(".gruntas-plugins.confirmed"), &old).unwrap();
+    state::modify(&m.bin, |s| {
+        s.confirmed.as_mut().unwrap().plugins = Some(Kept { name: "plugins".into(), path: ".gruntas-plugins.confirmed".into(), sha256: fixture::sha256(&old), ..Kept::default() });
+        ((), true)
+    })
+    .unwrap();
+    // The swap: the broken release's bundles in place with its binaries.
+    plugins::place_bytes(&m.home(), &bundle("2099.1.3"), "2099.1.3").unwrap().keep();
+    m.put("2099.1.3", false);
+    assert_eq!(m.begin("2099.1.3", RunMode::OnDemand), Ok(Begun::Watching(T0.into())));
+    m.until("watch the trial", |s| s.trial.as_ref().is_some_and(|t| t.watcher.is_some()));
+    m.at(31);
+    m.until("roll 2099.1.3 back", |s| s.trial.is_none());
+    assert_eq!(m.answers(), OLD);
+    let deadline = Instant::now() + WAIT;
+    while plugins::placed(&m.home()).as_deref() != Some(OLD) {
+        assert!(Instant::now() < deadline, "the plugins never came back: {:?}\n{}", plugins::placed(&m.home()), m.logs());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(std::fs::read_to_string(plugins::current(&m.home()).join("claude-code/version")).unwrap(), OLD);
 }
 
 /// R-AUP-13: a last confirmed copy that no longer matches its SHA-256 is
