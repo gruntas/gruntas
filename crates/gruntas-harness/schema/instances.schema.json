@@ -601,7 +601,7 @@
       "type": "object",
       "properties": {
         "slots": {
-          "description": "Build and test commands that run at once across every gruntas on the\nmachine; a quarter of the cores (at least one) when absent.",
+          "description": "Build and test commands that run at once across every gruntas on the\nmachine; a quarter of the cores (at least one) when absent. Each\ngets the cores split between the slots, N, in `CARGO_BUILD_JOBS`,\n`MAKEFLAGS` (`-jN`), `GOMAXPROCS`, `CMAKE_BUILD_PARALLEL_LEVEL`,\n`OMP_NUM_THREADS`, `PYTEST_XDIST_AUTO_NUM_WORKERS`,\n`PARALLEL_WORKERS` and `GRUNTAS_CORES` (for a tool that reads none\nof them: `jest --maxWorkers=$GRUNTAS_CORES`); one you set yourself\nkeeps your value.",
           "type": [
             "integer",
             "null"

@@ -21,11 +21,17 @@
 //! and is no longer held to a slot: gruntas does not follow what a command
 //! leaves behind.
 //!
-//! A heavy command also gets `CARGO_BUILD_JOBS`: the machine's cores split
+//! A heavy command also gets its share of the cores in every variable a
+//! build tool sizes its workers by (`SHARE`): `CARGO_BUILD_JOBS`,
+//! `MAKEFLAGS=-jN`, `GOMAXPROCS`, `CMAKE_BUILD_PARALLEL_LEVEL`,
+//! `OMP_NUM_THREADS`, `PYTEST_XDIST_AUTO_NUM_WORKERS`, `PARALLEL_WORKERS`
+//! (Rails) and `GRUNTAS_CORES`, for a tool that reads none of them
+//! (`jest --maxWorkers=$GRUNTAS_CORES`). N is the machine's cores split
 //! between the slots, so the builds that run at once share the cores
-//! rather than each taking all of them — or the person's own value, when
-//! gruntas's environment sets one. It is passed explicitly, so a sandboxed
-//! command, whose environment is an allowlist, gets it too.
+//! rather than each taking all of them. Each one gruntas's environment
+//! already sets keeps the person's value, one by one. They are passed
+//! explicitly, so a sandboxed command, whose environment is an allowlist,
+//! gets them too.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -35,6 +41,10 @@ pub const HEAVY: &[&str] = &[
     "cargo", "rustc", "make", "cmake", "ninja", "npm", "pnpm", "yarn", "bun", "npx", "go", "pytest", "tox", "gradle", "gradlew", "mvn", "rake", "rspec", "bundle", "mix", "dotnet", "swift", "xcodebuild",
 ];
 
+/// The variables a heavy command gets its share of the cores in, N each
+/// (`MAKEFLAGS` as `-jN`).
+pub const SHARE: &[&str] = &["CARGO_BUILD_JOBS", "MAKEFLAGS", "GOMAXPROCS", "CMAKE_BUILD_PARALLEL_LEVEL", "OMP_NUM_THREADS", "PYTEST_XDIST_AUTO_NUM_WORKERS", "PARALLEL_WORKERS", "GRUNTAS_CORES"];
+
 /// The pool's name under the runtime directory.
 pub const POOL: &str = "build-slots";
 
@@ -43,7 +53,13 @@ pub const POOL: &str = "build-slots";
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BuildsConfig {
     /// Build and test commands that run at once across every gruntas on the
-    /// machine; a quarter of the cores (at least one) when absent.
+    /// machine; a quarter of the cores (at least one) when absent. Each
+    /// gets the cores split between the slots, N, in `CARGO_BUILD_JOBS`,
+    /// `MAKEFLAGS` (`-jN`), `GOMAXPROCS`, `CMAKE_BUILD_PARALLEL_LEVEL`,
+    /// `OMP_NUM_THREADS`, `PYTEST_XDIST_AUTO_NUM_WORKERS`,
+    /// `PARALLEL_WORKERS` and `GRUNTAS_CORES` (for a tool that reads none
+    /// of them: `jest --maxWorkers=$GRUNTAS_CORES`); one you set yourself
+    /// keeps your value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slots: Option<usize>,
     /// The commands the Claude Code and Codex plugin's hooks count toward
@@ -74,9 +90,10 @@ impl BuildsConfig {
 pub struct Builds {
     /// The slots; none, and nothing waits.
     pub pool: Option<crate::slots::Pool>,
-    /// `CARGO_BUILD_JOBS` for a heavy command: the person's own, else the
-    /// cores split between the slots.
-    pub jobs: Option<String>,
+    /// The `SHARE` variables for a heavy command, each the person's own,
+    /// else the cores split between the slots. Empty when there are no
+    /// slots.
+    pub share: Vec<(String, String)>,
 }
 
 /// The machine's cores, as the OS says this process may use them.
@@ -89,11 +106,19 @@ impl Builds {
     pub fn resolve(cfg: &BuildsConfig, env: &dyn Fn(&str) -> String) -> Builds {
         let cores = cores();
         let slots = cfg.slots.unwrap_or(cores / 4).max(1);
-        let jobs = match env("CARGO_BUILD_JOBS") {
-            own if own.is_empty() => (cores / slots).max(1).to_string(),
-            own => own,
-        };
-        Builds { pool: Some(crate::slots::Pool::new(crate::slots::runtime_dir(env), POOL, slots)), jobs: Some(jobs) }
+        let n = (cores / slots).max(1);
+        let share = SHARE
+            .iter()
+            .map(|&k| {
+                let v = match env(k) {
+                    own if !own.is_empty() => own,
+                    _ if k == "MAKEFLAGS" => format!("-j{n}"),
+                    _ => n.to_string(),
+                };
+                (k.to_string(), v)
+            })
+            .collect();
+        Builds { pool: Some(crate::slots::Pool::new(crate::slots::runtime_dir(env), POOL, slots)), share }
     }
 }
 
@@ -559,18 +584,32 @@ mod tests {
     }
 
     #[test]
-    fn slots_default_to_a_quarter_of_the_cores_and_split_them_for_cargo() {
+    fn slots_default_to_a_quarter_of_the_cores_and_split_them_for_every_build_tool() {
         let none = |_: &str| String::new();
         let cores = cores();
         let b = Builds::resolve(&BuildsConfig::default(), &none);
         let slots = (cores / 4).max(1);
         assert_eq!(b.pool.as_ref().unwrap().size(), slots);
-        assert_eq!(b.jobs, Some((cores / slots).max(1).to_string()));
+        let n = (cores / slots).max(1).to_string();
+        let want = |n: &str| -> Vec<(String, String)> { SHARE.iter().map(|&k| (k.to_string(), if k == "MAKEFLAGS" { format!("-j{n}") } else { n.to_string() })).collect() };
+        assert_eq!(b.share, want(&n));
+        assert_eq!(b.share.len(), 8, "{:?}", b.share);
         let b = Builds::resolve(&BuildsConfig { slots: Some(cores * 2), ..Default::default() }, &none);
-        assert_eq!((b.pool.unwrap().size(), b.jobs.as_deref()), (cores * 2, Some("1")), "never fewer than one job");
-        let set = |k: &str| if k == "CARGO_BUILD_JOBS" { "3".to_string() } else { String::new() };
-        assert_eq!(Builds::resolve(&BuildsConfig::default(), &set).jobs.as_deref(), Some("3"), "the person's own setting, passed on as it is");
+        assert_eq!((b.pool.unwrap().size(), b.share), (cores * 2, want("1")), "never fewer than one job");
+        let set = |k: &str| match k {
+            "CARGO_BUILD_JOBS" => "3".to_string(),
+            "MAKEFLAGS" => "-j2".to_string(),
+            _ => String::new(),
+        };
+        let b = Builds::resolve(&BuildsConfig::default(), &set);
+        let mine = want(&n).into_iter().map(|(k, v)| match k.as_str() {
+            "CARGO_BUILD_JOBS" => (k, "3".to_string()),
+            "MAKEFLAGS" => (k, "-j2".to_string()),
+            _ => (k, v),
+        });
+        assert_eq!(b.share, mine.collect::<Vec<_>>(), "the person's own settings, passed on as they are, one by one");
         assert_eq!(Builds::default().pool, None, "a default host takes no slots");
+        assert!(Builds::default().share.is_empty());
     }
 
     #[test]
