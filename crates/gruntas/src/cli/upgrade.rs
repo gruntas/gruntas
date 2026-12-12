@@ -27,6 +27,7 @@ const RELEASE_DOWNLOAD: &str = "https://github.com/gruntas/gruntas/releases/down
 /// A release version, and which of two is older: auto-upgrade's, shared
 /// (`gruntas_api::autoupgrade::release`).
 pub(crate) use gruntas_api::autoupgrade::release::{is_release, version_less};
+use gruntas_api::autoupgrade::release::{self, Release};
 
 fn numbers(v: &str) -> Vec<u64> {
     v.split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect()
@@ -83,38 +84,67 @@ fn latest_version(timeout: Duration) -> Result<String, Error> {
     Ok(version.to_string())
 }
 
-/// The newest release and the ones whose notes have a `### Security`
-/// section — the notes are the tag's CHANGELOG.md section, and Keep a
-/// Changelog names security fixes so. Drafts and pre-releases are not offered.
-fn read_releases(list: &Value) -> Option<(String, Vec<String>)> {
-    let mut latest: Option<String> = None;
-    let mut security = Vec::new();
-    for r in list.as_array()? {
-        if r.get("draft").and_then(Value::as_bool).unwrap_or(false) || r.get("prerelease").and_then(Value::as_bool).unwrap_or(false) {
-            continue;
-        }
-        let tag = r.get("tag_name").and_then(Value::as_str).unwrap_or_default();
-        let v = tag.strip_prefix('v').unwrap_or(tag);
-        if !is_release(v) {
-            continue;
-        }
-        let body = r.get("body").and_then(Value::as_str).unwrap_or_default();
-        if body.lines().any(|l| l.trim().eq_ignore_ascii_case("### security")) {
-            security.push(v.to_string());
-        }
-        if latest.as_deref().is_none_or(|l| version_less(l, v)) {
-            latest = Some(v.to_string());
-        }
-    }
-    Some((latest?, security))
-}
-
-fn recent_releases(timeout: Duration) -> Option<(String, Vec<String>)> {
+/// The recent releases, as the releases API lists them (the reader the
+/// daemon shares, `autoupgrade::release::Release`).
+fn recent_releases(timeout: Duration) -> Option<Vec<Release>> {
     let mut res = agent(timeout).get(RELEASES_API).header("Accept", "application/vnd.github+json").call().ok()?;
     if res.status().as_u16() != 200 {
         return None;
     }
-    read_releases(&res.body_mut().with_config().limit(16 << 20).read_json().ok()?)
+    Some(Release::list(&res.body_mut().with_config().limit(16 << 20).read_json().ok()?))
+}
+
+/// The newest release that is no draft or pre-release.
+fn newest(releases: &[Release]) -> Option<&str> {
+    let offered = releases.iter().filter(|r| !r.draft && !r.prerelease).map(|r| r.version.as_str());
+    offered.reduce(|a, b| if version_less(a, b) { b } else { a })
+}
+
+/// Folds what a check found into the notice's state: the newest release,
+/// and the signed security marker (D13) of each offered release newer than
+/// `current` not read before, newest first, in `marked` (version → whether
+/// it fixes a security issue). `marker` reads one, none when it could not
+/// be read in time, so the next check tries it again. A `### Security`
+/// heading in a release's notes decides nothing, and the list the notice
+/// once built from it (`security`) is dropped.
+fn fold(state: &mut Value, releases: &[Release], current: &str, marker: &mut dyn FnMut(&str) -> Option<bool>) {
+    let Some(latest) = newest(releases).map(str::to_string) else { return };
+    let mut marked = state.get("marked").and_then(Value::as_object).cloned().unwrap_or_default();
+    marked.retain(|v, _| version_less(current, v));
+    let mut unread: Vec<&str> = releases
+        .iter()
+        .filter(|r| !r.draft && !r.prerelease && version_less(current, &r.version) && !version_less(&latest, &r.version) && !marked.contains_key(&r.version))
+        .map(|r| r.version.as_str())
+        .collect();
+    unread.sort_by(|a, b| if version_less(a, b) { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less });
+    for v in unread {
+        if let Some(security) = marker(v) {
+            marked.insert(v.to_string(), json!(security));
+        }
+    }
+    if let Some(s) = state.as_object_mut() {
+        s.remove("security");
+    }
+    state["latest"] = json!(latest);
+    state["marked"] = Value::Object(marked);
+}
+
+/// Release `version`'s signed security marker, as `gruntas upgrade` would
+/// verify its checksums.txt, every download over by `deadline`.
+fn signed_marker(version: &str, deadline: std::time::Instant) -> Option<bool> {
+    let fetch = |name: &str| {
+        let left = deadline.checked_duration_since(std::time::Instant::now()).filter(|d| !d.is_zero()).ok_or("out of time")?;
+        let url = format!("{RELEASE_DOWNLOAD}/v{version}/{name}");
+        let mut res = agent(left).get(&url).call().map_err(|e| e.to_string())?;
+        if res.status().as_u16() != 200 {
+            return Err(format!("{url} answered HTTP {}", res.status().as_u16()));
+        }
+        let mut data = Vec::new();
+        res.body_mut().as_reader().take(1 << 20).read_to_end(&mut data).map_err(|e| e.to_string())?;
+        Ok(data)
+    };
+    let verify = |sums: &[u8], bundle: &[u8]| sigstore::verify(sums, bundle, &sigstore::identity(version));
+    release::signed_with(&fetch, &verify, version).ok().map(|s| s.metadata.security)
 }
 
 pub(crate) fn upgrade(ctx: &mut Ctx) -> Result<(), Error> {
@@ -311,8 +341,9 @@ fn write_binary(r: &mut dyn Read, dest: &Path) -> std::io::Result<()> {
 }
 
 /// `cache/update-check.json` in gruntas's home; none without one. It holds
-/// when the releases were last asked about, the newest, the security ones,
-/// and the notice already given for the newest (`shown`).
+/// when the releases were last asked about, the newest, the signed security
+/// marker of each newer one (`marked`), and the notice already given for
+/// the newest (`shown`).
 fn state_path(ctx: &Ctx) -> Option<PathBuf> {
     gruntas_api::home::dir(ctx.io.env).ok().map(|h| h.join(gruntas_api::home::CACHE).join("update-check.json"))
 }
@@ -351,12 +382,13 @@ fn stale(state: &Value, now: jiff::Timestamp) -> bool {
 
 /// Asks for the releases and folds them into what the file holds now —
 /// read again here, so a notice another gruntas marked meanwhile is kept.
+/// The signed security markers get one more such wait.
 fn refresh(path: &Path, timeout: Duration) {
+    let deadline = std::time::Instant::now() + 2 * timeout;
     let found = recent_releases(timeout);
     let mut state = read_state(path);
-    if let Some((latest, security)) = found {
-        state["latest"] = json!(latest);
-        state["security"] = json!(security);
+    if let Some(releases) = found {
+        fold(&mut state, &releases, VERSION, &mut |v| signed_marker(v, deadline));
     }
     state["checked_at"] = json!(jiff::Timestamp::now().to_string());
     write_state(path, &state);
@@ -387,9 +419,9 @@ fn newer(state: &Value, current: &str, now: jiff::Timestamp) -> Option<Newer> {
     let latest = state.get("latest").and_then(Value::as_str)?.to_string();
     let gap = gap(current, &latest)?;
     let security = state
-        .get("security")
-        .and_then(Value::as_array)
-        .is_some_and(|s| s.iter().filter_map(Value::as_str).any(|v| version_less(current, v) && !version_less(&latest, v)));
+        .get("marked")
+        .and_then(Value::as_object)
+        .is_some_and(|m| m.iter().any(|(v, s)| s.as_bool() == Some(true) && version_less(current, v) && !version_less(&latest, v)));
     let key = line(&latest, security);
     let shown = state.get("shown").filter(|s| s.get("line").and_then(Value::as_str) == Some(key.as_str()));
     let last = shown.and_then(|s| since(at(s, "last"), now));
@@ -463,15 +495,46 @@ mod tests {
     }
 
     #[test]
-    fn the_releases_name_the_newest_and_the_security_fixes() {
-        let list = json!([
+    fn r_aup_22_the_notice_takes_security_from_the_signed_marker_never_the_notes() {
+        let list = Release::list(&json!([
             { "tag_name": "v0.14.0-rc1", "prerelease": true, "body": "### Security" },
+            { "tag_name": "v0.13.2", "body": "### Fixed\n\n- a thing" },
             { "tag_name": "v0.13.1", "body": "### Fixed\n\n- a thing" },
             { "tag_name": "v0.13.0", "body": "### Added\n\n- x\n\n### Security\n\n- y" },
             { "tag_name": "v0.12.9", "draft": true, "body": "" },
-        ]);
-        assert_eq!(read_releases(&list), Some(("0.13.1".into(), vec!["0.13.0".into()])));
-        assert_eq!(read_releases(&json!([])), None);
+            { "tag_name": "v0.12.1" },
+        ]));
+        assert_eq!(newest(&list), Some("0.13.2"));
+        // 0.13.0's notes have the heading, its signed marker says no; 0.13.1's
+        // notes say nothing, its marker says a security fix; 0.13.2's marker
+        // could not be read in time.
+        let signed = |v: &str| match v {
+            "0.13.0" => Some(false),
+            "0.13.1" => Some(true),
+            _ => None,
+        };
+        let mut read = Vec::new();
+        let mut s = json!({ "security": ["0.13.0"], "marked": { "0.12.0": true } });
+        fold(&mut s, &list, "0.12.1", &mut |v| {
+            read.push(v.to_string());
+            signed(v)
+        });
+        assert_eq!(read, ["0.13.2", "0.13.1", "0.13.0"], "newest first, never a draft, a pre-release or one this has");
+        assert_eq!(s, json!({ "latest": "0.13.2", "marked": { "0.13.0": false, "0.13.1": true } }), "the notes' list is gone, and so is a marker this has passed");
+        assert!(newer(&s, "0.12.1", ts("2026-10-01T09:00:00Z")).unwrap().security);
+        assert!(!newer(&s, "0.13.1", ts("2026-10-01T09:00:00Z")).unwrap().security, "already has the fix");
+
+        let mut again = Vec::new();
+        fold(&mut s, &list, "0.12.1", &mut |v| {
+            again.push(v.to_string());
+            Some(false)
+        });
+        assert_eq!(again, ["0.13.2"], "a marker is read once; one not read in time is tried at the next check");
+
+        let mut notes_only = json!({ "latest": "0.13.0", "security": ["0.13.0"] });
+        assert!(!newer(&notes_only, "0.12.1", ts("2026-10-01T09:00:00Z")).unwrap().security, "a state the notes wrote says no security fix");
+        fold(&mut notes_only, &[], "0.12.1", &mut |_| unreachable!());
+        assert_eq!(notes_only["latest"], "0.13.0", "an empty answer changes nothing");
     }
 
     fn ts(s: &str) -> jiff::Timestamp {
@@ -513,7 +576,7 @@ mod tests {
 
     #[test]
     fn a_security_fix_is_said_daily_even_in_a_patch_and_only_when_skipped() {
-        let mut s = json!({ "latest": "0.12.3", "security": ["0.12.2"] });
+        let mut s = json!({ "latest": "0.12.3", "marked": { "0.12.2": true, "0.12.3": false } });
         assert!(start(&mut s, "0.12.1", "2026-10-01T09:00:00Z"));
         assert!(!start(&mut s, "0.12.1", "2026-10-01T20:00:00Z"));
         assert!(start(&mut s, "0.12.1", "2026-10-02T09:00:00Z"));
@@ -521,7 +584,7 @@ mod tests {
         let mut s = json!({ "latest": "0.13.0" });
         assert!(start(&mut s, "0.12.1", "2026-10-01T09:00:00Z"));
         s["latest"] = json!("0.13.1");
-        s["security"] = json!(["0.13.1"]);
+        s["marked"] = json!({ "0.13.1": true });
         assert!(start(&mut s, "0.12.1", "2026-10-01T12:00:00Z"), "a security fix on a line just said is said at once");
     }
 }

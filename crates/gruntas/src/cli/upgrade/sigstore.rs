@@ -513,7 +513,9 @@ mod tests {
     /// The release workflow runs this on the bundle it has just signed,
     /// before anything is published (release.yml: "Check the signature as
     /// gruntas upgrade will"): a change in what cosign writes fails the
-    /// release, not every gruntas's next upgrade.
+    /// release, not every gruntas's next upgrade. The signed release
+    /// metadata is read as auto-upgrade reads it, and the plugin bundles'
+    /// archive it names checked against the checksums (R-AUP-16, R-AUP-22).
     #[test]
     #[ignore = "needs GRUNTAS_RELEASE_DIR and GRUNTAS_RELEASE_VERSION, which the release workflow sets"]
     fn r_oss_3_the_release_being_published_verifies_as_gruntas_upgrade_will_check_it() {
@@ -522,6 +524,10 @@ mod tests {
         let sums = std::fs::read(dir.join("checksums.txt")).unwrap();
         let bundle = std::fs::read(dir.join("checksums.txt.sigstore.json")).unwrap();
         assert_eq!(verify(&sums, &bundle, &identity(&version)), Ok(()));
+        let read = |name: &str| std::fs::read(dir.join(name)).map_err(|e| format!("{name}: {e}"));
+        let signed = gruntas_api::autoupgrade::release::signed_with(&read, &|s, b| verify(s, b, &identity(&version)), &version).unwrap();
+        let bundles = signed.metadata.plugins.as_ref().expect("release.json names the plugin bundles");
+        assert_eq!(signed.check(&bundles.archive, &read(&bundles.archive).unwrap()), Ok(()));
     }
 
     #[test]

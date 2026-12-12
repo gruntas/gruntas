@@ -95,6 +95,33 @@ nowhere else, and carries:
   key exists to steal.
 - `gruntas_<version>.cdx.json` and `gruntas-lean_<version>.cdx.json`, CycloneDX
   SBOMs of the full and lean builds, each with its own `.sigstore.json`.
+- `gruntas-plugins_<version>.tar.gz`, the Claude Code plugin, the Codex
+  plugin and the pi package at that version, one directory each
+  (`claude-code/`, `codex/`, `pi/`). A release build of gruntas installs its
+  plugins from this archive, never from the GitHub marketplace or npm.
+- `release.json`, the signed release metadata: the plugin archive's name,
+  and `"security": true` when the release fixes a security issue. The
+  marker comes from the `### Security` heading of the release's
+  CHANGELOG.md section, read when the release is built. Auto-upgrade lets
+  a marked release skip the 24-hour soak and restart outside the nightly
+  window. Only this file decides that: the notes on the GitHub Release,
+  which anyone who can edit the release can change, decide nothing.
+
+`checksums.txt` names the SHA-256 of the plugin archive and of
+`release.json` as well, so the one signature covers them too.
+
+Nothing is published until a person approves it. The release workflow's
+`publish` job runs in the `release` environment, which the repository
+protects. In Settings → Environments → `release`:
+
+- Required reviewers: the people who may release gruntas. Tick "Prevent
+  self-review", so the person who pushed the tag can't approve it alone.
+- Deployment branches and tags: "Selected branches and tags", with the tag
+  rule `v*`.
+
+A tag push builds, checks and signs the release, then waits for that
+approval. Without it, nothing reaches the GitHub Release, npm, or a machine
+that upgrades itself.
 
 To check a download, with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)
 3 or later:
@@ -107,11 +134,13 @@ cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
   --certificate-github-workflow-repository gruntas/gruntas \
   --certificate-github-workflow-trigger push
 sha256sum --check --ignore-missing checksums.txt
+jq .security release.json   # true when the release fixes a security issue
 ```
 
 The first command proves the checksums came from this repository's release
 workflow, run by pushing that tag; the second that your archive is one of
-them. An SBOM verifies the same way, with its own bundle. Releases from before the
+them, and with `release.json` and the plugin archive downloaded beside it,
+that those are the ones the workflow signed. An SBOM verifies the same way, with its own bundle. Releases from before the
 rename were signed as `krowkcom/krowk`, with `krowk_*` archives: verify those
 with `krowkcom/krowk` in both places above. The npm packages
 are published with npm provenance (npm 9.5 or later), which `npm audit

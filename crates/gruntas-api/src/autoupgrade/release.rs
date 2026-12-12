@@ -14,6 +14,7 @@
 //!   "plugins": { "archive": "gruntas-plugins_2026.12.12.tar.gz", "claude": "claude-code", "codex": "codex", "pi": "pi" } }
 //! ```
 
+use super::seams::Seams;
 use serde::{Deserialize, Serialize};
 
 /// The signed release metadata's file name, covered by checksums.txt.
@@ -119,6 +120,60 @@ impl SignedMetadata {
     }
 }
 
+/// A release's signed content: its checksums.txt, whose signature has been
+/// verified, and what its `release.json` says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Signed {
+    pub sums: String,
+    pub metadata: SignedMetadata,
+}
+
+impl Signed {
+    /// `data`, checked to be the file the verified checksums name `name`.
+    pub fn check(&self, name: &str, data: &[u8]) -> Result<(), String> {
+        if covered(&self.sums, name, data) {
+            Ok(())
+        } else {
+            Err(format!("{name} on release v{} does not match its signed checksum", self.metadata.version))
+        }
+    }
+}
+
+/// Release `version`'s signed content, through `seams`: its checksums.txt,
+/// verified against its Sigstore bundle, and `release.json` checked against
+/// it (`signed_with`).
+pub fn signed(seams: &Seams, version: &str) -> Result<Signed, String> {
+    signed_with(&|name| seams.source.fetch(version, name, 1 << 20), &|sums, bundle| seams.verifier.verify(version, sums, bundle), version)
+}
+
+/// One of a release's files, by name.
+pub type Fetch<'a> = dyn Fn(&str) -> Result<Vec<u8>, String> + 'a;
+/// Whether checksums.txt (the first) carries the release workflow's
+/// signature (its Sigstore bundle, the second).
+pub type Verify<'a> = dyn Fn(&[u8], &[u8]) -> Result<(), String> + 'a;
+
+/// Release `version`'s signed content, with `fetch` reading one of its
+/// files and `verify` checking checksums.txt's signature. A release from
+/// before the signed metadata (its checksums.txt names no `release.json`)
+/// says no security fix and carries no plugin bundles. Nothing else is
+/// read: a `### Security` heading in its notes decides nothing (D13).
+pub fn signed_with(fetch: &Fetch, verify: &Verify, version: &str) -> Result<Signed, String> {
+    let sums = fetch(CHECKSUMS)?;
+    let bundle = fetch(CHECKSUMS_BUNDLE)?;
+    verify(&sums, &bundle).map_err(|why| format!("checksums.txt on release v{version} is not signed by gruntas's release workflow: {why}"))?;
+    let sums = String::from_utf8_lossy(&sums).into_owned();
+    if checksum(&sums, METADATA).is_none() {
+        let metadata = SignedMetadata { version: version.to_string(), ..SignedMetadata::default() };
+        return Ok(Signed { sums, metadata });
+    }
+    let data = fetch(METADATA)?;
+    if !covered(&sums, METADATA, &data) {
+        return Err(format!("{METADATA} on release v{version} does not match its signed checksum"));
+    }
+    let metadata = SignedMetadata::read(&data, version)?;
+    Ok(Signed { sums, metadata })
+}
+
 /// The SHA-256 checksums.txt gives `name`, lower-case hex.
 pub fn checksum<'a>(sums: &'a str, name: &str) -> Option<&'a str> {
     sums.lines().filter_map(|l| l.split_once(char::is_whitespace)).find(|(_, n)| n.trim().trim_start_matches('*') == name).map(|(sum, _)| sum)
@@ -158,5 +213,36 @@ mod tests {
         assert!(!bare.security && bare.plugins.is_none(), "absent is no security fix and no bundles");
         let sums = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  release.json\n";
         assert!(covered(sums, METADATA, b"") && !covered(sums, METADATA, b"x") && !covered(sums, "other", b""));
+    }
+
+    fn sha(data: &[u8]) -> String {
+        use sha2::Digest;
+        sha2::Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// A release's files by name, as `signed_with` fetches them.
+    fn files(list: Vec<(&'static str, Vec<u8>)>) -> impl Fn(&str) -> Result<Vec<u8>, String> {
+        move |name: &str| list.iter().find(|(n, _)| *n == name).map(|(_, d)| d.clone()).ok_or_else(|| format!("no {name}"))
+    }
+
+    #[test]
+    fn r_aup_22_the_signed_marker_decides_and_a_release_from_before_it_says_no_security_fix() {
+        let accept = |_: &[u8], _: &[u8]| Ok(());
+        let metadata = br#"{"version":"2026.12.13","security":true,"plugins":{"archive":"gruntas-plugins_2026.12.13.tar.gz","claude":"claude-code","codex":"codex","pi":"pi"}}"#.to_vec();
+        let sums = format!("{}  release.json\n", sha(&metadata)).into_bytes();
+        let release = files(vec![(CHECKSUMS, sums.clone()), (CHECKSUMS_BUNDLE, b"{}".to_vec()), (METADATA, metadata.clone())]);
+        let s = signed_with(&release, &accept, "2026.12.13").unwrap();
+        assert!(s.metadata.security);
+        assert_eq!(s.metadata.plugins, Some(PluginBundles::named("2026.12.13")));
+        assert!(s.check(METADATA, &metadata).is_ok() && s.check(METADATA, b"{}").is_err() && s.check("gruntas-plugins_2026.12.13.tar.gz", b"").is_err());
+
+        let refuse = |_: &[u8], _: &[u8]| Err("not the release workflow".to_string());
+        assert!(signed_with(&release, &refuse, "2026.12.13").unwrap_err().contains("not signed"), "an unverified checksums.txt is no marker");
+        let forged = files(vec![(CHECKSUMS, sums), (CHECKSUMS_BUNDLE, b"{}".to_vec()), (METADATA, br#"{"version":"2026.12.13","security":false}"#.to_vec())]);
+        assert!(signed_with(&forged, &accept, "2026.12.13").unwrap_err().contains("does not match"), "a release.json the checksums do not name");
+
+        let before = files(vec![(CHECKSUMS, b"0000  gruntas_2026.12.1_linux_amd64.tar.gz\n".to_vec()), (CHECKSUMS_BUNDLE, b"{}".to_vec())]);
+        let s = signed_with(&before, &accept, "2026.12.1").unwrap();
+        assert!(!s.metadata.security && s.metadata.plugins.is_none() && s.metadata.version == "2026.12.1");
     }
 }

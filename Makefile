@@ -241,6 +241,7 @@ mock: ## Local stand-in for api.gruntas.com on :8787
 
 release-check: ## Validate the release layout, the npm launchers and the installer, offline
 	bash -n scripts/dist.sh
+	node --check scripts/plugin_bundle.mjs
 	node --check npm/cli/bin/gruntas.js
 	node --check npm/mcp/bin/gruntas-mcp.js
 	node --test npm/publish_test.mjs
