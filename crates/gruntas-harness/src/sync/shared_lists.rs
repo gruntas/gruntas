@@ -897,14 +897,14 @@ pub(crate) fn rounds<T>(dir: &Path, now: jiff::Timestamp, sh: &Shared, project: 
 /// store is not read, but for the holder's own daemon.
 pub fn judges(dir: &Path, decision: &str, here: impl Fn(&str) -> bool, hosted: impl Fn(&str) -> bool, now: jiff::Timestamp) -> bool {
     let Some(shared) = installed() else { return true };
-    judges_with(&shared, &super::answers::projects(), dir, decision, here, hosted, now)
+    judges_with(&shared, |p| super::project_share::scope_for(p).map(|s| s.lists.clone()), dir, decision, here, hosted, now)
 }
 
-/// `judges`, through the person's handle `shared` and their shared
-/// projects' handles `projects`: a list in a shared project's store is
-/// read there (projects D28), so only its holder's machine judges an
-/// answer to it, as for one in the person's own store.
-pub fn judges_with(shared: &Shared, projects: &[Arc<Shared>], dir: &Path, decision: &str, here: impl Fn(&str) -> bool, hosted: impl Fn(&str) -> bool, now: jiff::Timestamp) -> bool {
+/// `judges`, through the person's handle `shared` and the handle `scope`
+/// finds for the decision's project when it is shared: a list in a shared
+/// project's store is read there (projects D28), so only its holder's
+/// machine judges an answer to it, as for one in the person's own store.
+pub fn judges_with(shared: &Shared, scope: impl FnOnce(&str) -> Option<Arc<Shared>>, dir: &Path, decision: &str, here: impl Fn(&str) -> bool, hosted: impl Fn(&str) -> bool, now: jiff::Timestamp) -> bool {
     let Ok(local) = Store::read(dir, now) else { return true };
     let Some(d) = local.decision(decision) else { return true };
     let (project, key) = (d.project.clone(), d.list.clone());
@@ -916,9 +916,10 @@ pub fn judges_with(shared: &Shared, projects: &[Arc<Shared>], dir: &Path, decisi
     if here(&l.holder.session) {
         return true;
     }
-    // The store that holds it: the person's, or a shared project's.
+    // The store that holds it: the person's, or its shared project's.
+    let scoped = scope(&project);
     let mut found = None;
-    for sh in std::iter::once(shared).chain(projects.iter().map(|p| &**p)) {
+    for sh in std::iter::once(shared).chain(scoped.as_deref()) {
         let Ok(read) = sh.read(&project, now) else { return false };
         if let Some(held) = read.held.iter().find(|h| h.record.list.key == key).cloned() {
             found = Some((sh, read, held));

@@ -548,15 +548,21 @@ pub struct ProjectStore {
 
 /// Where a shared project's views keep a pin per record, in gruntas's home.
 const PINS: &str = "projects/pins";
-/// The most pins one project's file keeps: past it, those of records its
-/// store no longer serves go.
+/// The most pins one project's file keeps: past it, those this machine
+/// read longest ago go (a withdrawn status line, an old day), never on
+/// one snapshot's word that a record is gone.
 const MOST_PINS: usize = 4096;
+/// How stale a pin's `seen` may get before a view writes it again.
+const PIN_SEEN_EVERY: u64 = 24 * 60 * 60;
 
-/// A record's pin as kept: its version and sealed bytes' hash, hex.
+/// A record's pin as kept: its version and sealed bytes' hash, hex, and
+/// when this machine last read it (Unix seconds).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct KeptPin {
     version: u64,
     hash: String,
+    #[serde(default)]
+    seen: u64,
 }
 
 impl KeptPin {
@@ -642,17 +648,25 @@ impl ProjectStore {
 
     /// `seen` kept over the pins kept, each record's newer of the two
     /// (another process may have read on since), held to `MOST_PINS` by
-    /// dropping those of records `live` doesn't name. Best effort: a pin
-    /// not kept is taken again at the next read.
-    fn keep_pins(&self, seen: &BTreeMap<String, KeptPin>, live: &[String]) {
+    /// dropping those read longest ago. Best effort: a pin not kept is
+    /// taken again at the next read.
+    fn keep_pins(&self, seen: &BTreeMap<String, KeptPin>) {
         let mut all = self.pins();
         for (id, p) in seen {
-            if all.get(id).is_none_or(|k| k.version < p.version) {
-                all.insert(id.clone(), p.clone());
+            match all.get_mut(id) {
+                Some(k) if k.version > p.version => {}
+                Some(k) if k.version == p.version && k.hash == p.hash => k.seen = k.seen.max(p.seen),
+                _ => {
+                    all.insert(id.clone(), p.clone());
+                }
             }
         }
         if all.len() > MOST_PINS {
-            all.retain(|id, _| live.contains(id));
+            let mut by_age: Vec<(u64, String)> = all.iter().map(|(id, p)| (p.seen, id.clone())).collect();
+            by_age.sort();
+            for (_, id) in by_age.into_iter().take(all.len() - MOST_PINS) {
+                all.remove(&id);
+            }
         }
         let path = self.pins_path();
         let tmp = path.with_extension(format!("tmp{}", std::process::id()));
@@ -863,9 +877,8 @@ impl ProjectStore {
         let mut v = View::default();
         let kept = self.pins();
         let mut seen: BTreeMap<String, KeptPin> = BTreeMap::new();
-        let snapshot = self.snapshot()?;
-        let live: Vec<String> = snapshot.iter().map(|r| r.id.clone()).collect();
-        for r in snapshot {
+        let now = jiff::Timestamp::now().as_second().max(0).cast_unsigned();
+        for r in self.snapshot()? {
             // One who doesn't read the project sees its name alone (D25).
             if !self.reads && r.kind != wire::Kind::Project {
                 continue;
@@ -883,7 +896,7 @@ impl ProjectStore {
             let pin = kept.get(&r.id).and_then(KeptPin::pin);
             let pin = pin.as_ref();
             let mut take = |o: &store::Opened| {
-                seen.insert(r.id.clone(), KeptPin { version: o.pin.version, hash: e2e::hex(&o.pin.hash) });
+                seen.insert(r.id.clone(), KeptPin { version: o.pin.version, hash: e2e::hex(&o.pin.hash), seen: now });
             };
             match kind {
                 // Written by an admin's machine, about this project in this
@@ -924,8 +937,9 @@ impl ProjectStore {
                 },
             }
         }
-        if !seen.is_empty() && seen.iter().any(|(id, p)| kept.get(id) != Some(p)) {
-            self.keep_pins(&seen, &live);
+        // Written when a pin moved on, or one is a day stale.
+        if seen.iter().any(|(id, p)| kept.get(id).is_none_or(|k| k.version != p.version || k.hash != p.hash || k.seen + PIN_SEEN_EVERY < p.seen)) {
+            self.keep_pins(&seen);
         }
         Ok(v)
     }
@@ -1311,6 +1325,11 @@ pub fn leave(me: &Me, device_key: &DeviceKey, ws: &str, origin: &str, lists: Opt
 /// their devices, put where no personal list of its key is, then removed
 /// from the project. How many.
 pub fn reclaim(me: &Me, w: &Workspace, p: &Project, personal: &shared_lists::Shared) -> usize {
+    reclaim_where(me, w, p, personal, |l| !l.list.state.is_finished())
+}
+
+/// `reclaim`, of the person's lists in `p`'s store that `which` takes.
+fn reclaim_where(me: &Me, w: &Workspace, p: &Project, personal: &shared_lists::Shared, which: impl Fn(&ListRecord) -> bool) -> usize {
     let store = ProjectStore::open(me, w, p);
     let Ok(held) = store.snapshot() else { return 0 };
     let mut n = 0;
@@ -1319,7 +1338,7 @@ pub fn reclaim(me: &Me, w: &Workspace, p: &Project, personal: &shared_lists::Sha
         let stored = Stored { id, kind: Kind::List, version: r.version, sealed: r.sealed.clone() };
         let opened = w.held(p).iter().filter(|k| k.generation() == g).find_map(|k| store::open_shared(&stored, None, &SharedReader { keys: &k.sealing(), chains: std::slice::from_ref(me.chain) }).ok());
         let Some(record) = opened.and_then(|o| o.body::<ListRecord>().ok()) else { continue };
-        if record.list.state.is_finished() || !personal.create(&record).unwrap_or(false) {
+        if !which(&record) || !personal.create(&record).unwrap_or(false) {
             continue;
         }
         let _ = store.api.remove_state_record(&r.id, r.version);
@@ -1483,26 +1502,43 @@ pub fn take_notices(home: &Path) -> Vec<String> {
 
 // ------------------------------------------------------- renames (D8)
 
-/// An admin's answer to a shared project's rename on this machine (D8):
-/// `renamed`, the new origin's tag added to the project by a signed
-/// people-list entry (kind 15), so every reader's work there goes to it,
-/// and the project's record takes it as current — the project keeps its
-/// id, keys and lists; else it is a different project, and this machine
-/// stops writing its work to the shared one. The question is answered
-/// either way, unless signing is refused.
-pub fn answer_rename(me: &Me, device_key: &DeviceKey, ws: &str, r: &Rename, renamed: bool, now: u64) -> Result<(), Refused> {
-    let settle = |prefs: &mut Prefs| {
+/// The answer to a shared project's rename on this machine (D8). Renamed,
+/// on an admin's machine: the new origin's tag added to the project by a
+/// signed people-list entry (kind 15), so every reader's work there goes
+/// to it, and the project's record takes it as current — the project
+/// keeps its id, keys and lists. Renamed, on a member's: this machine
+/// keeps writing the new origin's work to it until an admin's machine
+/// adds it. A different project: this machine stops, and what it wrote
+/// to the project under the new origin goes back — its status lines
+/// withdrawn, and the person's lists of it moved to `personal` when given.
+/// Whether the new origin was added for everyone.
+pub fn answer_rename(me: &Me, device_key: &DeviceKey, ws: &str, r: &Rename, renamed: bool, personal: Option<&shared_lists::Shared>, now: u64) -> Result<bool, Refused> {
+    let settle = |prefs: &mut Prefs, keep: bool| {
         prefs.asks.retain(|a| a != r);
-        if prefs.renamed.get(&r.new) == Some(&r.was) {
+        if !keep && prefs.renamed.get(&r.new) == Some(&r.was) {
             prefs.renamed.remove(&r.new);
         }
     };
-    if !renamed {
+    let save = |keep: bool| {
         let mut prefs = Prefs::load(me.home);
-        settle(&mut prefs);
-        return prefs.save(me.home).map_err(|e| refused("not_saved", e));
+        settle(&mut prefs, keep);
+        prefs.save(me.home).map_err(|e| refused("not_saved", e))
+    };
+    if !renamed {
+        // Stopped first, so nothing more is written while it is taken back,
+        // the registry reached or not.
+        save(false)?;
+        let w = read(me, device_key, ws)?;
+        if let Some(p) = w.find(&r.was).filter(|p| p.hex() == r.project && p.reads && w.tag(&r.new).is_some_and(|t| !p.tags.contains(&t))) {
+            take_back(me, &w, &p, &r.new, personal);
+        }
+        return Ok(false);
     }
     let w = read(me, device_key, ws)?;
+    if !w.list.is_admin(&me.chain.root()) {
+        save(true)?;
+        return Ok(false);
+    }
     let p = admin_project(me, &w, &r.was, "share")?;
     if p.hex() != r.project {
         return Err(refused("not_shared", format!("{} is another project's now — nothing was added", r.was)));
@@ -1525,9 +1561,31 @@ pub fn answer_rename(me: &Me, device_key: &DeviceKey, ws: &str, r: &Rename, rena
             eprintln!("gruntas: {}'s record in the shared project still names {} ({e})", r.alias, r.was);
         }
     }
-    let mut prefs = Prefs::load(me.home);
-    settle(&mut prefs);
-    prefs.save(me.home).map_err(|e| refused("not_saved", e))
+    save(false)?;
+    Ok(true)
+}
+
+/// What this machine wrote to `p` under `origin`, which isn't `p`'s (a
+/// rename answered "a different project"), taken back: its status lines
+/// withdrawn, and the person's lists of `origin` moved to `personal`.
+/// Best effort, each said.
+fn take_back(me: &Me, w: &Workspace, p: &Project, origin: &str, personal: Option<&shared_lists::Shared>) {
+    let store = ProjectStore::open(me, w, p);
+    let Ok(held) = store.snapshot() else {
+        eprintln!("gruntas: what this machine wrote to the shared project under {origin} could not be read to take it back");
+        return;
+    };
+    for r in held.iter().filter(|r| r.kind == wire::Kind::Session && !r.sealed.is_empty()) {
+        let Some(id) = RecordId::parse(&r.id) else { continue };
+        let stored = Stored { id, kind: Kind::Session, version: r.version, sealed: r.sealed.clone() };
+        let Ok((rec, o)) = session::open_session_shared(&stored, None, &store.ids, &store.reader()) else { continue };
+        if o.signer == me.device && rec.task.metadata.gruntas.project.as_ref().is_some_and(|f| f.value == origin) && let Err(e) = store.api.remove_state_record(&r.id, r.version) {
+            eprintln!("gruntas: a status line under {origin} stays in the shared project for now ({})", api(e));
+        }
+    }
+    if let Some(personal) = personal {
+        reclaim_where(me, w, p, personal, |l| l.list.project == origin);
+    }
 }
 
 // ------------------------------------------------- the process's scopes
@@ -1727,32 +1785,36 @@ impl Scopes {
     }
 
     /// A repository of `was` renamed to `new` on this machine (D8), when
-    /// `was` is the origin of a shared project this person reads: `new`'s
-    /// work goes to the project from now on here (renamed, the default,
-    /// which a headless or agent's session takes, D33). The first time on
-    /// this machine, an admin's is asked "renamed or a different project?"
-    /// at the next interactive command (`answer_rename`); a member's says
-    /// once that an admin adds it. Nothing when another share holds `new`
+    /// `was` is the origin of a shared project this person reads (or one
+    /// this machine took as such, a rename not answered yet): `new`'s work
+    /// goes to the project from now on here (renamed, the default, which a
+    /// headless or agent's session takes, D33). The first time on this
+    /// machine it is asked "renamed or a different project?" at the next
+    /// interactive command (`answer_rename`): an admin's yes adds `new` for
+    /// everyone, a member's keeps it for this machine until an admin's
+    /// does, and a no stops it here. Nothing when another share holds `new`
     /// (that project's), or the project holds it already. Whether `was` is
     /// a shared project's.
     pub fn renamed(&self, was: &str, new: &str) -> bool {
         let Some(w) = self.workspace.as_ref() else { return false };
-        let (Some(p), Some(tag)) = (w.find(was).filter(|p| p.reads), w.tag(new)) else { return false };
+        let mut prefs = Prefs::load(&self.home);
+        // Renamed again before an answer: the origin the project holds.
+        let held = match prefs.renamed.get(was) {
+            Some(o) if w.tag(was).is_some_and(|t| w.list.shared_as(&t).is_none()) => o.clone(),
+            _ => was.to_owned(),
+        };
+        let (Some(p), Some(tag)) = (w.find(&held).filter(|p| p.reads), w.tag(new)) else { return false };
         if p.tags.contains(&tag) || w.list.shared_as(&tag).is_some() {
             return p.tags.contains(&tag);
         }
-        let mut prefs = Prefs::load(&self.home);
-        prefs.renamed.insert(new.to_owned(), was.to_owned());
+        prefs.renamed.insert(new.to_owned(), held.clone());
+        // A question about the origin it moved from is moot now.
+        prefs.asks.retain(|a| a.new != was);
         let asked = format!("{}:{new}", p.hex());
         if !prefs.asked.contains(&asked) {
             prefs.asked.push(asked);
             let alias = self.scoped.iter().find(|s| s.project.id == p.id).map_or_else(|| p.hex()[..8].to_owned(), |s| s.alias.clone());
-            let r = Rename { project: p.hex(), alias, was: was.to_owned(), new: new.to_owned() };
-            if w.list.is_admin(&w.me) {
-                prefs.asks.push(r);
-            } else {
-                prefs.pending.push(rename_member_line(&r));
-            }
+            prefs.asks.push(Rename { project: p.hex(), alias, was: held, new: new.to_owned() });
         }
         if let Err(e) = prefs.save(&self.home) {
             eprintln!("gruntas: {was} moved to {new}, but this machine could not keep that: {e}");
@@ -1801,7 +1863,24 @@ fn tag_here(w: &Workspace, prefs: &Prefs, origin: &str) -> Option<[u8; 32]> {
 /// is the origin of a shared project this person reads, and no share holds
 /// `new`. See `Scopes::renamed`. Whether `was` is a shared project's.
 pub fn renamed(was: &str, new: &str) -> bool {
-    installed().is_some_and(|s| s.renamed(was, new))
+    if let Some(s) = installed() {
+        return s.renamed(was, new);
+    }
+    // A process that writes to no shared project opens them for this alone.
+    let Some(open) = RENAMES.get() else { return false };
+    match open() {
+        Ok((o, personal)) => Scopes::open(&o, &personal).renamed(was, new),
+        Err(_) => false,
+    }
+}
+
+static RENAMES: std::sync::OnceLock<OpenScopes> = std::sync::OnceLock::new();
+
+/// Sets how a process that writes to no shared project (`install` not
+/// called) opens them to tell a shared project's rename from a personal
+/// one (`renamed`), and for nothing else.
+pub fn install_for_renames(open: OpenScopes) {
+    let _ = RENAMES.set(open);
 }
 
 /// The shared project this process writes `origin`'s work to, if any: one

@@ -67,15 +67,16 @@ pub(super) fn show_notices(ctx: &mut Ctx) {
 }
 
 /// Each shared project's rename waiting here (D8, D33): asked when a
-/// person is at the terminal, "renamed" the default; else shown as waiting,
-/// renamed meanwhile. A yes signs the new origin onto the people list; a no
-/// makes the new origin a project of its own.
+/// person is at the terminal (never an agent's, whatever its terminal),
+/// "renamed" the default; else shown as waiting, renamed meanwhile. An
+/// admin's yes signs the new origin onto the people list; a no makes the
+/// new origin a project of its own.
 fn ask_renames(ctx: &mut Ctx, home: &std::path::Path) {
     let asks = Prefs::load(home).asks;
     if asks.is_empty() {
         return;
     }
-    let person = super::chain::attended(ctx) && ctx.format == Format::Human && !ctx.f.quiet;
+    let person = super::origin::of(ctx) == super::origin::Origin::Person && super::interactive(ctx) && super::chain::attended(ctx);
     for r in asks {
         if !person {
             let _ = writeln!(ctx.io.stderr, "{}", share::rename_pending_line(&r));
@@ -85,15 +86,21 @@ fn ask_renames(ctx: &mut Ctx, home: &std::path::Path) {
             let _ = writeln!(ctx.io.stderr, "{}", share::rename_pending_line(&r));
             continue;
         };
+        // A no takes back what went to the project under the new origin:
+        // the person's lists of it go to their own store.
+        let personal = (!renamed).then(|| super::synced::shared_lists(ctx).ok()).flatten();
         let answered = held(ctx, "a shared project's rename").and_then(|h| {
             let (_, _, name) = h.open()?;
-            share::answer_rename(&h.me(&name), &device_key(ctx)?, &h.workspace, &r, renamed, now()).map_err(refusal)
+            share::answer_rename(&h.me(&name), &device_key(ctx)?, &h.workspace, &r, renamed, personal.as_ref(), now()).map_err(refusal)
         });
         match answered {
-            Ok(()) if renamed => {
+            Ok(true) => {
                 let _ = writeln!(ctx.io.stderr, "{} follows {} now, for everyone in the workspace. Lists and rules stay with it.", r.alias, r.new);
             }
-            Ok(()) => {
+            Ok(false) if renamed => {
+                let _ = writeln!(ctx.io.stderr, "{}", share::rename_member_line(&r));
+            }
+            Ok(false) => {
                 if let Ok(dir) = gruntas_harness::daemon::dir(ctx.io.env) {
                     gruntas_harness::sync::projects::split(&dir, crate::cli::store_lists().as_ref(), &r.was, &r.new);
                 }
