@@ -543,11 +543,12 @@ pub(crate) fn told(mut asked: Vec<Asked>, q: &ListsQuery, frame: bool) -> (Strin
                 let next = p.next.as_ref().map(|n| format!("{device}/{n}"));
                 if let Some(n) = &next {
                     let or_none = |s: &Option<String>| s.as_deref().map_or_else(|| "-".to_string(), |s| shell_word(&one_line(s)));
+                    let list = q.key.as_deref().map(|k| format!(", list {}", one_line(k))).unwrap_or_default();
                     // Every project's page is read on as every project's,
                     // never as the one a repository defaults to (D18).
                     lines.push(match (frame, q.project.is_none()) {
-                        (true, false) => format!("More on {name}: call gruntas_lists again with project {} and page {n}.", q.project.as_deref().map(one_line).unwrap_or_default()),
-                        (true, true) => format!("More on {name}: call gruntas_lists again with page {n} and all true."),
+                        (true, false) => format!("More on {name}: call gruntas_lists again with project {}{list} and page {n}.", q.project.as_deref().map(one_line).unwrap_or_default()),
+                        (true, true) => format!("More on {name}: call gruntas_lists again with {}page {n} and all true.", q.key.as_deref().map(|k| format!("list {}, ", one_line(k))).unwrap_or_default()),
                         (false, wide) => format!("More on {name}: gruntas lists {} {} {n}{}", or_none(&q.project), or_none(&q.key), if wide { " --all" } else { "" }),
                     });
                 }
@@ -1000,7 +1001,7 @@ mod tests {
         assert_eq!(host_data["lists"][0]["counts"], json!({ "done": 1, "total": 60, "blocked": 0, "failed": 1 }));
         assert_eq!(host_data["lists"][0]["holder"]["health"], "SERVING");
         assert_eq!(host_data["next"], format!("{to}/t50"));
-        assert!(text.contains(&format!("call gruntas_lists again with page {to}/t50 and all true")), "every project's page is read on as every project's: {text}");
+        assert!(text.contains(&format!("call gruntas_lists again with list big, page {to}/t50 and all true")), "every project's page is read on as every project's: {text}");
         assert_eq!(data["unknown"][0]["name"], "desk");
         assert!(text.contains("desk: unknown — desk didn't answer within 30 s"), "{text}");
         assert_eq!(text.matches("</agent-text>").count(), 1, "the agents' text never closes its frame: {text}");
@@ -1014,7 +1015,7 @@ mod tests {
         assert!(!shown.contains("<agent-text"), "{shown}");
         // An agent that named a project is told to name it again (D18).
         let (framed, _) = told(asked.clone(), &ListsQuery { project: Some("github.com/acme/app".into()), ..big.clone() }, true);
-        assert!(framed.contains(&format!("call gruntas_lists again with project github.com/acme/app and page {to}/t50")), "{framed}");
+        assert!(framed.contains(&format!("call gruntas_lists again with project github.com/acme/app, list big and page {to}/t50")), "{framed}");
         assert_eq!((shell_word("release plan"), shell_word("it's"), shell_word("train/x")), ("'release plan'".to_string(), "'it'\\''s'".to_string(), "train/x".to_string()));
         let (text, data) = read_from(&env, &args(json!({})), None, true, alone, None).unwrap();
         let lists = data["machines"][0]["lists"].as_array().unwrap();
