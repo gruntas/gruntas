@@ -2034,6 +2034,45 @@ stdout:
           "hidden": false
         },
         {
+          "name": "add-repo",
+          "usage": "gruntas project add-repo <project>",
+          "summary": "Join this repo to another project",
+          "args": [
+            {
+              "name": "project",
+              "summary": "The project this repo joins: its alias or origin",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "remove-repo",
+          "usage": "gruntas project remove-repo [<origin>]",
+          "summary": "Split this repo, or one named, out of its project",
+          "args": [
+            {
+              "name": "origin",
+              "summary": "Another repo of this project to split out, e.g. a fork's upstream",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "ignore",
+          "usage": "gruntas project ignore <origin>",
+          "summary": "Never suggest that repo for this project again",
+          "args": [
+            {
+              "name": "origin",
+              "summary": "The repo a suggestion named, e.g. github.com/acme/api",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
           "name": "share",
           "usage": "gruntas project share [<project>] [--yes]",
           "summary": "Share it with your workspace, or ask an admin to",
@@ -5248,6 +5287,45 @@ tty:
               "type": "bool",
               "default": "false",
               "usage": "Every project's, even inside a repo"
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "add-repo",
+          "usage": "gruntas project add-repo <project>",
+          "summary": "Join this repo to another project",
+          "args": [
+            {
+              "name": "project",
+              "summary": "The project this repo joins: its alias or origin",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "remove-repo",
+          "usage": "gruntas project remove-repo [<origin>]",
+          "summary": "Split this repo, or one named, out of its project",
+          "args": [
+            {
+              "name": "origin",
+              "summary": "Another repo of this project to split out, e.g. a fork's upstream",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "ignore",
+          "usage": "gruntas project ignore <origin>",
+          "summary": "Never suggest that repo for this project again",
+          "args": [
+            {
+              "name": "origin",
+              "summary": "The repo a suggestion named, e.g. github.com/acme/api",
+              "required": true
             }
           ],
           "hidden": false
