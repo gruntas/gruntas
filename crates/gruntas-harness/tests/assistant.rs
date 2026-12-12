@@ -865,7 +865,7 @@ fn as05_a_decision_opened_elsewhere_starts_a_run_within_3_minutes_and_changes_30
         assert_eq!(decisions, ["d1", "d2"], "both changes in one run");
         assert!(batch.iter().all(|c| c.machine == fleet.id("server")));
         // Nothing more starts, and a session's own transition starts nothing.
-        fleet.change("server", now + secs(1), Change { session: "s".into(), at: String::new(), state: Some(TaskState::Working), summary: None, list: None, project: None });
+        fleet.change("server", now + secs(1), Change { session: "s".into(), at: String::new(), state: Some(TaskState::Working), summary: None, list: None, project: None, upgrade: None });
         for _ in 0..400 {
             now += secs(1);
             fleet.clock(now);
@@ -1114,7 +1114,7 @@ mod as05 {
     /// A decision opened, as the machine that owns it logs it.
     pub fn opened_change(id: &str) -> Change {
         let d = gruntas_client::assistant::fake::decision(id, "github.com/acme/app", "billing", Some("pick-db"), &["Postgres", "SQLite"]);
-        Change { session: "asker".into(), at: String::new(), state: None, summary: None, list: Some(ListChange { event: ListEvent::DecisionOpened, project: d.project, key: d.list, title: "Billing".into(), decision: Some(d.id) }), project: None }
+        Change { session: "asker".into(), at: String::new(), state: None, summary: None, list: Some(ListChange { event: ListEvent::DecisionOpened, project: d.project, key: d.list, title: "Billing".into(), decision: Some(d.id) }), project: None, upgrade: None }
     }
 
     /// The person's machines, by name, each with its change log, and one

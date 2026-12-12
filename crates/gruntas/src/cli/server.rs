@@ -367,7 +367,7 @@ impl Inputs {
         };
         let idle_minutes = daemon::idle_window(ctx.io.env, Some(&config)).ok().flatten().unwrap_or(daemon::DEFAULT_IDLE).as_secs() / 60;
         let power = super::power::power_unless_pinned(&ctx.env("GRUNTAS_TEST_POWER"));
-        Ok(Inputs { platform, service_file, login, linger, user, daemon, version: super::VERSION.into(), accept_setting, config_unreadable, signed_in, machine, accounts_ready, name, idle_minutes, power })
+        Ok(Inputs { platform, service_file, login, linger, user, daemon, version: super::running_version(), accept_setting, config_unreadable, signed_in, machine, accounts_ready, name, idle_minutes, power })
     }
 }
 

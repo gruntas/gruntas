@@ -118,6 +118,20 @@ export interface Announcement {
     accepting: boolean;
     /** What kind of machine it is, where its OS says so; absent when not known (and for a value this module does not know). */
     form?: Form;
+    /** Its auto-upgrade; absent from a machine older than auto-upgrade, which shows nothing, never off. */
+    autoUpgrade?: AutoUpgrade;
+}
+
+/** A machine's auto-upgrade, as its presence announces it (`presence::AutoUpgrade`). */
+export interface AutoUpgrade {
+    /** `other` for a state this module does not know. */
+    state: "on" | "asap" | "off" | "paused" | "blocked" | "unsupported" | "other";
+    /** Why it is blocked or unsupported. */
+    reason?: string;
+    /** The release staged, waiting for a restart. */
+    staged?: string;
+    /** When the restart onto it is due at the earliest, ms since the Unix epoch. */
+    restartDueMs?: number;
 }
 
 /** The shape of a machine, as its presence announces it (`presence::Form`). */

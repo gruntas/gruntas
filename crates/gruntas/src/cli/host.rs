@@ -50,6 +50,26 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
     let socket = daemon::socket(ctx.io.env).map_err(|e| fail("host_unavailable", e))?;
     let idle = daemon::idle_window(ctx.io.env, Some(&config)).map_err(|e| fail("bad_config", e))?;
     let websocket = daemon::websocket_addr(ctx.io.env, Some(&config)).map_err(|e| fail("bad_config", e))?;
+    // Auto-upgrade (gruntas_api::autoupgrade): this binary's path captured
+    // once, now, and never resolved again after a swap (R-AUP-11), with
+    // whether auto-upgrade may run here at all (R-AUP-1); its first start
+    // put on trial before the socket is bound (R-AUP-12); and the
+    // check-and-stage supervisor on a thread of its own (R-AUP-4). The
+    // hooks do nothing yet.
+    let upgrade = match (std::env::current_exe(), gruntas_api::home::dir(ctx.io.env)) {
+        (Ok(exe), Ok(home)) => {
+            let seams = super::upgrade::auto::seams(ctx.io.env);
+            let supported = gruntas_api::autoupgrade::policy::supported(&seams.version, &exe, ctx.io.env);
+            Some(daemon::upgrade::Options { exe, home, seams, supported })
+        }
+        _ => None,
+    };
+    if let Some(u) = &upgrade {
+        daemon::upgrade::begin_trial(u);
+    }
+    let _checker = upgrade.as_ref().and_then(|u| super::upgrade::auto::spawn_checker(u.clone()));
+    let run_mode = daemon::upgrade::RunMode::of(Some(mode(ctx.io.env, idle)));
+    let restarting = upgrade.clone();
     let home = Some(ctx.env("HOME")).filter(|h| !h.trim().is_empty()).map(std::path::PathBuf::from);
     let store = trust::Store::new(Some(super::providers::gruntas_dir()?.join(trust::FILE)), home);
     let trusted_store = store.clone();
@@ -86,7 +106,7 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
             sessions_dir: sessions_dir.clone(),
             cwd: cwd.to_path_buf(),
             registry: Registry::resolve(&instances, &env),
-            gruntas_version: super::VERSION.into(),
+            gruntas_version: super::running_version(),
             pricer: prompt::pricer(&env),
             catalog: prompt::catalog(&env),
             credentials: credentials.clone(),
@@ -139,7 +159,7 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
     // Its continuation on the other harness, as the launcher starts one.
     let cross_flags = ctx.f.clone();
     let cross: gruntas_harness::daemon::roll::Cross = Arc::new(move |step: &gruntas_harness::ladder::Step, from: &str, cwd: Option<&std::path::Path>| own_ctx(&cross_flags, |ctx| super::launcher::continue_in(ctx, step, from, cwd)).map_err(|e| gruntas_harness::sync::announce::words(&e)));
-    let served = server::run(server::Options { socket, idle, gruntas_version: super::VERSION.into(), websocket, turns: Some(turns_tx), bridged: Some(bridged), introductions: Some(introductions), usage: Some(usage), accounts: Some(accounts), cross: Some(cross), mode: Some(mode(ctx.io.env, idle).into()), announced: Some(announced), ..Default::default() }, factory).map_err(|e| fail("host_failed", e));
+    let served = server::run_to_end(server::Options { socket, idle, gruntas_version: super::running_version(), websocket, turns: Some(turns_tx), bridged: Some(bridged), introductions: Some(introductions), usage: Some(usage), accounts: Some(accounts), cross: Some(cross), mode: Some(mode(ctx.io.env, idle).into()), announced: Some(announced), upgrade, ..Default::default() }, factory).map_err(|e| fail("host_failed", e));
     // However the daemon ended — idle, `gruntas host stop`, a signal — each
     // bridge ends its stream and gives its lease back before the process
     // exits, rather than leaving it to lapse. The daemon's runtime is gone,
@@ -153,7 +173,18 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
         libc::signal(libc::SIGINT, libc::SIG_DFL);
     }
     auto.stop(gruntas_harness::host::SHUTDOWN_GRACE);
-    served
+    let ended = served?;
+    // Auto-upgrade's restart step, once nothing is left of the daemon, its
+    // bridges' leases given back (AU06): it does nothing yet. A code it
+    // answers is the one the process exits with, for a service manager.
+    if let Some(u) = &restarting {
+        match daemon::upgrade::restart(u, run_mode, &ended) {
+            Ok(Some(code)) => std::process::exit(code),
+            Ok(None) => {}
+            Err(e) => eprintln!("the restart onto the new release failed: {e}"),
+        }
+    }
+    Ok(())
 }
 
 /// The open files the daemon asks for: room for well over fifty synced
@@ -203,7 +234,7 @@ fn auto_sync(ctx: &Ctx, socket: &std::path::Path, sessions: std::path::PathBuf, 
     auto::Config {
         socket: socket.to_path_buf(),
         sessions,
-        version: super::VERSION.into(),
+        version: super::running_version(),
         gruntas_home: gruntas_api::home::dir(ctx.io.env).ok(),
         // A config that does not read is an Err, which is off.
         policy: Box::new(move || auto::policy(&env, Some(&prompt::config_json().map_err(|e| e.fix())?))),
