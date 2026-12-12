@@ -21,6 +21,8 @@ use std::path::{Path, PathBuf};
 /// The god agent's tools (D1, D2).
 #[cfg(all(feature = "harness", unix))]
 mod god;
+#[cfg(all(feature = "harness", unix))]
+pub(crate) use god::{of_project, told_changes};
 
 /// Lists and decisions' tools (lists-and-decisions spec, D12).
 #[cfg(all(feature = "harness", unix))]
@@ -297,7 +299,7 @@ impl Server<'_> {
             "gruntas_report" => report(self.env, &self.version, &args),
             other => {
                 #[cfg(all(feature = "harness", unix))]
-                let god = god::call(other, &args).or_else(|| lists::call(other, &args, self.env, &self.version)).or_else(|| projects::call(other, &args));
+                let god = god::call(other, &args).or_else(|| lists::call(other, &args, self.env, &self.version)).or_else(|| projects::call(other, &args, self.env));
                 #[cfg(not(all(feature = "harness", unix)))]
                 let god: Option<Outcome> = None;
                 match god {
@@ -1249,6 +1251,14 @@ mod session {
 pub use session::{enclosing_session, enclosing_sessions};
 #[cfg(all(feature = "harness", unix))]
 use session::{registered, report, session_info, this_session};
+
+/// The directory the calling session runs in, by its registration: what
+/// gruntas_lists and gruntas_projects default their project to (projects
+/// D18). None for a client no session registered.
+#[cfg(all(feature = "harness", unix))]
+fn caller_dir(env: &dyn Fn(&str) -> String) -> Option<PathBuf> {
+    this_session(env)?.cwd.map(PathBuf::from)
+}
 
 fn tool_schemas() -> Value {
     let slug = "Artifact slug, e.g. art_9f3c2e1a7b04d6c8e5f1a2b3 — or any link carrying it, like https://gruntas.com/a/art_9f3c2e1a7b04d6c8e5f1a2b3.";

@@ -1949,13 +1949,21 @@ stdout:
     },
     {
       "name": "project",
-      "usage": "gruntas project [<project>]",
+      "usage": "gruntas project [<project>] [--all]",
       "summary": "One project whole: its agents, activity, lists and decisions",
       "args": [
         {
           "name": "project",
-          "summary": "Its alias, origin, local:<alias>, the end of its origin's path, or . for this repo's",
+          "summary": "Its alias, origin, local:<alias>, the end of its origin's path, or . for this repo's; inside a repo, its project when left out",
           "required": false
+        }
+      ],
+      "flags": [
+        {
+          "name": "all",
+          "type": "bool",
+          "default": "false",
+          "usage": "Every project's overview, even inside a repo"
         }
       ],
       "subcommands": [
@@ -1994,6 +2002,33 @@ stdout:
               "name": "text",
               "summary": "Any words, e.g. \"Gruntas CLI\"",
               "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "activity",
+          "usage": "gruntas project activity [<project>] [--since <time>] [--all]",
+          "summary": "What its sessions, decisions and lists did lately",
+          "args": [
+            {
+              "name": "project",
+              "summary": "This repo's when left out",
+              "required": false
+            }
+          ],
+          "flags": [
+            {
+              "name": "since",
+              "type": "string",
+              "default": "",
+              "usage": "How far back: 30m, 12h, 1d or an RFC 3339 time (default 1d)"
+            },
+            {
+              "name": "all",
+              "type": "bool",
+              "default": "false",
+              "usage": "Every project's, even inside a repo"
             }
           ],
           "hidden": false
@@ -2211,13 +2246,21 @@ stdout:
     },
     {
       "name": "status",
-      "usage": "gruntas status [project]",
+      "usage": "gruntas status [project] [--all]",
       "summary": "Every agent on your machines, by project and machine",
       "args": [
         {
           "name": "project",
-          "summary": "Only this project, e.g. github.com/acme/app",
+          "summary": "Only this project, e.g. github.com/acme/app; inside a repo, its project when left out",
           "required": false
+        }
+      ],
+      "flags": [
+        {
+          "name": "all",
+          "type": "bool",
+          "default": "false",
+          "usage": "Every project, even inside a repo"
         }
       ],
       "hidden": false
@@ -2282,12 +2325,12 @@ stdout:
     },
     {
       "name": "lists",
-      "usage": "gruntas lists [project] [list] [page]",
+      "usage": "gruntas lists [project] [list] [page] [--all]",
       "summary": "Every machine's agent lists: progress and open decisions",
       "args": [
         {
           "name": "project",
-          "summary": "Only this project, e.g. github.com/acme/app, or - for every one",
+          "summary": "Only this project, e.g. github.com/acme/app; inside a repo, its project when left out or -",
           "required": false
         },
         {
@@ -2299,6 +2342,14 @@ stdout:
           "name": "page",
           "summary": "Where the last one said the rest starts",
           "required": false
+        }
+      ],
+      "flags": [
+        {
+          "name": "all",
+          "type": "bool",
+          "default": "false",
+          "usage": "Every project's lists, even inside a repo"
         }
       ],
       "hidden": true
@@ -5117,13 +5168,21 @@ tty:
     },
     {
       "name": "project",
-      "usage": "gruntas project [<project>]",
+      "usage": "gruntas project [<project>] [--all]",
       "summary": "One project whole: its agents, activity, lists and decisions",
       "args": [
         {
           "name": "project",
-          "summary": "Its alias, origin, local:<alias>, the end of its origin's path, or . for this repo's",
+          "summary": "Its alias, origin, local:<alias>, the end of its origin's path, or . for this repo's; inside a repo, its project when left out",
           "required": false
+        }
+      ],
+      "flags": [
+        {
+          "name": "all",
+          "type": "bool",
+          "default": "false",
+          "usage": "Every project's overview, even inside a repo"
         }
       ],
       "subcommands": [
@@ -5162,6 +5221,33 @@ tty:
               "name": "text",
               "summary": "Any words, e.g. \"Gruntas CLI\"",
               "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "activity",
+          "usage": "gruntas project activity [<project>] [--since <time>] [--all]",
+          "summary": "What its sessions, decisions and lists did lately",
+          "args": [
+            {
+              "name": "project",
+              "summary": "This repo's when left out",
+              "required": false
+            }
+          ],
+          "flags": [
+            {
+              "name": "since",
+              "type": "string",
+              "default": "",
+              "usage": "How far back: 30m, 12h, 1d or an RFC 3339 time (default 1d)"
+            },
+            {
+              "name": "all",
+              "type": "bool",
+              "default": "false",
+              "usage": "Every project's, even inside a repo"
             }
           ],
           "hidden": false
@@ -5379,13 +5465,21 @@ tty:
     },
     {
       "name": "status",
-      "usage": "gruntas status [project]",
+      "usage": "gruntas status [project] [--all]",
       "summary": "Every agent on your machines, by project and machine",
       "args": [
         {
           "name": "project",
-          "summary": "Only this project, e.g. github.com/acme/app",
+          "summary": "Only this project, e.g. github.com/acme/app; inside a repo, its project when left out",
           "required": false
+        }
+      ],
+      "flags": [
+        {
+          "name": "all",
+          "type": "bool",
+          "default": "false",
+          "usage": "Every project, even inside a repo"
         }
       ],
       "hidden": false
@@ -5450,12 +5544,12 @@ tty:
     },
     {
       "name": "lists",
-      "usage": "gruntas lists [project] [list] [page]",
+      "usage": "gruntas lists [project] [list] [page] [--all]",
       "summary": "Every machine's agent lists: progress and open decisions",
       "args": [
         {
           "name": "project",
-          "summary": "Only this project, e.g. github.com/acme/app, or - for every one",
+          "summary": "Only this project, e.g. github.com/acme/app; inside a repo, its project when left out or -",
           "required": false
         },
         {
@@ -5467,6 +5561,14 @@ tty:
           "name": "page",
           "summary": "Where the last one said the rest starts",
           "required": false
+        }
+      ],
+      "flags": [
+        {
+          "name": "all",
+          "type": "bool",
+          "default": "false",
+          "usage": "Every project's lists, even inside a repo"
         }
       ],
       "hidden": true

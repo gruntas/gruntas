@@ -48,7 +48,11 @@ pub struct Flags {
     pub worktree: String,
     /// `gruntas sessions --project`: only that project's sessions.
     pub project: String,
+    /// `sessions`, `status`, `lists`, `project` and `project activity`:
+    /// every one, never the repository's project alone (projects D18).
     pub all: bool,
+    /// `gruntas project activity --since`: how far back.
+    pub since: String,
     pub thinking: bool,
     /// `gruntas sessions archive`: the idle cut-off in days, and whether to
     /// run only when a week has passed.
@@ -403,6 +407,7 @@ impl Flags {
             "file" => text(&mut self.file),
             "harness" => text(&mut self.harness),
             "project" => text(&mut self.project),
+            "since" => text(&mut self.since),
             "worktree" => text(&mut self.worktree),
             "max-usd" => text(&mut self.max_usd),
             "max-tokens" => text(&mut self.max_tokens),

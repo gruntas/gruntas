@@ -10,9 +10,10 @@
 //! overview and the page. A project argument is named by D10
 //! (`project::named`).
 //!
-//! PJ05's slot: `default_project`, the project a view defaults to when none
-//! is named (D18). Until it is wired, `gruntas project` with no project
-//! shows the overview, as a view outside a repository does.
+//! With no project named, a view inside a repository shows its project,
+//! headed by it and the `--all` hint (D18, R-PRJ-17); `--all`, and a view
+//! outside a repository, shows every project. `gruntas project activity`
+//! is a project's change feed, from the change log gruntas_changes reads.
 
 use super::Ctx;
 use crate::output::Format;
@@ -184,11 +185,6 @@ fn shared(ctx: &Ctx, notes: &mut Vec<String>) -> Vec<views::Shared> {
     out
 }
 
-/// PJ05's slot: the project a view shows when none is named (D18). None
-/// yet: every view shows everything.
-fn default_project(_ctx: &Ctx) -> Option<String> {
-    None
-}
 
 /// The overview, as text and as data.
 fn overview(r: &Read, colour: bool) -> (String, Value) {
@@ -197,8 +193,9 @@ fn overview(r: &Read, colour: bool) -> (String, Value) {
     (text, json!(o))
 }
 
-/// The page of the project `arg` names by D10.
-fn page(ctx: &Ctx, r: &Read, arg: &str, colour: bool) -> Result<(String, Value), Error> {
+/// The page of the project `arg` names by D10; when it is the one a view
+/// `defaulted` to (D18), its header says how to see every project.
+fn page(ctx: &Ctx, r: &Read, arg: &str, colour: bool, defaulted: bool) -> Result<(String, Value), Error> {
     // D10 names it; an alias only the views give (a local project's
     // repository's, a shared project's `<workspace>/<alias>`) is step 2's.
     let known = match super::named(ctx.io.env, r.store.as_ref(), arg, r.more.clone()) {
@@ -217,8 +214,15 @@ fn page(ctx: &Ctx, r: &Read, arg: &str, colour: bool) -> Result<(String, Value),
         }
     }
     let p = views::page(&seen, &known);
-    let text = views::page_lines(&p, seen.now.unwrap_or_else(jiff::Timestamp::now), colour).join("\n");
-    Ok((text, json!(p)))
+    let mut lines = views::page_lines(&p, seen.now.unwrap_or_else(jiff::Timestamp::now), colour);
+    let mut data = json!(p);
+    if defaulted {
+        if let Some(head) = lines.first_mut() {
+            head.push_str(&format!("  · {}", super::project::ALL_HINT));
+        }
+        data["defaulted"] = super::default_json(&known);
+    }
+    Ok((lines.join("\n"), data))
 }
 
 fn shown(ctx: &mut Ctx, (text, data): (String, Value), summary: String) -> Result<(), Error> {
@@ -244,9 +248,14 @@ pub(super) fn projects(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 /// `gruntas project [p]`: its page; with no project (and none to default
 /// to), the overview.
 pub(super) fn project(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
-    let arg = match args {
-        [] => default_project(ctx),
-        [p] => Some(p.clone()),
+    let (arg, defaulted) = match args {
+        [] if ctx.f.all => (None, false),
+        [] => match here() {
+            Some(p) => (Some(p), true),
+            None => (None, false),
+        },
+        [_] if ctx.f.all => return Err(fail("unexpected_argument", "`gruntas project` takes a project or --all, not both — every project: gruntas project --all")),
+        [p] => (Some(p.clone()), false),
         _ => {
             return Err(fail("unexpected_argument", format!("`gruntas project` takes one project, and got `{}` — e.g. gruntas project gruntas", args.join(" "))));
         }
@@ -256,7 +265,7 @@ pub(super) fn project(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     super::say_notices(ctx);
     match arg {
         Some(p) => {
-            let out = page(ctx, &r, &p, ctx.colour)?;
+            let out = page(ctx, &r, &p, ctx.colour, defaulted)?;
             let summary = format!("project {}", out.1["alias"].as_str().unwrap_or_default());
             shown(ctx, out, summary)
         }
@@ -268,14 +277,126 @@ pub(super) fn project(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     }
 }
 
-/// gruntas-mcp's gruntas_projects: the overview, or `project`'s page; the
-/// data `--json` gives.
-pub(crate) fn tool(project: Option<&str>) -> Result<(String, Value), Error> {
+/// The project a view with none named defaults to, inside a repository
+/// (D18): this directory's.
+fn here() -> Option<String> {
+    std::env::current_dir().ok().and_then(|d| super::default_in(&d))
+}
+
+/// gruntas-mcp's gruntas_projects: `project`'s page; with none, the page of
+/// the project `here` (the calling session's directory) is in, else the
+/// overview; the data `--json` gives.
+pub(crate) fn tool(project: Option<&str>, here: Option<&std::path::Path>) -> Result<(String, Value), Error> {
     super::host::own_ctx(&super::flags::Flags::default(), |ctx| {
         let r = read(ctx)?;
-        match project.map(str::trim).filter(|p| !p.is_empty()).map(String::from).or_else(|| default_project(ctx)) {
-            Some(p) => page(ctx, &r, &p, false),
+        if let Some(p) = project.map(str::trim).filter(|p| !p.is_empty()) {
+            return page(ctx, &r, p, false, false);
+        }
+        match here.and_then(super::default_in) {
+            Some(p) => page(ctx, &r, &p, false, true),
             None => Ok(overview(&r, false)),
         }
     })
+}
+
+/// `gruntas project activity [p] [--since <time>]` (R-PRJ-16, D19): the
+/// project's changes on every machine — sessions finished, failed, blocked
+/// or reporting; decisions opened or answered; lists finished or failed —
+/// from the change log gruntas_changes reads, since `--since` (a span back,
+/// 30m, 12h or 1d, or an RFC 3339 time; the log keeps a day). With no
+/// project, this repository's (D18); with `--all`, every project's.
+pub(super) fn activity(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
+    let now = jiff::Timestamp::now();
+    let since = since_typed(&ctx.f.since, now)?;
+    let (arg, defaulted) = match args {
+        [] if ctx.f.all => (None, false),
+        [] => match here() {
+            Some(p) => (Some(p), true),
+            None => (None, false),
+        },
+        [_] if ctx.f.all => return Err(fail("unexpected_argument", "`gruntas project activity` takes a project or --all, not both")),
+        [p] => (Some(p.clone()), false),
+        _ => return Err(fail("unexpected_argument", format!("`gruntas project activity` takes one project, and got `{}` — e.g. gruntas project activity gruntas --since 1d", args.join(" ")))),
+    };
+    let since_all = since.to_string();
+    let read = super::changes_every(|_| since_all.clone())?;
+    let known = match &arg {
+        Some(p) => Some(super::named(ctx.io.env, super::store_lists().as_ref(), p, read.projects.values().cloned().collect())?),
+        None => None,
+    };
+    super::say_notices(ctx);
+    let asked = match &known {
+        Some(k) => crate::mcp::of_project(read.asked, k, &read.projects),
+        None => read.asked,
+    };
+    let (text, mut data) = crate::mcp::told_changes(asked, &|_| since_all.clone(), &read.last_known);
+    data["project"] = known.as_ref().map_or(Value::Null, super::default_json);
+    if !defaulted && let Some(p) = data["project"].as_object_mut() {
+        p.remove("hint");
+    }
+    let n = data["machines"].as_array().into_iter().flatten().map(|m| m["changes"].as_array().map_or(0, Vec::len)).sum::<usize>();
+    if ctx.format != Format::Human {
+        return super::sessions::emit_data(ctx, data, format!("{n} changes"));
+    }
+    let head = match &known {
+        Some(k) if defaulted => Some(super::default_header(k)),
+        Some(k) => Some(k.shown()),
+        None => None,
+    };
+    let out = &mut *ctx.io.stdout;
+    if let Some(h) = head {
+        let _ = writeln!(out, "{}", gruntas_client::lists::clean(&h));
+    }
+    // The next `since`, the last line, is the agents'; a person asks
+    // again with --since.
+    let mut lines: Vec<&str> = text.lines().collect();
+    lines.pop();
+    for line in lines {
+        let _ = writeln!(out, "{line}");
+    }
+    Ok(())
+}
+
+/// `--since` as a time: a span back from `now` (`30m`, `12h`, `1d`), or an
+/// RFC 3339 time; a day back when not given, all the change log keeps.
+fn since_typed(typed: &str, now: jiff::Timestamp) -> Result<jiff::Timestamp, Error> {
+    let typed = typed.trim();
+    let bad = || fail("bad_since", format!("--since {typed:?} is neither a span back (30m, 12h, 1d) nor an RFC 3339 time, e.g. --since 1d"));
+    if typed.is_empty() {
+        return Ok(now - jiff::SignedDuration::from_hours(24));
+    }
+    if let Ok(t) = typed.parse::<jiff::Timestamp>() {
+        return Ok(t);
+    }
+    let (n, unit) = typed.split_at(typed.find(|c: char| !c.is_ascii_digit()).ok_or_else(bad)?);
+    let n: i64 = n.parse().map_err(|_| bad())?;
+    let secs = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86_400,
+        _ => return Err(bad()),
+    };
+    n.checked_mul(secs).and_then(|s| now.checked_sub(jiff::SignedDuration::from_secs(s)).ok()).ok_or_else(bad)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// PJ05: `--since` is a span back or an RFC 3339 time, a day back when
+    /// not given; anything else is refused with what it takes.
+    #[test]
+    fn pj05_since_is_a_span_back_or_a_time() {
+        let now: jiff::Timestamp = "2026-12-12T12:00:00Z".parse().unwrap();
+        let at = |typed: &str| since_typed(typed, now).map(|t| t.to_string()).map_err(|e| e.code().to_string());
+        assert_eq!(at(""), Ok("2026-12-11T12:00:00Z".into()));
+        assert_eq!(at("1d"), Ok("2026-12-11T12:00:00Z".into()));
+        assert_eq!(at("90m"), Ok("2026-12-12T10:30:00Z".into()));
+        assert_eq!(at("2h"), Ok("2026-12-12T10:00:00Z".into()));
+        assert_eq!(at("2026-12-12T08:00:00Z"), Ok("2026-12-12T08:00:00Z".into()));
+        for bad in ["yesterday", "1w", "d", "-1d", "99999999999999999d"] {
+            assert_eq!(at(bad), Err("bad_since".into()), "{bad}");
+        }
+    }
 }

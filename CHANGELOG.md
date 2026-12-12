@@ -21,6 +21,12 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **`gruntas project activity` shows what a project's sessions, decisions
+  and lists did lately, on all your machines**: sessions that finished,
+  failed, got blocked or reported, decisions opened or answered, and lists
+  finished or failed, from the last day or `--since 2h`. Inside a repo it
+  is that repo's project; `gruntas project activity <name>` names another.
+  An agent's `gruntas_changes` takes `project` to filter the same way.
 - **Renaming a shared project's repo keeps it one project.** When a shared
   project's remote moves to a new URL, each machine that sees it asks once
   whether it is the same project renamed (the default) or a different one.
@@ -133,6 +139,20 @@ breaking changes may affect it without notice.
   such as `github-work/trip1/gruntas`) show under the project again and
   keep their ids: the first machine that finds one records the spelling
   for all of them.
+
+### Breaking change
+
+- **Inside a repo, `gruntas status`, `gruntas lists` and `gruntas project`
+  show that repo's project only.** The view starts with a line naming the
+  project and `--all for every project`; `--all` shows every project, as
+  running them outside a repo still does. Naming a project works as
+  before, and `-` in `gruntas lists`' project place now means the repo's
+  project too, not every one. An agent's `gruntas_lists` and
+  `gruntas_projects` do the same for the repo its session runs in, and
+  take `all` to widen; `gruntas_status`, `gruntas_changes` and the
+  assistant still see every project. A script that reads every project's
+  `gruntas status --json` or `gruntas lists --json` from inside a repo
+  needs `--all` now.
 
 ## [2026.12.16] - 2026-12-11
 

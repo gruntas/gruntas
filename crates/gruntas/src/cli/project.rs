@@ -99,6 +99,34 @@ pub(crate) fn named(env: &dyn Fn(&str) -> String, shared: Option<&Shared>, arg: 
     })
 }
 
+/// What a view defaulted to its project says beside the project's name
+/// (D18, R-PRJ-17).
+pub(crate) const ALL_HINT: &str = "--all for every project";
+
+/// D18: what a view defaults to in `dir` (the CLI's current directory, an
+/// MCP tool's calling session's): `dir` as a path argument `named` takes,
+/// when it is in a repository with a project or a local one. None outside
+/// a repository, in one whose remote can't be chosen or whose main
+/// checkout is gone, and in a teammate's task's worktree: the view shows
+/// every project there, as before.
+pub(crate) fn default_in(dir: &Path) -> Option<String> {
+    if gruntas_harness::worktree::in_apart(dir) {
+        return None;
+    }
+    matches!(project::resolve(dir), Resolution::Project(_) | Resolution::Local(_)).then(|| dir.display().to_string())
+}
+
+/// The line a view defaulted to `known` starts with: the project, and how
+/// to see every one (R-PRJ-17).
+pub(crate) fn default_header(known: &Known) -> String {
+    format!("{} · {ALL_HINT}", known.shown())
+}
+
+/// A view's project, as its `--json` names the one it defaulted to.
+pub(crate) fn default_json(known: &Known) -> serde_json::Value {
+    json!({"id": known.id.clone().filter(|_| !known.is_local()), "alias": known.alias, "origin": known.origin, "hint": ALL_HINT})
+}
+
 /// The directory a path argument names: `.`, relative to the current
 /// directory, or `~/…` under the home.
 fn path_of(env: &dyn Fn(&str) -> String, arg: &str) -> Result<PathBuf, Error> {

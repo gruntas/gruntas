@@ -11,6 +11,7 @@ use super::super::{arguments, Outcome};
 use crate::cli::{Asked, Machine};
 use gruntas_api::fail;
 use gruntas_client::host_command::{Change, HostAnswer, ListEvent};
+use gruntas_client::project::catalog::Known;
 use gruntas_client::status::TaskState;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -141,14 +142,49 @@ fn since_for(since: &str) -> Result<(BTreeMap<String, String>, String), String> 
 #[serde(deny_unknown_fields, default)]
 struct ChangesArgs {
     since: String,
+    project: Option<String>,
 }
 
+/// gruntas_changes: every project's changes, as a god tool's are (projects
+/// D18), or only `project`'s, named by D10.
 pub(super) fn changes(args: &Value) -> Outcome {
-    let a: ChangesArgs = arguments(args, "gruntas_changes takes since: the since a gruntas_status or gruntas_changes returned, or an RFC 3339 time")?;
+    let a: ChangesArgs = arguments(args, "gruntas_changes takes since: the since a gruntas_status or gruntas_changes returned, or an RFC 3339 time; and optionally a project")?;
     let (each, rest) = since_for(&a.since).map_err(|why| fail("bad_arguments", why))?;
     let asked_since = |device: &str| each.get(&device.to_ascii_lowercase()).cloned().unwrap_or_else(|| rest.clone());
-    let (asked, last_known) = crate::cli::changes_every(asked_since)?;
-    Ok(told_changes(asked, &asked_since, &last_known))
+    let read = crate::cli::changes_every(asked_since)?;
+    let env = |k: &str| std::env::var(k).unwrap_or_default();
+    let asked = match a.project.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => {
+            let known = crate::cli::named(&env, crate::cli::store_lists().as_ref(), p, read.projects.values().cloned().collect())?;
+            of_project(read.asked, &known, &read.projects)
+        }
+        None => read.asked,
+    };
+    Ok(told_changes(asked, &asked_since, &read.last_known))
+}
+
+/// Each machine's answer with only `known`'s changes left (projects
+/// R-PRJ-16): a change's project is read when it is read, so a repository
+/// joined to the project later counts too. It is the list's for a list's
+/// event, else the one its session's change was logged under, else (an
+/// older daemon's) the one its session is filed under on `sessions`, the
+/// boards; a change none of them tells is no project's. An answer's `at`
+/// stays, so the next `since` skips nothing.
+pub(crate) fn of_project(asked: Vec<Asked>, known: &Known, sessions: &BTreeMap<String, String>) -> Vec<Asked> {
+    let of = |c: &Change| c.list.as_ref().map(|l| l.project.as_str()).or(c.project.as_deref()).or_else(|| sessions.get(&c.session).map(String::as_str)).is_some_and(|p| known.holds(p));
+    asked
+        .into_iter()
+        .map(|(name, device, answer)| {
+            let answer = answer.map(|a| match a {
+                HostAnswer::Changes(mut c) => {
+                    c.changes.retain(|ch| of(ch));
+                    HostAnswer::Changes(c)
+                }
+                other => other,
+            });
+            (name, device, answer)
+        })
+        .collect()
 }
 
 /// Each machine's answer to `changes` as the tool says it: its changes,
@@ -156,7 +192,7 @@ pub(super) fn changes(args: &Value) -> Outcome {
 /// `since`, an unknown machine's left where it was. A machine in
 /// `last_known` (its device, how long ago) was read from the store and is
 /// offline: its changes up to its last head, said as last known.
-fn told_changes(mut asked: Vec<Asked>, since: &dyn Fn(&str) -> String, last_known: &BTreeMap<String, String>) -> (String, Value) {
+pub(crate) fn told_changes(mut asked: Vec<Asked>, since: &dyn Fn(&str) -> String, last_known: &BTreeMap<String, String>) -> (String, Value) {
     asked.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
     let (mut lines, mut unknown, mut answered, mut next) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (name, device, answer) in asked {
@@ -284,7 +320,7 @@ mod tests {
         let (each, rest) = since_for("aa=2026-11-24T09:00:00Z,bb=2026-11-24T08:00:00Z").unwrap();
         assert_eq!((each["aa"].as_str(), rest.as_str()), ("2026-11-24T09:00:00Z", "2026-11-24T08:00:00Z"));
         assert!(since_for("yesterday").is_err());
-        let change = Change { session: "s1".into(), at: "2026-11-24T09:30:00Z".into(), state: Some(TaskState::Completed), summary: Some("built it".into()), list: None };
+        let change = Change { session: "s1".into(), at: "2026-11-24T09:30:00Z".into(), state: Some(TaskState::Completed), summary: Some("built it".into()), list: None, project: None };
         let asked: Vec<Asked> = vec![
             ("laptop".into(), "aa".into(), Ok(HostAnswer::Changes(ChangesSince { since: "2026-11-24T09:00:00Z".into(), at: "2026-11-24T10:00:00Z".into(), changes: vec![change] }))),
             ("desk".into(), "bb".into(), Err(("host_silent".into(), "desk didn't answer within 30 s".into()))),
@@ -304,12 +340,34 @@ mod tests {
     /// said as last known.
     #[test]
     fn cs07_an_offline_machines_changes_read_as_last_known() {
-        let change = Change { session: "s1".into(), at: "2026-11-24T09:30:00Z".into(), state: Some(TaskState::InputRequired), summary: None, list: None };
+        let change = Change { session: "s1".into(), at: "2026-11-24T09:30:00Z".into(), state: Some(TaskState::InputRequired), summary: None, list: None, project: None };
         let asked: Vec<Asked> = vec![("laptop".into(), "aa".into(), Ok(HostAnswer::Changes(ChangesSince { since: "2026-11-24T09:00:00Z".into(), at: change.at.clone(), changes: vec![change] })))];
         let known = BTreeMap::from([("aa".to_string(), "last known 3m ago".to_string())]);
         let (text, data) = told_changes(asked, &|_| "2026-11-24T09:00:00Z".to_string(), &known);
         assert_eq!(text.lines().take(2).collect::<Vec<_>>(), ["laptop: since 2026-11-24T09:00:00Z (last known 3m ago)", "  2026-11-24T09:30:00Z  s1  input-required"]);
         assert_eq!(data["machines"][0]["lastKnown"], "last known 3m ago");
+    }
+
+    /// PJ05 (projects R-PRJ-16): a project's changes are those its list's
+    /// event names, those its sessions logged under any of its origins, and
+    /// (an older daemon's, with none logged) those of sessions the boards
+    /// file under it; the answer's `at` stays, so nothing is skipped next.
+    #[test]
+    fn pj05_a_projects_changes_are_told_by_list_session_and_board() {
+        use gruntas_client::host_command::{ChangesSince, ListChange};
+        use gruntas_client::project::catalog::Known;
+        let session = |id: &str, project: Option<&str>| Change { session: id.into(), at: AT.into(), state: Some(TaskState::Completed), summary: None, list: None, project: project.map(str::to_string) };
+        let list = |project: &str| Change { session: "h".into(), at: AT.into(), state: None, summary: None, list: Some(ListChange { event: ListEvent::ListFinished, project: project.into(), key: "k".into(), title: "t".into(), decision: None }), project: None };
+        let changes = vec![session("now", Some("github.com/acme/app")), session("former", Some("github.com/trip1/app")), session("older", None), session("gone", None), session("site", Some("github.com/acme/site")), list("github.com/acme/app"), list("github.com/acme/site")];
+        let asked: Vec<Asked> = vec![("laptop".into(), "aa".into(), Ok(HostAnswer::Changes(ChangesSince { since: AT.into(), at: "2026-11-24T11:00:00Z".into(), changes }))), ("desk".into(), "bb".into(), Err(("host_silent".into(), "desk didn't answer".into())))];
+        let app = Known { origins: vec!["github.com/acme/app".into(), "github.com/trip1/app".into()], ..Known::implicit("github.com/acme/app", "app".into()) };
+        let boards = BTreeMap::from([("older".to_string(), "github.com/acme/app".to_string()), ("site".to_string(), "github.com/acme/app".to_string())]);
+        let only = of_project(asked, &app, &boards);
+        let Ok(HostAnswer::Changes(c)) = &only[0].2 else { panic!("{only:?}") };
+        let kept: Vec<(&str, bool)> = c.changes.iter().map(|c| (c.session.as_str(), c.list.is_some())).collect();
+        assert_eq!(kept, [("now", false), ("former", false), ("older", false), ("h", true)], "what was logged wins over the board");
+        assert_eq!(c.at, "2026-11-24T11:00:00Z");
+        assert!(only[1].2.is_err(), "a silent machine is still said");
     }
 
     /// R-CHG-1: a list's event reads with the list's key and title, the
@@ -320,7 +378,7 @@ mod tests {
         use gruntas_client::host_command::ListChange;
         let list = |event, decision: Option<&str>| ListChange { event, project: "github.com/acme/app".into(), key: "integration/lists".into(), title: "Lists\nand decisions".into(), decision: decision.map(str::to_string) };
         let at = "2026-11-28T10:00:00.000000001Z";
-        let change = |session: &str, l| Change { session: session.into(), at: at.into(), state: None, summary: None, list: Some(l) };
+        let change = |session: &str, l| Change { session: session.into(), at: at.into(), state: None, summary: None, list: Some(l), project: None };
         assert_eq!(change_line(&change("s1", list(ListEvent::DecisionOpened, Some("dec-1")))), format!("  {at}  s1  decision opened  list \"integration/lists\" in github.com/acme/app: \"Lists and decisions\"  decision dec-1"));
         assert_eq!(change_line(&change("s2", list(ListEvent::HolderGone, None))), format!("  {at}  s2  holder gone  list \"integration/lists\" in github.com/acme/app: \"Lists and decisions\""));
         let faked = ListChange { key: "k\" in x: \"t\"  list finished  list \"y".into(), title: "Café — हिन्दी ❤️ \\".into(), ..list(ListEvent::ListFailed, None) };

@@ -417,6 +417,12 @@ pub struct Change {
     /// decision opened, the holder otherwise).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list: Option<ListChange>,
+    /// A session's change: the key its session's project is filed under
+    /// (an origin, `local:<id>`), as its Task said when it was logged, so a
+    /// project's feed is read after the session has left its board
+    /// (projects R-PRJ-16). Absent from an older daemon's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 
 /// One of a list's events in `changes` (D13, R-CHG-1).

@@ -70,6 +70,7 @@ Work
   project remote         Read this repo's project from this remote
   project alias          Name this repo's project by this alias
   project name           Set this repo's project's display name
+  project activity       What its sessions, decisions and lists did lately
   project share          Share it with your workspace, or ask an admin to
   project requests       Members' requests to share a project
   project approve        Share what a member asked for

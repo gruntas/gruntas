@@ -448,7 +448,7 @@ fn ga01_an_answer_too_big_goes_in_the_answer_record() {
     let c = chain(&w);
     let small = [
         HostAnswer::Delivered { session: GOD_SESSION.into() },
-        HostAnswer::Changes(ChangesSince { since: "2026-11-24T10:00:00Z".into(), at: "2026-11-24T10:05:00Z".into(), changes: vec![Change { session: GOD_SESSION.into(), at: "2026-11-24T10:01:00Z".into(), state: Some(gruntas_core::status::TaskState::Completed), summary: Some("PR opened".into()), list: None }] }),
+        HostAnswer::Changes(ChangesSince { since: "2026-11-24T10:00:00Z".into(), at: "2026-11-24T10:05:00Z".into(), changes: vec![Change { session: GOD_SESSION.into(), at: "2026-11-24T10:01:00Z".into(), state: Some(gruntas_core::status::TaskState::Completed), summary: Some("PR opened".into()), list: None, project: None }] }),
         HostAnswer::refused(host_command::refusal::NOTHING_RUNNING, "nothing is running"),
     ];
     for answer in small {
@@ -627,6 +627,7 @@ fn ld01_older_peers_decode_the_new_optional_fields() {
         state: None,
         summary: None,
         list: Some(ListChange { event: ListEvent::DecisionOpened, project: "github.com/acme/app".into(), key: "integration/lists".into(), title: "Lists".into(), decision: Some(DECISION.into()) }),
+        project: Some("github.com/acme/app".into()),
     };
     let older: OlderChange = serde_json::from_value(serde_json::to_value(&change).unwrap()).unwrap();
     assert_eq!((older.session.as_str(), older.summary), (GOD_SESSION, None));

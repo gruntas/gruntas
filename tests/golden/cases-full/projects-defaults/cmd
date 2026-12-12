@@ -1,0 +1,23 @@
+# PJ05 (the projects spec, D18, R-PRJ-17): inside a repository `gruntas
+# lists` and `gruntas project` default to its project (here work/, a local
+# one), the view headed by it and the --all hint; - in the project's place
+# is no project named, so the repository's too. --all, and a directory
+# outside any repository, show every project. `gruntas status` and `gruntas
+# project activity` read every machine through sync, which no golden home
+# has: their default and header are held in crates/gruntas/tests/status_layer.rs.
+@env XDG_RUNTIME_DIR={home}/run
+@fixture projects
+gruntas lists --format human
+gruntas lists - notes --format human
+gruntas lists --json --jq '.data.defaulted'
+gruntas lists --all --format human
+gruntas lists work --all --format human
+gruntas project --format human
+gruntas project --json --jq '.data.defaulted'
+gruntas project --all --format human
+gruntas project work --all --format human
+gruntas project activity --since yesterday --format human
+gruntas project alias x --all --format human
+@sh rm -rf .git
+gruntas lists --format human
+gruntas project --format human
