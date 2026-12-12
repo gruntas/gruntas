@@ -191,7 +191,7 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
 /// whoever recorded the trial (`daemon::upgrade::trial`). Not for people.
 pub(super) fn trial(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let (Some(dir), Some(started)) = (args.first(), args.get(1)) else {
-        return Err(fail("bad_args", "gruntas host trial <dir> <started> [start] — auto-upgrade runs this itself"));
+        return Err(fail("bad_args", "a trial's watcher needs the binaries' directory and the trial's start: auto-upgrade runs it itself"));
     };
     let start = args.get(2).is_some_and(|a| a == "start");
     let seams = super::upgrade::auto::seams(ctx.io.env);

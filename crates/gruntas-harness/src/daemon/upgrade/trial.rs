@@ -539,7 +539,7 @@ fn roll_back(dir: &Path, started: &str, why: &str, seams: &Seams, home: &Path, e
 /// Every kept file of `c` checked (`check`), its binaries named for the
 /// live ones a rollback may restore, `gruntas` among them; answers each
 /// binary's file identity.
-fn check_all(dir: &Path, c: &Binaries) -> Result<Vec<(Kept, (u64, u64))>, String> {
+fn check_all(dir: &Path, c: &Binaries) -> Result<Vec<(Kept, FileId)>, String> {
     if let Some(k) = c.files.iter().find(|k| !BINARIES.contains(&k.name.as_str())) {
         return Err(format!("the last confirmed version ({}) keeps {:?}, which is none of gruntas's binaries", c.version, k.name));
     }
@@ -556,6 +556,9 @@ fn check_all(dir: &Path, c: &Binaries) -> Result<Vec<(Kept, (u64, u64))>, String
     }
     Ok(out)
 }
+
+/// A file's identity: its device and inode.
+type FileId = (u64, u64);
 
 /// The last confirmed binaries `c` put back in place of the live ones,
 /// each checked first, then hard-linked under a fresh name (the same file
@@ -591,7 +594,7 @@ fn restore(dir: &Path, c: &Binaries) -> Result<(), String> {
 /// `path`, opened without following a symlink, checked to be a regular
 /// file of this user's and, when `sha256` is given, to be of that SHA-256.
 /// Answers its identity (device, inode) and its SHA-256.
-fn check(path: &Path, sha256: Option<&str>) -> Result<((u64, u64), String), String> {
+fn check(path: &Path, sha256: Option<&str>) -> Result<(FileId, String), String> {
     use std::os::unix::fs::OpenOptionsExt;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let mut f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path).map_err(|e| format!("({name}) could not be opened: {e}"))?;
