@@ -59,6 +59,8 @@
 //! nothing and start nothing.
 
 pub mod home;
+#[cfg(unix)]
+pub mod place;
 pub mod policy;
 pub mod release;
 pub mod seams;

@@ -438,6 +438,7 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["logout", ..] => auth::logout(ctx, rest(1)),
         ["whoami", ..] => auth::verify(ctx),
         ["billing", ..] => billing::billing(ctx, rest(1)),
+        ["upgrade", "place", ..] => upgrade::place(ctx, rest(2)),
         ["upgrade", ..] => upgrade::upgrade(ctx),
         ["doctor", ..] => doctor::doctor(ctx),
         // Answered in `run`, before this: setup's exit code (0, 3, 1) is its own.

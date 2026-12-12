@@ -629,7 +629,22 @@ pub fn catalog(version: &str) -> Catalog {
                 subcommands: vec![cmd("refresh", "gruntas pricing refresh", "Refresh the models.dev price cache")],
                 ..cmd("pricing", "", "Refresh model prices")
             },
-            cmd("upgrade", "gruntas upgrade", "Upgrade gruntas"),
+            Command {
+                subcommands: vec![Command {
+                    hidden: true,
+                    args: vec![
+                        arg("into", "The directory of the binaries to replace", true),
+                        arg("by", "Who is installing: installer or machinesAdd", true),
+                        arg("version", "The release version being installed", true),
+                    ],
+                    ..cmd(
+                        "place",
+                        "gruntas upgrade place <into> <by> <version>",
+                        "Put the binaries beside this one in place in <into>, keeping the ones they replace and writing the receipt",
+                    )
+                }],
+                ..cmd("upgrade", "gruntas upgrade", "Upgrade gruntas")
+            },
             Command {
                 args: vec![arg("command", "The command or topic to describe, e.g. `artifacts attach` or `exit-codes`", false)],
                 flags: vec![flag("all", BOOL, "List every command and subcommand")],
@@ -1418,7 +1433,8 @@ fn prompt_flags() -> Vec<Flag> {
 
 impl Catalog {
     /// The commands that can be run, each named by its whole path. A group is
-    /// not one — except `sessions`, whose bare form lists.
+    /// not one — except `sessions`, whose bare form lists, and `upgrade`,
+    /// whose only subcommand is the installers' hidden `place`.
     pub fn leaves(&self) -> Vec<Command> {
         let mut out = Vec::new();
         for c in &self.commands {
@@ -1426,7 +1442,7 @@ impl Catalog {
                 out.push(c.clone());
                 continue;
             }
-            if c.name == "sessions" && !c.usage.is_empty() {
+            if matches!(c.name.as_str(), "sessions" | "upgrade") && !c.usage.is_empty() {
                 out.push(Command { subcommands: Vec::new(), ..c.clone() });
             }
             for sub in &c.subcommands {
