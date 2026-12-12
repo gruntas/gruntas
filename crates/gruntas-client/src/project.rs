@@ -658,7 +658,26 @@ fn local(common: &Path, alias: String) -> Resolution {
     Resolution::Local(LocalProject { id, alias, common_dir: common.to_path_buf() })
 }
 
+/// Whether `path` is what gruntas writes there, a plain file or directory,
+/// never a link: a repository's files are not trusted, and a `.git/gruntas`
+/// linked elsewhere must neither be written through nor read from.
+fn plain(path: &Path, dir: bool) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| if dir { m.is_dir() } else { m.is_file() })
+}
+
+/// `own` there as a plain directory, made when it is not: false when it
+/// can't be, or is a link.
+fn own_dir(own: &Path) -> bool {
+    if !plain(own, true) {
+        let _ = std::fs::create_dir(own);
+    }
+    plain(own, true)
+}
+
 fn read_own(path: &Path) -> Option<String> {
+    if !plain(path.parent()?, true) || !plain(path, false) {
+        return None;
+    }
     let text = std::fs::read_to_string(path).ok()?;
     let v = text.trim();
     (!v.is_empty() && v.len() <= MOST_OWN && !v.contains(char::is_control)).then(|| v.to_string())
@@ -670,23 +689,34 @@ fn write_own(own: &Path, file: &str, value: &str) {
     if read_own(&own.join(file)).as_deref() == Some(value) {
         return;
     }
-    let tmp = own.join(format!(".{file}.{}", std::process::id()));
-    let _ = std::fs::create_dir_all(own).and_then(|()| std::fs::write(&tmp, format!("{value}\n"))).and_then(|()| std::fs::rename(&tmp, own.join(file)));
+    if !own_dir(own) {
+        return;
+    }
+    let tmp = own.join(format!(".{file}.{}", crate::e2e::hex(&crate::e2e::random::<6>())));
+    let _ = write_new(&tmp, value).and_then(|()| std::fs::rename(&tmp, own.join(file)));
     let _ = std::fs::remove_file(&tmp);
 }
 
 /// `value` written to `own/<file>` unless one is there: what is there
 /// after, the first writer's. None when nothing could be written or read.
 fn write_once(own: &Path, file: &str, value: &str) -> Option<String> {
-    use std::io::Write;
-    std::fs::create_dir_all(own).ok()?;
+    if !own_dir(own) {
+        return None;
+    }
     let path = own.join(file);
-    let tmp = own.join(format!(".{file}.{}", std::process::id()));
-    std::fs::File::create(&tmp).and_then(|mut f| f.write_all(format!("{value}\n").as_bytes())).ok()?;
+    let tmp = own.join(format!(".{file}.{}", crate::e2e::hex(&crate::e2e::random::<6>())));
+    write_new(&tmp, value).ok()?;
     // A hard link fails when the file is there: the first writer wins.
     let _ = std::fs::hard_link(&tmp, &path);
     let _ = std::fs::remove_file(&tmp);
     read_own(&path)
+}
+
+/// `value` and a newline in a file made new at `path`: never through a
+/// link left there.
+fn write_new(path: &Path, value: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    std::fs::OpenOptions::new().write(true).create_new(true).open(path)?.write_all(format!("{value}\n").as_bytes())
 }
 
 /// Remembers `remote` as the one `dir`'s repository's project is read from
