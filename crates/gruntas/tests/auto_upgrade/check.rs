@@ -162,3 +162,30 @@ fn r_aup_3_the_daemon_reads_the_settings_again_at_each_check() {
     m.releases.clock("2099-02-01T18:31:00Z");
     m.said("auto-upgrade: staged 2099.1.3", 30);
 }
+
+/// R-AUP-5, R-AUP-2: only a release newer than the binaries are is staged —
+/// a person's `gruntas upgrade` since the daemon started, said by the
+/// receipt, is not replaced by an older soaked release — and binaries in a
+/// directory others may write are not upgraded.
+#[test]
+fn r_aup_5_an_upgrade_by_hand_is_not_replaced_by_an_older_release() {
+    let m = machine("by-hand", "2099.1.2", true, NOON);
+    gruntas_api::autoupgrade::state::modify(&m.bin, |s| {
+        s.receipt.as_mut().unwrap().version = "2099.1.4".into();
+        ((), true)
+    })
+    .unwrap();
+    small(&m.releases, "2099.1.3", "2099-01-20T00:00:00Z", false);
+    serve(&m);
+    m.wait("the check", 30, |m| checked(m).is_some());
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(staged(&m), None, "{}", m.log());
+
+    let shared = machine("shared-dir", "2099.1.2", true, NOON);
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&shared.bin, std::fs::Permissions::from_mode(0o775)).unwrap();
+    small(&shared.releases, "2099.1.3", "2099-01-20T00:00:00Z", false);
+    serve(&shared);
+    shared.said("auto-upgrade: unsupported: others may write", 30);
+    assert_eq!((checked(&shared), staged(&shared)), (None, None));
+}

@@ -184,6 +184,9 @@ fn check(opts: &Options) -> Result<Option<String>, String> {
     if !writable(dir) {
         return Ok(Some(format!("unsupported: {} is not writable by you, so gruntas cannot stage a release beside it", dir.display())));
     }
+    if others_may_write(dir) {
+        return Ok(Some(format!("unsupported: others may write {}, so a release staged there could be swapped for theirs", dir.display())));
+    }
     let record = state::read(dir)?;
     // A block set by a release no newer than the running one is moot.
     let blocked = match policy::may_stage(&record, mode) {
@@ -191,7 +194,14 @@ fn check(opts: &Options) -> Result<Option<String>, String> {
         Err(Held::Blocked(why)) => match record.halt.as_ref().and_then(|h| h.version.clone()) {
             Some(v) if version_less(&seams.version, &v) => Some((v, why)),
             Some(_) => {
-                state::modify(dir, |s| ((), s.halt.take().is_some()))?;
+                // Read again under the lock: a pause written since stays.
+                state::modify(dir, |s| {
+                    let moot = s.halt.as_ref().is_some_and(|h| h.kind == state::HaltKind::Blocked);
+                    if moot {
+                        s.halt = None;
+                    }
+                    ((), moot)
+                })?;
                 None
             }
             None => return Ok(Some(format!("blocked: {why}"))),
@@ -202,7 +212,10 @@ fn check(opts: &Options) -> Result<Option<String>, String> {
     let releases = seams.source.releases()?;
     let now = seams.clock.now();
     home::update(&home::path(&opts.home), |h| h.checked_at = Some(now.to_string()))?;
-    let mut candidates: Vec<&Release> = releases.iter().filter(|r| policy::eligible(r, true, &seams.version, mode, &record.skipped, now)).collect();
+    // Newer than these binaries are: a person's `gruntas upgrade` since the
+    // daemon started is not replaced by an older release.
+    let here = gruntas_harness::daemon::upgrade::newest_here(&seams.version, &record).to_string();
+    let mut candidates: Vec<&Release> = releases.iter().filter(|r| policy::eligible(r, true, &here, mode, &record.skipped, now)).collect();
     candidates.sort_by(|a, b| if version_less(&a.version, &b.version) { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less });
     // Only a release newer than the one that blocked is tried again.
     if let Some((v, why)) = &blocked {
@@ -211,15 +224,22 @@ fn check(opts: &Options) -> Result<Option<String>, String> {
             return Ok(Some(format!("blocked: {why}")));
         }
     }
+    let mut failed = None;
     for r in candidates {
-        let soaked = policy::eligible(r, false, &seams.version, mode, &record.skipped, now);
+        let soaked = policy::eligible(r, false, &here, mode, &record.skipped, now);
         let security = match security_marker(seams, &r.version) {
             Ok(s) => s,
             Err(Marker::Unverified(why)) => {
                 block(dir, &r.version, &why, now)?;
                 return Ok(Some(format!("blocked: release {} does not verify: {why}", r.version)));
             }
-            Err(Marker::Failed(e)) => return Err(e),
+            // A download that failed holds back no other release: one
+            // soaked is staged without the marker (`stage` verifies it
+            // all the same), and one not is passed over until next time.
+            Err(Marker::Failed(e)) => {
+                failed.get_or_insert(e);
+                false
+            }
         };
         if !soaked && !security {
             continue;
@@ -244,7 +264,7 @@ fn check(opts: &Options) -> Result<Option<String>, String> {
         keep_pending(opts)?;
         return Ok(Some(format!("staged {version}{}: the daemon restarts onto it when idle", if security { ", a security fix" } else { "" })));
     }
-    Ok(None)
+    failed.map_or(Ok(None), Err)
 }
 
 /// Why a release's signed security marker could not be read.
@@ -297,7 +317,8 @@ fn keep_pending(opts: &Options) -> Result<(), String> {
     use gruntas_api::autoupgrade::release::version_less;
     use gruntas_api::autoupgrade::state::{self, BinaryState};
     let Some(dir) = opts.exe.parent() else { return Ok(()) };
-    let staged = BinaryState::path(dir).exists() && state::read(dir)?.staged.is_some_and(|s| version_less(&opts.seams.version, &s.version));
+    let record = if BinaryState::path(dir).exists() { Some(state::read(dir)?) } else { None };
+    let staged = record.as_ref().is_some_and(|r| r.staged.as_ref().is_some_and(|s| version_less(gruntas_harness::daemon::upgrade::newest_here(&opts.seams.version, r), &s.version)));
     let path = home::path(&opts.home);
     let pending = home::read(&path).pending_since.is_some();
     if staged == pending {
@@ -312,6 +333,14 @@ fn keep_pending(opts: &Options) -> Result<(), String> {
 #[cfg(all(feature = "harness", unix))]
 fn home_dir() -> String {
     std::env::var("HOME").unwrap_or_default()
+}
+
+/// Whether users other than its owner may write `dir` and replace a file
+/// in it that is not theirs: group- or world-writable, not sticky.
+#[cfg(all(feature = "harness", unix))]
+fn others_may_write(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(dir).is_ok_and(|m| m.mode() & 0o022 != 0 && m.mode() & 0o1000 == 0)
 }
 
 /// Whether this user may write `dir`.

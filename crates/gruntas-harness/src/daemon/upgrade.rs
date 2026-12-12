@@ -263,7 +263,71 @@ pub fn pending(opts: &Options) -> Result<Option<(Binaries, Settings)>, String> {
     if record.receipt.is_none() || record.halt.as_ref().is_some_and(|h| h.kind != HaltKind::Blocked) {
         return Ok(None);
     }
-    Ok(record.staged.filter(|s| version_less(&opts.seams.version, &s.version)).map(|s| (s, settings)))
+    let here = newest_here(&opts.seams.version, &record).to_string();
+    Ok(record.staged.filter(|s| version_less(&here, &s.version)).map(|s| (s, settings)))
+}
+
+/// The newest version these binaries are known to be: the running one, or
+/// the one a person's `gruntas upgrade` put in since, as its receipt says.
+/// Only a release newer than this is staged or swapped in, so a daemon
+/// still running an older version never swaps a person's upgrade back.
+pub fn newest_here<'a>(running: &'a str, record: &'a BinaryState) -> &'a str {
+    match record.receipt.as_ref().map(|r| r.version.as_str()) {
+        Some(v) if gruntas_api::autoupgrade::release::is_release(v) && version_less(running, v) => v,
+        _ => running,
+    }
+}
+
+/// `host.lock` and the socket of a daemon that decided to restart, taken
+/// before its socket went (`server::serve`) and let go once it is back:
+/// for a spawned daemon once it answers, within `BACK_WAIT`; for a service
+/// as the process exits.
+static HELD: std::sync::Mutex<Option<(super::Lock, PathBuf)>> = std::sync::Mutex::new(None);
+
+/// How long a restart holds `host.lock` waiting for the daemon it spawned
+/// to answer, as a handover waits for the service.
+const BACK_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Holds `lock`, `host.lock`, through the restart of the daemon on
+/// `socket` (`restart`).
+pub fn hold_through_restart(lock: super::Lock, socket: PathBuf) {
+    *HELD.lock().unwrap_or_else(|e| e.into_inner()) = Some((lock, socket));
+}
+
+/// `host.lock` let go once a daemon answers on the socket, or `BACK_WAIT`
+/// has passed without one; at once when `wait` is false.
+fn let_go(wait: bool) {
+    let Some((lock, socket)) = HELD.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+    let deadline = std::time::Instant::now() + BACK_WAIT;
+    while wait && std::os::unix::net::UnixStream::connect(&socket).is_err() {
+        if std::time::Instant::now() >= deadline {
+            eprintln!("auto-upgrade: the daemon did not answer on {} within {BACK_WAIT:?}: letting go", socket.display());
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    drop(lock);
+}
+
+/// The staging that would not swap in taken out of the record and its
+/// files removed, so the daemon back on the old binaries does not decide
+/// the same restart again ten minutes on: the next check stages it anew.
+fn unstage(opts: &Options, version: &str) {
+    let Some(dir) = opts.exe.parent() else { return };
+    let taken = state::modify(dir, |s| {
+        let mine = s.staged.as_ref().is_some_and(|b| b.version == version);
+        (if mine { s.staged.take() } else { None }, mine)
+    });
+    match taken {
+        Ok(Some(b)) => {
+            for k in b.files.iter().chain(b.plugins.iter()) {
+                let _ = std::fs::remove_file(dir.join(&k.path));
+            }
+            eprintln!("auto-upgrade: {version} is no longer staged: the next check stages it again");
+        }
+        Ok(None) => {}
+        Err(e) => eprintln!("auto-upgrade: {version} could not be unstaged: {e}"),
+    }
 }
 
 /// How a daemon comes back after its restart, by its mode (R-AUP-11).
@@ -313,33 +377,50 @@ pub fn restart(opts: &Options, mode: RunMode, ended: &Ending) -> Result<Option<i
             // An on-demand daemon only decides once `server start` has told
             // it to stay: it comes back so.
             let mode = if mode == RunMode::OnDemand { RunMode::Started } else { mode };
-            match swap(opts) {
+            // Still pending as the daemon goes: a person's `gruntas upgrade`
+            // since the decision is not swapped back.
+            let still = pending(opts).ok().flatten().is_some_and(|(s, _)| s.version == r.version);
+            match if still { swap(opts) } else { Err("it is no longer newer than these binaries".into()) } {
                 Ok(v) => {
                     eprintln!("auto-upgrade: swapped in {v} ({}), restarting as a {} daemon", why_words(r.why), mode_words(mode));
+                    // The plugins before the trial: its clock starts at once.
+                    refresh_plugins(opts, env);
                     on_trial(opts, &v, mode, false, env);
                 }
-                Err(e) => eprintln!("auto-upgrade: {} was not swapped in: {e} — restarting on {}", r.version, opts.seams.version),
+                Err(e) => {
+                    eprintln!("auto-upgrade: {} was not swapped in: {e} — restarting on {}", r.version, opts.seams.version);
+                    unstage(opts, &r.version);
+                }
             }
-            let back = match comeback(mode, &opts.exe, env) {
-                Comeback::Exit(code) => Some(code),
+            match comeback(mode, &opts.exe, env) {
+                Comeback::Exit(code) => Ok(Some(code)),
                 Comeback::Spawn(argv) => {
                     let args: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
-                    super::spawn_detached(Path::new(&argv[0]), &args, &opts.home.join("host.log")).map_err(|e| format!("the daemon could not be started again: {e}"))?;
-                    None
+                    // A service's marker inherited from whoever ran the
+                    // detached daemon would make the new one take itself
+                    // for a service (`trial::mode_here`).
+                    let spawned = super::spawn_detached_without(Path::new(&argv[0]), &args, &opts.home.join("host.log"), &["INVOCATION_ID"]);
+                    if let Err(e) = spawned {
+                        let_go(false);
+                        return Err(format!("the daemon could not be started again: {e}"));
+                    }
+                    let_go(true);
+                    Ok(None)
                 }
-                Comeback::Nothing => None,
-            };
-            refresh_plugins(opts, env);
-            Ok(back)
+                Comeback::Nothing => {
+                    let_go(false);
+                    Ok(None)
+                }
+            }
         }
         Ending::Idle if mode == RunMode::OnDemand => {
             let Some((staged, _)) = pending(opts)? else { return Ok(None) };
             let v = swap(opts).map_err(|e| format!("{} was not swapped in: {e}", staged.version))?;
             eprintln!("auto-upgrade: swapped in {v} as the daemon exits idle: it runs from the next start");
+            refresh_plugins(opts, env);
             // Its watcher starts it, so its first start is now, and watched,
             // even when its binaries cannot run at all.
             on_trial(opts, &v, mode, true, env);
-            refresh_plugins(opts, env);
             Ok(None)
         }
         _ => Ok(None),
@@ -493,6 +574,51 @@ mod tests {
         fn pending_since(&self, at: &str) {
             home::update(&home::path(&self.opts.home), |h| h.pending_since = Some(at.into())).unwrap();
         }
+    }
+
+    /// R-AUP-5: a release staged before a person's `gruntas upgrade` put a
+    /// newer one in, as its receipt says, is no longer pending: the daemon
+    /// still running the old version does not swap it back.
+    #[test]
+    fn r_aup_5_a_staging_older_than_an_upgrade_by_hand_is_not_pending() {
+        let s = setup("by-hand", "2099-02-01T03:00:00Z", Some(("2099.1.3", false)), "{}");
+        assert!(pending(&s.opts).unwrap().is_some());
+        let dir = s.opts.exe.parent().unwrap();
+        state::modify(dir, |r| {
+            r.receipt.as_mut().unwrap().version = "2099.1.4".into();
+            ((), true)
+        })
+        .unwrap();
+        assert_eq!(newest_here("2099.1.2", &state::read(dir).unwrap()), "2099.1.4");
+        assert!(pending(&s.opts).unwrap().is_none());
+        let mut t = Tracker::default();
+        assert_eq!(s.sweep(&mut t, Quiet::default(), 11 * 60), None);
+    }
+
+    /// R-AUP-11: a staging that would not swap in is taken out, files and
+    /// all, so the daemon back on the old binaries does not decide the
+    /// same restart again; and `host.lock`, held through a restart, is let
+    /// go.
+    #[test]
+    fn r_aup_11_a_staging_that_does_not_swap_in_is_taken_out() {
+        let s = setup("unstage", "2099-02-01T03:00:00Z", Some(("2099.1.3", false)), "{}");
+        let dir = s.opts.exe.parent().unwrap().to_path_buf();
+        std::fs::write(dir.join(".gruntas.staged-x"), "x").unwrap();
+        assert!(swap(&s.opts).is_err(), "its SHA-256 does not match");
+        unstage(&s.opts, "2099.1.3");
+        assert_eq!(state::read(&dir).unwrap().staged, None);
+        assert!(!dir.join(".gruntas.staged-x").exists());
+        let mut t = Tracker::default();
+        assert_eq!(s.sweep(&mut t, Quiet::default(), 11 * 60), None);
+
+        let run = s.root.join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        hold_through_restart(super::super::Lock::take(&run).unwrap(), run.join("host.sock"));
+        let_go(false);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let r = run.clone();
+        std::thread::spawn(move || tx.send(super::super::Lock::take(&r).is_ok()).unwrap());
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(true), "the lock was let go");
     }
 
     /// R-AUP-8: ten unbroken quiet minutes inside the window restart onto

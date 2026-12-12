@@ -247,6 +247,21 @@ async fn handing_over(start: Vec<String>, socket: &Path, ours: Option<u64>, acce
     Handover { start, socket: socket.to_path_buf(), ours, _lock: lock }
 }
 
+/// On a restart (R-AUP-11), `host.lock` taken before the socket goes and held
+/// until the daemon is back (`upgrade::hold_through_restart`), as a
+/// handover holds it: a hook that fires meanwhile waits rather than
+/// starting an on-demand daemon the one coming back would not bind beside.
+async fn restarting(socket: &Path, ended: &super::upgrade::Ending) {
+    if !matches!(ended, super::upgrade::Ending::Restart(_)) {
+        return;
+    }
+    let dir = socket.parent().unwrap_or(Path::new("/")).to_path_buf();
+    match tokio::task::spawn_blocking(move || super::Lock::take(&dir)).await.map_err(|e| e.to_string()).and_then(|l| l) {
+        Ok(lock) => super::upgrade::hold_through_restart(lock, socket.to_path_buf()),
+        Err(e) => eprintln!("restarting without the lock: {e}"),
+    }
+}
+
 /// The command that starts the service here, through its manager.
 fn service_start() -> Result<Vec<String>, String> {
     let platform = super::service::Platform::here();
@@ -643,6 +658,7 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<(Option<Handover>,
         None => None,
     };
     let ended = ended(&state, signalled, handover.is_some(), idled);
+    restarting(&socket, &ended).await;
     // The registry as it stands, when a write of it may still be queued:
     // the runtime is dropped without waiting for one, and a deregistration
     // lost here would come back with the next daemon.
