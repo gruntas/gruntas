@@ -1,18 +1,25 @@
 //! The daemon's hook points for auto-upgrade (the contract is
-//! `gruntas_api::autoupgrade`). Each is called where its work belongs, and
-//! each does nothing yet. `gruntas host serve` hands them `Options` in every
+//! `gruntas_api::autoupgrade`), each called where its work belongs.
+//! `gruntas host serve` hands them `Options` in every
 //! build, a source build's and a test's included; a daemon a test runs in
 //! process, with no `server::Options::upgrade`, calls none of them. So each
 //! hook acts only where `Options::supported` is `Ok` (R-AUP-1), and reads
 //! the time from `Options::seams`, which a debug build's test may have moved.
 //!
-//! - `Tracker::decide` (AU05): asked by the sweep every second with what
-//!   upgrade-idle counts (`Quiet`); a `Restart` ends the daemon at once,
-//!   taking no new turn (R-AUP-8, R-AUP-9).
+//! - `Tracker::decide` (AU05): asked by the sweep every second, of a daemon
+//!   that never idle-exits, with what upgrade-idle counts (`Quiet`). Ten
+//!   unbroken quiet minutes by the seams' clock, then a staged release
+//!   newer than the running one, then inside the window, or a security fix,
+//!   or three windows missed: a `Restart` ends the daemon at once, taking
+//!   no new turn (R-AUP-8, R-AUP-9).
 //! - `restart` (AU06): run by `gruntas host serve` once the daemon is down
-//!   and its bridges have let go, with how it ended (`Ending`): the swap,
-//!   and the daemon back on the new binary by its mode (`RunMode`,
-//!   R-AUP-10, R-AUP-11); a code it answers is the process's exit code.
+//!   and its bridges have let go, with how it ended (`Ending`): the staged
+//!   binaries and plugins swapped in (`place::swap`), then the daemon back
+//!   on them by its mode (`comeback`): a service exits with `RESTART_CODE`,
+//!   which its unit or agent restarts on; a detached daemon is spawned
+//!   again as its `@reboot` line starts it; a started one is spawned again
+//!   with no idle window. An on-demand daemon's idle exit swaps and is
+//!   gone: the next start runs the new binary (R-AUP-10, R-AUP-11).
 //! - `begin_trial` (AU07): called as the daemon process starts, before it
 //!   binds its socket: a version's first start is watched (R-AUP-12), by
 //!   the watcher in `trial`, which also rolls a failed one back (R-AUP-13,
@@ -24,9 +31,27 @@
 
 pub mod trial;
 
+use gruntas_api::autoupgrade::place;
+use gruntas_api::autoupgrade::policy::{self, MISSED_WINDOWS};
+use gruntas_api::autoupgrade::release::version_less;
 use gruntas_api::autoupgrade::seams::Seams;
-use std::path::PathBuf;
+use gruntas_api::autoupgrade::state::{self, Binaries, BinaryState, HaltKind};
+use gruntas_api::autoupgrade::{home, Mode, Settings};
+use jiff::{SignedDuration, Timestamp};
+use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+/// How long nothing upgrade-idle counts may run before the daemon restarts
+/// onto a staged release (R-AUP-8): an overnight agent loop leaves seconds
+/// between its turns, never ten minutes.
+pub const UPGRADE_IDLE: SignedDuration = SignedDuration::from_mins(10);
+/// How often an upgrade-idle daemon looks at the records again, once it has
+/// been quiet long enough: a release staged, the window opened.
+const LOOK_EVERY: SignedDuration = SignedDuration::from_mins(1);
+/// The code a service's daemon exits with to restart onto a staged release:
+/// not 0, which neither systemd's `Restart=on-failure` nor launchd's
+/// `KeepAlive` (`SuccessfulExit` false) restarts on. EX_TEMPFAIL.
+pub const RESTART_CODE: i32 = 75;
 
 /// What the daemon's auto-upgrade hooks, and the checker, are handed.
 #[derive(Clone)]
@@ -76,20 +101,35 @@ impl RunMode {
     }
 }
 
-/// What upgrade-idle counts, as the daemon sees it at one sweep (R-AUP-8).
-/// AU05 adds what it needs (a busy backend, a process the daemon spawned).
+/// What upgrade-idle counts, as the daemon sees it at one sweep (R-AUP-8):
+/// each of these would be cut short by the daemon's exit, or by the end of
+/// whatever it spawned that goes with it (a service's whole unit).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Quiet {
     /// Turns running.
     pub turns: usize,
     /// Clients connected that are not background ones.
     pub clients: usize,
+    /// Backends busy with work of their own between turns (`Host::background`).
+    pub busy_backends: usize,
+    /// Processes it spawned that still run: a `gruntas sync take`, a
+    /// launched session still at work.
+    pub spawned: usize,
+    /// Launched sessions rollover is moving to another account.
+    pub moving: usize,
     /// Permission prompts held for a phone.
     pub held_prompts: usize,
     /// List changes made off the thread and not answered yet.
     pub list_changes: u32,
     /// A handover to the service is under way.
     pub handover: bool,
+}
+
+impl Quiet {
+    /// Nothing at all is running or waiting.
+    pub fn quiet(&self) -> bool {
+        *self == Quiet::default()
+    }
 }
 
 /// Why the daemon restarts now.
@@ -126,30 +166,231 @@ pub enum Ending {
     Restart(Restart),
 }
 
-/// The restart decision's memory between sweeps: how long the daemon has
-/// been upgrade-idle, and what it last read of the records.
+/// The restart decision's memory between sweeps: since when the daemon has
+/// been upgrade-idle, and when it last looked at the records.
 #[derive(Debug, Default)]
-pub struct Tracker {}
+pub struct Tracker {
+    quiet_since: Option<Timestamp>,
+    looked: Option<Timestamp>,
+}
 
 impl Tracker {
-    /// AU05 fills this: whether to restart now, from `quiet` at `now`
-    /// (10 unbroken minutes of it, by `opts.seams.clock` where a test moves
-    /// time), the staged release, the window and the windows missed since
-    /// the restart has been pending. None until then.
+    /// Whether to restart now (R-AUP-8, R-AUP-9): `quiet` unbroken for
+    /// `UPGRADE_IDLE` by `opts.seams.clock` (a machine asleep counts as
+    /// quiet, which it is), then a staged release newer than the running
+    /// one (`pending`), and the moment inside the window, or the release a
+    /// security fix, or `MISSED_WINDOWS` windows ended since the restart has
+    /// been pending (`home::HomeState::pending_since`). Asked only of a
+    /// daemon that never idle-exits: an on-demand one's idle exit is its
+    /// restart (R-AUP-10). The records are read at most once a minute, and
+    /// only once the daemon is upgrade-idle. `now` is the sweep's own.
+    // blocking: two small files, at most once a minute, and only when no
+    // work at all runs.
     pub fn decide(&mut self, opts: &Options, quiet: Quiet, now: Instant) -> Option<Restart> {
-        let _ = (opts, quiet, now);
-        None
+        let _ = now;
+        if opts.supported.is_err() {
+            return None;
+        }
+        let at = opts.seams.clock.now();
+        if !quiet.quiet() {
+            *self = Tracker::default();
+            return None;
+        }
+        // A clock set back starts the quiet again rather than counting it.
+        let since = *self.quiet_since.get_or_insert(at);
+        if at < since {
+            *self = Tracker { quiet_since: Some(at), looked: None };
+            return None;
+        }
+        if at.duration_since(since) < UPGRADE_IDLE {
+            return None;
+        }
+        if self.looked.is_some_and(|l| at >= l && at.duration_since(l) < LOOK_EVERY) {
+            return None;
+        }
+        self.looked = Some(at);
+        let (staged, settings) = match pending(opts) {
+            Ok(Some(p)) => p,
+            Ok(None) => return None,
+            Err(e) => {
+                eprintln!("auto-upgrade: {e}");
+                return None;
+            }
+        };
+        let zone = opts.seams.clock.zone();
+        let why = if policy::inside_window(settings.window, at, &zone) {
+            Why::Window
+        } else if staged.security {
+            Why::Security
+        } else {
+            let since = home::read(&home::path(&opts.home)).pending().unwrap_or(at);
+            if policy::windows_missed(settings.window, since, at, &zone) >= MISSED_WINDOWS {
+                Why::MissedWindows
+            } else {
+                return None;
+            }
+        };
+        Some(Restart { version: staged.version, why })
     }
 }
 
-/// AU06 fills this: once the daemon is down, its runtime gone and its
-/// bridges' leases given back, how it `ended`: the staged binaries swapped
-/// in (on a restart, and on an on-demand daemon's idle exit), then the
-/// daemon back on them by `mode`. A code answered is the one the process
-/// exits with (a service's dedicated restart code); none exits as before.
+/// The global config.json's auto-upgrade settings, read again each time
+/// (R-AUP-3); one that does not read is an error, which is off.
+pub fn settings(home: &Path) -> Result<Settings, String> {
+    let path = home.join(gruntas_api::home::CONFIG);
+    let config = match std::fs::read(&path) {
+        Ok(raw) => serde_json::from_slice(&raw).map_err(|e| format!("{} is not valid JSON: {e}, so this machine does not upgrade itself", path.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(e) => return Err(format!("{} could not be read: {e}", path.display())),
+    };
+    Settings::read(&config).map_err(|e| format!("{}: {e}, so this machine does not upgrade itself", path.display()))
+}
+
+/// The staged release this daemon would restart onto, with the settings it
+/// was judged under: one newer than the running version, beside binaries
+/// that carry a receipt, with auto-upgrade neither off nor paused. A
+/// release blocked since was staged and verified before, and still goes.
+pub fn pending(opts: &Options) -> Result<Option<(Binaries, Settings)>, String> {
+    let settings = settings(&opts.home)?;
+    let Some(dir) = opts.exe.parent() else { return Ok(None) };
+    if settings.mode == Mode::Off || !BinaryState::path(dir).exists() {
+        return Ok(None);
+    }
+    let record = state::read(dir)?;
+    if record.receipt.is_none() || record.halt.as_ref().is_some_and(|h| h.kind != HaltKind::Blocked) {
+        return Ok(None);
+    }
+    Ok(record.staged.filter(|s| version_less(&opts.seams.version, &s.version)).map(|s| (s, settings)))
+}
+
+/// How a daemon comes back after its restart, by its mode (R-AUP-11).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Comeback {
+    /// The process exits with this code, and its service manager starts it
+    /// again: `RESTART_CODE`, which a systemd unit (`Restart=on-failure`)
+    /// and a launchd agent (`KeepAlive`, no `SuccessfulExit`) restart on.
+    Exit(i32),
+    /// This command is spawned in a session of its own, then the process
+    /// exits.
+    Spawn(Vec<String>),
+    /// Nothing starts it: the next gruntas that needs it does.
+    Nothing,
+}
+
+/// How a daemon of binary `exe` running in `mode` comes back, `env` its
+/// environment: a service exits for its manager to restart; a detached
+/// daemon is spawned as `service::detached` starts it, the service's
+/// variables and all; a started one as `host serve` with no idle window,
+/// so it is still told to stay; an on-demand one is not started.
+pub fn comeback(mode: RunMode, exe: &Path, env: &dyn Fn(&str) -> String) -> Comeback {
+    let env_cmd = "/usr/bin/env".to_string();
+    match mode {
+        RunMode::Service => Comeback::Exit(RESTART_CODE),
+        RunMode::Detached => Comeback::Spawn([vec![env_cmd], super::service::detached(exe, env)].concat()),
+        RunMode::Started => Comeback::Spawn(vec![env_cmd, "GRUNTAS_HOST_IDLE=0".into(), exe.display().to_string(), "host".into(), "serve".into()]),
+        RunMode::OnDemand => Comeback::Nothing,
+    }
+}
+
+/// Once the daemon is down, its runtime gone and its bridges' leases given
+/// back, how it `ended`: on a restart, the staged binaries and plugins
+/// swapped in, then the daemon back by `mode` (`comeback`), on the new
+/// binaries, or on the old ones should the swap fail, so it is never left
+/// without one; on an on-demand daemon's idle exit, the staged release
+/// swapped in when one is pending, and nothing started (R-AUP-10). Any
+/// other ending does neither. A code answered is the one the process exits
+/// with; none exits as before.
 pub fn restart(opts: &Options, mode: RunMode, ended: &Ending) -> Result<Option<i32>, String> {
-    let _ = (opts, mode, ended);
-    Ok(None)
+    let env = &gruntas_api::home::process_env;
+    if opts.supported.is_err() {
+        return Ok(None);
+    }
+    match ended {
+        Ending::Restart(r) => {
+            // An on-demand daemon only decides once `server start` has told
+            // it to stay: it comes back so.
+            let mode = if mode == RunMode::OnDemand { RunMode::Started } else { mode };
+            match swap(opts) {
+                Ok(v) => {
+                    eprintln!("auto-upgrade: swapped in {v} ({}), restarting as a {} daemon", why_words(r.why), mode_words(mode));
+                    on_trial(opts, &v, mode, false, env);
+                }
+                Err(e) => eprintln!("auto-upgrade: {} was not swapped in: {e} — restarting on {}", r.version, opts.seams.version),
+            }
+            let back = match comeback(mode, &opts.exe, env) {
+                Comeback::Exit(code) => Some(code),
+                Comeback::Spawn(argv) => {
+                    let args: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
+                    super::spawn_detached(Path::new(&argv[0]), &args, &opts.home.join("host.log")).map_err(|e| format!("the daemon could not be started again: {e}"))?;
+                    None
+                }
+                Comeback::Nothing => None,
+            };
+            refresh_plugins(opts, env);
+            Ok(back)
+        }
+        Ending::Idle if mode == RunMode::OnDemand => {
+            let Some((staged, _)) = pending(opts)? else { return Ok(None) };
+            let v = swap(opts).map_err(|e| format!("{} was not swapped in: {e}", staged.version))?;
+            eprintln!("auto-upgrade: swapped in {v} as the daemon exits idle: it runs from the next start");
+            // Its watcher starts it, so its first start is now, and watched,
+            // even when its binaries cannot run at all.
+            on_trial(opts, &v, mode, true, env);
+            refresh_plugins(opts, env);
+            Ok(None)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// The staged binaries and plugins swapped in beside `opts.exe`, the live
+/// ones kept as the last confirmed version when they are still the running
+/// binary's file (`place::swap`). Answers the version swapped in.
+fn swap(opts: &Options) -> Result<String, String> {
+    let dir = opts.exe.parent().ok_or_else(|| format!("{} is in no directory", opts.exe.display()))?;
+    let how = place::Swap { live: Some(opts.seams.version.clone()), by: None, now: opts.seams.clock.now(), running: super::own_file() };
+    let step = crate::plugins::swap_step(&opts.home);
+    place::swap(dir, &how, Some(&step)).map(|s| s.version)
+}
+
+/// The trial of `version`, just swapped in, recorded before the daemon
+/// comes back on it (`trial::begin`), so a release whose binaries cannot
+/// run at all is watched too and rolled back (R-AUP-12, R-AUP-13). The
+/// watcher starts the daemon itself when `start` (after an on-demand
+/// daemon's idle exit, when nobody else would soon).
+fn on_trial(opts: &Options, version: &str, mode: RunMode, start: bool, env: &dyn Fn(&str) -> String) {
+    let s = trial::Start { version: version.into(), mode, daemon: None, start };
+    match trial::begin(opts, &s, env) {
+        Ok(trial::Begun::Watching(at)) => eprintln!("auto-upgrade: {version} is on trial from {at}"),
+        Ok(_) => {}
+        Err(e) => eprintln!("auto-upgrade: {e}"),
+    }
+}
+
+/// Each harness's plugin updated from the bundles just swapped in, within
+/// the plugin step's own budget (R-AUP-16), said in the log.
+fn refresh_plugins(opts: &Options, env: &dyn Fn(&str) -> String) {
+    let note = |_: &str| {};
+    for line in crate::plugins::refresh(&crate::plugins::Here { env, note: &note }, &opts.home) {
+        eprintln!("auto-upgrade: {line}");
+    }
+}
+
+fn why_words(why: Why) -> &'static str {
+    match why {
+        Why::Window => "idle inside the window",
+        Why::Security => "a security fix, idle",
+        Why::MissedWindows => "idle, three windows missed",
+    }
+}
+
+fn mode_words(mode: RunMode) -> &'static str {
+    match mode {
+        RunMode::Service => "service",
+        RunMode::Detached => "detached",
+        RunMode::Started => "started",
+        RunMode::OnDemand => "on-demand",
+    }
 }
 
 /// As the daemon process starts, running in `mode` (`trial::mode_here`):
@@ -187,5 +428,192 @@ pub fn mark_deliberate_exit(opts: &Options, ended: &Ending) {
     });
     if let Err(e) = marked {
         eprintln!("auto-upgrade: the deliberate-exit mark could not be written: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gruntas_api::autoupgrade::seams::{ManualClock, Verdict};
+    use gruntas_api::autoupgrade::state::{Installer, Kept, Receipt};
+    use jiff::tz::TimeZone;
+    use std::sync::Arc;
+
+    /// Binaries of version 2099.1.2 with a receipt in a scratch directory,
+    /// a release staged beside them, and a home whose config.json says
+    /// `config`; the clock at `at`, in UTC.
+    struct Setup {
+        root: PathBuf,
+        opts: Options,
+        clock: Arc<ManualClock>,
+    }
+
+    impl Drop for Setup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn setup(name: &str, at: &str, staged: Option<(&str, bool)>, config: &str) -> Setup {
+        let root = std::env::temp_dir().join(format!("gruntas-upgrade-decide-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (bin, home) = (root.join("bin"), root.join("home"));
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join(gruntas_api::home::CONFIG), config).unwrap();
+        state::modify(&bin, |s| {
+            s.receipt = Some(Receipt { by: Installer::Installer, version: "2099.1.2".into(), at: at.into(), ..Receipt::default() });
+            s.staged = staged.map(|(v, security)| Binaries { version: v.into(), files: vec![Kept { name: "gruntas".into(), path: ".gruntas.staged-x".into(), sha256: "ab".repeat(32), ..Kept::default() }], security, ..Binaries::default() });
+            ((), true)
+        })
+        .unwrap();
+        let clock = Arc::new(ManualClock::new(at.parse().unwrap(), TimeZone::UTC));
+        let seams = Seams { source: Arc::new(gruntas_api::autoupgrade::seams::DirSource(root.join("none"))), verifier: Arc::new(Verdict::Accept), clock: clock.clone(), version: "2099.1.2".into() };
+        let opts = Options { exe: bin.join("gruntas"), home, seams, supported: Ok(()) };
+        Setup { root, opts, clock }
+    }
+
+    impl Setup {
+        /// Sweeps once a second of the clock for `secs` seconds with
+        /// `quiet`, as the daemon's sweep asks; answers the restart decided
+        /// and how many seconds in.
+        fn sweep(&self, t: &mut Tracker, quiet: Quiet, secs: i64) -> Option<(Restart, i64)> {
+            for s in 0..secs {
+                if let Some(r) = t.decide(&self.opts, quiet, Instant::now()) {
+                    return Some((r, s));
+                }
+                self.clock.advance(SignedDuration::from_secs(1));
+            }
+            None
+        }
+
+        fn pending_since(&self, at: &str) {
+            home::update(&home::path(&self.opts.home), |h| h.pending_since = Some(at.into())).unwrap();
+        }
+    }
+
+    /// R-AUP-8: ten unbroken quiet minutes inside the window restart onto
+    /// the staged release, once; nine do not; and anything running starts
+    /// the ten minutes again.
+    #[test]
+    fn r_aup_8_upgrade_idle_needs_ten_unbroken_quiet_minutes() {
+        let s = setup("ten", "2099-02-01T03:00:00Z", Some(("2099.1.3", false)), "{}");
+        let mut t = Tracker::default();
+        assert_eq!(s.sweep(&mut t, Quiet::default(), 9 * 60), None, "nine quiet minutes are not enough");
+        let busy = Quiet { turns: 1, ..Quiet::default() };
+        assert_eq!(s.sweep(&mut t, busy, 1), None);
+        assert_eq!(s.sweep(&mut t, Quiet::default(), 9 * 60 + 59), None, "a turn starts the ten minutes again");
+        let (r, _) = s.sweep(&mut t, Quiet::default(), 2).expect("ten unbroken minutes restart it");
+        assert_eq!(r, Restart { version: "2099.1.3".into(), why: Why::Window });
+    }
+
+    /// R-AUP-8: each thing upgrade-idle counts holds the restart, however
+    /// long it runs: a turn, a client, a busy backend, a spawned take or
+    /// launched session, a move, a held prompt, a list change, a handover.
+    #[test]
+    fn r_aup_8_each_thing_upgrade_idle_counts_holds_the_restart() {
+        let s = setup("each", "2099-02-01T03:00:00Z", Some(("2099.1.3", false)), "{}");
+        let each = [
+            Quiet { turns: 1, ..Quiet::default() },
+            Quiet { clients: 1, ..Quiet::default() },
+            Quiet { busy_backends: 1, ..Quiet::default() },
+            Quiet { spawned: 1, ..Quiet::default() },
+            Quiet { moving: 1, ..Quiet::default() },
+            Quiet { held_prompts: 1, ..Quiet::default() },
+            Quiet { list_changes: 1, ..Quiet::default() },
+            Quiet { handover: true, ..Quiet::default() },
+        ];
+        for q in each {
+            assert!(!q.quiet());
+            s.clock.set("2099-02-01T03:00:00Z".parse().unwrap());
+            let mut t = Tracker::default();
+            assert_eq!(s.sweep(&mut t, q, 30 * 60), None, "{q:?} held it");
+        }
+    }
+
+    /// R-AUP-9: outside the window an upgrade-idle daemon stays, unless
+    /// the staged release fixes a security issue; a window that crosses
+    /// midnight counts.
+    #[test]
+    fn r_aup_9_a_daemon_restarts_upgrade_idle_inside_the_window_only() {
+        let s = setup("window", "2099-02-01T12:00:00Z", Some(("2099.1.3", false)), "{}");
+        s.pending_since("2099-02-01T11:00:00Z");
+        let mut t = Tracker::default();
+        assert_eq!(s.sweep(&mut t, Quiet::default(), 60 * 60), None, "noon is outside 03:00-06:00");
+        std::fs::write(s.opts.home.join(gruntas_api::home::CONFIG), r#"{"autoUpgradeWindow": "23:00-14:00"}"#).unwrap();
+        let (r, _) = s.sweep(&mut t, Quiet::default(), 2 * 60).expect("the window is read again");
+        assert_eq!(r.why, Why::Window);
+
+        let off = setup("window-off", "2099-02-01T03:00:00Z", Some(("2099.1.3", false)), r#"{"autoUpgrade": "off"}"#);
+        assert_eq!(off.sweep(&mut Tracker::default(), Quiet::default(), 20 * 60), None, "off swaps nothing");
+        let older = setup("window-older", "2099-02-01T03:00:00Z", Some(("2099.1.2", false)), "{}");
+        assert_eq!(older.sweep(&mut Tracker::default(), Quiet::default(), 20 * 60), None, "nothing newer than the running version is staged");
+        let none = setup("window-none", "2099-02-01T03:00:00Z", None, "{}");
+        assert_eq!(none.sweep(&mut Tracker::default(), Quiet::default(), 20 * 60), None);
+        let mut unsupported = setup("window-unsupported", "2099-02-01T03:00:00Z", Some(("2099.1.3", false)), "{}");
+        unsupported.opts.supported = Err("this is a CI run".into());
+        assert_eq!(unsupported.sweep(&mut Tracker::default(), Quiet::default(), 20 * 60), None);
+    }
+
+    /// R-AUP-9, D3: a staged security fix restarts at the first upgrade-idle
+    /// moment, any time of day, still after ten quiet minutes.
+    #[test]
+    fn r_aup_9_a_security_fix_restarts_at_the_first_idle_moment() {
+        let s = setup("security", "2099-02-01T12:00:00Z", Some(("2099.1.3", true)), "{}");
+        s.pending_since("2099-02-01T11:59:00Z");
+        let (r, at) = s.sweep(&mut Tracker::default(), Quiet::default(), 20 * 60).expect("a security fix goes at noon");
+        assert_eq!((r.why, at), (Why::Security, 10 * 60));
+    }
+
+    /// R-AUP-9, D7: three windows ended with the restart pending, by the
+    /// wall clock, the machine asleep through all three, restart it at the
+    /// first upgrade-idle moment; two do not.
+    #[test]
+    fn r_aup_9_three_missed_windows_restart_at_the_first_idle_moment() {
+        let s = setup("missed", "2099-02-04T12:00:00Z", Some(("2099.1.3", false)), "{}");
+        s.pending_since("2099-02-02T07:00:00Z");
+        assert_eq!(s.sweep(&mut Tracker::default(), Quiet::default(), 20 * 60), None, "two windows ended since");
+        s.clock.set("2099-02-04T12:00:00Z".parse().unwrap());
+        s.pending_since("2099-02-01T07:00:00Z");
+        let (r, _) = s.sweep(&mut Tracker::default(), Quiet::default(), 20 * 60).expect("three windows ended since");
+        assert_eq!(r.why, Why::MissedWindows);
+    }
+
+    /// R-AUP-8: a clock set back starts the quiet again.
+    #[test]
+    fn r_aup_8_a_clock_set_back_starts_the_quiet_again() {
+        let s = setup("back", "2099-02-01T03:00:00Z", Some(("2099.1.3", false)), "{}");
+        let mut t = Tracker::default();
+        assert_eq!(s.sweep(&mut t, Quiet::default(), 9 * 60), None);
+        s.clock.set("2099-02-01T03:01:00Z".parse().unwrap());
+        assert_eq!(s.sweep(&mut t, Quiet::default(), 9 * 60), None);
+        assert!(s.sweep(&mut t, Quiet::default(), 2 * 60).is_some());
+    }
+
+    /// R-AUP-11: how each mode comes back, as text, as `service::install`
+    /// is tested: a service exits with a code its systemd unit and its
+    /// launchd agent both restart on; a detached daemon is spawned as its
+    /// `@reboot` line starts it; a started one with no idle window.
+    #[test]
+    fn r_aup_11_each_mode_comes_back_by_its_planned_step() {
+        let exe = Path::new("/home/me/.local/bin/gruntas");
+        let env = |k: &str| match k {
+            "HOME" => "/home/me".to_string(),
+            "PATH" => "/home/me/.local/bin:/usr/bin".to_string(),
+            _ => String::new(),
+        };
+        assert_eq!(comeback(RunMode::Service, exe, &env), Comeback::Exit(RESTART_CODE));
+        assert_ne!(RESTART_CODE, 0);
+        let unit = super::super::service::render(super::super::service::Platform::Systemd, exe, Path::new("/home/me/.gruntas/host.log"), &env, false);
+        assert!(unit.contains("Restart=on-failure\n") && unit.contains("RestartSec=2\n"), "{unit}");
+        let agent = super::super::service::render(super::super::service::Platform::Launchd, exe, Path::new("/home/me/.gruntas/host.log"), &env, false);
+        assert!(agent.contains("<key>KeepAlive</key>\n\t<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>"), "{agent}");
+        let detached = ["/usr/bin/env", "GRUNTAS_HOST_IDLE=0", "GRUNTAS_HOST_SERVICE=1", "PATH=/home/me/.local/bin:/usr/bin", "/home/me/.local/bin/gruntas", "server", "run"];
+        assert_eq!(comeback(RunMode::Detached, exe, &env), Comeback::Spawn(detached.iter().map(|s| s.to_string()).collect()));
+        let line = super::super::service::cron_line(exe, &env).unwrap();
+        assert!(line.contains("GRUNTAS_HOST_IDLE='0' GRUNTAS_HOST_SERVICE='1'") && line.contains("'/home/me/.local/bin/gruntas' server run"), "the @reboot line starts it the same way: {line}");
+        let started = ["/usr/bin/env", "GRUNTAS_HOST_IDLE=0", "/home/me/.local/bin/gruntas", "host", "serve"];
+        assert_eq!(comeback(RunMode::Started, exe, &env), Comeback::Spawn(started.iter().map(|s| s.to_string()).collect()));
+        assert_eq!(comeback(RunMode::OnDemand, exe, &env), Comeback::Nothing);
     }
 }

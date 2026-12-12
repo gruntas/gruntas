@@ -122,7 +122,7 @@ fn launch_from(ctx: &mut Ctx, words: &[String]) -> Result<i32, Error> {
     // Checked as every command's is, and named by its resolved path (D4).
     let home = gruntas_api::home::dir(ctx.io.env)?;
     let plugin_dir = launch::plugin_dir(ctx.io.env).ok_or_else(|| fail("no_home", "there is no home directory to keep the gruntas plugin in — set HOME"))?;
-    let gruntas = std::env::current_exe().map_err(|e| fail("no_binary", format!("this gruntas's own path cannot be read, which the worktree hooks run: {e}")))?;
+    let gruntas = gruntas_harness::daemon::own_exe().map_err(|e| fail("no_binary", format!("this gruntas's own path cannot be read, which the worktree hooks run: {e}")))?;
     let mode = match asked.unattended {
         Some(task) => Mode::Unattended { task },
         None if asked.passthrough => Mode::Passthrough,
@@ -405,7 +405,7 @@ pub(super) fn continue_in(ctx: &mut Ctx, step: &gruntas_harness::ladder::Step, f
     let prompt = gruntas_harness::crossover::prompt(&task, transcript.as_deref());
     let home = gruntas_api::home::dir(ctx.io.env)?;
     let plugin_dir = launch::plugin_dir(ctx.io.env).ok_or_else(|| fail("no_home", "there is no home directory to keep the gruntas plugin in — set HOME"))?;
-    let gruntas = std::env::current_exe().map_err(|e| fail("no_binary", format!("this gruntas's own path cannot be read, which the worktree hooks run: {e}")))?;
+    let gruntas = gruntas_harness::daemon::own_exe().map_err(|e| fail("no_binary", format!("this gruntas's own path cannot be read, which the worktree hooks run: {e}")))?;
     if harness == Harness::Claude
         && let Err(e) = install_plugin(&plugin_dir, &gruntas)
     {

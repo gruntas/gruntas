@@ -29,7 +29,7 @@ pub(super) fn log_path(ctx: &Ctx) -> Result<std::path::PathBuf, Error> {
 
 /// Starts the daemon, detached, from this very binary.
 pub(super) fn spawner(ctx: &Ctx) -> Result<impl Fn() -> Result<Option<std::process::Child>, String> + Send + Sync + use<>, Error> {
-    let exe = std::env::current_exe().map_err(|e| fail("host_unavailable", format!("gruntas cannot find its own binary to start the host daemon: {e}")))?;
+    let exe = daemon::own_exe().map_err(|e| fail("host_unavailable", format!("gruntas cannot find its own binary to start the host daemon: {e}")))?;
     let log = log_path(ctx)?;
     Ok(move || daemon::spawn_detached(&exe, &["host", "serve"], &log).map(Some))
 }
@@ -54,8 +54,10 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
     // once, now, and never resolved again after a swap (R-AUP-11), with
     // whether auto-upgrade may run here at all (R-AUP-1); its first start
     // put on trial before the socket is bound (R-AUP-12); and the
-    // check-and-stage supervisor on a thread of its own (R-AUP-4).
-    let upgrade = match (std::env::current_exe(), gruntas_api::home::dir(ctx.io.env)) {
+    // check-and-stage supervisor on a thread of its own (R-AUP-4). Every
+    // later use of this binary's path, in this process, is this one
+    // (`daemon::own_exe`).
+    let upgrade = match (daemon::capture_own_exe(), gruntas_api::home::dir(ctx.io.env)) {
         (Ok(exe), Ok(home)) => {
             let seams = super::upgrade::auto::seams(ctx.io.env);
             let supported = gruntas_api::autoupgrade::policy::supported(&seams.version, &exe, ctx.io.env);
@@ -63,9 +65,11 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
         }
         _ => None,
     };
-    let run_mode = daemon::upgrade::RunMode::of(Some(mode(ctx.io.env, idle)));
+    // A daemon that says it is a service when no service manager started
+    // it is the detached one.
+    let run_mode = daemon::upgrade::trial::mode_here(daemon::upgrade::RunMode::of(Some(mode(ctx.io.env, idle))), ctx.io.env);
     if let Some(u) = &upgrade {
-        daemon::upgrade::begin_trial(u, daemon::upgrade::trial::mode_here(run_mode, ctx.io.env));
+        daemon::upgrade::begin_trial(u, run_mode);
     }
     let _checker = upgrade.as_ref().and_then(|u| super::upgrade::auto::spawn_checker(u.clone()));
     let restarting = upgrade.clone();
@@ -174,8 +178,9 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
     auto.stop(gruntas_harness::host::SHUTDOWN_GRACE);
     let ended = served?;
     // Auto-upgrade's restart step, once nothing is left of the daemon, its
-    // bridges' leases given back (AU06): it does nothing yet. A code it
-    // answers is the one the process exits with, for a service manager.
+    // bridges' leases given back: the swap, and the daemon back on the new
+    // binary by its mode. A code it answers is the one the process exits
+    // with, for a service manager.
     if let Some(u) = &restarting {
         match daemon::upgrade::restart(u, run_mode, &ended) {
             Ok(Some(code)) => std::process::exit(code),
@@ -296,7 +301,7 @@ fn auto_sync(ctx: &Ctx, socket: &std::path::Path, sessions: std::path::PathBuf, 
 /// gruntas's home, made afresh for each take. None when either can't be
 /// found: this host then takes none.
 fn take_up(ctx: &Ctx) -> Option<gruntas_harness::sync::announce::TakeUp> {
-    let exe = std::env::current_exe().ok()?;
+    let exe = daemon::own_exe().ok()?;
     let dir = gruntas_api::home::dir(ctx.io.env).ok()?.join("takes");
     Some(Box::new(move |session: &str, cwd: &std::path::Path, from_log: bool| {
         use std::os::unix::fs::DirBuilderExt;
@@ -440,7 +445,7 @@ pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> 
         }
         return Ok((file, None));
     }
-    let exe = std::env::current_exe().map_err(|e| fail("host_unavailable", format!("gruntas cannot find its own binary: {e}")))?;
+    let exe = daemon::own_exe().map_err(|e| fail("host_unavailable", format!("gruntas cannot find its own binary: {e}")))?;
     let path = server_path(ctx);
     let outer = ctx.io.env;
     let env = move |k: &str| if k == "PATH" { path.clone() } else { outer(k) };
@@ -594,7 +599,7 @@ pub(super) fn remove_detached(ctx: &Ctx) {
 /// The last rung: the service (when one is up) taken away, one `@reboot`
 /// line in the person's crontab, and a server started `setsid`.
 fn detach(ctx: &mut Ctx, service_up: bool) -> bool {
-    let Ok(exe) = std::env::current_exe() else { return false };
+    let Ok(exe) = daemon::own_exe() else { return false };
     let Ok(log) = log_path(ctx) else { return false };
     let path = server_path(ctx);
     let outer = ctx.io.env;

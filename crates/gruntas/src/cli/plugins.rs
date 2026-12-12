@@ -42,7 +42,7 @@ fn local_home(ctx: &Ctx) -> Option<PathBuf> {
 #[cfg(unix)]
 fn ensure(ctx: &Ctx, home: &Path, version: &str, wait: Option<Duration>) -> Result<bool, String> {
     let wait = wait.ok_or(OUT_OF_TIME)?;
-    let exe = std::env::current_exe().and_then(|e| e.canonicalize()).map_err(|e| format!("could not find this binary: {e}"))?;
+    let exe = gruntas_harness::daemon::own_exe().and_then(|e| e.canonicalize()).map_err(|e| format!("could not find this binary: {e}"))?;
     let seams = super::upgrade::auto::seams(ctx.io.env);
     // Only the download is on a thread of its own: what it brings is placed
     // here, or not at all.
