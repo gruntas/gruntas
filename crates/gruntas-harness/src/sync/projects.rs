@@ -14,7 +14,9 @@
 //!   project and keeps its id;
 //! - **a fallback alias** (D11): a project whose default alias another
 //!   holds records the one it took, so the first holder is never renamed;
-//! - **an alias or a name set** with `gruntas project alias|name`.
+//! - **an alias or a name set** with `gruntas project alias|name`, and
+//!   **a cluster attached or detached** with `gruntas project set cluster`
+//!   (D22).
 //!
 //! `projects.json`, beside `lists.json`, keeps every record as last read
 //! or written, with its version and sealed bytes: what a process reads
@@ -247,8 +249,8 @@ fn refresh(c: &mut Cache, sh: &Shared) {
 /// `mine` (a change made here while the store was not reached) made again
 /// over `theirs` (the store's newer version): each repository's origins
 /// joined, the current one taken from `mine` where it differs (a rename
-/// made here), the alias and name `mine`'s where it changed them from the
-/// version `over` it was changed over.
+/// made here), the alias, name and cluster `mine`'s where it changed them
+/// from the version `over` it was changed over.
 fn merged(theirs: &ProjectRecord, mine: &ProjectRecord, over: Option<&ProjectRecord>) -> ProjectRecord {
     let mut r = theirs.clone();
     for repo in &mine.repos {
@@ -275,6 +277,9 @@ fn merged(theirs: &ProjectRecord, mine: &ProjectRecord, over: Option<&ProjectRec
     }
     if over.is_none_or(|o| o.name != mine.name) {
         r.name.clone_from(&mine.name);
+    }
+    if over.is_none_or(|o| o.cluster != mine.cluster) {
+        r.cluster.clone_from(&mine.cluster);
     }
     r
 }

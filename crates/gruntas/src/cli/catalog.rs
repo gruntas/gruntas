@@ -1163,6 +1163,10 @@ fn project_command() -> Command {
             Command { args: vec![arg("project", "The project this repo joins: its alias or origin", true)], ..cmd("add-repo", "gruntas project add-repo <project>", "Join this repo to another project") },
             Command { args: vec![arg("origin", "Another repo of this project to split out, e.g. a fork's upstream", false)], ..cmd("remove-repo", "gruntas project remove-repo [<origin>]", "Split this repo, or one named, out of its project") },
             Command { args: vec![arg("origin", "The repo a suggestion named, e.g. github.com/acme/api", true)], ..cmd("ignore", "gruntas project ignore <origin>", "Never suggest that repo for this project again") },
+            Command {
+                subcommands: vec![Command { args: vec![arg("cluster", "A cluster, e.g. design or <workspace>/design, or none to detach it", true)], ..cmd("cluster", "gruntas project set cluster <cluster>|none", "Place this repo's project's work on a cluster") }],
+                ..cmd("set", "gruntas project set cluster <cluster>|none", "Set this repo's project's cluster")
+            },
             Command { args: vec![arg("project", "This repo's when left out, or its origin, e.g. github.com/acme/app", false)], ..cmd("share", "gruntas project share [<project>] [--yes]", "Share it with your workspace, or ask an admin to") },
             cmd("requests", "gruntas project requests", "Members' requests to share a project"),
             Command { args: vec![arg("request", "Its id, as gruntas project requests shows it", true)], ..cmd("approve", "gruntas project approve <request>", "Share what a member asked for") },

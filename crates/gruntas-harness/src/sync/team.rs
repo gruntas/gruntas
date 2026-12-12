@@ -147,12 +147,28 @@ pub fn repo_cluster(cwd: &std::path::Path) -> Option<String> {
     (c == DEFAULT_CLUSTER || gruntas_client::people_list::check_cluster(c).is_ok()).then(|| c.to_string())
 }
 
+/// The cluster attached to the project of the repository around `cwd`
+/// (the projects spec, D22, R-PRJ-18), from its Project record: the
+/// store's when `shared` reaches it, else as kept in the daemon's
+/// directory `dir`. None outside a project, for a project with none, and in
+/// a teammate's task's worktree, whose files are not the person's word.
+pub fn project_cluster(dir: &std::path::Path, shared: Option<&super::shared_lists::Shared>, cwd: &std::path::Path) -> Option<super::placement::ProjectCluster> {
+    if crate::worktree::in_apart(cwd) {
+        return None;
+    }
+    let key = gruntas_client::project::resolve(cwd).key()?;
+    let records = super::projects::records(dir, shared);
+    let kept = records.iter().find(|k| k.record.origins().any(|o| o == key))?;
+    super::placement::ProjectCluster::of(&kept.record.alias, kept.record.cluster.as_deref()?)
+}
+
 /// What placing from `cwd` is held to, and the teammates' machines it may
 /// place on, for the workspace `api`'s key belongs to (D21): none when
 /// anything that needs is missing — the person reads as in no workspace.
 pub fn team(api: &Client, chain: &Chain, keys: &gruntas_client::user_key::UserKeys, device: DeviceId, home: &std::path::Path, cwd: &std::path::Path, strict: bool) -> (super::placement::Team, Vec<Candidate>) {
     let now = jiff::Timestamp::now().as_second().max(0) as u64;
-    let mut t = super::placement::Team { cluster: repo_cluster(cwd), strict, now, ..Default::default() };
+    let project = crate::daemon::dir(&gruntas_api::home::process_env).ok().and_then(|dir| project_cluster(&dir, super::shared_lists::installed().as_deref(), cwd));
+    let mut t = super::placement::Team { cluster: repo_cluster(cwd), project, strict, now, ..Default::default() };
     let store = gruntas_client::keystore::Keystore::new(home);
     let (Ok(key), Ok(signing), Ok(device_key)) = (api.verify_key(), store.signing_key(), store.device_key()) else { return (t, Vec::new()) };
     if key.workspace.is_empty() {

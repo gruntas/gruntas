@@ -1411,22 +1411,107 @@ mod pj07 {
 
 /// PJ08 — Attach a cluster to a project and place work by it.
 mod pj08 {
+    // The record and the views here, on the stand-in with two machines;
+    // the command itself in crates/gruntas/tests/projects_views.rs. The
+    // placement criterion lives beside CL05's placement tests, in
+    // crates/gruntas-harness/tests/clusters.rs (`pj08_…`), whose
+    // candidates it reuses.
+
+    use super::pj03::{person, Scratch};
+    use gruntas_client::project::Resolver;
+    use gruntas_harness::sync::placement::ProjectCluster;
+    use gruntas_harness::sync::project_views::{self as views, Seen};
+    use gruntas_harness::sync::shared_lists::Shared;
+    use gruntas_harness::sync::{projects, team};
+    use std::path::Path;
+
+    const GRUNTAS: &str = "github.com/trip1/gruntas";
+    const WEB: &str = "github.com/trip1/web";
+
+    /// What `gruntas projects` and `gruntas project` read on the machine
+    /// whose daemon directory is `dir`: the catalog (the store's records
+    /// read through it) and the records kept.
+    fn seen(dir: &Path, sh: &Shared, resolver: &Resolver) -> Seen {
+        let catalog = projects::catalog(dir, Some(sh), resolver, Vec::new());
+        Seen { projects: catalog.projects.clone(), records: projects::kept(dir).into_iter().map(|k| k.record).collect(), now: Some(jiff::Timestamp::now()), today: "2026-12-12".into(), ..Seen::default() }
+    }
+
+    fn row<'a>(o: &'a views::Overview, alias: &str) -> &'a views::Row {
+        o.projects.iter().find(|r| r.alias == alias).unwrap_or_else(|| panic!("{alias} in {o:?}"))
+    }
+
     #[test]
-    #[ignore = "pending PJ08: Attach a cluster to a project and place work by it"]
     fn pj08_setting_and_clearing_the_cluster_round_trips_through_the_record_and_shows_in_projects_and_project() {
-        unimplemented!("PJ08");
+        let s = Scratch::new("pj08-set");
+        let p = person();
+        let (desk, laptop) = (p.shared(&p.desk), p.shared(&p.laptop));
+        let (desk_dir, laptop_dir) = (s.daemon("desk"), s.daemon("laptop"));
+        let repo = s.repo("gruntas", "https://github.com/trip1/gruntas");
+        let base = projects::catalog(&desk_dir, Some(&desk), &s.resolver(), vec![GRUNTAS.into()]).of(GRUNTAS).unwrap().clone();
+        let set = projects::change(&desk_dir, Some(&desk), &base, |r| r.cluster = Some("acme/design".into())).unwrap();
+        assert_eq!(set.cluster.as_deref(), Some("acme/design"));
+
+        // The laptop reads it from the store: in the record, the row, the
+        // page's header, and placement from the repository.
+        let on_laptop = seen(&laptop_dir, &laptop, &s.resolver());
+        assert_eq!(on_laptop.records.iter().find(|r| r.alias == "gruntas").and_then(|r| r.cluster.as_deref()), Some("acme/design"));
+        let o = views::overview(&on_laptop);
+        assert_eq!(row(&o, "gruntas").cluster.as_deref(), Some("acme/design"));
+        let now = jiff::Timestamp::now();
+        let lines = views::overview_lines(&o, now, false);
+        assert!(lines[0].starts_with("gruntas   github.com/trip1/gruntas   acme/design"), "{lines:#?}");
+        let page = views::page(&on_laptop, &on_laptop.projects[0]);
+        assert_eq!(page.cluster.as_deref(), Some("acme/design"));
+        assert!(views::page_lines(&page, now, false).contains(&"Cluster    acme/design".to_string()));
+        assert_eq!(team::project_cluster(&laptop_dir, Some(&laptop), &repo), Some(ProjectCluster { alias: "gruntas".into(), workspace: "acme".into(), name: "design".into() }));
+
+        // Cleared on the laptop: gone on the desk, from every view and
+        // from placement.
+        let known = projects::catalog(&laptop_dir, Some(&laptop), &s.resolver(), Vec::new()).name("gruntas", None).unwrap().clone();
+        let cleared = projects::change(&laptop_dir, Some(&laptop), &known, |r| r.cluster = None).unwrap();
+        assert_eq!(cleared.cluster, None);
+        let on_desk = seen(&desk_dir, &desk, &s.resolver());
+        assert_eq!(on_desk.records.iter().find(|r| r.alias == "gruntas").map(|r| r.cluster.clone()), Some(None));
+        let o = views::overview(&on_desk);
+        assert_eq!(row(&o, "gruntas").cluster, None);
+        let page = views::page(&on_desk, &on_desk.projects[0]);
+        assert_eq!(page.cluster, None);
+        assert!(!views::page_lines(&page, now, false).iter().any(|l| l.starts_with("Cluster")));
+        assert_eq!(team::project_cluster(&desk_dir, Some(&desk), &repo), None);
+
+        // Set while the store is not reached: it waits here, and is
+        // written over a store that moved on, never dropped.
+        let known = projects::catalog(&desk_dir, Some(&desk), &s.resolver(), Vec::new()).name("gruntas", None).unwrap().clone();
+        projects::change(&desk_dir, None, &known, |r| r.cluster = Some("acme/ops".into())).unwrap();
+        projects::change(&laptop_dir, Some(&laptop), &known, |r| r.name = "Gruntas CLI".into()).unwrap();
+        projects::records(&desk_dir, Some(&desk));
+        let on_laptop = seen(&laptop_dir, &laptop, &s.resolver());
+        let r = on_laptop.records.iter().find(|r| r.alias == "gruntas").unwrap();
+        assert_eq!((r.cluster.as_deref(), r.name.as_str()), (Some("acme/ops"), "Gruntas CLI"));
     }
 
     #[test]
-    #[ignore = "pending PJ08: Attach a cluster to a project and place work by it"]
     fn pj08_two_projects_can_attach_the_same_cluster() {
-        unimplemented!("PJ08");
-    }
-
-    #[test]
-    #[ignore = "pending PJ08: Attach a cluster to a project and place work by it"]
-    fn pj08_on_beats_the_committed_config_which_beats_the_projects_cluster_which_beats_unpinned_and_the_line_names_the_projects_cluster() {
-        unimplemented!("PJ08");
+        let s = Scratch::new("pj08-two");
+        let p = person();
+        let desk = p.shared(&p.desk);
+        let dir = s.daemon("desk");
+        let (gruntas, web) = (s.repo("gruntas", "https://github.com/trip1/gruntas"), s.repo("web", "https://github.com/trip1/web"));
+        for origin in [GRUNTAS, WEB] {
+            let base = projects::catalog(&dir, Some(&desk), &s.resolver(), vec![origin.into()]).of(origin).unwrap().clone();
+            projects::change(&dir, Some(&desk), &base, |r| r.cluster = Some("acme/design".into())).unwrap();
+        }
+        let both = seen(&dir, &desk, &s.resolver());
+        let o = views::overview(&both);
+        assert_eq!((row(&o, "gruntas").cluster.as_deref(), row(&o, "web").cluster.as_deref()), (Some("acme/design"), Some("acme/design")));
+        let design = |alias: &str| Some(ProjectCluster { alias: alias.into(), workspace: "acme".into(), name: "design".into() });
+        assert_eq!(team::project_cluster(&dir, Some(&desk), &gruntas), design("gruntas"));
+        assert_eq!(team::project_cluster(&dir, Some(&desk), &web), design("web"));
+        // Detaching one leaves the other's.
+        let k = projects::catalog(&dir, Some(&desk), &s.resolver(), Vec::new()).name("web", None).unwrap().clone();
+        projects::change(&dir, Some(&desk), &k, |r| r.cluster = None).unwrap();
+        assert_eq!(team::project_cluster(&dir, Some(&desk), &gruntas), design("gruntas"));
+        assert_eq!(team::project_cluster(&dir, Some(&desk), &web), None);
     }
 }
 

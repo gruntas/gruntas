@@ -232,6 +232,33 @@ pub(super) fn show(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     ctx.emit(&cluster_json(&h, found).to_string())
 }
 
+/// The cluster `typed` names, `<name>` or `<workspace>/<name>`, as a
+/// Project record holds it: `<workspace>/<name>` (the projects spec, D22).
+/// A qualified name is taken as spelt, the registry not asked: placement
+/// narrows by it only from a repository of that workspace, and only to
+/// machines in it. A name alone is in the workspace this machine's key is
+/// for, and must be one the person can use there: `default`, or a named
+/// cluster the people list puts them in.
+pub(super) fn qualified(ctx: &Ctx, typed: &str) -> Result<String, Error> {
+    let typed = typed.trim();
+    let (workspace, name) = match typed.split_once('/') {
+        Some((ws, name)) => (Some(ws.trim()), name.trim()),
+        None => (None, typed),
+    };
+    let spelt = !name.is_empty() && workspace.is_none_or(|ws| !ws.is_empty() && !ws.contains('/')) && (name == DEFAULT_CLUSTER || check_cluster(name).is_ok());
+    if !spelt {
+        return Err(fail("bad_argument", format!("{typed:?} names no cluster: gruntas project set cluster <name>, or <workspace>/<name> — gruntas cluster lists yours")));
+    }
+    if let Some(ws) = workspace {
+        return Ok(format!("{ws}/{name}"));
+    }
+    let h = here(ctx, "gruntas project set cluster <name>")?;
+    if !usable(&h, h.people().as_ref(), &h.named()?).iter().any(|(c, _)| c == name) {
+        return Err(fail("not_a_cluster_you_are_in", view::not_yours(name)));
+    }
+    Ok(format!("{}/{name}", h.ws))
+}
+
 fn one(args: &[String], what: &str) -> Result<String, Error> {
     match args {
         [c] => Ok(c.trim().to_string()),
