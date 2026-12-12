@@ -238,9 +238,10 @@ pub(super) fn show(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 /// qualified by the workspace this machine's key is for (by its id or its
 /// name), is in that workspace, and must be one the person can use there:
 /// `default`, or a named cluster the people list puts them in. One
-/// qualified by another workspace, or with no registry to ask, is taken
-/// as spelt: placement narrows by it only from a repository of that
-/// workspace.
+/// qualified by another workspace, or with no registry to ask within a few
+/// seconds, is taken as spelt, and the line says it was not checked:
+/// placement narrows by it only from a repository of a workspace with
+/// that id.
 pub(super) fn qualified(ctx: &Ctx, typed: &str) -> Result<(String, String), Error> {
     let typed = typed.trim();
     let (workspace, name) = match typed.split_once('/') {
@@ -251,13 +252,17 @@ pub(super) fn qualified(ctx: &Ctx, typed: &str) -> Result<(String, String), Erro
     if !spelt {
         return Err(fail("bad_argument", format!("{typed:?} names no cluster: gruntas project set cluster <name>, or <workspace>/<name> — gruntas cluster lists yours")));
     }
-    let h = match (workspace, here(ctx, "gruntas project set cluster <name>")) {
-        (Some(ws), Err(_)) => return Ok((format!("{ws}/{name}"), format!("{name} in {ws}"))),
-        (_, Err(e)) => return Err(e),
-        (_, Ok(h)) => h,
+    let what = "gruntas project set cluster <name>";
+    let unchecked = |ws: &str, why: &str| Ok((format!("{ws}/{name}"), format!("{name} in workspace {ws} (not checked: {why})")));
+    let h = match workspace {
+        Some(ws) => match here_within(ctx, what, Some(std::time::Duration::from_secs(5))) {
+            Ok(h) => h,
+            Err(e) => return unchecked(ws, &e.fix()),
+        },
+        None => here(ctx, what)?,
     };
-    if let Some(ws) = workspace.filter(|ws| *ws != h.ws && !ws.eq_ignore_ascii_case(&h.ws_name)) {
-        return Ok((format!("{ws}/{name}"), format!("{name} in {ws}")));
+    if let Some(ws) = workspace.filter(|ws| !ws.eq_ignore_ascii_case(&h.ws) && !ws.eq_ignore_ascii_case(&h.ws_name)) {
+        return unchecked(ws, &format!("this machine's key is for {}", h.ws_name));
     }
     if !usable(&h, h.people().as_ref(), &h.named()?).iter().any(|(c, _)| c == name) {
         return Err(fail("not_a_cluster_you_are_in", view::not_yours(name)));

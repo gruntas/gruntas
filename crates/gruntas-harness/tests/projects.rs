@@ -1489,10 +1489,18 @@ mod pj08 {
         let r = on_laptop.records.iter().find(|r| r.alias == "gruntas").unwrap();
         assert_eq!((r.cluster.as_deref(), r.name.as_str()), (Some("acme/ops"), "Gruntas CLI"));
 
-        // The repository renamed: placement still finds its project's
-        // cluster, the directory reconciled as every command's is.
+        // The repository renamed, and nothing reconciled since: placement
+        // still finds its project's cluster, by the origin this machine
+        // last saw it under, and writes nothing.
+        projects::reconcile(&desk_dir, Some(&desk), s.resolver().resolve(&repo).0);
         s.git(&repo, &["remote", "set-url", "origin", "https://github.com/gruntas/gruntas"]);
+        let before = std::fs::read(desk_dir.join(projects::CACHE)).unwrap();
         assert_eq!(team::project_cluster(&desk_dir, Some(&desk), &repo).map(|c| c.name), Some("ops".into()));
+        assert_eq!(projects::take_notices(&desk_dir), Vec::<String>::new(), "no rename said");
+        let after: serde_json::Value = serde_json::from_slice(&std::fs::read(desk_dir.join(projects::CACHE)).unwrap()).unwrap();
+        let before: serde_json::Value = serde_json::from_slice(&before).unwrap();
+        assert_eq!(after["seen"], before["seen"], "nothing remembered");
+        assert!(after["records"].as_array().unwrap().iter().all(|k| !k["record"]["repos"][0]["origins"].as_array().unwrap().contains(&serde_json::json!("github.com/gruntas/gruntas"))), "nothing joined");
     }
 
     #[test]

@@ -150,17 +150,21 @@ pub fn repo_cluster(cwd: &std::path::Path) -> Option<String> {
 /// The cluster attached to the project of the repository around `cwd`
 /// (the projects spec, D22, R-PRJ-18), from its Project record: the
 /// store's when `shared` reaches it, else as kept in the daemon's
-/// directory `dir`. The directory is reconciled first, as every CLI
-/// command's is, so a renamed repository finds its record. None outside a
-/// project, for a project with none, and in a teammate's task's worktree,
-/// whose files are not the person's word.
+/// directory `dir`. Read only: the record holding the directory's origin,
+/// or the one this machine last saw it under (a rename not reconciled
+/// yet, which the next command settles). None outside a project, for a
+/// project with none, and in a teammate's task's worktree, whose files are
+/// not the person's word.
 pub fn project_cluster(dir: &std::path::Path, shared: Option<&super::shared_lists::Shared>, cwd: &std::path::Path) -> Option<super::placement::ProjectCluster> {
     if crate::worktree::in_apart(cwd) {
         return None;
     }
-    let key = super::projects::reconcile(dir, shared, gruntas_client::project::resolve(cwd)).key()?;
+    let resolution = gruntas_client::project::resolve(cwd);
+    let key = resolution.key()?;
+    let seen = resolution.project().and_then(|p| super::projects::seen(dir, &p.common_dir));
     let records = super::projects::records(dir, shared);
-    let kept = records.iter().find(|k| k.record.origins().any(|o| o == key))?;
+    let holds = |origin: &str| records.iter().find(|k| k.record.origins().any(|o| o == origin));
+    let kept = holds(&key).or_else(|| seen.as_deref().and_then(holds))?;
     super::placement::ProjectCluster::of(&kept.record.alias, kept.record.cluster.as_deref()?)
 }
 

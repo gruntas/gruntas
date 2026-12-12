@@ -1348,7 +1348,8 @@ impl Placer {
                 let (t, theirs) = f.team(&spec.cwd);
                 team = Team { strict: spec.strict, ..t };
                 // The project's cluster narrows only an unpinned task
-                // (the projects spec, D22): read only for one.
+                // (the projects spec, D22): read only for one, unless the
+                // fleet's team named it already.
                 if spec.host.is_none() && team.project.is_none() {
                     team.project = f.project_cluster(&spec.cwd);
                 }
