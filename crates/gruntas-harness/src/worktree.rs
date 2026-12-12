@@ -1265,6 +1265,28 @@ fn sealed(a: &Apart, top: &Path) -> Result<gruntas_api::git::Sealed, Error> {
     gruntas_api::git::Sealed::new(&a.common, gitdir, top).map_err(|e| Error::Failed(format!("git: {e}")))
 }
 
+/// What a session the store recorded in the worktree at `path`, with
+/// common git directory `common_dir`, resolves to, files only: a
+/// teammate's task's worktree as the registry tells it (by where it is,
+/// read-only, never by the `.git` file the task could have written); else
+/// the recorded common directory; else, when that is gone or was never
+/// recorded, the path, as it resolves now. Shared by the ledger and
+/// `gruntas sessions --project`, so the two count a session alike.
+pub fn resolve_stored(common_dir: &str, path: &str) -> gruntas_client::project::Resolution {
+    use gruntas_client::project::{self, Resolution};
+    let at = Path::new(path);
+    if let Some(a) = at.is_absolute().then(|| apart_of(at)).flatten() {
+        return project::Resolver::default().resolve_common(&a.common);
+    }
+    if !common_dir.is_empty() {
+        let r = project::resolve_common_dir(Path::new(common_dir));
+        if !matches!(r, Resolution::NotARepo) {
+            return r;
+        }
+    }
+    if at.is_absolute() { project::resolve_files_only(at) } else { Resolution::NotARepo }
+}
+
 /// Whether `dir` is in a teammate's repository of its own or a worktree of
 /// one (`apart_of`).
 pub fn in_apart(dir: &Path) -> bool {

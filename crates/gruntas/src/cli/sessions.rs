@@ -534,7 +534,7 @@ fn project_worktrees(ctx: &Ctx, conn: &Connection, arg: &str) -> Result<Vec<Stri
     let mut projects = Projects::new();
     for r in rows {
         // Resolved, and keyed, as the ledger counts it.
-        let (key, origin, alias) = match gruntas_harness::sync::ledger::resolve_stored(&r.common_dir, &r.path) {
+        let (key, origin, alias) = match gruntas_harness::worktree::resolve_stored(&r.common_dir, &r.path) {
             Resolution::Project(p) => (p.id_origin, p.origin, p.alias),
             Resolution::Local(l) => (format!("{}{}", project::LOCAL_PREFIX, l.id), String::new(), format!("{}{}", project::LOCAL_PREFIX, l.alias)),
             _ => continue,
@@ -543,7 +543,7 @@ fn project_worktrees(ctx: &Ctx, conn: &Connection, arg: &str) -> Result<Vec<Stri
     }
     // A directory resolves as the store's rows do, files only, so the two
     // compare alike.
-    let here = |dir: &Path| match gruntas_harness::sync::ledger::resolve_stored("", &std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()).display().to_string()) {
+    let here = |dir: &Path| match gruntas_harness::worktree::resolve_stored("", &std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()).display().to_string()) {
         Resolution::Project(p) => Ok(p.id_origin),
         Resolution::Local(l) => Ok(format!("{}{}", project::LOCAL_PREFIX, l.id)),
         other => Err(fail("bad_project", other.refusal().unwrap_or_else(|| format!("{} is not in a git repository", dir.display())))),
