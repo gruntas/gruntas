@@ -56,11 +56,53 @@ pub(super) fn welcome(ctx: &Ctx, me: &gruntas_harness::sync::people::Me, ws: &st
     }
 }
 
-/// The notices queued for this machine, shown once each (D30, D33).
+/// The notices queued for this machine, shown once each (D30, D33), then
+/// any shared project's rename waiting for this admin's answer (D8).
 pub(super) fn show_notices(ctx: &mut Ctx) {
     let Ok(home) = super::chain::home(ctx) else { return };
     for line in share::take_notices(&home) {
         let _ = writeln!(ctx.io.stderr, "{line}");
+    }
+    ask_renames(ctx, &home);
+}
+
+/// Each shared project's rename waiting here (D8, D33): asked when a
+/// person is at the terminal, "renamed" the default; else shown as waiting,
+/// renamed meanwhile. A yes signs the new origin onto the people list; a no
+/// makes the new origin a project of its own.
+fn ask_renames(ctx: &mut Ctx, home: &std::path::Path) {
+    let asks = Prefs::load(home).asks;
+    if asks.is_empty() {
+        return;
+    }
+    let person = super::chain::attended(ctx) && ctx.format == Format::Human && !ctx.f.quiet;
+    for r in asks {
+        if !person {
+            let _ = writeln!(ctx.io.stderr, "{}", share::rename_pending_line(&r));
+            continue;
+        }
+        let Ok(renamed) = inquire::Confirm::new(&share::rename_question(&r)).with_default(true).prompt() else {
+            let _ = writeln!(ctx.io.stderr, "{}", share::rename_pending_line(&r));
+            continue;
+        };
+        let answered = held(ctx, "a shared project's rename").and_then(|h| {
+            let (_, _, name) = h.open()?;
+            share::answer_rename(&h.me(&name), &device_key(ctx)?, &h.workspace, &r, renamed, now()).map_err(refusal)
+        });
+        match answered {
+            Ok(()) if renamed => {
+                let _ = writeln!(ctx.io.stderr, "{} follows {} now, for everyone in the workspace. Lists and rules stay with it.", r.alias, r.new);
+            }
+            Ok(()) => {
+                if let Ok(dir) = gruntas_harness::daemon::dir(ctx.io.env) {
+                    gruntas_harness::sync::projects::split(&dir, crate::cli::store_lists().as_ref(), &r.was, &r.new);
+                }
+                let _ = writeln!(ctx.io.stderr, "{} is a project of its own now; {} stays {}.", r.new, r.alias, r.was);
+            }
+            Err(e) => {
+                let _ = writeln!(ctx.io.stderr, "gruntas: {}'s rename is still waiting: {}", r.alias, e.fix());
+            }
+        }
     }
 }
 

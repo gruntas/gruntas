@@ -18,6 +18,10 @@
 //!   tags, the cluster it is restricted to, the people removed from it);
 //! - `refusals`: lists each refused with its code.
 //!
+//! PJ09b added kind 15, an origin added to a shared project (its
+//! repository renamed, D8): the list ends with one, and kind 16 is the
+//! first one still reserved.
+//!
 //! Every key is derived from a fixed seed, Ed25519 is deterministic and
 //! each wrap's nonce is fixed, so `UPDATE=1 cargo test -p gruntas-core
 //! --test project_entries` writes the file again byte for byte. Under
@@ -36,6 +40,8 @@ const VECTORS: &str = include_str!("fixtures/project_entry_vectors.json");
 const WS: &str = "ws_acme";
 const ORIGIN: &str = "github.com/acme/app";
 const SIBLING: &str = "github.com/acme/app-cloud";
+/// The origin the first project's repository is renamed to (PJ09b, D8).
+const RENAMED: &str = "github.com/acme/application";
 
 fn vectors() -> Value {
     serde_json::from_str(VECTORS).unwrap()
@@ -215,6 +221,7 @@ mod native {
             let project2 = pk2.project_id("github.com/acme/web");
             let wrapped2 = pk2.wrap_with(&g2, WS, &project2, [0x33; 24]);
             let tags2 = vec![workspace_key::origin_tag(&g1, WS, "github.com/acme/web").unwrap(), workspace_key::origin_tag(&g1, WS, SIBLING).unwrap()];
+            let renamed = workspace_key::origin_tag(&g1, WS, RENAMED).unwrap();
 
             let key1 = Change::WorkspaceKey(KeyEntry { generation: 1, id: g1.id(WS), link: Vec::new() });
             let share1 = Change::Share(Share { project, generation: 1, keys: wrapped, tags: vec![tag] });
@@ -228,7 +235,9 @@ mod native {
                 Change::Removal(project, bob.chain.root()),
                 Change::Open(project),
                 Change::WorkspaceKey(KeyEntry { generation: 2, id: g2.id(WS), link: link2.clone() }),
-                Change::Share(Share { project: project2, generation: 2, keys: wrapped2, tags: tags2 }),
+                Change::Share(Share { project: project2, generation: 2, keys: wrapped2, tags: tags2.clone() }),
+                // PJ09b: the first project's repository renamed, an admin's yes.
+                Change::AddOrigin(project, renamed),
             ];
             let mut es = vec![start];
             for c in steps {
@@ -250,6 +259,10 @@ mod native {
                 ("a restriction of a project not shared", then(&es, 5, Change::Restrict([0x77; 32], "design".into()), &alice, &chains), "invalid"),
                 ("an open project opened", then(&es, 4, Change::Open(project), &alice, &chains), "invalid"),
                 ("a removal of someone not on the list", then(&es, 4, Change::Removal(project, [0x99; 32]), &alice, &chains), "invalid"),
+                ("an origin added that another share holds", then(&es, 10, Change::AddOrigin(project, tags2[0]), &alice, &chains), "invalid"),
+                ("an origin added that the project holds", then(&es, 10, Change::AddOrigin(project, tag), &alice, &chains), "invalid"),
+                ("an origin added to a project not shared", then(&es, 10, Change::AddOrigin([0x77; 32], renamed), &alice, &chains), "invalid"),
+                ("an origin added by someone who is not an admin", then(&es, 10, Change::AddOrigin(project, renamed), &bob, &chains), "not_admin"),
             ];
             // A workspace key entry whose link is cut: not one canonical entry.
             let mut cut = es[..3].to_vec();
@@ -260,7 +273,7 @@ mod native {
             let mut newer = es[..2].to_vec();
             newer.push(PeopleList::verify(&newer, None, &chains, WS).unwrap().next_entry(Change::Refresh, alice.signer(), T + 1).sign(&alice.signing).unwrap());
             let kind_at = newer[2].bytes.len() - (8 + 32 + 8 + 16) - 1;
-            newer[2].bytes[kind_at] = 15;
+            newer[2].bytes[kind_at] = 16;
             cases.push(("a kind Projects still reserves, newer than this version reads", newer, "newer"));
 
             json!({
