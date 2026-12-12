@@ -120,7 +120,7 @@ fn r_aup_11_both_binaries_swap_together_and_a_failed_second_swap_undoes_the_firs
     let newer = fixture::unpack(&m.releases.healthy("2099.1.3", "2099-01-02T00:00:00Z", false));
     place::stage(&m.bin, "2099.1.3", &newer, None).unwrap();
     let (live, record) = (m.live(), m.record());
-    let how = Swap { live: Some("2099.1.2".into()), by: None, now: "2099-02-01T00:00:00Z".parse().unwrap() };
+    let how = Swap { live: Some("2099.1.2".into()), by: None, now: "2099-02-01T00:00:00Z".parse().unwrap(), running: None };
     let mut renames = 0;
     let e = place::swap_with(&m.bin, &how, None, &mut |from, to| {
         renames += 1;
@@ -133,7 +133,7 @@ fn r_aup_11_both_binaries_swap_together_and_a_failed_second_swap_undoes_the_firs
     assert_eq!(m.record(), record, "and the staging waits for the next try");
     assert_eq!(version(&m.bin.join("gruntas")), "2099.1.2");
 
-    assert_eq!(place::swap(&m.bin, &how, None).unwrap(), "2099.1.3");
+    assert_eq!(place::swap(&m.bin, &how, None).unwrap().version, "2099.1.3");
     assert_eq!(version(&m.bin.join("gruntas")), "2099.1.3");
     let mcp = Command::new(m.bin.join("gruntas-mcp")).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&mcp.stdout).trim(), "2099.1.3", "gruntas-mcp swapped with it");
@@ -184,6 +184,15 @@ fn r_aup_2_gruntas_upgrade_writes_the_receipt_and_adopts_a_release_binary_once()
     let a = answer(&m.upgrade_with(&cargo.join("gruntas"), &[]));
     assert!(a["autoUpgrade"].to_string().contains("does not upgrade this gruntas") && a["autoUpgrade"].to_string().contains(".cargo/bin"), "{a}");
     assert!(state::read(&cargo).unwrap().receipt.is_none(), "not adopted");
+
+    // Upgraded there all the same, but no receipt: auto-upgrade stays away
+    // from another installer's directory.
+    m.releases.healthy("2099.1.4", "2099-01-03T00:00:00Z", false);
+    let a = answer(&m.upgrade_with(&cargo.join("gruntas"), &[]));
+    assert_eq!(a["upgraded"].as_bool(), Some(true), "{a}");
+    assert_eq!(version(&cargo.join("gruntas")), "2099.1.4");
+    assert!(state::read(&cargo).unwrap().receipt.is_none(), "gruntas upgrade writes no receipt in ~/.cargo/bin");
+    assert!(a["autoUpgrade"].to_string().contains("does not upgrade this gruntas"), "{a}");
 }
 
 /// R-AUP-15, R-AUP-2: what the installer and `machines add` run, `gruntas
