@@ -30,8 +30,10 @@ fn target(p: Option<&str>) -> Result<Target, Error> {
             if !origin.contains('/') {
                 return Err(fail("bad_argument", format!("name a project by its origin, like github.com/acme/{origin}, or run this in its repository")));
             }
-            let alias = project::default_alias(origin);
-            return Target { name: alias.clone(), alias, origin: origin.to_owned() }.canonical().map_err(refusal);
+            // Canonical first, so the alias is the repository's name.
+            let origin = Target { origin: origin.to_owned(), alias: "project".into(), name: "project".into() }.canonical().map_err(refusal)?.origin;
+            let alias = project::default_alias(&origin);
+            return Ok(Target { name: alias.clone(), alias, origin });
         }
     };
     match project::resolve(&dir) {

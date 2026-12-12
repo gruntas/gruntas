@@ -16,7 +16,9 @@
 //! - `PUT  /v1/workspaces/{ws}/workspace_keys/{generation}/{user}`
 //!   `{"wrap": {"from", "sealed"}}`: the workspace key's generation
 //!   wrapped to `user`'s devices by an admin's device `from`
-//!   (`workspace_key::seal_to_person_devices`), replacing any before.
+//!   (`workspace_key::seal_to_person_devices`), replacing any before from
+//!   that device: one wrap per (generation, user, sender), so two admins
+//!   racing to make a generation never overwrite the one the list names.
 //! - `GET  /v1/workspaces/{ws}/workspace_keys` → `{"wraps": [{"generation",
 //!   "from", "sealed"}]}`: the caller's own, every generation.
 //! - `POST /v1/workspaces/{ws}/share_requests` `{"request": {"from",

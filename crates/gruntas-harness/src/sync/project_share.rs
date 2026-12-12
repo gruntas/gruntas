@@ -590,6 +590,12 @@ impl ProjectStore {
     pub fn remove_status(&self, task: &str) -> Result<(), Refused> {
         let at = self.ids.session(task).to_string();
         let Some(held) = self.snapshot()?.into_iter().find(|r| r.id == at && !r.sealed.is_empty()) else { return Ok(()) };
+        // Only this machine's: the session may have moved to another since.
+        let Some(id) = RecordId::parse(&at) else { return Ok(()) };
+        let stored = Stored { id, kind: Kind::Session, version: held.version, sealed: held.sealed.clone() };
+        if !session::open_session_shared(&stored, None, &self.ids, &self.reader()).is_ok_and(|(_, o)| o.signer == self.device) {
+            return Ok(());
+        }
         match self.api.remove_state_record(&at, held.version) {
             Ok(_) => Ok(()),
             Err(e) if e.code() == wire::CONFLICT || e.status == 404 => Ok(()),
@@ -617,24 +623,25 @@ impl ProjectStore {
 
     /// `record` put under its project-scoped id only where nothing is held:
     /// whether it was; false when another write is there.
-    fn create_list(&self, record: &ListRecord) -> Result<bool, Refused> {
+    fn create_list(&self, record: &ListRecord, tombstone: Option<u64>) -> Result<bool, Refused> {
         let id = self.ids.list(&self.ids.canonical_project(&record.list.project), &record.list.key);
         let body = serde_json::to_vec(record).expect("a list record encodes");
         let hint = if record.decisions.iter().any(|d| d.state == gruntas_client::lists::DecisionState::Open) { Hint::NeedsYou } else { Hint::None };
-        let sealed = store::seal(&Write { kind: Kind::List, id, version: 1, previous: None, body: &body }, &self.writer()).map_err(|r| refused("seal_refused", r.to_string()))?;
-        match self.api.put_state_record(&Put { id: &id.to_string(), kind: wire::Kind::List, version: 1, replaces: 0, hint, sealed: &sealed.bytes }) {
+        let replaces = tombstone.unwrap_or(0);
+        let sealed = store::seal(&Write { kind: Kind::List, id, version: replaces + 1, previous: None, body: &body }, &self.writer()).map_err(|r| refused("seal_refused", r.to_string()))?;
+        match self.api.put_state_record(&Put { id: &id.to_string(), kind: wire::Kind::List, version: replaces + 1, replaces, hint, sealed: &sealed.bytes }) {
             Ok(_) => Ok(true),
             Err(e) if e.code() == wire::CONFLICT => Ok(false),
             Err(e) => Err(api(e)),
         }
     }
 
-    /// Whether the list record `at` the store holds was written by this
-    /// person.
-    fn written_by_me(&self, r: &wire::Stored) -> bool {
-        let Some(id) = RecordId::parse(&r.id) else { return false };
+    /// The list record the store holds as `r`, when this person wrote it.
+    fn written_by_me(&self, r: &wire::Stored) -> Option<ListRecord> {
+        let id = RecordId::parse(&r.id)?;
         let stored = Stored { id, kind: Kind::List, version: r.version, sealed: r.sealed.clone() };
-        store::open_shared(&stored, None, &self.reader()).is_ok_and(|o| self.own.contains(&o.signer))
+        let o = store::open_shared(&stored, None, &self.reader()).ok().filter(|o| self.own.contains(&o.signer))?;
+        o.body::<ListRecord>().ok()
     }
 
     /// What its readers see, every record opened against their device
@@ -707,9 +714,16 @@ pub fn adopt(w: &Workspace, p: &Project, project: &ProjectStore, personal: &shar
         // Put only where nothing is: a list there already is this person's
         // from a move that stopped before its personal copy went, or another
         // reader's of the same key, which is never written over.
-        let there = match held.iter().find(|r| r.id == at && !r.sealed.is_empty()) {
-            Some(r) => project.written_by_me(r),
-            None => project.create_list(&mine.record)?,
+        let there = match held.iter().find(|r| r.id == at) {
+            Some(r) if !r.sealed.is_empty() => match project.written_by_me(r) {
+                // Changed here while it went to the person's store (publish
+                // off, the project not reached): the newer copy wins.
+                Some(theirs) if theirs != mine.record && mine.record.list.updated_at.parse::<jiff::Timestamp>().ok() > theirs.list.updated_at.parse::<jiff::Timestamp>().ok() => project.put_list(&mine.record).is_ok(),
+                Some(_) => true,
+                None => false,
+            },
+            Some(gone) => project.create_list(&mine.record, Some(gone.version))?,
+            None => project.create_list(&mine.record, None)?,
         };
         if !there {
             eprintln!("gruntas: your list {} stays personal: another reader of the project holds a list of that name", l.key);

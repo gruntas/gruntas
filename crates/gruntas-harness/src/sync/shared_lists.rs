@@ -134,7 +134,13 @@ struct Read {
     elsewhere: HashSet<String>,
     /// Whether any head opened: without one, liveness is not known.
     heads: bool,
+    /// In a shared project, the keys of lists another reader holds.
+    foreign: HashSet<String>,
 }
+
+/// A change to a list another reader of a shared project holds under the
+/// same name: it is made in the person's own store instead.
+const FOREIGN: &str = "another reader of the shared project holds a list of that name";
 
 /// A list record sealed, to be written.
 struct Sealed {
@@ -455,9 +461,12 @@ impl Shared {
     fn read(&self, project: &str, now: jiff::Timestamp) -> Result<Read, String> {
         let mut m = self.catch_up()?;
         let ids: Vec<String> = m.live.iter().filter(|(_, e)| e.kind == wire::Kind::List).map(|(id, _)| id.clone()).collect();
-        let (mut held, mut refused) = (Vec::new(), Vec::new());
+        let (mut held, mut refused, mut foreign) = (Vec::new(), Vec::new(), HashSet::new());
         for id in ids {
             match self.open_list(&mut m, &id) {
+                Ok(Some(h)) if h.record.list.project == project && !self.own(&h) => {
+                    foreign.insert(h.record.list.key);
+                }
                 // In a shared project, only this person's own lists are
                 // taken into this machine's and written over: another
                 // reader's is theirs to change, read in `page` alone.
@@ -469,7 +478,7 @@ impl Shared {
         let gone = m.gone.clone();
         drop(m);
         let (live, elsewhere, heads) = self.live_now(now)?;
-        Ok(Read { held, refused, gone, live, elsewhere, heads })
+        Ok(Read { held, refused, gone, live, elsewhere, heads, foreign })
     }
 
     /// `record` sealed at the version above `over` (the version read), or
@@ -661,9 +670,15 @@ pub fn update<T>(dir: &Path, now: jiff::Timestamp, shared: Option<&Shared>, proj
     if !super::list_outbox::flush(dir, now, sh) {
         return offline(dir, now, Some(project), change);
     }
+    let personal = sh;
     let scoped = super::project_share::scope_for(project);
     let sh = scoped.as_ref().map_or(sh, |s| &*s.lists);
     match rounds(dir, now, sh, project, &mut change)? {
+        // The person's list of a name another reader holds stays theirs.
+        Some(Err(Refusal::Invalid(why))) if scoped.is_some() && why == FOREIGN => match rounds(dir, now, personal, project, &mut change)? {
+            Some(done) => Ok(done),
+            None => offline(dir, now, Some(project), change),
+        },
         Some(done) => Ok(done),
         None => offline(dir, now, Some(project), change),
     }
@@ -728,6 +743,9 @@ pub(crate) fn rounds<T>(dir: &Path, now: jiff::Timestamp, sh: &Shared, project: 
                 let new: Vec<_> = ruled.iter().filter(|(k, _)| *k == key).map(|(_, r)| r.clone()).collect();
                 if before.get(&key) == Some(&record) && !round.send.borrow().contains(&key) && new.is_empty() {
                     continue;
+                }
+                if read.foreign.contains(&key) {
+                    return Err(Refusal::Invalid(FOREIGN.into()));
                 }
                 let over = read.held.iter().find(|h| h.record.list.key == key);
                 let kept = record.clone();

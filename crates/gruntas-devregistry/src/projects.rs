@@ -170,7 +170,9 @@ fn put_wrap(a: &App, req: &mut Req, ws: &str, generation: &str, user: &str) -> R
         let mut s = a.lock();
         crate::invites::role(&mut s.sync, req, ws).ok_or_else(not_a_member)?;
         let w = s.sync.workspaces.entry(ws.to_owned()).or_default();
-        w.workspace_keys.insert((generation, user.to_owned()), Wrap { from, sealed });
+        // One per sender: two admins' wraps of one generation (a race to
+        // make it) both stay, and a reader takes the one the list names.
+        w.workspace_keys.insert((generation, user.to_owned(), from.clone()), Wrap { from, sealed });
         Ok(Resp::json(200, &Json::map([])))
     };
     run().unwrap_or_else(|r| r)
@@ -183,9 +185,9 @@ fn wraps(a: &App, req: &Req, ws: &str) -> Resp {
     }
     let me = crate::store::person_for(&crate::auth::token(req).unwrap_or_default());
     let s = a.lock();
-    let mut mine: Vec<(&(u32, String), &Wrap)> = s.sync.workspaces.get(ws).map_or_else(Vec::new, |w| w.workspace_keys.iter().filter(|((_, u), _)| *u == me).collect());
-    mine.sort_by_key(|((g, _), _)| *g);
-    let listed = mine.into_iter().map(|((g, _), w)| Json::map([("generation", Json::Int(i64::from(*g))), ("from", Json::str(&w.from)), ("sealed", Json::str(hex(&w.sealed)))])).collect();
+    let mut mine: Vec<(&(u32, String, String), &Wrap)> = s.sync.workspaces.get(ws).map_or_else(Vec::new, |w| w.workspace_keys.iter().filter(|((_, u, _), _)| *u == me).collect());
+    mine.sort_by_key(|((g, _, f), _)| (*g, f.clone()));
+    let listed = mine.into_iter().map(|((g, _, _), w)| Json::map([("generation", Json::Int(i64::from(*g))), ("from", Json::str(&w.from)), ("sealed", Json::str(hex(&w.sealed)))])).collect();
     Resp::json(200, &Json::map([("wraps", Json::Arr(listed))]))
 }
 

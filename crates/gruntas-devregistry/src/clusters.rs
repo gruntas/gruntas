@@ -65,7 +65,7 @@ pub struct Workspace {
     pub teammate_presences: HashMap<String, (String, crate::sync::Presence)>,
     /// The workspace key's generations wrapped to each person, by
     /// (generation, person) (`projects.rs`).
-    pub workspace_keys: HashMap<(u32, String), crate::projects::Wrap>,
+    pub workspace_keys: HashMap<(u32, String, String), crate::projects::Wrap>,
     /// Members' share requests, oldest first (`projects.rs`).
     pub share_requests: Vec<crate::projects::Request>,
 }
