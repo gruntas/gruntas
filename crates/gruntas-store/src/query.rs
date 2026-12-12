@@ -239,6 +239,9 @@ pub struct LedgerTurn {
 /// opencode's message data holds, as SQL reads them.
 const MESSAGE_TIME: &str = "CASE WHEN json_valid(m.raw_json) THEN COALESCE(CAST(ROUND((julianday(json_extract(m.raw_json, '$.timestamp')) - 2440587.5) * 86400000.0) AS INTEGER), CAST(json_extract(m.raw_json, '$.time.created') AS INTEGER)) END";
 
+/// A message whose foreign id is a UUIDv7, as SQL tells it.
+const UUID7: &str = "(length(m.foreign_id) = 36 AND substr(m.foreign_id, 15, 1) = '7')";
+
 /// The milliseconds a UUIDv7 holds (RFC 9562), as a native log event's id
 /// is one.
 fn uuid7_ms(id: &str) -> Option<i64> {
@@ -250,9 +253,11 @@ fn uuid7_ms(id: &str) -> Option<i64> {
 /// never before it ran) as the ledger counts it: a superset of the turns
 /// that ran since then, which the caller narrows by `started_ms`.
 pub fn ledger_turns(conn: &Connection, since_ms: i64) -> Result<Vec<LedgerTurn>, StoreError> {
-    // A turn's span is its first and last messages' times: two JSON
-    // reads a turn, whatever its length.
-    let end = |order: &str| format!("(SELECT {MESSAGE_TIME} FROM message m WHERE m.turn_id = t.id ORDER BY m.seq {order} LIMIT 1), (SELECT COALESCE(m.foreign_id, '') FROM message m WHERE m.turn_id = t.id ORDER BY m.seq {order} LIMIT 1)");
+    // A turn's span is its first and last messages that carry a time of
+    // their own, read in order from idx_message_turn_seq, stopping at the
+    // first that does.
+    let timed = format!("m.turn_id = t.id AND ({MESSAGE_TIME} > 0 OR {UUID7})");
+    let end = |order: &str| format!("(SELECT {MESSAGE_TIME} FROM message m WHERE {timed} ORDER BY m.seq {order} LIMIT 1), (SELECT COALESCE(m.foreign_id, '') FROM message m WHERE {timed} ORDER BY m.seq {order} LIMIT 1)");
     let sql = format!(
         "SELECT t.session_id, COALESCE(w.path, ''), COALESCE(w.common_dir, ''), t.time_created, t.time_updated, \
          COALESCE((SELECT m.provider {TURN_MODEL_FROM}), s.provider), COALESCE((SELECT m.model {TURN_MODEL_FROM}), s.model), \
@@ -778,13 +783,15 @@ mod project_tests {
 
         // A file from before the column: rebuilt by hand without it, as a
         // build before this one left it, then opened.
-        conn.execute_batch("ALTER TABLE worktree DROP COLUMN common_dir").unwrap();
+        conn.execute_batch("ALTER TABLE worktree DROP COLUMN common_dir; DROP INDEX idx_turn_updated; DROP INDEX idx_message_turn_seq").unwrap();
         drop(conn);
         let conn = open(&env).unwrap();
         let rows = worktrees(&conn).unwrap();
         let after = |p: &std::path::Path| rows.iter().find(|r| r.path == p.display().to_string()).unwrap().common_dir.clone();
         assert_eq!(after(&repo), want.display().to_string(), "filled from its path on open");
         assert_eq!(after(&wt), "", "a worktree gone before the upgrade has nothing to read it from");
+        let indexes: Vec<String> = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert!(["idx_turn_updated", "idx_message_turn_seq"].iter().all(|i| indexes.iter().any(|x| x == i)), "the ledger's indexes come with the column: {indexes:?}");
         drop(conn);
         drop(open(&env).unwrap());
         assert_eq!(check(&env).status, "pass");
@@ -798,6 +805,8 @@ mod project_tests {
         let messages = vec![
             message(0, "c1", Some(&claude("2026-12-11T23:50:00.000Z"))),
             message(0, "c2", Some(&claude("2026-12-11T23:58:30Z"))),
+            // Its last line carries no time: the last one that does ends it.
+            message(0, "c2b", Some(r#"{"type":"summary"}"#)),
             message(1, "c3", Some(&claude("2026-12-12T00:10:00.250Z"))),
             message(2, "c4", Some(r#"{"time":{"created":1765500000000}}"#)),
             // A native log event's id: UUIDv7, its first 48 bits the time.

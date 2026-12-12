@@ -268,20 +268,20 @@ fn ensure_schema(conn: &Connection, path: &Path) -> Result<(), StoreError> {
 /// `worktree.common_dir` gains it, each row's filled from its path, read
 /// from files only. A worktree whose path is gone keeps '' until
 /// `gruntas sessions rebuild` or its next import; a rebuild re-derives
-/// every row. The ledger's index on when turns were stored comes with it.
+/// every row. The ledger's indexes come with it (`ledger_indexes`).
 /// The directories are read before the write lock is taken; two opens
 /// racing, the one that takes it second finds the column there.
 fn add_common_dir(conn: &Connection) -> rusqlite::Result<()> {
     let has = |conn: &Connection| -> rusqlite::Result<bool> { conn.query_row("SELECT COUNT(*) FROM pragma_table_info('worktree') WHERE name = 'common_dir'", [], |r| r.get::<_, i64>(0)).map(|n| n > 0) };
     if has(conn)? {
-        return Ok(());
+        return ledger_indexes(conn);
     }
     let rows: Vec<(String, String)> = conn.prepare("SELECT id, path FROM worktree")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
     let found: Vec<(String, String)> = rows.into_iter().map(|(id, path)| (id, writer::common_dir_of(&path))).filter(|(_, c)| !c.is_empty()).collect();
     conn.execute_batch("BEGIN IMMEDIATE")?;
     let done = (|| {
         if !has(conn)? {
-            conn.execute_batch("ALTER TABLE worktree ADD COLUMN common_dir TEXT NOT NULL DEFAULT ''; CREATE INDEX IF NOT EXISTS idx_turn_updated ON turn(time_updated);")?;
+            conn.execute_batch("ALTER TABLE worktree ADD COLUMN common_dir TEXT NOT NULL DEFAULT ''")?;
             let mut st = conn.prepare("UPDATE worktree SET common_dir = ? WHERE id = ?")?;
             for (id, common) in &found {
                 st.execute(rusqlite::params![common, id])?;
@@ -292,7 +292,20 @@ fn add_common_dir(conn: &Connection) -> rusqlite::Result<()> {
     if done.is_err() {
         let _ = conn.execute_batch("ROLLBACK");
     }
-    done
+    done.and_then(|()| ledger_indexes(conn))
+}
+
+/// The ledger's indexes (projects D21), made where missing: the turns
+/// stored lately, and a turn's messages in order. Looked for first, so an
+/// open that finds them writes nothing.
+fn ledger_indexes(conn: &Connection) -> rusqlite::Result<()> {
+    for (name, on) in [("idx_turn_updated", "turn(time_updated)"), ("idx_message_turn_seq", "message(turn_id, seq)")] {
+        let there: i64 = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?", [name], |r| r.get(0))?;
+        if there == 0 {
+            conn.execute_batch(&format!("CREATE INDEX IF NOT EXISTS {name} ON {on}"))?;
+        }
+    }
+    Ok(())
 }
 
 /// The store's health, in the shape every doctor check reads as.

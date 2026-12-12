@@ -154,6 +154,8 @@ CREATE INDEX idx_turn_session ON turn(session_id);
 -- The ledger's window over the turns stored lately (projects D21); a file
 -- made before it gains it with worktree.common_dir.
 CREATE INDEX idx_turn_updated ON turn(time_updated);
+-- A turn's first and last messages, for when it ran (the ledger's).
+CREATE INDEX idx_message_turn_seq ON message(turn_id, seq);
 CREATE INDEX idx_session_parent ON session(parent_id);
 CREATE INDEX idx_binding_session ON session_binding(session_id);
 -- Covering for the per-turn model lookup pricing does on every listing:

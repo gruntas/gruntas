@@ -90,6 +90,9 @@ pub struct Publisher {
     /// The sessions on the board found ended at the last ledger write: one
     /// that ends since writes the ledger at once (D21).
     ended: BTreeSet<String>,
+    /// The generation the ledger was last tried under: a new one writes
+    /// it at once, a failure then waits for the ledger's next turn.
+    ledger_tried: Option<u32>,
 }
 
 /// What a ledger failure's code starts with: it waits for the ledger's
@@ -178,7 +181,7 @@ impl Publisher {
     /// A publisher whose signing key is in `home`'s keystore (gruntas's
     /// home, `~/.gruntas`).
     pub fn new(home: Option<PathBuf>) -> Publisher {
-        Publisher { home, signing: None, mine: None, head_owed: true, said: HashSet::new(), rest_until: None, log: Vec::new(), log_of: None, recorded: false, ledger: None, ledger_at: None, ended: BTreeSet::new() }
+        Publisher { home, signing: None, mine: None, head_owed: true, said: HashSet::new(), rest_until: None, log: Vec::new(), log_of: None, recorded: false, ledger: None, ledger_at: None, ended: BTreeSet::new(), ledger_tried: None }
     }
 
     /// The publisher writing this machine's ledger too, its days read from
@@ -271,7 +274,7 @@ impl Publisher {
         // The ledger at most every `ledger::EVERY`, and at once when a
         // session ended (D21).
         let ended: BTreeSet<String> = board.tasks.iter().filter(|t| t.status.state.is_terminal()).map(|t| t.id.clone()).collect();
-        let due = self.ledger_at.is_none_or(|at| now.saturating_duration_since(at) >= super::ledger::EVERY) || !ended.is_subset(&self.ended) || mine.ledger_generation != mine.generation;
+        let due = self.ledger_at.is_none_or(|at| now.saturating_duration_since(at) >= super::ledger::EVERY) || !ended.is_subset(&self.ended) || (mine.ledger_generation != mine.generation && self.ledger_tried != Some(mine.generation));
         let ledger = match &self.ledger {
             Some(source) if due => {
                 let today = source.today();
@@ -284,7 +287,7 @@ impl Publisher {
                     .map_err(|(code, message)| (format!("{LEDGER}{code}"), message));
                 match &written {
                     Err((code, _)) if code == &format!("{LEDGER}{}", wire::CONFLICT) => {}
-                    _ => (self.ledger_at, self.ended) = (Some(now), ended),
+                    _ => (self.ledger_at, self.ended, self.ledger_tried) = (Some(now), ended, Some(mine.generation)),
                 }
                 written
             }
@@ -558,6 +561,8 @@ impl Mine {
             let ids = &self.ids;
             match put(&mut self.stored, a, wire::Kind::Ledger, id, wire::Hint::None, |version, previous| seal_ledger(&record, version, previous, ids, &writer).map(|(_, s)| s)) {
                 Ok(()) => {
+                    // Written again, readable: no longer one to remove.
+                    self.ledger_unreadable.remove(&id);
                     self.ledger.insert(id, record);
                 }
                 Err(e) => {
