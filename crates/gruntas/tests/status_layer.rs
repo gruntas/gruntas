@@ -1373,7 +1373,7 @@ github.com/acme/site
     let (code, out, err) = run(&p, desk, &["status", "--format", "human"]);
     assert_eq!((code, out.as_str()), (0, everything.as_str()), "{err}");
     let (_, out, _) = run(&p, desk, &["status", "--json"]);
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&out).unwrap()["data"]["defaulted"], serde_json::Value::Null);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&out).unwrap()["data"].get("defaulted"), None, "{out}");
     // Another project named inside the repository is that one's, unheaded.
     let (code, out, err) = run_in(&p, desk, &["status", "site", "--format", "human"], &app);
     assert_eq!((code, out.as_str()), (0, format!("{site_tree}{said}").as_str()), "{err}");

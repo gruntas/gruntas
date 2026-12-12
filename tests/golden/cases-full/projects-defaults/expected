@@ -64,9 +64,9 @@ exit: 0
 
 $ gruntas project work --all --format human
 stderr:
-✗ `--all` is only a flag of `gruntas sessions`, `gruntas status`, `gruntas lists`, `gruntas project`, `gruntas project activity` and `gruntas help`.
-  Try: gruntas sessions
-  Code: bad_flag
+✗ `gruntas project` takes a project or --all, not both.
+  Every project: gruntas project --all.
+  Code: unexpected_argument
 exit: 1
 
 $ gruntas project activity --since yesterday --format human

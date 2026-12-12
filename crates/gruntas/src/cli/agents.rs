@@ -272,7 +272,11 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let assistant = if asked.is_none() { super::assistant::status_line(ctx) } else { None };
     let said = said(&machines, &notes);
     if ctx.format != Format::Human {
-        return super::sessions::emit_data(ctx, json!({"projects": tree, "unopened": unopened_json, "said": said, "assistant": assistant.map(|(_, v)| v), "joined": joined, "defaulted": defaulted.map(super::default_json)}), format!("{n} agents"));
+        let mut data = json!({"projects": tree, "unopened": unopened_json, "said": said, "assistant": assistant.map(|(_, v)| v), "joined": joined});
+        if let Some(k) = defaulted {
+            data["defaulted"] = super::default_json(k);
+        }
+        return super::sessions::emit_data(ctx, data, format!("{n} agents"));
     }
     let out = &mut *ctx.io.stdout;
     if let Some(k) = defaulted {

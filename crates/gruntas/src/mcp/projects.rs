@@ -39,7 +39,8 @@ fn projects(args: &Value, env: &dyn Fn(&str) -> String) -> Outcome {
     let a: ProjectsArgs = arguments(args, "gruntas_projects takes optionally a project, or all")?;
     // Without either, the calling session's project when it is in a
     // repository (D18).
-    let here = if a.all { None } else { super::caller_dir(env) };
+    let named = a.project.as_deref().is_some_and(|p| !p.trim().is_empty());
+    let here = if a.all || named { None } else { super::caller_dir(env) };
     let (text, data) = crate::cli::projects_tool(a.project.as_deref(), here.as_deref())?;
     Ok((super::lists::framed(&text, "gruntas projects"), data))
 }

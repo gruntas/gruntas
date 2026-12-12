@@ -155,7 +155,7 @@ pub(super) fn changes(args: &Value) -> Outcome {
     let env = |k: &str| std::env::var(k).unwrap_or_default();
     let asked = match a.project.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
         Some(p) => {
-            let known = crate::cli::named(&env, None, p, read.projects.values().cloned().collect())?;
+            let known = crate::cli::named(&env, crate::cli::store_lists().as_ref(), p, read.projects.values().cloned().collect())?;
             of_project(read.asked, &known, &read.projects)
         }
         None => read.asked,

@@ -936,8 +936,13 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
         words.starts_with(&["sessions", "sync"]),
     );
     // The views a repository defaults to its project (projects D18):
-    // `project` alone or with a project, not one of its verbs.
-    let project_view = matches!(words.as_slice(), ["status" | "agents" | "lists", ..] | ["project"] | ["project", "activity", ..]);
+    // `project` alone or with a project (which then refuses --all beside
+    // it, saying so), not one of its verbs but `activity`.
+    let project_view = match words.as_slice() {
+        ["status" | "agents" | "lists", ..] | ["project"] | ["project", "activity", ..] => true,
+        ["project", w, ..] => catalog::catalog("").find(&["project".to_string(), w.to_string()]).is_none(),
+        _ => false,
+    };
     let owners = [
         ("dry-run", DRY_RUN_OWNERS, import || (cfg!(feature = "harness") && words.first() == Some(&"setup"))),
         ("file", "`gruntas verify`", words.first() == Some(&"verify")),

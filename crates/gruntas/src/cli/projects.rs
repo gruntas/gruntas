@@ -347,8 +347,11 @@ pub(super) fn activity(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if let Some(h) = head {
         let _ = writeln!(out, "{}", gruntas_client::lists::clean(&h));
     }
-    // The next `since` is the agents'; a person asks again with --since.
-    for line in text.lines().filter(|l| !l.starts_with("since: ")) {
+    // The next `since`, the last line, is the agents'; a person asks
+    // again with --since.
+    let mut lines: Vec<&str> = text.lines().collect();
+    lines.pop();
+    for line in lines {
         let _ = writeln!(out, "{line}");
     }
     Ok(())
