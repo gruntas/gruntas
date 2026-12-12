@@ -18,8 +18,8 @@
 //! }
 //! ```
 //!
-//! Every field may be absent, and a field this build does not know is kept
-//! as it was on every write: the binaries beside the record may be newer or
+//! Every field may be absent, at every level, and a field this build does
+//! not know, at every level, is kept as it was on every write: the binaries beside the record may be newer or
 //! older than whichever gruntas writes it next. A `path` is a file name in
 //! the record's own directory, never a path, and is refused otherwise.
 
@@ -74,16 +74,20 @@ fn is_zero(n: &u32) -> bool {
 }
 
 /// Who installed the binaries (D12).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Receipt {
     pub by: Installer,
     /// The version they installed.
     pub version: String,
     /// When, RFC 3339.
     pub at: String,
+    /// What a newer gruntas wrote here that this one does not know.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Installer {
     /// scripts/install.sh.
@@ -95,25 +99,30 @@ pub enum Installer {
     /// A release binary found with no receipt in `~/.local/bin` or `~/bin`,
     /// adopted once (R-AUP-2).
     Adopted,
-    /// One a newer gruntas names.
+    /// One a newer gruntas names, or none named.
+    #[default]
     #[serde(other)]
     Other,
 }
 
 /// One version's binaries (and plugin bundles) kept beside the live ones.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Binaries {
     pub version: String,
     /// `gruntas` and `gruntas-mcp`.
-    #[serde(default)]
     pub files: Vec<Kept>,
     /// The plugin bundles' archive, when the release carries one (R-AUP-16).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugins: Option<Kept>,
+    /// What a newer gruntas wrote here that this one does not know.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
 }
 
 /// A file kept beside the live binaries.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Kept {
     /// The live name it stands for: `gruntas`, `gruntas-mcp`.
     pub name: String,
@@ -122,11 +131,14 @@ pub struct Kept {
     /// Its SHA-256, lower-case hex: what it is checked against before it
     /// is run or swapped in.
     pub sha256: String,
+    /// What a newer gruntas wrote here that this one does not know.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
 }
 
 /// A version's first start, while it is watched (R-AUP-12).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct Trial {
     pub version: String,
     /// The gruntas home of the daemon on trial.
@@ -140,26 +152,35 @@ pub struct Trial {
     /// stop`, a handover, a signal), RFC 3339: such an exit is no failure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deliberate_exit: Option<String>,
+    /// What a newer gruntas wrote here that this one does not know.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
 }
 
 /// Why auto-upgrade stopped on this machine.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Halt {
     pub kind: HaltKind,
     /// In words, for `gruntas machines` and the notice.
     pub reason: String,
     /// RFC 3339.
     pub at: String,
+    /// What a newer gruntas wrote here that this one does not know.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum HaltKind {
     /// Two failed trials in a row (R-AUP-14): `gruntas upgrade` resumes it.
     Paused,
     /// A release this binary cannot verify (R-AUP-7).
     Blocked,
-    /// One a newer gruntas names: held as a halt all the same.
+    /// One a newer gruntas names, or none named: held as a halt all the
+    /// same.
+    #[default]
     #[serde(other)]
     Other,
 }
@@ -295,15 +316,15 @@ mod tests {
     }
 
     fn sample() -> BinaryState {
-        let kept = |name: &str, path: &str| Kept { name: name.into(), path: path.into(), sha256: "ab".repeat(32) };
+        let kept = |name: &str, path: &str| Kept { name: name.into(), path: path.into(), sha256: "ab".repeat(32), ..Kept::default() };
         BinaryState {
-            receipt: Some(Receipt { by: Installer::Installer, version: "2026.12.11".into(), at: "2026-12-11T09:00:00Z".into() }),
-            staged: Some(Binaries { version: "2026.12.12".into(), files: vec![kept("gruntas", ".gruntas.staged-1"), kept("gruntas-mcp", ".gruntas-mcp.staged-1")], plugins: Some(kept("plugins", ".gruntas-plugins.staged-1")) }),
-            confirmed: Some(Binaries { version: "2026.12.11".into(), files: vec![kept("gruntas", ".gruntas.confirmed")], plugins: None }),
-            trial: Some(Trial { version: "2026.12.12".into(), home: "/home/me/.gruntas".into(), started_at: "2026-12-12T03:10:00Z".into(), watcher: Some(42), deliberate_exit: None }),
+            receipt: Some(Receipt { by: Installer::Installer, version: "2026.12.11".into(), at: "2026-12-11T09:00:00Z".into(), ..Receipt::default() }),
+            staged: Some(Binaries { version: "2026.12.12".into(), files: vec![kept("gruntas", ".gruntas.staged-1"), kept("gruntas-mcp", ".gruntas-mcp.staged-1")], plugins: Some(kept("plugins", ".gruntas-plugins.staged-1")), ..Binaries::default() }),
+            confirmed: Some(Binaries { version: "2026.12.11".into(), files: vec![kept("gruntas", ".gruntas.confirmed")], plugins: None, ..Binaries::default() }),
+            trial: Some(Trial { version: "2026.12.12".into(), home: "/home/me/.gruntas".into(), started_at: "2026-12-12T03:10:00Z".into(), watcher: Some(42), deliberate_exit: None, ..Trial::default() }),
             skipped: vec!["2026.12.10".into()],
             failures: 1,
-            halt: Some(Halt { kind: HaltKind::Blocked, reason: "the signature does not verify".into(), at: "2026-12-12T03:00:00Z".into() }),
+            halt: Some(Halt { kind: HaltKind::Blocked, reason: "the signature does not verify".into(), at: "2026-12-12T03:00:00Z".into(), ..Halt::default() }),
             rest: Map::new(),
         }
     }
@@ -329,7 +350,7 @@ mod tests {
     #[test]
     fn r_aup_20_a_newer_gruntas_fields_are_kept_and_its_names_read() {
         let dir = scratch("newer");
-        std::fs::write(dir.join(FILE), json!({"failures": 2, "canary": {"x": 1}, "receipt": {"by": "brew", "version": "1.2.3", "at": "t"}, "halt": {"kind": "frozen", "reason": "r", "at": "t"}}).to_string()).unwrap();
+        std::fs::write(dir.join(FILE), json!({"failures": 2, "canary": {"x": 1}, "receipt": {"by": "brew", "version": "1.2.3", "at": "t"}, "halt": {"kind": "frozen", "reason": "r", "at": "t"}, "staged": {"version": "1.2.4", "signer": "s", "files": [{"name": "gruntas", "path": ".g", "sha256": "ab", "mode": 493}]}, "trial": {"version": "1.2.4"}}).to_string()).unwrap();
         let s = read(&dir).unwrap();
         assert_eq!((s.failures, s.receipt.as_ref().unwrap().by, s.halt.as_ref().unwrap().kind), (2, Installer::Other, HaltKind::Other));
         modify(&dir, |s| {
@@ -340,6 +361,8 @@ mod tests {
         let on_disk: Value = serde_json::from_slice(&std::fs::read(dir.join(FILE)).unwrap()).unwrap();
         assert_eq!(on_disk["canary"], json!({"x": 1}), "a field this build does not know survives its write");
         assert!(on_disk.get("failures").is_none());
+        assert_eq!((&on_disk["staged"]["signer"], &on_disk["staged"]["files"][0]["mode"]), (&json!("s"), &json!(493)), "nor does one inside a part it knows");
+        assert_eq!(on_disk["trial"]["version"], "1.2.4", "a part missing what it would hold still reads");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -121,6 +121,12 @@ pub const VERSION: &str = match option_env!("GRUNTAS_VERSION") {
     None => "dev",
 };
 
+/// The version this binary runs as: `VERSION`, or in a debug build the one
+/// a fixture release stamped into it (auto-upgrade's R-AUP-21).
+pub fn running_version() -> String {
+    gruntas_api::autoupgrade::seams::own_version(VERSION)
+}
+
 /// Everything one invocation reads and writes.
 pub struct Io<'a> {
     pub stdout: &'a mut dyn Write,
@@ -264,7 +270,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     if f.version {
         // The stamped version; in a debug build, the one a fixture release
         // wrote into this binary instead (auto-upgrade's R-AUP-21).
-        let _ = writeln!(io.stdout, "{}", gruntas_api::autoupgrade::seams::own_version(VERSION));
+        let _ = writeln!(io.stdout, "{}", running_version());
         return exit::OK;
     }
     // A home gruntas cannot use — a GRUNTAS_HOME that is not absolute, a

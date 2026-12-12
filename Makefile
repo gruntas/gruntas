@@ -2,7 +2,7 @@
 # A checkout and a release should not disagree about what version this is.
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' || echo dev)
 
-.PHONY: build test test-build test-run test-doc lint lint-lean lint-sessions lint-harness check check-build check-run quick-check signoff install dev mock clean dist release-check golden golden-build golden-device golden-full golden-run golden-update bin/devregistry schema codex-schema codex-schema-update lean-deps core-wasm wasm-test wasm-pkg wasm-check wasm-typings keys-test keys-e2e keys-unit ring-test ring-typecheck name-sweep bench pi-test pi-bundle
+.PHONY: build test test-build test-run test-doc lint lint-lean lint-sessions lint-harness check check-build check-run quick-check signoff install dev mock clean dist release-check golden golden-build golden-device golden-full golden-run golden-update bin/devregistry schema codex-schema codex-schema-update lean-deps core-wasm wasm-test wasm-pkg wasm-check wasm-typings keys-test keys-e2e keys-unit ring-test ring-typecheck name-sweep bench pi-test pi-bundle seams-release-test
 
 build: ## Build target/release/gruntas (the full build) and gruntas-mcp
 	GRUNTAS_VERSION=$(VERSION) cargo build --release -p gruntas --features harness
@@ -63,9 +63,16 @@ check: ## Everything CI runs
 	$(MAKE) -j$(CHECK_JOBS) $(OUTPUT_SYNC) check-build
 	$(MAKE) check-run
 
-check-build: lint lean-deps core-wasm name-sweep test-build test-doc golden-build pi-test keys-unit ring-test
+check-build: lint lean-deps core-wasm name-sweep test-build test-doc golden-build pi-test keys-unit ring-test seams-release-test
 
 check-run: golden-run test-run
+
+# R-AUP-21: auto-upgrade's test seams in a build like a release's, with no
+# debug assertions, where the environment must choose none of them. The
+# quick profile is the release one without its LTO, in a target directory
+# of its own so it undoes no other build.
+seams-release-test: ## Auto-upgrade's seam tests in a build without debug assertions
+	CARGO_TARGET_DIR=$(CURDIR)/target/seams-release cargo test --profile quick -p gruntas-api --lib autoupgrade::seams
 
 # The edit loop, not a gate: the harness build's lint, then the tests of the
 # crates this branch changed and of the crates that depend on them

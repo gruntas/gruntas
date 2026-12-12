@@ -332,8 +332,9 @@ fn r_aup_17_auto_upgrade_is_optional_lenient_and_skipped_when_empty() {
     }
     let older: Older = serde_json::from_value(wire).unwrap();
     assert_eq!((older.device, older.version), (me.to_string(), "0.31.0".to_string()));
-    let long = Announcement { auto_upgrade: Some(AutoUpgrade { reason: Some("x".repeat(presence::MAX_UPGRADE_REASON + 1)), ..AutoUpgrade::default() }), ..record(&me) };
-    assert!(long.check().unwrap_err().contains("auto-upgrade reason"));
+    // A longer reason than this build trims to, a newer peer's, still opens.
+    json["autoUpgrade"] = serde_json::json!({"state": "paused", "reason": "x".repeat(presence::MAX_UPGRADE_REASON + 1)});
+    assert_eq!(opened(&json).auto_upgrade.and_then(|u| u.reason).map(|r| r.len()), Some(presence::MAX_UPGRADE_REASON + 1));
 }
 
 /// Slice 02 (R-ALLOC-1, D7): SSH and HTTPS forms of one repository's

@@ -132,8 +132,10 @@ pub struct Announcement {
 #[serde(rename_all = "camelCase")]
 pub struct AutoUpgrade {
     pub state: UpgradeState,
-    /// Why it is blocked (the error) or unsupported, in words, at most
-    /// `MAX_UPGRADE_REASON` bytes.
+    /// Why it is blocked (the error) or unsupported, in words. The host
+    /// trims it to `MAX_UPGRADE_REASON` bytes before it seals; a longer one
+    /// opened (a newer peer's) is read all the same, the record's own size
+    /// bound holding it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// The release staged beside its binaries, waiting for a restart.
@@ -514,9 +516,6 @@ impl Announcement {
         }
         if self.repositories.len() > MAX_REPOSITORIES {
             return Err(format!("the announcement lists more than {MAX_REPOSITORIES} repositories"));
-        }
-        if self.auto_upgrade.as_ref().and_then(|u| u.reason.as_ref()).is_some_and(|r| r.len() > MAX_UPGRADE_REASON) {
-            return Err(format!("the announcement's auto-upgrade reason is longer than {MAX_UPGRADE_REASON} bytes"));
         }
         if self.capacity.is_some_and(|c| !c.load_1m.is_finite() || c.load_1m < 0.0) {
             return Err("the announcement's load is not a number of zero or more".into());

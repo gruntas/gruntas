@@ -313,10 +313,6 @@ mod tests {
         assert_eq!(s.verifier.verify("2026.12.12", b"", b""), Err("production".into()));
         assert_eq!(s.clock.now(), "2026-01-01T00:00:00Z".parse::<Timestamp>().unwrap());
         assert_eq!(s.version, "2026.12.11");
-        // And the variables are not read at all where the build is not a
-        // debug one: `injected` is this build's rule.
-        let s = injected(production(), &every_seam_var(&dir));
-        assert_eq!(s.source.releases().is_ok(), cfg!(debug_assertions));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -336,6 +332,20 @@ mod tests {
         assert_eq!(s.clock.now(), "2026-12-14T00:00:00Z".parse::<Timestamp>().unwrap(), "read at every call");
         let refuse = |k: &str| if k == VERIFIER_VAR { "refuse".into() } else { String::new() };
         assert!(overridden(production(), &refuse, true).verifier.verify("2026.12.12", b"", b"").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Built both ways: `make seams-release-test` runs it in a build
+    /// without debug assertions, where every seam stays the production one
+    /// and the stamp is not read.
+    #[test]
+    fn r_aup_21_this_build_takes_seams_from_the_environment_only_when_it_is_a_debug_one() {
+        let dir = scratch("either");
+        let s = injected(production(), &every_seam_var(&dir));
+        assert_eq!(s.source.releases().is_ok(), cfg!(debug_assertions), "the release source");
+        assert_eq!(s.verifier.verify("2026.12.12", b"", b"").is_ok(), cfg!(debug_assertions), "the verifier");
+        assert_eq!(s.clock.now() != "2026-01-01T00:00:00Z".parse::<Timestamp>().unwrap(), cfg!(debug_assertions), "the clock");
+        assert_eq!(s.version, "2026.12.11");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

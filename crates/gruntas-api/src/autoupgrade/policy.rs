@@ -4,17 +4,44 @@
 //! (R-AUP-9). Each takes the time and the time zone it judges by, so a test
 //! pins both.
 
-use super::release::{version_less, Release};
+use super::release::{is_release, version_less, Release};
 use super::state::{BinaryState, HaltKind};
 use super::{Mode, Window};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
+use std::path::Path;
 
 /// How old a release must be before `on` takes it (D4).
 pub const SOAK: SignedDuration = SignedDuration::from_hours(24);
 /// How many windows may end with a restart pending before the next idle
 /// moment takes it, at any hour (D7).
 pub const MISSED_WINDOWS: u32 = 3;
+
+/// Whether auto-upgrade may run for the binary at `exe` that says it is
+/// `version`, as far as the binary and its surroundings decide (R-AUP-1),
+/// or why not: a release build; a path with no `node_modules` in it (an
+/// npm install's, which npm upgrades); Linux or macOS; and neither CI,
+/// GITHUB_ACTIONS nor GRUNTAS_NO_UPDATE_CHECK saying not to, read as the
+/// daily notice reads them. The receipt (R-AUP-2) and the mode are judged
+/// apart (`may_stage`), each time, since both change while a daemon runs.
+pub fn supported(version: &str, exe: &Path, env: &dyn Fn(&str) -> String) -> Result<(), String> {
+    if !is_release(version) {
+        return Err(format!("{version} is not a release build"));
+    }
+    if exe.components().any(|c| c.as_os_str() == "node_modules") {
+        return Err(format!("{} is an npm install, which npm upgrades", exe.display()));
+    }
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return Err(format!("auto-upgrade runs on Linux and macOS, not {}", std::env::consts::OS));
+    }
+    if crate::truthy(&env("CI")) || !env("GITHUB_ACTIONS").is_empty() {
+        return Err("this is a CI run".into());
+    }
+    if crate::truthy(&env("GRUNTAS_NO_UPDATE_CHECK")) {
+        return Err("GRUNTAS_NO_UPDATE_CHECK is set".into());
+    }
+    Ok(())
+}
 
 /// Whether release `r` may be staged on a machine running `installed`
 /// (R-AUP-5): it is newer; it is no draft or pre-release; it is not among
@@ -82,9 +109,10 @@ pub fn inside_window(w: Window, now: Timestamp, tz: &TimeZone) -> bool {
 /// How many windows have ended after `since` and by `now`, by the wall
 /// clock in `tz`, whatever the machine did meanwhile (busy, asleep, off):
 /// each local day has one window end. An end the clock skips (spring
-/// forward) falls at the first moment after the gap, so a window daylight
-/// saving shortens counts as it falls; an end the clock repeats (fall back)
-/// counts once, at its first. A clock that went back counts none.
+/// forward) falls as far past the gap as it was into it, so 02:30 on a day
+/// 02:00 jumps to 03:00 ends at 03:30, and still counts; an end the clock
+/// repeats (fall back) counts once, at its first. A clock that went back
+/// counts none. Days are counted for at most ten years.
 pub fn windows_missed(w: Window, since: Timestamp, now: Timestamp, tz: &TimeZone) -> u32 {
     if now <= since {
         return 0;
@@ -93,8 +121,8 @@ pub fn windows_missed(w: Window, since: Timestamp, now: Timestamp, tz: &TimeZone
     let (first, last) = (since.to_zoned(tz.clone()).date(), now.to_zoned(tz.clone()).date());
     let mut missed = 0u32;
     let mut day = first;
-    // A clock moved years ahead counts every day once; a decade is more
-    // than any decision needs.
+    // A clock moved years ahead would walk every day since; ten years is
+    // more than any decision needs, which stops at `MISSED_WINDOWS`.
     for _ in 0..3660 {
         if day > last {
             break;
@@ -116,6 +144,21 @@ pub fn windows_missed(w: Window, since: Timestamp, now: Timestamp, tz: &TimeZone
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn r_aup_1_only_a_release_build_outside_npm_and_ci_upgrades_itself() {
+        let quiet = |_: &str| String::new();
+        let exe = Path::new("/home/u/.local/bin/gruntas");
+        assert_eq!(supported("1.4.0", exe, &quiet), Ok(()));
+        assert!(supported("1.4.0-dev", exe, &quiet).unwrap_err().contains("not a release"));
+        assert!(supported("1.4.0", Path::new("/home/u/app/node_modules/gruntas/bin/gruntas"), &quiet).unwrap_err().contains("npm"));
+        for (var, value) in [("CI", "true"), ("GITHUB_ACTIONS", "true"), ("GRUNTAS_NO_UPDATE_CHECK", "1")] {
+            let env = |k: &str| if k == var { value.to_string() } else { String::new() };
+            assert!(supported("1.4.0", exe, &env).is_err(), "{var}={value} was taken");
+        }
+        let off = |k: &str| if k == "CI" { "false".to_string() } else { String::new() };
+        assert_eq!(supported("1.4.0", exe, &off), Ok(()));
+    }
     use crate::autoupgrade::state::{Halt, Receipt, Installer};
 
     fn ts(s: &str) -> Timestamp {
@@ -176,12 +219,12 @@ mod tests {
     fn r_aup_1_staging_needs_a_receipt_and_no_pause_or_block() {
         let mut s = BinaryState::default();
         assert_eq!(may_stage(&s, Mode::On), Err(Held::NoReceipt));
-        s.receipt = Some(Receipt { by: Installer::Adopted, version: "2026.12.1".into(), at: "t".into() });
+        s.receipt = Some(Receipt { by: Installer::Adopted, version: "2026.12.1".into(), at: "t".into(), ..Receipt::default() });
         assert_eq!(may_stage(&s, Mode::On), Ok(()));
         assert_eq!(may_stage(&s, Mode::Off), Err(Held::Off));
-        s.halt = Some(Halt { kind: HaltKind::Paused, reason: "two failed trials".into(), at: "t".into() });
+        s.halt = Some(Halt { kind: HaltKind::Paused, reason: "two failed trials".into(), at: "t".into(), ..Halt::default() });
         assert_eq!(may_stage(&s, Mode::Asap), Err(Held::Paused("two failed trials".into())));
-        s.halt = Some(Halt { kind: HaltKind::Blocked, reason: "unverified".into(), at: "t".into() });
+        s.halt = Some(Halt { kind: HaltKind::Blocked, reason: "unverified".into(), at: "t".into(), ..Halt::default() });
         assert_eq!(may_stage(&s, Mode::On), Err(Held::Blocked("unverified".into())));
     }
 

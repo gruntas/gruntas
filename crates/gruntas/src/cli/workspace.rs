@@ -523,8 +523,10 @@ pub(super) fn effective_global(ctx: &Ctx, key: &str) -> Result<(String, String),
     if key == autoupgrade::MODE_KEY || key == autoupgrade::WINDOW_KEY {
         // Global only, as the daemon reads them: no repository or
         // environment layer names either, and a value that does not read
-        // is said, never shown as the default.
-        let settings = autoupgrade::Settings::read(&config).map_err(|e| fail("bad_config", format!("{}: {e}, so this machine does not upgrade itself", config::global_text())))?;
+        // is said, never shown as the default. Only the key asked is read:
+        // the other one unreadable is not this one's error.
+        let only: serde_json::Map<String, serde_json::Value> = raw.get(key).map(|v| (key.to_string(), v.clone())).into_iter().collect();
+        let settings = autoupgrade::Settings::read(&serde_json::Value::Object(only)).map_err(|e| fail("bad_config", format!("{}: {e}, so this machine does not upgrade itself", config::global_text())))?;
         let value = if key == autoupgrade::MODE_KEY { settings.mode.name().to_string() } else { settings.window.to_string() };
         let source = if raw.get(key).is_some_and(|v| !v.is_null()) { "global" } else { "default" };
         return Ok((value, source.into()));

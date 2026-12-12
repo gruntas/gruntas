@@ -1,34 +1,44 @@
 //! The daemon's hook points for auto-upgrade (the contract is
 //! `gruntas_api::autoupgrade`). Each is called where its work belongs, and
-//! each does nothing yet: a daemon without `server::Options::upgrade` (a
-//! test's, a source build's) never calls them, and with it they decide
-//! nothing and change nothing until their tickets fill them.
+//! each does nothing yet. `gruntas host serve` hands them `Options` in every
+//! build, a source build's and a test's included; a daemon a test runs in
+//! process, with no `server::Options::upgrade`, calls none of them. So each
+//! hook acts only where `Options::supported` is `Ok` (R-AUP-1), and reads
+//! the time from `Options::seams`, which a debug build's test may have moved.
 //!
 //! - `Tracker::decide` (AU05): asked by the sweep every second with what
 //!   upgrade-idle counts (`Quiet`); a `Restart` ends the daemon at once,
 //!   taking no new turn (R-AUP-8, R-AUP-9).
-//! - `restart` (AU06): run once the daemon is down, with how it ended
-//!   (`Ending`): the swap, and the daemon back on the new binary by its
-//!   mode (`RunMode`, R-AUP-10, R-AUP-11).
+//! - `restart` (AU06): run by `gruntas host serve` once the daemon is down
+//!   and its bridges have let go, with how it ended (`Ending`): the swap,
+//!   and the daemon back on the new binary by its mode (`RunMode`,
+//!   R-AUP-10, R-AUP-11); a code it answers is the process's exit code.
 //! - `begin_trial` (AU07): called as the daemon process starts, before it
 //!   binds its socket: a version's first start is watched (R-AUP-12).
 //! - `mark_deliberate_exit` (AU07): called on every way out of the serve
 //!   loop, an idle exit, `server stop`, a handover, a signal and a restart,
 //!   so the watcher takes none of them for a failure (R-AUP-12).
 
+use gruntas_api::autoupgrade::seams::Seams;
 use std::path::PathBuf;
 use std::time::Instant;
 
-/// What the daemon's auto-upgrade hooks are handed.
-#[derive(Debug, Clone)]
+/// What the daemon's auto-upgrade hooks, and the checker, are handed.
+#[derive(Clone)]
 pub struct Options {
     /// The daemon's own binary, captured once as it started and never
-    /// resolved again after a swap (R-AUP-11).
+    /// resolved again after a swap (R-AUP-11). Its directory holds the
+    /// binary-state record.
     pub exe: PathBuf,
     /// Its gruntas home: the per-home record (`autoupgrade::home`).
     pub home: PathBuf,
-    /// The running version (`autoupgrade::seams::own_version`).
-    pub version: String,
+    /// The release source, the verifier, the clock and the running version
+    /// (`seams.version`), a debug build's test stand-ins included.
+    pub seams: Seams,
+    /// Whether auto-upgrade may run here at all, or why not
+    /// (`autoupgrade::policy::supported`, R-AUP-1), judged once at start.
+    /// The settings, the receipt and a pause are read again each time.
+    pub supported: Result<(), String>,
 }
 
 /// How a daemon runs, which decides how it comes back after a restart
@@ -118,21 +128,23 @@ pub struct Tracker {}
 
 impl Tracker {
     /// AU05 fills this: whether to restart now, from `quiet` at `now`
-    /// (10 unbroken minutes of it), the staged release, the window and
-    /// the windows missed since the restart has been pending. None until
-    /// then.
+    /// (10 unbroken minutes of it, by `opts.seams.clock` where a test moves
+    /// time), the staged release, the window and the windows missed since
+    /// the restart has been pending. None until then.
     pub fn decide(&mut self, opts: &Options, quiet: Quiet, now: Instant) -> Option<Restart> {
         let _ = (opts, quiet, now);
         None
     }
 }
 
-/// AU06 fills this: once the daemon is down, its runtime gone, how it
-/// `ended`: the staged binaries swapped in (on a restart, and on an
-/// on-demand daemon's idle exit), then the daemon back on them by `mode`.
-pub fn restart(opts: &Options, mode: RunMode, ended: &Ending) -> Result<(), String> {
+/// AU06 fills this: once the daemon is down, its runtime gone and its
+/// bridges' leases given back, how it `ended`: the staged binaries swapped
+/// in (on a restart, and on an on-demand daemon's idle exit), then the
+/// daemon back on them by `mode`. A code answered is the one the process
+/// exits with (a service's dedicated restart code); none exits as before.
+pub fn restart(opts: &Options, mode: RunMode, ended: &Ending) -> Result<Option<i32>, String> {
     let _ = (opts, mode, ended);
-    Ok(())
+    Ok(None)
 }
 
 /// AU07 fills this: as the daemon process starts, a version's first start

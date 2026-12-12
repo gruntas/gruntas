@@ -15,8 +15,9 @@
 use super::{agent, RELEASES_API, RELEASE_DOWNLOAD};
 use gruntas_api::autoupgrade::release::Release;
 use gruntas_api::autoupgrade::seams::{self, Clock, ReleaseSource, Seams, SystemClock, Verifier};
+use gruntas_harness::daemon::upgrade::Options;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -77,25 +78,16 @@ pub(crate) fn stage(seams: &Seams, dir: &Path, release: &Release) -> Result<Stri
     Err(format!("staging {} is not built yet", release.version))
 }
 
-/// What the checker is handed by `gruntas host serve`.
-#[allow(dead_code)] // AU04 reads them.
-pub(crate) struct Checker {
-    pub seams: Seams,
-    /// The daemon's gruntas home: its `cache/update-check.json` holds the
-    /// last check and since when a restart is pending.
-    pub home: PathBuf,
-    /// The live binaries' directory, from the daemon's own path as it
-    /// started (R-AUP-11).
-    pub dir: PathBuf,
-}
-
 /// AU04 fills this: the check-and-stage supervisor, a thread of its own
 /// beside the daemon's (whose loop is single-threaded and is never held up
 /// by it). It checks the releases when the daemon starts and whenever the
 /// last check is 6 hours old (R-AUP-4), reads the settings again each time
-/// (R-AUP-3), and stages the newest eligible release (`policy`, `stage`).
-/// None while it starts no thread, as now.
-pub(crate) fn spawn_checker(checker: Checker) -> Option<std::thread::JoinHandle<()>> {
-    let _ = checker;
+/// (R-AUP-3), and stages the newest eligible release (`policy`, `stage`),
+/// only where `opts.supported` is `Ok`. It is handed the daemon's hook
+/// options: its binary's path (whose directory holds the live binaries),
+/// its home, the seams, and whether auto-upgrade is supported here. None
+/// while it starts no thread, as now.
+pub(crate) fn spawn_checker(opts: Options) -> Option<std::thread::JoinHandle<()>> {
+    let _ = opts;
     None
 }

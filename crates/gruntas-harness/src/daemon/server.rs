@@ -163,7 +163,13 @@ type MakeHost = dyn Fn(&Path, bool) -> Result<HostConfig, EngineError> + Send + 
 /// Serves until idle or told to stop (SIGTERM, SIGINT), on a runtime of its
 /// own.
 pub fn run(opts: Options, factory: Factory) -> Result<(), String> {
-    let upgrade = opts.upgrade.clone().map(|u| (u, super::upgrade::RunMode::of(opts.mode.as_deref())));
+    run_to_end(opts, factory).map(drop)
+}
+
+/// `run`, answering how it ended, for auto-upgrade's restart step
+/// (`upgrade::restart`), which `gruntas host serve` runs once the rest of
+/// the process has wound down.
+pub fn run_to_end(opts: Options, factory: Factory) -> Result<super::upgrade::Ending, String> {
     if let Some(addr) = opts.websocket
         && !addr.ip().is_loopback()
     {
@@ -185,14 +191,7 @@ pub fn run(opts: Options, factory: Factory) -> Result<(), String> {
     if let Some(h) = handover {
         h.start();
     }
-    // Auto-upgrade's restart step, once nothing is left of the daemon
-    // (AU06): it does nothing yet.
-    if let Some((u, mode)) = upgrade
-        && let Err(e) = super::upgrade::restart(&u, mode, &ended)
-    {
-        eprintln!("the restart onto the new release failed: {e}");
-    }
-    Ok(())
+    Ok(ended)
 }
 
 /// How long a daemon that handed over waits for the service it started
@@ -1661,9 +1660,6 @@ impl State {
         }
     }
 
-    /// Why it exits now, when it does: asked to stop, or told to hand over
-    /// and no turn runs — an open client then reconnects to the service's
-    /// daemon, as after a forced `stop`.
     /// Auto-upgrade's restart decision (`upgrade::Tracker::decide`), asked
     /// at every sweep with what upgrade-idle counts now. A restart decided
     /// wakes the serve loop, which takes no new turn from then and exits.
@@ -1682,17 +1678,24 @@ impl State {
         if let Some(r) = self.upgrade.decide(opts, quiet, Instant::now()) {
             eprintln!("upgrade-idle: restarting onto {}", r.version);
             self.restart = Some(r);
+            // No turn starts from here: a prompt that arrives before the
+            // serve loop wakes is refused as on any way out (R-AUP-8).
+            self.stopping = true;
             self.wake.notify_one();
         }
     }
 
+    /// Why it exits now, when it does: restarting onto a staged release,
+    /// asked to stop, or told to hand over and no turn runs — an open
+    /// client then reconnects to the service's daemon, as after a forced
+    /// `stop`.
     fn ending(&self) -> Option<&'static str> {
-        if self.stopping {
+        if self.restart.is_some() {
+            Some("upgrade-idle: restarting onto the staged release")
+        } else if self.stopping {
             Some("asked to stop: exiting")
         } else if self.handover.is_some() && self.working == 0 {
             Some("no turn running: handing over to the service")
-        } else if self.restart.is_some() {
-            Some("upgrade-idle: restarting onto the staged release")
         } else {
             None
         }
