@@ -135,6 +135,8 @@ pub(super) fn invite(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         let _ = stderr.flush();
     }, &Timing::default(), now())
     .map_err(refusal)?;
+    #[cfg(all(feature = "harness", unix))]
+    super::project_share::welcome(ctx, &h.me(&name), &h.workspace);
     let summary = format!("{called} is on {}'s people list.", h.workspace_name);
     if ctx.format == Format::Human {
         let _ = writeln!(ctx.io.stdout, "{summary}");

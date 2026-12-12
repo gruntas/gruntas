@@ -14,7 +14,7 @@ use gruntas_client::project::{self, Resolution};
 use gruntas_harness::sync::project_share::{self as share, Prefs, Shared, Target, Workspace};
 use serde_json::json;
 
-fn device_key(ctx: &Ctx) -> Result<DeviceKey, Error> {
+pub(super) fn device_key(ctx: &Ctx) -> Result<DeviceKey, Error> {
     keystore(ctx)?.device().map_err(|e| fail("keys_unreadable", e))?.ok_or_else(|| fail("not_set_up", "this machine has no sync keys — run `gruntas` to set sync up"))
 }
 
@@ -39,6 +39,15 @@ fn target(p: Option<&str>) -> Result<Target, Error> {
         Resolution::Local(_) => Err(fail("local_project", "a repo with no remote stays on this machine and can't be shared — add an origin first: git remote add origin <url>")),
         Resolution::Unresolved(_) => Err(fail("unresolved", "This repo has several remotes and none is origin — pick one: gruntas project remote <name>")),
         Resolution::NotARepo => Err(fail("not_a_repo", "not in a git repository — run this in the project's repo, or name it: gruntas project share github.com/acme/app")),
+    }
+}
+
+/// After an admin's invite: the workspace key wrapped to the newcomer, when
+/// this machine holds it, so they read the shared projects at once.
+pub(super) fn welcome(ctx: &Ctx, me: &gruntas_harness::sync::people::Me, ws: &str) {
+    let Ok(dk) = device_key(ctx) else { return };
+    if let Ok(w) = share::read(me, &dk, ws) {
+        let _ = share::wrap_missing(me, &w);
     }
 }
 

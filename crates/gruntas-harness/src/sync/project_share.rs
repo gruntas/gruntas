@@ -190,24 +190,55 @@ impl Workspace {
     }
 }
 
-/// The current workspace key wrapped to every person on the list, from
-/// this admin's device: those whose device list can't be read are left to
-/// the next time. How many were wrapped to.
-pub fn wrap_to_everyone(me: &Me, w: &Workspace) -> usize {
-    let Some(key) = w.ring.last() else { return 0 };
-    let mut done = 0;
+const WRAPPED: &str = "projects/wrapped.json";
+
+/// What this admin's device has wrapped the workspace key to: one
+/// `generation:root:device-list seq` per person, so a person who joins, or
+/// adds a machine, after a project is shared is wrapped to the next time.
+fn wrapped(home: &Path) -> Vec<String> {
+    std::fs::read(home.join(WRAPPED)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// The newest workspace key wrapped from this admin's device to every
+/// person on the list it has not wrapped it to at their device list as it
+/// stands: a newcomer, or a person with a new machine. A person whose
+/// device list can't be read, or whose wrap the registry refuses, is left
+/// to the next time. How many were wrapped to; the first refusal, if any.
+pub fn wrap_missing(me: &Me, w: &Workspace) -> (usize, Option<Refused>) {
+    let Some(key) = w.ring.last() else { return (0, None) };
+    if !w.list.is_admin(&me.chain.root()) {
+        return (0, None);
+    }
+    let mut done = wrapped(me.home);
+    let before = done.len();
+    let mut first = None;
     for p in w.list.people() {
         let Some(chain) = w.chains.iter().find(|c| c.root() == p.root) else { continue };
+        let mark = format!("{}:{}:{}", key.generation(), e2e::hex(&p.root), chain.head().seq);
+        if done.contains(&mark) {
+            continue;
+        }
         let to: Vec<DevicePublic> = chain.devices().iter().filter(|d| d.kind != DeviceKind::Recovery).map(|d| d.device).take(e2e::MAX_DEVICE_RECIPIENTS).collect();
         if to.is_empty() {
             continue;
         }
-        let Ok(sealed) = workspace_key::seal_to_person_devices(key, w.ws(), &me.device, me.signing, &to) else { continue };
-        if me.api.put_workspace_key(w.ws(), key.generation(), &p.user, &me.device.to_string(), &sealed).is_ok() {
-            done += 1;
+        let put = workspace_key::seal_to_person_devices(key, w.ws(), &me.device, me.signing, &to)
+            .map_err(|e| refused("wrap_refused", e.0))
+            .and_then(|sealed| me.api.put_workspace_key(w.ws(), key.generation(), &p.user, &me.device.to_string(), &sealed).map_err(api));
+        match put {
+            Ok(()) => done.push(mark),
+            Err(e) => {
+                first.get_or_insert(e);
+            }
         }
     }
-    done
+    let n = done.len() - before;
+    if n > 0 {
+        let path = me.home.join(WRAPPED);
+        let _ = std::fs::create_dir_all(path.parent().expect("a parent"));
+        let _ = std::fs::write(&path, serde_json::to_vec(&done).expect("marks encode"));
+    }
+    (n, first)
 }
 
 /// The workspace with a key this admin's device holds: generation 1 made
@@ -223,7 +254,10 @@ fn keyed(me: &Me, device_key: &DeviceKey, ws: &str, now: u64) -> Result<Workspac
     if w.ring.is_empty() {
         return Err(refused("no_workspace_key", "this machine holds no workspace key yet — an admin's machine that does wraps it to you when it next runs gruntas"));
     }
-    wrap_to_everyone(me, &w);
+    // Everyone must hold the key to read the share: a refusal here is said.
+    if let (_, Some(e)) = wrap_missing(me, &w) {
+        return Err(e);
+    }
     Ok(w)
 }
 
@@ -763,6 +797,9 @@ impl Scopes {
     pub fn open(o: &Opener, personal: &Arc<shared_lists::Shared>) -> Scopes {
         let me = o.me();
         let Ok(w) = read(&me, &o.device_key, &o.workspace) else { return Scopes { workspace: None, scoped: Vec::new() } };
+        // An admin's machine hands the key to whoever joined, or added a
+        // machine, since it last did.
+        let _ = wrap_missing(&me, &w);
         let prefs = Prefs::load(&o.home);
         let scoped = w
             .projects()

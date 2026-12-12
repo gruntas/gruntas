@@ -723,6 +723,11 @@ mod pj09 {
     /// Maya's workspace on `plan`, with Dana in it: both pin its list on
     /// every machine.
     fn world(test: &str, plan: &str) -> World {
+        world_with(test, plan, |_| {})
+    }
+
+    /// `world`, with `first` run once Maya's list starts, before Dana joins.
+    fn world_with(test: &str, plan: &str, first: impl FnOnce(&World)) -> World {
         let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
         let url = format!("{}/v1", registry.url());
         let root = std::env::temp_dir().join(format!("gruntas-pj09-{test}-{}", std::process::id()));
@@ -733,6 +738,7 @@ mod pj09 {
         maya.devices[0].api.invite_member(&ws, &dana.email).unwrap();
         let w = World { _registry: registry, url, ws, maya, dana, root };
         assert!(matches!(people::open(&w.maya.me(0), &w.ws, "owner", T).unwrap(), State::Pinned(_)));
+        first(&w);
         let member = w.maya.devices[0].api.members(&w.ws).unwrap().into_iter().find(|m| m.user_id == w.dana.user).unwrap();
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         std::thread::scope(|s| {
@@ -821,6 +827,28 @@ mod pj09 {
         assert!(raw.records.iter().all(|r| matches!(r.kind, WireKind::Project | WireKind::List | WireKind::Session | WireKind::Ledger)), "{:?}", raw.records.iter().map(|r| r.kind).collect::<Vec<_>>());
         // The registry only ever holds the project's records sealed.
         assert!(raw.records.iter().all(|r| !String::from_utf8_lossy(&r.sealed).contains("transcript") && !String::from_utf8_lossy(&r.sealed).contains("cache")));
+    }
+
+    #[test]
+    fn pj09_a_person_who_joins_after_the_share_is_wrapped_the_key_by_an_admins_machine() {
+        let w = world_with("late", "", |w| {
+            w.maya.share(&w.ws, 0, APP).unwrap();
+        });
+        assert!(w.dana.workspace(&w.ws, 0).ring.is_empty(), "nothing is wrapped to Dana yet");
+        // Maya's laptop's process opens its shared projects: it wraps the
+        // key to whoever it hasn't, once.
+        let mw = w.maya.workspace(&w.ws, 1);
+        assert_eq!(share::wrap_missing(&w.maya.me(1), &mw).0, 2, "Dana, and Maya's own list as the laptop sees it");
+        assert_eq!(share::wrap_missing(&w.maya.me(1), &mw).0, 0, "once");
+        for i in 0..2 {
+            let dw = w.dana.workspace(&w.ws, i);
+            assert_eq!(dw.ring.len(), 1);
+            let v = ProjectStore::open(&w.dana.me(i), &dw, &project(&dw, APP)).view().unwrap();
+            assert_eq!(v.record.unwrap().alias, "app");
+        }
+        // A member's machine wraps nothing.
+        let dw = w.dana.workspace(&w.ws, 0);
+        assert_eq!(share::wrap_missing(&w.dana.me(0), &dw).0, 0);
     }
 
     #[test]
