@@ -1398,6 +1398,9 @@ pub struct Prefs {
     /// The renames this machine has asked about (`project:new origin`):
     /// never asked again here.
     pub asked: Vec<String>,
+    /// Origins renamed on before their rename was answered, each with the
+    /// origin it moved on to last: a no to that one takes them back too.
+    pub chained: BTreeMap<String, String>,
 }
 
 /// A shared project's repository renamed on this machine (D8): the
@@ -1532,8 +1535,13 @@ pub fn answer_rename(me: &Me, device_key: &DeviceKey, ws: &str, r: &Rename, rena
         // Every origin this machine took as the project's on the way to
         // this one (renamed on before an answer) goes with it.
         let mut prefs = Prefs::load(me.home);
-        let gone: Vec<String> = prefs.renamed.iter().filter(|(_, held)| **held == r.was).map(|(o, _)| o.clone()).collect();
-        prefs.renamed.retain(|_, held| *held != r.was);
+        let mut gone: Vec<String> = prefs.chained.iter().filter(|(_, to)| **to == r.new).map(|(o, _)| o.clone()).collect();
+        gone.push(r.new.clone());
+        gone.retain(|o| prefs.renamed.get(o) == Some(&r.was));
+        for o in &gone {
+            prefs.renamed.remove(o);
+            prefs.chained.remove(o);
+        }
         prefs.asks.retain(|a| a != r);
         prefs.save(me.home).map_err(|e| refused("not_saved", e))?;
         if let Some(p) = w.find(&r.was).filter(|p| p.hex() == r.project && p.reads) {
@@ -1823,7 +1831,14 @@ impl Scopes {
         };
         if p.tags.contains(&tag) || w.list.shared_as(&tag).is_some() {
             if p.tags.contains(&tag) && was != held {
+                // Back to an origin the project holds: the ones on the way
+                // are no longer the project's, nothing left to ask.
                 moot(&mut prefs);
+                let on_way: Vec<String> = prefs.chained.iter().filter(|(_, to)| to.as_str() == was).map(|(o, _)| o.clone()).collect();
+                for o in on_way.iter().chain([&was.to_owned()]) {
+                    prefs.renamed.remove(o);
+                    prefs.chained.remove(o);
+                }
                 if let Err(e) = prefs.save(&self.home) {
                     eprintln!("gruntas: {was} moved to {new}, but this machine could not keep that: {e}");
                 }
@@ -1833,7 +1848,12 @@ impl Scopes {
         prefs.renamed.insert(new.to_owned(), held.clone());
         if was != held {
             moot(&mut prefs);
+            for to in prefs.chained.values_mut().filter(|to| to.as_str() == was) {
+                new.clone_into(to);
+            }
+            prefs.chained.insert(was.to_owned(), new.to_owned());
         }
+        prefs.chained.remove(new);
         let asked = format!("{}:{new}", p.hex());
         if !prefs.asked.contains(&asked) {
             prefs.asked.push(asked);

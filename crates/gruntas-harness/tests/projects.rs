@@ -2223,6 +2223,17 @@ mod pj09b {
         assert!(!share::answer_rename(&w.maya.me(1), &w.maya.devices[1].device, &w.ws, &back[0], false, Some(&lp), T + 1300).unwrap());
         assert!(Prefs::load(&w.maya.devices[1].home).renamed.is_empty() && asks(&w.maya, 1).is_empty());
         assert!(laptop.find(MOVED).is_none() && laptop.find("github.com/acme/renamed-again").is_none(), "neither is the project's");
+        // Two checkouts renamed apart: a no to one leaves the other. Back to
+        // APP: the origin on the way is the project's no longer.
+        let rig = scopes(&w, &w.dana, 1, T + 1300);
+        let other = "github.com/acme/app-two";
+        assert!(rig.renamed(APP, MOVED) && rig.renamed(APP, other));
+        let two = asks(&w.dana, 1);
+        assert_eq!(two.len(), 2, "{two:?}");
+        let dp = w.dana.personal(&w.url, 1);
+        assert!(!share::answer_rename(&w.dana.me(1), &w.dana.devices[1].device, &w.ws, &two[0], false, Some(&dp), T + 1350).unwrap());
+        assert!(rig.find(MOVED).is_none() && rig.find(other).is_some(), "the other rename is still its own question");
+        assert!(rig.renamed(other, APP) && rig.find(other).is_none() && asks(&w.dana, 1).is_empty(), "back to APP: nothing left mapped or asked");
         // An entry adding an origin, signed by a member's machine, is refused.
         let l = pinned(people::read(&w.dana.me(0), &w.ws).unwrap());
         let tag = w.dana.workspace(&w.ws, 0).tag("github.com/acme/elsewhere").unwrap();
