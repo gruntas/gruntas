@@ -56,11 +56,12 @@ fn thread(path: &Path, title: &str) -> Thread {
     }
 }
 
-/// A repository at `dir` whose origin is `url`, and a linked worktree of
+/// A repository at `dir` whose origin is `url` (none: a local project), and a linked worktree of
 /// it at `wt`, as `git worktree add` leaves them.
 fn repo(dir: &Path, url: &str, wt: Option<&Path>) {
     std::fs::create_dir_all(dir.join(".git")).unwrap();
-    std::fs::write(dir.join(".git/config"), format!("[core]\n\tbare = false\n[remote \"origin\"]\n\turl = {url}\n")).unwrap();
+    let remote = if url.is_empty() { String::new() } else { format!("[remote \"origin\"]\n\turl = {url}\n") };
+    std::fs::write(dir.join(".git/config"), format!("[core]\n\tbare = false\n{remote}")).unwrap();
     if let Some(wt) = wt {
         let admin = dir.join(".git/worktrees").join(wt.file_name().unwrap());
         std::fs::create_dir_all(&admin).unwrap();
@@ -78,12 +79,13 @@ fn pj06_sessions_project_gruntas_lists_sessions_from_every_worktree_including_on
     repo(&main, "git@github.com:Trip1/Gruntas.git", Some(&wt));
     repo(&main, "git@github.com:Trip1/Gruntas.git", Some(&gone));
     repo(&code.join("other"), "https://github.com/trip1/other", None);
+    repo(&code.join("notes"), "", None);
 
     let env = |k: &str| if k == "HOME" { home.display().to_string() } else { String::new() };
     // Sessions a build before this one stored: the file then had no common
     // directory for any worktree.
     let conn = gruntas_store::open(&env).unwrap();
-    for (dir, title) in [(&main, "on main"), (&wt, "in a worktree"), (&code.join("other"), "elsewhere"), (&home, "no repo")] {
+    for (dir, title) in [(&main, "on main"), (&wt, "in a worktree"), (&code.join("other"), "elsewhere"), (&code.join("notes"), "in a local project"), (&home, "no repo")] {
         gruntas_store::Writer::new(&conn).ingest(&thread(dir, title)).unwrap();
     }
     conn.execute_batch("ALTER TABLE worktree DROP COLUMN common_dir").unwrap();
@@ -105,10 +107,15 @@ fn pj06_sessions_project_gruntas_lists_sessions_from_every_worktree_including_on
     assert_eq!(titles(&home, &home, "gruntas"), all, "by its alias");
     assert_eq!(titles(&home, &home, "trip1/gruntas"), all, "by its trailing path");
     assert_eq!(titles(&home, &home, "https://github.com/trip1/gruntas.git"), all, "by an origin, normalised");
+    assert_eq!(titles(&home, &home, "git@github.com:TRIP1/gruntas"), all, "by an origin, in GitHub's case-blind form");
+    assert_eq!(titles(&home, &home, "github.com/Trip1/Gruntas"), all, "by an origin as typed");
     assert_eq!(titles(&home, &wt, "."), all, "by the directory it is in");
     assert_eq!(titles(&home, &home, "other"), ["elsewhere"]);
+    assert_eq!(titles(&home, &home, "local:notes"), ["in a local project"], "a local project by its name");
+    assert_eq!(titles(&home, &home, "notes"), ["in a local project"], "and by its alias");
+    assert_eq!(titles(&home, &code.join("notes"), "."), ["in a local project"], "and by the directory it is in");
 
     let (ok, out) = run(&home, &home, &["sessions", "--project", "grunt"]);
-    assert!(!ok && out.contains("No project \\\"grunt\\\"") && out.contains("Did you mean: gruntas (github.com/Trip1/Gruntas)?") && out.contains("All: gruntas projects"), "{out}");
+    assert!(!ok && out.contains("No project \\\"grunt\\\"") && out.contains("Did you mean: gruntas (github.com/trip1/gruntas)?") && out.contains("All: gruntas projects"), "{out}");
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }

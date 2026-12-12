@@ -50,10 +50,10 @@ breaking changes may affect it without notice.
   daemon now keeps one record per project per day — refreshed at most
   every 15 minutes and when a session ends — of how many sessions and
   turns ran and for how many minutes, plus tokens and cost by provider and
-  model, sealed to you like the rest of your store. Each machine deletes its own records after 90 days. Nothing shows
-  it yet beyond what the project views add next; it is what their activity
-  strip and "last active" read, across all your machines.
-
+  model, sealed to you like the rest of your store. Each machine deletes
+  its own records after 90 days. Nothing shows it yet beyond what the
+  project views add next; it is what their activity strip and "last
+  active" read, across all your machines.
 
 ### Changed
 

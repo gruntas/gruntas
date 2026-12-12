@@ -522,7 +522,8 @@ pub fn list(ctx: &mut Ctx) -> Result<(), Error> {
 ///
 /// The name is matched as D10 matches it, among the projects the store's
 /// worktrees resolve to: `.` or a path resolves that directory; then an
-/// alias, an origin (normalised), whole trailing path segments of an
+/// alias (a local project's `local:<alias>` too), an origin in PJ02's
+/// canonical form, whole trailing path segments of an
 /// origin — several projects matching are an error naming each — else an
 /// error naming close matches. PJ03's project-argument resolver, which
 /// also knows aliases set on Project records, replaces `named` here.
@@ -539,15 +540,20 @@ fn project_worktrees(ctx: &Ctx, conn: &Connection, arg: &str) -> Result<Vec<Stri
         } else {
             Resolution::NotARepo
         };
-        if let Resolution::Project(p) = resolution {
-            projects.entry(p.id_origin.clone()).or_insert_with(|| (p.origin.clone(), p.alias.clone(), Vec::new())).2.push(r.id);
-        }
+        let (key, origin, alias) = match resolution {
+            Resolution::Project(p) => (p.id_origin, p.origin, p.alias),
+            // Keyed as the ledger counts it.
+            Resolution::Local(l) => (format!("local:{}", l.id), String::new(), format!("local:{}", l.alias)),
+            _ => continue,
+        };
+        projects.entry(key).or_insert_with(|| (origin, alias, Vec::new())).2.push(r.id);
     }
     // A directory resolves as the store's rows do, files only, so the two
     // compare alike.
     let here = |dir: &Path| match project::resolve_files_only(dir) {
         Resolution::Project(p) => Ok(p.id_origin),
-        other => Err(fail("bad_project", other.refusal().unwrap_or_else(|| format!("{} is a local project, whose sessions this build does not tell apart yet", dir.display())))),
+        Resolution::Local(l) => Ok(format!("local:{}", l.id)),
+        other => Err(fail("bad_project", other.refusal().unwrap_or_else(|| format!("{} is not in a git repository", dir.display())))),
     };
     let key = match named(arg, &projects, &ctx.env("HOME"), here)? {
         Some(key) => key,
@@ -557,7 +563,8 @@ fn project_worktrees(ctx: &Ctx, conn: &Connection, arg: &str) -> Result<Vec<Stri
     Ok(projects.remove(&key).map(|(_, _, ids)| ids).unwrap_or_default())
 }
 
-/// The projects the store's worktrees resolve to: id origin → (origin,
+/// The projects the store's worktrees resolve to: id origin, or
+/// `local:<id>` for a local project → (origin, empty for a local one,
 /// alias, worktree ids).
 #[cfg(feature = "harness")]
 type Projects = BTreeMap<String, Known>;
@@ -587,14 +594,17 @@ fn named(arg: &str, projects: &Projects, home: &str, here: impl Fn(&Path) -> Res
     }
     let lower = arg.to_lowercase();
     let pick = |hit: &dyn Fn(&Known) -> bool| projects.iter().filter(|(_, p)| hit(p)).map(|(k, _)| k.clone()).collect::<Vec<_>>();
-    let normalised = gruntas_client::presence::normalise_origin(arg).map(|o| o.to_lowercase());
+    // Canonical as the keys are (PJ02): case folds only where the host
+    // folds it.
+    let canonical = gruntas_client::project::canonicalise_typed(arg);
     let trailing = lower.trim_matches('/').to_string();
     let tiers: [Vec<String>; 3] = [
-        pick(&|(_, alias, _)| alias.to_lowercase() == lower),
-        pick(&|(origin, _, _)| origin.to_lowercase() == lower || normalised.as_deref() == Some(origin.to_lowercase().as_str())),
-        pick(&|(origin, _, _)| !trailing.is_empty() && origin.to_lowercase().ends_with(&format!("/{trailing}"))),
+        // A local project is named `local:<alias>` (D11), or by its alias.
+        pick(&|(origin, alias, _)| { let a = alias.to_lowercase(); a == lower || (origin.is_empty() && a.strip_prefix("local:") == Some(lower.as_str())) }),
+        pick(&|(origin, _, _)| !origin.is_empty() && canonical.as_deref() == Some(origin.as_str())),
+        pick(&|(origin, _, _)| !origin.is_empty() && !trailing.is_empty() && origin.to_lowercase().ends_with(&format!("/{trailing}"))),
     ];
-    let line = |k: &String| projects.get(k).map(|(origin, alias, _)| format!("{alias} ({origin})")).unwrap_or_default();
+    let line = |k: &String| projects.get(k).map(|(origin, alias, _)| if origin.is_empty() { alias.clone() } else { format!("{alias} ({origin})") }).unwrap_or_default();
     for hits in tiers {
         match hits.len() {
             0 => continue,
