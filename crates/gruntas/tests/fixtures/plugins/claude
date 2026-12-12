@@ -1,0 +1,69 @@
+#!/bin/sh
+# A stand-in for Claude Code's plugin commands, as Claude Code 2.1 answers
+# them against a GitHub or a local (folder) marketplace: `plugin
+# marketplace add|update`, `plugin install|update|uninstall|list`. It keeps
+# its state in claude-state/ beside where it is run from (a test's own bin
+# directory), and appends every argument list to claude.log there. A local
+# marketplace's copy is the folder's plugin.json, taken at install and
+# update. With claude.refuse there, every change is refused.
+
+D=$(dirname "$0")
+S="$D/claude-state"
+mkdir -p "$S"
+printf 'argv %s\n' "$*" >>"$D/claude.log"
+[ "${1:-}" = plugin ] || exit 1
+change() {
+  if [ -e "$D/claude.refuse" ]; then
+    echo "✘ Failed: this source is not supported" >&2
+    exit 1
+  fi
+}
+# The marketplace's source: a folder that is there, or a GitHub repository.
+copy() {
+  src=$(cat "$S/marketplace" 2>/dev/null) || { echo "✘ Marketplace 'gruntas' not found" >&2; exit 1; }
+  case "$src" in
+  /*) cat "$src/plugin.json" || { echo "✘ ENOENT: $src" >&2; exit 1; } ;;
+  *) echo "github" ;;
+  esac
+}
+case "$2 ${3:-}" in
+"marketplace add")
+  change
+  case "$4" in
+  /*) [ -d "$4" ] || { echo "✘ Path does not exist: $4" >&2; exit 1; } ;;
+  esac
+  printf '%s' "$4" >"$S/marketplace"
+  ;;
+"marketplace update")
+  change
+  copy >/dev/null
+  ;;
+"install gruntas@gruntas")
+  change
+  copy >"$S/installed"
+  ;;
+"update gruntas@gruntas")
+  change
+  [ -f "$S/installed" ] || { echo "✘ Plugin not installed" >&2; exit 1; }
+  copy >"$S/installed"
+  ;;
+"uninstall gruntas@gruntas")
+  change
+  rm -f "$S/installed"
+  ;;
+"list "*)
+  echo "Installed plugins:"
+  echo
+  if [ -f "$S/installed" ]; then
+    echo "  ❯ gruntas@gruntas"
+    echo "    Version: $(cat "$S/installed")"
+    src=$(cat "$S/marketplace")
+    case "$src" in /*) echo "    Read from: $src" ;; esac
+    echo "    Scope: user"
+  fi
+  ;;
+*)
+  exit 1
+  ;;
+esac
+exit 0

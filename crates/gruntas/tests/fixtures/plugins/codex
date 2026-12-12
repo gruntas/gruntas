@@ -1,0 +1,69 @@
+#!/bin/sh
+# A stand-in for Codex's plugin commands, as Codex 0.175 answers them
+# against a Git or a local marketplace: `plugin marketplace
+# add|upgrade|remove`, `plugin add|remove|list`. A marketplace of the same
+# name from another source is refused until the old one is removed, and
+# only a Git one upgrades. It keeps its state in codex-state/ beside where
+# it is run from (a test's own bin directory), and appends every argument
+# list to codex.log there. A local marketplace's copy is the folder's
+# plugin.json, taken at `plugin add`. With codex.refuse there, every
+# change is refused.
+
+D=$(dirname "$0")
+S="$D/codex-state"
+mkdir -p "$S"
+printf 'argv %s\n' "$*" >>"$D/codex.log"
+[ "${1:-}" = plugin ] || exit 1
+change() {
+  if [ -e "$D/codex.refuse" ]; then
+    echo "Error: this source is not supported" >&2
+    exit 1
+  fi
+}
+case "$2 ${3:-}" in
+"marketplace add")
+  change
+  if [ -f "$S/marketplace" ] && [ "$(cat "$S/marketplace")" != "$4" ]; then
+    echo "Error: marketplace 'gruntas' is already added from a different source; remove it before adding this source" >&2
+    exit 1
+  fi
+  case "$4" in
+  /*) [ -d "$4" ] || { echo "Error: $4 does not exist" >&2; exit 1; } ;;
+  esac
+  printf '%s' "$4" >"$S/marketplace"
+  ;;
+"marketplace upgrade")
+  change
+  case "$(cat "$S/marketplace" 2>/dev/null)" in
+  /*) echo "Error: marketplace \`gruntas\` is not configured as a Git marketplace" >&2; exit 1 ;;
+  esac
+  ;;
+"marketplace remove")
+  change
+  rm -f "$S/marketplace"
+  ;;
+"add gruntas@gruntas")
+  change
+  src=$(cat "$S/marketplace" 2>/dev/null) || { echo "Error: no marketplace gruntas" >&2; exit 1; }
+  case "$src" in
+  /*) cat "$src/plugin.json" >"$S/installed" || exit 1 ;;
+  *) echo github >"$S/installed" ;;
+  esac
+  ;;
+"remove gruntas@gruntas")
+  change
+  rm -f "$S/installed"
+  ;;
+"list "*)
+  echo "PLUGIN           STATUS              VERSION     SOURCE"
+  if [ -f "$S/installed" ]; then
+    src=$(cat "$S/marketplace" 2>/dev/null)
+    case "$src" in /*) ;; *) src="$HOME/.codex/.tmp/marketplaces/gruntas" ;; esac
+    echo "gruntas@gruntas  installed, enabled  $(cat "$S/installed")  $src"
+  fi
+  ;;
+*)
+  exit 1
+  ;;
+esac
+exit 0

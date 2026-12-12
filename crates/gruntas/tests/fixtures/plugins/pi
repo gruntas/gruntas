@@ -1,0 +1,49 @@
+#!/bin/sh
+# A stand-in for pi's package commands, as pi 1.8 answers them for an npm
+# or a local package: `install`, `update`, `remove`, `list`. Its packages
+# are lines in pi-state/packages beside where it is run from (a test's own
+# bin directory), and every argument list is appended to pi.log there.
+# With pi.refuse there, every change is refused.
+
+D=$(dirname "$0")
+S="$D/pi-state"
+mkdir -p "$S"
+touch "$S/packages"
+printf 'argv %s\n' "$*" >>"$D/pi.log"
+change() {
+  if [ -e "$D/pi.refuse" ]; then
+    echo "Error: this source is not supported" >&2
+    exit 1
+  fi
+}
+case "${1:-}" in
+install)
+  change
+  case "$2" in
+  /*) [ -f "$2/package.json" ] || { echo "Error: no package at $2" >&2; exit 1; } ;;
+  esac
+  grep -qxF -- "$2" "$S/packages" || printf '%s\n' "$2" >>"$S/packages"
+  ;;
+update)
+  change
+  grep -qxF -- "$2" "$S/packages" || { echo "Error: $2 is not installed" >&2; exit 1; }
+  echo "$2 is already up to date"
+  ;;
+remove)
+  change
+  grep -vxF -- "$2" "$S/packages" >"$S/packages.new"
+  mv -f "$S/packages.new" "$S/packages"
+  ;;
+list)
+  if [ -s "$S/packages" ]; then
+    echo "User packages:"
+    sed 's/^/  /' "$S/packages"
+  else
+    echo "No packages installed."
+  fi
+  ;;
+*)
+  exit 1
+  ;;
+esac
+exit 0
