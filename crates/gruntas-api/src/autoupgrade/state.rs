@@ -184,6 +184,14 @@ pub struct Trial {
     /// stop`, a handover, a signal), RFC 3339: such an exit is no failure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deliberate_exit: Option<String>,
+    /// How the daemon on trial runs (`service`, `detached`, `started`,
+    /// `on_demand`): how a rollback starts it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// The process id of the daemon on trial, once it has said so itself:
+    /// the only one the watcher then watches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daemon: Option<u32>,
     /// What a newer gruntas wrote here that this one does not know.
     #[serde(flatten)]
     pub rest: Map<String, Value>,

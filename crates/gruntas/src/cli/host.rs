@@ -54,8 +54,7 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
     // once, now, and never resolved again after a swap (R-AUP-11), with
     // whether auto-upgrade may run here at all (R-AUP-1); its first start
     // put on trial before the socket is bound (R-AUP-12); and the
-    // check-and-stage supervisor on a thread of its own (R-AUP-4). The
-    // hooks do nothing yet.
+    // check-and-stage supervisor on a thread of its own (R-AUP-4).
     let upgrade = match (std::env::current_exe(), gruntas_api::home::dir(ctx.io.env)) {
         (Ok(exe), Ok(home)) => {
             let seams = super::upgrade::auto::seams(ctx.io.env);
@@ -64,11 +63,11 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
         }
         _ => None,
     };
+    let run_mode = daemon::upgrade::RunMode::of(Some(mode(ctx.io.env, idle)));
     if let Some(u) = &upgrade {
-        daemon::upgrade::begin_trial(u);
+        daemon::upgrade::begin_trial(u, daemon::upgrade::trial::mode_here(run_mode, ctx.io.env));
     }
     let _checker = upgrade.as_ref().and_then(|u| super::upgrade::auto::spawn_checker(u.clone()));
-    let run_mode = daemon::upgrade::RunMode::of(Some(mode(ctx.io.env, idle)));
     let restarting = upgrade.clone();
     let home = Some(ctx.env("HOME")).filter(|h| !h.trim().is_empty()).map(std::path::PathBuf::from);
     let store = trust::Store::new(Some(super::providers::gruntas_dir()?.join(trust::FILE)), home);
@@ -184,6 +183,20 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
             Err(e) => eprintln!("the restart onto the new release failed: {e}"),
         }
     }
+    Ok(())
+}
+
+/// `gruntas host trial <dir> <started> [start]`: auto-upgrade's watcher of
+/// a new version's first start, run from the last confirmed binary by
+/// whoever recorded the trial (`daemon::upgrade::trial`). Not for people.
+pub(super) fn trial(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
+    let (Some(dir), Some(started)) = (args.first(), args.get(1)) else {
+        return Err(fail("bad_args", "gruntas host trial <dir> <started> [start] — auto-upgrade runs this itself"));
+    };
+    let start = args.get(2).is_some_and(|a| a == "start");
+    let seams = super::upgrade::auto::seams(ctx.io.env);
+    let said = daemon::upgrade::trial::watch(std::path::Path::new(dir), started, start, &seams, ctx.io.env).map_err(|e| fail("host_failed", format!("auto-upgrade: {e}")))?;
+    eprintln!("auto-upgrade: {said}");
     Ok(())
 }
 
