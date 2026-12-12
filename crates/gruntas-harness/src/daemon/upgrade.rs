@@ -267,15 +267,15 @@ pub fn pending(opts: &Options) -> Result<Option<(Binaries, Settings)>, String> {
     Ok(record.staged.filter(|s| version_less(&here, &s.version)).map(|s| (s, settings)))
 }
 
-/// The newest version these binaries are known to be: the running one, or
-/// the one a person's `gruntas upgrade` put in since, as its receipt says.
-/// Only a release newer than this is staged or swapped in, so a daemon
-/// still running an older version never swaps a person's upgrade back.
+/// The newest version these binaries are known to be: the running one, the
+/// one a person's `gruntas upgrade` put in (its receipt), the one another
+/// daemon swapped in (on trial) and the last confirmed — less any a
+/// rollback skipped. Only a release newer than this is staged or swapped
+/// in, so a daemon still running an older version never swaps a newer one
+/// back.
 pub fn newest_here<'a>(running: &'a str, record: &'a BinaryState) -> &'a str {
-    match record.receipt.as_ref().map(|r| r.version.as_str()) {
-        Some(v) if gruntas_api::autoupgrade::release::is_release(v) && version_less(running, v) => v,
-        _ => running,
-    }
+    let known = [record.receipt.as_ref().map(|r| r.version.as_str()), record.trial.as_ref().map(|t| t.version.as_str()), record.confirmed.as_ref().map(|c| c.version.as_str())];
+    known.into_iter().flatten().filter(|v| gruntas_api::autoupgrade::release::is_release(v) && !record.skipped.iter().any(|s| s == v)).fold(running, |newest, v| if version_less(newest, v) { v } else { newest })
 }
 
 /// `host.lock` and the socket of a daemon that decided to restart, taken
@@ -383,8 +383,13 @@ pub fn restart(opts: &Options, mode: RunMode, ended: &Ending) -> Result<Option<i
             match if still { swap(opts) } else { Err("it is no longer newer than these binaries".into()) } {
                 Ok(v) => {
                     eprintln!("auto-upgrade: swapped in {v} ({}), restarting as a {} daemon", why_words(r.why), mode_words(mode));
-                    // The plugins before the trial: its clock starts at once.
-                    refresh_plugins(opts, env);
+                    // A service's plugins before its trial, whose clock
+                    // starts at once though the manager starts it only
+                    // once this process is gone; a spawned daemon's once it
+                    // is back and the lock let go (below).
+                    if mode == RunMode::Service {
+                        refresh_plugins(opts, env);
+                    }
                     on_trial(opts, &v, mode, false, env);
                 }
                 Err(e) => {
@@ -405,6 +410,7 @@ pub fn restart(opts: &Options, mode: RunMode, ended: &Ending) -> Result<Option<i
                         return Err(format!("the daemon could not be started again: {e}"));
                     }
                     let_go(true);
+                    refresh_plugins(opts, env);
                     Ok(None)
                 }
                 Comeback::Nothing => {
@@ -593,6 +599,18 @@ mod tests {
         assert!(pending(&s.opts).unwrap().is_none());
         let mut t = Tracker::default();
         assert_eq!(s.sweep(&mut t, Quiet::default(), 11 * 60), None);
+
+        // Another home's daemon swapped 2099.1.5 in: on trial, then
+        // confirmed. A rollback's skipped version counts for nothing.
+        let mut r = state::read(dir).unwrap();
+        r.receipt.as_mut().unwrap().version = "2099.1.2".into();
+        r.trial = Some(state::Trial { version: "2099.1.5".into(), ..state::Trial::default() });
+        assert_eq!(newest_here("2099.1.2", &r), "2099.1.5");
+        r.trial = None;
+        r.confirmed = Some(Binaries { version: "2099.1.5".into(), ..Binaries::default() });
+        assert_eq!(newest_here("2099.1.2", &r), "2099.1.5");
+        r.skipped = vec!["2099.1.5".into()];
+        assert_eq!(newest_here("2099.1.2", &r), "2099.1.2", "rolled back from");
     }
 
     /// R-AUP-11: a staging that would not swap in is taken out, files and

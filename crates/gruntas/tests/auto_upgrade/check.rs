@@ -183,9 +183,16 @@ fn r_aup_5_an_upgrade_by_hand_is_not_replaced_by_an_older_release() {
 
     let shared = machine("shared-dir", "2099.1.2", true, NOON);
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&shared.bin, std::fs::Permissions::from_mode(0o775)).unwrap();
+    std::fs::set_permissions(&shared.bin, std::fs::Permissions::from_mode(0o777)).unwrap();
     small(&shared.releases, "2099.1.3", "2099-01-20T00:00:00Z", false);
     serve(&shared);
     shared.said("auto-upgrade: unsupported: others may write", 30);
     assert_eq!((checked(&shared), staged(&shared)), (None, None));
+
+    // Writable by the user's own group, as umask 002 leaves `~/.local/bin`.
+    let own = machine("own-group", "2099.1.2", true, NOON);
+    std::fs::set_permissions(&own.bin, std::fs::Permissions::from_mode(0o775)).unwrap();
+    small(&own.releases, "2099.1.3", "2099-01-20T00:00:00Z", false);
+    serve(&own);
+    own.said("auto-upgrade: staged 2099.1.3", 30);
 }

@@ -335,12 +335,16 @@ fn home_dir() -> String {
     std::env::var("HOME").unwrap_or_default()
 }
 
-/// Whether users other than its owner may write `dir` and replace a file
-/// in it that is not theirs: group- or world-writable, not sticky.
+/// Whether other users may write `dir` and replace a file in it that is
+/// not theirs: not sticky, and writable by everyone, or by a group not the
+/// user's own (umask 002 makes `~/.local/bin` writable by the user's
+/// private group, which is no one else).
 #[cfg(all(feature = "harness", unix))]
 fn others_may_write(dir: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(dir).is_ok_and(|m| m.mode() & 0o022 != 0 && m.mode() & 0o1000 == 0)
+    // SAFETY: getegid has no preconditions.
+    let own = unsafe { libc::getegid() };
+    std::fs::metadata(dir).is_ok_and(|m| m.mode() & 0o1000 == 0 && (m.mode() & 0o002 != 0 || (m.mode() & 0o020 != 0 && m.gid() != own)))
 }
 
 /// Whether this user may write `dir`.
