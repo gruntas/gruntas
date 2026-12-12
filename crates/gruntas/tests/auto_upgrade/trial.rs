@@ -351,6 +351,7 @@ fn r_aup_13_a_broken_release_rolls_back_and_is_skipped() {
         assert_eq!(m.answers(), OLD, "{starter:?}");
         let mode = gruntas_harness::daemon::status(&m.env(), "dev").unwrap().unwrap().mode;
         assert_eq!(mode.as_deref(), Some(if matches!(starter, Starter::Detached) { "service" } else { "on_demand" }), "{starter:?}: started again in its mode");
+        assert!(matches!(m.begin("2099.1.3", RunMode::OnDemand), Ok(Begun::NotNeeded(_))), "{starter:?}: a skipped release is not tried again");
     }
 }
 

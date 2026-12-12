@@ -132,6 +132,13 @@ pub fn begin(opts: &Options, start: &Start, env: &dyn Fn(&str) -> String) -> Res
         if s.confirmed.as_ref().is_some_and(|c| c.version == start.version) {
             return (Ok((Begun::NotNeeded(format!("{} is the last confirmed version", start.version)), None)), false);
         }
+        // Rolled back already: what runs it is a process the rollback left
+        // behind, not the live binaries, which are no longer it. Never
+        // tried, so never confirmed in their name, until `gruntas upgrade`
+        // clears the skipped releases.
+        if s.skipped.contains(&start.version) {
+            return (Ok((Begun::NotNeeded(format!("{} failed its trial and is skipped", start.version)), None)), false);
+        }
         if let Some(t) = s.trial.as_mut()
             && t.version == start.version
             && t.deliberate_exit.is_none()
@@ -312,8 +319,10 @@ fn run(argv: &[String]) -> Result<(), String> {
 
 /// The steps that start the daemon again by its `mode` once a rollback has
 /// put the last confirmed `exe` back: a systemd unit's failed state
-/// cleared (a crash loop ends in it) before it is started; launchd's agent
-/// kicked, since launchd waits about 10 seconds between respawns; the
+/// cleared (a crash loop ends in it) before it is restarted; launchd's
+/// agent kicked, since launchd waits about 10 seconds between respawns —
+/// each restarted rather than started, so a process the manager respawned
+/// from the swapped-out binary meanwhile is replaced; the
 /// detached daemon as its `@reboot` line starts it; a started one told to
 /// stay by having no idle window; an on-demand one as `ensure` starts it.
 /// Each step but a service's is started in a session of its own.
@@ -321,8 +330,8 @@ pub fn restart_steps(platform: service::Platform, mode: RunMode, uid: u32, exe: 
     let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let exe_s = exe.display().to_string();
     match (mode, platform) {
-        (RunMode::Service, service::Platform::Systemd) => vec![words(&["systemctl", "--user", "reset-failed", service::UNIT]), service::start(platform, uid)],
-        (RunMode::Service, service::Platform::Launchd) => vec![service::start(platform, uid)],
+        (RunMode::Service, service::Platform::Systemd) => vec![words(&["systemctl", "--user", "reset-failed", service::UNIT]), words(&["systemctl", "--user", "restart", service::UNIT])],
+        (RunMode::Service, service::Platform::Launchd) => vec![words(&["launchctl", "kickstart", "-k", &format!("gui/{uid}/{}", service::LABEL)])],
         (RunMode::Detached, _) => vec![[vec!["/usr/bin/env".to_string()], service::detached(exe, env)].concat()],
         (RunMode::Started, _) => vec![words(&["/usr/bin/env", "GRUNTAS_HOST_IDLE=0", &exe_s, "host", "serve"])],
         (RunMode::OnDemand, _) => vec![words(&[&exe_s, "host", "serve"])],
@@ -388,7 +397,18 @@ pub fn watch(dir: &Path, started: &str, start: bool, seams: &Seams, env: &dyn Fn
         match seen {
             None => match listening(&socket) {
                 Some(pid) if t.daemon.is_none_or(|d| d == pid) => seen = Some(pid),
-                _ if elapsed >= SOCKET_WAIT => return roll_back(dir, started, "it did not open its socket within 30 seconds", seams, &home, &env_home),
+                _ if elapsed >= SOCKET_WAIT => {
+                    // One that never listened, and still runs, is ended
+                    // first: it must not take the socket from the daemon
+                    // the rollback starts.
+                    if let Some(d) = t.daemon.filter(|d| alive(*d))
+                        && let Ok(p) = libc::pid_t::try_from(d)
+                    {
+                        // SAFETY: kill only sends a signal.
+                        unsafe { libc::kill(p, libc::SIGKILL) };
+                    }
+                    return roll_back(dir, started, "it did not open its socket within 30 seconds", seams, &home, &env_home);
+                }
                 _ => {}
             },
             Some(pid) if !alive(pid) => return roll_back(dir, started, "it was gone within its first 5 minutes, with no deliberate-exit mark", seams, &home, &env_home),
@@ -699,8 +719,8 @@ mod tests {
             _ => String::new(),
         };
         let plan = |platform, mode| joined(&restart_steps(platform, mode, 501, exe, &env));
-        assert_eq!(plan(service::Platform::Systemd, RunMode::Service), ["systemctl --user reset-failed gruntas-host.service", "systemctl --user start gruntas-host.service"]);
-        assert_eq!(plan(service::Platform::Launchd, RunMode::Service), ["launchctl kickstart gui/501/com.gruntas.host"]);
+        assert_eq!(plan(service::Platform::Systemd, RunMode::Service), ["systemctl --user reset-failed gruntas-host.service", "systemctl --user restart gruntas-host.service"]);
+        assert_eq!(plan(service::Platform::Launchd, RunMode::Service), ["launchctl kickstart -k gui/501/com.gruntas.host"]);
         assert_eq!(plan(service::Platform::Systemd, RunMode::Detached), ["/usr/bin/env GRUNTAS_HOST_IDLE=0 GRUNTAS_HOST_SERVICE=1 PATH=/usr/bin:/bin /home/ada/.local/bin/gruntas server run"]);
         assert_eq!(plan(service::Platform::Launchd, RunMode::Started), ["/usr/bin/env GRUNTAS_HOST_IDLE=0 /home/ada/.local/bin/gruntas host serve"]);
         assert_eq!(plan(service::Platform::Systemd, RunMode::OnDemand), ["/home/ada/.local/bin/gruntas host serve"]);
