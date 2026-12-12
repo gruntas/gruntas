@@ -349,7 +349,7 @@ pub(crate) fn tree(machines: &[Machine], only: Option<&[String]>, now: jiff::Tim
     }
     let session = |m: &Machine, t: &Task| {
         let g = &t.metadata.gruntas;
-        json!({
+        let mut v = json!({
             "id": t.id,
             "state": t.status.state,
             "health": g.health.as_ref().map_or(Health::Unknown, |h| h.value),
@@ -357,7 +357,12 @@ pub(crate) fn tree(machines: &[Machine], only: Option<&[String]>, now: jiff::Tim
             "summary": t.status.message.as_ref().map(|s| s.summary()),
             "lastActivity": g.last_activity.as_ref().map(|l| &l.value),
             "harness": g.harness.as_ref().map(|h| &h.value),
-        })
+        });
+        // The monorepo member it works in (projects D16): a label only.
+        if let Some(p) = &g.package {
+            v["package"] = json!(p.value);
+        }
+        v
     };
     let tree: Vec<Value> = projects
         .iter()
@@ -470,8 +475,9 @@ fn print_session(out: &mut dyn std::io::Write, s: &Value, depth: usize) {
     let state = serde_json::from_value::<TaskState>(s["state"].clone()).map_or_else(|_| "unspecified".into(), state_word);
     let quiet = s["quietForSeconds"].as_i64().map_or_else(|| "quiet ?".to_string(), |q| format!("quiet {}", span(jiff::SignedDuration::from_secs(q))));
     let summary = s["summary"].as_str().map(|m| format!("  {}", printable(m))).unwrap_or_default();
+    let package = s["package"].as_str().map(|p| format!("  [{}]", printable(p))).unwrap_or_default();
     let ids: Vec<&str> = s["continuedFrom"].as_array().into_iter().flatten().chain([&s["id"]]).filter_map(Value::as_str).collect();
-    let _ = writeln!(out, "{:indent$}{}  {state}  {}  {quiet}{summary}", "", printable(&ids.join(" → ")), s["health"].as_str().unwrap_or_default(), indent = depth * 2);
+    let _ = writeln!(out, "{:indent$}{}  {state}  {}  {quiet}{package}{summary}", "", printable(&ids.join(" → ")), s["health"].as_str().unwrap_or_default(), indent = depth * 2);
     for c in s["children"].as_array().into_iter().flatten() {
         print_session(out, c, depth + 1);
     }

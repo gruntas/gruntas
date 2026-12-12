@@ -322,6 +322,9 @@ pub(super) struct State {
     /// Telegram spec, D12): withdrawn at their next activity, which says
     /// the prompt was answered in the session's own dialog.
     holding: std::collections::HashSet<String>,
+    /// The directories and pull requests each session was seen touch,
+    /// looked at once each for a sibling repository (projects D15).
+    signed: HashMap<String, HashSet<String>>,
 }
 
 /// How often the daemon looks for harnesses gone, git context due and
@@ -511,6 +514,7 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<Option<Handover>, 
         moving: HashMap::new(),
         handed: HashMap::new(),
         holding: std::collections::HashSet::new(),
+        signed: HashMap::new(),
         working: 0,
         started: Instant::now(),
         opts,
@@ -743,7 +747,7 @@ async fn sweep(state: Shared) {
                 // Its project resolved again beside its git context (projects
                 // D13): the cache reads git only when a file it came from
                 // changed, so a remote set mid-session is seen here.
-                let read = tokio::task::spawn_blocking(move || (super::tasks::git(&cwd), registration.map(|r| super::registry::project_of(&r).key()))).await;
+                let read = tokio::task::spawn_blocking(move || (super::tasks::git(&cwd), registration.map(|r| super::registry::project_of(&r).key()), gruntas_client::project::package::label(&cwd))).await;
                 let mut s = state.borrow_mut();
                 if s.stopping {
                     return;
@@ -751,7 +755,10 @@ async fn sweep(state: Shared) {
                 if let Some(c) = s.git.get_mut(&id) {
                     c.running = false;
                 }
-                let Ok((git, project)) = read else { return };
+                let Ok((git, project, package)) = read else { return };
+                if s.tasks.set_package(&id, package) {
+                    s.tasks_changed = true;
+                }
                 if let Some(project) = project
                     && s.tasks.set_project(&id, project)
                 {
@@ -1320,6 +1327,7 @@ async fn lists_call(state: Shared, client: u64, cmd_id: u64, call: gruntas_clien
             // store when there is one (central state D4).
             _ if unresolved.is_some() => Err(Refusal::Invalid(unresolved.unwrap_or_default())),
             _ => {
+                super::lists::refuse_shared(&call, project.as_deref())?;
                 let shared = crate::sync::shared_lists::installed();
                 crate::sync::shared_lists::update(&dir, now, shared.as_deref(), project.as_deref(), |s, _| {
                     if let (Some(from), Some(to)) = (&adopts, &project) {
@@ -1749,7 +1757,7 @@ impl State {
             };
         }
         let (session, prompt) = match a {
-            Activity::ToolEnd { session_id, prompt: Some(p) } | Activity::HeavyEnd { session_id, prompt: Some(p), .. } => (session_id, Some(p.as_str())),
+            Activity::ToolEnd { session_id, prompt: Some(p), .. } | Activity::HeavyEnd { session_id, prompt: Some(p), .. } => (session_id, Some(p.as_str())),
             Activity::TurnEnd { session_id } | Activity::Deregister { session_id } => (session_id, None),
             _ => return None,
         };
@@ -1833,6 +1841,7 @@ impl State {
                 }
             });
         }
+        self.sign(a);
         let applied = self.registry.apply(a);
         let now = super::tasks::now();
         if self.tasks.apply(a, &now) {
@@ -1861,6 +1870,47 @@ impl State {
             self.registry_changed();
         }
         self.stop_finished();
+    }
+
+    /// A session's sign that a second repository is its project's sibling
+    /// (projects D15): a tool call's directory outside its own, or a pull
+    /// request it reported. Each looked at once a session, off the thread.
+    fn sign(&mut self, a: &Activity) {
+        /// The most a session's signs are looked at: past it, no more.
+        const MOST_SIGNS: usize = 64;
+        /// The most sessions whose signs are kept, and looks under way at
+        /// once: past them a sign waits for the session's next call.
+        const MOST_SESSIONS: usize = 256;
+        const AT_ONCE: usize = 2;
+        static UNDER_WAY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let (session, touched, pr) = match a {
+            Activity::ToolEnd { session_id, dir: Some(d), .. } => (session_id, Some(d.clone()), None),
+            Activity::Report { session_id, report, .. } if report.pr.is_some() => (session_id, None, report.pr.clone()),
+            Activity::Deregister { session_id } => {
+                self.signed.remove(session_id);
+                return;
+            }
+            _ => return,
+        };
+        let Some(home) = self.registry.get(session).and_then(|r| r.cwd.clone()).filter(|h| Path::new(h).is_absolute()) else { return };
+        // Under its own directory: its own repository.
+        if touched.as_deref().is_some_and(|d| !Path::new(d).is_absolute() || Path::new(d).starts_with(&home)) {
+            return;
+        }
+        let key = touched.clone().or_else(|| pr.clone()).unwrap_or_default();
+        if self.signed.get(session).is_some_and(|seen| seen.len() >= MOST_SIGNS || seen.contains(&key)) || (!self.signed.contains_key(session) && self.signed.len() >= MOST_SESSIONS) {
+            return;
+        }
+        let Some(dir) = self.opts.socket.parent().map(Path::to_path_buf) else { return };
+        if UNDER_WAY.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= AT_ONCE {
+            UNDER_WAY.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            return;
+        }
+        self.signed.entry(session.clone()).or_default().insert(key);
+        tokio::task::spawn_blocking(move || {
+            crate::sync::suggestions::sign(&dir, &home, touched.as_deref(), pr.as_deref(), jiff::Timestamp::now());
+            UNDER_WAY.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        });
     }
 
     /// The launched background sessions that are done stopped, off the
@@ -1893,6 +1943,7 @@ impl State {
         self.stop_finished();
         let registry = &self.registry;
         self.git.retain(|id, _| registry.get(id).is_some());
+        self.signed.retain(|id, _| registry.get(id).is_some());
         let mut reads = Vec::new();
         for (id, c) in &mut self.git {
             if !c.due || c.running || c.last.is_some_and(|at| at.elapsed() < GIT_EVERY) {

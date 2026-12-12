@@ -125,6 +125,7 @@ pub fn decision(id: &str, project: &str, list: &str, kind: Option<&str>, labels:
         state: DecisionState::Open,
         answer: None,
         permission: None,
+        group: None,
         resolved_at: None,
         asked_again: None,
     }

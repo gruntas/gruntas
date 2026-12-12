@@ -31,7 +31,7 @@ fn kt01_every_activity_round_trips_inside_its_frame() {
         Activity::Deregister { session_id: "s1".into() },
         Activity::HeavyStart { session_id: "s1".into(), tool_call_id: "t1".into() },
         Activity::HeavyEnd { session_id: "s1".into(), tool_call_id: "t1".into(), prompt: None },
-        Activity::ToolEnd { session_id: "s1".into(), prompt: None },
+        Activity::ToolEnd { session_id: "s1".into(), prompt: None, dir: None },
         Activity::Report { session_id: "s1".into(), summary: "split the train".into(), report: gruntas_core::status::Report { state: Some(gruntas_core::status::TaskState::Working), phase: Some("build".into()), timestamp: "2026-11-23T12:00:00Z".into(), ..Default::default() } },
         Activity::Usage { config_home: "/h/.claude".into(), windows: vec![UsageWindow { kind: "fiveHour".into(), used_percent: 37.5, resets_at_ms: Some(1_800_000_000_000) }, UsageWindow { kind: "sevenDay".into(), used_percent: 2.0, resets_at_ms: None }] },
     ] {

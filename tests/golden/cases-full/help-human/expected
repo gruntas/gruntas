@@ -71,6 +71,9 @@ Work
   project alias          Name this repo's project by this alias
   project name           Set this repo's project's display name
   project activity       What its sessions, decisions and lists did lately
+  project add-repo       Join this repo to another project
+  project remove-repo    Split this repo, or one named, out of its project
+  project ignore         Never suggest that repo for this project again
   project share          Share it with your workspace, or ask an admin to
   project requests       Members' requests to share a project
   project approve        Share what a member asked for

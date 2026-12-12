@@ -102,6 +102,7 @@ pub(super) fn schemas() -> Vec<Value> {
                 "reversible": { "type": "boolean", "description": "Whether the choice is easy to undo later. Shown to the person; only a reversible decision may be answered by a standing answer of the person's." },
                 "task": { "type": "string", "description": "The task it is about." },
                 "blocks": { "type": "array", "maxItems": MAX_DEPENDS, "items": { "type": "string" }, "description": "The ids of the tasks it blocks." },
+                "group": { "type": "string", "maxLength": MAX_NAME, "description": "To propose that another repository is part of this list's project: its origin (github.com/acme/api). The options are then yes and no, and a yes from the person groups them; you never group them yourself." },
                 "evidence": evidence
             }, "additionalProperties": false }
         }),
@@ -463,7 +464,17 @@ fn read_store(shared: &gruntas_harness::sync::shared_lists::Shared, env: &dyn Fn
         Ok(Err(r)) => HostAnswer::refused(r.code(), r.to_string()),
         Err(_) => return None,
     };
-    Some(Ok(told(vec![("all your machines".into(), STORE.into(), Ok(answer))], &q, frame)))
+    let group = grouping(env);
+    Some(Ok(told(vec![("all your machines".into(), STORE.into(), Ok(answer))], &q, frame, &group)))
+}
+
+/// How the lists' rows are merged (projects D14): by the Project records
+/// this machine keeps; each origin its own when there are none.
+fn grouping(env: &dyn Fn(&str) -> String) -> Box<dyn Fn(&str) -> String> {
+    match gruntas_harness::daemon::dir(env) {
+        Ok(dir) => Box::new(gruntas_harness::sync::projects::grouping(&dir)),
+        Err(_) => Box::new(str::to_string),
+    }
 }
 
 /// What `read` asks of the other machines, given which it wants and the
@@ -503,7 +514,7 @@ fn read_from(env: &dyn Fn(&str) -> String, a: &ReadArgs, known: Option<&Known>, 
             vec![here(me.as_deref().unwrap_or(HERE), None)]
         }
     };
-    let (mut text, data) = told(asked, &q, frame);
+    let (mut text, data) = told(asked, &q, frame, &grouping(env));
     if let Some(n) = note {
         text.push_str(&format!("\n{n}"));
     }
@@ -516,7 +527,7 @@ const HERE: &str = "here";
 /// Each machine's answer to `lists` as the tool says it: its lists, the
 /// tasks of the one asked for and their decisions, framed as the sessions'
 /// own text; a machine that did not answer listed as unknown.
-pub(crate) fn told(mut asked: Vec<Asked>, q: &ListsQuery, frame: bool) -> (String, Value) {
+pub(crate) fn told(mut asked: Vec<Asked>, q: &ListsQuery, frame: bool, group: &dyn Fn(&str) -> String) -> (String, Value) {
     let one = q.key.is_some();
     asked.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
     let (mut lines, mut machines, mut unknown) = (Vec::new(), Vec::new(), Vec::new());
@@ -529,7 +540,7 @@ pub(crate) fn told(mut asked: Vec<Asked>, q: &ListsQuery, frame: bool) -> (Strin
                     continue;
                 }
                 lines.push(format!("{name}: {} list(s){}", p.lists.len(), if p.decisions.is_empty() { String::new() } else { format!(", {} open or answered decision(s)", p.decisions.len()) }));
-                let mut body: Vec<String> = p.lists.iter().map(summary_line).collect();
+                let mut body: Vec<String> = merged(&p.lists, group);
                 if let Some(t) = &p.tasks {
                     body.push(format!("tasks {}–{} of {}:", t.from + 1, t.from as usize + t.tasks.len(), t.total));
                     body.extend(t.tasks.iter().map(task_line));
@@ -570,7 +581,42 @@ pub(crate) fn told(mut asked: Vec<Asked>, q: &ListsQuery, frame: bool) -> (Strin
     (lines.join("\n"), json!({ "machines": machines, "unknown": unknown }))
 }
 
+/// The lists as rows (projects D14, R-PRJ-12): one per list, except that
+/// lists of the same key in two or more repositories of one project (as
+/// `group` tells projects apart) are one row, the key and the first one's
+/// title, with a line per repository under it.
+fn merged(lists: &[ListSummary], group: &dyn Fn(&str) -> String) -> Vec<String> {
+    let mut rows: Vec<(String, &str, Vec<&ListSummary>)> = Vec::new();
+    for l in lists {
+        let g = group(&l.project);
+        match rows.iter_mut().find(|(rg, key, _)| *rg == g && *key == l.key) {
+            Some((_, _, v)) => v.push(l),
+            None => rows.push((g, &l.key, vec![l])),
+        }
+    }
+    let mut out = Vec::new();
+    for (_, key, v) in rows {
+        match v.as_slice() {
+            [one] => out.push(summary_line(one)),
+            many => {
+                out.push(format!("{key}  in {} repos  — {}", many.len(), many[0].title));
+                out.extend(many.iter().map(|l| format!("  {}", repo_line(l))));
+            }
+        }
+    }
+    out
+}
+
 fn summary_line(l: &ListSummary) -> String {
+    format!("{}  {}  {}  — {}", l.project, l.key, state_line(l), l.title)
+}
+
+/// A merged row's line for one repository's list: its origin and state.
+fn repo_line(l: &ListSummary) -> String {
+    format!("{}  {}", l.project, state_line(l))
+}
+
+fn state_line(l: &ListSummary) -> String {
     let c = l.counts;
     let health = l.holder.health.map_or("UNKNOWN", |h| match h {
         Health::Serving => "SERVING",
@@ -579,7 +625,7 @@ fn summary_line(l: &ListSummary) -> String {
     });
     let open = if l.open_decisions > 0 { format!("  {} open decision(s)", l.open_decisions) } else { String::new() };
     let pr = l.pr.as_deref().map(|p| format!("  pr {p}")).unwrap_or_default();
-    format!("{}  {}  {}  {} of {} done, {} blocked, {} failed  holder {} {health}{open}{pr}  — {}", l.project, l.key, word(l.state), c.done, c.total, c.blocked, c.failed, l.holder.session, l.title)
+    format!("{}  {} of {} done, {} blocked, {} failed  holder {} {health}{open}{pr}", word(l.state), c.done, c.total, c.blocked, c.failed, l.holder.session)
 }
 
 fn task_line(t: &ListTask) -> String {
@@ -995,7 +1041,7 @@ mod tests {
         served.join().unwrap();
         let asked: Vec<Asked> = vec![("host".into(), to.to_string(), Ok(answer)), ("desk".into(), "dd".into(), Err(("host_silent".into(), "desk didn't answer within 30 s".into())))];
         let big = ListsQuery { key: Some("big".into()), ..ListsQuery::default() };
-        let (text, data) = told(asked.clone(), &big, true);
+        let (text, data) = told(asked.clone(), &big, true, &str::to_string);
         let host_data = &data["machines"][0];
         assert_eq!((host_data["lists"].as_array().map(Vec::len), host_data["tasks"]["tasks"].as_array().map(Vec::len)), (Some(1), Some(50)));
         assert_eq!(host_data["lists"][0]["counts"], json!({ "done": 1, "total": 60, "blocked": 0, "failed": 1 }));
@@ -1010,11 +1056,11 @@ mod tests {
         // ended shown gone, its state unchanged.
         let alone: Others = &|_, _| Err(fail("no_sync", "sync is not set up here"));
         // On a terminal, the command to read on, with what was asked.
-        let (shown, _) = told(asked.clone(), &ListsQuery { project: Some("github.com/acme/app".into()), ..big.clone() }, false);
+        let (shown, _) = told(asked.clone(), &ListsQuery { project: Some("github.com/acme/app".into()), ..big.clone() }, false, &str::to_string);
         assert!(shown.contains(&format!("More on host: gruntas lists github.com/acme/app big {to}/t50")), "{shown}");
         assert!(!shown.contains("<agent-text"), "{shown}");
         // An agent that named a project is told to name it again (D18).
-        let (framed, _) = told(asked.clone(), &ListsQuery { project: Some("github.com/acme/app".into()), ..big.clone() }, true);
+        let (framed, _) = told(asked.clone(), &ListsQuery { project: Some("github.com/acme/app".into()), ..big.clone() }, true, &str::to_string);
         assert!(framed.contains(&format!("call gruntas_lists again with project github.com/acme/app, list big and page {to}/t50")), "{framed}");
         assert_eq!((shell_word("release plan"), shell_word("it's"), shell_word("train/x")), ("'release plan'".to_string(), "'it'\\''s'".to_string(), "train/x".to_string()));
         let (text, data) = read_from(&env, &args(json!({})), None, true, alone, None).unwrap();
@@ -1029,7 +1075,7 @@ mod tests {
         // A page of one list's decisions alone is still that list's.
         let d: Decision = serde_json::from_value(json!({ "id": "0190f3c2-0000-4000-8000-0000000000d1", "key": "q", "project": "github.com/acme/app", "list": "big", "question": "Which?", "options": [{ "id": "a", "label": "x" }, { "id": "b", "label": "y" }], "openedBy": A, "openedAt": "2026-11-28T10:00:00Z", "state": "open" })).unwrap();
         let only_decisions = HostAnswer::Lists(Box::new(ListsPage { at: "2026-11-28T10:00:00Z".into(), decisions: vec![d], ..ListsPage::default() }));
-        let (text, data) = told(vec![("host".into(), "aa".into(), Ok(only_decisions))], &big, false);
+        let (text, data) = told(vec![("host".into(), "aa".into(), Ok(only_decisions))], &big, false, &str::to_string);
         assert_eq!(data["machines"][0]["decisions"][0]["question"], "Which?", "{text}");
     }
 
@@ -1063,6 +1109,7 @@ mod tests {
             state: DecisionState::Answered,
             answer: Some(Answer { choice, by: Answerer { role: None, user: "usr_1".into(), device: "d35c".into(), kind: OriginKind::Agent, session: Some("01a0ec7b-0000-7000-8000-0000000000c1".into()), via: None }, at: "2026-11-28T10:01:00Z".into(), replaced: None }),
             permission: None,
+            group: None,
             resolved_at: None,
             asked_again: None,
         };

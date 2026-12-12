@@ -247,7 +247,7 @@ pub fn to_activity(harness: PluginHarness, event: &HookEvent, ctx: &Context) -> 
         }),
         HookEvent::ToolEnd { session, tool_call_id, tool_name, input } if heavy(input, ctx) => Some(Activity::HeavyEnd { session_id: session.id.clone(), tool_call_id: tool_call_id.clone(), prompt: prompted(harness, &session.id, tool_name, input) }),
         HookEvent::ToolEnd { tool_name, .. } if reports(tool_name) => None,
-        HookEvent::ToolEnd { session, tool_name, input, .. } => Some(Activity::ToolEnd { session_id: session.id.clone(), prompt: prompted(harness, &session.id, tool_name, input) }),
+        HookEvent::ToolEnd { session, tool_name, input, .. } => Some(Activity::ToolEnd { session_id: session.id.clone(), prompt: prompted(harness, &session.id, tool_name, input), dir: worked_in(session, input) }),
         HookEvent::Stop { session, .. } => Some(Activity::TurnEnd { session_id: session.id.clone() }),
         // Held for the phone (D12): Claude Code's prompts only, so only its
         // hook tells the tool.
@@ -308,6 +308,19 @@ pub struct Answer {
     pub renewed: bool,
     /// For a permission prompt held for the phone: the decision to wait on.
     pub hold: Option<String>,
+}
+
+/// The directory a tool call worked in (the projects spec's D15): the
+/// directory of the file it named, when absolute, else the session's
+/// working directory as the hook saw it.
+fn worked_in(session: &Session, input: &Value) -> Option<String> {
+    let named = ["file_path", "notebook_path", "path"].iter().find_map(|k| input.get(*k).and_then(Value::as_str)).map(std::path::Path::new).filter(|p| p.is_absolute());
+    let dir = match named {
+        Some(p) if p.is_dir() => Some(p.to_string_lossy().into_owned()),
+        Some(p) => p.parent().map(|d| d.to_string_lossy().into_owned()),
+        None => session.cwd.clone(),
+    };
+    dir.filter(|d| d.len() <= 4096)
 }
 
 /// A Claude Code tool call's `permission::call_key`, which names the

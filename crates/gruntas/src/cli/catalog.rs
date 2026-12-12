@@ -1160,6 +1160,9 @@ fn project_command() -> Command {
                 flags: vec![flag("since", STRING, "How far back: 30m, 12h, 1d or an RFC 3339 time (default 1d)"), flag("all", BOOL, "Every project's, even inside a repo")],
                 ..cmd("activity", "gruntas project activity [<project>] [--since <time>] [--all]", "What its sessions, decisions and lists did lately")
             },
+            Command { args: vec![arg("project", "The project this repo joins: its alias or origin", true)], ..cmd("add-repo", "gruntas project add-repo <project>", "Join this repo to another project") },
+            Command { args: vec![arg("origin", "Another repo of this project to split out, e.g. a fork's upstream", false)], ..cmd("remove-repo", "gruntas project remove-repo [<origin>]", "Split this repo, or one named, out of its project") },
+            Command { args: vec![arg("origin", "The repo a suggestion named, e.g. github.com/acme/api", true)], ..cmd("ignore", "gruntas project ignore <origin>", "Never suggest that repo for this project again") },
             Command { args: vec![arg("project", "This repo's when left out, or its origin, e.g. github.com/acme/app", false)], ..cmd("share", "gruntas project share [<project>] [--yes]", "Share it with your workspace, or ask an admin to") },
             cmd("requests", "gruntas project requests", "Members' requests to share a project"),
             Command { args: vec![arg("request", "Its id, as gruntas project requests shows it", true)], ..cmd("approve", "gruntas project approve <request>", "Share what a member asked for") },

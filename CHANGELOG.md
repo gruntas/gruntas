@@ -39,6 +39,25 @@ breaking changes may affect it without notice.
   holding the list, and only that machine rules on them. A machine that
   has read a status line, list or record of a shared project refuses an
   older copy the registry serves later.
+
+- **Several repos can be one project.** In a second repo, `gruntas project
+  add-repo <project>` joins it to a project you already have, and `gruntas
+  project remove-repo` splits it back out. Nothing is moved or renamed: each
+  repo's lists stay where they are, and a list with the same name in two of
+  the project's repos shows as one row with a line per repo. gruntas also
+  notices repos that belong together — a session working in a second repo or
+  opening a pull request there, or the same list in both within a week — and
+  suggests them in `gruntas project` and `gruntas projects`, with the command
+  to join them and `gruntas project ignore <origin>` to never suggest that
+  pair again. A fork's `upstream` joins its project on its own, said once;
+  `gruntas project remove-repo <origin>` splits it out for good. An agent can
+  propose a grouping as a decision on its list; only your yes applies it.
+  `gruntas project share` offers the project's other repos and the
+  suggested ones in the same prompt. A shared project's repos are set only
+  by that share. In a monorepo, a session's status line
+  shows which package it works in (pnpm, npm or yarn workspaces, Turborepo,
+  Nx, Cargo or `go.work`), as `[web]`.
+
 - **A shared project can be closed to one cluster, and people can leave
   it.** On Business, `gruntas project restrict <cluster>` lets only that
   named cluster's people read a project. Everyone else in the workspace

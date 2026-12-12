@@ -198,6 +198,11 @@ impl Store {
             .ok_or_else(|| Refusal::UnknownDecision(lists::clean(id)))?;
         let choice = choice.cleaned(&d.options)?;
         let person = by.kind == OriginKind::Person && by.role.is_none();
+        // A grouping proposal (projects D17): a person's alone, never a
+        // rule's or an agent's, since a yes changes a project.
+        if d.group.is_some() && !person {
+            return Err(Refusal::NotPermitted { why: "only a person answers a proposal to group repos into one project".into() });
+        }
         // A permission prompt (the Telegram spec, D12): a person's, and one
         // of its two options.
         if d.permission.is_some() {
@@ -941,6 +946,21 @@ impl Store {
     }
 }
 
+/// A grouping proposal `call` makes refused when the list's `project` or
+/// the repo it names is part of a project shared in the workspace, or
+/// whether either is can't be told (projects D17): a shared project's repos
+/// are its admins' to change. Called before the store is locked, since
+/// telling may open the workspace, whose reading takes that lock too.
+pub fn refuse_shared(call: &lists::LocalCall, project: Option<&str>) -> Result<(), Refusal> {
+    let lists::LocalCall::Ask { decision, .. } = call else { return Ok(()) };
+    let (Some(g), Some(project)) = (&decision.group, project) else { return Ok(()) };
+    let origin = gruntas_client::project::canonicalise_typed(g).unwrap_or_else(|| g.clone());
+    if crate::sync::projects::shared_either(project, &origin) {
+        return Err(Refusal::NotPermitted { why: "a shared project's repos are its admins' to change, never an agent's proposal — or this machine can't tell yet whether it is shared".into() });
+    }
+    Ok(())
+}
+
 /// A session's `LocalCall` on `store` (R-DEC-1, R-DEC-4), but a wait,
 /// which the daemon holds: its reply. The caller saves the store
 /// (`Store::update`).
@@ -969,10 +989,25 @@ pub fn local(
                     permission::LIST_PREFIX
                 )));
             }
+            let mut decision = (**decision).clone();
+            // A grouping proposal (projects D17): its repo by its
+            // canonical origin, for a project that syncs and is the
+            // person's own — never a shared one.
+            if let Some(g) = &decision.group {
+                let origin = gruntas_client::project::canonicalise_typed(g)
+                    .filter(|o| gruntas_client::project::syncs(o) && o.contains('/'))
+                    .ok_or_else(|| Refusal::Invalid("group names a repo by its origin, like github.com/acme/api".into()))?;
+                if !gruntas_client::project::syncs(&project) {
+                    return Err(Refusal::Invalid("this list's repo has no remote, so no other repo joins its project".into()));
+                }
+                // A shared project's (D17) is refused before the store is
+                // locked: telling one may open the workspace (`refuse_shared`).
+                decision.group = Some(origin);
+            }
             Ok(one(store.ask(
                 &project,
                 &key,
-                (**decision).clone(),
+                decision,
                 &caller.session,
                 now,
                 mint,

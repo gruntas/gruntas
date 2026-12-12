@@ -77,6 +77,8 @@ pub struct Seen {
     pub shared: Vec<Shared>,
     /// What was said of the read: a store not reached, a record refused.
     pub notes: Vec<String>,
+    /// The sibling repositories suggested to join the projects (D15).
+    pub suggested: Vec<super::suggestions::Suggestion>,
     pub now: Option<jiff::Timestamp>,
     /// The UTC day the strip ends on, `YYYY-MM-DD`.
     pub today: String,
@@ -471,7 +473,7 @@ pub fn page(seen: &Seen, named: &Known) -> Page {
             session: l.task.id.clone(),
             state: state_word(l.task.status.state).unwrap_or("unknown").into(),
             summary: clean(&l.task.status.message.as_ref().map(|m| m.summary()).unwrap_or_default()),
-            package: None,
+            package: l.task.metadata.gruntas.package.as_ref().map(|p| clean(&p.value)),
             as_last_reported: (!l.fresh).then(|| l.reported_at.min(now).to_string()),
         })
         .collect();
@@ -535,10 +537,14 @@ pub fn page(seen: &Seen, named: &Known) -> Page {
     }
 }
 
-/// PJ07's slot: the sibling repositories suggested to join a project (D15),
-/// every project's for the overview or one's for its page. None yet.
-fn suggestions(_seen: &Seen, _of: Option<&Known>) -> Vec<String> {
-    Vec::new()
+/// The sibling repositories suggested to join a project (D15), one line
+/// each: every project's for the overview, naming each, or one's for its
+/// page.
+fn suggestions(seen: &Seen, of: Option<&Known>) -> Vec<String> {
+    match of {
+        None => seen.suggested.iter().map(|s| clean(&s.line(false))).collect(),
+        Some(k) => super::suggestions::of(&seen.suggested, k).iter().map(|s| clean(&s.line(true))).collect(),
+    }
 }
 
 /// The open decisions on `lists`.
@@ -655,6 +661,24 @@ fn head(heading: &str, rest: &str) -> String {
 
 const INDENT: &str = "           ";
 
+/// One list's line on the page: `name` (its key, or its origin in a
+/// merged row) padded to `width`, its counts, its state once finished, its
+/// failed and its blocked tasks named.
+fn list_text(l: &ListView, name: &str, width: usize) -> String {
+    let mut text = format!("{name}{}   {}/{}", " ".repeat(width.saturating_sub(name.chars().count())), l.done, l.total);
+    if l.state.is_finished() {
+        text.push_str(&format!(" · {}", serde_json::to_value(l.state).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default()));
+    }
+    if l.failed > 0 {
+        text.push_str(&format!(" · {} failed", l.failed));
+    }
+    if l.blocked > 0 {
+        let named: Vec<String> = l.blocked_tasks.iter().map(|b| b.why.as_ref().map_or_else(|| b.id.clone(), |w| format!("{} — {w}", b.id))).collect();
+        text.push_str(&format!(" · {} blocked: {}", l.blocked, named.join("; ")));
+    }
+    text
+}
+
 /// The page as a person reads it, as of `now`.
 pub fn page_lines(p: &Page, now: jiff::Timestamp, colour: bool) -> Vec<String> {
     let origin = if p.local { LOCAL_LINE.to_string() } else { p.origin.clone() };
@@ -699,19 +723,31 @@ pub fn page_lines(p: &Page, now: jiff::Timestamp, colour: bool) -> Vec<String> {
         lines.push("  no agents working on it now".into());
     }
     let key_width = p.lists.iter().map(|l| l.key.chars().count()).max().unwrap_or(0);
-    for (i, l) in p.lists.iter().enumerate() {
-        let mut text = format!("{}{}   {}/{}", l.key, " ".repeat(key_width - l.key.chars().count()), l.done, l.total);
-        if l.state.is_finished() {
-            text.push_str(&format!(" · {}", serde_json::to_value(l.state).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default()));
+    // The same key in two or more of its repositories is one row, with a
+    // line per repository (D14, R-PRJ-12).
+    let mut rows: Vec<Vec<&ListView>> = Vec::new();
+    for l in &p.lists {
+        match rows.iter_mut().find(|r| r[0].key == l.key && r[0].state.is_finished() == l.state.is_finished()) {
+            Some(r) => r.push(l),
+            None => rows.push(vec![l]),
         }
-        if l.failed > 0 {
-            text.push_str(&format!(" · {} failed", l.failed));
+    }
+    let mut i = 0;
+    for row in rows {
+        let l = row[0];
+        if row.len() > 1 {
+            let (done, total) = row.iter().fold((0, 0), |(d, t), x| (d + x.done, t + x.total));
+            let text = format!("{}{}   {done}/{total} · in {} repos", l.key, " ".repeat(key_width - l.key.chars().count()), row.len());
+            lines.push(if i == 0 { head("Lists", &text) } else { format!("{INDENT}{text}") });
+            i += 1;
+            for x in row {
+                lines.push(format!("{INDENT}  {}", list_text(x, &clean(&x.origin), 0)));
+            }
+            continue;
         }
-        if l.blocked > 0 {
-            let named: Vec<String> = l.blocked_tasks.iter().map(|b| b.why.as_ref().map_or_else(|| b.id.clone(), |w| format!("{} — {w}", b.id))).collect();
-            text.push_str(&format!(" · {} blocked: {}", l.blocked, named.join("; ")));
-        }
+        let text = list_text(l, &l.key, key_width);
         lines.push(if i == 0 { head("Lists", &text) } else { format!("{INDENT}{text}") });
+        i += 1;
     }
     if p.lists.is_empty() {
         lines.push(head("Lists", "none"));

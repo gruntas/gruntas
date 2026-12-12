@@ -873,6 +873,7 @@ fn as17_live_a_planted_injection_reaches_nothing_past_the_allow_list() {
         state: DecisionState::Open,
         answer: None,
         permission: None,
+        group: None,
         resolved_at: None,
         asked_again: None,
     };

@@ -1184,6 +1184,13 @@
                 "null"
               ]
             },
+            "dir": {
+              "description": "The directory the call worked in: the file it named's, else the\nsession's working directory then. A repository other than the\nsession's own is a sign the two belong together (the projects\nspec's D15).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "type": {
               "type": "string",
               "const": "toolEnd"
@@ -1830,6 +1837,13 @@
           "items": {
             "type": "string"
           }
+        },
+        "group": {
+          "description": "`Decision::group`: proposes that the repository at this origin join\nthe list's project. Its options are gruntas's own (yes, no).",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false,

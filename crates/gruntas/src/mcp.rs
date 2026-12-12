@@ -1416,6 +1416,35 @@ fn delegation_schemas() -> Vec<Value> {
 mod tests {
     use super::*;
 
+    /// PJ07 (the projects spec's D17, R-PRJ-14): agents read projects
+    /// (gruntas_projects) and may propose a grouping as a decision
+    /// (gruntas_ask's `group`), and no tool groups repos into a project,
+    /// shares one or changes who can read one. gruntas_invite, the Clusters
+    /// spec's, puts a person on the workspace's people list, and so among an
+    /// open project's readers: only an admin's attended session can, the
+    /// person typing its code; it is named here so a tool like it is a
+    /// choice made in review, never an accident.
+    #[test]
+    fn pj07_no_mcp_tool_groups_shares_or_changes_readers() {
+        let tools = tool_schemas();
+        let tools = tools.as_array().unwrap();
+        let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+        for n in names.iter().filter(|n| **n != "gruntas_invite") {
+            let words: Vec<&str> = n.split('_').collect();
+            for verb in ["repo", "repos", "group", "grouping", "share", "restrict", "reader", "readers", "member", "members", "people", "follow", "mute", "publish", "open", "leave", "approve"] {
+                assert!(!words.contains(&verb), "{n} looks like it changes a project's repos or readers");
+            }
+        }
+        #[cfg(all(feature = "harness", unix))]
+        {
+            let projects = tools.iter().find(|t| t["name"] == "gruntas_projects").expect("gruntas_projects");
+            let args: Vec<&String> = projects["inputSchema"]["properties"].as_object().unwrap().keys().collect();
+            assert!(args.iter().all(|a| ["project", "all"].contains(&a.as_str())), "gruntas_projects only reads: a project and whether all of them, never a repo or a reader");
+            let ask = tools.iter().find(|t| t["name"] == "gruntas_ask").expect("gruntas_ask");
+            assert!(ask["inputSchema"]["properties"]["group"]["description"].as_str().unwrap().contains("you never group them yourself"));
+        }
+    }
+
     #[test]
     fn credential_names_are_caught_wherever_they_sit() {
         for p in [".env", "a/.env.local", "x/.ssh/id", "credentials.json", ".aws/config", "keys/ID_RSA"] {

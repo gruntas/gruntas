@@ -280,6 +280,10 @@ pub struct Extension {
     /// The worktree's path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<Field<String>>,
+    /// The monorepo workspace member the session's directory is in (the
+    /// projects spec's D16): a label only, never the project's identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<Field<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dirty: Option<Field<bool>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

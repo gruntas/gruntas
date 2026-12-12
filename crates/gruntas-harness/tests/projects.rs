@@ -410,14 +410,14 @@ mod pj03 {
     use std::sync::Arc;
 
     const T0: u64 = 1_790_000_000;
-    const SESSION: &str = "0190f3c2-0000-7000-8000-0000000000a1";
+    pub(super) const SESSION: &str = "0190f3c2-0000-7000-8000-0000000000a1";
 
     /// A scratch directory: a home of its own (its `.ssh/config`), the
     /// fixture repositories, and each machine's daemon directory.
-    struct Scratch(PathBuf);
+    pub(super) struct Scratch(pub(super) PathBuf);
 
     impl Scratch {
-        fn new(name: &str) -> Scratch {
+        pub(super) fn new(name: &str) -> Scratch {
             let root = std::env::temp_dir().join(format!("gruntas-pj03-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
             std::fs::create_dir_all(root.join("home/.ssh")).unwrap();
@@ -425,22 +425,22 @@ mod pj03 {
             Scratch(root.canonicalize().unwrap())
         }
 
-        fn home(&self) -> PathBuf {
+        pub(super) fn home(&self) -> PathBuf {
             self.0.join("home")
         }
 
-        fn resolver(&self) -> Resolver {
+        pub(super) fn resolver(&self) -> Resolver {
             Resolver { home: Some(self.home()), ..Resolver::default() }
         }
 
-        fn git(&self, dir: &Path, args: &[&str]) {
+        pub(super) fn git(&self, dir: &Path, args: &[&str]) {
             std::fs::create_dir_all(dir).unwrap();
             let out = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main"]).args(args).current_dir(dir).env("HOME", self.home()).env("GIT_CONFIG_NOSYSTEM", "1").env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").output().unwrap();
             assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         }
 
         /// A repository at `at` whose origin is `url`.
-        fn repo(&self, at: &str, url: &str) -> PathBuf {
+        pub(super) fn repo(&self, at: &str, url: &str) -> PathBuf {
             let dir = self.0.join(at);
             self.git(&dir, &["init", "-q"]);
             self.git(&dir, &["remote", "add", "origin", url]);
@@ -448,13 +448,13 @@ mod pj03 {
         }
 
         /// A machine's daemon directory.
-        fn daemon(&self, name: &str) -> PathBuf {
+        pub(super) fn daemon(&self, name: &str) -> PathBuf {
             let d = self.0.join("daemon").join(name);
             std::fs::create_dir_all(&d).unwrap();
             d
         }
 
-        fn resolve(&self, dir: &Path) -> Resolution {
+        pub(super) fn resolve(&self, dir: &Path) -> Resolution {
             self.resolver().resolve(dir).0
         }
     }
@@ -466,7 +466,7 @@ mod pj03 {
     }
 
     /// One of the person's machines on the stand-in.
-    struct Machine {
+    pub(super) struct Machine {
         device: DeviceKey,
         signing: [u8; 32],
         key: String,
@@ -489,16 +489,16 @@ mod pj03 {
 
     /// The person: the desk and the laptop, both on their device list, and
     /// the stand-in keeping every write to misbehave with.
-    struct Person {
+    pub(super) struct Person {
         _registry: gruntas_devregistry::Running,
         url: String,
-        desk: Machine,
-        laptop: Machine,
+        pub(super) desk: Machine,
+        pub(super) laptop: Machine,
         chain: Chain,
         user: UserKey,
     }
 
-    fn person() -> Person {
+    pub(super) fn person() -> Person {
         let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
         let url = format!("{}/v1", registry.url());
         let (desk, laptop) = (Machine::new("desk"), Machine::new("laptop"));
@@ -516,7 +516,7 @@ mod pj03 {
     }
 
     impl Person {
-        fn shared(&self, m: &Machine) -> Shared {
+        pub(super) fn shared(&self, m: &Machine) -> Shared {
             Shared::connect(Keys { api: Arc::new(m.client(&self.url)), device: m.device.id(), signing: m.signing(), keys: UserKeys::new(self.user.clone(), []).unwrap(), chain: self.chain.clone() }).unwrap()
         }
 
@@ -534,7 +534,7 @@ mod pj03 {
     /// A list `key` written by the session on the machine whose daemon
     /// directory is `dir`, its repository's project `project`: the project
     /// it was filed under.
-    fn list(dir: &Path, shared: Option<&Shared>, project: &str, key: &str) -> String {
+    pub(super) fn list(dir: &Path, shared: Option<&Shared>, project: &str, key: &str) -> String {
         let a = Activity::List { session_id: SESSION.into(), key: key.into(), title: "Work".into(), reference: None, tasks: Vec::new(), state: None, pr: None };
         let who = Asker { caller: Caller { session: SESSION.into(), ..Caller::default() }, project: project.into(), adopts: None, here: HashSet::from([SESSION.to_string()]), hosted: HashSet::from([SESSION.to_string()]) };
         take(dir, &a, &who, shared, jiff::Timestamp::now()).unwrap().0.project
@@ -1213,34 +1213,199 @@ mod pj06 {
 
 /// PJ07 — Group repos into one project without it feeling like a chore.
 mod pj07 {
+    // On the pj03 fixtures: scratch repositories, and the person's two
+    // machines on the stand-in, each with its daemon directory. The
+    // criterion that no MCP tool applies a grouping is asserted over the
+    // tool list where it lives, beside gruntas-mcp
+    // (crates/gruntas/src/mcp.rs, `pj07_no_mcp_tool_groups_shares_or_changes_readers`).
+
+    use super::pj03::{list, person, Scratch, SESSION};
+    use gruntas_client::host_command::DecideRequest;
+    use gruntas_client::lists::{Choice, DecisionState, LocalCall, NewDecision};
+    use gruntas_client::project::catalog::Known;
+    use gruntas_client::protocol::{Activity, Origin, OriginKind, PluginHarness, Registration};
+    use gruntas_client::status::Field;
+    use gruntas_client::store::RecordId;
+    use gruntas_harness::daemon::lists::{local, Caller, Store};
+    use gruntas_harness::sync::project_views::{self as views, Line, Seen};
+    use gruntas_harness::sync::shared_lists::Shared;
+    use gruntas_harness::sync::{projects, suggestions};
+
+    const WEB: &str = "github.com/acme/web";
+    const API: &str = "github.com/acme/api";
+
+    fn ids(sh: &Shared, lists: &[(&str, &str)]) -> Vec<RecordId> {
+        lists.iter().map(|(o, k)| sh.list(o, k).unwrap().unwrap().id).collect()
+    }
+
+    fn named(dir: &std::path::Path, sh: &Shared, s: &Scratch, name: &str) -> Known {
+        projects::catalog(dir, Some(sh), &s.resolver(), Vec::new()).name(name, None).unwrap().clone()
+    }
+
     #[test]
-    #[ignore = "pending PJ07: Group repos into one project without it feeling like a chore"]
     fn pj07_add_repo_then_remove_repo_leaves_every_list_id_unchanged() {
-        unimplemented!("PJ07");
+        let s = Scratch::new("pj07-ids");
+        let p = person();
+        let (desk, laptop) = (p.shared(&p.desk), p.shared(&p.laptop));
+        let (desk_dir, laptop_dir) = (s.daemon("desk"), s.daemon("laptop"));
+        let filed = [(WEB, "release"), (API, "release"), (API, "fix-login")];
+        for (o, k) in filed {
+            assert_eq!(list(&desk_dir, Some(&desk), o, k), o);
+        }
+        let before = ids(&desk, &filed);
+
+        // In api: gruntas project add-repo web.
+        let catalog = projects::catalog(&desk_dir, Some(&desk), &s.resolver(), Vec::new());
+        let web = named(&desk_dir, &desk, &s, "web");
+        let record = projects::add_repo(&desk_dir, Some(&desk), &web, &catalog, API).unwrap();
+        assert_eq!(record.repos.iter().map(|r| r.current()).collect::<Vec<_>>(), [WEB, API]);
+        assert_eq!(ids(&desk, &filed), before, "nothing re-keyed");
+        // Every list read as the project's: on the other machine too, from
+        // the record in the store.
+        let there = projects::catalog(&laptop_dir, Some(&laptop), &s.resolver(), Vec::new());
+        assert_eq!(there.of(API).unwrap().alias, "web");
+        assert_eq!(there.name("api", None).unwrap().alias, "web", "api names the project it is part of now");
+        // A write in api stays api's own list, never web's of the same key.
+        assert_eq!(list(&desk_dir, Some(&desk), API, "release"), API);
+        assert_eq!(ids(&desk, &filed), before);
+        // An origin already in another project is refused, naming it.
+        let app = Known::implicit("github.com/acme/app", "app".into());
+        let catalog = projects::catalog(&desk_dir, Some(&desk), &s.resolver(), vec![app.origin.clone()]);
+        let refused = projects::add_repo(&desk_dir, Some(&desk), &app, &catalog, API).unwrap_err();
+        assert_eq!(refused, "This repo is part of web (github.com/acme/web) — split it out first, in this repo: gruntas project remove-repo");
+
+        // In api: gruntas project remove-repo.
+        let (record, _) = projects::remove_repo(&desk_dir, Some(&desk), API).unwrap();
+        assert_eq!(record.repos.iter().map(|r| r.current()).collect::<Vec<_>>(), [WEB]);
+        assert_eq!(ids(&desk, &filed), before, "nothing re-keyed either way");
+        let there = projects::catalog(&laptop_dir, Some(&laptop), &s.resolver(), Vec::new());
+        assert_eq!(there.of(API).unwrap().id_origin, API, "api is its own project again");
+        assert_eq!(list(&laptop_dir, Some(&laptop), API, "release"), API);
+        assert_eq!(ids(&laptop, &filed), before);
     }
 
     #[test]
-    #[ignore = "pending PJ07: Group repos into one project without it feeling like a chore"]
     fn pj07_same_key_lists_in_two_grouped_repos_render_as_one_row_with_two_repo_lines() {
-        unimplemented!("PJ07");
+        let s = Scratch::new("pj07-rows");
+        let p = person();
+        let desk = p.shared(&p.desk);
+        let dir = s.daemon("desk");
+        for (o, k) in [(WEB, "release"), (API, "release"), (WEB, "docs")] {
+            list(&dir, Some(&desk), o, k);
+        }
+        let catalog = projects::catalog(&dir, Some(&desk), &s.resolver(), Vec::new());
+        projects::add_repo(&dir, Some(&desk), &named(&dir, &desk, &s, "web"), &catalog, API).unwrap();
+
+        let now = jiff::Timestamp::now();
+        let catalog = projects::catalog(&dir, Some(&desk), &s.resolver(), Vec::new());
+        let seen = Seen { projects: catalog.projects.clone(), records: projects::standing(projects::kept(&dir)).into_iter().map(|k| k.record).collect(), lists: desk.lists(None).unwrap().into_iter().map(|h| h.record).collect(), now: Some(now), ..Seen::default() };
+        let web = catalog.of(WEB).unwrap().clone();
+        let page = views::page(&seen, &web);
+        let text = views::page_lines(&page, now, false);
+        let at = text.iter().position(|l| l.starts_with("Lists ")).unwrap_or_else(|| panic!("{text:#?}"));
+        assert_eq!(text[at..at + 4], ["Lists      docs      0/0", "           release   0/0 · in 2 repos", "             github.com/acme/api   0/0", "             github.com/acme/web   0/0"], "{text:#?}");
+        assert!(text.contains(&"Repos      github.com/acme/web · github.com/acme/api".to_string()), "{text:#?}");
     }
 
     #[test]
-    #[ignore = "pending PJ07: Group repos into one project without it feeling like a chore"]
     fn pj07_a_session_working_in_a_second_repo_produces_a_suggestion_and_ignore_suppresses_it_for_good() {
-        unimplemented!("PJ07");
+        let s = Scratch::new("pj07-suggest");
+        let p = person();
+        let (desk, laptop) = (p.shared(&p.desk), p.shared(&p.laptop));
+        let (desk_dir, laptop_dir) = (s.daemon("desk"), s.daemon("laptop"));
+        let web = s.repo("web", "https://github.com/acme/web.git");
+        let api = s.repo("api", "git@github.com:acme/api.git");
+        std::fs::create_dir_all(api.join("src")).unwrap();
+        let now = jiff::Timestamp::now();
+
+        // The hook tells the daemon where a tool call worked (`ToolEnd`'s
+        // dir); the daemon looks at a directory outside the session's own.
+        let call = gruntas_harness::hook::HookEvent::ToolEnd { session: gruntas_harness::hook::Session { id: SESSION.into(), cwd: Some(web.display().to_string()), transcript_path: None }, tool_call_id: "t".into(), tool_name: "Edit".into(), input: serde_json::json!({"file_path": api.join("src/lib.rs").display().to_string()}) };
+        let Some(Activity::ToolEnd { dir: Some(worked), .. }) = gruntas_harness::hook::to_activity(PluginHarness::Claude, &call, &Default::default()) else { panic!("a tool call's directory") };
+        assert_eq!(worked, api.join("src").display().to_string());
+        suggestions::sign(&desk_dir, &web.display().to_string(), Some(&worked), None, now);
+
+        let read = |dir: &std::path::Path, sh: &Shared| {
+            let catalog = projects::catalog(dir, Some(sh), &s.resolver(), vec![WEB.into(), API.into()]);
+            (suggestions::read(dir, &catalog, [], now), catalog)
+        };
+        let (found, catalog) = read(&desk_dir, &desk);
+        let lines: Vec<String> = found.iter().map(|x| x.line(false)).collect();
+        assert_eq!(lines, ["api looks like part of web — in that repo: gruntas project add-repo web · not this one, in web: gruntas project ignore github.com/acme/api"]);
+        let page: Vec<String> = suggestions::of(&found, catalog.of(WEB).unwrap()).iter().map(|x| x.line(true)).collect();
+        assert_eq!(page, ["api looks like part of this project — in that repo: gruntas project add-repo web · not this one: gruntas project ignore github.com/acme/api"]);
+
+        // In web: gruntas project ignore github.com/acme/api.
+        projects::ignore(&desk_dir, Some(&desk), catalog.of(WEB).unwrap(), API).unwrap();
+        assert!(read(&desk_dir, &desk).0.is_empty());
+        // For good: seen again, either way round, on another machine too.
+        suggestions::sign(&desk_dir, &api.display().to_string(), Some(&web.display().to_string()), Some("https://github.com/acme/web/pull/3"), now);
+        suggestions::sign(&laptop_dir, &web.display().to_string(), Some(&api.display().to_string()), None, now);
+        assert!(read(&desk_dir, &desk).0.is_empty());
+        assert!(read(&laptop_dir, &laptop).0.is_empty());
+        // The same list key live in both repos within the week: ignored too.
+        let lists = [(WEB, "release", "2026-12-11T10:00:00Z"), (API, "release", "2026-12-11T11:00:00Z")];
+        let catalog = projects::catalog(&laptop_dir, Some(&laptop), &s.resolver(), Vec::new());
+        assert!(suggestions::read(&laptop_dir, &catalog, lists, "2026-12-12T10:00:00Z".parse().unwrap()).is_empty());
     }
 
     #[test]
-    #[ignore = "pending PJ07: Group repos into one project without it feeling like a chore"]
     fn pj07_an_agents_proposal_is_a_decision_answering_yes_applies_it_and_no_mcp_tool_applies_it_directly() {
-        unimplemented!("PJ07");
+        let s = Scratch::new("pj07-proposal");
+        let dir = s.daemon("desk");
+        let sessions = s.0.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let now = jiff::Timestamp::now();
+        list(&dir, None, WEB, "release");
+
+        // The agent files its proposal on its list (gruntas_ask, `group`):
+        // gruntas's own options, whatever the agent offered.
+        let caller = Caller { session: SESSION.into(), ..Caller::default() };
+        let ask = LocalCall::Ask { session: SESSION.into(), list: "release".into(), decision: Box::new(NewDecision { key: "group-api".into(), question: "api is the backend of this — group them?".into(), options: vec!["No".into(), "Sure".into()], group: Some("https://github.com/Acme/API.git".into()), ..NewDecision::default() }) };
+        let mut n = 0;
+        let d = Store::update(&dir, now, |st| local(st, &ask, &caller, Some(WEB), now, || { n += 1; format!("3f000000-0000-4000-8000-00000000000{n}") }).map(|r| r.decision.unwrap())).unwrap().unwrap();
+        assert_eq!((d.kind.as_deref(), d.group.as_deref(), d.state), (Some("grouping"), Some(API), DecisionState::Open));
+        assert_eq!(d.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Yes: github.com/acme/api joins this project", "No"]);
+
+        // Another agent's yes is refused: only a person answers one.
+        let request = |kind: OriginKind, session: Option<&str>| DecideRequest { decision: d.id.clone(), choice: Choice::Option("a".into()), origin: Origin { kind, session_id: session.map(String::from), device: None, attendance: None, via: None, role: None }, approval: None };
+        let by_agent = gruntas_harness::sync::lists::answer_with(&dir, &sessions, "u", "dev", &request(OriginKind::Agent, Some("0190f3c2-0000-7000-8000-0000000000b2")), now, None, |_| Ok(())).unwrap();
+        assert!(by_agent.is_err(), "{by_agent:?}");
+        assert!(projects::kept(&dir).iter().all(|k| k.record.repos.len() < 2), "nothing grouped");
+
+        // The person's yes: the daemon groups them and closes it applied.
+        let answered = gruntas_harness::sync::lists::answer_with(&dir, &sessions, "u", "dev", &request(OriginKind::Person, None), now, None, |_| Ok(())).unwrap().unwrap();
+        assert_eq!(answered.state, DecisionState::Applied);
+        let catalog = projects::catalog(&dir, None, &s.resolver(), Vec::new());
+        assert_eq!(catalog.of(API).unwrap().id_origin, WEB, "api is part of web now");
     }
 
     #[test]
-    #[ignore = "pending PJ07: Group repos into one project without it feeling like a chore"]
     fn pj07_a_session_in_packages_web_of_a_pnpm_workspace_shows_the_label_web() {
-        unimplemented!("PJ07");
+        let s = Scratch::new("pj07-package");
+        let repo = s.repo("mono", "https://github.com/acme/mono.git");
+        std::fs::write(repo.join("pnpm-workspace.yaml"), "packages:\n  - 'packages/*'\n").unwrap();
+        let web = repo.join("packages/web");
+        std::fs::create_dir_all(&web).unwrap();
+
+        // The daemon's sweep reads the label from the session's directory
+        // onto its status line, as the project stays the monorepo's.
+        let mut tasks = gruntas_harness::daemon::tasks::Tasks::default();
+        let reg = Registration { session_id: SESSION.into(), harness: PluginHarness::Claude, harness_pid: None, config_home: None, cwd: Some(web.display().to_string()), repository: None, transcript_path: None, attendance: None };
+        tasks.apply(&Activity::Register(reg), "2026-12-12T10:00:00Z");
+        assert!(tasks.set_package(SESSION, gruntas_client::project::package::label(&web)));
+        tasks.set_project(SESSION, s.resolve(&web).key());
+        let mut task = tasks.get(SESSION).unwrap().clone();
+        assert_eq!(task.metadata.gruntas.package, Some(Field::harness("web".to_string())));
+        assert_eq!(task.metadata.gruntas.project.as_ref().map(|p| p.value.as_str()), Some("github.com/acme/mono"));
+
+        let now = jiff::Timestamp::now();
+        task.status.message = Some(gruntas_client::status::Message::text("m", "Fix the header"));
+        task.status.state = gruntas_client::status::TaskState::Working;
+        let mono = Known::implicit("github.com/acme/mono", "mono".into());
+        let seen = Seen { projects: vec![mono.clone()], lines: vec![Line { who: None, machine: "desk".into(), device: "d".into(), task, reported_at: now, fresh: true }], now: Some(now), ..Seen::default() };
+        let text = views::page_lines(&views::page(&seen, &mono), now, false);
+        assert!(text.contains(&"  desk   ● working   [web] Fix the header".to_string()), "{text:#?}");
     }
 }
 
@@ -1303,7 +1468,7 @@ mod pj09 {
 
     pub(super) fn target(origin: &str) -> Target {
         let alias = origin.rsplit('/').next().unwrap().to_owned();
-        Target { origin: origin.into(), name: alias.clone(), alias }
+        Target { origin: origin.into(), name: alias.clone(), alias, also: Vec::new() }
     }
 
     /// One machine of a person.

@@ -41,6 +41,7 @@ fn full_task() -> Task {
         branch: Some(Field::harness("feature/x".into())),
         head: Some(Field::harness("38aaabd8".into())),
         worktree: Some(Field::harness("/home/someone/app".into())),
+        package: None,
         dirty: Some(Field::harness(true)),
         phase: Some(Field::agent("build".into())),
         plan: Some(Field::agent(vec![PlanEntry { content: "write tests".into(), priority: PlanPriority::High, status: PlanStatus::InProgress }])),

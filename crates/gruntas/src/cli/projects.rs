@@ -111,7 +111,12 @@ fn read(ctx: &Ctx) -> Result<Read, Error> {
             k.name.clone_from(&k.alias);
         }
     }
-    seen.records = projects::kept(&dir).into_iter().map(|k| k.record).collect();
+    // A repository joined to another project reads as that one's (D14).
+    seen.records = projects::standing(projects::kept(&dir)).into_iter().map(|k| k.record).collect();
+    // Sibling repositories that look like one project's (D15): the
+    // daemon's signs, and every machine's lists of one key.
+    let lists: Vec<(&str, &str, &str)> = seen.lists.iter().map(|r| (r.list.project.as_str(), r.list.key.as_str(), r.list.updated_at.as_str())).collect();
+    seen.suggested = gruntas_harness::sync::suggestions::read(&dir, &catalog, lists, now);
     // A shared project's every repository too: its days are read per
     // repository, whether or not this machine has anything filed there.
     let shared_origins: Vec<String> = seen.shared.iter().filter_map(|s| s.view.record.as_ref()).flat_map(|r| r.repos.iter().flat_map(|x| x.origins.iter().cloned())).collect();

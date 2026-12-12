@@ -508,6 +508,7 @@ fn a_decision() -> gruntas_core::lists::Decision {
         state: DecisionState::Answered,
         answer: Some(Answer { choice: Choice::Option("b".into()), by: Answerer { role: None, user: "usr_1".into(), device: "00".repeat(16), kind: OriginKind::Person, session: None, via: Some("chat".into()) }, at: "2026-11-28T10:05:00Z".into(), replaced: None }),
         permission: None,
+        group: None,
         resolved_at: None,
         asked_again: None,
     }

@@ -527,18 +527,18 @@ mod tests {
     #[test]
     fn sl03_work_is_due_until_reported_or_reminded_and_goes_with_its_session() {
         let mut r = Registry::default();
-        assert!(!r.apply(&Activity::ToolEnd { session_id: "a".into(), prompt: None }), "not registered");
+        assert!(!r.apply(&Activity::ToolEnd { session_id: "a".into(), prompt: None, dir: None }), "not registered");
         r.apply(&Activity::Register(reg("a", None)));
         assert!(!r.report_due("a"));
-        assert!(r.apply(&Activity::ToolEnd { session_id: "a".into(), prompt: None }));
-        assert!(!r.apply(&Activity::ToolEnd { session_id: "a".into(), prompt: None }), "already due");
+        assert!(r.apply(&Activity::ToolEnd { session_id: "a".into(), prompt: None, dir: None }));
+        assert!(!r.apply(&Activity::ToolEnd { session_id: "a".into(), prompt: None, dir: None }), "already due");
         assert!(r.report_due("a"));
         r.report("a", "done", &report(None), jiff::Timestamp::now());
         assert!(!r.report_due("a"), "reported");
-        r.apply(&Activity::ToolEnd { session_id: "a".into(), prompt: None });
+        r.apply(&Activity::ToolEnd { session_id: "a".into(), prompt: None, dir: None });
         assert!(r.apply(&Activity::TurnEnd { session_id: "a".into() }));
         assert!(!r.report_due("a"), "reminded once");
-        r.apply(&Activity::ToolEnd { session_id: "a".into(), prompt: None });
+        r.apply(&Activity::ToolEnd { session_id: "a".into(), prompt: None, dir: None });
         r.apply(&Activity::Deregister { session_id: "a".into() });
         assert!(!r.report_due("a") && r.task("a").is_none(), "gone with its session");
         // And with a harness that went.
