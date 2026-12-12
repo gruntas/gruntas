@@ -190,9 +190,7 @@ fn check(dir: &Path, builds: &Builds) -> Result<Duration, String> {
     let waited = t.elapsed();
     let mut c = Command::new("cargo");
     c.args(["check", "--locked", "--workspace", "--quiet"]).current_dir(dir).env_remove("CARGO_TARGET_DIR");
-    if let Some(jobs) = &builds.jobs {
-        c.env("CARGO_BUILD_JOBS", jobs);
-    }
+    c.envs(builds.share.iter().cloned());
     let out = c.output().map_err(|e| format!("cargo check in {}: {e}", dir.display()))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
@@ -310,7 +308,7 @@ fn print_table(times: &[Duration], methods: &[Made], checked: &Checked, builds: 
         None => "n/a".into(),
     };
     let slots = builds.pool.as_ref().map_or(0, gruntas_harness::slots::Pool::size);
-    let jobs = builds.jobs.as_deref().unwrap_or("-");
+    let jobs = builds.share.iter().find(|(k, _)| k == "CARGO_BUILD_JOBS").map_or("-", |(_, v)| v.as_str());
     println!();
     println!("| method | creation p50 | creation p95 | check wall time | peak RSS | total slot wait | leftovers |");
     println!("|---|---|---|---|---|---|---|");

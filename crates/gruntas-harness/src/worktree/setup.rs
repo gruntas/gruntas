@@ -24,7 +24,9 @@
 //!   (`port_slot`), which the agent's own commands see too, so servers
 //!   started in two worktrees at once do not fight over a port.
 //! - **A build slot** (`crate::builds`) when the command is a heavy one,
-//!   waited for within the timeout.
+//!   waited for within the timeout, and its share of the cores in
+//!   `CARGO_BUILD_JOBS`, `MAKEFLAGS`, `GOMAXPROCS` and the rest of
+//!   `builds::SHARE`, `GRUNTAS_CORES` among them.
 //! - **Its output** goes to `<admin dir>/gruntas-setup.log`, the worktree's
 //!   own directory in the repository's git directory, written by gruntas
 //!   once the command is over — and so once nothing it started is left
@@ -148,7 +150,7 @@ fn run_setup(p: &Prepare<'_>, command: &str, from: &str, timeout: Duration) -> O
     let stopped = || p.cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed));
     let mut ended = None;
     let builds = p.builds.filter(|_| crate::builds::heavy(command));
-    env.extend(builds.and_then(|b| b.jobs.clone()).map(|n| ("CARGO_BUILD_JOBS".to_string(), n)));
+    env.extend(builds.into_iter().flat_map(|b| b.share.iter().cloned()));
     let _slot = match builds.and_then(|b| b.pool.as_ref()) {
         Some(pool) => loop {
             match pool.try_take() {
@@ -570,6 +572,58 @@ mod tests {
         let cancel = std::sync::atomic::AtomicBool::new(false);
         assert_eq!(super::super::prepare_or_discard(&Prepare { cancel: Some(&cancel), ..Prepare::new(&w, &WorktreesConfig::default()) }), Ok(Vec::new()));
         assert!(w.path.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A heavy setup command gets its share of the cores in every
+    /// `builds::SHARE` variable, the person's own `MAKEFLAGS` kept and the
+    /// rest still set, in the sandbox too; a light one gets none of them.
+    #[test]
+    fn fl01_a_heavy_setup_command_gets_its_share_of_the_cores_for_every_build_tool() {
+        if !has_git() {
+            eprintln!("git is not installed: skipping");
+            return;
+        }
+        let d = scratch("share");
+        let (_, main, root) = repo_in(&d, "share");
+        let run = d.join("run");
+        let env = |k: &str| match k {
+            "XDG_RUNTIME_DIR" => run.display().to_string(),
+            "MAKEFLAGS" => "-j2".to_string(),
+            _ => String::new(),
+        };
+        let builds = crate::builds::Builds::resolve(&crate::builds::BuildsConfig { slots: Some(1), ..Default::default() }, &env);
+        let n = crate::builds::cores().to_string();
+        let seen = |w: &Worktree| -> std::collections::BTreeMap<String, String> {
+            let text = std::fs::read_to_string(w.path.join("seen")).unwrap();
+            text.lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| crate::builds::SHARE.contains(k)).map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        };
+        let want: std::collections::BTreeMap<String, String> = crate::builds::SHARE.iter().map(|&k| (k.to_string(), if k == "MAKEFLAGS" { "-j2".to_string() } else { n.clone() })).collect();
+        for (i, sandboxed) in [false, true].into_iter().enumerate() {
+            if let (true, Err(why)) = (sandboxed, crate::sandbox::enforcer()) {
+                assert!(!cfg!(target_os = "linux") || std::env::var_os("CI").is_none(), "CI on Linux must run the sandbox's tests, and {why}");
+                eprintln!("no sandbox: skipping its half");
+                continue;
+            }
+            for (j, (command, heavy)) in [("cargo --version >/dev/null 2>&1; env > seen", true), ("env > seen", false)].into_iter().enumerate() {
+                let w = create(&main, &root, &format!("s{i}{j}")).unwrap();
+                let user = setup_config(command, None);
+                let plan = sandboxed.then(|| sandbox(&crate::permissions::Policy::default(), &w.path)).flatten();
+                let p = Prepare { sandbox: plan.as_ref(), trusted: true, builds: Some(&builds), ..Prepare::new(&w, &user) };
+                assert_eq!(prepare(&p), Vec::<String>::new());
+                let got = seen(&w);
+                if heavy {
+                    assert_eq!(got, want, "sandboxed: {sandboxed}");
+                } else if sandboxed {
+                    assert!(got.is_empty(), "a light command gets none: {got:?}");
+                } else {
+                    // Outside the sandbox it inherits gruntas's own
+                    // environment, and gruntas adds nothing to it.
+                    let inherited: std::collections::BTreeMap<String, String> = crate::builds::SHARE.iter().filter_map(|&k| std::env::var(k).ok().map(|v| (k.to_string(), v))).collect();
+                    assert_eq!(got, inherited, "a light command gets none of gruntas's");
+                }
+            }
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 
