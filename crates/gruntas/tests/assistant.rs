@@ -157,6 +157,7 @@ mod as08 {
                 state: gruntas_client::lists::DecisionState::Open,
                 answer: None,
                 permission: None,
+                group: None,
                 resolved_at: None,
                 asked_again: None,
             };
@@ -871,6 +872,7 @@ mod as14 {
             state: DecisionState::Open,
             answer: None,
             permission: None,
+            group: None,
             resolved_at: None,
             asked_again: None,
         }

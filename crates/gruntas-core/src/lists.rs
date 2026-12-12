@@ -59,6 +59,9 @@ pub const MAX_DEPENDS: usize = 20;
 /// tasks, and says where the next one starts (`ListsPage::next`). Any one
 /// list, task or decision at its caps fits well within it.
 pub const PAGE_BUDGET: usize = 48 * 1024;
+/// The kind of an agent's grouping proposal (projects D17): `group` set.
+pub const GROUPING: &str = "grouping";
+
 /// The fewest and most options a decision has; their ids are `OPTION_IDS`.
 pub const MIN_OPTIONS: usize = 2;
 pub const MAX_OPTIONS: usize = 6;
@@ -363,6 +366,13 @@ pub struct Decision {
     /// person answers it (`Refusal::PersonOnly`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission: Option<Box<crate::permission::Prompt>>,
+    /// For an agent's grouping proposal (the projects spec's D17, kind
+    /// `grouping`): the origin of the repository that joins the list's
+    /// project when a person answers yes (its first option). Only a person
+    /// answers it (`Refusal::PersonOnly`), and gruntas's daemon, never the
+    /// agent, applies it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     /// When it was applied or withdrawn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_at: Option<String>,
@@ -411,6 +421,10 @@ pub struct NewDecision {
     pub evidence: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<String>,
+    /// `Decision::group`: proposes that the repository at this origin join
+    /// the list's project. Its options are gruntas's own (yes, no).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 /// Why a list or decision call was refused (D12), each naming its cause.
@@ -687,52 +701,72 @@ impl NewDecision {
     /// recommendation, task and blocked tasks naming ones that are there.
     /// `id` is the one gruntas minted, `opened_by` the asking session.
     pub fn into_decision(self, id: String, list: &List, opened_by: &str, now: &str) -> Result<Decision, Refusal> {
-        let n = self.options.len();
+        // A grouping proposal (projects D17): gruntas's own options, so a
+        // person's yes is always its first, whatever the agent offered.
+        let group = match self.group.as_deref() {
+            Some(g) => {
+                let g = required("the repo to group", g, MAX_NAME)?;
+                if g == list.project {
+                    return Err(Refusal::Invalid("the repo to group is the list's own project's".into()));
+                }
+                Some(g)
+            }
+            None if self.kind.as_deref() == Some(GROUPING) => return Err(Refusal::Invalid(format!("a {GROUPING:?} decision names the repo it groups: group, its origin"))),
+            None => None,
+        };
+        let mut this = self;
+        if let Some(g) = &group {
+            this.options = vec![format!("Yes: {g} joins this project"), "No".into()];
+            this.kind = Some(GROUPING.into());
+            this.recommendation = this.recommendation.filter(|r| r.option == "a" || r.option == "b");
+        }
+        let n = this.options.len();
         if n > MAX_OPTIONS {
             return Err(Refusal::Cap { what: format!("the options ({n})"), most: MAX_OPTIONS });
         }
         if n < MIN_OPTIONS {
             return Err(Refusal::Invalid(format!("a decision has {MIN_OPTIONS} to {MAX_OPTIONS} options, not {n}")));
         }
-        let options = self
+        let options = this
             .options
             .iter()
             .zip(OPTION_IDS)
             .map(|(label, id)| Ok(DecisionOption { id: id.to_string(), label: required(&format!("option {id}"), label, MAX_OPTION)? }))
             .collect::<Result<Vec<_>, Refusal>>()?;
-        let recommendation = match self.recommendation {
+        let recommendation = match this.recommendation {
             None => None,
             Some(r) if options.iter().any(|o| o.id == r.option) => Some(Recommendation { option: r.option, why: capped("the recommendation's why", &r.why, MAX_NOTE)? }),
             Some(r) => return Err(Refusal::Invalid(format!("the recommendation names option {:?}, which the decision has not: its options are a to {}", clean(&r.option), OPTION_IDS[options.len() - 1]))),
         };
         let on_list = |id: &str| list.task(id).map(|_| id.to_string()).ok_or_else(|| Refusal::UnknownTask(clean(id)));
-        let task = self.task.as_deref().map(on_list).transpose()?;
-        if self.blocks.len() > MAX_DEPENDS {
-            return Err(Refusal::Cap { what: format!("the tasks it blocks ({})", self.blocks.len()), most: MAX_DEPENDS });
+        let task = this.task.as_deref().map(on_list).transpose()?;
+        if this.blocks.len() > MAX_DEPENDS {
+            return Err(Refusal::Cap { what: format!("the tasks it blocks ({})", this.blocks.len()), most: MAX_DEPENDS });
         }
-        let blocks = self.blocks.iter().map(|b| on_list(b)).collect::<Result<Vec<_>, _>>()?;
-        if self.kind.as_deref() == Some(crate::permission::KIND) {
+        let blocks = this.blocks.iter().map(|b| on_list(b)).collect::<Result<Vec<_>, _>>()?;
+        if this.kind.as_deref() == Some(crate::permission::KIND) {
             return Err(Refusal::Invalid(format!("{:?} is gruntas's own kind, for the permission prompts it holds: name another", crate::permission::KIND)));
         }
         Ok(Decision {
             id,
-            key: required("the decision's key", &self.key, MAX_NAME)?,
+            key: required("the decision's key", &this.key, MAX_NAME)?,
             project: list.project.clone(),
             list: list.key.clone(),
             task,
-            kind: self.kind.as_deref().map(kind).transpose()?,
-            question: required("the question", &self.question, MAX_QUESTION)?,
-            context: optional("the context", self.context.as_deref(), MAX_CONTEXT)?,
+            kind: this.kind.as_deref().map(kind).transpose()?,
+            question: required("the question", &this.question, MAX_QUESTION)?,
+            context: optional("the context", this.context.as_deref(), MAX_CONTEXT)?,
             options,
             recommendation,
-            reversible: self.reversible,
-            evidence: evidence(&self.evidence)?,
+            reversible: this.reversible,
+            evidence: evidence(&this.evidence)?,
             blocks,
             opened_by: opened_by.to_string(),
             opened_at: now.to_string(),
             state: DecisionState::Open,
             answer: None,
             permission: None,
+            group,
             resolved_at: None,
             asked_again: None,
         })

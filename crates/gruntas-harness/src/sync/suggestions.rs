@@ -234,6 +234,41 @@ pub fn sign(dir: &Path, home: &str, touched: Option<&str>, pr: Option<&str>, now
     }
 }
 
+/// An agent's grouping proposal (D17) as a person answered it, applied by
+/// this daemon, the list's holder's: on a person's yes (its first option),
+/// its repository joins the list's project, and the decision is closed as
+/// applied. Nothing for a no (the agent reads it, and closes it), for an
+/// answer not a person's, or when either side is a shared project: the
+/// daemon never changes one. Whether it applied one.
+pub fn apply_proposal(dir: &Path, d: &gruntas_client::lists::Decision, now: jiff::Timestamp) -> bool {
+    use gruntas_client::lists::{Choice, DecisionState, Resolution};
+    use gruntas_client::protocol::OriginKind;
+    let Some(repo) = d.group.as_deref() else { return false };
+    let Some(a) = d.answer.as_ref().filter(|_| d.state == DecisionState::Answered) else { return false };
+    let yes = matches!(&a.choice, Choice::Option(o) if d.options.first().is_some_and(|f| f.id == *o));
+    if !yes || a.by.kind != OriginKind::Person || a.by.role.is_some() {
+        return false;
+    }
+    if super::project_share::scope_for(&d.project).is_some() || super::project_share::scope_for(repo).is_some() {
+        eprintln!("gruntas: {} is not grouped with {}: a shared project's repos are its admins' to change", gruntas_client::lists::clean(repo), d.project);
+        return false;
+    }
+    let shared = super::shared_lists::installed();
+    let catalog = projects::catalog(dir, shared.as_deref(), &Resolver::default(), vec![d.project.clone(), repo.to_string()]);
+    let target = catalog.of(&d.project).cloned().unwrap_or_else(|| Known::implicit(&d.project, catalog.free_alias(&d.project)));
+    if !target.holds(repo)
+        && let Err(why) = projects::add_repo(dir, shared.as_deref(), &target, &catalog, repo)
+    {
+        eprintln!("gruntas: {} was not grouped with {} as the person answered: {}", gruntas_client::lists::clean(repo), target.alias, gruntas_client::lists::clean(&why));
+        return false;
+    }
+    let closed = super::shared_lists::update(dir, now, shared.as_deref(), Some(&d.project), |s, _| s.resolve(&d.id, Resolution::Applied, None, now).map(|_| ()));
+    if !matches!(closed, Ok(Ok(()))) {
+        eprintln!("gruntas: {} joined {}, but its decision could not be closed as applied", gruntas_client::lists::clean(repo), target.alias);
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

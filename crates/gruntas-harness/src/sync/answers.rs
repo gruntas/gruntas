@@ -401,6 +401,12 @@ pub fn rule_in(h: &Holder<'_>, shared: &Shared, scoped: &[Arc<Shared>], now: jif
             }
             // Told only once the store took it.
             for (holder, d, origin) in done {
+                // A grouping proposal a person said yes to is the daemon's to
+                // apply (projects D17), never the agent's.
+                if super::suggestions::apply_proposal(h.dir, &d, now) {
+                    applied.push(d.id);
+                    continue;
+                }
                 super::lists::nudge(h.dir, h.sessions, &holder, &d, &origin);
                 applied.push(d.id);
             }

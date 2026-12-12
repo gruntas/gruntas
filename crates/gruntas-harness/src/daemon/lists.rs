@@ -198,6 +198,11 @@ impl Store {
             .ok_or_else(|| Refusal::UnknownDecision(lists::clean(id)))?;
         let choice = choice.cleaned(&d.options)?;
         let person = by.kind == OriginKind::Person && by.role.is_none();
+        // A grouping proposal (projects D17): a person's alone, never a
+        // rule's or an agent's, since a yes changes a project.
+        if d.group.is_some() && !person {
+            return Err(Refusal::NotPermitted { why: "only a person answers a proposal to group repos into one project".into() });
+        }
         // A permission prompt (the Telegram spec, D12): a person's, and one
         // of its two options.
         if d.permission.is_some() {
@@ -969,10 +974,26 @@ pub fn local(
                     permission::LIST_PREFIX
                 )));
             }
+            let mut decision = (**decision).clone();
+            // A grouping proposal (projects D17): its repo by its
+            // canonical origin, for a project that syncs and is the
+            // person's own — never a shared one.
+            if let Some(g) = &decision.group {
+                let origin = gruntas_client::project::canonicalise_typed(g)
+                    .filter(|o| gruntas_client::project::syncs(o) && o.contains('/'))
+                    .ok_or_else(|| Refusal::Invalid("group names a repo by its origin, like github.com/acme/api".into()))?;
+                if !gruntas_client::project::syncs(&project) {
+                    return Err(Refusal::Invalid("this list's repo has no remote, so no other repo joins its project".into()));
+                }
+                if crate::sync::project_share::scope_for(&project).is_some() || crate::sync::project_share::scope_for(&origin).is_some() {
+                    return Err(Refusal::NotPermitted { why: "a shared project's repos are its admins' to change, never an agent's proposal".into() });
+                }
+                decision.group = Some(origin);
+            }
             Ok(one(store.ask(
                 &project,
                 &key,
-                (**decision).clone(),
+                decision,
                 &caller.session,
                 now,
                 mint,

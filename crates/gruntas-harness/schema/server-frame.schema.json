@@ -3595,6 +3595,13 @@
             }
           ]
         },
+        "group": {
+          "description": "For an agent's grouping proposal (the projects spec's D17, kind\n`grouping`): the origin of the repository that joins the list's\nproject when a person answers yes (its first option). Only a person\nanswers it (`Refusal::PersonOnly`), and gruntas's daemon, never the\nagent, applies it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "resolvedAt": {
           "description": "When it was applied or withdrawn.",
           "type": [

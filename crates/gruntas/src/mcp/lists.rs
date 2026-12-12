@@ -102,6 +102,7 @@ pub(super) fn schemas() -> Vec<Value> {
                 "reversible": { "type": "boolean", "description": "Whether the choice is easy to undo later. Shown to the person; only a reversible decision may be answered by a standing answer of the person's." },
                 "task": { "type": "string", "description": "The task it is about." },
                 "blocks": { "type": "array", "maxItems": MAX_DEPENDS, "items": { "type": "string" }, "description": "The ids of the tasks it blocks." },
+                "group": { "type": "string", "maxLength": MAX_NAME, "description": "To propose that another repository is part of this list's project: its origin (github.com/acme/api). The options are then yes and no, and a yes from the person groups them; you never group them yourself." },
                 "evidence": evidence
             }, "additionalProperties": false }
         }),
@@ -1108,6 +1109,7 @@ mod tests {
             state: DecisionState::Answered,
             answer: Some(Answer { choice, by: Answerer { role: None, user: "usr_1".into(), device: "d35c".into(), kind: OriginKind::Agent, session: Some("01a0ec7b-0000-7000-8000-0000000000c1".into()), via: None }, at: "2026-11-28T10:01:00Z".into(), replaced: None }),
             permission: None,
+            group: None,
             resolved_at: None,
             asked_again: None,
         };

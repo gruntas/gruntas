@@ -1837,6 +1837,13 @@
           "items": {
             "type": "string"
           }
+        },
+        "group": {
+          "description": "`Decision::group`: proposes that the repository at this origin join\nthe list's project. Its options are gruntas's own (yes, no).",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false,
