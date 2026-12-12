@@ -225,6 +225,12 @@ pub fn resolve_files_only(dir: &Path) -> Resolution {
     Resolver { files_only: true, ..Resolver::default() }.resolve(dir).0
 }
 
+/// The project of the repository whose common git directory is
+/// `common_dir`, files only (`Resolver::resolve_common_dir`).
+pub fn resolve_common_dir(common_dir: &Path) -> Resolution {
+    Resolver::default().resolve_common_dir(common_dir)
+}
+
 /// `resolve`, through this process's cache (D13): each common directory's
 /// answer kept, stamped by every file it was read from, and resolved again
 /// when one of them changed. What the daemon asks for every session.
@@ -350,6 +356,17 @@ impl Resolver {
     /// written, its local id derived from where it is.
     pub fn resolve_common(&self, common: &Path) -> Resolution {
         let r = Resolver { files_only: true, read_only: true, ..self.clone() };
+        r.resolve_repo(common, common.to_path_buf()).0
+    }
+
+    /// The answer for the repository whose common git directory is
+    /// `common`, as this machine recorded it (the session store, R-PRJ-6),
+    /// reading files only: what a session resolves to when read, the
+    /// worktree it ran in gone or not. Unlike `resolve_common`, the
+    /// repository's own remembered remote and local id are read, so the
+    /// answer is the one its sessions resolved to.
+    pub fn resolve_common_dir(&self, common: &Path) -> Resolution {
+        let r = Resolver { files_only: true, ..self.clone() };
         r.resolve_repo(common, common.to_path_buf()).0
     }
 

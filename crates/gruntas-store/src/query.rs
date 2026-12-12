@@ -23,7 +23,7 @@ pub fn current_name(name: &str) -> &str {
     RENAMED.iter().find(|(_, was)| *was == name).map_or(name, |(now, _)| now)
 }
 
-const SESSION_LIST: &str = "WITH page AS (SELECT s.id AS pid FROM session s LEFT JOIN worktree w ON w.id = s.worktree_id LEFT JOIN (SELECT session_id, MIN(id) AS id FROM session_binding GROUP BY session_id) one ON one.session_id = s.id LEFT JOIN session_binding b ON b.id = one.id WHERE (?1 = '' OR COALESCE(b.harness, s.harness) IN (?1, ?4)) AND (?2 = '' OR w.path = ?2) ORDER BY s.time_updated DESC LIMIT ?3) SELECT s.id, s.title, s.model, s.provider, s.harness, s.directory, s.time_created, s.time_updated, w.path, b.harness, b.provider, b.foreign_session_id, COALESCE(t.n, 0), COALESCE(t.sum_in, 0), COALESCE(t.sum_out, 0), COALESCE(t.sum_total, 0), COALESCE(t.sum_cread, 0), COALESCE(t.sum_cwrite, 0), COALESCE(t.sum_reason, 0) FROM session s JOIN page ON page.pid = s.id LEFT JOIN worktree w ON w.id = s.worktree_id LEFT JOIN (SELECT session_id, MIN(id) AS id FROM session_binding GROUP BY session_id) one ON one.session_id = s.id LEFT JOIN session_binding b ON b.id = one.id LEFT JOIN (SELECT session_id, COUNT(*) AS n, SUM(cost_input_tokens) AS sum_in, SUM(cost_output_tokens) AS sum_out, SUM(cost_total_tokens) AS sum_total, SUM(cost_cache_read_tokens) AS sum_cread, SUM(cost_cache_write_tokens) AS sum_cwrite, SUM(cost_reasoning_tokens) AS sum_reason FROM turn WHERE session_id IN (SELECT pid FROM page) GROUP BY session_id) t ON t.session_id = s.id ORDER BY s.time_updated DESC";
+const SESSION_LIST: &str = "WITH page AS (SELECT s.id AS pid FROM session s LEFT JOIN worktree w ON w.id = s.worktree_id LEFT JOIN (SELECT session_id, MIN(id) AS id FROM session_binding GROUP BY session_id) one ON one.session_id = s.id LEFT JOIN session_binding b ON b.id = one.id WHERE (?1 = '' OR COALESCE(b.harness, s.harness) IN (?1, ?4)) AND (?2 = '' OR w.path = ?2) AND (?5 IS NULL OR s.worktree_id IN (SELECT value FROM json_each(?5))) ORDER BY s.time_updated DESC LIMIT ?3) SELECT s.id, s.title, s.model, s.provider, s.harness, s.directory, s.time_created, s.time_updated, w.path, b.harness, b.provider, b.foreign_session_id, COALESCE(t.n, 0), COALESCE(t.sum_in, 0), COALESCE(t.sum_out, 0), COALESCE(t.sum_total, 0), COALESCE(t.sum_cread, 0), COALESCE(t.sum_cwrite, 0), COALESCE(t.sum_reason, 0) FROM session s JOIN page ON page.pid = s.id LEFT JOIN worktree w ON w.id = s.worktree_id LEFT JOIN (SELECT session_id, MIN(id) AS id FROM session_binding GROUP BY session_id) one ON one.session_id = s.id LEFT JOIN session_binding b ON b.id = one.id LEFT JOIN (SELECT session_id, COUNT(*) AS n, SUM(cost_input_tokens) AS sum_in, SUM(cost_output_tokens) AS sum_out, SUM(cost_total_tokens) AS sum_total, SUM(cost_cache_read_tokens) AS sum_cread, SUM(cost_cache_write_tokens) AS sum_cwrite, SUM(cost_reasoning_tokens) AS sum_reason FROM turn WHERE session_id IN (SELECT pid FROM page) GROUP BY session_id) t ON t.session_id = s.id ORDER BY s.time_updated DESC";
 
 pub const DEFAULT_SESSION_PAGE: i64 = 50;
 
@@ -138,6 +138,14 @@ fn string(r: &Row, i: usize) -> rusqlite::Result<String> {
 
 /// Newest first. `limit` 0 is the default page, -1 is everything.
 pub fn list_sessions(conn: &Connection, harness: &str, worktree: &str, limit: i64) -> Result<Vec<SessionRow>, StoreError> {
+    list_sessions_in(conn, harness, worktree, None, limit)
+}
+
+/// `list_sessions`, with `worktrees` (ids, as `worktrees` gives them) the
+/// only ones listed when given: a project's sessions are those of its
+/// worktrees (projects R-PRJ-6).
+pub fn list_sessions_in(conn: &Connection, harness: &str, worktree: &str, worktrees: Option<&[String]>, limit: i64) -> Result<Vec<SessionRow>, StoreError> {
+    let only = worktrees.map(|w| serde_json::to_string(w).expect("ids encode"));
     let limit = match limit {
         0 => DEFAULT_SESSION_PAGE,
         -1 => -1,
@@ -150,7 +158,7 @@ pub fn list_sessions(conn: &Connection, harness: &str, worktree: &str, limit: i6
     };
     let mut stmt = conn.prepare(SESSION_LIST).map_err(|e| other("list sessions", e))?;
     let rows = stmt
-        .query_map(rusqlite::params![current_name(harness), worktree, limit, former_name(current_name(harness))], |r| {
+        .query_map(rusqlite::params![current_name(harness), worktree, limit, former_name(current_name(harness)), only], |r| {
             let mut row = SessionRow {
                 id: r.get(0)?,
                 title: r.get(1)?,
@@ -181,6 +189,128 @@ pub fn list_sessions(conn: &Connection, harness: &str, worktree: &str, limit: i6
         })
         .map_err(|e| other("list sessions", e))?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| other("scan session row", e))
+}
+
+/// One worktree row: where sessions ran, and the common git directory
+/// recorded for it ('' where none was read).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorktreeRow {
+    pub id: String,
+    pub path: String,
+    pub common_dir: String,
+}
+
+/// Every worktree in the store.
+pub fn worktrees(conn: &Connection) -> Result<Vec<WorktreeRow>, StoreError> {
+    let mut st = conn.prepare("SELECT id, path, common_dir FROM worktree ORDER BY path").map_err(|e| other("list worktrees", e))?;
+    let rows = st.query_map([], |r| Ok(WorktreeRow { id: r.get(0)?, path: r.get(1)?, common_dir: r.get(2)? })).map_err(|e| other("list worktrees", e))?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| other("scan worktree row", e))
+}
+
+/// One turn as the ledger counts it (projects D21): its session, the
+/// worktree that session started in, when it ran, what it ran on and its
+/// tokens. Turns something else already accounts for (a ledger row a
+/// transcript observed, or an export's duplicate) are left out.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LedgerTurn {
+    pub session_id: String,
+    pub worktree_path: String,
+    pub common_dir: String,
+    /// Milliseconds since the Unix epoch: when the turn started and when
+    /// it last moved, from its messages' own times (the transcript's
+    /// `timestamp`, opencode's `time.created`, or a native log event's
+    /// UUIDv7 id); a turn whose messages carry none, the time it was
+    /// stored instead.
+    pub started_ms: i64,
+    pub ended_ms: i64,
+    pub provider: String,
+    pub model: String,
+    pub input: i64,
+    pub output: i64,
+    pub cache_read: i64,
+    pub cache_write: i64,
+    pub reasoning: i64,
+    /// The source's own figure, when it stated one above 0.
+    pub usd_micros: Option<i64>,
+}
+
+/// A message's own time, in milliseconds since the Unix epoch: the RFC
+/// 3339 `timestamp` a Claude transcript line carries, the `time.created`
+/// opencode's message data holds, as SQL reads them.
+const MESSAGE_TIME: &str = "CASE WHEN json_valid(m.raw_json) THEN COALESCE(CAST(ROUND((julianday(json_extract(m.raw_json, '$.timestamp')) - 2440587.5) * 86400000.0) AS INTEGER), CAST(json_extract(m.raw_json, '$.time.created') AS INTEGER)) END";
+
+/// The milliseconds a UUIDv7 holds (RFC 9562), as a native log event's id
+/// is one.
+fn uuid7_ms(id: &str) -> Option<i64> {
+    let hex: String = id.chars().filter(|c| *c != '-').collect();
+    (hex.len() == 32 && hex.as_bytes()[12] == b'7').then(|| i64::from_str_radix(&hex[..12], 16).ok()).flatten()
+}
+
+/// Every turn stored since `since_ms` (by the time it was stored, which is
+/// never before it ran) as the ledger counts it: a superset of the turns
+/// that ran since then, which the caller narrows by `started_ms`.
+pub fn ledger_turns(conn: &Connection, since_ms: i64) -> Result<Vec<LedgerTurn>, StoreError> {
+    let sql = format!(
+        "SELECT t.id, t.session_id, COALESCE(w.path, ''), COALESCE(w.common_dir, ''), t.time_created, t.time_updated, \
+         COALESCE((SELECT m.provider {TURN_MODEL_FROM}), s.provider), COALESCE((SELECT m.model {TURN_MODEL_FROM}), s.model), \
+         t.cost_input_tokens, t.cost_output_tokens, t.cost_cache_read_tokens, t.cost_cache_write_tokens, t.cost_reasoning_tokens, t.cost_usd_micros \
+         FROM turn t JOIN session s ON s.id = t.session_id LEFT JOIN worktree w ON w.id = s.worktree_id \
+         WHERE t.time_updated >= ?1 AND t.status NOT IN ('{observed}', '{duplicate}') ORDER BY t.session_id, t.seq",
+        observed = crate::STATUS_OBSERVED,
+        duplicate = crate::STATUS_DUPLICATE,
+    );
+    let mut turns: Vec<(String, LedgerTurn)> = Vec::new();
+    {
+        let mut st = conn.prepare(&sql).map_err(|e| other("ledger turns", e))?;
+        let rows = st
+            .query_map([since_ms], |r| {
+                let created: i64 = r.get(4)?;
+                Ok((
+                    r.get::<_, String>(0)?,
+                    LedgerTurn {
+                        session_id: r.get(1)?,
+                        worktree_path: r.get(2)?,
+                        common_dir: r.get(3)?,
+                        started_ms: created,
+                        ended_ms: r.get::<_, i64>(5)?.max(created),
+                        provider: string(r, 6)?,
+                        model: string(r, 7)?,
+                        input: r.get(8)?,
+                        output: r.get(9)?,
+                        cache_read: r.get(10)?,
+                        cache_write: r.get(11)?,
+                        reasoning: r.get(12)?,
+                        usd_micros: r.get::<_, Option<i64>>(13)?.filter(|u| *u > 0),
+                    },
+                ))
+            })
+            .map_err(|e| other("ledger turns", e))?;
+        for row in rows {
+            turns.push(row.map_err(|e| other("scan ledger turn", e))?);
+        }
+    }
+    // Each turn's span from its messages' own times, where they carry one.
+    let mut spans: HashMap<String, (i64, i64)> = HashMap::new();
+    let mut st = conn
+        .prepare(&format!("SELECT m.turn_id, COALESCE(m.foreign_id, ''), {MESSAGE_TIME} FROM message m JOIN turn t ON t.id = m.turn_id WHERE t.time_updated >= ?1"))
+        .map_err(|e| other("ledger turn times", e))?;
+    let rows = st.query_map([since_ms], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?))).map_err(|e| other("ledger turn times", e))?;
+    for row in rows {
+        let (turn, foreign, at) = row.map_err(|e| other("scan ledger turn time", e))?;
+        if let Some(at) = at.filter(|t| *t > 0).or_else(|| uuid7_ms(&foreign)) {
+            let span = spans.entry(turn).or_insert((at, at));
+            *span = (span.0.min(at), span.1.max(at));
+        }
+    }
+    Ok(turns
+        .into_iter()
+        .map(|(id, mut t)| {
+            if let Some((start, end)) = spans.get(&id) {
+                (t.started_ms, t.ended_ms) = (*start, *end);
+            }
+            t
+        })
+        .collect())
 }
 
 fn escape_like(s: &str) -> String {
@@ -603,5 +733,97 @@ mod tests {
         assert_eq!(load_session_detail(&conn, &id).unwrap().turns[0].model, "fable");
         Writer::new(&conn).ingest(&th).unwrap();
         assert_eq!(load_session_detail(&conn, &id).unwrap().turns[0].model, "opus");
+    }
+}
+
+/// Projects R-PRJ-6 and D21: the worktree's common git directory, the
+/// project filter and the ledger's turn times.
+#[cfg(test)]
+mod project_tests {
+    use super::*;
+    use crate::testing::Home;
+    use crate::*;
+
+    fn message(turn: i64, foreign: &str, raw: Option<&str>) -> Message {
+        Message { role: Role::Assistant, provider: "anthropic".into(), model: "claude-x".into(), foreign_id: foreign.into(), usage: String::new(), raw_json: raw.map(str::to_string), turn_seq: Some(turn), parts: Vec::new() }
+    }
+
+    fn thread(path: &str, foreign: &str, messages: Vec<Message>, turns: usize) -> Thread {
+        Thread {
+            worktree: Worktree { path: path.into(), vcs: "git".into(), name: "w".into() },
+            session: Session { title: foreign.into(), provider: "anthropic".into(), model: "claude-x".into(), harness: "claude".into(), ..Session::default() },
+            binding: Binding { provider: "anthropic".into(), harness: "claude".into(), foreign_session_id: foreign.into(), ..Binding::default() },
+            turns: (0..turns).map(|_| Turn { status: "done".into(), cost_input: 10, cost_output: 5, ..Turn::default() }).collect(),
+            messages,
+            ..Thread::default()
+        }
+    }
+
+    #[test]
+    fn a_worktree_records_its_common_git_directory_and_an_older_file_gains_it_on_open() {
+        let home = Home::new("pj06-common");
+        let env = home.env();
+        let repo = home.0.join("repo");
+        std::fs::create_dir_all(repo.join(".git/worktrees/wt")).unwrap();
+        std::fs::write(repo.join(".git/worktrees/wt/commondir"), "../..\n").unwrap();
+        let wt = home.0.join("wt");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(wt.join(".git"), format!("gitdir: {}\n", repo.join(".git/worktrees/wt").display())).unwrap();
+        let conn = open(&env).unwrap();
+        Writer::new(&conn).ingest(&thread(&repo.display().to_string(), "a", Vec::new(), 1)).unwrap();
+        Writer::new(&conn).ingest(&thread(&wt.display().to_string(), "b", Vec::new(), 1)).unwrap();
+        Writer::new(&conn).ingest(&thread("cursor:slug", "c", Vec::new(), 1)).unwrap();
+        let rows = worktrees(&conn).unwrap();
+        let common = |p: &std::path::Path| rows.iter().find(|r| r.path == p.display().to_string()).unwrap().common_dir.clone();
+        let want = repo.join(".git").canonicalize().unwrap();
+        assert_eq!(std::path::PathBuf::from(common(&repo)).canonicalize().unwrap(), want);
+        assert_eq!(std::path::PathBuf::from(common(&wt)).canonicalize().unwrap(), want, "a linked worktree records its repository's common directory");
+        assert_eq!(rows.iter().find(|r| r.path == "cursor:slug").unwrap().common_dir, "", "no directory on disk, none recorded");
+
+        // The project filter: by worktree ids.
+        let ids: Vec<String> = rows.iter().filter(|r| !r.common_dir.is_empty()).map(|r| r.id.clone()).collect();
+        let mut listed: Vec<String> = list_sessions_in(&conn, "", "", Some(&ids), -1).unwrap().into_iter().map(|s| s.title).collect();
+        listed.sort();
+        assert_eq!(listed, ["a", "b"]);
+        assert_eq!(list_sessions_in(&conn, "", "", Some(&[]), -1).unwrap().len(), 0);
+        assert_eq!(list_sessions(&conn, "", "", -1).unwrap().len(), 3);
+
+        // A file from before the column: rebuilt by hand without it, as a
+        // build before this one left it, then opened.
+        conn.execute_batch("ALTER TABLE worktree DROP COLUMN common_dir").unwrap();
+        drop(conn);
+        let conn = open(&env).unwrap();
+        let rows = worktrees(&conn).unwrap();
+        assert_eq!(std::path::PathBuf::from(&rows.iter().find(|r| r.path == wt.display().to_string()).unwrap().common_dir).canonicalize().unwrap(), want, "filled from its path on open");
+        drop(conn);
+        drop(open(&env).unwrap());
+        assert_eq!(check(&env).status, "pass");
+    }
+
+    #[test]
+    fn a_turn_runs_when_its_messages_say_not_when_it_was_stored() {
+        let home = Home::new("pj06-times");
+        let conn = open(&home.env()).unwrap();
+        let claude = |t: &str| format!(r#"{{"type":"assistant","timestamp":"{t}"}}"#);
+        let messages = vec![
+            message(0, "c1", Some(&claude("2026-12-11T23:50:00.000Z"))),
+            message(0, "c2", Some(&claude("2026-12-11T23:58:30Z"))),
+            message(1, "c3", Some(&claude("2026-12-12T00:10:00.250Z"))),
+            message(2, "c4", Some(r#"{"time":{"created":1765500000000}}"#)),
+            // A native log event's id: UUIDv7, its first 48 bits the time.
+            message(3, "019b1234-5678-7abc-8def-0123456789ab", None),
+            message(4, "not json", Some("{broken")),
+        ];
+        Writer::new(&conn).ingest(&thread("/nowhere", "s", messages, 6)).unwrap();
+        let turns = ledger_turns(&conn, 0).unwrap();
+        assert_eq!(turns.len(), 6);
+        let day1 = 1_797_033_000_000; // 2026-12-11T23:50:00Z
+        assert_eq!((turns[0].started_ms, turns[0].ended_ms), (day1, day1 + 8 * 60_000 + 30_000));
+        assert_eq!(turns[1].started_ms, day1 + 20 * 60_000 + 250);
+        assert_eq!(turns[2].started_ms, 1_765_500_000_000);
+        assert_eq!(turns[3].started_ms, 0x019b_1234_5678);
+        assert!(turns[4].started_ms > 1_700_000_000_000 && turns[5].started_ms == turns[4].started_ms, "no time of its own: when it was stored");
+        assert_eq!((turns[0].provider.as_str(), turns[0].model.as_str(), turns[0].input, turns[0].output), ("anthropic", "claude-x", 10, 5));
+        assert!(ledger_turns(&conn, now_ms() + 60_000).unwrap().is_empty());
     }
 }

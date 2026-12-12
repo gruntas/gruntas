@@ -119,6 +119,7 @@ pub fn open(env: Env) -> Result<Connection, StoreError> {
         return Err(rebuild_hint(&path, "gruntas.db regressed to schema version 0 after the gate accepted it"));
     }
     check_schema_content(&path, version, &tables)?;
+    add_common_dir(&conn).map_err(|e| other(&format!("add worktree common_dir {}", path.display()), e))?;
     for side in ["-wal", "-shm", "-journal"] {
         let side = PathBuf::from(format!("{}{side}", path.display()));
         if side.exists() {
@@ -260,6 +261,31 @@ fn ensure_schema(conn: &Connection, path: &Path) -> Result<(), StoreError> {
         }
     }
     Ok(())
+}
+
+/// The one in-place change v1 makes (R-PRJ-6): a file made before
+/// `worktree.common_dir` gains it, each row's filled from its path, read
+/// from files only. A worktree whose path is gone keeps '' until
+/// `gruntas sessions rebuild` or its next import; a rebuild re-derives
+/// every row. Two opens racing: the loser finds the column there.
+fn add_common_dir(conn: &Connection) -> rusqlite::Result<()> {
+    let has = |conn: &Connection| -> rusqlite::Result<bool> { conn.query_row("SELECT COUNT(*) FROM pragma_table_info('worktree') WHERE name = 'common_dir'", [], |r| r.get::<_, i64>(0)).map(|n| n > 0) };
+    if has(conn)? {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    if !has(&tx)? {
+        tx.execute_batch("ALTER TABLE worktree ADD COLUMN common_dir TEXT NOT NULL DEFAULT ''")?;
+        let rows: Vec<(String, String)> = tx.prepare("SELECT id, path FROM worktree")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        let mut st = tx.prepare("UPDATE worktree SET common_dir = ? WHERE id = ?")?;
+        for (id, path) in rows {
+            let common = writer::common_dir_of(&path);
+            if !common.is_empty() {
+                st.execute(rusqlite::params![common, id])?;
+            }
+        }
+    }
+    tx.commit()
 }
 
 /// The store's health, in the shape every doctor check reads as.
