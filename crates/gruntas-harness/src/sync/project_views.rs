@@ -166,7 +166,8 @@ pub struct Session {
     pub machine: String,
     pub device: String,
     pub session: String,
-    /// `working` or `waiting`.
+    /// `working`, `waiting`, or `unknown` for one its machine last
+    /// reported working and no longer reports live (central state R-CST-7).
     pub state: String,
     pub summary: String,
     /// The workspace member it runs in (PJ07, D16).
@@ -305,7 +306,7 @@ impl Seen {
             out.retain(|x| x.task.id != l.task.id);
             out.push(l.clone());
         }
-        out.retain(|l| !l.task.status.state.is_terminal() && state_word(l.task.status.state).is_some());
+        out.retain(|l| !l.task.status.state.is_terminal());
         out.sort_by(|a, b| a.who.cmp(&b.who).then(a.machine.cmp(&b.machine)).then(a.task.id.cmp(&b.task.id)));
         out
     }
@@ -383,10 +384,15 @@ pub fn overview(seen: &Seen) -> Overview {
 }
 
 /// The project the views show under `alias` (compared case-insensitively):
-/// a local project by its repository's alias, a shared one as
-/// `<workspace>/<alias>`.
+/// a local project by its repository's alias (or `local:<alias>`), a
+/// shared one as `<workspace>/<alias>`.
 pub fn by_alias(seen: &Seen, alias: &str) -> Option<Known> {
-    seen.all().into_iter().map(|o| o.known).find(|k| k.alias.eq_ignore_ascii_case(alias.trim()))
+    let alias = alias.trim();
+    let local = alias.strip_prefix(gruntas_client::project::LOCAL_PREFIX);
+    seen.all().into_iter().map(|o| o.known).find(|k| match local {
+        Some(a) => k.is_local() && k.alias.eq_ignore_ascii_case(a),
+        None => k.alias.eq_ignore_ascii_case(alias),
+    })
 }
 
 /// The page of the project D10 named `named`.
@@ -408,7 +414,7 @@ pub fn page(seen: &Seen, named: &Known) -> Page {
             machine: clean(&l.machine),
             device: l.device.clone(),
             session: l.task.id.clone(),
-            state: state_word(l.task.status.state).unwrap_or_default().into(),
+            state: state_word(l.task.status.state).unwrap_or("unknown").into(),
             summary: clean(&l.task.status.message.as_ref().map(|m| m.summary()).unwrap_or_default()),
             package: None,
             as_last_reported: (!l.fresh).then(|| l.reported_at.min(now).to_string()),
@@ -618,7 +624,11 @@ pub fn page_lines(p: &Page, now: jiff::Timestamp, colour: bool) -> Vec<String> {
     let who = |s: &Session| s.who.as_ref().map_or_else(|| s.machine.clone(), |w| format!("{w} · {}", s.machine));
     let width = a.sessions.iter().map(|s| who(s).chars().count()).max().unwrap_or(0);
     for s in &a.sessions {
-        let dot = if s.state == "working" { "● working" } else { "○ waiting" };
+        let dot = match s.state.as_str() {
+            "working" => "● working",
+            "waiting" => "○ waiting",
+            _ => "◌ unknown",
+        };
         let package = s.package.as_deref().map(|p| format!("[{p}] ")).unwrap_or_default();
         let stale = s.as_last_reported.as_deref().map(|at| format!(" · as last reported {}", ago(at, now))).unwrap_or_default();
         let name = who(s);

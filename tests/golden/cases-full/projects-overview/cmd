@@ -1,0 +1,10 @@
+# PJ04 (the projects spec, D12, D19, R-PRJ-16): `gruntas projects`, one row
+# per project: its alias, its origin, its lists' tasks done of all and
+# blocked, its open decisions; a repository with no remote reads `local ·
+# this machine only`. Without sync set up here, this machine's lists alone,
+# and it says so. `--json` is the same data.
+@env XDG_RUNTIME_DIR={home}/run
+@fixture projects
+gruntas projects --format human
+gruntas projects --json --jq '.data.projects | map({alias, origin, local, lists, decisions})'
+gruntas projects extra --format human

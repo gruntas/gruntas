@@ -803,28 +803,107 @@ mod pj03 {
 
 /// PJ04 — See a project whole: gruntas projects, gruntas project, gruntas_projects.
 mod pj04 {
+    // Two daemons' publishers on one stand-in (PJ06's `person`), each with a
+    // session in the project and a day in the ledger, and a list with a
+    // blocked task and an open decision in the person's store: read back as
+    // `gruntas projects` reads every machine's records, and rendered by the
+    // views (`sync::project_views`). The other three criteria live with
+    // the CLI: the D10 argument and the goldens under
+    // tests/golden/cases/projects-*, and gruntas_projects' JSON against
+    // `--json` in crates/gruntas/tests/projects_views.rs.
+
+    use super::pj06::{day, person, ORIGIN, TODAY};
+    use gruntas_client::lists::{Decision, Holder, List, ListState, ListTask, ListTaskState};
+    use gruntas_client::project::catalog::Known;
+    use gruntas_client::status::{Field, Health, Message, Task, TaskMetadata, TaskState, TaskStatus};
+    use gruntas_client::store::fold::ListRecord;
+    use gruntas_client::store::ledger::LedgerProject;
+    use gruntas_client::store::{self, Kind, Write};
+    use gruntas_harness::sync::project_views::{self as views, Line, Seen};
+    use gruntas_harness::sync::shared_lists::{Keys, Shared};
+    use std::sync::Arc;
+
+    fn task(id: &str, state: TaskState, summary: &str) -> Task {
+        let now = jiff::Timestamp::now().to_string();
+        let mut t = Task { id: id.into(), status: TaskStatus { state, message: Some(Message::text(format!("{id}-m"), summary)), timestamp: now.clone() }, history: Vec::new(), metadata: TaskMetadata::default() };
+        let g = &mut t.metadata.gruntas;
+        g.project = Some(Field::harness(ORIGIN.into()));
+        g.health = Some(Field::harness(Health::Serving));
+        g.last_activity = Some(Field::harness(now));
+        t
+    }
+
+    /// The release train: one task done, one working, one blocked on it,
+    /// and a decision open on it.
+    fn train() -> ListRecord {
+        let at = jiff::Timestamp::now().to_string();
+        let t = |id: &str, state: ListTaskState, deps: &[&str]| ListTask { id: id.into(), title: format!("{id} work"), reference: None, depends_on: deps.iter().map(|d| (*d).to_string()).collect(), state, estimate_minutes: None, started_at: None, finished_at: None, pr: None, note: None, evidence: Vec::new(), decision: None };
+        let list = List { project: ORIGIN.into(), key: "release-train".into(), title: "Projects train".into(), reference: None, state: ListState::Working, holder: Holder { session: "s-alpha".into(), started_by: None, since: at.clone(), health: None, last_activity: None }, pr: None, tasks: vec![t("PJ01", ListTaskState::Done, &[]), t("PJ02", ListTaskState::Working, &[]), t("PJ04", ListTaskState::Blocked, &["PJ02"])], created_at: at.clone(), updated_at: at.clone(), finished_at: None };
+        let decision: Decision = serde_json::from_value(serde_json::json!({"id": "3f000000-0000-4000-8000-000000000001", "key": "order", "project": ORIGIN, "list": "release-train", "question": "Merge order for the train?", "options": [{"id": "a", "label": "PJ02 first"}, {"id": "b", "label": "PJ04 first"}], "openedBy": "s-alpha", "openedAt": at, "state": "open"})).unwrap();
+        ListRecord { list, decisions: vec![decision], rulings: Vec::new() }
+    }
+
     #[test]
-    #[ignore = "pending PJ04: See a project whole: gruntas projects, gruntas project, gruntas_projects"]
     fn pj04_projects_and_project_render_from_two_machines_records_on_the_stand_in_each_marked_as_last_reported() {
-        unimplemented!("PJ04");
-    }
+        let mut p = person("pj04-two");
+        p.alpha.days.set(TODAY, vec![day(Some(ORIGIN), TODAY, 3, 30), day(Some(ORIGIN), "2026-12-10", 5, 60)]);
+        p.bravo.days.set(TODAY, vec![day(Some(ORIGIN), TODAY, 1, 10)]);
+        p.alpha.publish_tasks(vec![task("s-alpha", TaskState::Working, "Shaping the projects spec")]);
+        p.bravo.publish_tasks(vec![task("s-bravo", TaskState::InputRequired, "Fix the flaky login test")]);
 
-    #[test]
-    #[ignore = "pending PJ04: See a project whole: gruntas projects, gruntas project, gruntas_projects"]
-    fn pj04_a_project_argument_goes_through_the_d10_resolver_and_an_unknown_one_gets_the_close_match_error() {
-        unimplemented!("PJ04");
-    }
+        // The person's store, as alpha reaches it: the train filed there.
+        let a = &p.alpha.a;
+        let sh = Shared::connect(Keys { api: Arc::clone(&a.api), device: a.device, signing: gruntas_client::e2e::SigningKey::from_secret(&p.alpha.signing.secret_bytes()[..]).unwrap(), keys: gruntas_client::user_key::UserKeys::new(a.keys.newest().clone(), []).unwrap(), chain: a.chain.clone() }).unwrap();
+        let record = train();
+        let id = sh.ids().list(&sh.ids().canonical_project(ORIGIN), "release-train");
+        let sealed = store::seal(&Write { kind: Kind::List, id, version: 1, previous: None, body: &serde_json::to_vec(&record).unwrap() }, &sh.writer()).unwrap();
+        a.api.put_state_record(&gruntas_api::state::Put { id: &id.to_string(), kind: gruntas_api::state::Kind::List, version: 1, replaces: 0, hint: gruntas_api::state::Hint::NeedsYou, sealed: &sealed.bytes }).unwrap();
 
-    #[test]
-    #[ignore = "pending PJ04: See a project whole: gruntas projects, gruntas project, gruntas_projects"]
-    fn pj04_gruntas_projects_returns_the_overview_and_with_project_the_page_and_its_json_matches_json() {
-        unimplemented!("PJ04");
-    }
+        // Read as `gruntas projects` reads: every machine's status lines and
+        // ledger from the store, the lists from the person's store.
+        let reading = p.bravo.read(&p.cache);
+        let now = jiff::Timestamp::now();
+        let mut seen = Seen { projects: vec![Known::implicit(ORIGIN, "gruntas".into())], now: Some(now), today: TODAY.into(), ..Seen::default() };
+        for m in &reading.machines {
+            let board = m.board.as_ref().unwrap();
+            let fresh = m.live.as_ref().is_some_and(|l| l.fresh);
+            let reported_at = m.live.as_ref().and_then(|l| l.head_received_at).unwrap_or(m.received_at);
+            seen.names.insert(m.device.to_ascii_lowercase(), p.name(&m.device));
+            seen.lines.extend(board.tasks.iter().map(|t| Line { who: None, machine: p.name(&m.device), device: m.device.clone(), task: t.clone(), reported_at, fresh }));
+        }
+        seen.ledger = reading.ledger.iter().map(|r| r.record.clone()).collect();
+        seen.ledger_ids.insert(ORIGIN.into(), LedgerProject::Project(sh.ids().canonical_project(ORIGIN)));
+        seen.lists = sh.lists(None).unwrap().into_iter().map(|h| h.record).collect();
 
-    #[test]
-    #[ignore = "pending PJ04: See a project whole: gruntas projects, gruntas project, gruntas_projects"]
-    fn pj04_golden_overview_a_page_with_a_blocked_task_and_an_open_decision_and_a_local_project() {
-        unimplemented!("PJ04");
+        // The overview: one row, both machines' sessions and days. Neither
+        // machine's presence is live on the stand-in, so alpha's session
+        // reads as last known, never working (central state R-CST-7).
+        let o = views::overview(&seen);
+        let row = &o.projects[0];
+        assert_eq!((row.alias.as_str(), row.working, row.waiting, row.decisions), ("gruntas", 0, 1, 1), "{row:?}");
+        assert_eq!((row.lists.lists, row.lists.done, row.lists.total, row.lists.blocked), (1, 1, 3, 1));
+        assert!(row.last_active.is_some(), "last active, from the ledger");
+        let mut machines: Vec<&str> = row.reported.iter().map(|r| r.machine.as_str()).collect();
+        machines.sort_unstable();
+        assert_eq!(machines, ["alpha", "bravo"], "each machine's figure, as it last reported it");
+        let lines = views::overview_lines(&o, now, false);
+        assert_eq!(lines[0], "gruntas   github.com/trip1/gruntas   ○ 1   lists 1/3 · 1 blocked   1 decision   just now", "{lines:#?}");
+
+        // The page: the strip summed across both, each machine marked as
+        // last reported; both sessions by machine, each as its machine
+        // last reported it; the blocked task named; the open decision.
+        let page = views::page(&seen, &seen.projects[0]);
+        assert_eq!(page.activity.days[6].turns, 4, "alpha's 3 and bravo's 1 today");
+        assert_eq!(page.activity.days[4].turns, 5, "alpha's 10 December");
+        let text = views::page_lines(&page, now, false);
+        assert_eq!(text[0], "gruntas  github.com/trip1/gruntas  only you");
+        assert!(text[1].starts_with("Activity   ") && text[1].ends_with("  last 7 days · last active just now"), "{text:#?}");
+        assert!(text[2] == "           as last reported: alpha just now · bravo just now" || text[2] == "           as last reported: bravo just now · alpha just now", "{text:#?}");
+        assert!(text.contains(&"  alpha   ◌ unknown   Shaping the projects spec · as last reported just now".to_string()), "{text:#?}");
+        assert!(text.contains(&"  bravo   ○ waiting   Fix the flaky login test · as last reported just now".to_string()), "{text:#?}");
+        assert!(text.contains(&"Lists      release-train   1/3 · 1 blocked: PJ04 — waiting on PJ02".to_string()), "{text:#?}");
+        assert!(text.contains(&"Decisions  1 open: \"Merge order for the train?\" on release-train — gruntas decide 3f000000-0000-4000-8000-000000000001 <option>".to_string()), "{text:#?}");
+        assert_eq!(page.activity.sessions.iter().filter(|s| s.as_last_reported.is_some()).count(), 2, "each machine's line marked with when it last reported");
     }
 }
 
@@ -881,15 +960,15 @@ mod pj06 {
     use std::time::{Duration, Instant};
 
     const T0: u64 = 1_790_000_000;
-    const ORIGIN: &str = "github.com/trip1/gruntas";
-    const TODAY: &str = "2026-12-12";
+    pub(super) const ORIGIN: &str = "github.com/trip1/gruntas";
+    pub(super) const TODAY: &str = "2026-12-12";
 
     /// A days source a test sets: today, and this machine's days.
     #[derive(Clone, Default)]
-    struct Days(Arc<Mutex<(String, Vec<Day>)>>);
+    pub(super) struct Days(Arc<Mutex<(String, Vec<Day>)>>);
 
     impl Days {
-        fn set(&self, today: &str, days: Vec<Day>) {
+        pub(super) fn set(&self, today: &str, days: Vec<Day>) {
             *self.0.lock().unwrap() = (today.into(), days);
         }
     }
@@ -903,15 +982,17 @@ mod pj06 {
         }
     }
 
-    fn day(project: Option<&str>, day: &str, turns: u32, minutes: u32) -> Day {
+    pub(super) fn day(project: Option<&str>, day: &str, turns: u32, minutes: u32) -> Day {
         Day { project: project.map(str::to_string), day: day.into(), activity: Activity { sessions: 1, turns, active_minutes: minutes }, cost: Vec::new() }
     }
 
-    struct Daemon {
-        a: Announcer,
+    pub(super) struct Daemon {
+        pub(super) a: Announcer,
         publisher: Publisher,
-        days: Days,
-        name: &'static str,
+        pub(super) days: Days,
+        pub(super) name: &'static str,
+        /// Its signing key, for the person's own store handle (PJ04).
+        pub(super) signing: SigningKey,
         /// When its publisher ticks next: each tick a ledger interval on.
         at: Instant,
     }
@@ -919,23 +1000,29 @@ mod pj06 {
     impl Daemon {
         /// One tick of its publisher, the ledger due.
         fn publish(&mut self) {
+            self.publish_tasks(Vec::new());
+        }
+
+        /// One tick of its publisher with `tasks` on its board, the ledger
+        /// due (PJ04).
+        pub(super) fn publish_tasks(&mut self, tasks: Vec<gruntas_client::status::Task>) {
             self.at += ledger::EVERY + Duration::from_secs(1);
-            let b = Board { device: self.a.device.to_string(), published_at: jiff::Timestamp::now().to_string(), sessions: Vec::new(), tasks: Vec::new(), load_history: Vec::new() };
+            let b = Board { device: self.a.device.to_string(), published_at: jiff::Timestamp::now().to_string(), sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks, load_history: Vec::new() };
             self.publisher.publish(&b, &self.a, self.at).unwrap();
         }
 
         /// Every machine's ledger as this one reads it, through its cache.
-        fn read(&self, cache: &Path) -> Reading {
+        pub(super) fn read(&self, cache: &Path) -> Reading {
             let r = status_store::Reader { api: &self.a.api, keys: &self.a.keys, chain: &self.a.chain, cache: Some(&cache.join(format!("{}-{}", self.name, status_store::CACHE_FILE))) };
             status_store::read(&r).unwrap()
         }
     }
 
-    struct Person {
+    pub(super) struct Person {
         registry: gruntas_devregistry::Running,
-        alpha: Daemon,
-        bravo: Daemon,
-        cache: PathBuf,
+        pub(super) alpha: Daemon,
+        pub(super) bravo: Daemon,
+        pub(super) cache: PathBuf,
     }
 
     impl Drop for Person {
@@ -945,7 +1032,7 @@ mod pj06 {
     }
 
     /// The stand-in, and alpha and bravo on the person's device list.
-    fn person(test: &str) -> Person {
+    pub(super) fn person(test: &str) -> Person {
         let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
         let url = format!("{}/v1", registry.url());
         let keys = |name: &str| (DeviceKey::generate(), SigningKey::generate(), format!("krowk_sk_pj06#{name}"));
@@ -965,6 +1052,7 @@ mod pj06 {
                 publisher: Publisher::signed_by(s).with_ledger(Box::new(days.clone())),
                 days,
                 name,
+                signing: SigningKey::from_secret(&s.secret_bytes()[..]).unwrap(),
                 at: Instant::now(),
             }
         };
@@ -975,7 +1063,7 @@ mod pj06 {
     }
 
     impl Person {
-        fn name(&self, device: &str) -> String {
+        pub(super) fn name(&self, device: &str) -> String {
             [&self.alpha, &self.bravo].iter().find(|d| d.a.device.to_string() == device).map_or_else(|| device.to_string(), |d| d.name.to_string())
         }
 

@@ -33,6 +33,18 @@ breaking changes may affect it without notice.
   new key, so nothing written after that is readable by them. Leaving an
   open project just unfollows it. Below Business, `restrict` says so and
   changes nothing.
+- **`gruntas projects` and `gruntas project <name>` show each project
+  whole, across all your machines.** `gruntas projects` lists one row per
+  project: agents working (●) and waiting (○), its lists' tasks done and
+  blocked, open decisions and when it was last active; a shared project
+  shows its workspace, and a muted one sorts last. `gruntas project
+  <name>` shows who can read it, the last 7 days of activity, each
+  machine's sessions, every list with its blocked tasks named, and its
+  open decisions with the command that answers one. Figures from another
+  machine say when that machine last reported them. Name a project by its
+  alias, its origin or the end of its path (`trip1/gruntas`); a typo gets
+  the close matches. Agents read the same through the new
+  `gruntas_projects` MCP tool, and both commands take `--json`.
 - **Every repo you work in resolves to one project, however you cloned
   it.** `git@github-work:trip1/gruntas` (an ssh Host alias),
   `https://github.com/Trip1/Gruntas.git`,
