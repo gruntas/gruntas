@@ -46,6 +46,8 @@ pub struct Flags {
     pub no_network: bool,
     pub harness: String,
     pub worktree: String,
+    /// `gruntas sessions --project`: only that project's sessions.
+    pub project: String,
     pub all: bool,
     pub thinking: bool,
     /// `gruntas sessions archive`: the idle cut-off in days, and whether to
@@ -400,6 +402,7 @@ impl Flags {
             "from" => text(&mut self.from),
             "file" => text(&mut self.file),
             "harness" => text(&mut self.harness),
+            "project" => text(&mut self.project),
             "worktree" => text(&mut self.worktree),
             "max-usd" => text(&mut self.max_usd),
             "max-tokens" => text(&mut self.max_tokens),

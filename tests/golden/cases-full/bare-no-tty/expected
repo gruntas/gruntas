@@ -876,6 +876,12 @@ stdout:
           "usage": "Only sessions in this worktree, by path"
         },
         {
+          "name": "project",
+          "type": "string",
+          "default": "",
+          "usage": "Only this project's sessions, from every worktree of its repository: its name (gruntas), origin (github.com/trip1/gruntas), trailing path (trip1/gruntas), or . for the one you're in"
+        },
+        {
           "name": "limit",
           "type": "int",
           "default": "50",
@@ -3948,6 +3954,12 @@ tty:
           "type": "string",
           "default": "",
           "usage": "Only sessions in this worktree, by path"
+        },
+        {
+          "name": "project",
+          "type": "string",
+          "default": "",
+          "usage": "Only this project's sessions, from every worktree of its repository: its name (gruntas), origin (github.com/trip1/gruntas), trailing path (trip1/gruntas), or . for the one you're in"
         },
         {
           "name": "limit",

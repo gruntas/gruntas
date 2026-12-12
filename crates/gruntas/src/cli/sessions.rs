@@ -407,7 +407,7 @@ struct Elsewhere {
 /// not under a filter, which is about the local store.
 #[cfg(all(feature = "harness", unix))]
 fn elsewhere(ctx: &Ctx, conn: &Connection, limit: i64) -> Elsewhere {
-    if !ctx.f.harness.is_empty() || !ctx.f.worktree.is_empty() {
+    if !ctx.f.harness.is_empty() || !ctx.f.worktree.is_empty() || !ctx.f.project.is_empty() {
         return Elsewhere::default();
     }
     match super::synced::listing(ctx) {
@@ -438,7 +438,8 @@ pub fn list(ctx: &mut Ctx) -> Result<(), Error> {
     }
     let limit = if ctx.f.all { -1 } else { ctx.f.limit };
     let conn = open_store(ctx)?;
-    let rows = gruntas_store::list_sessions(&conn, &ctx.f.harness, &ctx.f.worktree, limit).map_err(|e| store_fail(&e, &db_path_string(ctx)))?;
+    let only = if ctx.f.project.is_empty() { None } else { Some(project_worktrees(ctx, &conn, &ctx.f.project.clone())?) };
+    let rows = gruntas_store::list_sessions_in(&conn, &ctx.f.harness, &ctx.f.worktree, only.as_deref(), limit).map_err(|e| store_fail(&e, &db_path_string(ctx)))?;
     // Archived on Free, with the local copy kept: out of the list until
     // `gruntas sessions restore` brings it back.
     #[cfg(all(feature = "harness", unix))]
@@ -510,6 +511,103 @@ pub fn list(ctx: &mut Ctx) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+/// The worktrees of the project `arg` names (projects R-PRJ-6, D10): every
+/// worktree in the store whose recorded common git directory — or, for a
+/// row from before it was recorded whose directory is still there, its
+/// path — resolves to that project, reading files only, so sessions from
+/// every clone and linked worktree of the repository list, past ones
+/// included.
+///
+/// The name is matched as D10 matches it, among the projects the store's
+/// worktrees resolve to: `.` or a path resolves that directory; then an
+/// alias (a local project's `local:<alias>` too), an origin in PJ02's
+/// canonical form, whole trailing path segments of an
+/// origin — several projects matching are an error naming each — else an
+/// error naming close matches. PJ03's project-argument resolver, which
+/// also knows aliases set on Project records, replaces `named` here.
+#[cfg(feature = "harness")]
+fn project_worktrees(ctx: &Ctx, conn: &Connection, arg: &str) -> Result<Vec<String>, Error> {
+    use gruntas_client::project::{self, Resolution};
+    let rows = gruntas_store::worktrees(conn).map_err(|e| store_fail(&e, &db_path_string(ctx)))?;
+    let mut projects = Projects::new();
+    for r in rows {
+        // Resolved, and keyed, as the ledger counts it.
+        let (key, origin, alias) = match gruntas_harness::worktree::resolve_stored(&r.common_dir, &r.path) {
+            Resolution::Project(p) => (p.id_origin, p.origin, p.alias),
+            Resolution::Local(l) => (format!("{}{}", project::LOCAL_PREFIX, l.id), String::new(), format!("{}{}", project::LOCAL_PREFIX, l.alias)),
+            _ => continue,
+        };
+        projects.entry(key).or_insert_with(|| (origin, alias, Vec::new())).2.push(r.id);
+    }
+    // A directory resolves as the store's rows do, files only, so the two
+    // compare alike.
+    let here = |dir: &Path| match gruntas_harness::worktree::resolve_stored("", &std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()).display().to_string()) {
+        Resolution::Project(p) => Ok(p.id_origin),
+        Resolution::Local(l) => Ok(format!("{}{}", project::LOCAL_PREFIX, l.id)),
+        other => Err(fail("bad_project", other.refusal().unwrap_or_else(|| format!("{} is not in a git repository", dir.display())))),
+    };
+    let key = match named(arg, &projects, &ctx.env("HOME"), here)? {
+        Some(key) => key,
+        // The directory's project, with no session stored yet.
+        None => return Ok(Vec::new()),
+    };
+    Ok(projects.remove(&key).map(|(_, _, ids)| ids).unwrap_or_default())
+}
+
+/// The projects the store's worktrees resolve to: id origin, or
+/// `local:<id>` for a local project → (origin, empty for a local one,
+/// alias, worktree ids).
+#[cfg(feature = "harness")]
+type Projects = BTreeMap<String, Known>;
+/// One of them: its origin, alias and worktree ids.
+#[cfg(feature = "harness")]
+type Known = (String, String, Vec<String>);
+
+#[cfg(not(feature = "harness"))]
+fn project_worktrees(_: &Ctx, _: &Connection, _: &str) -> Result<Vec<String>, Error> {
+    Err(fail("bad_flag", "--project needs gruntas's full build, which resolves a repository to its project"))
+}
+
+/// The project `arg` names among `projects` (id origin → origin, alias,
+/// worktrees), by D10's order; `here` resolves a directory, `~/` under
+/// `home`. None: a
+/// directory's project with nothing stored.
+#[cfg(feature = "harness")]
+fn named(arg: &str, projects: &Projects, home: &str, here: impl Fn(&Path) -> Result<String, Error>) -> Result<Option<String>, Error> {
+    let arg = arg.trim();
+    if matches!(arg, "." | ".." | "~") || arg.starts_with('/') || arg.starts_with("./") || arg.starts_with("../") || arg.starts_with("~/") {
+        let dir = match arg.strip_prefix('~') {
+            Some(rest) => PathBuf::from(home).join(rest.trim_start_matches('/')),
+            None => PathBuf::from(arg),
+        };
+        let key = here(&dir)?;
+        return Ok(projects.contains_key(&key).then_some(key));
+    }
+    let lower = arg.to_lowercase();
+    let pick = |hit: &dyn Fn(&Known) -> bool| projects.iter().filter(|(_, p)| hit(p)).map(|(k, _)| k.clone()).collect::<Vec<_>>();
+    // Canonical as the keys are (PJ02): case folds only where the host
+    // folds it.
+    let canonical = gruntas_client::project::canonicalise_typed(arg);
+    let trailing = lower.trim_matches('/').to_string();
+    let tiers: [Vec<String>; 3] = [
+        // A local project is named `local:<alias>` (D11), or by its alias.
+        pick(&|(origin, alias, _)| { let a = alias.to_lowercase(); a == lower || (origin.is_empty() && a.strip_prefix("local:") == Some(lower.as_str())) }),
+        pick(&|(origin, _, _)| !origin.is_empty() && canonical.as_deref() == Some(origin.as_str())),
+        pick(&|(origin, _, _)| !origin.is_empty() && !trailing.is_empty() && origin.to_lowercase().ends_with(&format!("/{trailing}"))),
+    ];
+    let line = |k: &String| projects.get(k).map(|(origin, alias, _)| if origin.is_empty() { alias.clone() } else { format!("{alias} ({origin})") }).unwrap_or_default();
+    for hits in tiers {
+        match hits.len() {
+            0 => continue,
+            1 => return Ok(hits.into_iter().next()),
+            _ => return Err(fail("ambiguous_project", format!("{arg:?} matches {} projects: {} — name one", hits.len(), hits.iter().map(line).collect::<Vec<_>>().join(", ")))),
+        }
+    }
+    let close: Vec<String> = projects.iter().filter(|(_, (_, alias, _))| { let a = alias.to_lowercase(); !lower.is_empty() && (a.contains(&lower) || lower.contains(&a)) }).map(|(k, _)| line(k)).collect();
+    let mean = if close.is_empty() { String::new() } else { format!(" Did you mean: {}?", close.join(", ")) };
+    Err(fail("unknown_project", format!("No project {arg:?} among this machine's sessions.{mean} All: gruntas projects")))
 }
 
 pub(super) fn emit_data(ctx: &mut Ctx, data: Value, summary: String) -> Result<(), Error> {

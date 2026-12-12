@@ -1,9 +1,10 @@
 -- 001_init.sql is the whole v1 schema story: applied once, in one
 -- transaction, on a fresh file, then PRAGMA user_version is set to 1.
--- Open never runs an in-place ALTER in v1 and there is no migrations
--- table until Phase 2 (the first phase that writes state the source
--- files do not hold). A version or shape mismatch fails Open with a
--- rebuild hint instead of a silent repair.
+-- Open runs one in-place ALTER in v1, adding worktree.common_dir to a
+-- file made before it, and there is no migrations table until Phase 2
+-- (the first phase that writes state the source files do not hold). A
+-- version or shape mismatch fails Open with a rebuild hint instead of a
+-- silent repair.
 --
 -- Names are load-bearing: worktree, never project or workspace. Every id
 -- is TEXT PRIMARY KEY holding a uuidv7 minted by this package (see
@@ -20,13 +21,19 @@
 -- milliseconds since the Unix epoch (UTC), role is a closed CHECK while
 -- provider/harness/type stay open strings.
 
+-- common_dir is the worktree's common git directory, read from files
+-- (never git) when the row is written, '' outside git or where it could
+-- not be read: what a session resolves to a project by when it is read,
+-- its worktree gone or not (projects R-PRJ-6). Added after v1 shipped: a
+-- v1 file without it gains it, filled from the paths, when it is opened.
 CREATE TABLE worktree (
   id TEXT PRIMARY KEY,
   path TEXT NOT NULL UNIQUE,
   vcs TEXT NOT NULL DEFAULT '',
   name TEXT NOT NULL DEFAULT '',
   time_created INTEGER NOT NULL,
-  time_updated INTEGER NOT NULL
+  time_updated INTEGER NOT NULL,
+  common_dir TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE session (
@@ -144,6 +151,11 @@ CREATE INDEX idx_session_updated ON session(time_updated DESC);
 -- rebuild recreates the file from transcripts. There is no backfill path
 -- in v1 — every row is re-derivable, so rebuild is the migration.
 CREATE INDEX idx_turn_session ON turn(session_id);
+-- The ledger's window over the turns stored lately (projects D21); a file
+-- made before it gains it with worktree.common_dir.
+CREATE INDEX idx_turn_updated ON turn(time_updated);
+-- A turn's first and last messages, for when it ran (the ledger's).
+CREATE INDEX idx_message_turn_seq ON message(turn_id, seq);
 CREATE INDEX idx_session_parent ON session(parent_id);
 CREATE INDEX idx_binding_session ON session_binding(session_id);
 -- Covering for the per-turn model lookup pricing does on every listing:

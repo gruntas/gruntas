@@ -146,6 +146,10 @@ pub struct Options {
     /// Whether this machine draws from its battery now (R-SRV-8), read at
     /// each refresh and each `run`: on battery it takes no one else's work.
     pub on_battery: Box<dyn Fn() -> bool + Send + Sync>,
+    /// Prices this machine's ledger (projects D21), which the daemon
+    /// writes from its session store beside its sessions' status, with the
+    /// price table `gruntas sessions` uses. None writes no ledger.
+    pub ledger: Option<crate::host::Pricer>,
 }
 
 /// The host's default permission mode for a directory.
@@ -621,7 +625,13 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     let mut last: Option<Announcer> = None;
     // The status board (R-STA-5) is checked every `boards::POLL` between
     // refreshes, and owed with each.
-    let mut board = Boards { due: boards::Coalescer::default(), said: HashSet::new(), statistics_id: boards::statistics_id(c.gruntas_home.as_deref()).unwrap_or_else(gruntas_client::status::statistics_id), store: super::status_store::Publisher::new(c.gruntas_home.clone()) };
+    let mut board = Boards { due: boards::Coalescer::default(), said: HashSet::new(), statistics_id: boards::statistics_id(c.gruntas_home.as_deref()).unwrap_or_else(gruntas_client::status::statistics_id), store: {
+            let publisher = super::status_store::Publisher::new(c.gruntas_home.clone());
+            match &o.ledger {
+                Some(pricer) => publisher.with_ledger(Box::new(super::ledger::FromStore { pricer: pricer.clone() })),
+                None => publisher,
+            }
+        } };
     // The assistant's records (D3) are asked for with each refresh, and
     // downloaded only when they changed.
     let mut records = Records::default();

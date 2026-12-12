@@ -2,10 +2,11 @@
 //! whichever harness wrote it, read into one schema.
 //!
 //! The schema is the compatibility boundary with the Go build: a gruntas.db
-//! either one wrote opens in the other, so the SQL is the Go build's, verbatim,
-//! and the gate refuses what v1 never writes rather than repairing it — every
-//! row is re-derivable from transcripts, so `gruntas sessions rebuild` is the
-//! migration.
+//! either one wrote opens in the other, so the SQL is the Go build's, verbatim
+//! but for one column added since (`worktree.common_dir`, which the gate
+//! does not look for and Open adds), and the gate refuses what v1 never
+//! writes rather than repairing it — every row is re-derivable from
+//! transcripts, so `gruntas sessions rebuild` is the migration.
 
 mod clock;
 mod ledger;
@@ -119,6 +120,7 @@ pub fn open(env: Env) -> Result<Connection, StoreError> {
         return Err(rebuild_hint(&path, "gruntas.db regressed to schema version 0 after the gate accepted it"));
     }
     check_schema_content(&path, version, &tables)?;
+    add_common_dir(&conn).map_err(|e| other(&format!("add worktree common_dir {}", path.display()), e))?;
     for side in ["-wal", "-shm", "-journal"] {
         let side = PathBuf::from(format!("{}{side}", path.display()));
         if side.exists() {
@@ -257,6 +259,52 @@ fn ensure_schema(conn: &Connection, path: &Path) -> Result<(), StoreError> {
         check_schema_content(path, v2, &t2)?;
         if v2 == 0 {
             return Err(other(&format!("init schema {}", path.display()), apply));
+        }
+    }
+    Ok(())
+}
+
+/// The one in-place change v1 makes (R-PRJ-6): a file made before
+/// `worktree.common_dir` gains it, each row's filled from its path, read
+/// from files only. A worktree whose path is gone keeps '' until
+/// `gruntas sessions rebuild` or its next import; a rebuild re-derives
+/// every row. The ledger's indexes come with it (`ledger_indexes`).
+/// The directories are read before the write lock is taken; two opens
+/// racing, the one that takes it second finds the column there.
+fn add_common_dir(conn: &Connection) -> rusqlite::Result<()> {
+    let has = |conn: &Connection| -> rusqlite::Result<bool> { conn.query_row("SELECT COUNT(*) FROM pragma_table_info('worktree') WHERE name = 'common_dir'", [], |r| r.get::<_, i64>(0)).map(|n| n > 0) };
+    if has(conn)? {
+        return ledger_indexes(conn);
+    }
+    let rows: Vec<(String, String)> = conn.prepare("SELECT id, path FROM worktree")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    let found: Vec<(String, String)> = rows.into_iter().map(|(id, path)| (id, writer::common_dir_of(&path))).filter(|(_, c)| !c.is_empty()).collect();
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let done = (|| {
+        if !has(conn)? {
+            conn.execute_batch("ALTER TABLE worktree ADD COLUMN common_dir TEXT NOT NULL DEFAULT ''")?;
+            let mut st = conn.prepare("UPDATE worktree SET common_dir = ? WHERE id = ?")?;
+            for (id, common) in &found {
+                st.execute(rusqlite::params![common, id])?;
+            }
+        }
+        conn.execute_batch("COMMIT")
+    })();
+    if done.is_err() {
+        let _ = conn.execute_batch("ROLLBACK");
+    }
+    done.and_then(|()| ledger_indexes(conn))
+}
+
+/// The ledger's indexes (projects D21), made where missing: the turns
+/// stored lately, and a turn's messages in order. Looked for first, so an
+/// open that finds them writes nothing.
+fn ledger_indexes(conn: &Connection) -> rusqlite::Result<()> {
+    for (name, on) in [("idx_turn_updated", "turn(time_updated)"), ("idx_message_turn_seq", "message(turn_id, seq)")] {
+        let there: i64 = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?", [name], |r| r.get(0))?;
+        // Only a speed-up: one another open is building (a big store's
+        // first open after an upgrade) is left to it, never an open's failure.
+        if there == 0 {
+            let _ = conn.execute_batch(&format!("CREATE INDEX IF NOT EXISTS {name} ON {on}"));
         }
     }
     Ok(())

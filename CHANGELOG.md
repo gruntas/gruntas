@@ -40,6 +40,20 @@ breaking changes may affect it without notice.
   run, with a warning naming this fix; `gruntas status` shows them under
   `unresolved — pick a remote: gruntas project remote <name>`, and list
   writes there wait until you pick one.
+- **`gruntas sessions --project` lists one project's sessions.** Name it
+  as `gruntas`, `trip1/gruntas`, its origin, or `.` for the repository
+  you're in, and it lists the sessions from every clone and worktree of
+  that repository on this machine — sessions from before this release
+  included, and ones whose worktree you've since removed. A name that
+  matches nothing, or several projects, says so and names the candidates.
+- **Each machine keeps a daily ledger of its projects.** The background
+  daemon now keeps one record per project per day — refreshed at most
+  every 15 minutes and when a session ends — of how many sessions and
+  turns ran and for how many minutes, plus tokens and cost by provider and
+  model, sealed to you like the rest of your store. Each machine deletes
+  its own records after 90 days. Nothing shows it yet beyond what the
+  project views add next; it is what their activity strip and "last
+  active" read, across all your machines.
 
 - **Share a project with your workspace.** In a repository, `gruntas
   project share` lets everyone on your workspace's people list see that

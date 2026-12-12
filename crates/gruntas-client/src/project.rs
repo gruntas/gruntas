@@ -225,6 +225,12 @@ pub fn resolve_files_only(dir: &Path) -> Resolution {
     Resolver { files_only: true, ..Resolver::default() }.resolve(dir).0
 }
 
+/// The project of the repository whose common git directory is
+/// `common_dir`, files only (`Resolver::resolve_common_dir`).
+pub fn resolve_common_dir(common_dir: &Path) -> Resolution {
+    Resolver::default().resolve_common_dir(common_dir)
+}
+
 /// `resolve`, through this process's cache (D13): each common directory's
 /// answer kept, stamped by every file it was read from, and resolved again
 /// when one of them changed. What the daemon asks for every session.
@@ -351,6 +357,23 @@ impl Resolver {
     pub fn resolve_common(&self, common: &Path) -> Resolution {
         let r = Resolver { files_only: true, read_only: true, ..self.clone() };
         r.resolve_repo(common, common.to_path_buf()).0
+    }
+
+    /// The answer for the repository whose common git directory is
+    /// `common`, as this machine recorded it (the session store, R-PRJ-6),
+    /// reading files only: what a session resolves to when read, the
+    /// worktree it ran in gone or not. Unlike `resolve_common`, the
+    /// repository's own remembered remote and local id are read, so the
+    /// answer is the one its sessions resolved to.
+    ///
+    /// A directory that is no longer a repository's (moved, deleted) is
+    /// `NotARepo`, never a local project made up from where it was.
+    pub fn resolve_common_dir(&self, common: &Path) -> Resolution {
+        // Canonical, as `locate` gives it: a `.git` that is a link is read,
+        // and its local id kept, where it leads.
+        let Some(common) = common.canonicalize().ok().filter(|c| c.join("config").is_file()) else { return Resolution::NotARepo };
+        let r = Resolver { files_only: true, ..self.clone() };
+        r.resolve_repo(&common, common.clone()).0
     }
 
     /// `resolve` through the process's cache (`cached`).
@@ -974,6 +997,29 @@ mod tests {
         for path in ["mirrors/app.git", "git.example.com/repo"] {
             assert_eq!(canonicalise(path), None, "{path}");
         }
+    }
+
+    /// PJ06 (R-PRJ-6): a stored common directory resolves as the worktree
+    /// does — through a linked `.git`, to the same local id — and one that
+    /// is gone is no repository's, never a local project made up from it.
+    #[cfg(unix)]
+    #[test]
+    fn pj06_a_stored_common_dir_resolves_as_its_worktree_and_a_gone_one_to_none() {
+        let dir = std::env::temp_dir().join(format!("gruntas-pj06-common-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let real = dir.join("real.git");
+        std::fs::create_dir_all(real.join("objects")).unwrap();
+        std::fs::create_dir_all(real.join("refs")).unwrap();
+        std::fs::write(real.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(real.join("config"), "[core]\n").unwrap();
+        let top = dir.join("notes");
+        std::fs::create_dir_all(&top).unwrap();
+        std::os::unix::fs::symlink(&real, top.join(".git")).unwrap();
+        let Resolution::Local(live) = resolve_files_only(&top) else { panic!("no remote: local") };
+        let Resolution::Local(stored) = resolve_common_dir(&top.join(".git")) else { panic!("no remote: local") };
+        assert_eq!(stored.id, live.id, "the same id through the link");
+        assert_eq!(resolve_common_dir(&dir.join("moved/.git")), Resolution::NotARepo);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// PJ02 (D6, D13): told its common directory, the resolver reads that

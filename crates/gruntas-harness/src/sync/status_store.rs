@@ -43,6 +43,7 @@ use gruntas_client::presence;
 use gruntas_client::status::{self, Board, Health, Task, TaskState};
 use gruntas_client::store::changes::{open_segment, seal_segment, segments, Segment};
 use gruntas_client::store::head::{open_head, seal_head, Head, HeadEntry};
+use gruntas_client::store::ledger::{self as day_ledger, open_ledger, seal_ledger, LedgerProject, LedgerRecord};
 use gruntas_client::store::session::{open_session, seal_session, SessionRecord};
 use gruntas_client::store::{self, id_key, IdKey, Kind, Pin, RecordId, Refusal, Stored};
 use gruntas_client::user_key::UserKeys;
@@ -81,7 +82,23 @@ pub struct Publisher {
     log_of: Option<(usize, String, String)>,
     /// The first publish is on disk (R-ONB-10).
     recorded: bool,
+    /// Where this machine's ledger days are read (projects D21); none
+    /// writes no ledger.
+    ledger: Option<Box<dyn super::ledger::Source>>,
+    /// When the ledger was last written whole.
+    ledger_at: Option<Instant>,
+    /// The sessions on the board found ended at the last ledger write: one
+    /// that ends since writes the ledger at once (D21).
+    ended: BTreeSet<String>,
+    /// The generation the ledger was last tried under: a new one writes
+    /// it at once, a failure then waits for the ledger's next turn.
+    ledger_tried: Option<u32>,
 }
+
+/// What a ledger failure's code starts with: it waits for the ledger's
+/// next turn (`ledger::EVERY`), a conflict's for the next tick, and rests
+/// nothing else.
+pub const LEDGER: &str = "ledger_";
 
 /// How long a failed publish rests before it is tried again: a presence
 /// refresh, so a passing failure costs a head no more than one refresh.
@@ -117,6 +134,18 @@ struct Mine {
     conflicted: bool,
     /// The ids and versions the last head named.
     named: Option<Vec<HeadEntry>>,
+    /// This device's own ledger records as last read or written, by id
+    /// (projects D21): what a write compares its figures with, and what
+    /// retention removes.
+    ledger: BTreeMap<RecordId, LedgerRecord>,
+    /// The generation those were sealed under: after a new one, each is
+    /// written again.
+    ledger_generation: u32,
+    /// Ledger records the registry says this device wrote that are sealed
+    /// under an older generation than this daemon can still open (a key
+    /// rotated while it was down): no reader opens them either, so they
+    /// are removed, and their days written again from the store.
+    ledger_unreadable: BTreeSet<RecordId>,
 }
 
 /// A segment this daemon writes: its id, the changes last written, and
@@ -152,7 +181,14 @@ impl Publisher {
     /// A publisher whose signing key is in `home`'s keystore (gruntas's
     /// home, `~/.gruntas`).
     pub fn new(home: Option<PathBuf>) -> Publisher {
-        Publisher { home, signing: None, mine: None, head_owed: true, said: HashSet::new(), rest_until: None, log: Vec::new(), log_of: None, recorded: false }
+        Publisher { home, signing: None, mine: None, head_owed: true, said: HashSet::new(), rest_until: None, log: Vec::new(), log_of: None, recorded: false, ledger: None, ledger_at: None, ended: BTreeSet::new(), ledger_tried: None }
+    }
+
+    /// The publisher writing this machine's ledger too, its days read from
+    /// `source` (projects D21).
+    pub fn with_ledger(mut self, source: Box<dyn super::ledger::Source>) -> Publisher {
+        self.ledger = Some(source);
+        self
     }
 
     /// The daemon's change log as it now stands, oldest first (its last 24
@@ -189,17 +225,19 @@ impl Publisher {
                 self.rest_until = None;
             }
             Err((code, message)) => {
-                if code != wire::CONFLICT {
+                if code != wire::CONFLICT && !code.starts_with(LEDGER) {
                     self.rest_until = Some(now + REST);
                 }
                 if self.said.insert(code.clone()) {
-                    eprintln!("gruntas: this machine could not publish its sessions' status to your store: {message} ({code}); it tries again shortly");
+                    let what = if code.starts_with(LEDGER) { "its projects' ledger" } else { "its sessions' status" };
+                    eprintln!("gruntas: this machine could not publish {what} to your store: {message} ({code}); it tries again shortly");
                 }
             }
         }
     }
 
-    /// `tick`, its error returned.
+    /// `tick`, its error returned: the ledger's, last, under a code
+    /// starting `LEDGER`.
     pub fn publish(&mut self, board: &Board, a: &Announcer, now: Instant) -> Result<(), Failed> {
         if self.mine.as_ref().is_none_or(|m| m.device != a.device) {
             self.mine = Some(self.setup(a)?);
@@ -233,11 +271,33 @@ impl Publisher {
         if head.is_ok() {
             self.head_owed = false;
         }
+        // The ledger at most every `ledger::EVERY`, and at once when a
+        // session ended (D21).
+        let ended: BTreeSet<String> = board.tasks.iter().filter(|t| t.status.state.is_terminal()).map(|t| t.id.clone()).collect();
+        let due = self.ledger_at.is_none_or(|at| now.saturating_duration_since(at) >= super::ledger::EVERY) || !ended.is_subset(&self.ended) || (mine.ledger_generation != mine.generation && self.ledger_tried != Some(mine.generation));
+        let ledger = match &self.ledger {
+            Some(source) if due => {
+                let today = source.today();
+                let written = source
+                    .days(&today)
+                    .map_err(|e| ("unread".to_string(), format!("this machine's session store could not be read for its ledger: {e}")))
+                    .and_then(|days| mine.write_ledger(&days, &today, a))
+                    // Its own codes: a ledger that fails waits for its own
+                    // next turn, and holds up no session's status (`tick`).
+                    .map_err(|(code, message)| (format!("{LEDGER}{code}"), message));
+                match &written {
+                    Err((code, _)) if code == &format!("{LEDGER}{}", wire::CONFLICT) => {}
+                    _ => (self.ledger_at, self.ended, self.ledger_tried) = (Some(now), ended, Some(mine.generation)),
+                }
+                written
+            }
+            _ => Ok(()),
+        };
         // Any conflict, whatever else failed, reads the store again.
         if mine.conflicted || matches!(&head, Err((code, _)) if code == wire::CONFLICT) {
             mine.synced = false;
         }
-        sessions.and(log).and(head)
+        sessions.and(log).and(head).and(ledger)
     }
 
     fn setup(&self, a: &Announcer) -> Result<Mine, Failed> {
@@ -250,7 +310,7 @@ impl Publisher {
         let writer = store::Writer { device: a.device, signing: &signing, keys: &a.keys, current_generation: a.chain.generation() };
         let reader = store::Reader { keys: &a.keys, chain: &a.chain };
         let (ids, _) = id_key::establish(&Registry(&a.api), &person, &writer, &reader).map_err(|e| ("id_key".to_string(), e.to_string()))?;
-        Ok(Mine { device: a.device, generation: a.chain.generation(), signing, ids, synced: false, stored: BTreeMap::new(), written: BTreeMap::new(), segments: BTreeMap::new(), taken: BTreeMap::new(), conflicted: false, named: None })
+        Ok(Mine { device: a.device, generation: a.chain.generation(), signing, ids, synced: false, stored: BTreeMap::new(), written: BTreeMap::new(), segments: BTreeMap::new(), taken: BTreeMap::new(), conflicted: false, named: None, ledger: BTreeMap::new(), ledger_generation: a.chain.generation(), ledger_unreadable: BTreeSet::new() })
     }
 }
 
@@ -269,11 +329,29 @@ impl Mine {
         // written again, not left out of the head.
         if whole {
             self.segments.clear();
+            self.ledger.clear();
+            self.ledger_unreadable.clear();
         }
         for r in feed.records {
             let Some(id) = RecordId::parse(&r.id) else { continue };
-            if !matches!(r.kind, wire::Kind::Session | wire::Kind::Head | wire::Kind::Changes) {
+            if !matches!(r.kind, wire::Kind::Session | wire::Kind::Head | wire::Kind::Changes | wire::Kind::Ledger) {
                 continue;
+            }
+            if r.kind == wire::Kind::Ledger {
+                // Only this device's own: each machine writes, and removes,
+                // only its own (D21). One that does not open stays in
+                // `stored`, so its rewrite chains from it.
+                let stored = Stored { id, kind: Kind::Ledger, version: r.version, sealed: r.sealed.clone() };
+                match open_ledger(&stored, None, &self.ids, &reader) {
+                    Ok((record, o)) if o.signer == self.device => {
+                        self.ledger.insert(id, record);
+                    }
+                    Ok(_) => continue,
+                    Err(Refusal::OlderGeneration { .. }) if r.device.eq_ignore_ascii_case(&self.device.to_string()) => {
+                        self.ledger_unreadable.insert(id);
+                    }
+                    Err(_) => {}
+                }
             }
             if r.kind == wire::Kind::Changes {
                 let stored = Stored { id, kind: Kind::Changes, version: r.version, sealed: r.sealed.clone() };
@@ -452,6 +530,82 @@ impl Mine {
         first.map_or(Ok(()), Err)
     }
 
+    /// This machine's ledger (projects D21): each of `days` within
+    /// retention of `today` written whose figures changed since it was
+    /// last written, and after a new generation every record it holds
+    /// resealed; this device's own records past retention, or sealed under
+    /// a generation no one opens any more, removed. A record's
+    /// `written_at` moves only when its activity does — a new price or a
+    /// reseal keeps it — so "last active" is never one a write made up.
+    /// Each on its own, so one that fails holds up no other; the first
+    /// failure is returned.
+    fn write_ledger(&mut self, days: &[super::ledger::Day], today: &str, a: &Announcer) -> Result<(), Failed> {
+        let writer = store::Writer { device: self.device, signing: &self.signing, keys: &a.keys, current_generation: a.chain.generation() };
+        let reseal = self.ledger_generation != self.generation;
+        let now = jiff::Timestamp::now().to_string();
+        let mut first: Option<Failed> = None;
+        let mut due: BTreeMap<RecordId, LedgerRecord> = BTreeMap::new();
+        for d in days.iter().filter(|d| !day_ledger::expired(&d.day, today)) {
+            let project = d.project.as_deref().map_or(LedgerProject::Unattributed, |origin| LedgerProject::Project(self.ids.canonical_project(origin)));
+            let id = self.ids.ledger(&self.device, &project, &d.day);
+            let before = self.ledger.get(&id);
+            if !reseal && before.is_some_and(|r| r.activity == d.activity && r.cost == d.cost) {
+                continue;
+            }
+            let written_at = before.filter(|r| r.activity == d.activity).map_or_else(|| now.clone(), |r| r.written_at.clone());
+            due.insert(id, LedgerRecord { device: self.device.to_string(), project, day: d.day.clone(), written_at, activity: d.activity, cost: d.cost.clone() });
+        }
+        if reseal {
+            for (id, r) in &self.ledger {
+                if !day_ledger::expired(&r.day, today) {
+                    due.entry(*id).or_insert_with(|| r.clone());
+                }
+            }
+        }
+        for (id, record) in due {
+            let ids = &self.ids;
+            match put(&mut self.stored, a, wire::Kind::Ledger, id, wire::Hint::None, |version, previous| seal_ledger(&record, version, previous, ids, &writer).map(|(_, s)| s)) {
+                Ok(()) => {
+                    // Written again, readable: no longer one to remove.
+                    self.ledger_unreadable.remove(&id);
+                    self.ledger.insert(id, record);
+                }
+                Err(e) => {
+                    self.conflicted |= e.0 == wire::CONFLICT;
+                    first.get_or_insert(e);
+                }
+            }
+        }
+        if first.is_none() {
+            self.ledger_generation = self.generation;
+        }
+        let gone: Vec<RecordId> = self.ledger.iter().filter(|(_, r)| day_ledger::expired(&r.day, today)).map(|(id, _)| *id).chain(self.ledger_unreadable.iter().copied()).collect();
+        for id in gone {
+            let Some((version, _)) = self.stored.get(&id).cloned().filter(|(_, b)| !b.is_empty()) else {
+                self.ledger.remove(&id);
+                self.ledger_unreadable.remove(&id);
+                continue;
+            };
+            match a.api.remove_state_record(&id.to_string(), version) {
+                Ok(t) => {
+                    self.ledger.remove(&id);
+                    self.ledger_unreadable.remove(&id);
+                    self.stored.insert(id, (t.version.max(version.saturating_add(1)), Vec::new()));
+                }
+                Err(e) if e.code() == wire::CONFLICT || e.status == 404 => {
+                    self.conflicted |= e.code() == wire::CONFLICT;
+                    self.ledger.remove(&id);
+                    self.ledger_unreadable.remove(&id);
+                    self.stored.remove(&id);
+                }
+                Err(e) => {
+                    first.get_or_insert(api_failed(&e));
+                }
+            }
+        }
+        first.map_or(Ok(()), Err)
+    }
+
     /// The head, naming every session record this daemon writes at its
     /// version, with its publish time (D8).
     fn write_head(&mut self, a: &Announcer) -> Result<(), Failed> {
@@ -560,6 +714,10 @@ pub struct Reading {
     /// The registry could not be reached, so the cache was read as it was;
     /// or the store's id key could not be read.
     pub notes: Vec<String>,
+    /// Every machine's ledger records (projects D21), each as its machine
+    /// last reported it: one served stale against its pin is refused and
+    /// the one this device accepted before kept; one withheld is not here.
+    pub ledger: Vec<super::ledger::Reported>,
 }
 
 /// Where the feed is read from: the registry, or, in a test, one that
@@ -654,6 +812,7 @@ impl Cache {
             wire::Kind::Session => Kind::Session,
             wire::Kind::Head => Kind::Head,
             wire::Kind::Changes => Kind::Changes,
+            wire::Kind::Ledger => Kind::Ledger,
             _ => return None,
         };
         Some(Stored { id, kind, version: c.version, sealed: e2e::unhex(&c.sealed)? })
@@ -733,7 +892,7 @@ pub fn read_from(r: &Reader<'_>, source: &dyn Source) -> Result<Reading, gruntas
     let reader = store::Reader { keys: r.keys, chain: r.chain };
     let ids = id_key_of(r.api, &person, &reader, &mut cache, &mut reading.notes);
     let opened = match &ids {
-        Some(ids) => open_all(&mut cache, &changed, ids, &reader, &mut reading.notes),
+        Some(ids) => open_all(&mut cache, &changed, ids, &reader, &mut reading.notes, &mut reading.ledger),
         None => BTreeMap::new(),
     };
     // Every record this device accepted, at its version, with its verified
@@ -793,8 +952,8 @@ type Changed = BTreeMap<String, Option<Cached>>;
 /// what it held, a cursor's records and tombstones are applied over it. A
 /// cursor the registry no longer knows starts again from the snapshot.
 /// Every page is read before any is applied, so a catch-up that fails
-/// part way changes nothing. Only session, head and change-log records
-/// are kept.
+/// part way changes nothing. Only session, head, change-log and ledger
+/// records are kept.
 fn catch_up(cache: &mut Cache, source: &dyn Source, now: jiff::Timestamp) -> Result<Changed, gruntas_api::Error> {
     let mut since = cache.cursor;
     let mut pages = Vec::new();
@@ -830,7 +989,7 @@ fn catch_up(cache: &mut Cache, source: &dyn Source, now: jiff::Timestamp) -> Res
     }
     for feed in pages {
         for r in feed.records {
-            if RecordId::parse(&r.id).is_none() || !matches!(r.kind, wire::Kind::Session | wire::Kind::Head | wire::Kind::Changes) {
+            if RecordId::parse(&r.id).is_none() || !matches!(r.kind, wire::Kind::Session | wire::Kind::Head | wire::Kind::Changes | wire::Kind::Ledger) {
                 continue;
             }
             let sealed = e2e::hex(&r.sealed);
@@ -865,6 +1024,7 @@ enum Body {
     Session(Box<SessionRecord>),
     Head(Head),
     Segment(Segment),
+    Ledger(LedgerRecord),
 }
 
 /// A session, head or change-log record opened against `pin`.
@@ -872,6 +1032,7 @@ fn open_one(stored: &Stored, pin: Option<&Pin>, ids: &IdKey, reader: &store::Rea
     match stored.kind {
         Kind::Head => open_head(stored, pin, ids, reader).map(|(h, o)| (Body::Head(h), o)),
         Kind::Changes => open_segment(stored, pin, ids, reader).map(|(s, o)| (Body::Segment(s), o)),
+        Kind::Ledger => open_ledger(stored, pin, ids, reader).map(|(l, o)| (Body::Ledger(l), o)),
         _ => open_session(stored, pin, ids, reader).map(|(s, o)| (Body::Session(Box::new(s)), o)),
     }
 }
@@ -882,7 +1043,7 @@ fn open_one(stored: &Stored, pin: Option<&Pin>, ids: &IdKey, reader: &store::Rea
 /// that version's signer; one refused with none before it (or from the
 /// cache, after a rotation) is dropped, and said as a note, since what
 /// the registry says of its writer is not to be taken.
-fn open_all(cache: &mut Cache, changed: &Changed, ids: &IdKey, reader: &store::Reader<'_>, notes: &mut Vec<String>) -> BTreeMap<String, Opened> {
+fn open_all(cache: &mut Cache, changed: &Changed, ids: &IdKey, reader: &store::Reader<'_>, notes: &mut Vec<String>, ledger: &mut Vec<super::ledger::Reported>) -> BTreeMap<String, Opened> {
     let mut by: BTreeMap<String, Opened> = BTreeMap::new();
     let mut refusals: Vec<(Option<String>, String)> = Vec::new();
     let names: Vec<String> = cache.records.keys().cloned().collect();
@@ -894,6 +1055,7 @@ fn open_all(cache: &mut Cache, changed: &Changed, ids: &IdKey, reader: &store::R
         let what = match stored.kind {
             Kind::Head => "head",
             Kind::Changes => "change-log segment",
+            Kind::Ledger => "ledger record",
             _ => "session record",
         };
         let (opened, at) = match open_one(&stored, pin.as_ref(), ids, reader) {
@@ -918,11 +1080,18 @@ fn open_all(cache: &mut Cache, changed: &Changed, ids: &IdKey, reader: &store::R
         };
         let ((body, o), at) = (opened, at);
         cache.pins.insert(name.clone(), KeptPin { version: o.pin.version, hash: e2e::hex(&o.pin.hash), signer: o.signer.to_string() });
+        // A machine's ledger is read beside its status, not as it: a
+        // machine that wrote only its ledger is no machine with sessions.
+        if let Body::Ledger(record) = body {
+            ledger.push(super::ledger::Reported { record, received_at: at });
+            continue;
+        }
         let of = by.entry(o.signer.to_string()).or_default();
         match body {
             Body::Head(head) => of.head = Some((head, at)),
             Body::Session(s) => of.sessions.push((id, o.version, *s, at)),
             Body::Segment(s) => of.segments.push((id, o.version, s)),
+            Body::Ledger(_) => {}
         }
     }
     for (signer, report) in refusals {
