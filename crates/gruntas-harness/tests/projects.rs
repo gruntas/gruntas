@@ -1331,7 +1331,7 @@ mod pj07 {
         };
         let (found, catalog) = read(&desk_dir, &desk);
         let lines: Vec<String> = found.iter().map(|x| x.line(false)).collect();
-        assert_eq!(lines, ["api looks like part of web — in that repo: gruntas project add-repo web · not this one: gruntas project ignore github.com/acme/api"]);
+        assert_eq!(lines, ["api looks like part of web — in that repo: gruntas project add-repo web · not this one, in web: gruntas project ignore github.com/acme/api"]);
         let page: Vec<String> = suggestions::of(&found, catalog.of(WEB).unwrap()).iter().map(|x| x.line(true)).collect();
         assert_eq!(page, ["api looks like part of this project — in that repo: gruntas project add-repo web · not this one: gruntas project ignore github.com/acme/api"]);
 

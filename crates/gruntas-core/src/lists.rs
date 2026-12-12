@@ -719,6 +719,9 @@ impl NewDecision {
             this.options = vec![format!("Yes: {g} joins this project"), "No".into()];
             this.kind = Some(GROUPING.into());
             this.recommendation = this.recommendation.filter(|r| r.option == "a" || r.option == "b");
+            // Never answered by a standing rule, nor in one tap from a
+            // phone without the step-up a lasting change takes.
+            this.reversible = false;
         }
         let n = this.options.len();
         if n > MAX_OPTIONS {

@@ -137,8 +137,9 @@ pub(super) fn share(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let me = h.me(&name);
     let admin = matches!(&state, gruntas_harness::sync::people::State::Pinned(l) if l.is_admin(&h.chain.root()));
     // Its other repos and the detected siblings (projects D15), offered in
-    // the same prompt; all of them with --yes. A member's request carries
-    // its grouped repos alone.
+    // the same prompt to a person at a terminal; with --yes, or asked by no
+    // one, the repos already grouped alone — a sibling joins only on a
+    // person's yes.
     let (grouped, suggested) = gruntas_harness::daemon::dir(ctx.io.env).map(|d| gruntas_harness::sync::suggestions::to_share(&d, crate::cli::store_lists().as_ref(), &t.origin)).unwrap_or_default();
     // An agent never shares a project (D17): a person at a terminal says yes.
     if admin && !yes {
@@ -149,15 +150,11 @@ pub(super) fn share(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         }
     }
     let siblings: Vec<String> = grouped.iter().chain(&suggested).cloned().collect();
-    t.also = match (admin, yes) {
-        _ if siblings.is_empty() => Vec::new(),
-        (true, false) => {
-            let names: Vec<String> = siblings.iter().map(|o| project::default_alias(o)).collect();
-            let also = inquire::Confirm::new(&format!("Also share these repos as part of {}: {}", t.alias, names.join(", "))).with_default(true).prompt().map_err(|_| fail("selection_cancelled", "not answered, so nothing was shared"))?;
-            if also { siblings } else { Vec::new() }
-        }
-        (_, true) => siblings,
-        (false, false) => grouped,
+    t.also = if siblings.is_empty() || yes || !super::chain::attended(ctx) {
+        grouped
+    } else {
+        let also = inquire::Confirm::new(&format!("Also share these repos as part of {}: {}", t.alias, siblings.join(", "))).with_default(true).prompt().map_err(|_| fail("selection_cancelled", "not answered, so nothing was shared"))?;
+        if also { siblings } else { Vec::new() }
     };
     let dk = device_key(ctx)?;
     let done = share::share(&me, &dk, &h.workspace, &h.workspace_name, &t, now()).map_err(refusal)?;
@@ -204,11 +201,11 @@ pub(super) fn requests(ctx: &mut Ctx) -> Result<(), Error> {
         }
         for r in &open {
             let short = r.id.trim_start_matches("shr_");
-            let _ = writeln!(ctx.io.stdout, "{} asks to share {} ({}) — yes: gruntas project approve {short}", r.who, r.target.alias, r.target.origin);
+            let _ = writeln!(ctx.io.stdout, "{} asks to share {} ({}{}) — yes: gruntas project approve {short}", r.who, r.target.alias, r.target.origin, also(&r.target.also));
         }
         return Ok(());
     }
-    let rows: Vec<_> = open.iter().map(|r| json!({ "id": r.id, "who": r.who, "origin": r.target.origin, "alias": r.target.alias })).collect();
+    let rows: Vec<_> = open.iter().map(|r| json!({ "id": r.id, "who": r.who, "origin": r.target.origin, "alias": r.target.alias, "also": r.target.also })).collect();
     super::sessions::emit_data(ctx, json!({ "requests": rows }), format!("{} share requests", rows.len()))
 }
 
@@ -220,12 +217,18 @@ pub(super) fn approve(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let h = held(ctx, "`gruntas project approve`")?;
     let (_, _, name) = h.open()?;
     let (r, _) = share::approve(&h.me(&name), &device_key(ctx)?, &h.workspace, &h.workspace_name, id, now()).map_err(refusal)?;
-    let summary = format!("Shared {} with {} (open), as {} asked.", r.target.alias, h.workspace_name, r.who);
+    let summary = format!("Shared {} ({}{}) with {} (open), as {} asked.", r.target.alias, r.target.origin, also(&r.target.also), h.workspace_name, r.who);
     if ctx.format == Format::Human {
         let _ = writeln!(ctx.io.stdout, "{summary}");
         return Ok(());
     }
-    super::sessions::emit_data(ctx, json!({ "shared": true, "origin": r.target.origin, "alias": r.target.alias }), summary)
+    super::sessions::emit_data(ctx, json!({ "shared": true, "origin": r.target.origin, "alias": r.target.alias, "also": r.target.also }), summary)
+}
+
+/// A share's other repos (projects D15), after its own origin: every one
+/// the request carries is named before an admin says yes.
+fn also(origins: &[String]) -> String {
+    origins.iter().map(|o| format!(" + {o}")).collect()
 }
 
 /// The shared project `p` names (the directory's when none), its id and

@@ -39,17 +39,37 @@ fn member(root: &Path, rel: &[String]) -> Option<String> {
     if globs.is_empty() {
         // nx alone: the nearest directory under the root with a project.
         if root.join("nx.json").is_file() {
+            let rel = &rel[..rel.iter().position(|s| s == "node_modules").unwrap_or(rel.len())];
             return (1..=rel.len()).rev().map(|n| &rel[..n]).find(|m| has_project(&root.join(m.iter().collect::<PathBuf>()))).and_then(|m| m.last().cloned());
         }
         return None;
     }
-    let (out, keep): (Vec<&String>, Vec<&String>) = globs.iter().partition(|g| g.starts_with('!'));
-    let matched = |g: &str| matches(&segments(g), rel);
-    let n = keep.iter().filter_map(|g| matched(g)).max()?;
-    if out.iter().any(|g| matched(&g[1..]).is_some_and(|m| m >= n)) {
+    // Never a dependency's directory.
+    let rel = &rel[..rel.iter().position(|s| s == "node_modules").unwrap_or(rel.len())];
+    let (out, keep): (Vec<&String>, Vec<&String>) = globs.iter().take(MOST_GLOBS).partition(|g| g.starts_with('!'));
+    let n = keep.iter().filter_map(|g| depth(root, g, rel)).max()?;
+    if out.iter().any(|g| depth(root, &g[1..], rel).is_some_and(|m| m >= n)) {
         return None;
     }
     rel[..n].last().cloned()
+}
+
+/// How deep the member the glob `g` names is that `rel` is in: the whole
+/// glob matching its first segments. A `**` glob matches at any depth, so
+/// its member is the deepest of those holding a package's manifest, else
+/// the shallowest. None for a glob past the bounds.
+fn depth(root: &Path, g: &str, rel: &[String]) -> Option<usize> {
+    let mut g = segments(g);
+    g.dedup_by(|a, b| a == "**" && b == "**");
+    if g.len() > MOST_SEGMENTS || g.iter().filter(|s| *s == "**").count() > MOST_ANY {
+        return None;
+    }
+    if !g.iter().any(|s| s == "**") {
+        return matches(&g, rel);
+    }
+    let whole: Vec<usize> = (1..=rel.len()).filter(|n| matches(&g, &rel[..*n]) == Some(*n)).collect();
+    let manifest = |n: &usize| ["package.json", "Cargo.toml", "go.mod", "project.json"].iter().any(|m| root.join(rel[..*n].iter().collect::<PathBuf>()).join(m).is_file());
+    whole.iter().rev().find(|n| manifest(n)).or(whole.first()).copied()
 }
 
 fn has_project(dir: &Path) -> bool {
@@ -60,7 +80,7 @@ fn has_project(dir: &Path) -> bool {
 /// has: `pnpm-workspace.yaml`, `package.json`'s `workspaces`, a Cargo
 /// `[workspace]`'s `members` and `exclude` (as `!`), `go.work`'s `use`.
 fn globs(root: &Path) -> Vec<String> {
-    let read = |name: &str| std::fs::read_to_string(root.join(name)).ok().filter(|s| s.len() <= 1 << 20);
+    let read = |name: &str| bounded(&root.join(name));
     let mut v = Vec::new();
     if let Some(y) = read("pnpm-workspace.yaml") {
         v.extend(pnpm(&y));
@@ -77,6 +97,27 @@ fn globs(root: &Path) -> Vec<String> {
         v.extend(go_work(&g));
     }
     v
+}
+
+/// The most bytes of a workspace file read, the most globs taken from a
+/// root, and the most segments and `**` one glob has: a repository's files
+/// are anyone's, so reading them is bounded.
+const MOST_BYTES: u64 = 1 << 20;
+const MOST_GLOBS: usize = 256;
+const MOST_SEGMENTS: usize = 16;
+const MOST_ANY: usize = 2;
+
+/// The file at `path` as text: a regular file (never a link to a device or
+/// a pipe), at most `MOST_BYTES`.
+fn bounded(path: &Path) -> Option<String> {
+    use std::io::Read as _;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MOST_BYTES {
+        return None;
+    }
+    let mut s = String::new();
+    std::fs::File::open(path).ok()?.take(MOST_BYTES).read_to_string(&mut s).ok()?;
+    Some(s)
 }
 
 /// `packages:`' items in a `pnpm-workspace.yaml`.
@@ -251,10 +292,14 @@ mod tests {
             ("packages/web/src/x.ts", ""),
             ("packages/skip/a", ""),
             ("apps/admin/site/a", ""),
+            ("apps/admin/package.json", "{}"),
+            ("apps/tools/cli/src/a", ""),
         ]);
         assert_eq!(label(&t.path().join("packages/web/src")).as_deref(), Some("web"));
         assert_eq!(label(&t.path().join("packages/web")).as_deref(), Some("web"));
-        assert_eq!(label(&t.path().join("apps/admin/site")).as_deref(), Some("site"), "** reaches as deep as the directory");
+        assert_eq!(label(&t.path().join("apps/admin/site")).as_deref(), Some("admin"), "under **, the member is the one with a manifest");
+        assert_eq!(label(&t.path().join("apps/tools/cli/src")).as_deref(), Some("tools"), "else the shallowest");
+        assert_eq!(label(&t.path().join("packages/web/node_modules/dep")).as_deref(), Some("web"), "a dependency's directory is its dependent's");
         assert_eq!(label(&t.path().join("packages/skip")), None, "excluded");
         assert_eq!(label(t.path()), None, "the root is no member");
         assert_eq!(label(&t.path().join("packages")), None);

@@ -61,8 +61,10 @@ struct Seen {
 
 /// Whether `key` is an origin two repositories can be grouped by: one that
 /// syncs, never a local project, an unresolved repository or none.
+/// Only plain characters, so a command a suggestion prints is always safe
+/// to paste into a shell.
 fn groupable(key: &str) -> bool {
-    project::syncs(key) && !key.is_empty() && key.contains('/')
+    project::syncs(key) && key.contains('/') && key.len() <= 512 && key.chars().all(|c| c.is_ascii_alphanumeric() || "._~/:-".contains(c))
 }
 
 /// The sign `from` → `to` kept, seen at `now` (the daemon's): one per
@@ -149,13 +151,11 @@ impl Suggestion {
     /// The line a view shows: on the project's own page `of_this` (the
     /// spec's Screens), else naming the project.
     pub fn line(&self, of_this: bool) -> String {
-        let part = if of_this { "this project".to_string() } else { self.alias.clone() };
-        format!("{} looks like part of {part} — in that repo: gruntas project add-repo {} · not this one: gruntas project ignore {}", self.repo_alias, self.alias, self.repo)
-    }
-
-    /// The command that says no for good, run in the project's repository.
-    pub fn ignore_command(&self) -> String {
-        format!("gruntas project ignore {}", self.repo)
+        match of_this {
+            true => format!("{} looks like part of this project — in that repo: gruntas project add-repo {} · not this one: gruntas project ignore {}", self.repo_alias, self.alias, self.repo),
+            // On the overview, where to say no is named too.
+            false => format!("{} looks like part of {} — in that repo: gruntas project add-repo {} · not this one, in {}: gruntas project ignore {}", self.repo_alias, self.alias, self.alias, self.alias, self.repo),
+        }
     }
 }
 
@@ -256,7 +256,7 @@ pub fn apply_proposal(dir: &Path, d: &gruntas_client::lists::Decision, now: jiff
     if !yes || a.by.kind != OriginKind::Person || a.by.role.is_some() {
         return false;
     }
-    if super::project_share::scope_for(&d.project).is_some() || super::project_share::scope_for(repo).is_some() {
+    if super::projects::shared_either(&d.project, repo) {
         eprintln!("gruntas: {} is not grouped with {}: a shared project's repos are its admins' to change", gruntas_client::lists::clean(repo), d.project);
         return false;
     }
@@ -334,7 +334,7 @@ mod tests {
         let s = suggestions(&catalog, &[], vec![pair(app, api), pair(api, app), pair(app, "local:abc")]);
         assert_eq!(s.len(), 1, "{s:?}");
         assert_eq!(s[0].line(true), "api looks like part of this project — in that repo: gruntas project add-repo app · not this one: gruntas project ignore github.com/acme/api");
-        assert_eq!(s[0].line(false), "api looks like part of app — in that repo: gruntas project add-repo app · not this one: gruntas project ignore github.com/acme/api");
+        assert_eq!(s[0].line(false), "api looks like part of app — in that repo: gruntas project add-repo app · not this one, in app: gruntas project ignore github.com/acme/api");
 
         // Grouped: nothing to suggest.
         let grouped = [kept(&[&[app], &[api]], &[])];

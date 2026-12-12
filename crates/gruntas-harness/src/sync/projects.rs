@@ -442,17 +442,15 @@ pub fn reconcile(dir: &Path, shared: Option<&Shared>, resolution: Resolution) ->
         }
         other => return other,
     };
-    // A fork's upstream joins its project silently (D15), as a rename does.
-    if p.remote != "upstream"
-        && !p.common_dir.as_os_str().is_empty()
-        && let Some(up) = project::upstream(&p.common_dir).filter(|u| *u != p.origin)
-    {
-        join_upstream(dir, shared, &p.origin, &up);
-    }
     let was = (!p.common_dir.as_os_str().is_empty()).then(|| seen(dir, &p.common_dir)).flatten();
     // Seen under this origin before, its rename and alias settled then:
     // the records kept here say the rest, the store not read.
     if was.as_deref() == Some(p.origin.as_str()) {
+        if p.remote != "upstream"
+            && let Some(up) = project::upstream(&p.common_dir).filter(|u| *u != p.origin)
+        {
+            join_upstream(dir, shared, &p.origin, &up);
+        }
         if let Some(k) = standing(kept(dir)).iter().find(|k| k.record.origins().any(|o| o == p.origin)) {
             p.alias = k.record.alias.clone();
             p.id_origin = k.id_origin.clone();
@@ -506,6 +504,16 @@ pub fn reconcile(dir: &Path, shared: Option<&Shared>, resolution: Resolution) ->
     if settled && !waiting && !p.common_dir.as_os_str().is_empty() {
         remember(dir, &p.common_dir, &p.origin);
     }
+    // A fork's upstream joins its project silently (D15), as a rename does:
+    // once the rename and the alias are settled, so it joins the project
+    // the fork is part of now.
+    if p.remote != "upstream"
+        && !p.common_dir.as_os_str().is_empty()
+        && let Some(up) = project::upstream(&p.common_dir).filter(|u| *u != p.origin)
+        && join_upstream(dir, shared, &p.origin, &up)
+    {
+        catalog = built(dir, shared, keys);
+    }
     if let Some(k) = catalog.of(&p.origin) {
         p.alias = k.alias.clone();
         p.id_origin = k.id_origin.clone();
@@ -517,20 +525,29 @@ pub fn reconcile(dir: &Path, shared: Option<&Shared>, resolution: Resolution) ->
 /// joins the fork's project, said once, unless a record holds it already
 /// (grouped, or a project of its own with something recorded) or the
 /// project ignores it (split out once: never again).
-fn join_upstream(dir: &Path, shared: Option<&Shared>, origin: &str, up: &str) {
+fn join_upstream(dir: &Path, shared: Option<&Shared>, origin: &str, up: &str) -> bool {
     let recs = standing(kept(dir));
-    if recs.iter().any(|k| k.record.origins().any(|o| o == up)) {
-        return;
+    // A shared project's repos are its admins' (D17): never joined here,
+    // nor where this process can't tell.
+    let unshared = |o: &str| super::project_share::shared(o) == Some(false);
+    if recs.iter().any(|k| k.record.origins().any(|o| o == up)) || !unshared(up) || !unshared(origin) {
+        return false;
     }
     let all = keys(dir, None);
     let catalog = built(dir, None, all);
     let target = catalog.of(origin).cloned().unwrap_or_else(|| Known::implicit(origin, catalog.free_alias(origin)));
     if recs.iter().find(|k| k.id_origin == target.id_origin).is_some_and(|k| ignored(&k.record).iter().any(|o| o == up)) {
-        return;
+        return false;
     }
     match add_repo(dir, shared, &target, &catalog, up) {
-        Ok(r) => notice(dir, format!("{up}, this fork's upstream, is part of {} now: their lists show together.", r.alias)),
-        Err(why) => eprintln!("gruntas: this fork's upstream {up} could not join its project: {}", clean(&why)),
+        Ok(r) => {
+            notice(dir, format!("{up}, this fork's upstream, is part of {} now: their lists show together. To split it out: gruntas project remove-repo {up}", r.alias));
+            true
+        }
+        Err(why) => {
+            eprintln!("gruntas: this fork's upstream {up} could not join its project: {}", clean(&why));
+            false
+        }
     }
 }
 
@@ -681,8 +698,17 @@ pub fn typed_origin(name: &str, canonical: Option<&str>, line: &str) -> Option<S
 /// (D14): another record holds the origin `k`'s id derives from. Kept as
 /// it was, and standing again once that repository is split back out, so
 /// grouping rewrites nothing and is reversible.
+/// Whether either origin is part of a shared project (D17), whose repos
+/// only an admin's share sets.
+pub(crate) fn shared_either(a: &str, b: &str) -> bool {
+    super::project_share::shared(a) == Some(true) || super::project_share::shared(b) == Some(true)
+}
+
 fn joined_elsewhere(k: &Kept, all: &[Kept]) -> bool {
-    all.iter().any(|o| o.id_origin != k.id_origin && o.record.origins().any(|x| x == k.id_origin))
+    // Two records holding each other's (two machines grouped each into the
+    // other at once): the one whose id origin sorts first stands.
+    let mutual = |o: &Kept| k.record.origins().any(|x| x == o.id_origin) && k.id_origin < o.id_origin;
+    all.iter().any(|o| o.id_origin != k.id_origin && o.record.origins().any(|x| x == k.id_origin) && !mutual(o))
 }
 
 /// The records that stand for a project: every one but those of a
@@ -720,6 +746,10 @@ pub fn add_repo(dir: &Path, shared: Option<&Shared>, target: &Known, catalog: &C
     }
     if target.holds(origin) {
         return Err(format!("This repo is part of {} already", target.shown()));
+    }
+    // A shared project's repos are set when it is shared, by an admin (D17).
+    if shared_either(&target.origin, origin) {
+        return Err(format!("{} or this repo is shared with your workspace: its repos are set when an admin shares it (gruntas project share offers them)", target.shown()));
     }
     let recs = standing(records(dir, shared));
     let own = recs.iter().find(|k| k.record.origins().any(|o| o == origin));
@@ -765,13 +795,17 @@ pub fn add_repo(dir: &Path, shared: Option<&Shared>, target: &Known, catalog: &C
 pub fn remove_repo(dir: &Path, shared: Option<&Shared>, origin: &str) -> Result<(ProjectRecord, Known), String> {
     let recs = standing(records(dir, shared));
     let Some(k) = recs.iter().find(|k| k.record.origins().any(|o| o == origin)).filter(|k| k.record.repos.len() > 1) else {
-        return Err("This repo is a project of its own — nothing to split out. To join it to another: gruntas project add-repo <project>".into());
+        return Err(format!("{origin} is a project of its own — nothing to split out. To join it to another: gruntas project add-repo <project>"));
     };
     let known = k.known();
     let repo = k.record.repo_of(origin).cloned().expect("found by it");
     if repo.origins.contains(&k.id_origin) {
         let others: Vec<&str> = k.record.repos.iter().filter(|r| !r.origins.contains(&k.id_origin)).map(Repo::current).collect();
-        return Err(format!("This repo is the first of {}, so it stays — split the others out instead, in each: gruntas project remove-repo ({})", known.shown(), others.join(", ")));
+        return Err(format!("{origin} is the first repo of {}, so it stays — split the others out instead: gruntas project remove-repo <origin> ({})", known.shown(), others.join(", ")));
+    }
+    // A shared project's repos are set by an admin's share (D17).
+    if shared_either(&k.id_origin, origin) {
+        return Err(format!("{} is shared with your workspace: its repos are set when an admin shares it", known.shown()));
     }
     // Split out by hand: never suggested, nor joined as an upstream, again.
     let record = change(dir, shared, &known, |r| {

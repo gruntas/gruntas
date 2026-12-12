@@ -310,8 +310,6 @@ pub struct Answer {
     pub hold: Option<String>,
 }
 
-/// A Claude Code tool call's `permission::call_key`, which names the
-/// prompt the daemon may hold for it (D12): the call's end says the
 /// The directory a tool call worked in (the projects spec's D15): the
 /// directory of the file it named, when absolute, else the session's
 /// working directory as the hook saw it.
@@ -325,6 +323,8 @@ fn worked_in(session: &Session, input: &Value) -> Option<String> {
     dir.filter(|d| d.len() <= 4096)
 }
 
+/// A Claude Code tool call's `permission::call_key`, which names the
+/// prompt the daemon may hold for it (D12): the call's end says the
 /// session's own dialog answered that prompt.
 fn prompted(harness: PluginHarness, session: &str, tool: &str, input: &Value) -> Option<String> {
     (harness == PluginHarness::Claude).then(|| gruntas_client::permission::call_key(session, tool, input))

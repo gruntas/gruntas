@@ -985,7 +985,7 @@ pub fn local(
                 if !gruntas_client::project::syncs(&project) {
                     return Err(Refusal::Invalid("this list's repo has no remote, so no other repo joins its project".into()));
                 }
-                if crate::sync::project_share::scope_for(&project).is_some() || crate::sync::project_share::scope_for(&origin).is_some() {
+                if crate::sync::projects::shared_either(&project, &origin) {
                     return Err(Refusal::NotPermitted { why: "a shared project's repos are its admins' to change, never an agent's proposal".into() });
                 }
                 decision.group = Some(origin);

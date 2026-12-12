@@ -1952,6 +1952,14 @@ pub fn scope_for(origin: &str) -> Option<Arc<Scoped>> {
     installed()?.find(origin)
 }
 
+/// Whether `origin` is part of a project shared in this person's
+/// workspace, whether they read it, publish to it or neither (projects
+/// D17): no grouping reaches one. None when this process can't tell (it
+/// opens no workspace's projects); false where no workspace opens.
+pub fn shared(origin: &str) -> Option<bool> {
+    Some(installed()?.workspace.as_ref().is_some_and(|w| w.find(origin).is_some()))
+}
+
 /// Every shared project this process writes to.
 pub fn scopes() -> Vec<Arc<Scoped>> {
     installed().map(|h| h.scoped.clone()).unwrap_or_default()
