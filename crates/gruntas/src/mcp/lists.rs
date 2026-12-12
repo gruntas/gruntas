@@ -590,7 +590,7 @@ fn word<T: serde::Serialize>(v: T) -> String {
 
 /// Agent-written text as the reading agent sees it (D11, R-DEC-6): framed
 /// as the sessions' own, a frame the text cannot close.
-fn framed(body: &str, source: &str) -> String {
+pub(super) fn framed(body: &str, source: &str) -> String {
     let source = gruntas_harness::neutral::neutralised(source, "agent-text").replace(['\n', '"'], " ");
     format!("<agent-text from \"{source}\">\n{}\n</agent-text>", gruntas_harness::neutral::neutralised(body, "agent-text"))
 }

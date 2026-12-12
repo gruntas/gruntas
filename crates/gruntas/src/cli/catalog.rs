@@ -684,6 +684,8 @@ pub fn catalog(version: &str) -> Catalog {
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(project_command());
     #[cfg(all(feature = "harness", unix))]
+    c.commands.push(cmd("projects", "gruntas projects", "Every project on all your machines: agents, lists, decisions, last active"));
+    #[cfg(all(feature = "harness", unix))]
     c.commands.push(Command {
         subcommands: vec![Command {
             args: vec![arg("instance", "The instance, e.g. work-api", true), arg("state", "on or off", true)],
@@ -1161,7 +1163,8 @@ fn project_command() -> Command {
             Command { args: vec![arg("project", "This repo's when left out", false)], ..cmd("open", "gruntas project open [<project>]", "Open a restricted one to everyone again") },
             Command { args: vec![arg("project", "This repo's when left out", false)], ..cmd("leave", "gruntas project leave [<project>]", "Unfollow an open one, or stop reading a restricted one") },
         ],
-        ..cmd("project", "", "The project this repo is part of")
+        args: vec![arg("project", "Its alias, origin, local:<alias>, the end of its origin's path, or . for this repo's", false)],
+        ..cmd("project", "gruntas project [<project>]", "One project whole: its agents, activity, lists and decisions")
     }
 }
 
@@ -1731,6 +1734,10 @@ pub const GROUPS: &[(&str, &[&str])] = &[
     (
         "Work",
         &[
+            #[cfg(all(feature = "harness", unix))]
+            "projects",
+            #[cfg(all(feature = "harness", unix))]
+            "project",
             #[cfg(feature = "sessions")]
             "sessions",
             #[cfg(all(feature = "harness", unix))]
@@ -1816,8 +1823,6 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             #[cfg(all(feature = "harness", unix))]
             "cluster",
             #[cfg(all(feature = "harness", unix))]
-            "project",
-            #[cfg(all(feature = "harness", unix))]
             "instance",
             #[cfg(feature = "sessions")]
             "pricing",
@@ -1890,8 +1895,6 @@ pub const ALL_ONLY: &[&str] = &[
     "ok",
     #[cfg(all(feature = "harness", unix))]
     "cluster",
-    #[cfg(all(feature = "harness", unix))]
-    "project",
     #[cfg(all(feature = "harness", unix))]
     "instance",
     #[cfg(feature = "sessions")]

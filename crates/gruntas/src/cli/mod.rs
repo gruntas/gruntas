@@ -78,6 +78,8 @@ mod cluster;
 #[cfg(all(feature = "harness", unix))]
 mod project;
 #[cfg(all(feature = "harness", unix))]
+mod projects;
+#[cfg(all(feature = "harness", unix))]
 mod placed;
 #[cfg(feature = "harness")]
 mod providers;
@@ -198,6 +200,8 @@ pub use god::{this_device, this_machine};
 pub(crate) use synced::store_lists;
 #[cfg(all(feature = "harness", unix))]
 pub(crate) use project::{named, say_notices};
+#[cfg(all(feature = "harness", unix))]
+pub(crate) use projects::tool as projects_tool;
 
 pub fn run(args: &[String], io: &mut Io) -> i32 {
     // `gruntas run <harness> …`: the words after the harness are the
@@ -614,6 +618,11 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["project", "alias", ..] => project::alias(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["project", "name", ..] => project::name(ctx, rest(2)),
+        // The page, by any project name D10 takes: after every verb's arm.
+        #[cfg(all(feature = "harness", unix))]
+        ["project", ..] => projects::project(ctx, rest(1)),
+        #[cfg(all(feature = "harness", unix))]
+        ["projects", ..] => projects::projects(ctx, rest(1)),
         #[cfg(all(feature = "harness", unix))]
         ["instance", "share", ..] => cluster::instance_share(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
