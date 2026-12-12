@@ -33,29 +33,10 @@ const WAIT: Duration = Duration::from_secs(60);
 /// hundreds of megabytes, which each machine writing again would take
 /// seconds and memory over.
 fn stamped(version: &str) -> (PathBuf, String) {
-    // One test at a time builds it, and the rest find it whole.
-    static BUILDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one = BUILDING.lock().unwrap_or_else(|e| e.into_inner());
-    let exe = std::fs::metadata(env!("CARGO_BIN_EXE_gruntas")).unwrap();
-    let built = exe.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("au07-bins").join(format!("{}-{built}-{version}", exe.len()));
-    let (bin, sum) = (dir.join("gruntas"), dir.join("sha256"));
-    if let Ok(sha) = std::fs::read_to_string(&sum) {
-        return (bin, sha);
-    }
-    std::fs::create_dir_all(&dir).unwrap();
-    let data = fixture::stamped(version);
-    // Tests of one run build it at once: each under a name of its own.
-    let me = format!("{}-{:?}", std::process::id(), std::thread::current().id()).replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "");
-    let tmp = dir.join(format!(".gruntas.{me}"));
-    std::fs::write(&tmp, &data).unwrap();
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::rename(&tmp, &bin).unwrap();
-    let sha = fixture::sha256(&data);
-    let tmp = dir.join(format!(".sha256.{me}"));
-    std::fs::write(&tmp, &sha).unwrap();
-    std::fs::rename(&tmp, &sum).unwrap();
-    (bin, sha)
+    let bin = super::daemon::stamped(version);
+    let sum = bin.with_file_name("sha256");
+    fixture::once(&sum, |tmp| std::fs::write(tmp, fixture::sha256(&std::fs::read(&bin).unwrap())).unwrap());
+    (bin, std::fs::read_to_string(&sum).unwrap())
 }
 
 /// A fixture `gruntas-mcp`: a script that says its version.

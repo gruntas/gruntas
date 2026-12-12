@@ -23,16 +23,23 @@ fn with_release(name: &str) -> Machine {
 
 /// Waits for daemon `d` to have staged 2099.1.3, then moves the clock on
 /// eleven minutes every two seconds, inside the window, until it is
-/// upgrade-idle and restarts: the quiet starts at the sweep after the last
-/// client let go, whenever that was. Answers its exit code.
+/// upgrade-idle and swaps it in: the quiet starts at the sweep after the
+/// last client let go, whenever that was. The clock then stays put: the
+/// new version's trial fails should its daemon not open its socket within
+/// 30 seconds by this clock, which a move made while it starts under load
+/// would be. Answers its exit code.
 fn restart_when_staged(m: &Machine, d: &mut Child) -> Option<i32> {
     m.wait("2099.1.3 staged", 60, |m| m.record().staged.is_some_and(|s| s.version == "2099.1.3"));
+    let swapped = |m: &Machine| m.log().contains("auto-upgrade: swapped in 2099.1.3");
     let mut at: jiff::Timestamp = NIGHT.parse().unwrap();
     for _ in 0..15 {
+        if swapped(m) {
+            break;
+        }
         at = at.checked_add(jiff::SignedDuration::from_mins(11)).unwrap();
         m.releases.clock(&at.to_string());
         let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while std::time::Instant::now() < until {
+        while std::time::Instant::now() < until && !swapped(m) {
             if let Some(status) = d.try_wait().unwrap() {
                 return status.code();
             }
