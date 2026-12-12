@@ -139,23 +139,28 @@ pub fn line(u: &AutoUpgrade, now: Timestamp, tz: &TimeZone) -> String {
             None => "on".into(),
         },
         UpgradeState::Off => "off".into(),
-        UpgradeState::Paused => format!("paused: {} — gruntas upgrade resumes", reason("two new versions in a row failed to start")),
+        UpgradeState::Paused => {
+            // A reason that says what resumes it is not told twice.
+            let r = reason("two new versions in a row failed to start");
+            if r.contains("gruntas upgrade") { format!("paused: {r}") } else { format!("paused: {r} — gruntas upgrade resumes") }
+        }
         UpgradeState::Blocked => format!("blocked: {} — reinstall", reason("a release could not be verified")),
         UpgradeState::Unsupported => format!("unsupported: {}", reason("not an install gruntas upgrades")),
         UpgradeState::Other => "in a state this gruntas does not know".into(),
     }
 }
 
-/// When the restart is due, in words: when idle (due now), tonight (within
-/// a day, in the evening or the night), or in how long.
+/// When the restart is due, in words: when idle (due now), tonight (this
+/// evening, or the night before tomorrow's 07:00), or in how long.
 pub fn restarts(due_ms: Option<i64>, now: Timestamp, tz: &TimeZone) -> String {
     let Some(due) = due_ms.and_then(|ms| Timestamp::from_millisecond(ms).ok()) else { return "restarts when idle".into() };
     let ahead = due.duration_since(now);
     if ahead <= SignedDuration::from_mins(1) {
         return "restarts when idle".into();
     }
-    let hour = due.to_zoned(tz.clone()).hour();
-    if ahead < SignedDuration::from_hours(24) && !(7..18).contains(&hour) {
+    let (at, today) = (due.to_zoned(tz.clone()), now.to_zoned(tz.clone()).date());
+    let tonight = (at.date() == today && at.hour() >= 18) || (today.tomorrow().ok() == Some(at.date()) && at.hour() < 7);
+    if tonight {
         return "restarts tonight".into();
     }
     let s = ahead.as_secs();
@@ -234,5 +239,14 @@ mod tests {
         let noon = Window::parse("12:00-13:00").unwrap();
         assert_eq!(restarts(Some(due(noon, false, None, RunMode::Service, ts("2026-12-16T14:00:00Z"), &utc).as_millisecond()), ts("2026-12-16T14:00:00Z"), &utc), "restarts in 22h");
         assert_eq!(restarts(None, ts("2026-12-16T14:00:00Z"), &utc), "restarts when idle");
+        let evening = Window::parse("20:00-22:00").unwrap();
+        let after = ts("2026-12-16T22:30:00Z");
+        assert_eq!(restarts(Some(due(evening, false, None, RunMode::Service, after, &utc).as_millisecond()), after, &utc), "restarts in 21h", "tomorrow evening is not tonight");
+        assert_eq!(restarts(Some(due(evening, false, None, RunMode::Service, ts("2026-12-16T14:00:00Z"), &utc).as_millisecond()), ts("2026-12-16T14:00:00Z"), &utc), "restarts tonight");
+        assert_eq!(restarts(Some(ts("2026-12-17T03:00:00Z").as_millisecond()), ts("2026-12-16T23:00:00Z"), &utc), "restarts tonight", "the night before 07:00");
+        let mut paused = record(None, Some((HaltKind::Paused, "2026.12.17 failed: paused here until `gruntas upgrade` runs")));
+        paused.failures = 2;
+        let u = shown(&Ok(()), Ok(Settings::default()), Ok(Some(paused)), &HomeState::default(), RunMode::Service, after, &utc);
+        assert_eq!(line(&u, after, &utc), "paused: 2026.12.17 failed: paused here until `gruntas upgrade` runs", "what resumes it, said once");
     }
 }

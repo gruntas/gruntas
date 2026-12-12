@@ -116,7 +116,8 @@ fn fold(state: &mut Value, releases: &[Release], current: &str, marker: &mut dyn
         .filter(|r| !r.draft && !r.prerelease && version_less(current, &r.version) && !version_less(&latest, &r.version) && !marked.contains_key(&r.version))
         .map(|r| r.version.as_str())
         .collect();
-    unread.sort_by(|a, b| if version_less(a, b) { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less });
+    unread.sort_by(|a, b| if version_less(a, b) { std::cmp::Ordering::Greater } else if version_less(b, a) { std::cmp::Ordering::Less } else { std::cmp::Ordering::Equal });
+    unread.dedup();
     // The notice asks only whether any of them fixes a security issue: one
     // that does ends the reading.
     let mut fixed = marked.iter().any(|(v, s)| s.as_bool() == Some(true) && !version_less(&latest, v));
@@ -405,9 +406,21 @@ fn stale(state: &Value, now: jiff::Timestamp) -> bool {
 fn refresh(path: &Path, timeout: Duration) {
     let deadline = std::time::Instant::now() + 2 * timeout;
     let found = recent_releases(timeout);
-    let mut state = read_state(path);
+    let mut folded = read_state(path);
     if let Some(releases) = found {
-        fold(&mut state, &releases, VERSION, &mut |v| signed_marker(v, deadline));
+        fold(&mut folded, &releases, VERSION, &mut |v| signed_marker(v, deadline));
+    }
+    // The markers took a while: what the daemon wrote meanwhile is kept,
+    // and only the notice's keys are put back.
+    let mut state = read_state(path);
+    if let (Some(s), Some(f)) = (state.as_object_mut(), folded.as_object()) {
+        s.remove("security");
+        for k in ["latest", "marked"] {
+            match f.get(k) {
+                Some(v) => s.insert(k.to_string(), v.clone()),
+                None => s.remove(k),
+            };
+        }
     }
     state["checked_at"] = json!(jiff::Timestamp::now().to_string());
     write_state(path, &state);
@@ -502,7 +515,8 @@ fn notice(n: &Newer, current: &str, upgrade: Option<(&gruntas_client::presence::
                     format!("restarting when idle between {start} and {end}")
                 }
             };
-            format!("{head} — auto-upgrade installs it {when}, {restart}")
+            let it = if n.security { "the security fix" } else { "it" };
+            format!("{head} — auto-upgrade installs {it} {when}, {restart}")
         }
         UpgradeState::Paused => format!("{head} — auto-upgrade is paused here: {}. `gruntas upgrade` installs it and resumes auto-upgrade", reason(u).unwrap_or_else(|| "two new versions in a row failed to start".into()).trim_end_matches('.')),
         UpgradeState::Blocked => format!("{head} — auto-upgrade is blocked here: {}. Reinstall to resume it: curl -fsSL https://gruntas.com/install | bash", reason(u).unwrap_or_else(|| "a release could not be verified".into()).trim_end_matches('.')),
@@ -522,16 +536,15 @@ pub(crate) fn maybe_notify(ctx: &mut Ctx) {
     if stale(&read_state(&path), jiff::Timestamp::now()) {
         refresh(&path, Duration::from_secs(2));
     }
-    let mut state = read_state(&path);
     let now = jiff::Timestamp::now();
-    let Some(n) = newer(&state, VERSION, now).filter(|n| n.due) else { return };
+    let Some(n) = newer(&read_state(&path), VERSION, now).filter(|n| n.due) else { return };
     #[cfg(all(feature = "harness", unix))]
     let line = {
         use gruntas_harness::daemon::{self, service, upgrade::RunMode};
         // The daemon's mode decides when it restarts, as `server status`
         // reads it; a daemon not running starts as the service, when there
         // is one, or on demand.
-        let running = daemon::status(ctx.io.env, VERSION).ok().flatten().and_then(|d| d.mode);
+        let running = daemon::mode(ctx.io.env, VERSION, Duration::from_millis(300));
         let service = service::path(service::Platform::here(), ctx.io.env).is_ok_and(|p| p.is_file());
         let mode = RunMode::of(running.as_deref().or(service.then_some("service")));
         let here = shown_here(ctx.io.env, mode);
@@ -543,6 +556,8 @@ pub(crate) fn maybe_notify(ctx: &mut Ctx) {
     #[cfg(not(all(feature = "harness", unix)))]
     let line = notice(&n, VERSION);
     let _ = writeln!(ctx.io.stderr, "{line}");
+    // Read again: what the daemon wrote while the line was made is kept.
+    let mut state = read_state(&path);
     mark_shown(&mut state, &n.line, now);
     write_state(&path, &state);
 }
@@ -697,7 +712,7 @@ mod tests {
         }
         let mut s = json!({ "latest": "2026.12.16", "marked": { "2026.12.16": true } });
         let fix = newer(&s, "2026.12.15", now).unwrap();
-        assert_eq!(notice(&fix, "2026.12.15", Some((&on, w, RunMode::Service)), now, &utc), "gruntas 2026.12.16 is available with a security fix (this is 2026.12.15) — auto-upgrade installs it at its next check, restarting at the first idle moment");
+        assert_eq!(notice(&fix, "2026.12.15", Some((&on, w, RunMode::Service)), now, &utc), "gruntas 2026.12.16 is available with a security fix (this is 2026.12.15) — auto-upgrade installs the security fix at its next check, restarting at the first idle moment");
         s["marked"] = json!({});
         assert!(!newer(&s, "2026.12.15", now).unwrap().security);
     }

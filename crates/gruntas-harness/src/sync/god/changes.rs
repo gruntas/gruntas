@@ -341,7 +341,8 @@ fn upgrade_events(was: &UpgradeSeen, now: &UpgradeSeen) -> Vec<(UpgradeChange, S
         // The record keeps the failure of the release last skipped; a
         // record from before it did says why only when it pauses.
         let failure = now.failure.as_deref().filter(|_| now.skipped.last() == Some(v)).map(|f| format!("{v} failed its first start ({})", trimmed(f)));
-        let why = failure.or_else(|| paused.clone()).unwrap_or_else(|| "it failed its first start".into());
+        let last = now.skipped.last() == Some(v);
+        let why = failure.or_else(|| paused.clone().filter(|_| last)).unwrap_or_else(|| "it failed its first start".into());
         out.push((change(UpgradeEvent::RolledBack, v, None, Some(&why)), format!("auto-upgrade: {v} rolled back: {why}")));
     }
     // The release a halt is about: the one its reason names other than the
