@@ -21,6 +21,8 @@ Accounts
   billing       Choose or manage the workspace's plan
 
 Work
+  projects      Every project, all your machines: agents, lists, decisions
+  project       One project whole: its agents, activity, lists and decisions
   sessions      List and read agent sessions on this machine
   machines      Your machines, and what each can take
   server        This machine as a server for your other machines
@@ -63,6 +65,20 @@ Accounts
   billing                Choose or manage the workspace's plan
 
 Work
+  projects               Every project, all your machines: agents, lists,
+                         decisions
+  project remote         Read this repo's project from this remote
+  project alias          Name this repo's project by this alias
+  project name           Set this repo's project's display name
+  project share          Share it with your workspace, or ask an admin to
+  project requests       Members' requests to share a project
+  project approve        Share what a member asked for
+  project follow         Follow a shared project here
+  project mute           Mute it here: it sorts last
+  project publish        Publish this machine's work, or keep it
+  project restrict       Business: only a cluster's people read it
+  project open           Open a restricted one to everyone again
+  project leave          Unfollow an open one, or stop reading a restricted one
   sessions               List and read agent sessions on this machine
   sessions show          Read one session back: its turns, messages and parts
   sessions import        Import this machine's agent transcripts
@@ -207,18 +223,6 @@ More
   cluster create         Business: make a named cluster
   cluster add-person     Business: add a person to a named cluster
   cluster remove-person  Business: take a person out of a named cluster
-  project remote         Read this repo's project from this remote
-  project alias          Name this repo's project by this alias
-  project name           Set this repo's project's display name
-  project share          Share it with your workspace, or ask an admin to
-  project requests       Members' requests to share a project
-  project approve        Share what a member asked for
-  project follow         Follow a shared project here
-  project mute           Mute it here: it sorts last
-  project publish        Publish this machine's work, or keep it
-  project restrict       Business: only a cluster's people read it
-  project open           Open a restricted one to everyone again
-  project leave          Unfollow an open one, or stop reading a restricted one
   instance share         Let teammates' tasks use an API-key instance, or not
   pricing refresh        Refresh the models.dev price cache
   help                   This, a command's help, or a topic
