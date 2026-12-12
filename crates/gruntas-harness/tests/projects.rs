@@ -3420,9 +3420,9 @@ mod wsrot {
         for d in &done {
             assert_eq!((d.list.workspace_key().unwrap().generation, d.list.workspace_key().unwrap().id), (2, id));
         }
-        // An admin's machine that read the list before that, then goes: its
-        // own generation 2 is refused for not chaining, and it ends on the
-        // list's, wrapped to it.
+        // An admin's machine that read the list before that, then goes: it
+        // reads the list again under its lock, finds nothing due, and makes
+        // no key.
         let late = share::rotate_workspace_key(&ravi.me(0), &ravi.devices[0].device, &rw, T + 402);
         assert!(late.is_ok_and(|x| x.list.workspace_keys().len() == 2), "read again under the lock: nothing due");
         online(&w, &w.maya, 0, T + 402);
@@ -3487,7 +3487,14 @@ mod wsrot {
         assert!(rw.current_key().is_none(), "never shared or wrapped under");
         assert!(project(&rw, APP).reads, "what was shared before still opens");
         assert!(rw.find(WEB).is_none());
-        // The next admin device online wraps him the newest.
+        // A generation-2 wrap the registry labels generation 1 still opens
+        // to 2: a reader goes by what a wrap opens to.
+        let g2 = w.maya.workspace(&w.ws, 0).ring[1].clone();
+        let to: Vec<_> = ravi.chain.devices().iter().map(|d| d.device).collect();
+        let sealed = gruntas_client::workspace_key::seal_to_person_devices(&g2, &w.ws, &w.maya.devices[1].device.id(), &w.maya.devices[1].signing, &to).unwrap();
+        w.maya.devices[1].api.put_workspace_key(&w.ws, 1, &ravi.user, &w.maya.devices[1].device.id().to_string(), &sealed).unwrap();
+        assert_eq!(generations(&ravi.workspace(&w.ws, 0)), vec![1, 2], "a generation-2 wrap labelled 1 still opens to 2");
+        // The next admin device online wraps him the newest too.
         online(&w, &w.maya, 0, T + 402);
         let rw = ravi.workspace(&w.ws, 0);
         assert_eq!(generations(&rw), vec![1, 2]);

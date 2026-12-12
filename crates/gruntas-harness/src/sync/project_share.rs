@@ -150,9 +150,7 @@ pub fn chains(me: &Me, list: &PeopleList) -> Vec<Chain> {
     out
 }
 
-/// The workspace key's generations wrapped to this device, held to the
-/// list: the current generation's wrap from a machine of an admin on it,
-/// then down its links. Empty when none is wrapped to this device yet.
+/// The machine `from` of an admin on the list.
 fn admin_machine<'a>(list: &PeopleList, chains: &'a [Chain], from: &DeviceId) -> Option<&'a gruntas_client::device_chain::Device> {
     chains.iter().filter(|c| list.is_admin(&c.root())).flat_map(|c| c.devices()).find(|d| d.id() == *from && d.kind == DeviceKind::Device)
 }
@@ -202,9 +200,23 @@ fn ring(me: &Me, device_key: &DeviceKey, list: &PeopleList, chains: &[Chain]) ->
             && ring.len() > best.len()
         {
             best = ring;
+            // Generations run from 1 without a gap: nothing beats the current.
+            if list.workspace_key().is_some_and(|k| k.generation as usize == best.len()) {
+                break;
+            }
         }
     }
     Ok(best)
+}
+
+/// Why this machine can't wrap or share under the workspace key's current
+/// generation: it holds none, or only older ones.
+fn no_key(w: &Workspace) -> Refused {
+    if w.ring.is_empty() {
+        refused("no_workspace_key", "this machine holds no workspace key yet — an admin's machine that does wraps it to you when it next runs gruntas")
+    } else {
+        refused("no_workspace_key", "this machine holds an older generation of the workspace key than the people list names — an admin's machine that holds the newest wraps it to you when it next runs gruntas")
+    }
 }
 
 /// `ws` as this device reads it: its pinned list, the people's device
@@ -382,7 +394,7 @@ fn keyed(me: &Me, device_key: &DeviceKey, ws: &str, now: u64) -> Result<Workspac
         };
     }
     if w.current_key().is_none() {
-        return Err(if w.ring.is_empty() { refused("no_workspace_key", "this machine holds no workspace key yet — an admin's machine that does wraps it to you when it next runs gruntas") } else { refused("no_workspace_key", "this machine holds an older generation of the workspace key than the people list names — an admin's machine that holds the newest wraps it to you when it next runs gruntas") });
+        return Err(no_key(&w));
     }
     // Everyone must hold the key to read the share: a refusal here is said.
     if let (_, Some(e)) = wrap_missing(me, &w) {
@@ -1187,7 +1199,7 @@ pub fn rotate_workspace_key(me: &Me, device_key: &DeviceKey, w: &Workspace, now:
         return Ok(w);
     }
     let ws = w.ws().to_owned();
-    let current = w.current_key().ok_or_else(|| refused("no_workspace_key", if w.ring.is_empty() { "this machine holds no workspace key yet — an admin's machine that does wraps it to you when it next runs gruntas" } else { "this machine holds an older generation of the workspace key than the people list names — an admin's machine that holds the newest wraps it to you when it next runs gruntas" }))?;
+    let current = w.current_key().ok_or_else(|| no_key(&w))?;
     let next = WorkspaceKey::generate(current.generation() + 1);
     let entry = KeyEntry { generation: next.generation(), id: next.id(&ws), link: next.link(current, &ws) };
     let (me_first, others): (Vec<Person>, Vec<Person>) = w.list.people().iter().cloned().partition(|p| p.root == mine);
