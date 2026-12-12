@@ -1,8 +1,8 @@
 # PJ04 (the projects spec, D6, D12): a local project, a repository with no
 # remote, read by its repository's alias: `local · this machine only`, its
 # lists kept on this machine. Named by `.` (the directory's), its alias, or
-# local:<alias>. With no project named and none to default to yet (PJ05),
-# `gruntas project` shows every project, as a view outside a repository does.
+# local:<alias>. With no project named, `gruntas project` in it is its page
+# too, headed by the --all hint (PJ05, D18).
 @env XDG_RUNTIME_DIR={home}/run
 @fixture projects
 gruntas project . --format human

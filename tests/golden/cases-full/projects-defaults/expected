@@ -1,0 +1,103 @@
+$ gruntas lists --format human
+stdout:
+work (local · this machine only) · --all for every project
+this machine: 1 list(s)
+  local:0011223344556677  notes  working  1 of 2 done, 0 blocked, 0 failed  holder ses_one gone  — Scratch notes
+Only this machine was read: this machine has no sync keys — run `gruntas` to set sync up, or `gruntas sync recover` with your kit's words
+exit: 0
+
+$ gruntas lists - notes --format human
+stdout:
+work (local · this machine only) · --all for every project
+this machine: 1 list(s)
+  local:0011223344556677  notes  working  1 of 2 done, 0 blocked, 0 failed  holder ses_one gone  — Scratch notes
+  tasks 1–2 of 2:
+    N1  [done]  try the parser
+    N2  [pending]  write it up
+Only this machine was read: this machine has no sync keys — run `gruntas` to set sync up, or `gruntas sync recover` with your kit's words
+exit: 0
+
+$ gruntas lists --json --jq '.data.defaulted'
+stdout:
+{"alias":"work","hint":"--all for every project","id":null,"origin":"local:0011223344556677"}
+exit: 0
+
+$ gruntas lists --all --format human
+stdout:
+this machine: 4 list(s), 1 open or answered decision(s)
+  github.com/trip1/gruntas  release-train  working  2 of 5 done, 1 blocked, 0 failed  holder ses_one gone  1 open decision(s)  — Projects train
+  github.com/trip1/gruntas  docs  working  1 of 2 done, 1 blocked, 0 failed  holder ses_one gone  — Projects docs
+  github.com/trip1/mintis-admin  admin-users  working  2 of 3 done, 0 blocked, 0 failed  holder ses_one gone  — Admin users page
+  local:0011223344556677  notes  working  1 of 2 done, 0 blocked, 0 failed  holder ses_one gone  — Scratch notes
+  decision <uuid_1> on release-train [open]: Merge order for the train?  a) PJ03 first  b) PJ04 first
+Only this machine was read: this machine has no sync keys — run `gruntas` to set sync up, or `gruntas sync recover` with your kit's words
+exit: 0
+
+$ gruntas lists work --all --format human
+stderr:
+✗ `gruntas lists` takes a project or --all, not both: - in its place with --all reads every project's.
+  Code: bad_args
+exit: 1
+
+$ gruntas project --format human
+stdout:
+work  local · this machine only  only you  · --all for every project
+Activity   ▁▁▁▁▁▁▁  last 7 days · no activity recorded
+  no agents working on it now
+Lists      notes   1/2
+Decisions  none open
+Only this machine was read: sync isn't set up here — run gruntas to set it up
+exit: 0
+
+$ gruntas project --json --jq '.data.defaulted'
+stdout:
+{"alias":"work","hint":"--all for every project","id":null,"origin":"local:0011223344556677"}
+exit: 0
+
+$ gruntas project --all --format human
+stdout:
+gruntas        github.com/trip1/gruntas        lists 3/7 · 2 blocked   1 decision
+mintis-admin   github.com/trip1/mintis-admin   lists 2/3
+work           local · this machine only       lists 1/2
+Only this machine was read: sync isn't set up here — run gruntas to set it up
+exit: 0
+
+$ gruntas project work --all --format human
+stderr:
+✗ `--all` is only a flag of `gruntas sessions`, `gruntas status`, `gruntas lists`, `gruntas project`, `gruntas project activity` and `gruntas help`.
+  Try: gruntas sessions
+  Code: bad_flag
+exit: 1
+
+$ gruntas project activity --since yesterday --format human
+stderr:
+✗ --since "yesterday" is neither a span back (30m, 12h, 1d) nor an RFC 3339 time, e.g. --since 1d.
+  Code: bad_since
+exit: 1
+
+$ gruntas project alias x --all --format human
+stderr:
+✗ `--all` is only a flag of `gruntas sessions`, `gruntas status`, `gruntas lists`, `gruntas project`, `gruntas project activity` and `gruntas help`.
+  Try: gruntas sessions
+  Code: bad_flag
+exit: 1
+
+$ gruntas lists --format human
+stdout:
+this machine: 4 list(s), 1 open or answered decision(s)
+  github.com/trip1/gruntas  release-train  working  2 of 5 done, 1 blocked, 0 failed  holder ses_one gone  1 open decision(s)  — Projects train
+  github.com/trip1/gruntas  docs  working  1 of 2 done, 1 blocked, 0 failed  holder ses_one gone  — Projects docs
+  github.com/trip1/mintis-admin  admin-users  working  2 of 3 done, 0 blocked, 0 failed  holder ses_one gone  — Admin users page
+  local:0011223344556677  notes  working  1 of 2 done, 0 blocked, 0 failed  holder ses_one gone  — Scratch notes
+  decision <uuid_1> on release-train [open]: Merge order for the train?  a) PJ03 first  b) PJ04 first
+Only this machine was read: this machine has no sync keys — run `gruntas` to set sync up, or `gruntas sync recover` with your kit's words
+exit: 0
+
+$ gruntas project --format human
+stdout:
+0011223344556677   local · this machine only       lists 1/2
+gruntas            github.com/trip1/gruntas        lists 3/7 · 2 blocked   1 decision
+mintis-admin       github.com/trip1/mintis-admin   lists 2/3
+Only this machine was read: sync isn't set up here — run gruntas to set it up
+exit: 0
+
