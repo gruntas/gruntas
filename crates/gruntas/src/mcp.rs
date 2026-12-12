@@ -1439,7 +1439,7 @@ mod tests {
         {
             let projects = tools.iter().find(|t| t["name"] == "gruntas_projects").expect("gruntas_projects");
             let args: Vec<&String> = projects["inputSchema"]["properties"].as_object().unwrap().keys().collect();
-            assert_eq!(args, ["project"], "gruntas_projects only reads, named by its one argument");
+            assert!(args.iter().all(|a| ["project", "all"].contains(&a.as_str())), "gruntas_projects only reads: a project and whether all of them, never a repo or a reader");
             let ask = tools.iter().find(|t| t["name"] == "gruntas_ask").expect("gruntas_ask");
             assert!(ask["inputSchema"]["properties"]["group"]["description"].as_str().unwrap().contains("you never group them yourself"));
         }
