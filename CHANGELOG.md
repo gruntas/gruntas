@@ -152,6 +152,17 @@ breaking changes may affect it without notice.
 
 ### Changed
 
+- **A worktree's setup command keeps every build tool to its share of
+  the cores, not just cargo.** A heavy setup command (`make`, `npm
+  install`, `go test`, …) already got `CARGO_BUILD_JOBS` set to the cores
+  split between the build slots. Now it also gets `MAKEFLAGS=-jN`,
+  `GOMAXPROCS`, `CMAKE_BUILD_PARALLEL_LEVEL`, `OMP_NUM_THREADS`,
+  `PYTEST_XDIST_AUTO_NUM_WORKERS`, `PARALLEL_WORKERS` (Rails) and
+  `GRUNTAS_CORES`, for a tool that reads none of these
+  (`jest --maxWorkers=$GRUNTAS_CORES`). So several worktrees setting up
+  at once no longer each start a worker per core. Any of them you set
+  yourself keeps your value, in the sandbox too; other commands get none
+  of them.
 - **Removing someone from your workspace locks them out of every project
   shared after they left.** The next admin machine online makes the
   workspace's key anew for the people still on the list, and every project
