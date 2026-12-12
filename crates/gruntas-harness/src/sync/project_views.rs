@@ -365,11 +365,11 @@ impl Seen {
         let mut names = self.names.clone();
         if let Some(s) = p.shared {
             // The project's own activity records, one per (device, day) for
-            // the whole project: another reader's machines'. This person's
-            // machines count from their own ledger above, per repository.
-            let own: Vec<String> = groups.iter().flatten().map(|r| r.device.to_ascii_lowercase()).collect();
+            // the whole project: each (device, day) this person's own ledger
+            // holds counts from there, per repository; the rest from here.
+            let own: std::collections::BTreeSet<(String, String)> = groups.iter().flatten().map(|r| (r.device.to_ascii_lowercase(), r.day.clone())).collect();
             let mut shared = Vec::new();
-            for d in s.view.activity.iter().filter(|d| !own.contains(&d.part.device.to_ascii_lowercase())) {
+            for d in s.view.activity.iter().filter(|d| !own.contains(&(d.part.device.to_ascii_lowercase(), d.part.day.clone()))) {
                 shared.push(LedgerRecord { device: d.part.device.clone(), project: under, day: d.part.day.clone(), written_at: d.part.written_at.clone(), activity: d.part.activity, cost: Vec::new() });
                 names.entry(d.part.device.to_ascii_lowercase()).or_insert_with(|| clean(&format!("{} · {}", d.who, d.machine)));
             }
@@ -874,5 +874,11 @@ mod tests {
         let states: Vec<(&str, &str)> = p.activity.sessions.iter().map(|x| (x.session.as_str(), x.state.as_str())).collect();
         assert_eq!(states, [("new", "working"), ("old", "unknown")]);
         assert_eq!(p.activity.days[6].turns, 6, "desk's 4 once, rig's 2");
+        // A day desk's own ledger lacks counts from the project's copy.
+        let mut yesterday = part("desk", 7);
+        yesterday.part.day = "2026-12-11".into();
+        s.shared[0].view.activity.push(yesterday);
+        let p = page(&s, &Known::implicit("github.com/acme/web", "web".into()));
+        assert_eq!((p.activity.days[5].turns, p.activity.days[6].turns), (7, 6));
     }
 }

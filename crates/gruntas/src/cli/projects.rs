@@ -111,7 +111,10 @@ fn read(ctx: &Ctx) -> Result<Read, Error> {
         }
     }
     seen.records = projects::kept(&dir).into_iter().map(|k| k.record).collect();
-    for o in seen.projects.iter().flat_map(|k| k.origins.iter().chain([&k.id_origin])) {
+    // A shared project's every repository too: its days are read per
+    // repository, whether or not this machine has anything filed there.
+    let shared_origins: Vec<String> = seen.shared.iter().filter_map(|s| s.view.record.as_ref()).flat_map(|r| r.repos.iter().flat_map(|x| x.origins.iter().cloned())).collect();
+    for o in seen.projects.iter().flat_map(|k| k.origins.iter().chain([&k.id_origin])).chain(&shared_origins) {
         if let Some(id) = ledger_id(o) {
             seen.ledger_ids.insert(o.clone(), id);
         }
