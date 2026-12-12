@@ -21,6 +21,18 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **Renaming a shared project's repo keeps it one project.** When a shared
+  project's remote moves to a new URL, each machine that sees it asks once
+  whether it is the same project renamed (the default) or a different one.
+  An admin's yes adds the new URL to the shared project for everyone,
+  keeping its lists, rules and history; a no keeps the new repo's work out
+  of the shared project and takes back what went there. Until someone answers, and in sessions nobody is watching,
+  work under the new URL keeps going to the shared project, and
+  `gruntas status` shows the question waiting. Answers to decisions on a
+  shared project's lists, from any of your devices, now reach the machine
+  holding the list, and only that machine rules on them. A machine that
+  has read a status line, list or record of a shared project refuses an
+  older copy the registry serves later.
 - **A shared project can be closed to one cluster, and people can leave
   it.** On Business, `gruntas project restrict <cluster>` lets only that
   named cluster's people read a project. Everyone else in the workspace

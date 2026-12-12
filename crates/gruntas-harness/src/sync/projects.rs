@@ -466,7 +466,11 @@ pub fn reconcile(dir: &Path, shared: Option<&Shared>, resolution: Resolution) ->
         let taken = with_new.of(&p.origin).is_some_and(|k| k.recorded && k.id_origin != from.id_origin);
         if !taken && from.origin != p.origin {
             let new = p.origin.clone();
+            // A shared project's rename is its admin's to answer (D8, D33):
+            // renamed meanwhile, its work here going to the project.
+            let shared_project = super::project_share::renamed(was, &new);
             match change(dir, shared, &from, |r| join(r, was, &new)) {
+                Ok(_) if shared_project => {}
                 Ok(_) => notice(dir, format!("gruntas now follows {new} (was {was}). Lists and rules stay with it.")),
                 Err(why) => {
                     eprintln!("gruntas: {was} moved to {new}, but its project's record could not be written: {}", clean(&why));
@@ -504,7 +508,7 @@ pub fn reconcile(dir: &Path, shared: Option<&Shared>, resolution: Resolution) ->
 
 /// The repository of `r` holding `was` takes `new` as its current origin,
 /// `was` and the rest as former ones (D8); `new` held nowhere else in it.
-fn join(r: &mut ProjectRecord, was: &str, new: &str) {
+pub(crate) fn join(r: &mut ProjectRecord, was: &str, new: &str) {
     for repo in &mut r.repos {
         repo.origins.retain(|o| o != new);
     }
@@ -514,6 +518,20 @@ fn join(r: &mut ProjectRecord, was: &str, new: &str) {
     }
     let i = r.repos.iter().position(|repo| repo.origins.iter().any(|o| o == was)).unwrap_or(0);
     r.repos[i].origins.insert(0, new.to_string());
+}
+
+/// A rename answered "a different project" (D8): `new` taken out of the
+/// record holding `was`, so it is a project of its own. Best effort.
+pub fn split(dir: &Path, shared: Option<&Shared>, was: &str, new: &str) {
+    let Some(base) = kept(dir).iter().find(|k| k.record.origins().any(|o| o == was) && k.record.origins().any(|o| o == new)).map(Kept::known) else { return };
+    let apart = |r: &mut ProjectRecord| {
+        for repo in &mut r.repos {
+            repo.origins.retain(|o| o != new);
+        }
+    };
+    if let Err(why) = change(dir, shared, &base, apart) {
+        eprintln!("gruntas: {new} could not be made a project of its own: {}", clean(&why));
+    }
 }
 
 /// `line` kept for the next CLI output to say once.

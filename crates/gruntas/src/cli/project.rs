@@ -118,6 +118,10 @@ fn here(dir: &Path, shared: Option<&Shared>, catalog: &Catalog, resolution: Reso
     if let Some(why) = resolution.refusal() {
         return Err(fail("no_project", why));
     }
+    // A shared project's rename is told from a personal one by its
+    // shared projects (D8): this process opens them when one is seen.
+    #[cfg(unix)]
+    super::synced::install_project_scopes();
     let resolution = projects::reconcile(dir, shared, resolution);
     let key = resolution.key().unwrap_or_default();
     let alias = match &resolution {

@@ -105,7 +105,9 @@
 //!   project per workspace and origin, which every reader enforces here
 //!   and never takes on the registry's word (D23); a restriction to a
 //!   named cluster that exists, an open of a restricted project, a
-//!   removal from a shared project of someone on the list.
+//!   removal from a shared project of someone on the list, an origin
+//!   added to a shared project (its repository renamed, D8) whose tag no
+//!   share holds already, up to `MOST_TAGS` in all.
 //!
 //! A pinned reader refuses a list shorter than its pin (`Code::Rollback`)
 //! and one whose entry at the pin's seq has another hash (`Code::Fork`).
@@ -140,7 +142,7 @@ pub const CLOCK_SKEW: u64 = 24 * 60 * 60;
 /// 3 days, in seconds.
 pub const REFRESH_EVERY: u64 = 3 * 24 * 60 * 60;
 /// The kinds reserved for Projects, refused by this version.
-pub const RESERVED_KINDS: std::ops::RangeInclusive<u8> = 15..=19;
+pub const RESERVED_KINDS: std::ops::RangeInclusive<u8> = 16..=19;
 /// A workspace key's link: the generation before it wrapped under it,
 /// nonce ‖ key ‖ tag (`workspace_key::WorkspaceKey::link`).
 pub const LINK_LEN: usize = 24 + 32 + 16;
@@ -265,6 +267,9 @@ pub enum Change {
     Open([u8; 32]),
     /// A reader's removal from a shared project, which they filed (D30).
     Removal([u8; 32], [u8; 32]),
+    /// Another origin's tag added to a shared project: its repository
+    /// renamed, an admin's yes to "renamed or a different project?" (D8).
+    AddOrigin([u8; 32], [u8; 32]),
 }
 
 /// A workspace key entry: the generation, the key's id, and from
@@ -303,6 +308,7 @@ impl Change {
             Change::Restrict(..) => 12,
             Change::Open(_) => 13,
             Change::Removal(..) => 14,
+            Change::AddOrigin(..) => 15,
         }
     }
 }
@@ -410,7 +416,7 @@ impl Entry {
                 put_text(&mut b, self.seq, "cluster", c, check_cluster)?;
             }
             Change::Open(p) => b.extend_from_slice(p),
-            Change::Removal(p, r) => {
+            Change::Removal(p, r) | Change::AddOrigin(p, r) => {
                 b.extend_from_slice(p);
                 b.extend_from_slice(r);
             }
@@ -457,6 +463,7 @@ impl Entry {
             12 => Change::Restrict(r.array()?, r.text()?),
             13 => Change::Open(r.array()?),
             14 => Change::Removal(r.array()?, r.array()?),
+            15 => Change::AddOrigin(r.array()?, r.array()?),
             k if RESERVED_KINDS.contains(&k) => {
                 return Err(refuse(
                     Code::Newer,
@@ -1020,6 +1027,16 @@ impl PeopleList {
                     return Err(bad("they are removed from the project already"));
                 }
                 project.removed.push(*r);
+            }
+            Change::AddOrigin(p, t) => {
+                if self.shared_as(t).is_some() {
+                    return Err(bad("an origin it shares is shared already"));
+                }
+                let project = self.projects.iter_mut().find(|x| x.project == *p).ok_or_else(|| bad("the project is not shared"))?;
+                if project.tags.len() >= MOST_TAGS {
+                    return Err(bad("a shared project has at most 16 origins"));
+                }
+                project.tags.push(*t);
             }
         }
         Ok(())

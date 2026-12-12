@@ -542,6 +542,34 @@ pub struct ProjectStore {
     admins: Vec<DeviceId>,
     /// The project's id: its record must be about it.
     project: [u8; 32],
+    /// gruntas's home, where the views' pins are kept.
+    home: PathBuf,
+}
+
+/// Where a shared project's views keep a pin per record, in gruntas's home.
+const PINS: &str = "projects/pins";
+/// The most pins one project's file keeps: past it, those this machine
+/// read longest ago go (a withdrawn status line, an old day), never on
+/// one snapshot's word that a record is gone.
+const MOST_PINS: usize = 4096;
+/// How stale a pin's `seen` may get before a view writes it again.
+const PIN_SEEN_EVERY: u64 = 24 * 60 * 60;
+
+/// A record's pin as kept: its version and sealed bytes' hash, hex, and
+/// when this machine last read it (Unix seconds).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct KeptPin {
+    version: u64,
+    hash: String,
+    #[serde(default)]
+    seen: u64,
+}
+
+impl KeptPin {
+    fn pin(&self) -> Option<store::Pin> {
+        let hash = e2e::unhex(&self.hash)?.try_into().ok()?;
+        Some(store::Pin { version: self.version, hash })
+    }
 }
 
 /// A status line a reader sees (D27): who, which machine, and the
@@ -604,7 +632,50 @@ impl ProjectStore {
         let admins = w.chains.iter().filter(|c| w.list.is_admin(&c.root())).flat_map(|c| c.devices()).filter(|d| d.kind == DeviceKind::Device).map(|d| d.id()).collect();
         let readers: Vec<[u8; 32]> = w.readers(p).iter().map(|x| x.root).collect();
         let chains = w.chains.iter().filter(|c| readers.contains(&c.root())).cloned().collect();
-        ProjectStore { api: me.api.for_project(w.ws(), &p.hex()), at: (w.ws().to_owned(), p.hex()), project_keys: p.keys.clone(), keys: p.keys.sealing(), first: p.keys.first(), ids: p.keys.id_key(), chains, all: w.chains.clone(), reads: p.reads, device: me.device, signing, generation: p.keys.generation(), who, own, admins, project: p.id }
+        ProjectStore { api: me.api.for_project(w.ws(), &p.hex()), at: (w.ws().to_owned(), p.hex()), project_keys: p.keys.clone(), keys: p.keys.sealing(), first: p.keys.first(), ids: p.keys.id_key(), chains, all: w.chains.clone(), reads: p.reads, device: me.device, signing, generation: p.keys.generation(), who, own, admins, project: p.id, home: me.home.to_path_buf() }
+    }
+
+    /// The file this machine keeps the project's pins in.
+    fn pins_path(&self) -> PathBuf {
+        let ws: String = self.at.0.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')).collect();
+        self.home.join(PINS).join(format!("{ws}-{}.json", self.at.1))
+    }
+
+    /// The pins kept for the project's records, by record id.
+    fn pins(&self) -> BTreeMap<String, KeptPin> {
+        std::fs::read(self.pins_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    /// `seen` kept over the pins kept, each record's newer of the two
+    /// (another process may have read on since), held to `MOST_PINS` by
+    /// dropping those read longest ago. Best effort: a pin not kept is
+    /// taken again at the next read.
+    fn keep_pins(&self, seen: &BTreeMap<String, KeptPin>) {
+        let mut all = self.pins();
+        for (id, p) in seen {
+            match all.get_mut(id) {
+                Some(k) if k.version > p.version => {}
+                Some(k) if k.version == p.version && k.hash == p.hash => k.seen = k.seen.max(p.seen),
+                _ => {
+                    all.insert(id.clone(), p.clone());
+                }
+            }
+        }
+        if all.len() > MOST_PINS {
+            // Never one this view took: the cap is soft for what is read.
+            let mut by_age: Vec<(u64, String)> = all.iter().filter(|(id, _)| !seen.contains_key(*id)).map(|(id, p)| (p.seen, id.clone())).collect();
+            by_age.sort();
+            let over = all.len() - MOST_PINS;
+            for (_, id) in by_age.into_iter().take(over) {
+                all.remove(&id);
+            }
+        }
+        let path = self.pins_path();
+        let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+        let written = std::fs::create_dir_all(path.parent().expect("a parent")).and_then(|()| std::fs::write(&tmp, serde_json::to_vec(&all).expect("pins encode"))).and_then(|()| std::fs::rename(&tmp, &path));
+        if let Err(e) = written {
+            eprintln!("gruntas: a shared project's pins could not be kept ({e})");
+        }
     }
 
     /// The project's id key: what its records are named by.
@@ -800,10 +871,15 @@ impl ProjectStore {
     }
 
     /// What its readers see, every record opened against their device
-    /// lists; a record that does not open is named in `refused`, never
-    /// shown.
+    /// lists and the pin this machine keeps for it: a record that does not
+    /// open, or that the registry rolled back below or forked from a
+    /// version this machine read, is named in `refused`, never shown. The
+    /// pins move on to what was taken.
     pub fn view(&self) -> Result<View, Refused> {
         let mut v = View::default();
+        let kept = self.pins();
+        let mut seen: BTreeMap<String, KeptPin> = BTreeMap::new();
+        let now = jiff::Timestamp::now().as_second().max(0).cast_unsigned();
         for r in self.snapshot()? {
             // One who doesn't read the project sees its name alone (D25).
             if !self.reads && r.kind != wire::Kind::Project {
@@ -819,31 +895,42 @@ impl ProjectStore {
             };
             let stored = Stored { id, kind, version: r.version, sealed: r.sealed.clone() };
             let refuse = |why: String| format!("{} record {}: {why}", kind.wire(), r.id);
+            let pin = kept.get(&r.id).and_then(KeptPin::pin);
+            let pin = pin.as_ref();
+            let mut take = |o: &store::Opened| {
+                seen.insert(r.id.clone(), KeptPin { version: o.pin.version, hash: e2e::hex(&o.pin.hash), seen: now });
+            };
             match kind {
                 // Written by an admin's machine, about this project in this
                 // workspace: a member's or the registry's record is no name
                 // for it.
-                Kind::Project => match project_record::open_project_shared(&stored, None, &self.ids, &self.record_reader()) {
-                    Ok((rec, o)) if rec.project() == Some(ProjectId(self.project)) && rec.scope == Scope::workspace(&self.at.0) && self.admins.contains(&o.signer) => v.record = Some(rec),
+                Kind::Project => match project_record::open_project_shared(&stored, pin, &self.ids, &self.record_reader()) {
+                    Ok((rec, o)) if rec.project() == Some(ProjectId(self.project)) && rec.scope == Scope::workspace(&self.at.0) && self.admins.contains(&o.signer) => {
+                        take(&o);
+                        v.record = Some(rec);
+                    }
                     Ok(_) => v.refused.push(refuse("it is not this project's record, written by an admin".into())),
                     Err(e) => v.refused.push(refuse(e.to_string())),
                 },
-                Kind::Session => match session::open_session_shared(&stored, None, &self.ids, &self.reader()) {
+                Kind::Session => match session::open_session_shared(&stored, pin, &self.ids, &self.reader()) {
                     Ok((rec, o)) => {
+                        take(&o);
                         let (who, machine) = self.who(&o.signer);
                         v.status.push(StatusLine { who, machine, record: rec });
                     }
                     Err(e) => v.refused.push(refuse(e.to_string())),
                 },
-                Kind::Ledger => match ledger::open_ledger_shared(&stored, None, &self.ids, &self.reader()) {
+                Kind::Ledger => match ledger::open_ledger_shared(&stored, pin, &self.ids, &self.reader()) {
                     Ok((rec, o)) => {
+                        take(&o);
                         let (who, machine) = self.who(&o.signer);
                         v.activity.push(Day { who, machine, part: rec.activity_part() });
                     }
                     Err(e) => v.refused.push(refuse(e.to_string())),
                 },
-                _ => match store::open_shared(&stored, None, &self.reader()).and_then(|o| Ok((o.body::<ListRecord>()?, o))) {
+                _ => match store::open_shared(&stored, pin, &self.reader()).and_then(|o| Ok((o.body::<ListRecord>()?, o))) {
                     Ok((rec, o)) if self.ids.list(&self.ids.canonical_project(&rec.list.project), &rec.list.key) == id => {
+                        take(&o);
                         let (who, _) = self.who(&o.signer);
                         v.lists.push(Listed { who, record: rec });
                     }
@@ -851,6 +938,10 @@ impl ProjectStore {
                     Err(e) => v.refused.push(refuse(e.to_string())),
                 },
             }
+        }
+        // Written when a pin moved on, or one is a day stale.
+        if seen.iter().any(|(id, p)| kept.get(id).is_none_or(|k| k.version != p.version || k.hash != p.hash || k.seen + PIN_SEEN_EVERY < p.seen)) {
+            self.keep_pins(&seen);
         }
         Ok(v)
     }
@@ -1236,6 +1327,11 @@ pub fn leave(me: &Me, device_key: &DeviceKey, ws: &str, origin: &str, lists: Opt
 /// their devices, put where no personal list of its key is, then removed
 /// from the project. How many.
 pub fn reclaim(me: &Me, w: &Workspace, p: &Project, personal: &shared_lists::Shared) -> usize {
+    reclaim_where(me, w, p, personal, |l, _| !l.list.state.is_finished())
+}
+
+/// `reclaim`, of the person's lists in `p`'s store that `which` takes.
+fn reclaim_where(me: &Me, w: &Workspace, p: &Project, personal: &shared_lists::Shared, which: impl Fn(&ListRecord, &DeviceId) -> bool) -> usize {
     let store = ProjectStore::open(me, w, p);
     let Ok(held) = store.snapshot() else { return 0 };
     let mut n = 0;
@@ -1243,8 +1339,8 @@ pub fn reclaim(me: &Me, w: &Workspace, p: &Project, personal: &shared_lists::Sha
         let (Some(id), Ok(g)) = (RecordId::parse(&r.id), e2e::person_generation(&r.sealed)) else { continue };
         let stored = Stored { id, kind: Kind::List, version: r.version, sealed: r.sealed.clone() };
         let opened = w.held(p).iter().filter(|k| k.generation() == g).find_map(|k| store::open_shared(&stored, None, &SharedReader { keys: &k.sealing(), chains: std::slice::from_ref(me.chain) }).ok());
-        let Some(record) = opened.and_then(|o| o.body::<ListRecord>().ok()) else { continue };
-        if record.list.state.is_finished() || !personal.create(&record).unwrap_or(false) {
+        let Some((record, signer)) = opened.and_then(|o| Some((o.body::<ListRecord>().ok()?, o.signer))) else { continue };
+        if !which(&record, &signer) || !personal.create(&record).unwrap_or(false) {
             continue;
         }
         let _ = store.api.remove_state_record(&r.id, r.version);
@@ -1292,6 +1388,47 @@ pub struct Prefs {
     pub read: Vec<String>,
     /// Projects whose hint this machine has given a non-reader (D29).
     pub hinted: Vec<String>,
+    /// Origins this machine writes to a shared project after its
+    /// repository was renamed to them (D8: renamed, the default), until the
+    /// list holds them: the new origin, and the one the project holds.
+    pub renamed: BTreeMap<String, String>,
+    /// Renames of a shared project waiting for an admin's answer on this
+    /// machine (D8, D33): asked at the next interactive command.
+    pub asks: Vec<Rename>,
+    /// The renames this machine has asked about (`project:new origin`):
+    /// never asked again here.
+    pub asked: Vec<String>,
+    /// Origins renamed on before their rename was answered, each with the
+    /// origin it moved on to last: a no to that one takes them back too.
+    pub chained: BTreeMap<String, String>,
+}
+
+/// A shared project's repository renamed on this machine (D8): the
+/// project (hex), its alias, the origin it was seen under and the new one.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rename {
+    pub project: String,
+    pub alias: String,
+    pub was: String,
+    pub new: String,
+}
+
+/// The question a shared project's rename asks its admin (D8).
+pub fn rename_question(r: &Rename) -> String {
+    format!("{}'s repo moved to {} (was {}). Is it the same project, renamed (keep lists and rules)? No makes it a different project", r.alias, r.new, r.was)
+}
+
+/// The rename question waiting for an answer, as `gruntas status` shows it
+/// off a terminal (D33): renamed meanwhile, the default.
+pub fn rename_pending_line(r: &Rename) -> String {
+    format!("{}'s repo moved to {} (was {}): kept as {} for now. Renamed, or a different project? You're asked at your next gruntas command in a terminal", r.alias, r.new, r.was, r.alias)
+}
+
+/// What a member's machine says once of a shared project's rename: only an
+/// admin adds the new origin for everyone.
+pub fn rename_member_line(r: &Rename) -> String {
+    format!("{}'s repo moved to {} (was {}): this machine's work there stays in the shared project. An admin adds the new origin for everyone when their machine sees the move", r.alias, r.new, r.was)
 }
 
 impl Prefs {
@@ -1365,6 +1502,108 @@ pub fn take_notices(home: &Path) -> Vec<String> {
     match prefs.save(home) {
         Ok(()) => out,
         Err(_) => Vec::new(),
+    }
+}
+
+// ------------------------------------------------------- renames (D8)
+
+/// The answer to a shared project's rename on this machine (D8). Renamed,
+/// on an admin's machine: the new origin's tag added to the project by a
+/// signed people-list entry (kind 15), so every reader's work there goes
+/// to it, and the project's record takes it as current — the project
+/// keeps its id, keys and lists. Renamed, on a member's: this machine
+/// keeps writing the new origin's work to it until an admin's machine
+/// adds it. A different project: this machine stops, and what it wrote
+/// to the project under the new origin goes back — its status lines
+/// withdrawn, and the person's lists of it moved to `personal` when given.
+/// Whether the new origin was added for everyone.
+pub fn answer_rename(me: &Me, device_key: &DeviceKey, ws: &str, r: &Rename, renamed: bool, personal: Option<&shared_lists::Shared>, now: u64) -> Result<bool, Refused> {
+    let settle = |prefs: &mut Prefs, keep: bool| {
+        prefs.asks.retain(|a| a != r);
+        if !keep && prefs.renamed.get(&r.new) == Some(&r.was) {
+            prefs.renamed.remove(&r.new);
+        }
+    };
+    let save = |keep: bool| {
+        let mut prefs = Prefs::load(me.home);
+        settle(&mut prefs, keep);
+        prefs.save(me.home).map_err(|e| refused("not_saved", e))
+    };
+    if !renamed {
+        // Read first: unread, the question stays, to be answered again.
+        let w = read(me, device_key, ws)?;
+        // Every origin this machine took as the project's on the way to
+        // this one (renamed on before an answer) goes with it.
+        let mut prefs = Prefs::load(me.home);
+        let mut gone: Vec<String> = prefs.chained.iter().filter(|(_, to)| **to == r.new).map(|(o, _)| o.clone()).collect();
+        gone.push(r.new.clone());
+        gone.retain(|o| prefs.renamed.get(o) == Some(&r.was));
+        for o in &gone {
+            prefs.renamed.remove(o);
+            prefs.chained.remove(o);
+        }
+        prefs.asks.retain(|a| a != r);
+        prefs.save(me.home).map_err(|e| refused("not_saved", e))?;
+        if let Some(p) = w.find(&r.was).filter(|p| p.hex() == r.project && p.reads) {
+            for origin in gone.iter().filter(|o| w.tag(o).is_some_and(|t| !p.tags.contains(&t))) {
+                take_back(me, &w, &p, origin, personal);
+            }
+        }
+        return Ok(false);
+    }
+    let w = read(me, device_key, ws)?;
+    if !w.list.is_admin(&me.chain.root()) {
+        save(true)?;
+        return Ok(false);
+    }
+    let p = admin_project(me, &w, &r.was, "share")?;
+    if p.hex() != r.project {
+        return Err(refused("not_shared", format!("{} is another project's now — nothing was added", r.was)));
+    }
+    let tag = w.tag(&r.new).ok_or_else(|| refused("no_workspace_key", "this machine holds no workspace key yet"))?;
+    let w = match w.list.shared_as(&tag) {
+        Some(x) if x.project == p.id => w,
+        Some(_) => return Err(refused("already_shared", format!("{} is shared as another project", r.new))),
+        None => Workspace { list: people::append(me, &w.list, Change::AddOrigin(p.id, tag), now)?, ..w },
+    };
+    // The project's record takes the new origin as current (best effort:
+    // the list is what routes work).
+    let p = w.find(&r.new).unwrap_or(p);
+    let store = ProjectStore::open(me, &w, &p);
+    if let Ok(Some(mut record)) = store.view().map(|v| v.record)
+        && !record.origins().any(|o| o == r.new)
+    {
+        super::projects::join(&mut record, &r.was, &r.new);
+        if let Err(e) = store.put_record(&record) {
+            eprintln!("gruntas: {}'s record in the shared project still names {} ({e})", r.alias, r.was);
+        }
+    }
+    save(false)?;
+    Ok(true)
+}
+
+/// What this machine wrote to `p` under `origin`, which isn't `p`'s (a
+/// rename answered "a different project"), taken back: its status lines
+/// withdrawn, and the lists of `origin` it wrote last moved to `personal`.
+/// Best effort, each said.
+fn take_back(me: &Me, w: &Workspace, p: &Project, origin: &str, personal: Option<&shared_lists::Shared>) {
+    let store = ProjectStore::open(me, w, p);
+    let Ok(held) = store.snapshot() else {
+        eprintln!("gruntas: what this machine wrote to the shared project under {origin} could not be read to take it back");
+        return;
+    };
+    for r in held.iter().filter(|r| r.kind == wire::Kind::Session && !r.sealed.is_empty()) {
+        let Some(id) = RecordId::parse(&r.id) else { continue };
+        let stored = Stored { id, kind: Kind::Session, version: r.version, sealed: r.sealed.clone() };
+        let Ok((rec, o)) = session::open_session_shared(&stored, None, &store.ids, &store.reader()) else { continue };
+        if o.signer == me.device && rec.task.metadata.gruntas.project.as_ref().is_some_and(|f| f.value == origin) && let Err(e) = store.api.remove_state_record(&r.id, r.version) {
+            eprintln!("gruntas: a status line under {origin} stays in the shared project for now ({})", api(e));
+        }
+    }
+    if let Some(personal) = personal {
+        // This machine's alone: another of the person's may still write
+        // the origin's lists to the project, its own answer not given.
+        reclaim_where(me, w, p, personal, |l, signer| l.list.project == origin && *signer == me.device);
     }
 }
 
@@ -1540,9 +1779,9 @@ impl Scopes {
     /// process holds at once.
     pub fn find(&self, origin: &str) -> Option<Arc<Scoped>> {
         let w = self.workspace.as_ref()?;
-        let tag = w.tag(origin)?;
+        let prefs = Prefs::load(&self.home);
+        let tag = tag_here(w, &prefs, origin)?;
         let s = self.scoped.iter().find(|s| s.project.tags.contains(&tag))?;
-        let prefs = Prefs::load(&s.home);
         (prefs.publishing(&s.project.hex()) && !prefs.left.contains_key(&s.project.hex()) && prefs.bound(origin).is_none_or(|ws| ws == w.ws())).then(|| s.clone())
     }
 
@@ -1564,12 +1803,75 @@ impl Scopes {
         prefs.save(&self.home).is_ok()
     }
 
+    /// A repository of `was` renamed to `new` on this machine (D8), when
+    /// `was` is the origin of a shared project this person reads (or one
+    /// this machine took as such, a rename not answered yet): `new`'s work
+    /// goes to the project from now on here (renamed, the default, which a
+    /// headless or agent's session takes, D33). The first time on this
+    /// machine it is asked "renamed or a different project?" at the next
+    /// interactive command (`answer_rename`): an admin's yes adds `new` for
+    /// everyone, a member's keeps it for this machine until an admin's
+    /// does, and a no stops it here. Nothing when another share holds `new`
+    /// (that project's), or the project holds it already. Whether `was` is
+    /// a shared project's.
+    pub fn renamed(&self, was: &str, new: &str) -> bool {
+        let Some(w) = self.workspace.as_ref() else { return false };
+        let mut prefs = Prefs::load(&self.home);
+        // Renamed again before an answer: the origin the project holds.
+        let held = match prefs.renamed.get(was) {
+            Some(o) if w.tag(was).is_some_and(|t| w.list.shared_as(&t).is_none()) => o.clone(),
+            _ => was.to_owned(),
+        };
+        let (Some(p), Some(tag)) = (w.find(&held).filter(|p| p.reads), w.tag(new)) else { return false };
+        // A question about the origin it moved from is moot now, and may be
+        // asked again should it come back.
+        let moot = |prefs: &mut Prefs| {
+            prefs.asks.retain(|a| a.new != was);
+            prefs.asked.retain(|a| *a != format!("{}:{was}", p.hex()));
+        };
+        if p.tags.contains(&tag) || w.list.shared_as(&tag).is_some() {
+            if p.tags.contains(&tag) && was != held {
+                // Back to an origin the project holds: the ones on the way
+                // are no longer the project's, nothing left to ask.
+                moot(&mut prefs);
+                let on_way: Vec<String> = prefs.chained.iter().filter(|(_, to)| to.as_str() == was).map(|(o, _)| o.clone()).collect();
+                for o in on_way.iter().chain([&was.to_owned()]) {
+                    prefs.renamed.remove(o);
+                    prefs.chained.remove(o);
+                }
+                if let Err(e) = prefs.save(&self.home) {
+                    eprintln!("gruntas: {was} moved to {new}, but this machine could not keep that: {e}");
+                }
+            }
+            return p.tags.contains(&tag);
+        }
+        prefs.renamed.insert(new.to_owned(), held.clone());
+        if was != held {
+            moot(&mut prefs);
+            for to in prefs.chained.values_mut().filter(|to| to.as_str() == was) {
+                new.clone_into(to);
+            }
+            prefs.chained.insert(was.to_owned(), new.to_owned());
+        }
+        prefs.chained.remove(new);
+        let asked = format!("{}:{new}", p.hex());
+        if !prefs.asked.contains(&asked) {
+            prefs.asked.push(asked);
+            let alias = self.scoped.iter().find(|s| s.project.id == p.id).map_or_else(|| p.hex()[..8].to_owned(), |s| s.alias.clone());
+            prefs.asks.push(Rename { project: p.hex(), alias, was: held, new: new.to_owned() });
+        }
+        if let Err(e) = prefs.save(&self.home) {
+            eprintln!("gruntas: {was} moved to {new}, but this machine could not keep that: {e}");
+        }
+        true
+    }
+
     /// A session's status line withdrawn from its shared project: it left
     /// this machine's board.
     pub fn withdraw(&self, task: &Task) -> Result<(), Refused> {
         let Some(origin) = task.metadata.gruntas.project.as_ref().map(|f| f.value.clone()) else { return Ok(()) };
         // Withdrawn even after `publish off`: what was published goes.
-        let Some(tag) = self.workspace.as_ref().and_then(|w| w.tag(&origin)) else { return Ok(()) };
+        let Some(tag) = self.workspace.as_ref().and_then(|w| tag_here(w, &Prefs::load(&self.home), &origin)) else { return Ok(()) };
         match self.scoped.iter().find(|s| s.project.tags.contains(&tag)) {
             Some(s) => s.store.remove_status(&task.id),
             None => Ok(()),
@@ -1588,6 +1890,41 @@ impl Scopes {
         notice(&s.home, &s.project.hex(), &s.alias, &s.workspace_name, s.others);
         s.store.put_status(record)
     }
+}
+
+/// `origin`'s tag in `w`; for one no share holds that this machine took
+/// as a shared project's renamed origin (D8), the tag of the origin the
+/// project holds.
+fn tag_here(w: &Workspace, prefs: &Prefs, origin: &str) -> Option<[u8; 32]> {
+    let tag = w.tag(origin)?;
+    if w.list.shared_as(&tag).is_some() {
+        return Some(tag);
+    }
+    Some(prefs.renamed.get(origin).and_then(|was| w.tag(was)).filter(|t| w.list.shared_as(t).is_some()).unwrap_or(tag))
+}
+
+/// A repository of `was` renamed to `new` on this machine (D8), when `was`
+/// is the origin of a shared project this person reads, and no share holds
+/// `new`. See `Scopes::renamed`. Whether `was` is a shared project's.
+pub fn renamed(was: &str, new: &str) -> bool {
+    if let Some(s) = installed() {
+        return s.renamed(was, new);
+    }
+    // A process that writes to no shared project opens them for this alone.
+    let Some(open) = RENAMES.get() else { return false };
+    match open() {
+        Ok((o, personal)) => Scopes::open(&o, &personal).renamed(was, new),
+        Err(_) => false,
+    }
+}
+
+static RENAMES: std::sync::OnceLock<OpenScopes> = std::sync::OnceLock::new();
+
+/// Sets how a process that writes to no shared project (`install` not
+/// called) opens them to tell a shared project's rename from a personal
+/// one (`renamed`), and for nothing else.
+pub fn install_for_renames(open: OpenScopes) {
+    let _ = RENAMES.set(open);
 }
 
 /// The shared project this process writes `origin`'s work to, if any: one

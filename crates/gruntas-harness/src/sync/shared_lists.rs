@@ -514,7 +514,7 @@ impl Shared {
     }
 
     /// Whether `h` was written by this person: always in their own store.
-    fn own(&self, h: &Held) -> bool {
+    pub fn own(&self, h: &Held) -> bool {
         self.scope.is_none() || self.k.chain.devices().iter().any(|d| d.id() == h.signer)
     }
 
@@ -729,7 +729,13 @@ impl Round<'_> {
 /// the store took it, or the store could not be reached (the outbox's to
 /// carry later): a change refused, one that would seal a list over the
 /// store's cap, and a round lost to another writer keep nothing.
-pub fn update<T>(dir: &Path, now: jiff::Timestamp, shared: Option<&Shared>, project: Option<&str>, mut change: impl FnMut(&mut Store, &Round<'_>) -> Result<T, Refusal>) -> std::io::Result<Result<T, Refusal>> {
+pub fn update<T>(dir: &Path, now: jiff::Timestamp, shared: Option<&Shared>, project: Option<&str>, change: impl FnMut(&mut Store, &Round<'_>) -> Result<T, Refusal>) -> std::io::Result<Result<T, Refusal>> {
+    update_in(dir, now, shared, project, |p| super::project_share::scope_for(p).map(|s| s.lists.clone()), change)
+}
+
+/// `update`, a shared project's handle found by `scope` (the process's,
+/// `project_share::scope_for`, in `update`) from the project.
+pub fn update_in<T>(dir: &Path, now: jiff::Timestamp, shared: Option<&Shared>, project: Option<&str>, scope: impl FnOnce(&str) -> Option<Arc<Shared>>, mut change: impl FnMut(&mut Store, &Round<'_>) -> Result<T, Refusal>) -> std::io::Result<Result<T, Refusal>> {
     // A local project's lists (and a held prompt's outside any project)
     // never leave this machine: changed in `lists.json` alone, nothing kept
     // to send (projects D6).
@@ -748,8 +754,8 @@ pub fn update<T>(dir: &Path, now: jiff::Timestamp, shared: Option<&Shared>, proj
         return offline(dir, now, Some(project), change);
     }
     let personal = sh;
-    let scoped = super::project_share::scope_for(project);
-    let sh = scoped.as_ref().map_or(sh, |s| &*s.lists);
+    let scoped = scope(project);
+    let sh = scoped.as_deref().unwrap_or(sh);
     match rounds(dir, now, sh, project, &mut change)? {
         // The person's list of a name another reader holds stays theirs.
         Some(Err(Refusal::Invalid(why))) if scoped.is_some() && why == FOREIGN => match rounds(dir, now, personal, project, &mut change)? {
@@ -891,6 +897,14 @@ pub(crate) fn rounds<T>(dir: &Path, now: jiff::Timestamp, sh: &Shared, project: 
 /// store is not read, but for the holder's own daemon.
 pub fn judges(dir: &Path, decision: &str, here: impl Fn(&str) -> bool, hosted: impl Fn(&str) -> bool, now: jiff::Timestamp) -> bool {
     let Some(shared) = installed() else { return true };
+    judges_with(&shared, |p| super::project_share::scope_for(p).map(|s| s.lists.clone()), dir, decision, here, hosted, now)
+}
+
+/// `judges`, through the person's handle `shared` and the handle `scope`
+/// finds for the decision's project when it is shared: a list in a shared
+/// project's store is read there (projects D28), so only its holder's
+/// machine judges an answer to it, as for one in the person's own store.
+pub fn judges_with(shared: &Shared, scope: impl FnOnce(&str) -> Option<Arc<Shared>>, dir: &Path, decision: &str, here: impl Fn(&str) -> bool, hosted: impl Fn(&str) -> bool, now: jiff::Timestamp) -> bool {
     let Ok(local) = Store::read(dir, now) else { return true };
     let Some(d) = local.decision(decision) else { return true };
     let (project, key) = (d.project.clone(), d.list.clone());
@@ -902,14 +916,23 @@ pub fn judges(dir: &Path, decision: &str, here: impl Fn(&str) -> bool, hosted: i
     if here(&l.holder.session) {
         return true;
     }
-    let Ok(read) = shared.read(&project, now) else { return false };
-    // A list the store does not hold is this machine's own, not a copy.
-    let Some(held) = read.held.iter().find(|h| h.record.list.key == key) else { return true };
+    // The store that holds it: the person's, or its shared project's.
+    let scoped = scope(&project);
+    let mut found = None;
+    for sh in std::iter::once(shared).chain(scoped.as_deref()) {
+        let Ok(read) = sh.read(&project, now) else { return false };
+        if let Some(held) = read.held.iter().find(|h| h.record.list.key == key).cloned() {
+            found = Some((sh, read, held));
+            break;
+        }
+    }
+    // A list no store holds is this machine's own, not a copy.
+    let Some((shared, read, held)) = found else { return true };
     let holder = held.record.list.holder.session.clone();
     if here(&holder) {
         return true;
     }
-    let live = shared.ids.session(&holder).to_string();
+    let live = shared.session_ids().session(&holder).to_string();
     // Before heads, a list this device wrote last, its holder hosted
     // nowhere this daemon knows, is taken as its own too, as before the
     // store.

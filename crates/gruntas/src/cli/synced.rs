@@ -658,6 +658,15 @@ pub(super) fn install_store_lists(ctx: &Ctx) {
     }
 }
 
+/// How this process opens its person's shared projects when it sees a
+/// repository renamed, with the default flags, for a command that writes
+/// to none (`install_store_lists` not called): a shared project's rename
+/// is asked about, never taken as a personal one (D8).
+#[cfg(unix)]
+pub(crate) fn install_project_scopes() {
+    gruntas_harness::sync::project_share::install_for_renames(Box::new(|| super::host::own_ctx(&super::flags::Flags::default(), project_opener).map_err(|e| e.fix())));
+}
+
 /// What this process opens its person's shared projects with: its keys,
 /// its key's workspace, and its handle on the person's own lists.
 #[cfg(unix)]
