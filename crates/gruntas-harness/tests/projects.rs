@@ -387,35 +387,361 @@ mod pj02 {
 }
 
 /// PJ03 — Name, alias and rename projects.
+#[cfg(unix)]
 mod pj03 {
+    use gruntas_api::state::Kind as WireKind;
+    use gruntas_api::sync::ListPost;
+    use gruntas_api::Client;
+    use gruntas_client::device_chain::{Chain, Change, Kind as DeviceKind, Subject};
+    use gruntas_client::e2e::{hex, DeviceKey, DeviceSigner, SigningKey};
+    use gruntas_client::host_command::ListsQuery;
+    use gruntas_client::project::catalog::{self, Catalog, Known};
+    use gruntas_client::project::{Resolution, Resolver};
+    use gruntas_client::protocol::Activity;
+    use gruntas_client::user_key::{UserKey, UserKeys};
+    use gruntas_harness::daemon::lists::{take, Asker, Caller};
+    use gruntas_harness::sync::projects;
+    use gruntas_harness::sync::shared_lists::{self, Keys, Shared};
+    use std::collections::HashSet;
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::sync::Arc;
+
+    const T0: u64 = 1_790_000_000;
+    const SESSION: &str = "0190f3c2-0000-7000-8000-0000000000a1";
+
+    /// A scratch directory: a home of its own (its `.ssh/config`), the
+    /// fixture repositories, and each machine's daemon directory.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Scratch {
+            let root = std::env::temp_dir().join(format!("gruntas-pj03-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("home/.ssh")).unwrap();
+            std::fs::write(root.join("home/.ssh/config"), "Host github-work\n  HostName github.com\n").unwrap();
+            Scratch(root.canonicalize().unwrap())
+        }
+
+        fn home(&self) -> PathBuf {
+            self.0.join("home")
+        }
+
+        fn resolver(&self) -> Resolver {
+            Resolver { home: Some(self.home()), ..Resolver::default() }
+        }
+
+        fn git(&self, dir: &Path, args: &[&str]) {
+            std::fs::create_dir_all(dir).unwrap();
+            let out = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main"]).args(args).current_dir(dir).env("HOME", self.home()).env("GIT_CONFIG_NOSYSTEM", "1").env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        }
+
+        /// A repository at `at` whose origin is `url`.
+        fn repo(&self, at: &str, url: &str) -> PathBuf {
+            let dir = self.0.join(at);
+            self.git(&dir, &["init", "-q"]);
+            self.git(&dir, &["remote", "add", "origin", url]);
+            dir
+        }
+
+        /// A machine's daemon directory.
+        fn daemon(&self, name: &str) -> PathBuf {
+            let d = self.0.join("daemon").join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            d
+        }
+
+        fn resolve(&self, dir: &Path) -> Resolution {
+            self.resolver().resolve(dir).0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// One of the person's machines on the stand-in.
+    struct Machine {
+        device: DeviceKey,
+        signing: [u8; 32],
+        key: String,
+    }
+
+    impl Machine {
+        fn new(name: &str) -> Machine {
+            Machine { device: DeviceKey::generate(), signing: *SigningKey::generate().secret_bytes(), key: format!("krowk_sk_pj03#{name}") }
+        }
+        fn signing(&self) -> SigningKey {
+            SigningKey::from_secret(&self.signing).unwrap()
+        }
+        fn subject(&self, name: &str) -> Subject {
+            Subject { kind: DeviceKind::Device, name: name.into(), os: "linux".into(), device: self.device.public(), signing: self.signing().public() }
+        }
+        fn client(&self, url: &str) -> Client {
+            Client::new(url, &self.key).signed_by(DeviceSigner::new(self.device.id(), self.signing()).shared())
+        }
+    }
+
+    /// The person: the desk and the laptop, both on their device list, and
+    /// the stand-in keeping every write to misbehave with.
+    struct Person {
+        _registry: gruntas_devregistry::Running,
+        url: String,
+        desk: Machine,
+        laptop: Machine,
+        chain: Chain,
+        user: UserKey,
+    }
+
+    fn person() -> Person {
+        let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+        let url = format!("{}/v1", registry.url());
+        let (desk, laptop) = (Machine::new("desk"), Machine::new("laptop"));
+        let (chain, start) = Chain::start(desk.subject("desk"), &desk.signing(), None, T0).unwrap();
+        let entries = |b: &[gruntas_client::device_chain::SignedEntry]| b.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect();
+        let init = ListPost { entries: entries(&start.entries), links: Vec::new(), wraps: vec![(desk.device.id().to_string(), hex(&start.newest.wrap_to(&desk.device.public()).unwrap()))], start_over: false };
+        desk.client(&url).init_device_list(&init).unwrap();
+        let (chain, added) = chain.batch(&start.newest, vec![Change::Add(laptop.subject("laptop"))], desk.device.id(), &desk.signing(), T0 + 1).unwrap();
+        let wraps = vec![(laptop.device.id().to_string(), hex(&added.newest.wrap_to(&laptop.device.public()).unwrap()))];
+        desk.client(&url).append_device_list(&ListPost { entries: entries(&added.entries), links: Vec::new(), wraps, start_over: false }).unwrap();
+        laptop.client(&url).claim_key_device().unwrap();
+        let p = Person { _registry: registry, url, desk, laptop, chain, user: added.newest };
+        p.hostile("record");
+        p
+    }
+
+    impl Person {
+        fn shared(&self, m: &Machine) -> Shared {
+            Shared::connect(Keys { api: Arc::new(m.client(&self.url)), device: m.device.id(), signing: m.signing(), keys: UserKeys::new(self.user.clone(), []).unwrap(), chain: self.chain.clone() }).unwrap()
+        }
+
+        /// The stand-in told to misbehave (`POST /_state_store/hostile`).
+        fn hostile(&self, act: &str) {
+            let addr = self.url.trim_start_matches("http://").trim_end_matches("/v1");
+            let mut conn = std::net::TcpStream::connect(addr).unwrap();
+            write!(conn, "POST /_state_store/hostile?act={act} HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            let mut answer = String::new();
+            conn.read_to_string(&mut answer).unwrap();
+            assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        }
+    }
+
+    /// A list `key` written by the session on the machine whose daemon
+    /// directory is `dir`, its repository's project `project`: the project
+    /// it was filed under.
+    fn list(dir: &Path, shared: Option<&Shared>, project: &str, key: &str) -> String {
+        let a = Activity::List { session_id: SESSION.into(), key: key.into(), title: "Work".into(), reference: None, tasks: Vec::new(), state: None, pr: None };
+        let who = Asker { caller: Caller { session: SESSION.into(), ..Caller::default() }, project: project.into(), adopts: None, here: HashSet::from([SESSION.to_string()]), hosted: HashSet::from([SESSION.to_string()]) };
+        take(dir, &a, &who, shared, jiff::Timestamp::now()).unwrap().0.project
+    }
+
+    fn key(r: &Resolution) -> String {
+        r.key().unwrap()
+    }
+
+    /// Every D10 step, each answer or error line as it is shown (the
+    /// golden lines): the resolver for `.`, an alias, an origin (current,
+    /// former, an old spelling, a URL through the ssh config), `local:`,
+    /// trailing path segments, and both error lines.
     #[test]
-    #[ignore = "pending PJ03: Name, alias and rename projects"]
     fn pj03_every_d10_step_has_a_golden_test_including_both_error_lines() {
-        unimplemented!("PJ03");
+        let s = Scratch::new("d10");
+        let dir = s.daemon("desk");
+        let recorded = |alias: &str, origins: &[&str]| Known { id: None, id_origin: origins[0].into(), origin: origins[0].into(), origins: origins.iter().map(|o| o.to_string()).collect(), alias: alias.into(), name: alias.into(), recorded: true };
+        let records = vec![
+            recorded("gruntas", &["github.com/trip1/gruntas", "github-work/trip1/gruntas"]),
+            Known { origin: "github.com/trip1/web".into(), origins: vec!["github.com/trip1/web".into(), "github.com/trip1/website".into()], ..recorded("web", &["github.com/trip1/website"]) },
+            recorded("acme-api", &["github.com/acme/api"]),
+            recorded("payments-api", &["gitlab.com/acme/payments/api"]),
+            recorded("scratch", &["local:0123abcd"]),
+        ];
+        let c = Catalog::new(records, ["github.com/trip1/gruntas-cloud".to_string()]);
+        let named = |arg: &str| -> String {
+            match c.name(arg, s.resolver().canonical_name(arg).as_deref()) {
+                Ok(k) => k.shown(),
+                Err(line) => line,
+            }
+        };
+        // (1) `.` or a path: the resolver's answer for the directory.
+        let repo = s.repo("cloud", "git@github-work:Trip1/gruntas-cloud.git");
+        assert!(catalog::is_path(".") && catalog::is_path("./x") && catalog::is_path("/x") && catalog::is_path("~/x") && !catalog::is_path("gruntas"));
+        let here = projects::reconcile(&dir, None, s.resolve(&repo));
+        assert_eq!(c.of(&key(&here)).unwrap().shown(), "gruntas-cloud (github.com/trip1/gruntas-cloud)");
+        for (arg, line) in [
+            // (2) an alias, case-insensitively.
+            ("Gruntas", "gruntas (github.com/trip1/gruntas)"),
+            // (3) an origin: current, as any URL of it; former; an old
+            // spelling; through the ssh config's host alias.
+            ("https://github.com/Trip1/Gruntas.git", "gruntas (github.com/trip1/gruntas)"),
+            ("github.com/trip1/website", "web (github.com/trip1/web)"),
+            ("github-work/trip1/gruntas", "gruntas (github.com/trip1/gruntas)"),
+            ("git@github-work:trip1/web.git", "web (github.com/trip1/web)"),
+            // (4) local:<alias>.
+            ("local:scratch", "scratch (local · this machine only)"),
+            // (5) whole trailing path segments; several are an error.
+            ("trip1/gruntas-cloud", "gruntas-cloud (github.com/trip1/gruntas-cloud)"),
+            ("TRIP1/WEBSITE", "web (github.com/trip1/web)"),
+            ("api", "\"api\" matches two projects: acme-api (github.com/acme/api), payments-api (gitlab.com/acme/payments/api) — name one"),
+            // (6) otherwise an error naming close matches, never a pick by
+            // prefix or substring.
+            ("grunt", "No project \"grunt\". Did you mean: gruntas (github.com/trip1/gruntas), gruntas-cloud (github.com/trip1/gruntas-cloud)? All: gruntas projects"),
+            ("trip1/grunt", "No project \"trip1/grunt\". Did you mean: gruntas (github.com/trip1/gruntas), gruntas-cloud (github.com/trip1/gruntas-cloud)? All: gruntas projects"),
+            ("zzz", "No project \"zzz\". All: gruntas projects"),
+        ] {
+            assert_eq!(named(arg), line, "{arg}");
+        }
+        // Not a repo, or unresolved: the refusal with its fix.
+        let outside = s.0.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        assert_eq!(s.resolve(&outside).refusal().as_deref(), Some("Not in a git repository: run this in one, or name a project"));
     }
 
+    /// D11: the second repository named `app` takes `<parent>-app`, kept in
+    /// its record so the first holder is never renamed; an explicit alias
+    /// another holds is refused naming the holder.
     #[test]
-    #[ignore = "pending PJ03: Name, alias and rename projects"]
     fn pj03_two_repos_named_app_get_app_and_parent_app_and_an_explicit_colliding_alias_is_refused_naming_the_holder() {
-        unimplemented!("PJ03");
+        let s = Scratch::new("app");
+        let dir = s.daemon("desk");
+        let first = s.repo("acme/app", "https://github.com/acme/app");
+        let second = s.repo("trip1/app", "git@github.com:trip1/app.git");
+        let a = projects::reconcile(&dir, None, s.resolve(&first));
+        assert_eq!(list(&dir, None, &key(&a), "work"), "github.com/acme/app");
+        let Resolution::Project(b) = projects::reconcile(&dir, None, s.resolve(&second)) else { panic!("a project") };
+        let Resolution::Project(a) = projects::reconcile(&dir, None, s.resolve(&first)) else { panic!("a project") };
+        assert_eq!((a.alias.as_str(), b.alias.as_str()), ("app", "trip1-app"));
+        let kept = projects::kept(&dir);
+        assert!(kept.iter().any(|k| k.record.alias == "trip1-app") && kept.iter().all(|k| k.record.alias != "app"), "the fallback is recorded, the first holder needs none: {kept:?}");
+        let catalog = projects::catalog(&dir, None, &s.resolver(), Vec::new());
+        let second_one = catalog.of(&b.origin).unwrap().clone();
+        let refused = projects::set_alias(&dir, None, &second_one, &catalog, &catalog::alias_typed("App").unwrap()).unwrap_err();
+        assert_eq!(refused, "The alias app is taken by app (github.com/acme/app) — pick another: gruntas project alias <name>");
+        // A free one is taken, and kept.
+        projects::set_alias(&dir, None, &second_one, &catalog, "app2").unwrap();
+        assert_eq!(projects::catalog(&dir, None, &s.resolver(), Vec::new()).name("app2", None).unwrap().origin, "github.com/trip1/app");
+        assert!(catalog::alias_typed("local").is_err() && catalog::alias_typed("a b").is_err());
     }
 
+    /// D7, D8: a personal repository's origin changes: its record joins the
+    /// new origin (the old one former), its lists stay where they are filed
+    /// and its rules with them, the next CLI output says so once; a second
+    /// machine on the old URL still resolves to the same project, and its
+    /// doctor prints the set-url line.
     #[test]
-    #[ignore = "pending PJ03: Name, alias and rename projects"]
     fn pj03_a_personal_rename_keeps_lists_and_rules_shows_the_notice_once_and_a_second_machine_on_the_old_url_resolves_with_doctor_printing_set_url() {
-        unimplemented!("PJ03");
+        let s = Scratch::new("rename");
+        let p = person();
+        let (desk, laptop) = (p.shared(&p.desk), p.shared(&p.laptop));
+        let (desk_dir, laptop_dir) = (s.daemon("desk"), s.daemon("laptop"));
+        let repo = s.repo("gruntas", "https://github.com/trip1/gruntas");
+        let before = projects::reconcile(&desk_dir, Some(&desk), s.resolve(&repo));
+        assert_eq!(list(&desk_dir, Some(&desk), &key(&before), "work"), "github.com/trip1/gruntas");
+        assert!(projects::kept(&desk_dir).is_empty(), "nothing to record yet: no record written");
+        let id = desk.list("github.com/trip1/gruntas", "work").unwrap().unwrap().id;
+
+        s.git(&repo, &["remote", "set-url", "origin", "https://github.com/gruntas/gruntas"]);
+        let Resolution::Project(after) = projects::reconcile(&desk_dir, Some(&desk), s.resolve(&repo)) else { panic!("a project") };
+        assert_eq!((after.origin.as_str(), after.id_origin.as_str(), after.alias.as_str()), ("github.com/gruntas/gruntas", "github.com/trip1/gruntas", "gruntas"));
+        assert_eq!(projects::take_notices(&desk_dir), ["gruntas now follows github.com/gruntas/gruntas (was github.com/trip1/gruntas). Lists and rules stay with it."]);
+        assert!(projects::take_notices(&desk_dir).is_empty(), "said once");
+        projects::reconcile(&desk_dir, Some(&desk), s.resolve(&repo));
+        assert!(projects::take_notices(&desk_dir).is_empty(), "and never again");
+
+        // Its list stays filed where it was, with its id; a new one goes under
+        // the new origin; the rules learned under the old origin are its.
+        assert_eq!(list(&desk_dir, Some(&desk), &after.origin, "work"), "github.com/trip1/gruntas");
+        assert_eq!(desk.list("github.com/trip1/gruntas", "work").unwrap().unwrap().id, id);
+        assert_eq!(list(&desk_dir, Some(&desk), &after.origin, "next"), "github.com/gruntas/gruntas");
+        assert!(projects::same_project(&desk_dir, "github.com/trip1/gruntas", "github.com/gruntas/gruntas"));
+        let q = |k: &Known| ListsQuery { project: Some(k.origin.clone()), also: k.also(), ..ListsQuery::default() };
+        let shown = |sh: &Shared, k: &Known| shared_lists::page(sh, &q(k), jiff::Timestamp::now(), None).unwrap().unwrap().lists.into_iter().map(|l| l.key).collect::<Vec<_>>();
+
+        // The laptop, still on the old URL: the same project, both lists.
+        let old = s.repo("laptop/gruntas", "git@github.com:trip1/gruntas.git");
+        let Resolution::Project(there) = projects::reconcile(&laptop_dir, Some(&laptop), s.resolve(&old)) else { panic!("a project") };
+        assert_eq!((there.origin.as_str(), there.id_origin.as_str(), there.alias.as_str()), ("github.com/trip1/gruntas", "github.com/trip1/gruntas", "gruntas"));
+        let catalog = projects::catalog(&laptop_dir, Some(&laptop), &s.resolver(), Vec::new());
+        let k = catalog.name("gruntas", None).unwrap().clone();
+        assert_eq!((k.origin.as_str(), k.id.clone()), ("github.com/gruntas/gruntas", Some(hex(&laptop.ids().canonical_project("github.com/trip1/gruntas").0))));
+        assert_eq!(catalog.of("github.com/trip1/gruntas"), Some(&k));
+        let mut keys = shown(&laptop, &k);
+        keys.sort();
+        assert_eq!(keys, ["next", "work"]);
+        assert!(projects::take_notices(&laptop_dir).is_empty(), "a machine that renamed nothing says nothing");
+        let (said, fix) = projects::moved(&laptop_dir, Some(&laptop), &old).expect("doctor names the move");
+        assert!(said.contains("github.com/trip1/gruntas") && said.contains("github.com/gruntas/gruntas"), "{said}");
+        assert_eq!(fix, "git remote set-url origin git@github.com:gruntas/gruntas.git");
+        assert_eq!(projects::moved(&desk_dir, Some(&desk), &repo), None, "the renamed clone is current");
     }
 
+    /// D7: a list filed before this build under an ssh alias host's
+    /// spelling shows under the project, its record mapping the spelling,
+    /// and keeps its id.
     #[test]
-    #[ignore = "pending PJ03: Name, alias and rename projects"]
     fn pj03_a_list_filed_under_github_work_trip1_gruntas_before_this_build_shows_under_gruntas_and_keeps_its_id() {
-        unimplemented!("PJ03");
+        let s = Scratch::new("spelling");
+        let p = person();
+        let (desk, laptop) = (p.shared(&p.desk), p.shared(&p.laptop));
+        let (desk_dir, laptop_dir) = (s.daemon("desk"), s.daemon("laptop"));
+        // Before this build: filed under the origin as it was normalised then.
+        assert_eq!(list(&desk_dir, Some(&desk), "github-work/trip1/gruntas", "old-work"), "github-work/trip1/gruntas");
+        let id = desk.list("github-work/trip1/gruntas", "old-work").unwrap().unwrap().id;
+        assert_eq!(id, desk.ids().list(&desk.ids().canonical_project("github-work/trip1/gruntas"), "old-work"));
+
+        // This build, the repository resolving to the canonical origin.
+        let repo = s.repo("gruntas", "git@github-work:trip1/gruntas.git");
+        let here = projects::reconcile(&laptop_dir, Some(&laptop), s.resolve(&repo));
+        assert_eq!(key(&here), "github.com/trip1/gruntas");
+        let catalog = projects::catalog(&laptop_dir, Some(&laptop), &s.resolver(), Vec::new());
+        let k = catalog.name("gruntas", None).unwrap().clone();
+        assert_eq!(k.origins, ["github.com/trip1/gruntas", "github-work/trip1/gruntas"]);
+        let q = ListsQuery { project: Some(k.origin.clone()), also: k.also(), ..ListsQuery::default() };
+        let page = shared_lists::page(&laptop, &q, jiff::Timestamp::now(), None).unwrap().unwrap();
+        assert_eq!(page.lists.iter().map(|l| l.key.as_str()).collect::<Vec<_>>(), ["old-work"], "shows under gruntas");
+        // The record is in the store: the desk, which never resolved it, reads it.
+        let desk_view = projects::catalog(&desk_dir, Some(&desk), &Resolver::default(), Vec::new());
+        assert_eq!(desk_view.name("gruntas", None).unwrap().origins, k.origins);
+        // The list keeps its id, and the session writing it writes it there.
+        assert_eq!(list(&laptop_dir, Some(&laptop), &key(&here), "old-work"), "github-work/trip1/gruntas");
+        assert_eq!(laptop.list("github-work/trip1/gruntas", "old-work").unwrap().unwrap().id, id);
+        assert!(laptop.list("github.com/trip1/gruntas", "old-work").unwrap().is_none(), "never re-keyed");
     }
 
+    /// D9, central store D23: the stand-in serves the Project record as it
+    /// was before a rename; every reader that saw the rename refuses it,
+    /// keeps the renamed record and never writes over the rolled-back one.
     #[test]
-    #[ignore = "pending PJ03: Name, alias and rename projects"]
     fn pj03_a_rolled_back_project_record_on_the_stand_in_is_refused_and_never_un_renames() {
-        unimplemented!("PJ03");
+        let s = Scratch::new("rollback");
+        let p = person();
+        let (desk, laptop) = (p.shared(&p.desk), p.shared(&p.laptop));
+        let (desk_dir, laptop_dir) = (s.daemon("desk"), s.daemon("laptop"));
+        let repo = s.repo("gruntas", "https://github.com/trip1/gruntas");
+        let base = projects::catalog(&desk_dir, Some(&desk), &s.resolver(), vec!["github.com/trip1/gruntas".into()]).of("github.com/trip1/gruntas").unwrap().clone();
+        projects::change(&desk_dir, Some(&desk), &base, |r| r.name = "Gruntas".into()).unwrap();
+        projects::reconcile(&desk_dir, Some(&desk), s.resolve(&repo));
+        s.git(&repo, &["remote", "set-url", "origin", "https://github.com/gruntas/gruntas"]);
+        projects::reconcile(&desk_dir, Some(&desk), s.resolve(&repo));
+        let follows = |dir: &Path, sh: &Shared| projects::catalog(dir, Some(sh), &s.resolver(), Vec::new()).name("gruntas", None).map(|k| k.origin.clone());
+        assert_eq!(follows(&laptop_dir, &laptop).unwrap(), "github.com/gruntas/gruntas", "the laptop read the rename");
+
+        // The stand-in serves version 1 again: the project un-renamed.
+        let id = laptop.ids().project_record(&laptop.ids().canonical_project("github.com/trip1/gruntas")).to_string();
+        p.hostile(&format!("serve&id={id}&index=0"));
+        assert_eq!(follows(&laptop_dir, &laptop).unwrap(), "github.com/gruntas/gruntas", "refused: the rename stands");
+        assert!(projects::kept(&laptop_dir)[0].refused.as_deref().is_some_and(|w| w.contains("rollback") || w.contains("version 1")), "{:?}", projects::kept(&laptop_dir));
+        // In another process too: the pin is kept with the record.
+        let fresh = p.shared(&p.laptop);
+        assert_eq!(follows(&laptop_dir, &fresh).unwrap(), "github.com/gruntas/gruntas");
+        let k = projects::catalog(&laptop_dir, Some(&fresh), &s.resolver(), Vec::new()).name("gruntas", None).unwrap().clone();
+        let e = projects::change(&laptop_dir, Some(&fresh), &k, |r| r.name = "Other".into()).unwrap_err();
+        assert!(e.contains("not written over"), "{e}");
+        let _ = WireKind::Project;
     }
 }
 

@@ -584,6 +584,13 @@
             "string",
             "null"
           ]
+        },
+        "also": {
+          "description": "The project's other origins, when it has some (projects D7): the\nformer ones and old spellings its older lists are filed under,\nwhich are its lists too. A machine of before them reads `project`\nalone.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     },

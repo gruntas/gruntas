@@ -306,7 +306,7 @@ pub fn map_spellings(dir: &Path, shared: Option<&Shared>, resolver: &Resolver, k
             if r.origins().any(|o| o == spelling) {
                 return;
             }
-            let i = r.repos.iter().position(|repo| repo.origins.iter().any(|o| *o == canonical)).unwrap_or(0);
+            let i = r.repos.iter().position(|repo| repo.origins.contains(&canonical)).unwrap_or(0);
             r.repos[i].origins.push(spelling.clone());
         }) {
             eprintln!("gruntas: the lists filed under {key} could not be mapped to {canonical}'s project: {why}");
@@ -440,4 +440,14 @@ pub fn moved(dir: &Path, shared: Option<&Shared>, repo: &Path) -> Option<(String
     let (_, url) = project::remote_url(repo)?;
     let line = gruntas_client::project::catalog::set_url_line(&p.remote, &url, &now);
     Some((format!("This repo's remote names {}, a former origin of project {}, which follows {now} now", p.origin, k.record.alias), line))
+}
+
+/// `alias` set on `known`'s project (D11), as typed already held to the
+/// alias's rules (`catalog::alias_typed`): refused when another project
+/// in `catalog` holds it, naming the holder.
+pub fn set_alias(dir: &Path, shared: Option<&Shared>, known: &Known, catalog: &Catalog, alias: &str) -> Result<ProjectRecord, String> {
+    if let Some(holder) = catalog.holder(alias).filter(|h| h.id_origin != known.id_origin && !h.origins.iter().any(|o| known.holds(o))) {
+        return Err(format!("The alias {alias} is taken by {} — pick another: gruntas project alias <name>", holder.shown()));
+    }
+    change(dir, shared, known, |r| r.alias = alias.to_string())
 }

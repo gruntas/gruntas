@@ -169,7 +169,7 @@ impl Catalog {
                 }
             }
         }
-        let close = self.close(&lower);
+        let close = self.close(lower.trim_matches('/').rsplit('/').next().unwrap_or(&lower));
         let typed = crate::lists::clean(typed);
         Err(match close.as_slice() {
             [] => format!("No project \"{typed}\". All: gruntas projects"),

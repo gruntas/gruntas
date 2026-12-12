@@ -141,10 +141,7 @@ pub(super) fn alias(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     };
     let alias = catalog::alias_typed(typed).map_err(|why| fail("bad_alias", why))?;
     let (dir, shared, known, catalog) = this_one(ctx)?;
-    if let Some(holder) = catalog.holder(&alias).filter(|h| h.id_origin != known.id_origin && !h.origins.iter().any(|o| known.holds(o))) {
-        return Err(fail("alias_taken", format!("The alias {alias} is taken by {} — pick another: gruntas project alias <name>", holder.shown())));
-    }
-    let record = projects::change(&dir, shared.as_ref(), &known, |r| r.alias.clone_from(&alias)).map_err(|why| fail("not_recorded", why))?;
+    let record = projects::set_alias(&dir, shared.as_ref(), &known, &catalog, &alias).map_err(|why| fail(if why.starts_with("The alias") { "alias_taken" } else { "not_recorded" }, why))?;
     say_notices(ctx);
     shown(ctx, &known, &record, format!("This project is {} now: {}", record.alias, known.origin))
 }

@@ -1356,7 +1356,7 @@ fn list_activity(state: &Shared, id: u64, cmd_id: u64, activity: Activity) {
             // teammate's task's repository.
             let reconciles = super::tasks::activity_session(&activity).and_then(|session| s.registry.get(session)).filter(|r| r.cwd.as_deref().is_none_or(|c| !crate::worktree::in_apart(Path::new(c)))).map(super::registry::project_of);
             drop(s);
-            tokio::task::spawn_local(list_change(state.clone(), id, cmd_id, dir, activity, who, reconciles, held));
+            tokio::task::spawn_local(list_change(state.clone(), id, cmd_id, dir, (activity, reconciles), who, held));
         }
         Err(r) => {
             let error = Some(error_info(&EngineError::new(r.code(), r.to_string())));
@@ -1368,7 +1368,7 @@ fn list_activity(state: &Shared, id: u64, cmd_id: u64, activity: Activity) {
 /// A session's list change (`Activity::List` or `ListTask`) by `who`, made
 /// off the daemon's thread (`lists::take`: it may read and write the
 /// store), answered on `client`.
-async fn list_change(state: Shared, client: u64, cmd_id: u64, dir: PathBuf, activity: Activity, who: super::lists::Asker, reconciles: Option<gruntas_client::project::Resolution>, (pending, settled): (Rc<std::cell::Cell<u32>>, Rc<Notify>)) {
+async fn list_change(state: Shared, client: u64, cmd_id: u64, dir: PathBuf, (activity, reconciles): (Activity, Option<gruntas_client::project::Resolution>), who: super::lists::Asker, (pending, settled): (Rc<std::cell::Cell<u32>>, Rc<Notify>)) {
     let done = tokio::task::spawn_blocking(move || {
         let shared = crate::sync::shared_lists::installed();
         if let Some(r) = reconciles {
