@@ -333,13 +333,15 @@ enum Act {
     Foreign,
 }
 
-/// What a home needs: the plugin added when missing, updated when it is not
-/// `latest` (or, without one, not this gruntas's), else nothing.
+/// What a home needs: the plugin added when missing, updated when it is
+/// older than `latest` (or, without one, than this gruntas's), else nothing:
+/// one the agent already moved past it is left as it is.
 fn act(row: &Row, latest: Option<&str>) -> Act {
-    match row.plugin {
-        PluginState::Missing => Act::Install,
-        PluginState::Foreign => Act::Foreign,
-        _ if latest.map_or(row.plugin == PluginState::Outdated, |v| row.version.as_deref() != Some(v)) => Act::Update,
+    let target = latest.map_or_else(|| row.agent.ours(), str::to_string);
+    match (row.plugin, row.version.as_deref()) {
+        (PluginState::Missing, _) => Act::Install,
+        (PluginState::Foreign, _) => Act::Foreign,
+        (_, Some(v)) if super::upgrade::version_less(v, &target) => Act::Update,
         _ => Act::Current,
     }
 }
@@ -732,6 +734,9 @@ esac
         assert!(lines.iter().all(|l| l.ends_with("plugin updated")), "{lines:?}");
         assert!(log.contains("claude-own plugin marketplace update gruntas") && log.contains("claude-own plugin update gruntas@gruntas"), "{log}");
         let (lines, asked, _) = offered(&dir, &THREE[..2], Some("2026.2.0"), Some(true));
+        assert!(asked.is_empty() && lines.iter().all(|l| l.ends_with("already current")), "{lines:?}");
+        // A plugin the agent already moved past the release is left as it is.
+        let (lines, asked, _) = offered(&dir, &THREE[..2], Some("2026.1.9"), Some(true));
         assert!(asked.is_empty() && lines.iter().all(|l| l.ends_with("already current")), "{lines:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
