@@ -147,6 +147,10 @@ pub struct Binaries {
     /// The plugin bundles' archive, when the release carries one (R-AUP-16).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugins: Option<Kept>,
+    /// The release's signed marker says it fixes a security issue (D3): a
+    /// staged one restarts the daemon at its first idle moment.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub security: bool,
     /// What a newer gruntas wrote here that this one does not know.
     #[serde(flatten)]
     pub rest: Map<String, Value>,
@@ -206,6 +210,10 @@ pub struct Halt {
     pub reason: String,
     /// RFC 3339.
     pub at: String,
+    /// The release that set it, for blocked: only a newer one is tried
+    /// again (R-AUP-7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
     /// What a newer gruntas wrote here that this one does not know.
     #[serde(flatten)]
     pub rest: Map<String, Value>,
