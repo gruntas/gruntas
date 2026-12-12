@@ -1184,6 +1184,13 @@
                 "null"
               ]
             },
+            "dir": {
+              "description": "The directory the call worked in: the file it named's, else the\nsession's working directory then. A repository other than the\nsession's own is a sign the two belong together (the projects\nspec's D15).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "type": {
               "type": "string",
               "const": "toolEnd"

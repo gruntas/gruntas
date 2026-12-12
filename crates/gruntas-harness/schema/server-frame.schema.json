@@ -3022,6 +3022,17 @@
             }
           ]
         },
+        "package": {
+          "description": "The monorepo workspace member the session's directory is in (the\nprojects spec's D16): a label only, never the project's identity.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Field2"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "dirty": {
           "anyOf": [
             {

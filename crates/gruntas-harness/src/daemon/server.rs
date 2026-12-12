@@ -322,6 +322,9 @@ pub(super) struct State {
     /// Telegram spec, D12): withdrawn at their next activity, which says
     /// the prompt was answered in the session's own dialog.
     holding: std::collections::HashSet<String>,
+    /// The directories and pull requests each session was seen touch,
+    /// looked at once each for a sibling repository (projects D15).
+    signed: HashMap<String, HashSet<String>>,
 }
 
 /// How often the daemon looks for harnesses gone, git context due and
@@ -511,6 +514,7 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<Option<Handover>, 
         moving: HashMap::new(),
         handed: HashMap::new(),
         holding: std::collections::HashSet::new(),
+        signed: HashMap::new(),
         working: 0,
         started: Instant::now(),
         opts,
@@ -1752,7 +1756,7 @@ impl State {
             };
         }
         let (session, prompt) = match a {
-            Activity::ToolEnd { session_id, prompt: Some(p) } | Activity::HeavyEnd { session_id, prompt: Some(p), .. } => (session_id, Some(p.as_str())),
+            Activity::ToolEnd { session_id, prompt: Some(p), .. } | Activity::HeavyEnd { session_id, prompt: Some(p), .. } => (session_id, Some(p.as_str())),
             Activity::TurnEnd { session_id } | Activity::Deregister { session_id } => (session_id, None),
             _ => return None,
         };
@@ -1836,6 +1840,7 @@ impl State {
                 }
             });
         }
+        self.sign(a);
         let applied = self.registry.apply(a);
         let now = super::tasks::now();
         if self.tasks.apply(a, &now) {
@@ -1864,6 +1869,35 @@ impl State {
             self.registry_changed();
         }
         self.stop_finished();
+    }
+
+    /// A session's sign that a second repository is its project's sibling
+    /// (projects D15): a tool call's directory outside its own, or a pull
+    /// request it reported. Each looked at once a session, off the thread.
+    fn sign(&mut self, a: &Activity) {
+        /// The most a session's signs are looked at: past it, no more.
+        const MOST_SIGNS: usize = 256;
+        let (session, touched, pr) = match a {
+            Activity::ToolEnd { session_id, dir: Some(d), .. } => (session_id, Some(d.clone()), None),
+            Activity::Report { session_id, report, .. } if report.pr.is_some() => (session_id, None, report.pr.clone()),
+            Activity::Deregister { session_id } => {
+                self.signed.remove(session_id);
+                return;
+            }
+            _ => return,
+        };
+        let Some(home) = self.registry.get(session).and_then(|r| r.cwd.clone()).filter(|h| Path::new(h).is_absolute()) else { return };
+        // Under its own directory: its own repository.
+        if touched.as_deref().is_some_and(|d| !Path::new(d).is_absolute() || Path::new(d).starts_with(&home)) {
+            return;
+        }
+        let seen = self.signed.entry(session.clone()).or_default();
+        let key = touched.clone().or_else(|| pr.clone()).unwrap_or_default();
+        if seen.len() >= MOST_SIGNS || !seen.insert(key) {
+            return;
+        }
+        let Some(dir) = self.opts.socket.parent().map(Path::to_path_buf) else { return };
+        tokio::task::spawn_blocking(move || crate::sync::suggestions::sign(&dir, &home, touched.as_deref(), pr.as_deref(), jiff::Timestamp::now()));
     }
 
     /// The launched background sessions that are done stopped, off the

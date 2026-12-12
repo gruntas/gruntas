@@ -1696,6 +1696,12 @@ pub enum Activity {
         /// As `HeavyEnd`'s.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prompt: Option<String>,
+        /// The directory the call worked in: the file it named's, else the
+        /// session's working directory then. A repository other than the
+        /// session's own is a sign the two belong together (the projects
+        /// spec's D15).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dir: Option<String>,
     },
     /// The session's agent reported its status (`gruntas_report`, D2):
     /// answered with the session's Task as it now stands, or

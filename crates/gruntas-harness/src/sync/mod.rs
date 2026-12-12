@@ -43,6 +43,7 @@ pub mod remote;
 pub mod rings;
 pub mod rules;
 pub mod shared_lists;
+pub mod suggestions;
 pub mod sharing;
 pub mod status_store;
 pub mod store;

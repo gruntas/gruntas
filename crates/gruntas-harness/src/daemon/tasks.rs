@@ -863,7 +863,7 @@ mod tests {
         turn_end(&mut t, mid_turn, false);
         // The reminded turn's next end is its end, after more work and
         // reminded again or not.
-        t.apply(&Activity::ToolEnd { session_id: reminded.into(), prompt: None }, T2);
+        t.apply(&Activity::ToolEnd { session_id: reminded.into(), prompt: None, dir: None }, T2);
         turn_end(&mut t, reminded, true);
         let stopped: Vec<String> = t.to_stop(|_| None).0.into_iter().map(|(id, _)| id).collect();
         assert_eq!(stopped, ["aaaa0002", "aaaa0003", "aaaa0005"]);
@@ -896,7 +896,7 @@ mod tests {
         turn_end(&mut t, "s", false);
         assert_eq!(state(&t, "s"), (TaskState::InputRequired, Some(Provenance::Agent)));
         // The person's next prompt starts a turn: its first activity.
-        assert!(t.apply(&Activity::ToolEnd { session_id: "s".into(), prompt: None }, T2));
+        assert!(t.apply(&Activity::ToolEnd { session_id: "s".into(), prompt: None, dir: None }, T2));
         assert_eq!(state(&t, "s"), (TaskState::Working, Some(Provenance::Harness)));
         assert_eq!(t.get("s").unwrap().status.timestamp, T2);
         // And it stays working through the turn's end, as an unreported session.
@@ -912,7 +912,7 @@ mod tests {
         t.apply(&report("s", TaskState::InputRequired), T0);
         t.capped("s", "at the cap", T0);
         turn_end(&mut t, "s", false);
-        t.apply(&Activity::ToolEnd { session_id: "s".into(), prompt: None }, T1);
+        t.apply(&Activity::ToolEnd { session_id: "s".into(), prompt: None, dir: None }, T1);
         assert_eq!(state(&t, "s"), (TaskState::InputRequired, Some(Provenance::Harness)));
     }
 
@@ -1059,7 +1059,7 @@ mod tests {
         assert_eq!((state(&t, id).0, t.get(id).unwrap().status.message.as_ref().unwrap().summary()), (TaskState::InputRequired, reason.clone()));
         // No activity clears it, and once its turn ends its background
         // session is stopped.
-        t.apply(&Activity::ToolEnd { session_id: id.into(), prompt: None }, T1);
+        t.apply(&Activity::ToolEnd { session_id: id.into(), prompt: None, dir: None }, T1);
         assert!(t.to_stop(|_| None).0.is_empty(), "mid-turn");
         turn_end(&mut t, id, false);
         assert_eq!(state(&t, id).0, TaskState::InputRequired);
