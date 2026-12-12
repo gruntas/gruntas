@@ -21,9 +21,18 @@
 //!   racing to make a generation never overwrite the one the list names.
 //! - `GET  /v1/workspaces/{ws}/workspace_keys` → `{"wraps": [{"generation",
 //!   "from", "sealed"}]}`: the caller's own, every generation.
+//! - `PUT  /v1/workspaces/{ws}/projects/{project}/keys/{generation}/{user}`
+//!   `{"wrap": {"from", "sealed"}}`: a shared project's key made again
+//!   after a reader was taken away (PJ10), wrapped to one reader's devices
+//!   by an admin's device `from` (`workspace_key::seal_rotation`): one wrap
+//!   per (project, generation, user, sender), as the workspace key's.
+//! - `GET  /v1/workspaces/{ws}/project_keys` → `{"wraps": [{"project",
+//!   "generation", "from", "sealed"}]}`: the caller's own, every project
+//!   and generation.
 //! - `POST /v1/workspaces/{ws}/share_requests` `{"request": {"from",
 //!   "sealed"}}` → `{"request": {"id"}}`: a member's request that an admin
-//!   share a project, sealed to the admins' devices.
+//!   share a project, or sign their leaving a restricted one (PJ10),
+//!   sealed to the admins' devices.
 //! - `GET  /v1/workspaces/{ws}/share_requests` → `{"requests": [{"id",
 //!   "user", "from", "sealed"}]}`, oldest first.
 //! - `DELETE /v1/workspaces/{ws}/share_requests/{id}`: answered.
@@ -74,6 +83,23 @@ struct Wraps {
     wraps: Vec<Wrap>,
 }
 
+/// A shared project's rotated key wrapped to this person.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ProjectWrap {
+    /// The project's id, hex.
+    pub project: String,
+    pub generation: u32,
+    pub from: String,
+    #[serde(deserialize_with = "hex_bytes")]
+    pub sealed: Vec<u8>,
+}
+
+#[derive(Deserialize)]
+struct ProjectWraps {
+    #[serde(default)]
+    wraps: Vec<ProjectWrap>,
+}
+
 /// A member's share request, as the registry holds it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Request {
@@ -122,6 +148,20 @@ impl Client {
     /// The workspace key's generations wrapped to this person.
     pub fn workspace_keys(&self, ws: &str) -> Result<Vec<Wrap>, Error> {
         Ok(self.get_as_device::<Wraps>(&path(ws, "workspace_keys"))?.wraps)
+    }
+
+    /// Puts generation `generation` of shared project `project`'s key
+    /// (hex), wrapped to `user`'s devices by `from`. Sent once.
+    pub fn put_project_key(&self, ws: &str, project: &str, generation: u32, user: &str, from: &str, sealed: &[u8]) -> Result<(), Error> {
+        let body = json!({ "wrap": { "from": from, "sealed": hex(sealed) } });
+        let p = path(ws, &format!("projects/{}/keys/{generation}/{}", slug_path(project), slug_path(user)));
+        let (_, _): (serde_json::Value, u16) = self.call_as_device("PUT", &p, Some(body), 1, None)?;
+        Ok(())
+    }
+
+    /// The shared projects' rotated keys wrapped to this person.
+    pub fn project_keys(&self, ws: &str) -> Result<Vec<ProjectWrap>, Error> {
+        Ok(self.get_as_device::<ProjectWraps>(&path(ws, "project_keys"))?.wraps)
     }
 
     /// Files a share request sealed to the admins' devices; its id. Sent

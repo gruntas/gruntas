@@ -91,15 +91,42 @@ pub struct Workspace {
     pub list: PeopleList,
     pub chains: Vec<Chain>,
     pub ring: Vec<WorkspaceKey>,
+    /// This person's device list root.
+    pub me: [u8; 32],
+    /// The shared projects' rotated keys wrapped to this person, each from
+    /// a machine of an admin on the list (PJ10).
+    pub rotations: Vec<Rotation>,
+}
+
+/// A shared project's key made again after a reader was taken away, as
+/// an admin's machine wrapped it to this person (PJ10, R-PRJ-25).
+#[derive(Clone)]
+pub struct Rotation {
+    pub project: [u8; 32],
+    /// The people-list seq it was made at.
+    pub since: u64,
+    key: workspace_key::RotatedKey,
 }
 
 /// A shared project as this device reads it: its keys opened.
 #[derive(Debug, Clone)]
 pub struct Project {
     pub id: [u8; 32],
+    /// Its keys: generation 1 from its share, and the newest rotation this
+    /// person was wrapped, if any, which seals.
     pub keys: ProjectKeys,
     pub tags: Vec<[u8; 32]>,
     pub restricted: Option<String>,
+    /// Whether this person reads it (`PeopleList::readers`): a person who
+    /// doesn't sees its name alone (D25).
+    pub reads: bool,
+    /// The people-list seq the key that seals was made at: its share's,
+    /// or its rotation's.
+    pub since: u64,
+    /// Whether that key is made late enough to write under: at or after
+    /// the last entry that took a reader away. Until an admin's machine
+    /// makes one, nothing here is written to the project.
+    pub current: bool,
 }
 
 impl Project {
@@ -125,13 +152,41 @@ pub fn chains(me: &Me, list: &PeopleList) -> Vec<Chain> {
 /// The workspace key's generations wrapped to this device, held to the
 /// list: the current generation's wrap from a machine of an admin on it,
 /// then down its links. Empty when none is wrapped to this device yet.
+fn admin_machine<'a>(list: &PeopleList, chains: &'a [Chain], from: &DeviceId) -> Option<&'a gruntas_client::device_chain::Device> {
+    chains.iter().filter(|c| list.is_admin(&c.root())).flat_map(|c| c.devices()).find(|d| d.id() == *from && d.kind == DeviceKind::Device)
+}
+
+/// The shared projects' rotated keys wrapped to this device, each from a
+/// machine of an admin on the list (who makes them) or of this person's
+/// own (who hands one on to their new machine), for a project the list
+/// shares, made between its share and the list's head as this device
+/// verified it, at the generation that seq makes; the rest passed over, so
+/// a registry can withhold a key, never hand one in, and no key is dated
+/// past a removal it would then outlive. None when the registry serves
+/// none.
+fn rotations(me: &Me, device_key: &DeviceKey, list: &PeopleList, chains: &[Chain]) -> Vec<Rotation> {
+    let Ok(wraps) = me.api.project_keys(list.workspace()) else { return Vec::new() };
+    let mut out = Vec::new();
+    for w in wraps {
+        let Some(project) = e2e::unhex(&w.project).and_then(|b| <[u8; 32]>::try_from(b).ok()) else { continue };
+        let (Some(from), Some(shared)) = (DeviceId::parse(&w.from), list.project(&project)) else { continue };
+        let own = me.chain.devices().iter().find(|d| d.id() == from && d.kind == DeviceKind::Device);
+        let Some(sender) = admin_machine(list, chains, &from).or(own) else { continue };
+        let Ok((since, key)) = workspace_key::open_rotation(&w.sealed, list.workspace(), &project, &from, &sender.signing, device_key) else { continue };
+        if since <= shared.seq || since > list.head().seq || ProjectKeys::generation_at(since) != w.generation {
+            continue;
+        }
+        out.push(Rotation { project, since, key });
+    }
+    out
+}
+
 fn ring(me: &Me, device_key: &DeviceKey, list: &PeopleList, chains: &[Chain]) -> Result<Vec<WorkspaceKey>, Refused> {
     let Some(top) = list.workspace_key() else { return Ok(Vec::new()) };
     let wraps = me.api.workspace_keys(list.workspace()).map_err(api)?;
     for w in wraps.iter().filter(|w| w.generation == top.generation) {
         let Some(from) = DeviceId::parse(&w.from) else { continue };
-        let admin_machine = chains.iter().filter(|c| list.is_admin(&c.root())).flat_map(|c| c.devices()).find(|d| d.id() == from && d.kind == DeviceKind::Device);
-        let Some(sender) = admin_machine else { continue };
+        let Some(sender) = admin_machine(list, chains, &from) else { continue };
         // A wrap that doesn't open, or opens to a ring the list refuses, is
         // passed over for the next: the registry can withhold a key, never
         // break the read.
@@ -148,7 +203,8 @@ pub fn read(me: &Me, device_key: &DeviceKey, ws: &str) -> Result<Workspace, Refu
     let list = people::pinned(me, ws)?;
     let chains = chains(me, &list);
     let ring = ring(me, device_key, &list, &chains)?;
-    Ok(Workspace { list, chains, ring })
+    let rotations = rotations(me, device_key, &list, &chains);
+    Ok(Workspace { list, chains, ring, me: me.chain.root(), rotations })
 }
 
 impl Workspace {
@@ -161,28 +217,57 @@ impl Workspace {
         workspace_key::origin_tag(self.ring.first()?, self.ws(), origin).ok()
     }
 
-    /// The shared projects whose keys open here.
+    /// The shared projects this person reads whose keys open here.
     pub fn projects(&self) -> Vec<Project> {
-        self.list.projects().iter().filter_map(|p| self.open(p)).collect()
+        self.list.projects().iter().filter_map(|p| self.open(p)).filter(|p| p.reads).collect()
+    }
+
+    /// The shared projects this person does not read (D25, D29): their
+    /// names, never their content, are theirs to see.
+    pub fn closed(&self) -> Vec<Project> {
+        self.list.projects().iter().filter_map(|p| self.open(p)).filter(|p| !p.reads).collect()
     }
 
     fn open(&self, p: &gruntas_client::people_list::SharedProject) -> Option<Project> {
         let under = self.ring.iter().find(|k| k.generation() == p.generation)?;
-        let keys = ProjectKeys::unwrap(&p.keys, under, self.ws(), &p.project).ok()?;
-        Some(Project { id: p.project, keys, tags: p.tags.clone(), restricted: p.restricted.clone() })
+        let first = ProjectKeys::unwrap(&p.keys, under, self.ws(), &p.project).ok()?;
+        let reads = self.list.reads(&self.me, &p.project);
+        // The latest rotation wrapped here; of two made at one seq (two
+        // admins at once), the lower id, as every reader takes it.
+        let newest = self.rotations.iter().filter(|r| r.project == p.project && reads).map(|r| (r.since, first.rotated(r.since, &r.key))).max_by_key(|(since, k)| (*since, std::cmp::Reverse(k.key_id(self.ws(), &p.project))));
+        let (since, keys) = newest.unwrap_or((p.seq, first));
+        Some(Project { id: p.project, keys, tags: p.tags.clone(), restricted: p.restricted.clone(), reads, since, current: reads && since >= p.rotate_after })
     }
 
-    /// The shared project `origin` (canonical) is part of, if any.
+    /// The keys this person holds for `p`, each generation: generation 1 and
+    /// every rotation wrapped here. What its own older records open under,
+    /// to be sealed again under the newest.
+    fn held(&self, p: &Project) -> Vec<ProjectKeys> {
+        let first = p.keys.at_share();
+        std::iter::once(first.clone()).chain(self.rotations.iter().filter(|r| r.project == p.id).map(|r| first.rotated(r.since, &r.key))).collect()
+    }
+
+    /// The shared project `origin` (canonical) is part of, if any, read by
+    /// this person or not (`Project::reads`).
     pub fn find(&self, origin: &str) -> Option<Project> {
         let tag = self.tag(origin)?;
         self.open(self.list.shared_as(&tag)?)
     }
 
-    /// Who reads `p`: everyone on the list while it is open, but those an
-    /// admin removed from it.
+    /// Who reads `p` (`PeopleList::readers`): its cluster's people while it
+    /// is restricted, everyone on the list while open, but those removed.
     pub fn readers(&self, p: &Project) -> Vec<&Person> {
-        let removed = self.list.project(&p.id).map(|x| x.removed.clone()).unwrap_or_default();
-        self.list.people().iter().filter(|x| !removed.contains(&x.root)).collect()
+        self.list.readers(&p.id)
+    }
+
+    /// The line a person who can't read the project shared for `origin`
+    /// sees (D29), naming the cluster of a restricted one; None when there
+    /// is none, or they read it. (Everyone holding the workspace key reads
+    /// an open project, and one who doesn't hold it can't tell its tag, so
+    /// only a restricted project's line is ever shown in this build.)
+    pub fn hint(&self, origin: &str, workspace_name: &str) -> Option<String> {
+        let p = self.find(origin).filter(|p| !p.reads)?;
+        Some(hint_line(workspace_name, p.restricted.as_deref()))
     }
 
     /// The person whose device list holds device `d`.
@@ -332,7 +417,7 @@ pub fn share(me: &Me, device_key: &DeviceKey, ws: &str, workspace_name: &str, t:
     let entry = Share { project, generation: newest.generation(), keys: keys.wrap(newest, ws, &project), tags: vec![tag] };
     // The project's record goes first: a share signed is never left
     // without its name and alias.
-    let p = Project { id: project, keys: keys.clone(), tags: entry.tags.clone(), restricted: None };
+    let p = Project { id: project, keys: keys.clone(), tags: entry.tags.clone(), restricted: None, reads: true, since: 0, current: true };
     let record = ProjectRecord { id: e2e::hex(&project), name: t.name.clone(), alias: t.alias.clone(), cluster: None, scope: Scope::workspace(ws), repos: vec![Repo { origins: vec![t.origin.clone()], path: None, extra: BTreeMap::new() }], extra: BTreeMap::new() };
     ProjectStore::open(me, &w, &p).put_record(&record)?;
     let list = people::append(me, &w.list, Change::Share(entry), now).map_err(|r| match r.code {
@@ -434,9 +519,19 @@ pub struct ProjectStore {
     /// The workspace and the project's id (hex) its client is on.
     at: (String, String),
     project_keys: ProjectKeys,
+    /// The newest project key, which seals every record but its own.
     keys: UserKeys,
+    /// Generation 1, which seals the project's record (D25).
+    first: UserKeys,
     ids: IdKey,
+    /// The readers' device lists: only their devices' records are taken.
     chains: Vec<Chain>,
+    /// Everyone's on the list: the project's record is an admin's, who
+    /// need not read it.
+    all: Vec<Chain>,
+    /// Whether this person reads the project: one who doesn't sees its
+    /// record alone.
+    reads: bool,
     device: DeviceId,
     signing: SigningKey,
     generation: u32,
@@ -507,7 +602,9 @@ impl ProjectStore {
         let signing = SigningKey::from_secret(&*me.signing.secret_bytes()).expect("a signing key reads back");
         let own = me.chain.devices().iter().map(|d| d.id()).collect();
         let admins = w.chains.iter().filter(|c| w.list.is_admin(&c.root())).flat_map(|c| c.devices()).filter(|d| d.kind == DeviceKind::Device).map(|d| d.id()).collect();
-        ProjectStore { api: me.api.for_project(w.ws(), &p.hex()), at: (w.ws().to_owned(), p.hex()), project_keys: p.keys.clone(), keys: p.keys.sealing(), ids: p.keys.id_key(), chains: w.chains.clone(), device: me.device, signing, generation: 1, who, own, admins, project: p.id }
+        let readers: Vec<[u8; 32]> = w.readers(p).iter().map(|x| x.root).collect();
+        let chains = w.chains.iter().filter(|c| readers.contains(&c.root())).cloned().collect();
+        ProjectStore { api: me.api.for_project(w.ws(), &p.hex()), at: (w.ws().to_owned(), p.hex()), project_keys: p.keys.clone(), keys: p.keys.sealing(), first: p.keys.first(), ids: p.keys.id_key(), chains, all: w.chains.clone(), reads: p.reads, device: me.device, signing, generation: p.keys.generation(), who, own, admins, project: p.id }
     }
 
     /// The project's id key: what its records are named by.
@@ -533,6 +630,14 @@ impl ProjectStore {
 
     fn reader(&self) -> SharedReader<'_> {
         SharedReader { keys: &self.keys, chains: &self.chains }
+    }
+
+    fn record_writer(&self) -> Writer<'_> {
+        Writer { device: self.device, signing: &self.signing, keys: &self.first, current_generation: 1 }
+    }
+
+    fn record_reader(&self) -> SharedReader<'_> {
+        SharedReader { keys: &self.first, chains: &self.all }
     }
 
     fn who(&self, d: &DeviceId) -> (String, String) {
@@ -574,7 +679,7 @@ impl ProjectStore {
     pub fn put_record(&self, record: &ProjectRecord) -> Result<(), Refused> {
         let project = record.project().ok_or_else(|| refused("invalid", "the project record's id is not one"))?;
         let id = self.ids.project_record(&project);
-        self.put(wire::Kind::Project, id, Hint::None, |v, prev| project_record::seal_project(record, v, prev, &self.ids, &self.writer()).map(|(_, s)| s))
+        self.put(wire::Kind::Project, id, Hint::None, |v, prev| project_record::seal_project(record, v, prev, &self.ids, &self.record_writer()).map(|(_, s)| s))
     }
 
     /// This machine's session status line, trimmed (`status_line`).
@@ -654,12 +759,56 @@ impl ProjectStore {
         o.body::<ListRecord>().ok()
     }
 
+    /// This person's own records in the project's store sealed under an
+    /// older key than the newest (or another key of its generation), sealed
+    /// again under it, each opened under the key of `held` it is sealed with (R-PRJ-25: as after a user
+    /// key rotation, every writer reseals what it wrote): a list written by
+    /// any of `mine`'s devices, a status line or day by this machine. The
+    /// project's record stays under generation 1. How many were.
+    pub fn reseal(&self, held: &[ProjectKeys], mine: &Chain) -> Result<usize, Refused> {
+        let mut n = 0;
+        for r in self.snapshot()? {
+            let kind = match r.kind {
+                wire::Kind::List => Kind::List,
+                wire::Kind::Session => Kind::Session,
+                wire::Kind::Ledger => Kind::Ledger,
+                _ => continue,
+            };
+            let (Some(id), Ok(g)) = (RecordId::parse(&r.id), e2e::person_generation(&r.sealed)) else { continue };
+            if g > self.generation {
+                continue;
+            }
+            let stored = Stored { id, kind, version: r.version, sealed: r.sealed.clone() };
+            let mine = std::slice::from_ref(mine);
+            // At the newest generation, one sealed under another admin's key
+            // of it (two who rotated at once, and readers took the other).
+            if g == self.generation && store::open_shared(&stored, None, &SharedReader { keys: &self.keys, chains: mine }).is_ok() {
+                continue;
+            }
+            let Some(o) = held.iter().filter(|k| k.generation() == g).find_map(|k| store::open_shared(&stored, None, &SharedReader { keys: &k.sealing(), chains: mine }).ok()) else { continue };
+            if kind != Kind::List && o.signer != self.device {
+                continue;
+            }
+            let sealed = store::seal(&Write { kind, id, version: r.version + 1, previous: Some(&r.sealed[..]), body: o.body.as_bytes() }, &self.writer()).map_err(|e| refused("seal_refused", e.to_string()))?;
+            match self.api.put_state_record(&Put { id: &r.id, kind: r.kind, version: r.version + 1, replaces: r.version, hint: r.hint, sealed: &sealed.bytes }) {
+                Ok(_) => n += 1,
+                Err(e) if e.code() == wire::CONFLICT => {}
+                Err(e) => return Err(api(e)),
+            }
+        }
+        Ok(n)
+    }
+
     /// What its readers see, every record opened against their device
     /// lists; a record that does not open is named in `refused`, never
     /// shown.
     pub fn view(&self) -> Result<View, Refused> {
         let mut v = View::default();
         for r in self.snapshot()? {
+            // One who doesn't read the project sees its name alone (D25).
+            if !self.reads && r.kind != wire::Kind::Project {
+                continue;
+            }
             let Some(id) = RecordId::parse(&r.id) else { continue };
             let kind = match r.kind {
                 wire::Kind::Project => Kind::Project,
@@ -674,7 +823,7 @@ impl ProjectStore {
                 // Written by an admin's machine, about this project in this
                 // workspace: a member's or the registry's record is no name
                 // for it.
-                Kind::Project => match project_record::open_project_shared(&stored, None, &self.ids, &self.reader()) {
+                Kind::Project => match project_record::open_project_shared(&stored, None, &self.ids, &self.record_reader()) {
                     Ok((rec, o)) if rec.project() == Some(ProjectId(self.project)) && rec.scope == Scope::workspace(&self.at.0) && self.admins.contains(&o.signer) => v.record = Some(rec),
                     Ok(_) => v.refused.push(refuse("it is not this project's record, written by an admin".into())),
                     Err(e) => v.refused.push(refuse(e.to_string())),
@@ -762,6 +911,358 @@ pub fn adopt(w: &Workspace, p: &Project, project: &ProjectStore, personal: &shar
     Ok(moved)
 }
 
+// ------------------------------------------------- restricting (PJ10)
+
+/// The line a restriction below Business is refused with (D26).
+pub fn business_line(workspace: &str) -> String {
+    format!("Restricting a project to a cluster is on Business — {workspace}'s projects stay open to everyone in it: gruntas billing")
+}
+
+/// The line a person who can't read a project shared for their repository
+/// sees once (D29): naming the cluster of a restricted one.
+pub fn hint_line(workspace_name: &str, cluster: Option<&str>) -> String {
+    match cluster {
+        Some(c) => format!("{workspace_name} has a project for this repo; you can't see it yet — ask an admin to add you to the cluster {c}"),
+        None => format!("{workspace_name} has a project for this repo; you can't see it yet — ask an admin"),
+    }
+}
+
+const ROTATED: &str = "projects/rotated.json";
+const KEY_WRAPS: &str = "projects/key_wraps.json";
+
+fn marks(home: &Path, file: &str) -> Vec<String> {
+    std::fs::read(home.join(file)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn save_marks(home: &Path, file: &str, marks: &[String]) {
+    let path = home.join(file);
+    let _ = std::fs::create_dir_all(path.parent().expect("a parent"));
+    let tmp = path.with_extension("tmp");
+    let _ = std::fs::write(&tmp, serde_json::to_vec(marks).expect("marks encode")).and_then(|()| std::fs::rename(&tmp, &path));
+}
+
+/// What a reader's request to leave a restricted project seals (D30): the
+/// project, bound to the workspace. Sealed to the admins' machines and
+/// carried as a share request is.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Leaving {
+    workspace: String,
+    leave: String,
+    /// The list's head when they left: a request from before an admin let
+    /// them back is stale, and never signed.
+    at: u64,
+}
+
+/// On an admin's device, the removals readers filed by leaving a project
+/// signed onto the list (D30): each from a machine of the person it
+/// removes, about a restricted project they read and have read since
+/// before they filed it, so a request replayed after an admin let them
+/// back signs nothing; each request ended once signed, or once there is
+/// nothing to sign. The list as it stands after.
+fn sign_leaves(me: &Me, device_key: &DeviceKey, w: Workspace, now: u64) -> Workspace {
+    let Ok(open) = me.api.share_requests(w.ws()) else { return w };
+    let mut list = w.list.clone();
+    for r in open {
+        let Some(from) = DeviceId::parse(&r.from) else { continue };
+        let Some(person) = list.people().iter().find(|p| p.user == r.user).cloned() else { continue };
+        let Some(dev) = w.chains.iter().find(|c| c.root() == person.root).and_then(|c| c.devices().iter().find(|d| d.id() == from && d.kind == DeviceKind::Device)) else { continue };
+        let Ok(plain) = e2e::open_from_devices(&r.sealed, LABEL_REQUEST, LABEL_REQUEST_KEY, &from, &dev.signing, device_key) else { continue };
+        let Ok(leaving) = serde_json::from_slice::<Leaving>(&plain) else { continue };
+        let Some(project) = e2e::unhex(&leaving.leave).and_then(|b| <[u8; 32]>::try_from(b).ok()) else { continue };
+        if leaving.workspace != w.ws() {
+            continue;
+        }
+        let due = list.project(&project).is_some_and(|p| p.restricted.is_some() && p.joined_at(&person.root) <= leaving.at) && list.reads(&person.root, &project);
+        if due {
+            match people::append(me, &list, Change::Removal(project, person.root), now) {
+                Ok(l) => list = l,
+                Err(_) => continue,
+            }
+        }
+        let _ = me.api.end_share_request(w.ws(), &r.id);
+    }
+    Workspace { list, ..w }
+}
+
+/// Held while this machine makes or wraps a project's key, so its daemon
+/// and a command never make two keys at one seq.
+const KEYS_LOCK: &str = "projects/keys.lock";
+
+/// `p`'s key, sealing now, wrapped to each person of `to` it is not wrapped
+/// to yet by this machine (`done`, marks `workspace:project:key id:root:device list seq`),
+/// to every device of theirs but a recovery kit. How many; the first
+/// refusal, if any.
+fn wrap_key(me: &Me, w: &Workspace, p: &Project, keys: &ProjectKeys, since: u64, to: &[(&Person, &Chain)], done: &mut Vec<String>) -> (usize, Option<Refused>) {
+    let kid = keys.key_id(w.ws(), &p.id);
+    let (mut n, mut first) = (0, None);
+    for (r, c) in to {
+        let mark = format!("{}:{}:{}:{}:{}", w.ws(), p.hex(), e2e::hex(&kid), e2e::hex(&r.root), c.head().seq);
+        let devices: Vec<DevicePublic> = c.devices().iter().filter(|d| d.kind != DeviceKind::Recovery).map(|d| d.device).take(e2e::MAX_DEVICE_RECIPIENTS).collect();
+        if done.contains(&mark) || devices.is_empty() {
+            continue;
+        }
+        let put = workspace_key::seal_rotation(keys, w.ws(), &p.id, since, &me.device, me.signing, &devices)
+            .map_err(|e| refused("wrap_refused", e.0))
+            .and_then(|sealed| me.api.put_project_key(w.ws(), &p.hex(), keys.generation(), &r.user, &me.device.to_string(), &sealed).map_err(api));
+        match put {
+            Ok(()) => {
+                done.push(mark);
+                n += 1;
+            }
+            Err(e) => {
+                first.get_or_insert(e);
+            }
+        }
+    }
+    (n, first)
+}
+
+/// On an admin's device, each shared project's key made again when a reader
+/// was taken away since it was last (R-PRJ-25), and the newest wrapped to
+/// every reader it is not wrapped to yet: a person added to its cluster. A
+/// reader's own machines hand it on to a machine they add (`wrap_own`). A
+/// project never restricted and never left keeps generation 1, which the
+/// workspace key carries. A key is made at the list's head, at most once
+/// per seq, so none is dated past an entry that would then not rotate it;
+/// another admin's, made at the same seq, is told from it by its id. An
+/// admin who left the project makes none while another admin could. How
+/// many people were wrapped a key; the first refusal, if any.
+pub fn rotate_and_wrap(me: &Me, w: &Workspace) -> (usize, Option<Refused>) {
+    let mine = me.chain.root();
+    if !w.list.is_admin(&mine) {
+        return (0, None);
+    }
+    let Ok(lock) = std::fs::create_dir_all(me.home.join("projects")).and_then(|()| std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(me.home.join(KEYS_LOCK))) else { return (0, None) };
+    if lock.lock().is_err() {
+        return (0, None);
+    }
+    let ws = w.ws().to_owned();
+    // Read under the lock: another process here may have made a key since.
+    let (mut made, mut done) = (marks(me.home, ROTATED), marks(me.home, KEY_WRAPS));
+    let (made_before, done_before) = (made.len(), done.len());
+    let (mut n, mut first) = (0, None);
+    for sp in w.list.projects().iter().filter(|sp| sp.rotate_after > sp.seq) {
+        let Some(p) = w.open(sp) else { continue };
+        let others = w.list.admins().iter().any(|a| *a != mine && !sp.removed.contains(a));
+        if sp.removed.contains(&mine) && others {
+            continue;
+        }
+        let readers: Vec<(&Person, &Chain)> = w.list.readers(&sp.project).into_iter().filter_map(|r| Some((r, w.chains.iter().find(|c| c.root() == r.root)?))).filter(|(_, c)| c.devices().iter().any(|d| d.kind != DeviceKind::Recovery)).collect();
+        let (keys, since) = if p.current && p.keys.generation() > 1 {
+            (p.keys.clone(), p.since)
+        } else {
+            // The last key this machine made: while late enough and wrapped
+            // to every reader, nothing to do; at this seq already, none
+            // again (the next entry, at most 3 days off, lets it).
+            let prefix = format!("{ws}:{}:", p.hex());
+            let last = made.iter().filter_map(|m| m.strip_prefix(&prefix)?.split_once(':')).filter_map(|(since, kid)| Some((since.parse::<u64>().ok()?, kid.to_owned()))).max_by_key(|(since, _)| *since);
+            let head = w.list.head().seq;
+            if let Some((since, kid)) = &last
+                && ((*since >= sp.rotate_after && readers.iter().all(|(r, c)| done.contains(&format!("{prefix}{kid}:{}:{}", e2e::hex(&r.root), c.head().seq)))) || *since >= head)
+            {
+                continue;
+            }
+            let keys = p.keys.at_share().rotate(head);
+            made.push(format!("{prefix}{head}:{}", e2e::hex(&keys.key_id(&ws, &p.id))));
+            (keys, head)
+        };
+        let (k, e) = wrap_key(me, w, &p, &keys, since, &readers, &mut done);
+        n += k;
+        if let Some(e) = e {
+            first.get_or_insert(e);
+        }
+    }
+    if made.len() > made_before {
+        save_marks(me.home, ROTATED, &made);
+    }
+    if done.len() > done_before {
+        save_marks(me.home, KEY_WRAPS, &done);
+    }
+    (n, first)
+}
+
+/// On a reader's machine, the key each of its projects seals under handed
+/// on to this person's own machines (a machine added since an admin's
+/// wrapped it), once per key and device list.
+fn wrap_own(me: &Me, w: &Workspace, projects: &[Project]) {
+    let mut done = marks(me.home, KEY_WRAPS);
+    let before = done.len();
+    let me_person = w.list.person(&me.chain.root()).cloned();
+    let Some(person) = me_person else { return };
+    for p in projects.iter().filter(|p| p.current && p.keys.generation() > 1) {
+        let mark = format!("{}:{}:{}:own:{}", w.ws(), p.hex(), e2e::hex(&p.keys.key_id(w.ws(), &p.id)), me.chain.head().seq);
+        if done.contains(&mark) {
+            continue;
+        }
+        let mut scratch = Vec::new();
+        if wrap_key(me, w, p, &p.keys, p.since, &[(&person, me.chain)], &mut scratch).0 > 0 {
+            done.push(mark);
+        }
+    }
+    if done.len() > before {
+        save_marks(me.home, KEY_WRAPS, &done);
+    }
+}
+
+/// What an admin's device does each time it reads the workspace (R-PRJ-25:
+/// "on the next admin device online"): signs the removals readers filed,
+/// makes each project's key again where a reader was taken away, and
+/// wraps keys to whoever lacks them. A member's device does nothing. The
+/// workspace as it stands after.
+pub fn keep(me: &Me, device_key: &DeviceKey, w: Workspace, now: u64) -> Workspace {
+    if !w.list.is_admin(&me.chain.root()) {
+        return w;
+    }
+    let w = sign_leaves(me, device_key, w, now);
+    let _ = wrap_missing(me, &w);
+    if rotate_and_wrap(me, &w).0 == 0 {
+        return w;
+    }
+    // Read again: this machine may have been wrapped a key it just made.
+    let rotations = rotations(me, device_key, &w.list, &w.chains);
+    Workspace { rotations, ..w }
+}
+
+/// A shared project, by an origin of it, on an admin's device: refused
+/// when it isn't one, or this person isn't an admin.
+fn admin_project(me: &Me, w: &Workspace, origin: &str, verb: &str) -> Result<Project, Refused> {
+    if !w.list.is_admin(&me.chain.root()) {
+        return Err(refused("not_admin", format!("only an admin of the workspace runs `gruntas project {verb}`")));
+    }
+    w.find(origin).ok_or_else(|| refused("not_shared", format!("{origin} isn't shared — an admin shares it first: gruntas project share")))
+}
+
+/// `gruntas project restrict <cluster>` (D25, R-PRJ-25) on an admin's
+/// device: the project restricted to a named cluster's people, its key
+/// made again at once and wrapped to them alone. Refused below Business
+/// (by the registry's word, before anything is signed), for a cluster the
+/// list doesn't have, or one it is restricted to already. Its readers.
+pub fn restrict(me: &Me, device_key: &DeviceKey, ws: &str, workspace_name: &str, origin: &str, cluster: &str, now: u64) -> Result<usize, Refused> {
+    let origin = &Target { origin: origin.to_owned(), alias: "project".into(), name: "project".into() }.canonical()?.origin;
+    let w = read(me, device_key, ws)?;
+    let p = admin_project(me, &w, origin, "restrict")?;
+    if me.api.shared_projects(ws).map_err(api)?.plan != "business" {
+        return Err(refused("upgrade", business_line(workspace_name)));
+    }
+    if w.list.cluster(cluster).is_none() {
+        return Err(refused("no_such_cluster", format!("{workspace_name} has no cluster {cluster} — gruntas cluster create {cluster}")));
+    }
+    if p.restricted.as_deref() == Some(cluster) {
+        return Err(refused("already_restricted", format!("it is restricted to {cluster} already")));
+    }
+    let list = people::append(me, &w.list, Change::Restrict(p.id, cluster.to_owned()), now).map_err(|r| match r.code {
+        "need_business" => refused("upgrade", business_line(workspace_name)),
+        _ => r,
+    })?;
+    let w = keep(me, device_key, Workspace { list, ..w }, now);
+    Ok(w.list.readers(&p.id).len())
+}
+
+/// `gruntas project open` (D25) on an admin's device: a restricted project
+/// open to everyone on the list again, its key wrapped to whoever lacks
+/// it. Its readers.
+pub fn open(me: &Me, device_key: &DeviceKey, ws: &str, origin: &str, now: u64) -> Result<usize, Refused> {
+    let origin = &Target { origin: origin.to_owned(), alias: "project".into(), name: "project".into() }.canonical()?.origin;
+    let w = read(me, device_key, ws)?;
+    let p = admin_project(me, &w, origin, "open")?;
+    if p.restricted.is_none() {
+        return Err(refused("already_open", "it is open to the whole workspace already"));
+    }
+    let list = people::append(me, &w.list, Change::Open(p.id), now)?;
+    let w = keep(me, device_key, Workspace { list, ..w }, now);
+    Ok(w.list.readers(&p.id).len())
+}
+
+/// What `leave` did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Left {
+    /// An open project: unfollowed here (D30).
+    Unfollowed,
+    /// A restricted one: this machine stopped at once, and the removal is
+    /// signed (an admin's device) or filed for an admin to sign.
+    Left { signed: bool },
+}
+
+/// `gruntas project leave` (D30). Leaving an open project is unfollowing
+/// it. Leaving a restricted one takes effect here at once — this machine
+/// publishes nothing more to it and drops what it holds of it (`lists`,
+/// its lists' directory), its unfinished lists going back to the person's
+/// own store (`personal`) — and files the removal for an admin to sign: on
+/// an admin's own device, signed now. There is no coming back but an admin
+/// adding them to its cluster again.
+pub fn leave(me: &Me, device_key: &DeviceKey, ws: &str, origin: &str, lists: Option<&Path>, personal: Option<&shared_lists::Shared>, now: u64) -> Result<Left, Refused> {
+    let origin = &Target { origin: origin.to_owned(), alias: "project".into(), name: "project".into() }.canonical()?.origin;
+    let w = read(me, device_key, ws)?;
+    let p = w.find(origin).ok_or_else(|| refused("not_shared", format!("{origin} isn't a shared project")))?;
+    let mut prefs = Prefs::load(me.home);
+    if p.restricted.is_none() {
+        prefs.follow.insert(p.hex(), false);
+        prefs.save(me.home).map_err(|e| refused("prefs_unsaved", e))?;
+        return Ok(Left::Unfollowed);
+    }
+    if !p.reads {
+        return Err(refused("not_a_reader", "you don't read this project"));
+    }
+    // Each leave binds to its own head: one an admin overtook before this
+    // machine saw it must not end this one.
+    prefs.left.insert(p.hex(), w.list.head().seq);
+    prefs.read.retain(|x| *x != p.hex());
+    prefs.save(me.home).map_err(|e| refused("prefs_unsaved", e))?;
+    if let Some(personal) = personal {
+        reclaim(me, &w, &p, personal);
+    }
+    if let Some(dir) = lists {
+        drop_held(dir, &w, &p);
+    }
+    // An admin signs their own removal; the key is made again by another
+    // admin's machine (`rotate_and_wrap`).
+    if w.list.is_admin(&me.chain.root()) {
+        people::append(me, &w.list, Change::Removal(p.id, me.chain.root()), now)?;
+        return Ok(Left::Left { signed: true });
+    }
+    let to: Vec<DevicePublic> = w.chains.iter().filter(|c| w.list.is_admin(&c.root())).flat_map(|c| c.devices()).filter(|d| d.kind == DeviceKind::Device).map(|d| d.device).take(e2e::MAX_DEVICE_RECIPIENTS).collect();
+    if to.is_empty() {
+        return Err(refused("no_admin", "this machine left the project, but no admin's machine can be reached to sign it — run this again later"));
+    }
+    let body = serde_json::to_vec(&Leaving { workspace: ws.to_owned(), leave: p.hex(), at: w.list.head().seq }).expect("a leaving encodes");
+    let sealed = e2e::seal_to_devices(LABEL_REQUEST, LABEL_REQUEST_KEY, &me.device, me.signing, &to, &body).map_err(|e| refused("request_refused", e.0))?;
+    me.api.file_share_request(ws, &me.device.to_string(), &sealed).map_err(api)?;
+    Ok(Left::Left { signed: false })
+}
+
+/// This person's unfinished lists in `p`'s store, which they no longer
+/// read, moved back to their own store (D29: one who can't read a project
+/// works personally): each opened under a key they held, written by one of
+/// their devices, put where no personal list of its key is, then removed
+/// from the project. How many.
+pub fn reclaim(me: &Me, w: &Workspace, p: &Project, personal: &shared_lists::Shared) -> usize {
+    let store = ProjectStore::open(me, w, p);
+    let Ok(held) = store.snapshot() else { return 0 };
+    let mut n = 0;
+    for r in held.iter().filter(|r| r.kind == wire::Kind::List && !r.sealed.is_empty()) {
+        let (Some(id), Ok(g)) = (RecordId::parse(&r.id), e2e::person_generation(&r.sealed)) else { continue };
+        let stored = Stored { id, kind: Kind::List, version: r.version, sealed: r.sealed.clone() };
+        let opened = w.held(p).iter().filter(|k| k.generation() == g).find_map(|k| store::open_shared(&stored, None, &SharedReader { keys: &k.sealing(), chains: std::slice::from_ref(me.chain) }).ok());
+        let Some(record) = opened.and_then(|o| o.body::<ListRecord>().ok()) else { continue };
+        if record.list.state.is_finished() || !personal.create(&record).unwrap_or(false) {
+            continue;
+        }
+        let _ = store.api.remove_state_record(&r.id, r.version);
+        n += 1;
+    }
+    n
+}
+
+/// What this machine holds of `p`'s lists in `lists.json` (central state
+/// D17: the store's cache), dropped: every list of an origin of `p`. Its
+/// queued changes stay in the outbox and go to the person's own store.
+pub fn drop_held(dir: &Path, w: &Workspace, p: &Project) {
+    let _ = crate::daemon::lists::Store::update(dir, jiff::Timestamp::now(), |s| {
+        s.forget(|origin| w.tag(origin).is_some_and(|t| p.tags.contains(&t)));
+        Ok(())
+    });
+}
+
 // -------------------------------------------------------- this machine
 
 const PREFS: &str = "projects/sharing.json";
@@ -782,6 +1283,15 @@ pub struct Prefs {
     pub pending: Vec<String>,
     /// The workspace an origin is bound to on this machine.
     pub here: BTreeMap<String, String>,
+    /// Restricted projects this person left here (D30), each with the
+    /// list's head when they left: nothing more is published to them, until
+    /// the list signs the removal or says an admin let them back after it.
+    pub left: BTreeMap<String, u64>,
+    /// Projects this machine has read and written to: one it no longer may
+    /// is dropped from it once (R-PRJ-25).
+    pub read: Vec<String>,
+    /// Projects whose hint this machine has given a non-reader (D29).
+    pub hinted: Vec<String>,
 }
 
 impl Prefs {
@@ -862,6 +1372,9 @@ pub fn take_notices(home: &Path) -> Vec<String> {
 
 /// What a process needs to open its person's shared projects.
 pub struct Opener {
+    /// This machine's lists' directory (`lists.json`), where what it holds
+    /// of a project it no longer reads is dropped from; none to leave it.
+    pub lists: Option<PathBuf>,
     pub api: Client,
     pub chain: Chain,
     pub keys: UserKeys,
@@ -907,6 +1420,8 @@ struct Installed {
 pub struct Scopes {
     workspace: Option<Workspace>,
     pub scoped: Vec<Arc<Scoped>>,
+    workspace_name: String,
+    home: PathBuf,
 }
 
 /// How long the process's view of its shared projects is kept.
@@ -936,31 +1451,68 @@ fn installed() -> Option<Arc<Scopes>> {
     }
     let fresh = Arc::new(match (s.open)() {
         Ok((o, personal)) => Scopes::open(&o, &personal),
-        Err(_) => Scopes { workspace: None, scoped: Vec::new() },
+        Err(_) => Scopes { workspace: None, scoped: Vec::new(), workspace_name: String::new(), home: PathBuf::new() },
     });
     *h = Some((Instant::now(), fresh.clone()));
     Some(fresh)
 }
 
 impl Scopes {
-    /// The shared projects `o`'s machine writes to: every one shared in
-    /// its key's workspace whose keys open here, but those it publishes
-    /// nothing to (D30). The person's unfinished lists of each move in as
-    /// it is opened (D28).
+    /// `open_at` now.
     pub fn open(o: &Opener, personal: &Arc<shared_lists::Shared>) -> Scopes {
+        Self::open_at(o, personal, jiff::Timestamp::now().as_second().max(0).cast_unsigned())
+    }
+
+    /// The shared projects `o`'s machine writes to at `now` (Unix seconds):
+    /// every one shared in its key's workspace that this person reads,
+    /// under a key made since a reader was last taken away (R-PRJ-25), but
+    /// those it publishes nothing to or left (D30); none while the people
+    /// list is stale (R-CLU-4), so a registry withholding a removal keeps
+    /// no one publishing past the list's 7 days. Its own records under an
+    /// older key are sealed again, and the person's unfinished lists of
+    /// each move in (D28, D29). On an admin's machine, what `keep` does
+    /// first. A project this machine read and no longer may is dropped.
+    pub fn open_at(o: &Opener, personal: &Arc<shared_lists::Shared>, now: u64) -> Scopes {
         let me = o.me();
-        let Ok(w) = read(&me, &o.device_key, &o.workspace) else { return Scopes { workspace: None, scoped: Vec::new() } };
-        // An admin's machine hands the key to whoever joined, or added a
-        // machine, since it last did.
-        let _ = wrap_missing(&me, &w);
-        let prefs = Prefs::load(&o.home);
-        let scoped = w
-            .projects()
+        let Ok(w) = read(&me, &o.device_key, &o.workspace) else { return Scopes { workspace: None, scoped: Vec::new(), workspace_name: o.workspace_name.clone(), home: o.home.clone() } };
+        let w = keep(&me, &o.device_key, w, now);
+        let mut prefs = Prefs::load(&o.home);
+        let before = prefs.clone();
+        let reads: Vec<Project> = w.projects();
+        // Removed, or left here: dropped once (R-PRJ-25, D30). A removal an
+        // admin signed ends this machine's own leaving: the list says it.
+        for p in w.list.projects().iter().filter_map(|sp| w.open(sp)) {
+            if prefs.read.contains(&p.hex()) && (!p.reads || prefs.left.contains_key(&p.hex())) {
+                reclaim(&me, &w, &p, personal);
+                if let Some(dir) = &o.lists {
+                    drop_held(dir, &w, &p);
+                }
+                prefs.read.retain(|x| *x != p.hex());
+            }
+            if !p.reads && w.list.project(&p.id).is_some_and(|x| x.removed.contains(&w.me)) && prefs.left.remove(&p.hex()).is_some() {
+                prefs.follow.insert(p.hex(), false);
+            }
+            // Opened before an admin signed it: leaving it is unfollowing.
+            if p.restricted.is_none() && prefs.left.remove(&p.hex()).is_some() {
+                prefs.follow.insert(p.hex(), false);
+            }
+            // Let back after it, whether or not this machine saw the
+            // removal: an admin's act, which leaving here doesn't outlast.
+            if p.reads && prefs.left.get(&p.hex()).is_some_and(|at| w.list.project(&p.id).is_some_and(|x| x.joined_at(&w.me) > *at)) {
+                prefs.left.remove(&p.hex());
+            }
+        }
+        wrap_own(&me, &w, &reads);
+        let fresh = !w.list.stale(now);
+        let scoped: Vec<Arc<Scoped>> = reads
             .into_iter()
-            .filter(|p| prefs.publishing(&p.hex()))
+            .filter(|p| fresh && p.current && prefs.publishing(&p.hex()) && !prefs.left.contains_key(&p.hex()))
             .filter(|p| p.tags.iter().all(|t| bound_elsewhere(&prefs, &w, t).is_none()))
             .map(|p| {
                 let store = ProjectStore::open(&me, &w, &p);
+                if let Err(e) = store.reseal(&w.held(&p), &o.chain) {
+                    eprintln!("gruntas: your records in a shared project could not all be sealed under its new key yet ({e})");
+                }
                 let (keys, ids, chains) = store.list_keys(&o.chain);
                 let lists = Arc::new(shared_lists::Shared::for_project(keys, personal.person().to_owned(), ids, personal.clone(), chains));
                 if let Err(e) = adopt(&w, &p, &store, personal) {
@@ -971,7 +1523,15 @@ impl Scopes {
                 Arc::new(Scoped { project: p, store, lists, alias, workspace_name: o.workspace_name.clone(), others, home: o.home.clone() })
             })
             .collect();
-        Scopes { workspace: Some(w), scoped }
+        for s in &scoped {
+            if !prefs.read.contains(&s.project.hex()) {
+                prefs.read.push(s.project.hex());
+            }
+        }
+        if prefs != before {
+            let _ = prefs.save(&o.home);
+        }
+        Scopes { workspace: Some(w), scoped, workspace_name: o.workspace_name.clone(), home: o.home.clone() }
     }
 
     /// The shared project `origin`'s work is written to, if any: none once
@@ -983,7 +1543,25 @@ impl Scopes {
         let tag = w.tag(origin)?;
         let s = self.scoped.iter().find(|s| s.project.tags.contains(&tag))?;
         let prefs = Prefs::load(&s.home);
-        (prefs.publishing(&s.project.hex()) && prefs.bound(origin).is_none_or(|ws| ws == w.ws())).then(|| s.clone())
+        (prefs.publishing(&s.project.hex()) && !prefs.left.contains_key(&s.project.hex()) && prefs.bound(origin).is_none_or(|ws| ws == w.ws())).then(|| s.clone())
+    }
+
+    /// The non-reader's line (D29) queued once per machine and project, for
+    /// the next interactive command to show (`take_notices`), when `origin`
+    /// is a project shared in the workspace this person can't read — and
+    /// didn't leave. Whether it was queued now.
+    pub fn hint(&self, origin: &str) -> bool {
+        let Some(w) = self.workspace.as_ref() else { return false };
+        let (Some(p), Some(line)) = (w.find(origin), w.hint(origin, &self.workspace_name)) else { return false };
+        let mut prefs = Prefs::load(&self.home);
+        // Not for a restricted project they left; for an open one they left
+        // while it was restricted, "ask an admin" is the way back.
+        if prefs.hinted.contains(&p.hex()) || prefs.left.contains_key(&p.hex()) || (p.restricted.is_some() && w.list.project(&p.id).is_some_and(|x| x.removed.contains(&w.me))) {
+            return false;
+        }
+        prefs.hinted.push(p.hex());
+        prefs.pending.push(line);
+        prefs.save(&self.home).is_ok()
     }
 
     /// A session's status line withdrawn from its shared project: it left
@@ -1003,7 +1581,10 @@ impl Scopes {
     /// first time (D30).
     pub fn mirror(&self, record: &SessionRecord) -> Result<(), Refused> {
         let Some(origin) = record.task.metadata.gruntas.project.as_ref().map(|f| f.value.clone()) else { return Ok(()) };
-        let Some(s) = self.find(&origin) else { return Ok(()) };
+        let Some(s) = self.find(&origin) else {
+            self.hint(&origin);
+            return Ok(());
+        };
         notice(&s.home, &s.project.hex(), &s.alias, &s.workspace_name, s.others);
         s.store.put_status(record)
     }

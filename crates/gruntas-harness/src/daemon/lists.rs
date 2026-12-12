@@ -268,6 +268,14 @@ impl Store {
         moved.len()
     }
 
+    /// Every list, and its decisions, of a project `of` says yes to: what
+    /// a machine holds of a shared project it no longer reads, dropped
+    /// (the projects spec, R-PRJ-25).
+    pub fn forget(&mut self, of: impl Fn(&str) -> bool) {
+        self.lists.retain(|l| !of(&l.project));
+        self.decisions.retain(|d| !of(&d.project));
+    }
+
     pub fn lists(&self) -> &[List] {
         &self.lists
     }

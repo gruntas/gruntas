@@ -465,6 +465,12 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["project", "mute", ..] => project_share::follow(ctx, false, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["project", "publish", ..] => project_share::publish(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "restrict", ..] => project_share::restrict(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "open", ..] => project_share::open(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["project", "leave", ..] => project_share::leave(ctx, rest(2)),
         #[cfg(feature = "sessions")]
         ["sessions"] => sessions::list(ctx),
         #[cfg(feature = "sessions")]

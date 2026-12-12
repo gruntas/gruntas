@@ -20,6 +20,17 @@
 //! workspace key (`ProjectKeys::wrap`), so every reader of the list who
 //! holds the workspace key opens them and the registry does not.
 //!
+//! **A rotation** (PJ10, R-PRJ-25) is a new project key, made by an
+//! admin's device once a reader was taken away (`people_list::
+//! SharedProject::rotate_after`), at a people-list seq at least that late
+//! (`ProjectKeys::rotate`); its generation is that seq plus one. It is
+//! wrapped to each reader's devices alone, signed by the admin's device
+//! (`seal_rotation`), never under the workspace key. Every record but the
+//! project's own is sealed under the newest; the project's record stays
+//! under generation 1, which everyone on the list holds, so a restricted
+//! project's name is seen and its content is not (D25). The id key never
+//! rotates (D28's accepted risk).
+//!
 //! **An origin tag** is the share's blinded name for one of its origins:
 //! an HMAC of the canonical origin under a key derived from generation 1
 //! of the workspace key (`origin_tag`), so the registry, which holds no
@@ -57,6 +68,11 @@ pub const LABEL_TAG: &[u8] = b"gruntas/origin-tag/v1";
 /// `seal_to_devices`' labels for a workspace key wrapped to a person.
 pub const LABEL_TO_PERSON: &[u8] = b"gruntas/workspace-key/v1";
 pub const LABEL_TO_PERSON_KEY: &[u8] = b"gruntas/workspace-key/v1-key";
+/// What a rotated project key's id hashes before the key.
+pub const LABEL_PROJECT_KEY_ID: &[u8] = b"gruntas/project-key-id/v1";
+/// `seal_to_devices`' labels for a rotated project key wrapped to a reader.
+pub const LABEL_ROTATION: &[u8] = b"gruntas/project-key/v1";
+pub const LABEL_ROTATION_KEY: &[u8] = b"gruntas/project-key/v1-key";
 
 const KEY: usize = 32;
 const NONCE: usize = 24;
@@ -205,27 +221,85 @@ pub fn origin_tag(first: &WorkspaceKey, workspace: &str, origin: &str) -> Result
     Ok(m.finalize().into_bytes().into())
 }
 
-/// A shared project's keys: the project key, generation 1, which seals its
-/// records; and its id key, which names them.
+/// A rotated project key, as `open_rotation` opens it: wiped when dropped,
+/// never printed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RotatedKey(Zeroizing<[u8; KEY]>);
+
+impl std::fmt::Debug for RotatedKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RotatedKey(..)")
+    }
+}
+
+/// A shared project's keys: the project key, generation 1, which its share
+/// carries; its id key, which names its records; and the generation made
+/// last, if one was since the share (`rotated`), which seals them.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ProjectKeys {
     key: Zeroizing<[u8; KEY]>,
     ids: Zeroizing<[u8; KEY]>,
+    current: Option<(u32, Zeroizing<[u8; KEY]>)>,
 }
 
 impl std::fmt::Debug for ProjectKeys {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ProjectKeys(..)")
+        write!(f, "ProjectKeys(generation {})", self.generation())
     }
 }
 
 impl ProjectKeys {
     pub fn generate() -> ProjectKeys {
-        ProjectKeys { key: Zeroizing::new(e2e::random()), ids: Zeroizing::new(e2e::random()) }
+        ProjectKeys { key: Zeroizing::new(e2e::random()), ids: Zeroizing::new(e2e::random()), current: None }
     }
 
     pub fn from_bytes(key: [u8; KEY], ids: [u8; KEY]) -> ProjectKeys {
-        ProjectKeys { key: Zeroizing::new(key), ids: Zeroizing::new(ids) }
+        ProjectKeys { key: Zeroizing::new(key), ids: Zeroizing::new(ids), current: None }
+    }
+
+    /// The generation a project key made at people-list seq `since` is: one
+    /// past it, so a later rotation is always a later generation, and every
+    /// one is past generation 1, the share's (whose entry is past seq 0).
+    pub fn generation_at(since: u64) -> u32 {
+        u32::try_from(since.saturating_add(1)).unwrap_or(u32::MAX)
+    }
+
+    /// These keys with a new project key made at people-list seq `since`
+    /// (PJ10, R-PRJ-25): what an admin's device makes when a reader was
+    /// taken away, and wraps to the readers left (`seal_rotation`).
+    pub fn rotate(&self, since: u64) -> ProjectKeys {
+        self.rotated(since, &RotatedKey(Zeroizing::new(e2e::random())))
+    }
+
+    /// These keys with `key`, made at people-list seq `since`, as the
+    /// project key that seals.
+    pub fn rotated(&self, since: u64, key: &RotatedKey) -> ProjectKeys {
+        ProjectKeys { current: Some((Self::generation_at(since), key.0.clone())), ..self.clone() }
+    }
+
+    /// These keys as the share made them: generation 1 seals.
+    pub fn at_share(&self) -> ProjectKeys {
+        ProjectKeys { current: None, ..self.clone() }
+    }
+
+    /// The generation that seals: 1 until a rotation.
+    pub fn generation(&self) -> u32 {
+        self.current.as_ref().map_or(1, |(g, _)| *g)
+    }
+
+    /// The id of the generation that seals, in `workspace` for `project`:
+    /// the first 16 bytes of `SHA-256(LABEL_PROJECT_KEY_ID ‖ workspace ‖
+    /// project ‖ generation (u32) ‖ key)`. Two admins who rotate at once are
+    /// told apart by it: a reader takes the lower.
+    pub fn key_id(&self, workspace: &str, project: &[u8; 32]) -> [u8; 16] {
+        let (g, key) = self.current.as_ref().map_or((1, &self.key), |(g, k)| (*g, k));
+        let mut h = Sha256::new();
+        h.update(LABEL_PROJECT_KEY_ID);
+        h.update(ws_bytes(workspace));
+        h.update(project);
+        h.update(g.to_be_bytes());
+        h.update(&key[..]);
+        h.finalize()[..16].try_into().expect("16 bytes")
     }
 
     /// The project's id key, which names its records in the store.
@@ -234,8 +308,17 @@ impl ProjectKeys {
     }
 
     /// The project key as the store seals with it: a ring of one
-    /// generation, 1.
+    /// generation, the newest. A record under an older one is refused
+    /// (`store::open_shared`) until its writer seals it again.
     pub fn sealing(&self) -> UserKeys {
+        let (g, key) = self.current.as_ref().map_or((1, &self.key), |(g, k)| (*g, k));
+        UserKeys::new(UserKey::from_bytes(g, **key).expect("a generation from 1"), []).expect("one generation is a ring")
+    }
+
+    /// Generation 1 alone, as the store seals with it: what the project's
+    /// record is sealed under, so everyone on the people list reads its
+    /// name and no one else its content (D25: closed, never hidden).
+    pub fn first(&self) -> UserKeys {
         UserKeys::new(UserKey::from_bytes(1, *self.key).expect("generation 1 is a generation"), []).expect("one generation is a ring")
     }
 
@@ -298,6 +381,37 @@ pub fn open_from_admin(blob: &[u8], list: &PeopleList, from: &DeviceId, signing:
     Ok(key)
 }
 
+fn rotation_plain(workspace: &str, project: &[u8; 32], since: u64, key: &[u8; KEY]) -> Zeroizing<Vec<u8>> {
+    Zeroizing::new([&ws_bytes(workspace)[..], project, &since.to_be_bytes(), key].concat())
+}
+
+/// The project key `keys` seals with, made at people-list seq `since`,
+/// wrapped to one reader's devices (`to`, from their verified device list)
+/// by an admin's device `from`, which signs it (PJ10). Refused for keys
+/// that were never rotated: generation 1 travels in the share.
+pub fn seal_rotation(keys: &ProjectKeys, workspace: &str, project: &[u8; 32], since: u64, from: &DeviceId, signer: &SigningKey, to: &[DevicePublic]) -> Result<Vec<u8>, Error> {
+    let Some((g, key)) = keys.current.as_ref() else { return Err(err("generation 1 of a project key travels in its share")) };
+    if *g != ProjectKeys::generation_at(since) {
+        return Err(err("the project key was not made at that seq"));
+    }
+    e2e::seal_to_devices(LABEL_ROTATION, LABEL_ROTATION_KEY, from, signer, to, &rotation_plain(workspace, project, since, key))
+}
+
+/// A rotated project key wrapped to this device by `from`, whose signing
+/// key is `signing`: the people-list seq it was made at, and the key. A
+/// wrap for another workspace or project is refused; whether `from` is an
+/// admin's machine, and whether `since` is late enough, is the caller's to
+/// hold it to, by the verified list.
+pub fn open_rotation(blob: &[u8], workspace: &str, project: &[u8; 32], from: &DeviceId, signing: &SigningPublic, me: &DeviceKey) -> Result<(u64, RotatedKey), Error> {
+    let plain = Zeroizing::new(e2e::open_from_devices(blob, LABEL_ROTATION, LABEL_ROTATION_KEY, from, signing, me)?);
+    let head = [&ws_bytes(workspace)[..], project].concat();
+    if plain.len() != head.len() + 8 + KEY || plain[..head.len()] != head[..] {
+        return Err(err("the project key is another workspace's or project's"));
+    }
+    let since = u64::from_be_bytes(plain[head.len()..head.len() + 8].try_into().expect("8 bytes"));
+    Ok((since, RotatedKey(Zeroizing::new(plain[head.len() + 8..].try_into().expect("32 bytes")))))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,6 +434,25 @@ mod tests {
         assert!(ProjectKeys::unwrap(&wrapped, &w, "ws", &[2; 32]).is_err());
         assert!(ProjectKeys::unwrap(&wrapped, &w, "other", &[1; 32]).is_err());
         assert!(ProjectKeys::unwrap(&wrapped, &WorkspaceKey::from_bytes(2, *w.as_bytes()), "ws", &[1; 32]).is_err());
+    }
+
+    #[test]
+    fn a_rotated_key_seals_at_its_generation_and_opens_only_for_its_project() {
+        let (d, s) = (DeviceKey::generate(), SigningKey::generate());
+        let k = ProjectKeys::generate();
+        assert_eq!(k.generation(), 1);
+        assert!(seal_rotation(&k, "ws", &[1; 32], 4, &d.id(), &s, &[d.public()]).is_err(), "generation 1 is the share's");
+        let r = k.rotate(4);
+        assert_eq!((r.generation(), r.sealing().newest().generation(), r.first().newest().generation()), (5, 5, 1));
+        assert_eq!(r.id_key(), k.id_key(), "a rotation keeps the id key");
+        assert_ne!(r.key_id("ws", &[1; 32]), k.rotate(4).key_id("ws", &[1; 32]));
+        let blob = seal_rotation(&r, "ws", &[1; 32], 4, &d.id(), &s, &[d.public()]).unwrap();
+        let (since, key) = open_rotation(&blob, "ws", &[1; 32], &d.id(), &s.public(), &d).unwrap();
+        assert_eq!(k.rotated(since, &key), r);
+        assert!(open_rotation(&blob, "ws", &[2; 32], &d.id(), &s.public(), &d).is_err());
+        assert!(open_rotation(&blob, "other", &[1; 32], &d.id(), &s.public(), &d).is_err());
+        assert!(open_rotation(&blob, "ws", &[1; 32], &d.id(), &SigningKey::generate().public(), &d).is_err(), "only as the device that signed it");
+        assert!(seal_rotation(&r, "ws", &[1; 32], 3, &d.id(), &s, &[d.public()]).is_err());
     }
 
     #[test]

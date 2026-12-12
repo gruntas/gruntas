@@ -66,6 +66,9 @@ pub struct Workspace {
     /// The workspace key's generations wrapped to each person, by
     /// (generation, person) (`projects.rs`).
     pub workspace_keys: HashMap<(u32, String, String), crate::projects::Wrap>,
+    /// Shared projects' rotated keys wrapped to each person, by (project,
+    /// generation, person, sender) (`projects.rs`).
+    pub project_keys: HashMap<(String, u32, String, String), crate::projects::Wrap>,
     /// Members' share requests, oldest first (`projects.rs`).
     pub share_requests: Vec<crate::projects::Request>,
 }

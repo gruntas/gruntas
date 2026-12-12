@@ -464,6 +464,14 @@ pub(super) fn named(ctx: &mut Ctx, args: &[String], what: Named) -> Result<(), E
         Err(e) if e.code() == "named_clusters_need_business" => return Err(fail("named_clusters_need_business", view::NAMED_ON_BUSINESS)),
         other => other?,
     };
+    // A project restricted to the cluster: its key made again for the
+    // people left, or wrapped to the one added, now (projects R-PRJ-25).
+    if !matches!(what, Named::Create)
+        && let Ok(held) = super::people::held(ctx, &format!("gruntas {verb}"))
+        && let Ok((_, _, name)) = held.open()
+    {
+        super::project_share::after_cluster_change(ctx, &held.me(&name), &held.workspace);
+    }
     if ctx.format == Format::Human {
         let _ = writeln!(ctx.io.stdout, "{done}");
         return Ok(());

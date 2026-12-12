@@ -1222,65 +1222,66 @@ mod pj09 {
     use std::sync::Arc;
     use std::time::Duration;
 
-    const T: u64 = 1_790_000_000;
-    const APP: &str = "github.com/acme/app";
-    const WEB: &str = "github.com/acme/web";
-    const NAME: &str = "Acme";
+    pub(super) const T: u64 = 1_790_000_000;
+    pub(super) const APP: &str = "github.com/acme/app";
+    pub(super) const WEB: &str = "github.com/acme/web";
+    pub(super) const NAME: &str = "Acme";
 
-    fn fast() -> Timing {
+    pub(super) fn fast() -> Timing {
         Timing { poll: Duration::from_millis(20), wait: Duration::from_secs(20) }
     }
 
-    fn target(origin: &str) -> Target {
+    pub(super) fn target(origin: &str) -> Target {
         let alias = origin.rsplit('/').next().unwrap().to_owned();
         Target { origin: origin.into(), name: alias.clone(), alias }
     }
 
     /// One machine of a person.
-    struct Device {
-        api: Client,
-        device: DeviceKey,
-        signing: SigningKey,
-        token: String,
-        name: &'static str,
-        home: PathBuf,
+    pub(super) struct Device {
+        pub(super) api: Client,
+        pub(super) device: DeviceKey,
+        pub(super) signing: SigningKey,
+        pub(super) token: String,
+        pub(super) name: &'static str,
+        pub(super) home: PathBuf,
     }
 
-    struct Who {
-        chain: Chain,
-        newest: UserKey,
-        keys: UserKeys,
-        user: String,
-        name: String,
-        email: String,
-        devices: Vec<Device>,
+    pub(super) struct Who {
+        pub(super) chain: Chain,
+        pub(super) newest: UserKey,
+        pub(super) keys: UserKeys,
+        pub(super) user: String,
+        pub(super) name: String,
+        pub(super) email: String,
+        pub(super) devices: Vec<Device>,
     }
 
-    fn copy(s: &SigningKey) -> SigningKey {
+    pub(super) fn copy(s: &SigningKey) -> SigningKey {
         SigningKey::from_secret(&*s.secret_bytes()).unwrap()
     }
 
-    fn signed(url: &str, token: &str, d: &DeviceKey, s: &SigningKey) -> Client {
+    pub(super) fn signed(url: &str, token: &str, d: &DeviceKey, s: &SigningKey) -> Client {
         Client::new(url, token).signed_by(DeviceSigner::new(d.id(), copy(s)).shared())
     }
 
     impl Who {
-        fn me(&self, i: usize) -> Me<'_> {
+        pub(super) fn me(&self, i: usize) -> Me<'_> {
             let d = &self.devices[i];
             Me { api: &d.api, chain: &self.chain, epoch: 1, device: d.device.id(), signing: &d.signing, keys: &self.keys, user: self.user.clone(), name: self.name.clone(), home: &d.home }
         }
 
         /// Machine `i`'s handle on the person's own lists.
-        fn personal(&self, url: &str, i: usize) -> Arc<shared_lists::Shared> {
+        pub(super) fn personal(&self, url: &str, i: usize) -> Arc<shared_lists::Shared> {
             let d = &self.devices[i];
             let k = Keys { api: Arc::new(signed(url, &d.token, &d.device, &d.signing)), device: d.device.id(), signing: copy(&d.signing), keys: UserKeys::new(self.newest.clone(), []).unwrap(), chain: self.chain.clone() };
             Arc::new(shared_lists::Shared::connect(k).unwrap())
         }
 
         /// What machine `i`'s process opens its shared projects with.
-        fn opener(&self, url: &str, ws: &str, i: usize) -> Opener {
+        pub(super) fn opener(&self, url: &str, ws: &str, i: usize) -> Opener {
             let d = &self.devices[i];
             Opener {
+                lists: Some(d.home.clone()),
                 api: signed(url, &d.token, &d.device, &d.signing),
                 chain: self.chain.clone(),
                 keys: UserKeys::new(self.newest.clone(), []).unwrap(),
@@ -1296,22 +1297,22 @@ mod pj09 {
         }
 
         /// Machine `i`'s read of the workspace's shared projects.
-        fn workspace(&self, ws: &str, i: usize) -> Workspace {
+        pub(super) fn workspace(&self, ws: &str, i: usize) -> Workspace {
             share::read(&self.me(i), &self.devices[i].device, ws).unwrap()
         }
 
-        fn share(&self, ws: &str, i: usize, origin: &str) -> Result<Shared, people::Refused> {
+        pub(super) fn share(&self, ws: &str, i: usize, origin: &str) -> Result<Shared, people::Refused> {
             share::share(&self.me(i), &self.devices[i].device, ws, NAME, &target(origin), T + 100)
         }
     }
 
-    fn subject(name: &str, d: &DeviceKey, s: &SigningKey) -> Subject {
+    pub(super) fn subject(name: &str, d: &DeviceKey, s: &SigningKey) -> Subject {
         Subject { kind: Kind::Device, name: name.into(), os: "linux".into(), device: d.public(), signing: s.public() }
     }
 
     /// A person with machines `names`, their key on plan `plan` (`free`,
     /// `business` or "" for Pro).
-    fn person(url: &str, root: &std::path::Path, name: &str, plan: &str, names: &[&'static str]) -> Who {
+    pub(super) fn person(url: &str, root: &std::path::Path, name: &str, plan: &str, names: &[&'static str]) -> Who {
         let keys: Vec<(DeviceKey, SigningKey)> = names.iter().map(|_| (DeviceKey::generate(), SigningKey::generate())).collect();
         let token = |m: &str| format!("krowk_sk_pj09{plan}{name}#{m}");
         let (chain, start) = Chain::start(subject(names[0], &keys[0].0, &keys[0].1), &keys[0].1, None, T).unwrap();
@@ -1340,13 +1341,13 @@ mod pj09 {
         Who { chain, keys: UserKeys::new(newest.clone(), []).unwrap(), newest, user: key.user_id, name: name.into(), email: key.email, devices }
     }
 
-    struct World {
-        _registry: gruntas_devregistry::Running,
-        url: String,
-        ws: String,
-        maya: Who,
-        dana: Who,
-        root: PathBuf,
+    pub(super) struct World {
+        pub(super) _registry: gruntas_devregistry::Running,
+        pub(super) url: String,
+        pub(super) ws: String,
+        pub(super) maya: Who,
+        pub(super) dana: Who,
+        pub(super) root: PathBuf,
     }
 
     impl Drop for World {
@@ -1357,12 +1358,12 @@ mod pj09 {
 
     /// Maya's workspace on `plan`, with Dana in it: both pin its list on
     /// every machine.
-    fn world(test: &str, plan: &str) -> World {
+    pub(super) fn world(test: &str, plan: &str) -> World {
         world_with(test, plan, |_| {})
     }
 
     /// `world`, with `first` run once Maya's list starts, before Dana joins.
-    fn world_with(test: &str, plan: &str, first: impl FnOnce(&World)) -> World {
+    pub(super) fn world_with(test: &str, plan: &str, first: impl FnOnce(&World)) -> World {
         let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
         let url = format!("{}/v1", registry.url());
         let root = std::env::temp_dir().join(format!("gruntas-pj09-{test}-{}", std::process::id()));
@@ -1390,7 +1391,7 @@ mod pj09 {
 
     /// An unfinished list (or a finished one) of `origin` with an open
     /// decision.
-    fn list(origin: &str, key: &str, state: &str) -> ListRecord {
+    pub(super) fn list(origin: &str, key: &str, state: &str) -> ListRecord {
         let at = "2026-12-04T08:00:00Z";
         serde_json::from_value(json!({
             "list": {"project": origin, "key": key, "title": format!("Ship {key}"), "state": state, "holder": {"session": "0190f3c2-0000-7000-8000-000000000001", "since": at}, "tasks": [], "createdAt": at, "updatedAt": at},
@@ -1400,12 +1401,12 @@ mod pj09 {
     }
 
     /// `record` put in the person's own store through `personal`: its id.
-    fn put_personal(api: &Client, personal: &shared_lists::Shared, record: &ListRecord) -> gruntas_client::store::RecordId {
+    pub(super) fn put_personal(api: &Client, personal: &shared_lists::Shared, record: &ListRecord) -> gruntas_client::store::RecordId {
         put_personal_over(api, personal, record, 0)
     }
 
     /// `record` put in the person's own store over a tombstone at `gone`.
-    fn put_personal_over(api: &Client, personal: &shared_lists::Shared, record: &ListRecord, gone: u64) -> gruntas_client::store::RecordId {
+    pub(super) fn put_personal_over(api: &Client, personal: &shared_lists::Shared, record: &ListRecord, gone: u64) -> gruntas_client::store::RecordId {
         let ids = personal.ids();
         let id = ids.list(&ids.canonical_project(&record.list.project), &record.list.key);
         let previous = (gone > 0).then_some(&[][..]);
@@ -1416,7 +1417,7 @@ mod pj09 {
 
     /// A session's status as its publisher writes it: a summary, a
     /// transcript-like history, a cost-bearing extension.
-    fn session(device: &Device, origin: &str, id: &str) -> SessionRecord {
+    pub(super) fn session(device: &Device, origin: &str, id: &str) -> SessionRecord {
         let now = "2026-12-04T09:00:00Z".to_owned();
         let mut task = Task { id: id.into(), status: TaskStatus { state: TaskState::Working, message: Some(Message::text("m-1", "migrating the cache")), timestamp: now.clone() }, history: vec![Message::text("m-0", "a private transcript line")], metadata: TaskMetadata::default() };
         task.metadata.gruntas.project = Some(Field::harness(origin.to_owned()));
@@ -1425,7 +1426,7 @@ mod pj09 {
         SessionRecord { device: device.device.id().to_string(), published_at: now, task }
     }
 
-    fn project(w: &Workspace, origin: &str) -> share::Project {
+    pub(super) fn project(w: &Workspace, origin: &str) -> share::Project {
         w.find(origin).unwrap_or_else(|| panic!("{origin} is not shared"))
     }
 
@@ -1513,13 +1514,13 @@ mod pj09 {
         assert_eq!(v.record.unwrap().alias, "app");
     }
 
-    fn by(who: &Who, i: usize) -> Signer {
+    pub(super) fn by(who: &Who, i: usize) -> Signer {
         Signer { root: who.chain.root(), device_seq: who.chain.head().seq, device: who.devices[i].device.id() }
     }
 
     /// The stand-in, playing a hostile registry, puts `e` at the end of
     /// the workspace's list unverified.
-    fn inject(url: &str, ws: &str, e: &SignedEntry) {
+    pub(super) fn inject(url: &str, ws: &str, e: &SignedEntry) {
         let addr = url.trim_start_matches("http://").trim_end_matches("/v1");
         let body = format!(r#"{{"bytes":"{}","signature":"{}"}}"#, hex(&e.bytes), hex(&e.signature));
         let mut conn = std::net::TcpStream::connect(addr).unwrap();
@@ -1529,7 +1530,7 @@ mod pj09 {
         assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
     }
 
-    fn pinned(s: State) -> PeopleList {
+    pub(super) fn pinned(s: State) -> PeopleList {
         match s {
             State::Pinned(l) => l,
             other => panic!("not pinned: {other:?}"),
@@ -1621,7 +1622,7 @@ mod pj09 {
         w.maya.share(&w.ws, 0, APP).unwrap();
         let sid = "0190f3c2-0000-7000-8000-000000000002";
         // Dana's laptop publishes: the notice queues the first time only.
-        let laptop = Scopes::open(&w.dana.opener(&w.url, &w.ws, 0), &w.dana.personal(&w.url, 0));
+        let laptop = Scopes::open_at(&w.dana.opener(&w.url, &w.ws, 0), &w.dana.personal(&w.url, 0), T + 1000);
         assert_eq!(laptop.scoped.len(), 1);
         laptop.mirror(&session(&w.dana.devices[0], APP, sid)).unwrap();
         let home = &w.dana.devices[0].home;
@@ -1652,7 +1653,7 @@ mod pj09 {
         assert!(laptop.find(APP).is_none(), "publish off holds in a running process");
         prefs.set_publishing(&id, true);
         prefs.save(home).unwrap();
-        let rig = Scopes::open(&w.dana.opener(&w.url, &w.ws, 1), &w.dana.personal(&w.url, 1));
+        let rig = Scopes::open_at(&w.dana.opener(&w.url, &w.ws, 1), &w.dana.personal(&w.url, 1), T + 1000);
         assert!(rig.scoped.is_empty() && rig.find(APP).is_none(), "the rig writes nothing to the project");
         rig.mirror(&session(&w.dana.devices[1], APP, "0190f3c2-0000-7000-8000-000000000003")).unwrap();
         assert!(share::take_notices(rig_home).is_empty());
@@ -1719,36 +1720,360 @@ mod pj09 {
     }
 }
 
-/// PJ10 — Restrict a project to a cluster, and remove people from it.
+/// PJ10 — Restrict a project to a cluster, and remove people from it. The
+/// pj09 world on Business: Maya owns the workspace (desk, laptop), Dana is
+/// a member (laptop, rig); APP is shared, and restricted to the named
+/// cluster `design`.
 mod pj10 {
+    use super::pj09::*;
+    use gruntas_api::Client;
+    use gruntas_client::people_list::{Change, PeopleList};
+    use gruntas_client::workspace_key;
+    use gruntas_harness::daemon::lists::Store;
+    use gruntas_harness::sync::people;
+    use gruntas_harness::sync::project_share::{self as share, Left, ProjectStore, Scopes};
+    use std::io::{Read as _, Write as _};
+
+    const DAY: u64 = 24 * 60 * 60;
+
+    /// `change`, signed by Maya's desk onto the list as it stands, at `at`.
+    fn admin(w: &World, change: Change, at: u64) -> PeopleList {
+        let l = pinned(people::read(&w.maya.me(0), &w.ws).unwrap());
+        let e = l.next_entry(change, by(&w.maya, 0), at).sign(&w.maya.devices[0].signing).unwrap();
+        w.maya.devices[0].api.append_people(&w.ws, &[(&e.bytes[..], &e.signature[..])]).unwrap();
+        pinned(people::read(&w.maya.me(0), &w.ws).unwrap())
+    }
+
+    /// Maya's desk, online: what an admin's machine does each time.
+    fn admin_online(w: &World, at: u64) -> share::Workspace {
+        share::keep(&w.maya.me(0), &w.maya.devices[0].device, w.maya.workspace(&w.ws, 0), at)
+    }
+
+    /// A Business world with APP shared and restricted to `design`, whose
+    /// people are Maya and, when `dana`, Dana.
+    fn restricted(test: &str, dana: bool) -> World {
+        let w = world(test, "business");
+        w.maya.share(&w.ws, 0, APP).unwrap();
+        admin(&w, Change::CreateCluster("design".into()), T + 110);
+        admin(&w, Change::ClusterAdd("design".into(), w.maya.chain.root()), T + 111);
+        if dana {
+            admin(&w, Change::ClusterAdd("design".into(), w.dana.chain.root()), T + 112);
+        }
+        let readers = share::restrict(&w.maya.me(0), &w.maya.devices[0].device, &w.ws, NAME, APP, "design", T + 120).unwrap();
+        assert_eq!(readers, 1 + usize::from(dana));
+        w
+    }
+
+    /// Machine `i` of `who`'s process opening its shared projects at `at`.
+    fn scopes(w: &World, who: &Who, i: usize, at: u64) -> Scopes {
+        Scopes::open_at(&who.opener(&w.url, &w.ws, i), &who.personal(&w.url, i), at)
+    }
+
+    /// The stand-in, playing a hostile registry, serves the workspace's list
+    /// cut to its first `keep` entries from now on.
+    fn withhold(url: &str, ws: &str, keep: u64) {
+        let addr = url.trim_start_matches("http://").trim_end_matches("/v1");
+        let mut conn = std::net::TcpStream::connect(addr).unwrap();
+        write!(conn, "POST /_people_list/inject?ws={ws}&keep={keep} HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        conn.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    }
+
+    fn lists_here(home: &std::path::Path) -> Vec<(String, String)> {
+        Store::read(home, jiff::Timestamp::now()).unwrap().lists().iter().map(|l| (l.project.clone(), l.key.clone())).collect()
+    }
+
     #[test]
-    #[ignore = "pending PJ10: Restrict a project to a cluster, and remove people from it"]
     fn pj10_restricted_to_a_named_cluster_a_member_outside_sees_the_name_not_the_content_and_gets_the_hint() {
-        unimplemented!("PJ10");
+        let w = restricted("outside", false);
+        // Maya's laptop writes under the key made for the cluster.
+        let mw = w.maya.workspace(&w.ws, 1);
+        let mp = project(&mw, APP);
+        assert!(mp.reads && mp.current && mp.keys.generation() > 1, "{mp:?}");
+        let ms = ProjectStore::open(&w.maya.me(1), &mw, &mp);
+        ms.put_list(&list(APP, "cache", "working")).unwrap();
+        ms.put_status(&session(&w.maya.devices[1], APP, "0190f3c2-0000-7000-8000-000000000001")).unwrap();
+        assert_eq!(ms.view().unwrap().lists.len(), 1);
+        for i in 0..2 {
+            let dw = w.dana.workspace(&w.ws, i);
+            assert!(dw.projects().is_empty(), "Dana reads nothing");
+            let closed = dw.closed();
+            assert_eq!(closed.len(), 1);
+            assert_eq!(closed[0].restricted.as_deref(), Some("design"));
+            // The name, never the content.
+            let v = ProjectStore::open(&w.dana.me(i), &dw, &closed[0]).view().unwrap();
+            assert_eq!(v.record.as_ref().map(|r| r.alias.as_str()), Some("app"));
+            assert!(v.lists.is_empty() && v.status.is_empty() && v.activity.is_empty(), "{v:?}");
+            // Not by what the client chooses to show: the keys Dana holds
+            // open none of it.
+            let forced = share::Project { reads: true, ..closed[0].clone() };
+            let v = ProjectStore::open(&w.dana.me(i), &dw, &forced).view().unwrap();
+            assert!(v.lists.is_empty() && v.status.is_empty(), "{v:?}");
+            assert_eq!(v.refused.len(), 2, "{:?}", v.refused);
+        }
+        // Dana works in the repo: never blocked, her work stays personal,
+        // and she is told once.
+        let laptop = scopes(&w, &w.dana, 0, T + 300);
+        assert!(laptop.scoped.is_empty() && laptop.find(APP).is_none());
+        laptop.mirror(&session(&w.dana.devices[0], APP, "0190f3c2-0000-7000-8000-000000000002")).unwrap();
+        let home = &w.dana.devices[0].home;
+        assert_eq!(share::take_notices(home), vec!["Acme has a project for this repo; you can't see it yet — ask an admin to add you to the cluster design".to_owned()]);
+        laptop.mirror(&session(&w.dana.devices[0], APP, "0190f3c2-0000-7000-8000-000000000002")).unwrap();
+        assert!(share::take_notices(home).is_empty(), "once");
+        assert_eq!(share::hint_line(NAME, None), "Acme has a project for this repo; you can't see it yet — ask an admin");
+        let v = ms.view().unwrap();
+        assert_eq!(v.status.len(), 1, "Dana's line was never published");
+        // Below Business, restricting is refused with the upgrade line,
+        // before anything is signed.
+        let pro = world("outside-pro", "");
+        pro.maya.share(&pro.ws, 0, APP).unwrap();
+        let r = share::restrict(&pro.maya.me(0), &pro.maya.devices[0].device, &pro.ws, NAME, APP, "design", T + 200).unwrap_err();
+        assert_eq!((r.code, r.message.as_str()), ("upgrade", "Restricting a project to a cluster is on Business — Acme's projects stay open to everyone in it: gruntas billing"));
+        assert!(pro.maya.workspace(&pro.ws, 0).find(APP).unwrap().restricted.is_none());
     }
 
     #[test]
-    #[ignore = "pending PJ10: Restrict a project to a cluster, and remove people from it"]
     fn pj10_removing_a_person_rotates_the_key_their_machines_stop_publishing_and_new_records_are_unreadable_to_them() {
-        unimplemented!("PJ10");
+        let w = restricted("removed", true);
+        let laptop = scopes(&w, &w.dana, 0, T + 300);
+        assert_eq!(laptop.scoped.len(), 1, "Dana reads it");
+        laptop.mirror(&session(&w.dana.devices[0], APP, "0190f3c2-0000-7000-8000-000000000002")).unwrap();
+        // What Dana's laptop holds: a list of the project, and its keys.
+        let home = &w.dana.devices[0].home;
+        let held: gruntas_client::store::fold::ListRecord = list(APP, "cache", "working");
+        Store::update(home, jiff::Timestamp::now(), |s| {
+            s.adopt([&held], jiff::Timestamp::now());
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+        let kept = project(&w.dana.workspace(&w.ws, 0), APP);
+        // Dana's own unfinished list in the project.
+        ProjectStore::open(&w.dana.me(0), &w.dana.workspace(&w.ws, 0), &kept).put_list(&list(APP, "hers", "working")).unwrap();
+        let mw = w.maya.workspace(&w.ws, 0);
+        assert_eq!(ProjectStore::open(&w.maya.me(0), &mw, &project(&mw, APP)).view().unwrap().status.len(), 1);
+        // An admin takes Dana out of the cluster; the admin's machine makes
+        // the key again for those left.
+        admin(&w, Change::ClusterRemove("design".into(), w.dana.chain.root()), T + 400);
+        let before = project(&w.maya.workspace(&w.ws, 0), APP);
+        assert!(!before.current, "the old key is no longer one to write under");
+        let mw = admin_online(&w, T + 401);
+        let after = project(&mw, APP);
+        assert!(after.current && after.keys.generation() > kept.keys.generation(), "rotated: {kept:?} → {after:?}");
+        // Dana's machines stop publishing at once and drop what they hold.
+        let laptop = scopes(&w, &w.dana, 0, T + 402);
+        assert!(laptop.scoped.is_empty() && laptop.find(APP).is_none());
+        assert!(!lists_here(home).iter().any(|(p, _)| p == APP), "dropped: {:?}", lists_here(home));
+        // Her own unfinished list went back to her: her work stays hers.
+        let mine: Vec<_> = w.dana.personal(&w.url, 0).lists(None).unwrap().into_iter().map(|h| h.record.list.key).collect();
+        assert_eq!(mine, vec!["hers".to_owned()]);
+        laptop.mirror(&session(&w.dana.devices[0], APP, "0190f3c2-0000-7000-8000-000000000003")).unwrap();
+        let rig = scopes(&w, &w.dana, 1, T + 402);
+        assert!(rig.scoped.is_empty());
+        // Maya writes after the rotation: unreadable with what Dana kept.
+        let ms = ProjectStore::open(&w.maya.me(1), &w.maya.workspace(&w.ws, 1), &project(&w.maya.workspace(&w.ws, 1), APP));
+        ms.put_list(&list(APP, "after", "working")).unwrap();
+        let v = ms.view().unwrap();
+        assert_eq!(v.lists.iter().map(|l| l.record.list.key.as_str()).collect::<Vec<_>>(), vec!["after"], "hers left the project");
+        assert!(v.status.is_empty(), "Dana's line is no longer taken: {:?}", v.status);
+        let theirs = ProjectStore::open(&w.dana.me(0), &w.dana.workspace(&w.ws, 0), &kept).view().unwrap();
+        assert!(theirs.lists.is_empty(), "{:?}", theirs.lists);
+        assert!(theirs.refused.iter().any(|r| r.starts_with("list")), "{:?}", theirs.refused);
+        // And what the registry holds is under the new generation alone.
+        let raw = ms.client().state_feed(0, std::time::Duration::ZERO).unwrap();
+        for r in raw.records.iter().filter(|r| r.kind == gruntas_api::state::Kind::List) {
+            assert_eq!(gruntas_client::e2e::person_generation(&r.sealed).unwrap(), after.keys.generation());
+        }
     }
 
     #[test]
-    #[ignore = "pending PJ10: Restrict a project to a cluster, and remove people from it"]
     fn pj10_project_leave_stops_locally_at_once_and_the_admins_next_device_signs_the_removal() {
-        unimplemented!("PJ10");
+        let w = restricted("leave", true);
+        let laptop = scopes(&w, &w.dana, 0, T + 300);
+        assert!(laptop.find(APP).is_some());
+        let home = &w.dana.devices[0].home;
+        let held = list(APP, "cache", "working");
+        Store::update(home, jiff::Timestamp::now(), |s| {
+            s.adopt([&held], jiff::Timestamp::now());
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+        let left = share::leave(&w.dana.me(0), &w.dana.devices[0].device, &w.ws, APP, Some(home), None, T + 310).unwrap();
+        assert_eq!(left, Left::Left { signed: false });
+        // At once, in the running process too, and what it held is gone.
+        assert!(laptop.find(APP).is_none(), "stopped at once");
+        assert!(!lists_here(home).iter().any(|(p, _)| p == APP));
+        assert!(scopes(&w, &w.dana, 0, T + 311).scoped.is_empty());
+        // Nothing is signed yet; it isn't a share request either.
+        let l = pinned(people::read(&w.maya.me(1), &w.ws).unwrap());
+        let id = project(&w.maya.workspace(&w.ws, 1), APP).id;
+        assert!(l.project(&id).unwrap().removed.is_empty());
+        assert!(share::requests(&w.maya.me(1), &w.maya.devices[1].device, &w.ws).unwrap().is_empty());
+        let filed = w.maya.devices[1].api.share_requests(&w.ws).unwrap().remove(0);
+        // Maya's laptop is the next admin device online: it signs the
+        // removal and makes the key again.
+        let before = project(&w.maya.workspace(&w.ws, 1), APP).keys.generation();
+        let mine = scopes(&w, &w.maya, 1, T + 320);
+        assert_eq!(mine.scoped.len(), 1);
+        let l = pinned(people::read(&w.maya.me(0), &w.ws).unwrap());
+        assert_eq!(l.project(&id).unwrap().removed, vec![w.dana.chain.root()]);
+        assert!(l.in_cluster(&w.dana.chain.root(), "design"), "still in the cluster, out of the project");
+        let after = project(&w.maya.workspace(&w.ws, 1), APP);
+        assert!(after.current && after.keys.generation() > before);
+        // Dana reads it no more anywhere, and her other machine stops too.
+        let dw = w.dana.workspace(&w.ws, 1);
+        assert!(dw.projects().is_empty() && dw.closed().len() == 1);
+        assert!(scopes(&w, &w.dana, 1, T + 330).scoped.is_empty());
+        // No hint for a project she left.
+        let laptop = scopes(&w, &w.dana, 0, T + 330);
+        laptop.mirror(&session(&w.dana.devices[0], APP, "0190f3c2-0000-7000-8000-000000000004")).unwrap();
+        assert!(share::take_notices(home).is_empty());
+        // An admin lets her back (out of the cluster and in again); the
+        // registry replays her old request: nothing is signed from it.
+        admin(&w, Change::ClusterRemove("design".into(), w.dana.chain.root()), T + 340);
+        admin(&w, Change::ClusterAdd("design".into(), w.dana.chain.root()), T + 341);
+        admin_online(&w, T + 342);
+        assert!(project(&w.dana.workspace(&w.ws, 1), APP).reads, "back in");
+        w.dana.devices[0].api.file_share_request(&w.ws, &filed.from, &filed.sealed).unwrap();
+        admin_online(&w, T + 343);
+        let l = pinned(people::read(&w.maya.me(0), &w.ws).unwrap());
+        assert!(l.project(&id).unwrap().removed.is_empty(), "a stale leave signs nothing");
+        assert!(w.maya.devices[0].api.share_requests(&w.ws).unwrap().is_empty(), "and is ended");
+        // Leaving an open project is unfollowing it.
+        let open = world("leave-open", "");
+        open.maya.share(&open.ws, 0, WEB).unwrap();
+        assert_eq!(share::leave(&open.dana.me(0), &open.dana.devices[0].device, &open.ws, WEB, None, None, T + 300).unwrap(), Left::Unfollowed);
+        let p = open.dana.workspace(&open.ws, 0).find(WEB).unwrap();
+        assert!(!share::Prefs::load(&open.dana.devices[0].home).followed(&p.hex()) && p.reads);
+    }
+
+    /// A machine `n` added to Dana's device list by her first.
+    fn add_machine(w: &mut World, n: &'static str) {
+        use gruntas_client::device_chain::{Change as DeviceChange, Kind, Subject};
+        use gruntas_client::e2e::{hex, DeviceKey, SigningKey};
+        let (d, s) = (DeviceKey::generate(), SigningKey::generate());
+        let first = &w.dana.devices[0];
+        let subject = Subject { kind: Kind::Device, name: n.into(), os: "linux".into(), device: d.public(), signing: s.public() };
+        let (next, added) = w.dana.chain.batch(&w.dana.newest, vec![DeviceChange::Add(subject)], first.device.id(), &first.signing, T + 200).unwrap();
+        let entries = added.entries.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect();
+        let post = gruntas_api::sync::ListPost { entries, links: Vec::new(), wraps: vec![(d.id().to_string(), hex(&added.newest.wrap_to(&d.public()).unwrap()))], start_over: false };
+        first.api.append_device_list(&post).unwrap();
+        let token = format!("{}#{n}", first.token.split_once('#').unwrap().0);
+        let api = signed(&w.url, &token, &d, &s);
+        api.claim_key_device().unwrap();
+        let home = w.root.join(format!("dana-{n}"));
+        std::fs::create_dir_all(&home).unwrap();
+        (w.dana.chain, w.dana.newest) = (next, added.newest);
+        w.dana.keys = gruntas_client::user_key::UserKeys::new(w.dana.newest.clone(), []).unwrap();
+        w.dana.devices.push(Device { api, token, device: d, signing: s, name: n, home });
+    }
+
+    /// Round 2: a machine a reader adds gets the key from an admin's alone,
+    /// with none of theirs online; a leave an admin overtakes by letting
+    /// them back holds that machine no longer.
+    #[test]
+    fn pj10_a_readers_new_machine_is_wrapped_the_key_and_a_leave_ends_when_an_admin_lets_them_back() {
+        let mut w = restricted("readd", true);
+        add_machine(&mut w, "phone");
+        assert!(w.dana.workspace(&w.ws, 2).find(APP).is_none_or(|p| !p.current), "not wrapped to the phone yet");
+        admin_online(&w, T + 300);
+        let p = project(&w.dana.workspace(&w.ws, 2), APP);
+        assert!(p.reads && p.current && p.keys.generation() > 1, "{p:?}");
+        // Dana leaves on her laptop; before any admin's machine signs it,
+        // an admin takes her out of the cluster and adds her back.
+        assert_eq!(share::leave(&w.dana.me(0), &w.dana.devices[0].device, &w.ws, APP, None, None, T + 310).unwrap(), Left::Left { signed: false });
+        assert!(scopes(&w, &w.dana, 0, T + 311).scoped.is_empty());
+        admin(&w, Change::ClusterRemove("design".into(), w.dana.chain.root()), T + 320);
+        admin(&w, Change::ClusterAdd("design".into(), w.dana.chain.root()), T + 321);
+        admin_online(&w, T + 322);
+        let id = project(&w.maya.workspace(&w.ws, 0), APP).id;
+        assert!(pinned(people::read(&w.maya.me(0), &w.ws).unwrap()).project(&id).unwrap().removed.is_empty(), "the overtaken leave signs nothing");
+        let laptop = scopes(&w, &w.dana, 0, T + 323);
+        assert_eq!(laptop.scoped.len(), 1, "let back: the laptop publishes again");
+        assert!(share::Prefs::load(&w.dana.devices[0].home).left.is_empty());
     }
 
     #[test]
-    #[ignore = "pending PJ10: Restrict a project to a cluster, and remove people from it"]
     fn pj10_adding_a_non_reader_moves_their_unfinished_lists_for_that_repo_into_the_project() {
-        unimplemented!("PJ10");
+        let w = restricted("adopt", false);
+        let personal = w.dana.personal(&w.url, 1);
+        put_personal(&w.dana.devices[1].api, &personal, &list(APP, "cache", "working"));
+        put_personal(&w.dana.devices[1].api, &personal, &list(APP, "done", "completed"));
+        put_personal(&w.dana.devices[1].api, &personal, &list(WEB, "other", "working"));
+        assert!(scopes(&w, &w.dana, 1, T + 300).scoped.is_empty());
+        assert_eq!(personal.lists(None).unwrap().len(), 3, "a non-reader's work stays personal");
+        // An admin adds Dana to the cluster: the admin's machine wraps her
+        // the project's key.
+        admin(&w, Change::ClusterAdd("design".into(), w.dana.chain.root()), T + 400);
+        admin_online(&w, T + 401);
+        let rig = scopes(&w, &w.dana, 1, T + 402);
+        assert_eq!(rig.scoped.len(), 1, "Dana reads it now");
+        let left: Vec<_> = personal.lists(None).unwrap().into_iter().map(|h| (h.record.list.project, h.record.list.key)).collect();
+        assert_eq!(left.len(), 2, "{left:?}");
+        assert!(left.contains(&(APP.to_owned(), "done".to_owned())) && left.contains(&(WEB.to_owned(), "other".to_owned())), "finished and other repos' lists stay personal: {left:?}");
+        let mw = w.maya.workspace(&w.ws, 0);
+        let v = ProjectStore::open(&w.maya.me(0), &mw, &project(&mw, APP)).view().unwrap();
+        let dana = mw.list.person(&w.dana.chain.root()).unwrap().name.clone();
+        assert_eq!(v.lists.iter().map(|l| (l.who.as_str(), l.record.list.key.as_str())).collect::<Vec<_>>(), vec![(dana.as_str(), "cache")]);
     }
 
     #[test]
-    #[ignore = "pending PJ10: Restrict a project to a cluster, and remove people from it"]
     fn pj10_a_withheld_removal_entry_is_bounded_by_the_staleness_rule_and_an_injected_unsigned_reader_is_refused() {
-        unimplemented!("PJ10");
+        let w = restricted("withheld", true);
+        let head = pinned(people::read(&w.dana.me(0), &w.ws).unwrap());
+        assert_eq!(scopes(&w, &w.dana, 0, T + 300).scoped.len(), 1);
+        // Maya takes Dana out; the registry withholds the entry from
+        // everyone else from then on.
+        admin(&w, Change::ClusterRemove("design".into(), w.dana.chain.root()), T + 400);
+        withhold(&w.url, &w.ws, head.head().seq + 1);
+        // Dana's machine, not told, keeps publishing — while the list it
+        // holds is fresh, and no longer: 7 days from its head bound it.
+        assert_eq!(scopes(&w, &w.dana, 0, head.time() + DAY).scoped.len(), 1);
+        assert!(scopes(&w, &w.dana, 0, head.time() + 7 * DAY + 1).scoped.is_empty(), "stale: it publishes nothing");
+        // An admin's machine re-signs the head every 3 days, so a registry
+        // that withholds the removal must withhold that too.
+        let r = people::read(&w.maya.me(0), &w.ws).unwrap_err();
+        assert_eq!(r.code, "people_list_refused", "the admin's own machine sees the rollback: {r}");
+
+        // A reader the registry makes up is refused: a cluster entry no
+        // admin signed, and a key no admin's machine wrapped.
+        let w = restricted("injected", false);
+        let dw = w.dana.workspace(&w.ws, 0);
+        let p = dw.closed().remove(0);
+        let l = pinned(people::read(&w.dana.me(0), &w.ws).unwrap());
+        let forged = p.keys.at_share().rotate(l.head().seq);
+        let to = [w.dana.devices[0].device.public()];
+        // The registry seals a key of its own, naming Dana's rig as sender
+        // (it can't sign as it).
+        let registry = gruntas_client::e2e::SigningKey::generate();
+        let sealed = workspace_key::seal_rotation(&forged, &w.ws, &p.id, l.head().seq, &w.dana.devices[1].device.id(), &registry, &to).unwrap();
+        let rig: &Client = &w.dana.devices[1].api;
+        rig.put_project_key(&w.ws, &p.hex(), forged.generation(), &w.dana.user, &w.dana.devices[1].device.id().to_string(), &sealed).unwrap();
+        let dw = w.dana.workspace(&w.ws, 0);
+        assert!(dw.rotations.is_empty() && dw.projects().is_empty(), "a key no admin's machine, nor her own, signed is not taken");
+        // Even one her own machine wraps her makes her no reader.
+        let sealed = workspace_key::seal_rotation(&forged, &w.ws, &p.id, l.head().seq, &w.dana.devices[1].device.id(), &w.dana.devices[1].signing, &to).unwrap();
+        rig.put_project_key(&w.ws, &p.hex(), forged.generation(), &w.dana.user, &w.dana.devices[1].device.id().to_string(), &sealed).unwrap();
+        let dw = w.dana.workspace(&w.ws, 0);
+        assert!(dw.projects().is_empty() && !dw.closed()[0].reads);
+        // Nor one an admin's machine dated past the list's head, which a
+        // later removal would then not rotate.
+        let mw = w.maya.workspace(&w.ws, 0);
+        let ahead = l.head().seq + 5;
+        let future = project(&mw, APP).keys.at_share().rotate(ahead);
+        let to: Vec<_> = w.maya.chain.devices().iter().map(|d| d.device).collect();
+        let sealed = workspace_key::seal_rotation(&future, &w.ws, &p.id, ahead, &w.maya.devices[0].device.id(), &w.maya.devices[0].signing, &to).unwrap();
+        w.maya.devices[0].api.put_project_key(&w.ws, &p.hex(), future.generation(), &w.maya.user, &w.maya.devices[0].device.id().to_string(), &sealed).unwrap();
+        let mp = project(&w.maya.workspace(&w.ws, 1), APP);
+        assert!(mp.since <= l.head().seq && mp.keys.generation() != future.generation(), "{mp:?}");
+        let e = l.next_entry(Change::ClusterAdd("design".into(), w.dana.chain.root()), by(&w.dana, 0), T + 500).sign(&w.dana.devices[0].signing).unwrap();
+        inject(&w.url, &w.ws, &e);
+        for (who, i) in [(&w.maya, 0), (&w.dana, 0), (&w.dana, 1)] {
+            assert_eq!(people::read(&who.me(i), &w.ws).unwrap_err().code, "people_list_refused");
+            assert!(scopes(&w, who, i, T + 600).scoped.is_empty(), "no machine reads a list with an unsigned reader");
+        }
     }
 }
 

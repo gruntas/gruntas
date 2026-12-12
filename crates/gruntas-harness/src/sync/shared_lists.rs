@@ -219,7 +219,13 @@ impl Shared {
 
     /// This device's writer: what its records are signed and sealed with.
     pub fn writer(&self) -> Writer<'_> {
-        Writer { device: self.k.device, signing: &self.k.signing, keys: &self.k.keys, current_generation: self.k.chain.generation() }
+        Writer { device: self.k.device, signing: &self.k.signing, keys: &self.k.keys, current_generation: self.generation() }
+    }
+
+    /// The generation this handle seals under: the person's device list's,
+    /// or for a shared project's the project key's newest (PJ10).
+    fn generation(&self) -> u32 {
+        if self.scope.is_some() { self.k.keys.newest().generation() } else { self.k.chain.generation() }
     }
 
     /// Every answer intent for the list `list` in the store, and every
@@ -549,10 +555,27 @@ impl Shared {
             None => None,
         };
         let body = serde_json::to_vec(record).expect("a list record encodes");
-        let writer = Writer { device: self.k.device, signing: &self.k.signing, keys: &self.k.keys, current_generation: self.k.chain.generation() };
+        let writer = Writer { device: self.k.device, signing: &self.k.signing, keys: &self.k.keys, current_generation: self.generation() };
         let s = store::seal(&Write { kind: Kind::List, id, version, previous, body: &body }, &writer)?;
         let hint = if record.decisions.iter().any(|d| d.state == DecisionState::Open) { Hint::NeedsYou } else { Hint::None };
         Ok(Sealed { id, version, replaces, hint, bytes: s.bytes, pin: s.pin })
+    }
+
+    /// `record` put in this handle's store where no list of its key is live,
+    /// over a tombstone if one is there: whether it was; false when one is
+    /// live, or another write won.
+    pub(crate) fn create(&self, record: &ListRecord) -> Result<bool, String> {
+        if self.list(&record.list.project, &record.list.key)?.is_some() {
+            return Ok(false);
+        }
+        let id = self.ids.list(&self.ids.canonical_project(&record.list.project), &record.list.key).to_string();
+        let gone = self.mirror.lock().unwrap_or_else(|e| e.into_inner()).gone.get(&id).copied();
+        let s = self.seal(record, None, gone).map_err(|e| e.to_string())?;
+        match self.put(&s) {
+            Ok(()) => Ok(true),
+            Err(Fault::Conflict) => Ok(false),
+            Err(Fault::Failed(why)) => Err(why),
+        }
     }
 
     fn put(&self, s: &Sealed) -> Result<(), Fault> {

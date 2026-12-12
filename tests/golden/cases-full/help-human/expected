@@ -216,6 +216,9 @@ More
   project follow         Follow a shared project here
   project mute           Mute it here: it sorts last
   project publish        Publish this machine's work, or keep it
+  project restrict       Business: only a cluster's people read it
+  project open           Open a restricted one to everyone again
+  project leave          Unfollow an open one, or stop reading a restricted one
   instance share         Let teammates' tasks use an API-key instance, or not
   pricing refresh        Refresh the models.dev price cache
   help                   This, a command's help, or a topic

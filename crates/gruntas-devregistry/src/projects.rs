@@ -1,6 +1,7 @@
 //! Sharing a project with its workspace (the projects spec, R-PRJ-21,
 //! R-PRJ-22, R-PRJ-28, D26), standing in for gruntas/cloud's (PC01): the
 //! readable project record and the plan gates, the workspace key's wraps,
+//! shared projects' rotated keys' wraps (PJ10),
 //! members' share requests and each shared project's own central store.
 //! The wire contract is `gruntas_api::projects`.
 //!
@@ -109,6 +110,8 @@ pub fn route(a: &App, req: &mut Req, m: &str, ws: &str, rest: &[&str]) -> Option
         (_, ["projects"]) if get => crate::sync::signed(a, req, |a, req, _| projects(a, req, ws)),
         ("PUT", ["workspace_keys", generation, user]) => crate::sync::signed(a, req, |a, req, by| put_wrap(a, req, ws, generation, user, by)),
         (_, ["workspace_keys"]) if get => crate::sync::signed(a, req, |a, req, _| wraps(a, req, ws)),
+        ("PUT", ["projects", project, "keys", generation, user]) => crate::sync::signed(a, req, |a, req, by| put_project_key(a, req, ws, project, generation, user, by)),
+        (_, ["project_keys"]) if get => crate::sync::signed(a, req, |a, req, _| project_keys(a, req, ws)),
         ("POST", ["share_requests"]) => crate::sync::signed(a, req, |a, req, _| file_request(a, req, ws)),
         (_, ["share_requests"]) if get => crate::sync::signed(a, req, |a, req, _| requests(a, req, ws)),
         ("DELETE", ["share_requests", id]) => crate::sync::signed(a, req, |a, req, _| end_request(a, req, ws, id)),
@@ -193,6 +196,44 @@ fn wraps(a: &App, req: &Req, ws: &str) -> Resp {
     let mut mine: Vec<(&(u32, String, String), &Wrap)> = s.sync.workspaces.get(ws).map_or_else(Vec::new, |w| w.workspace_keys.iter().filter(|((_, u, _), _)| *u == me).collect());
     mine.sort_by_key(|((g, _, f), _)| (*g, f.clone()));
     let listed = mine.into_iter().map(|((g, _, _), w)| Json::map([("generation", Json::Int(i64::from(*g))), ("from", Json::str(&w.from)), ("sealed", Json::str(hex(&w.sealed)))])).collect();
+    Resp::json(200, &Json::map([("wraps", Json::Arr(listed))]))
+}
+
+/// A project key's wrap, keyed by (project, generation, person, sender).
+type ProjectKeyAt = (String, u32, String, String);
+
+/// PUT /v1/workspaces/:ws/projects/:project/keys/:generation/:user.
+fn put_project_key(a: &App, req: &mut Req, ws: &str, project: &str, generation: &str, user: &str, by: &str) -> Resp {
+    let mut run = || -> Result<Resp, Resp> {
+        let generation: u32 = generation.parse().ok().filter(|g| *g >= 2).ok_or_else(|| invalid("generation", "must be a whole number from 2"))?;
+        if project.len() != 64 || !project.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err(invalid("project", "must be 64 hex digits"));
+        }
+        let f = body(req, "wrap")?;
+        let from = text(&f, "from")?;
+        if from != by {
+            return Err(invalid("from", "must be the signing device"));
+        }
+        let sealed = sealed(&f)?;
+        let mut s = a.lock();
+        crate::invites::role(&mut s.sync, req, ws).ok_or_else(not_a_member)?;
+        let w = s.sync.workspaces.entry(ws.to_owned()).or_default();
+        w.project_keys.insert((project.to_ascii_lowercase(), generation, user.to_owned(), from.clone()), Wrap { from, sealed });
+        Ok(Resp::json(200, &Json::map([])))
+    };
+    run().unwrap_or_else(|r| r)
+}
+
+/// GET /v1/workspaces/:ws/project_keys: the caller's own wraps.
+fn project_keys(a: &App, req: &Req, ws: &str) -> Resp {
+    if let Some(r) = member(a, req, ws) {
+        return r;
+    }
+    let me = crate::store::person_for(&crate::auth::token(req).unwrap_or_default());
+    let s = a.lock();
+    let mut mine: Vec<(&ProjectKeyAt, &Wrap)> = s.sync.workspaces.get(ws).map_or_else(Vec::new, |w| w.project_keys.iter().filter(|((_, _, u, _), _)| *u == me).collect());
+    mine.sort_by_key(|((p, g, _, f), _)| (p.clone(), *g, f.clone()));
+    let listed = mine.into_iter().map(|((p, g, _, _), w)| Json::map([("project", Json::str(p)), ("generation", Json::Int(i64::from(*g))), ("from", Json::str(&w.from)), ("sealed", Json::str(hex(&w.sealed)))])).collect();
     Resp::json(200, &Json::map([("wraps", Json::Arr(listed))]))
 }
 

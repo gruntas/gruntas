@@ -2063,6 +2063,50 @@ stdout:
             }
           ],
           "hidden": false
+        },
+        {
+          "name": "restrict",
+          "usage": "gruntas project restrict <cluster> [<project>]",
+          "summary": "Business: only a cluster's people read it",
+          "args": [
+            {
+              "name": "cluster",
+              "summary": "A named cluster, e.g. design",
+              "required": true
+            },
+            {
+              "name": "project",
+              "summary": "This repo's when left out",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "open",
+          "usage": "gruntas project open [<project>]",
+          "summary": "Open a restricted one to everyone again",
+          "args": [
+            {
+              "name": "project",
+              "summary": "This repo's when left out",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "leave",
+          "usage": "gruntas project leave [<project>]",
+          "summary": "Unfollow an open one, or stop reading a restricted one",
+          "args": [
+            {
+              "name": "project",
+              "summary": "This repo's when left out",
+              "required": false
+            }
+          ],
+          "hidden": false
         }
       ],
       "hidden": true
@@ -5162,6 +5206,50 @@ tty:
               "summary": "Publish this machine's work to the project's readers, or keep it personal",
               "required": true
             },
+            {
+              "name": "project",
+              "summary": "This repo's when left out",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "restrict",
+          "usage": "gruntas project restrict <cluster> [<project>]",
+          "summary": "Business: only a cluster's people read it",
+          "args": [
+            {
+              "name": "cluster",
+              "summary": "A named cluster, e.g. design",
+              "required": true
+            },
+            {
+              "name": "project",
+              "summary": "This repo's when left out",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "open",
+          "usage": "gruntas project open [<project>]",
+          "summary": "Open a restricted one to everyone again",
+          "args": [
+            {
+              "name": "project",
+              "summary": "This repo's when left out",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "leave",
+          "usage": "gruntas project leave [<project>]",
+          "summary": "Unfollow an open one, or stop reading a restricted one",
+          "args": [
             {
               "name": "project",
               "summary": "This repo's when left out",
