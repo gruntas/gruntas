@@ -54,6 +54,22 @@ breaking changes may affect it without notice.
   its own records after 90 days. Nothing shows it yet beyond what the
   project views add next; it is what their activity strip and "last
   active" read, across all your machines.
+- **Name a project the way you think of it.** `gruntas status`,
+  `gruntas lists` and the MCP tools' `project` argument take a project's
+  alias (`gruntas`), any spelling of its origin, `local:<alias>`, the end
+  of its path (`trip1/gruntas`) or `.` for the repo you're in. A typo is an
+  error naming the close matches, and a name that fits two projects lists
+  both, instead of an empty result.
+- **`gruntas project alias <name>` and `gruntas project name "<text>"`.**
+  A project is named by its repo's folder name; a second repo with the
+  same name takes `<owner>-<name>` and the first keeps its name. An alias
+  another project holds is refused, naming that project.
+- **Renaming a repo keeps its project.** When a repo's remote changes, its
+  project follows the new address, says so once (`gruntas now follows …
+  (was …)`), and keeps its lists and rules. Your other machines still on
+  the old address resolve to the same project, and `gruntas doctor` there
+  prints the `git remote set-url` line to catch up. Your projects' names
+  and addresses sync across your machines, end-to-end encrypted.
 
 - **Share a project with your workspace.** In a repository, `gruntas
   project share` lets everyone on your workspace's people list see that
@@ -77,7 +93,10 @@ breaking changes may affect it without notice.
 - **Lists of a GitHub, GitLab, Bitbucket or Codeberg repo whose remote
   URL has capitals now file under the lower-case name**
   (`github.com/trip1/gruntas`), since those hosts ignore case. Lists
-  already filed under the old spelling are picked up by a later update.
+  already filed under an old spelling (mixed case, or an ssh alias host
+  such as `github-work/trip1/gruntas`) show under the project again and
+  keep their ids: the first machine that finds one records the spelling
+  for all of them.
 
 ## [2026.12.16] - 2026-12-11
 

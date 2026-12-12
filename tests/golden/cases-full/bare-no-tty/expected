@@ -1963,6 +1963,32 @@ stdout:
           "hidden": false
         },
         {
+          "name": "alias",
+          "usage": "gruntas project alias <name>",
+          "summary": "Name this repo's project by this alias",
+          "args": [
+            {
+              "name": "name",
+              "summary": "a–z, 0–9, '.', '_' and '-', never local",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "name",
+          "usage": "gruntas project name \"<text>\"",
+          "summary": "Set this repo's project's display name",
+          "args": [
+            {
+              "name": "text",
+              "summary": "Any words, e.g. \"Gruntas CLI\"",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
           "name": "share",
           "usage": "gruntas project share [<project>] [--yes]",
           "summary": "Share it with your workspace, or ask an admin to",
@@ -5037,6 +5063,32 @@ tty:
             {
               "name": "name",
               "summary": "One of this repo's remotes, e.g. upstream",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "alias",
+          "usage": "gruntas project alias <name>",
+          "summary": "Name this repo's project by this alias",
+          "args": [
+            {
+              "name": "name",
+              "summary": "a–z, 0–9, '.', '_' and '-', never local",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "name",
+          "usage": "gruntas project name \"<text>\"",
+          "summary": "Set this repo's project's display name",
+          "args": [
+            {
+              "name": "text",
+              "summary": "Any words, e.g. \"Gruntas CLI\"",
               "required": true
             }
           ],

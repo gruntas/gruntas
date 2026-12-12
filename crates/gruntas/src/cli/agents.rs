@@ -225,10 +225,10 @@ pub(super) fn running(ctx: &Ctx, max: usize) -> Option<Vec<Running>> {
 
 /// `gruntas status [project]`.
 pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
-    let only = match args {
+    let asked = match args {
         [] => None,
-        [p] => Some(gruntas_client::project::canonicalise_typed(p).unwrap_or_else(|| p.trim().to_string())),
-        _ => return Err(fail("bad_args", "`gruntas status` takes at most one project, e.g. gruntas status github.com/acme/app")),
+        [p] => Some(p.clone()),
+        _ => return Err(fail("bad_args", "`gruntas status` takes at most one project, e.g. gruntas status gruntas")),
     };
     // The machines that joined, until seen here (R-ONB-32): shown first, so
     // a status that cannot read the store still shows them.
@@ -245,7 +245,14 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     }
     let k = keys(ctx)?;
     let (_, (machines, unopened, notes)) = read(ctx, &k, "gruntas status")?;
-    let (tree, n) = tree(&machines, only.as_deref(), jiff::Timestamp::now());
+    // The project by D10, its sessions under any of its origins.
+    let named = match &asked {
+        Some(p) => Some(super::named(ctx.io.env, super::store_lists().as_ref(), p, projects_of(&machines))?),
+        None => None,
+    };
+    super::say_notices(ctx);
+    let only = named.as_ref().map(|k| k.shown());
+    let (tree, n) = tree(&machines, named.as_ref().map(|k| &k.origins[..]), jiff::Timestamp::now());
     let unopened_json: Vec<Value> = unopened.iter().map(|(d, n, e)| json!({"device": d, "name": n, "error": e})).collect();
     let assistant = if only.is_none() { super::assistant::status_line(ctx) } else { None };
     let said = said(&machines, &notes);
@@ -294,16 +301,26 @@ fn project_heading(project: &str) -> String {
     }
 }
 
+/// The keys every session on `machines` is filed under: what a project
+/// argument is named among (D10), with the records and lists.
+#[cfg(unix)]
+pub(crate) fn projects_of(machines: &[Machine]) -> Vec<String> {
+    let mut v: Vec<String> = machines.iter().flat_map(|m| m.board.tasks.iter().map(project_of)).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
 /// `machines`' sessions as `gruntas status --json` gives them: by project,
 /// `only` that one when given, then machine, then parent session; and how
 /// many sessions that is. "Quiet for" is as of `now`.
-pub(crate) fn tree(machines: &[Machine], only: Option<&str>, now: jiff::Timestamp) -> (Vec<Value>, usize) {
+pub(crate) fn tree(machines: &[Machine], only: Option<&[String]>, now: jiff::Timestamp) -> (Vec<Value>, usize) {
     // Project → machine (by its place in `machines`) → its Tasks.
     let mut projects: BTreeMap<String, BTreeMap<usize, Vec<&Task>>> = BTreeMap::new();
     for (i, m) in machines.iter().enumerate() {
         for t in &m.board.tasks {
             let p = project_of(t);
-            if only.is_none_or(|o| o == p) {
+            if only.is_none_or(|o| o.contains(&p)) {
                 projects.entry(p).or_default().entry(i).or_default().push(t);
             }
         }
@@ -581,9 +598,10 @@ pub(super) fn lists(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         [p] => json!({ "project": given(p) }),
         [p, l] => json!({ "project": given(p), "list": given(l) }),
         [p, l, page] => json!({ "project": given(p), "list": given(l), "page": page }),
-        _ => return Err(fail("bad_args", "`gruntas lists` takes at most a project, a list's key and a page, e.g. gruntas lists github.com/acme/app integration/x")),
+        _ => return Err(fail("bad_args", "`gruntas lists` takes at most a project, a list's key and a page, e.g. gruntas lists gruntas integration/x")),
     };
     let (text, data) = crate::mcp::lists::read(ctx.io.env, &a, false)?;
+    super::say_notices(ctx);
     if ctx.format != Format::Human {
         return super::sessions::emit_data(ctx, data, "lists".into());
     }

@@ -33,6 +33,20 @@ pub fn answer(dir: &Path, user: &str, t: &Target<'_>, from: &DeviceId, req: &Rul
         if d.permission.is_some() {
             return Err(Refusal::PersonOnly);
         }
+        // A rule learned under another origin of the decision's project (a
+        // former one, before a rename) stays with it (projects D8): judged
+        // as if the decision were filed there.
+        let renamed;
+        let d = match &req.basis.cites {
+            gruntas_client::assistant::basis::Cites::Rule { rule } => match t.record.rule(rule).filter(|r| r.project != d.project && super::projects::same_project(dir, &r.project, &d.project)) {
+                Some(r) => {
+                    renamed = Decision { project: r.project.clone(), ..d.clone() };
+                    &renamed
+                }
+                None => d,
+            },
+            _ => d,
+        };
         if let Err(b) = basis::rule_answer(t, &sent, d, &req.choice) {
             let why = b.to_string();
             basis_refused = Some(b);

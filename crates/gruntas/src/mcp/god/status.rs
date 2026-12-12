@@ -28,8 +28,13 @@ struct StatusArgs {
 
 pub(super) fn status(args: &Value) -> Outcome {
     let a: StatusArgs = arguments(args, "gruntas_status takes optionally a project and a page")?;
-    let only = a.project.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(|p| gruntas_client::project::canonicalise_typed(p).unwrap_or_else(|| p.to_string()));
     let (machines, unopened, notes) = crate::cli::boards()?;
+    // The project by D10, its sessions under any of its origins.
+    let env = |k: &str| std::env::var(k).unwrap_or_default();
+    let only = match a.project.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => Some(crate::cli::named(&env, None, p, crate::cli::projects_of(&machines))?.origins),
+        None => None,
+    };
     let mut out = told_status(&machines, only.as_deref(), a.page.unwrap_or(1), jiff::Timestamp::now());
     for (_, name, e) in &unopened {
         out.0.push_str(&format!("\n{}'s status board does not open here: {}", one_line(name), one_line(e)));
@@ -48,7 +53,7 @@ type Row = (String, String, String);
 
 /// `machines`' tree, `only` the project asked, page `page` of it as the
 /// tool says it, as of `now`.
-fn told_status(machines: &[Machine], only: Option<&str>, page: usize, now: jiff::Timestamp) -> (String, Value) {
+fn told_status(machines: &[Machine], only: Option<&[String]>, page: usize, now: jiff::Timestamp) -> (String, Value) {
     let (tree, _) = crate::cli::tree(machines, only, now);
     let mut rows: Vec<Row> = Vec::new();
     for p in &tree {
@@ -78,7 +83,7 @@ fn told_status(machines: &[Machine], only: Option<&str>, page: usize, now: jiff:
     }
     if rows.is_empty() {
         lines.push(match only {
-            Some(p) => format!("No agents on {} on any of your machines.", one_line(p)),
+            Some(p) => format!("No agents on {} on any of your machines.", one_line(p.first().map_or("", String::as_str))),
             None => "No agents on any of your machines yet.".into(),
         });
     }
@@ -260,7 +265,7 @@ mod tests {
         let many = (0..250).map(|i| task(format!("app-{i:03}"), "github.com/acme/app")).collect();
         let machines = [machine("laptop", many), machine("desk", vec![task("site-1".into(), "github.com/acme/site")])];
         let now = "2026-11-24T10:03:00Z".parse().unwrap();
-        let (text, data) = told_status(&machines, Some("github.com/acme/site"), 1, now);
+        let (text, data) = told_status(&machines, Some(&["github.com/acme/site".to_string()]), 1, now);
         assert_eq!(text.lines().collect::<Vec<_>>(), ["github.com/acme/site", "  desk  SERVING", "    site-1  working  SERVING  quiet 3m  building", "since: laptop-device=2026-11-24T10:00:00Z,desk-device=2026-11-24T10:00:00Z"]);
         assert_eq!((data["pages"].as_u64(), data["rows"][0]["line"].as_str()), (Some(1), Some("site-1  working  SERVING  quiet 3m  building")));
         let (first, data) = told_status(&machines, None, 1, now);

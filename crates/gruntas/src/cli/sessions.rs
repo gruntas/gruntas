@@ -525,8 +525,8 @@ pub fn list(ctx: &mut Ctx) -> Result<(), Error> {
 /// alias (a local project's `local:<alias>` too), an origin in PJ02's
 /// canonical form, whole trailing path segments of an
 /// origin — several projects matching are an error naming each — else an
-/// error naming close matches. PJ03's project-argument resolver, which
-/// also knows aliases set on Project records, replaces `named` here.
+/// error naming close matches. A name goes through PJ03's project-argument
+/// resolver first (`cli::named`), which also knows the Project records.
 #[cfg(feature = "harness")]
 fn project_worktrees(ctx: &Ctx, conn: &Connection, arg: &str) -> Result<Vec<String>, Error> {
     use gruntas_client::project::{self, Resolution};
@@ -548,6 +548,23 @@ fn project_worktrees(ctx: &Ctx, conn: &Connection, arg: &str) -> Result<Vec<Stri
         Resolution::Local(l) => Ok(format!("{}{}", project::LOCAL_PREFIX, l.id)),
         other => Err(fail("bad_project", other.refusal().unwrap_or_else(|| format!("{} is not in a git repository", dir.display())))),
     };
+    // A name (not a directory) by PJ03's D10 resolver, which knows the
+    // Project records' aliases, former origins and old spellings: every
+    // stored project it holds lists. A local alias it has no record of is
+    // matched among the stored worktrees, as before.
+    #[cfg(unix)]
+    if !gruntas_client::project::catalog::is_path(arg) {
+        let keys: Vec<String> = projects.iter().map(|(k, (origin, _, _))| if origin.is_empty() { k.clone() } else { origin.clone() }).collect();
+        match super::named(ctx.io.env, None, arg, keys) {
+            Ok(known) => return Ok(projects.into_iter().filter(|(k, (origin, _, _))| known.id_origin == *k || known.holds(k) || (!origin.is_empty() && known.holds(origin))).flat_map(|(_, (_, _, ids))| ids).collect()),
+            Err(e) => {
+                if let Ok(Some(key)) = named(arg, &projects, &ctx.env("HOME"), here) {
+                    return Ok(projects.remove(&key).map(|(_, _, ids)| ids).unwrap_or_default());
+                }
+                return Err(e);
+            }
+        }
+    }
     let key = match named(arg, &projects, &ctx.env("HOME"), here)? {
         Some(key) => key,
         // The directory's project, with no session stored yet.

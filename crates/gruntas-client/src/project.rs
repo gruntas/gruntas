@@ -33,6 +33,8 @@
 //! into the common git directory, under `gruntas/`, so every worktree
 //! shares them and moving the folder keeps them.
 
+pub mod catalog;
+
 use crate::presence::normalise_origin;
 use crate::store::IdKey;
 use crate::store::id_key::ProjectId;
@@ -190,6 +192,7 @@ const MOST_HOST: usize = 253;
 const OWN_DIR: &str = "gruntas";
 const REMOTE_FILE: &str = "remote";
 const LOCAL_ID_FILE: &str = "local-id";
+
 /// The longest remote name or local id read back: anything longer was not
 /// written by gruntas.
 const MOST_OWN: usize = 256;
@@ -577,6 +580,10 @@ pub fn canonicalise_typed(name: &str) -> Option<String> {
 
 fn canonical_form(url: &str, typed: bool) -> Option<String> {
     let url = url.trim();
+    // No control character in a project's name: it is shown on terminals.
+    if url.chars().any(char::is_control) {
+        return None;
+    }
     if is_local(url) || url.starts_with('/') || url.starts_with("./") || url.starts_with("../") || url.starts_with('~') {
         return None;
     }
@@ -870,6 +877,27 @@ pub fn choose_remote(dir: &Path, remote: &str) -> Result<Resolution, String> {
         return Err(format!("{} could not be written", own.join(REMOTE_FILE).display()));
     }
     Ok(r.cached(dir))
+}
+
+impl Resolver {
+    /// A project's origin as a person types it or as a list was filed under
+    /// it before this build (`github-work/trip1/gruntas`, any remote URL),
+    /// canonicalised by D5 as far as needs no repository: an undotted
+    /// host's ssh config `HostName`, the host equivalences, the path's
+    /// case folded where the host folds it. None for what names no origin.
+    pub fn canonical_name(&self, name: &str) -> Option<String> {
+        let name = name.trim();
+        let bare = !name.contains("://") && name.find(':').is_none_or(|c| name.find('/').is_some_and(|s| s < c));
+        if !bare {
+            return self.canonical(name, &[]).0;
+        }
+        let (host, path) = name.split_once('/')?;
+        let host = match self.home() {
+            Some(home) if !host.is_empty() && host.len() <= MOST_HOST && !host.contains(['.', '[', ':']) => ssh_hostname(&home, &host.to_ascii_lowercase()).0.unwrap_or_else(|| host.to_string()),
+            _ => host.to_string(),
+        };
+        canonicalise_typed(&format!("{host}/{path}"))
+    }
 }
 
 /// `dir`'s project's canonical origin, and the URL a clone elsewhere is

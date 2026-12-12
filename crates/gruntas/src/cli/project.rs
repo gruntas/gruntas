@@ -6,12 +6,24 @@
 //!   (D4), for a repository with several remotes and none named origin, or
 //!   a fork whose origin is upstream. Remembered in the common git
 //!   directory, so every worktree shares it.
+//! - `alias <name>` and `name "<text>"`: set the alias the project is named
+//!   by (D11; one another project holds is refused, naming the holder) and
+//!   its display name, in its Project record.
+//!
+//! `named` is D10's one resolver of a project named in an argument: every
+//! CLI command and MCP tool that takes a project calls it (`gruntas
+//! status`, `gruntas lists`, gruntas_lists, gruntas_status, and the views
+//! of later tickets).
 
 use super::Ctx;
 use crate::output::Format;
 use gruntas_api::{fail, Error};
-use gruntas_client::project::{self, Resolution};
+use gruntas_client::project::catalog::{self, Catalog, Known};
+use gruntas_client::project::{self, Resolution, Resolver};
+use gruntas_harness::sync::projects;
+use gruntas_harness::sync::shared_lists::Shared;
 use serde_json::json;
+use std::path::{Path, PathBuf};
 
 /// `gruntas project remote <name>`.
 pub(super) fn remote(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
@@ -22,6 +34,11 @@ pub(super) fn remote(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     };
     let dir = std::env::current_dir().map_err(|e| fail("no_directory", format!("the current directory can't be read: {e}")))?;
     let resolution = project::choose_remote(&dir, &name).map_err(|why| fail("bad_remote", why))?;
+    // A remote picked is a choice, not a rename (D4, D8): the origin it
+    // names is the one this repository is seen under from now on.
+    if let (Resolution::Project(p), Ok(dir)) = (&resolution, gruntas_harness::daemon::dir(ctx.io.env)) {
+        projects::remember(&dir, &p.common_dir, &p.origin);
+    }
     let shown = match &resolution {
         Resolution::Project(p) => format!("{} ({})", p.alias, p.origin),
         Resolution::Local(l) => format!("local:{} — this remote is a local path, so the repo is a local project, this machine only", l.alias),
@@ -38,4 +55,139 @@ pub(super) fn remote(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         _ => None,
     };
     ctx.emit(&json!({"remote": name, "project": resolution.key(), "alias": alias, "origin": resolution.project().map(|p| &p.origin)}).to_string())
+}
+
+/// The daemon's directory, where lists and the Project records are kept.
+fn daemon_dir(env: &dyn Fn(&str) -> String) -> Result<PathBuf, Error> {
+    gruntas_harness::daemon::dir(env).map_err(|why| fail("no_daemon_dir", why))
+}
+
+/// The project `arg` names (projects D10), among the person's projects:
+/// the records (the store's, when `shared` reaches it), the keys work is
+/// filed under here and in the store, and `more` (status lines' keys).
+/// First hit wins: (1) `.` or a path, the resolver's answer for that
+/// directory; (2) an alias; (3) an origin, current or former; (4)
+/// `local:<alias>`; (5) whole trailing path segments, several matches an
+/// error listing each; (6) otherwise an error naming close matches. The
+/// one resolver every CLI command and MCP tool that takes a project calls;
+/// filter by every origin of the answer (`Known::origins`), so its former
+/// origins' and old spellings' work shows too.
+pub(crate) fn named(env: &dyn Fn(&str) -> String, shared: Option<&Shared>, arg: &str, more: Vec<String>) -> Result<Known, Error> {
+    let dir = daemon_dir(env)?;
+    let resolver = Resolver::default();
+    let catalog = projects::catalog(&dir, shared, &resolver, more);
+    if catalog::is_path(arg) {
+        let at = path_of(env, arg)?;
+        // A teammate's task's repository is read where it is, never
+        // through its own `.git`, and nothing is reconciled or written
+        // there: its files are not the person's word.
+        if let Some(resolution) = projects::of_apart(&at) {
+            if let Some(why) = resolution.refusal() {
+                return Err(fail("no_project", why));
+            }
+            let key = resolution.key().unwrap_or_default();
+            return Ok(catalog.of(&key).cloned().unwrap_or_else(|| Known::implicit(&key, project::default_alias(&key))));
+        }
+        return here(&dir, shared, &catalog, project::resolve(&at));
+    }
+    let canonical = resolver.canonical_name(arg);
+    catalog.name(arg, canonical.as_deref()).cloned().or_else(|line| match projects::typed_origin(arg, canonical.as_deref(), &line) {
+        // An origin the person has nothing of yet (on this machine, or at
+        // all): taken as given, so another machine's work under it shows.
+        Some(origin) => Ok(Known::implicit(&origin, project::default_alias(&origin))),
+        None => Err(fail(if line.starts_with("No project") { "unknown_project" } else { "ambiguous_project" }, line)),
+    })
+}
+
+/// The directory a path argument names: `.`, relative to the current
+/// directory, or `~/…` under the home.
+fn path_of(env: &dyn Fn(&str) -> String, arg: &str) -> Result<PathBuf, Error> {
+    let cwd = std::env::current_dir().map_err(|e| fail("no_directory", format!("the current directory can't be read: {e}")))?;
+    let arg = arg.trim();
+    Ok(match arg.strip_prefix("~/").or((arg == "~").then_some("")) {
+        Some(rest) => Path::new(&env("HOME")).join(rest),
+        None if arg.is_empty() => cwd,
+        None => cwd.join(arg),
+    })
+}
+
+/// The project `resolution` (a directory's) is, reconciled with its record
+/// (a rename, a fallback alias), as the catalog knows it; refused, with the
+/// fix, when the directory has none.
+fn here(dir: &Path, shared: Option<&Shared>, catalog: &Catalog, resolution: Resolution) -> Result<Known, Error> {
+    if let Some(why) = resolution.refusal() {
+        return Err(fail("no_project", why));
+    }
+    let resolution = projects::reconcile(dir, shared, resolution);
+    let key = resolution.key().unwrap_or_default();
+    let alias = match &resolution {
+        Resolution::Project(p) => p.alias.clone(),
+        Resolution::Local(l) => l.alias.clone(),
+        _ => String::new(),
+    };
+    // Reconciling may have written a record: read again.
+    let fresh = projects::records(dir, None);
+    let known = fresh.iter().map(projects::Kept::known).find(|k| k.holds(&key)).or_else(|| catalog.of(&key).cloned()).unwrap_or_else(|| Known::implicit(&key, alias.clone()));
+    Ok(if known.recorded { known } else { Known { alias, ..known } })
+}
+
+/// The project the current directory is in, and what is needed to change
+/// its record: the daemon's directory, the store when reached, the
+/// catalog. Refused outside a project, with the fix.
+fn this_one(ctx: &Ctx) -> Result<(PathBuf, Option<Shared>, Known, Catalog), Error> {
+    let dir = daemon_dir(ctx.io.env)?;
+    let shared = crate::cli::store_lists();
+    let cwd = std::env::current_dir().map_err(|e| fail("no_directory", format!("the current directory can't be read: {e}")))?;
+    let catalog = projects::catalog(&dir, shared.as_ref(), &Resolver::default(), Vec::new());
+    if gruntas_harness::worktree::in_apart(&cwd) {
+        return Err(fail("not_yours", "This is a teammate's task's worktree: its project is theirs to name"));
+    }
+    let known = here(&dir, shared.as_ref(), &catalog, project::resolve(&cwd))?;
+    let catalog = projects::catalog(&dir, shared.as_ref(), &Resolver::default(), vec![known.origin.clone()]);
+    Ok((dir, shared, known, catalog))
+}
+
+/// The lines a rename left to say once (D8), said on stderr.
+pub(crate) fn say_notices(ctx: &mut Ctx) {
+    let Ok(dir) = gruntas_harness::daemon::dir(ctx.io.env) else { return };
+    for line in projects::take_notices(&dir) {
+        let _ = writeln!(ctx.io.stderr, "{line}");
+    }
+}
+
+/// `gruntas project alias <name>` (D11): refused when another project holds
+/// it, naming the holder.
+pub(super) fn alias(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
+    let typed = match args {
+        [a] => a,
+        [] => return Err(fail("missing_argument", "name the alias: gruntas project alias <name>")),
+        _ => return Err(fail("unexpected_argument", format!("`gruntas project alias` takes one alias, and got `{}`", args.join(" ")))),
+    };
+    let alias = catalog::alias_typed(typed).map_err(|why| fail("bad_alias", why))?;
+    let (dir, shared, known, catalog) = this_one(ctx)?;
+    let record = projects::set_alias(&dir, shared.as_ref(), &known, &catalog, &alias).map_err(|why| fail(if why.starts_with("The alias") { "alias_taken" } else { "not_recorded" }, why))?;
+    say_notices(ctx);
+    shown(ctx, &known, &record, format!("This project is {} now: {}", record.alias, known.origin))
+}
+
+/// `gruntas project name "<text>"`: the project's display name.
+pub(super) fn name(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
+    let typed = match args {
+        [] => return Err(fail("missing_argument", "give the name: gruntas project name \"<text>\"")),
+        words => words.join(" "),
+    };
+    let name = catalog::name_typed(&typed).map_err(|why| fail("bad_name", why))?;
+    let (dir, shared, known, _) = this_one(ctx)?;
+    let record = projects::change(&dir, shared.as_ref(), &known, |r| r.name.clone_from(&name)).map_err(|why| fail("not_recorded", why))?;
+    say_notices(ctx);
+    shown(ctx, &known, &record, format!("{} is named {:?} now", record.alias, record.name))
+}
+
+fn shown(ctx: &mut Ctx, known: &Known, record: &gruntas_client::store::project::ProjectRecord, line: String) -> Result<(), Error> {
+    if ctx.format == Format::Human {
+        let _ = writeln!(ctx.io.stdout, "{line}");
+        return Ok(());
+    }
+    let id = known.id.clone().filter(|_| !known.is_local());
+    ctx.emit(&json!({"id": id, "alias": record.alias, "name": record.name, "origin": known.origin}).to_string())
 }

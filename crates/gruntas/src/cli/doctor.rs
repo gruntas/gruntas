@@ -99,7 +99,20 @@ fn all_checks(ctx: &Ctx, report: &Map<String, Value>, signed_in: bool, verified:
     out.extend(older);
     #[cfg(feature = "harness")]
     out.extend(plugin_checks(ctx));
+    #[cfg(all(feature = "harness", unix))]
+    out.extend(project_check(ctx));
     out
+}
+
+/// A clone still on a former origin of its project (projects D8): the
+/// `git remote set-url` line that points it at the current one.
+#[cfg(all(feature = "harness", unix))]
+fn project_check(ctx: &Ctx) -> Option<Value> {
+    let dir = gruntas_harness::daemon::dir(ctx.io.env).ok()?;
+    let cwd = std::env::current_dir().ok()?;
+    gruntas_client::project::cached(&cwd).project()?;
+    let (message, fix) = gruntas_harness::sync::projects::moved(&dir, super::store_lists().as_ref(), &cwd)?;
+    Some(json!({ "name": "project_origin", "status": "warn", "message": message, "fix": fix }))
 }
 
 /// One line per harness here: whether its own plugin list holds the gruntas

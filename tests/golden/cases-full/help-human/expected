@@ -208,6 +208,8 @@ More
   cluster add-person     Business: add a person to a named cluster
   cluster remove-person  Business: take a person out of a named cluster
   project remote         Read this repo's project from this remote
+  project alias          Name this repo's project by this alias
+  project name           Set this repo's project's display name
   project share          Share it with your workspace, or ask an admin to
   project requests       Members' requests to share a project
   project approve        Share what a member asked for

@@ -18,22 +18,24 @@ pub(super) fn device_key(ctx: &Ctx) -> Result<DeviceKey, Error> {
     keystore(ctx)?.device().map_err(|e| fail("keys_unreadable", e))?.ok_or_else(|| fail("not_set_up", "this machine has no sync keys — run `gruntas` to set sync up"))
 }
 
-/// The project `p` names: the directory's (none, `.` or a path), else an
-/// origin as given (`github.com/acme/app`).
+/// The project `p` names: the directory's (none, `.` or a path), else the
+/// one D10 names (`cli::project::named`), else an origin as given
+/// (`github.com/acme/app`).
 fn target(p: Option<&str>) -> Result<Target, Error> {
     let dir = match p {
         None | Some(".") => std::env::current_dir().map_err(|e| fail("no_directory", format!("the working directory cannot be read: {e}")))?,
         Some(p) if p.starts_with('/') || p.starts_with("./") => std::path::PathBuf::from(p),
         Some(p) if p.starts_with("~/") => std::env::home_dir().unwrap_or_default().join(&p[2..]),
         Some(origin) => {
-            let origin = origin.trim();
-            if !origin.contains('/') {
-                return Err(fail("bad_argument", format!("name a project by its origin, like github.com/acme/{origin}, or run this in its repository")));
-            }
-            // Canonical first, so the alias is the repository's name.
-            let origin = Target { origin: origin.to_owned(), alias: "project".into(), name: "project".into() }.canonical().map_err(refusal)?.origin;
-            let alias = project::default_alias(&origin);
-            return Ok(Target { name: alias.clone(), alias, origin });
+            // Named by D10 among the person's projects (an alias, any of its
+            // origins, the end of its path); an origin no project of theirs
+            // holds yet is taken as given.
+            let env = |k: &str| std::env::var(k).unwrap_or_default();
+            return match super::named(&env, None, origin.trim(), Vec::new()) {
+                Ok(k) if k.is_local() => Err(fail("local_project", "a repo with no remote stays on this machine and can't be shared — add an origin first: git remote add origin <url>")),
+                Ok(k) => Ok(Target { origin: k.origin, name: k.name, alias: k.alias }),
+                Err(e) => Err(e),
+            };
         }
     };
     match project::resolve(&dir) {
