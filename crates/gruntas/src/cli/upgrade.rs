@@ -406,24 +406,30 @@ fn stale(state: &Value, now: jiff::Timestamp) -> bool {
 fn refresh(path: &Path, timeout: Duration) {
     let deadline = std::time::Instant::now() + 2 * timeout;
     let found = recent_releases(timeout);
-    let mut folded = read_state(path);
-    if let Some(releases) = found {
+    let folded = found.map(|releases| {
+        let mut folded = read_state(path);
         fold(&mut folded, &releases, VERSION, &mut |v| signed_marker(v, deadline));
-    }
-    // The markers took a while: what the daemon wrote meanwhile is kept,
-    // and only the notice's keys are put back.
+        folded
+    });
     let mut state = read_state(path);
-    if let (Some(s), Some(f)) = (state.as_object_mut(), folded.as_object()) {
-        s.remove("security");
-        for k in ["latest", "marked"] {
-            match f.get(k) {
-                Some(v) => s.insert(k.to_string(), v.clone()),
-                None => s.remove(k),
-            };
-        }
-    }
+    put_back(&mut state, folded.as_ref());
     state["checked_at"] = json!(jiff::Timestamp::now().to_string());
     write_state(path, &state);
+}
+
+/// The markers took a while: into the file as it is now, so what the daemon
+/// or another gruntas wrote meanwhile is kept, only what a check found is
+/// put, the notice's `latest` and `marked`. A check that found nothing puts
+/// nothing.
+fn put_back(state: &mut Value, folded: Option<&Value>) {
+    let (Some(s), Some(f)) = (state.as_object_mut(), folded.and_then(Value::as_object)) else { return };
+    s.remove("security");
+    for k in ["latest", "marked"] {
+        match f.get(k) {
+            Some(v) => s.insert(k.to_string(), v.clone()),
+            None => s.remove(k),
+        };
+    }
 }
 
 /// A newer release, as the last check found it.
@@ -518,7 +524,11 @@ fn notice(n: &Newer, current: &str, upgrade: Option<(&gruntas_client::presence::
             let it = if n.security { "the security fix" } else { "it" };
             format!("{head} — auto-upgrade installs {it} {when}, {restart}")
         }
-        UpgradeState::Paused => format!("{head} — auto-upgrade is paused here: {}. `gruntas upgrade` installs it and resumes auto-upgrade", reason(u).unwrap_or_else(|| "two new versions in a row failed to start".into()).trim_end_matches('.')),
+        UpgradeState::Paused => {
+            let r = reason(u).unwrap_or_else(|| "two new versions in a row failed to start".into());
+            // A reason that says what resumes it is not told twice.
+            if r.contains("gruntas upgrade") { format!("{head} — auto-upgrade is paused here: {}", r.trim_end_matches('.')) } else { format!("{head} — auto-upgrade is paused here: {}. `gruntas upgrade` installs it and resumes auto-upgrade", r.trim_end_matches('.')) }
+        }
         UpgradeState::Blocked => format!("{head} — auto-upgrade is blocked here: {}. Reinstall to resume it: curl -fsSL https://gruntas.com/install | bash", reason(u).unwrap_or_else(|| "a release could not be verified".into()).trim_end_matches('.')),
         UpgradeState::Off | UpgradeState::Unsupported | UpgradeState::Other => format!("{head} — run `gruntas upgrade`"),
     }
@@ -645,6 +655,21 @@ mod tests {
         assert_eq!(notes_only["latest"], "0.13.0", "an empty answer changes nothing");
     }
 
+    /// R-AUP-4, R-AUP-20: a refresh puts back what its check found into the
+    /// file as the daemon left it meanwhile; one that found nothing puts
+    /// nothing back.
+    #[test]
+    fn a_refresh_keeps_what_the_daemon_wrote_while_it_read_the_markers() {
+        let folded = json!({ "latest": "0.13.2", "marked": { "0.13.1": true }, "checked_at": "old", "shown": { "line": "old" } });
+        let mut now = json!({ "checked_at": "daemon", "pending_since": "2026-12-12T03:00:00Z", "security": ["0.13.0"], "marked": { "0.12.5": false }, "shown": { "line": "0.13" } });
+        put_back(&mut now, Some(&folded));
+        assert_eq!(now, json!({ "checked_at": "daemon", "pending_since": "2026-12-12T03:00:00Z", "latest": "0.13.2", "marked": { "0.13.1": true }, "shown": { "line": "0.13" } }));
+        let mut other = json!({ "latest": "0.13.3", "marked": { "0.13.3": true } });
+        let before = other.clone();
+        put_back(&mut other, None);
+        assert_eq!(other, before, "an offline check never erases another's markers");
+    }
+
     fn ts(s: &str) -> jiff::Timestamp {
         s.parse().unwrap()
     }
@@ -705,6 +730,8 @@ mod tests {
         assert_eq!(say(Some(asap), RunMode::Started), "gruntas 2026.12.16 is available (this is 2026.12.15) — auto-upgrade installs it at its next check, restarting when idle between 03:00 and 06:00");
         let paused = AutoUpgrade { state: UpgradeState::Paused, reason: Some("2026.12.16 failed to start twice".into()), ..AutoUpgrade::default() };
         assert_eq!(say(Some(paused), RunMode::Service), "gruntas 2026.12.16 is available (this is 2026.12.15) — auto-upgrade is paused here: 2026.12.16 failed to start twice. `gruntas upgrade` installs it and resumes auto-upgrade");
+        let told = AutoUpgrade { state: UpgradeState::Paused, reason: Some("2026.12.16 failed: paused here until `gruntas upgrade` runs".into()), ..AutoUpgrade::default() };
+        assert_eq!(say(Some(told), RunMode::Service), "gruntas 2026.12.16 is available (this is 2026.12.15) — auto-upgrade is paused here: 2026.12.16 failed: paused here until `gruntas upgrade` runs", "what resumes it, said once");
         let blocked = AutoUpgrade { state: UpgradeState::Blocked, reason: Some("can't verify 2026.12.16.".into()), ..AutoUpgrade::default() };
         assert_eq!(say(Some(blocked), RunMode::Service), "gruntas 2026.12.16 is available (this is 2026.12.15) — auto-upgrade is blocked here: can't verify 2026.12.16. Reinstall to resume it: curl -fsSL https://gruntas.com/install | bash");
         for u in [None, Some(AutoUpgrade { state: UpgradeState::Off, ..AutoUpgrade::default() }), Some(AutoUpgrade { state: UpgradeState::Unsupported, reason: Some("npm".into()), ..AutoUpgrade::default() })] {

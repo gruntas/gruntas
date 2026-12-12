@@ -84,7 +84,7 @@ pub struct UpgradeSeen {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub failure: Option<String>,
+    pub failure: Option<(String, String)>,
     /// `paused` or `blocked` (or a kind a newer gruntas names), and why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub halt: Option<(String, String)>,
@@ -97,7 +97,7 @@ impl UpgradeSeen {
             running: running.to_string(),
             staged: record.staged.as_ref().map(|b| b.version.clone()),
             skipped: record.skipped.clone(),
-            failure: record.failure.clone(),
+            failure: record.failure.as_ref().map(|f| (f.version.clone(), f.reason.clone())),
             halt: record.halt.as_ref().map(|h| (String::from(h.kind.clone()), h.reason.clone())),
         }
     }
@@ -338,9 +338,9 @@ fn upgrade_events(was: &UpgradeSeen, now: &UpgradeSeen) -> Vec<(UpgradeChange, S
         out.push((change(UpgradeEvent::Restarted, v, Some(from), None), format!("auto-upgrade: restarted onto {v}, from {from}")));
     }
     for v in now.skipped.iter().filter(|v| !was.skipped.contains(v)) {
-        // The record keeps the failure of the release last skipped; a
-        // record from before it did says why only when it pauses.
-        let failure = now.failure.as_deref().filter(|_| now.skipped.last() == Some(v)).map(|f| format!("{v} failed its first start ({})", trimmed(f)));
+        // The record keeps the failure of the release last rolled back; a
+        // record without it says why only when it pauses.
+        let failure = now.failure.as_ref().filter(|(of, _)| of == v).map(|(_, f)| trimmed(&format!("{v} failed its first start ({f})")));
         let last = now.skipped.last() == Some(v);
         let why = failure.or_else(|| paused.clone().filter(|_| last)).unwrap_or_else(|| "it failed its first start".into());
         out.push((change(UpgradeEvent::RolledBack, v, None, Some(&why)), format!("auto-upgrade: {v} rolled back: {why}")));
@@ -651,7 +651,7 @@ mod tests {
         // Within a day: the log keeps 24 hours.
         let reason = "2026.12.19 failed its first start (it exited at once), the second new version in a row to fail: rolled back to 2026.12.17";
         let mut second = seen("2026.12.17", None, &["2026.12.18", "2026.12.19"], Some((HaltKind::Paused, reason)));
-        second.failure = Some("it exited at once".into());
+        second.failure = Some(("2026.12.19".into(), "it exited at once".into()));
         look(&mut w, second, "2026-12-16T14:00:00Z");
         look(&mut w, seen("2026.12.17", None, &[], Some((HaltKind::Blocked, "checksums.txt on release v2026.12.20 is not signed by gruntas's release workflow"))), "2026-12-16T15:00:00Z");
         look(&mut w, seen("2026.12.17", None, &[], Some((HaltKind::Blocked, "the same block, said again"))), "2026-12-16T16:00:00Z");

@@ -12,7 +12,7 @@
 
 use super::fixture::{self, Releases};
 use gruntas_api::autoupgrade::seams::{DirSource, Seams, SystemClock, Verdict};
-use gruntas_api::autoupgrade::state::{self, Binaries, BinaryState, Halt, HaltKind, Installer, Kept, Receipt};
+use gruntas_api::autoupgrade::state::{self, Binaries, BinaryState, Failure, Halt, HaltKind, Installer, Kept, Receipt};
 use gruntas_client::host_command::{UpgradeEvent, MACHINE_SESSION};
 use gruntas_harness::daemon::upgrade::{Options, RunMode};
 use gruntas_harness::sync::god::changes;
@@ -162,7 +162,7 @@ fn r_aup_18_staging_restart_rollback_pause_and_block_appear_in_changes() {
     m.record(|s| {
         s.skipped.push("2099.1.4".into());
         s.failures = 2;
-        s.failure = Some("it exited at once".into());
+        s.failure = Some(Failure { version: "2099.1.4".into(), reason: "it exited at once".into(), ..Failure::default() });
         s.halt = halt(HaltKind::Paused, "2099.1.4 failed its first start (it exited at once), the second new version in a row to fail");
     });
     look(&mut watch, "2099.1.2");
