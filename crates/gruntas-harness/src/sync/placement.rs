@@ -29,8 +29,9 @@
 //! "less preferred"). Both `busy` and the ranking weigh a machine's free
 //! memory less `TASK_MEMORY` for each of this supervisor's placements on
 //! it of the last `RECENT`, this machine's included (`weighed`, FL03): a
-//! placement books its memory the moment it is decided. The best of the others is the first so ranked: one
-//! further down is not weighed against this machine. A `HostPin` narrows
+//! placement books its memory the moment it is decided. The best of the
+//! others is the first so ranked: one further down is not weighed
+//! against this machine. A `HostPin` narrows
 //! it: a machine by name, `any` (the most room, this machine no more
 //! preferred than another), or `any:<os>`. The
 //! picks are the first, at most one more machine to send to (D11), and
@@ -81,8 +82,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-/// How long a placement this supervisor made counts as an agent slot in
-/// use on its machine (D9), so calls made together spread out.
+/// How long a placement this supervisor made counts as an agent slot and
+/// `TASK_MEMORY` in use on its machine (D9, FL03), so calls made together
+/// spread out.
 pub const RECENT: Duration = Duration::from_secs(30);
 /// How far ahead a `run`'s `notAfterMs` is: the host-silence limit `gruntas
 /// sync new --host` waits (D11).
