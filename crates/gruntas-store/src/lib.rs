@@ -2,10 +2,11 @@
 //! whichever harness wrote it, read into one schema.
 //!
 //! The schema is the compatibility boundary with the Go build: a gruntas.db
-//! either one wrote opens in the other, so the SQL is the Go build's, verbatim,
-//! and the gate refuses what v1 never writes rather than repairing it — every
-//! row is re-derivable from transcripts, so `gruntas sessions rebuild` is the
-//! migration.
+//! either one wrote opens in the other, so the SQL is the Go build's, verbatim
+//! but for one column added since (`worktree.common_dir`, which the gate
+//! does not look for and Open adds), and the gate refuses what v1 never
+//! writes rather than repairing it — every row is re-derivable from
+//! transcripts, so `gruntas sessions rebuild` is the migration.
 
 mod clock;
 mod ledger;

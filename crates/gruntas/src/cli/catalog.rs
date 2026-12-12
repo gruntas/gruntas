@@ -570,6 +570,7 @@ pub fn catalog(version: &str) -> Catalog {
                 flags: vec![
                     flag("harness", STRING, "Only sessions from this harness, e.g. claude"),
                     flag("worktree", STRING, "Only sessions in this worktree, by path"),
+                    flag("project", STRING, "Only this project's sessions, from every worktree of its repository: its name (gruntas), origin (github.com/trip1/gruntas), trailing path (trip1/gruntas), or . for the one you're in"),
                     with_default(flag("limit", INT, "List at most this many sessions (default 50)"), "50"),
                     flag("all", BOOL, "List every session, ignoring --limit"),
                 ],
