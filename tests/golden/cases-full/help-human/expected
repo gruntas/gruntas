@@ -74,6 +74,7 @@ Work
   project add-repo       Join this repo to another project
   project remove-repo    Split this repo, or one named, out of its project
   project ignore         Never suggest that repo for this project again
+  project set            Set this repo's project's cluster
   project share          Share it with your workspace, or ask an admin to
   project requests       Members' requests to share a project
   project approve        Share what a member asked for
