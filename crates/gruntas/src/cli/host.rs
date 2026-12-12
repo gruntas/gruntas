@@ -144,7 +144,11 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
     // When this machine was last announced, shared by the announcement's
     // thread and the daemon's status (R-SRV-1).
     let announced = Arc::new(std::sync::atomic::AtomicI64::new(0));
-    let auto = gruntas_harness::sync::auto::Supervisor::spawn(auto_sync(ctx, &socket, log::sessions_dir(ctx.io.env)?, bridged.clone(), announced_store, mode_for, introductions.clone(), joins, announced.clone()), turns_rx);
+    // Its auto-upgrade, announced and logged as changes (R-AUP-17, R-AUP-18).
+    // In the trial's mode: a "service" no service manager started is the
+    // detached one.
+    let shown = upgrade.clone().map(|opts| gruntas_harness::sync::upgrades::Source { opts, mode: daemon::upgrade::trial::mode_here(run_mode, ctx.io.env) });
+    let auto = gruntas_harness::sync::auto::Supervisor::spawn(auto_sync(ctx, &socket, log::sessions_dir(ctx.io.env)?, bridged.clone(), announced_store, mode_for, introductions.clone(), joins, announced.clone(), shown), turns_rx);
     // The store's lists (central state D4): this daemon's handle on them,
     // connected at the first list change that needs it, off its thread.
     super::synced::install_store_lists(ctx);
@@ -244,7 +248,7 @@ pub(super) fn mode(env: &dyn Fn(&str) -> String, idle: Option<std::time::Duratio
 /// repositories `trusted` lists. The sessions another device starts here
 /// (R-HOST-4) run in `mode_for`'s mode.
 #[allow(clippy::too_many_arguments)]
-fn auto_sync(ctx: &Ctx, socket: &std::path::Path, sessions: std::path::PathBuf, bridged: Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>, trusted: trust::Store, mode_for: gruntas_harness::sync::announce::ModeFor, introductions: Arc<gruntas_harness::sync::introduce::Introductions>, joins: Arc<gruntas_harness::sync::join_requests::Joins>, announced: Arc<std::sync::atomic::AtomicI64>) -> gruntas_harness::sync::auto::Config {
+fn auto_sync(ctx: &Ctx, socket: &std::path::Path, sessions: std::path::PathBuf, bridged: Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>, trusted: trust::Store, mode_for: gruntas_harness::sync::announce::ModeFor, introductions: Arc<gruntas_harness::sync::introduce::Introductions>, joins: Arc<gruntas_harness::sync::join_requests::Joins>, announced: Arc<std::sync::atomic::AtomicI64>, upgrade: Option<gruntas_harness::sync::upgrades::Source>) -> gruntas_harness::sync::auto::Config {
     use gruntas_harness::sync::{announce, auto};
     let (f, f2, f3, f4) = (ctx.f.clone(), ctx.f.clone(), ctx.f.clone(), ctx.f.clone());
     let env = gruntas_api::home::process_env;
@@ -291,6 +295,7 @@ fn auto_sync(ctx: &Ctx, socket: &std::path::Path, sessions: std::path::PathBuf, 
             announced: Some(announced),
             on_battery: Box::new(move || super::power::power_unless_pinned(&pin) == super::power::Power::Battery),
             ledger: Some(prompt::pricer(&env)),
+            upgrade,
         }),
     }
 }

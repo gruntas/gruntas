@@ -211,7 +211,9 @@ fn check(opts: &Options) -> Result<Option<String>, String> {
     };
     let releases = seams.source.releases()?;
     let now = seams.clock.now();
-    home::update(&home::path(&opts.home), |h| h.checked_at = Some(now.to_string()))?;
+    // The notice's newest release and signed markers too: it shares the
+    // check's time, so it reads what this one found.
+    super::record_check(&home::path(&opts.home), &releases, &seams.version, &mut |v| security_marker(seams, v).ok(), now)?;
     // Newer than these binaries are: a person's `gruntas upgrade` since the
     // daemon started is not replaced by an older release.
     let here = gruntas_harness::daemon::upgrade::newest_here(&seams.version, &record).to_string();

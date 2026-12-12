@@ -18,7 +18,7 @@
 //! while the swap can still fail), and `refresh` then runs each harness's
 //! own update command against the local source.
 
-use gruntas_api::autoupgrade::release::{self, SignedMetadata};
+use gruntas_api::autoupgrade::release;
 use gruntas_api::autoupgrade::seams::Seams;
 use gruntas_api::autoupgrade::state::{self, Kept};
 use std::path::{Path, PathBuf};
@@ -668,16 +668,10 @@ fn sha256(data: &[u8]) -> String {
 /// Sigstore bundle of checksums.txt, then `release.json` and the archive
 /// against it.
 pub fn fetch(seams: &Seams, version: &str) -> Result<Vec<u8>, String> {
-    let sums = seams.source.fetch(version, release::CHECKSUMS, 1 << 20)?;
-    let bundle = seams.source.fetch(version, release::CHECKSUMS_BUNDLE, 1 << 20)?;
-    seams.verifier.verify(version, &sums, &bundle).map_err(|why| format!("checksums.txt on release v{version} is not signed by gruntas's release workflow: {why}"))?;
-    let sums = String::from_utf8_lossy(&sums);
-    let covered = |name: &str, data: &[u8]| if release::covered(&sums, name, data) { Ok(()) } else { Err(format!("{name} on release v{version} does not match its signed checksum")) };
-    let metadata = seams.source.fetch(version, release::METADATA, 1 << 20)?;
-    covered(release::METADATA, &metadata)?;
-    let bundles = SignedMetadata::read(&metadata, version)?.plugins.ok_or_else(|| format!("release v{version} carries no plugin bundle"))?;
+    let signed = release::signed(seams, version)?;
+    let bundles = signed.metadata.plugins.as_ref().ok_or_else(|| format!("release v{version} carries no plugin bundle"))?;
     let data = seams.source.fetch(version, &bundles.archive, MOST)?;
-    covered(&bundles.archive, &data)?;
+    signed.check(&bundles.archive, &data)?;
     Ok(data)
 }
 

@@ -3309,6 +3309,7 @@ impl World {
             announced: None,
             on_battery: Box::new(|| false),
             ledger: None,
+            upgrade: None,
         }
     }
 

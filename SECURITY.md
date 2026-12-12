@@ -95,6 +95,41 @@ nowhere else, and carries:
   key exists to steal.
 - `gruntas_<version>.cdx.json` and `gruntas-lean_<version>.cdx.json`, CycloneDX
   SBOMs of the full and lean builds, each with its own `.sigstore.json`.
+- `gruntas-plugins_<version>.tar.gz`, the Claude Code plugin, the Codex
+  plugin and the pi package at that version, one directory each
+  (`claude-code/`, `codex/`, `pi/`). A release build of gruntas installs its
+  plugins from this archive, never from the GitHub marketplace or npm.
+- `release.json`, the signed release metadata: the plugin archive's name,
+  and `"security": true` when the release fixes a security issue. The
+  marker comes from the `### Security` heading of the release's
+  CHANGELOG.md section, read when the release is built. Auto-upgrade lets
+  a marked release skip the 24-hour soak and restart outside the nightly
+  window. Only this file decides that: the notes on the GitHub Release,
+  which anyone who can edit the release can change, decide nothing.
+
+`checksums.txt` names the SHA-256 of the plugin archive and of
+`release.json` as well, so the one signature covers them too.
+
+Nothing is signed or published until a person approves it. The release
+workflow's `sign` and `publish` jobs run in the `release` environment,
+which the repository protects. A tag push builds and checks the release,
+then waits for an approval to sign it and another to publish it. Two
+settings make that hold:
+
+- Settings → Environments → `release`. Required reviewers: the people who
+  may release gruntas. Tick "Prevent self-review", so the person who
+  pushed the tag can't approve their own release. Deployment branches and
+  tags: "Selected branches and tags", with the tag rule `v*`.
+- Settings → Rules → Rulesets → a tag ruleset targeting `v*.*.*`, which
+  restricts creating, updating and deleting those tags to the same people
+  (the bypass list). The environment only holds a workflow that names it.
+  Someone who could push a release tag on a commit whose `release.yml`
+  doesn't name it would get the same signing identity with no approval.
+  The pattern leaves out `v0`, which the workflow moves itself.
+
+Someone who can approve a release can still reach every machine that
+upgrades itself. The 24-hour soak, and the trial that rolls back a release
+that won't start, bound what a bad release can do.
 
 To check a download, with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)
 3 or later:
@@ -107,11 +142,13 @@ cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
   --certificate-github-workflow-repository gruntas/gruntas \
   --certificate-github-workflow-trigger push
 sha256sum --check --ignore-missing checksums.txt
+jq .security release.json   # true when the release fixes a security issue
 ```
 
 The first command proves the checksums came from this repository's release
 workflow, run by pushing that tag; the second that your archive is one of
-them. An SBOM verifies the same way, with its own bundle. Releases from before the
+them, and with `release.json` and the plugin archive downloaded beside it,
+that those are the ones the workflow signed. An SBOM verifies the same way, with its own bundle. Releases from before the
 rename were signed as `krowkcom/krowk`, with `krowk_*` archives: verify those
 with `krowkcom/krowk` in both places above. The npm packages
 are published with npm provenance (npm 9.5 or later), which `npm audit

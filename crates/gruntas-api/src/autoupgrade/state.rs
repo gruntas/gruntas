@@ -62,6 +62,10 @@ pub struct BinaryState {
     /// Failed trials in a row; a confirmed one sets it back to 0.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub failures: u32,
+    /// Why the release last rolled back failed its first start: what the
+    /// machine's rollback event tells (R-AUP-18).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<Failure>,
     /// Paused by a second failure in a row (R-AUP-14), or blocked by a
     /// release this binary cannot verify (R-AUP-7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -196,6 +200,18 @@ pub struct Trial {
     /// the only one the watcher then watches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daemon: Option<u32>,
+    /// What a newer gruntas wrote here that this one does not know.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
+}
+
+/// A release's failed first start, as its rollback found it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Failure {
+    pub version: String,
+    /// In words: `it exited at once`.
+    pub reason: String,
     /// What a newer gruntas wrote here that this one does not know.
     #[serde(flatten)]
     pub rest: Map<String, Value>,
@@ -367,6 +383,26 @@ pub fn read(dir: &Path) -> Result<BinaryState, String> {
     lock(dir)?.read()
 }
 
+/// `dir`'s record as it stands, read without the lock, for showing it
+/// (R-AUP-17, R-AUP-18): each write is a rename, so this reads one whole
+/// record or the one before. None where there is no record, and nothing
+/// is made beside the binaries, not even the lock.
+pub fn peek(dir: &Path) -> Result<Option<BinaryState>, String> {
+    let path = BinaryState::path(dir);
+    let data = match open_options().read(true).open(&path) {
+        Ok(mut f) => {
+            let mut data = Vec::new();
+            std::io::Read::read_to_end(&mut f, &mut data).map_err(|e| format!("{} could not be read: {e}", path.display()))?;
+            data
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{} could not be read: {e}", path.display())),
+    };
+    let state: BinaryState = serde_json::from_slice(&data).map_err(|e| format!("{} does not read: {e}", path.display()))?;
+    state.check()?;
+    Ok(Some(state))
+}
+
 /// `dir`'s record changed by `edit` under the lock, and written back when
 /// it says it changed something.
 pub fn modify<R>(dir: &Path, edit: impl FnOnce(&mut BinaryState) -> (R, bool)) -> Result<R, String> {
@@ -400,6 +436,7 @@ mod tests {
             trial: Some(Trial { version: "2026.12.12".into(), home: "/home/me/.gruntas".into(), started_at: "2026-12-12T03:10:00Z".into(), watcher: Some(42), deliberate_exit: None, ..Trial::default() }),
             skipped: vec!["2026.12.10".into()],
             failures: 1,
+            failure: Some(Failure { version: "2026.12.10".into(), reason: "it exited at once".into(), ..Failure::default() }),
             halt: Some(Halt { kind: HaltKind::Blocked, reason: "the signature does not verify".into(), at: "2026-12-12T03:00:00Z".into(), ..Halt::default() }),
             rest: Map::new(),
         }
