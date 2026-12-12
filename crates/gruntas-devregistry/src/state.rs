@@ -1,7 +1,7 @@
 //! The central state store (central state spec, D1, D9, D20; R-CST-1,
 //! R-CST-2, R-CST-5), standing in for the registry's (gruntas/cloud
 //! `registry/`): a person's sealed records — session, list, answer,
-//! retraction, head, change-log segment and machine_added — keyed by HMAC id, their bytes
+//! retraction, head, change-log segment, machine_added, project and ledger — keyed by HMAC id, their bytes
 //! never opened. Beside the bytes it keeps D9's envelope and nothing else:
 //! the id, the kind, the device that signed the write, the version, its own
 //! sequence and time, and a push hint. A write names the version it
@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 /// those written once and never removed: a machine's announcement, held
 /// under an id the client derives from the added device, which the
 /// registry cannot check (gruntas/cloud's `state_record.rb`).
-const KINDS: [&str; 7] = ["session", "list", "answer", "retraction", "head", "changes", "machine_added"];
+const KINDS: [&str; 9] = ["session", "list", "answer", "retraction", "head", "changes", "machine_added", "project", "ledger"];
 const WRITE_ONCE: [&str; 3] = ["answer", "retraction", "machine_added"];
 const KEPT: [&str; 1] = ["machine_added"];
 /// What a browser (the inbox) may not write.

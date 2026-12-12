@@ -5,8 +5,8 @@
 //!
 //! A **record** is one sealed, signed item: a session's status, a list
 //! with its tasks, decisions and rulings, an answer intent or its
-//! retraction, a daemon's head, a segment of a daemon's change log
-//! (`Kind`). It is sealed to the person's devices under the user key
+//! retraction, a daemon's head, a segment of a daemon's change log, a
+//! project's record, a device's day in a project's ledger (`Kind`). It is sealed to the person's devices under the user key
 //! (`e2e::seal_to_person`, label `gruntas/store-record/v1`, its kind and id
 //! bound beside it), and signed inside the seal by the writing device's
 //! Ed25519 key over its kind, id, version, the SHA-256 of the sealed
@@ -31,7 +31,8 @@
 //! least 1 KiB; nothing over 256 KiB sealed (`MAX_SEALED`).
 //!
 //! The answer intent and its retraction are `intent`'s, a machine's
-//! announcement `joined`'s, the head
+//! announcement `joined`'s, the Project record `project`'s, the ledger
+//! record `ledger`'s, the head
 //! `head`'s, a session's status `session`'s, and what a decision's effective answer is, given its list
 //! record and the intents for it, `fold`'s.
 //!
@@ -46,6 +47,8 @@ pub mod head;
 pub mod id_key;
 pub mod intent;
 pub mod joined;
+pub mod ledger;
+pub mod project;
 pub mod session;
 
 use crate::device_chain::{Chain, Kind as DeviceKind};
@@ -87,10 +90,15 @@ pub enum Kind {
     /// A machine joined the person's device chain (onboarding R-ONB-32,
     /// `joined`): written once, by the device that signed its add entry.
     MachineAdded,
+    /// A project's record (projects D9, `project::ProjectRecord`).
+    Project,
+    /// One device's day for one project (projects D21,
+    /// `ledger::LedgerRecord`).
+    Ledger,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 7] = [Kind::Session, Kind::List, Kind::Answer, Kind::Retraction, Kind::Head, Kind::Changes, Kind::MachineAdded];
+    pub const ALL: [Kind; 9] = [Kind::Session, Kind::List, Kind::Answer, Kind::Retraction, Kind::Head, Kind::Changes, Kind::MachineAdded, Kind::Project, Kind::Ledger];
 
     /// The byte the signature and the seal's binding carry.
     pub fn byte(self) -> u8 {
@@ -102,6 +110,8 @@ impl Kind {
             Kind::Changes => 5,
             Kind::Retraction => 6,
             Kind::MachineAdded => 7,
+            Kind::Project => 8,
+            Kind::Ledger => 9,
         }
     }
 
@@ -115,6 +125,8 @@ impl Kind {
             Kind::Changes => "changes",
             Kind::Retraction => "retraction",
             Kind::MachineAdded => "machine_added",
+            Kind::Project => "project",
+            Kind::Ledger => "ledger",
         }
     }
 
@@ -126,11 +138,12 @@ impl Kind {
     }
 
     /// The size the record of `sealed` bytes is padded to (R-CST-4): a
-    /// multiple of `PAD_UNIT` for a session, an answer or a head, a power
-    /// of two from `PAD_UNIT` up for a list or a change-log segment.
+    /// multiple of `PAD_UNIT` for a session, an answer, a head, a project
+    /// or a ledger record, a power of two from `PAD_UNIT` up for a list or
+    /// a change-log segment.
     pub fn padded(self, sealed: usize) -> usize {
         match self {
-            Kind::Session | Kind::Answer | Kind::Retraction | Kind::Head | Kind::MachineAdded => sealed.max(1).div_ceil(PAD_UNIT) * PAD_UNIT,
+            Kind::Session | Kind::Answer | Kind::Retraction | Kind::Head | Kind::MachineAdded | Kind::Project | Kind::Ledger => sealed.max(1).div_ceil(PAD_UNIT) * PAD_UNIT,
             Kind::List | Kind::Changes => sealed.max(PAD_UNIT).next_power_of_two(),
         }
     }

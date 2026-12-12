@@ -24,6 +24,7 @@ pub use gruntas_core::{approval, assistant, chat, cluster, device_chain, host_co
 
 pub mod enrol;
 pub mod pairing_join;
+pub mod project;
 pub mod sync;
 
 mod clock;
