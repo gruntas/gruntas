@@ -135,7 +135,7 @@ fn accounts(registry: &Registry) -> (Vec<(String, String, Harness)>, Vec<String>
 /// when that is this binary (a package manager's link, which an upgrade
 /// keeps pointing at the new version), else this binary's own path.
 fn gruntas_path(env: &dyn Fn(&str) -> String) -> Result<PathBuf, Error> {
-    let own = std::env::current_exe().map_err(|e| fail("no_binary", format!("this gruntas's own path cannot be read, which the launchers run: {e}")))?;
+    let own = gruntas_harness::daemon::own_exe().map_err(|e| fail("no_binary", format!("this gruntas's own path cannot be read, which the launchers run: {e}")))?;
     let canonical = |p: &Path| std::fs::canonicalize(p).ok();
     let on_path = gruntas_harness::instances::find_binary("gruntas", &env("PATH")).filter(|p| p.is_absolute() && canonical(p).is_some() && canonical(p) == canonical(&own));
     let path = on_path.unwrap_or(own);

@@ -297,6 +297,15 @@ pass "a full install says bare gruntas sets the machine up"
 "$BIN/gruntas" --version >/dev/null || fail "the installed gruntas does not run"
 pass "the installed gruntas runs"
 
+# Auto-upgrade R-AUP-2: a release puts itself in place and writes the
+# receipt beside the binaries. A snapshot build (CI's) is no release, and is
+# moved in as before.
+if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  grep -q '"by": "installer"' "$BIN/.gruntas-upgrade.json" 2>/dev/null \
+    || { cat "$WORK/install.log"; fail "R-AUP-2: the installer did not write the receipt"; }
+  pass "R-AUP-2: the installer wrote the receipt"
+fi
+
 grep -q "Checksum matches" "$WORK/install.log" || fail "the installer did not report verifying the checksum"
 pass "the checksum was verified"
 # The release under test is signed or not by its version: a local run's
@@ -357,6 +366,16 @@ env -i GRUNTAS_NO_SETUP=1 PATH="$PATH" HOME="$WORK/home" SHELL=/bin/bash NO_COLO
 grep -q "was not written by gruntas" "$WORK/unowned.log" \
   || { cat "$WORK/unowned.log"; fail "the installer did not say why it left the skill directory alone"; }
 pass "a populated skill directory gruntas did not write is left untouched, and said so"
+
+# Auto-upgrade R-AUP-15: installing over a release keeps the binaries it
+# replaces as the last confirmed version. Only a binary that says a release
+# version is one to come back to: a local run's cargo build says none.
+if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$("$BIN/gruntas" --version 2>/dev/null)" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  grep -q '"confirmed"' "$BIN/.gruntas-upgrade.json" \
+    || { cat "$BIN/.gruntas-upgrade.json"; fail "R-AUP-15: installing again kept nothing to come back to"; }
+  ls "$BIN"/.gruntas.confirmed-* >/dev/null 2>&1 || fail "R-AUP-15: no kept copy of gruntas beside the live one"
+  pass "R-AUP-15: installing again keeps the binaries it replaces as the last confirmed version"
+fi
 
 # And the one it did write is refreshed in place, marker and all.
 printf '# stale\n' >"$CLAUDE/skills/gruntas/SKILL.md"

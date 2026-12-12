@@ -501,7 +501,7 @@ fn connect_or_start(env: &dyn Fn(&str) -> String, socket: &Path) -> Result<std::
         Err(e) => absent(e)?,
     }
     let _ = std::fs::remove_file(socket);
-    let exe = std::env::current_exe().map_err(|e| format!("no daemon, and gruntas cannot find its own binary to start one: {e}"))?;
+    let exe = crate::daemon::own_exe().map_err(|e| format!("no daemon, and gruntas cannot find its own binary to start one: {e}"))?;
     let log = gruntas_api::home::dir(env).map_err(|e| format!("no daemon, and none started: {}", e.fix()))?.join("host.log");
     let mut child = crate::daemon::spawn_detached_without(&exe, &["host", "serve"], &log, HARNESS_ENV).map_err(|e| format!("no daemon, and none started: {e}"))?;
     let deadline = std::time::Instant::now() + START_WAIT;
@@ -771,7 +771,7 @@ fn worktree_main(event: &str, env: &dyn Fn(&str) -> String) -> i32 {
         .read_to_end(&mut raw)
         .map_err(|e| format!("{event}: stdin could not be read: {e}"))
         .and_then(|_| serde_json::from_slice::<Value>(&raw).map_err(|e| format!("{event}: the payload is not JSON: {e}")))
-        .and_then(|p| std::env::current_exe().map_err(|e| format!("{event}: gruntas could not find itself: {e}")).map(|exe| (exe, p)))
+        .and_then(|p| crate::daemon::own_exe().map_err(|e| format!("{event}: gruntas could not find itself: {e}")).map(|exe| (exe, p)))
         .and_then(|(exe, p)| worktree(&exe, event, &p));
     match done {
         Ok(path) => {
@@ -794,7 +794,7 @@ fn worktree_main(event: &str, env: &dyn Fn(&str) -> String) -> i32 {
 /// short as the harness exits.
 fn background(args: &[String]) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = crate::daemon::own_exe().map_err(|e| e.to_string())?;
     let mut cmd = std::process::Command::new(exe);
     cmd.arg(ARG).args(args).env(BACKGROUND, "1").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     // Read before the fork: sysconf is not async-signal-safe.

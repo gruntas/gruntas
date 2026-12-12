@@ -1166,6 +1166,31 @@ stdout:
       "name": "upgrade",
       "usage": "gruntas upgrade",
       "summary": "Upgrade gruntas",
+      "subcommands": [
+        {
+          "name": "place",
+          "usage": "gruntas upgrade place <into> <by> <version>",
+          "summary": "Install the binaries beside this one into <into>",
+          "args": [
+            {
+              "name": "into",
+              "summary": "The directory of the binaries to replace",
+              "required": true
+            },
+            {
+              "name": "by",
+              "summary": "Who is installing: installer or machinesAdd",
+              "required": true
+            },
+            {
+              "name": "version",
+              "summary": "The release version being installed",
+              "required": true
+            }
+          ],
+          "hidden": true
+        }
+      ],
       "hidden": false
     },
     {
@@ -4468,6 +4493,31 @@ tty:
       "name": "upgrade",
       "usage": "gruntas upgrade",
       "summary": "Upgrade gruntas",
+      "subcommands": [
+        {
+          "name": "place",
+          "usage": "gruntas upgrade place <into> <by> <version>",
+          "summary": "Install the binaries beside this one into <into>",
+          "args": [
+            {
+              "name": "into",
+              "summary": "The directory of the binaries to replace",
+              "required": true
+            },
+            {
+              "name": "by",
+              "summary": "Who is installing: installer or machinesAdd",
+              "required": true
+            },
+            {
+              "name": "version",
+              "summary": "The release version being installed",
+              "required": true
+            }
+          ],
+          "hidden": true
+        }
+      ],
       "hidden": false
     },
     {

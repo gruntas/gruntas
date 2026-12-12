@@ -167,9 +167,14 @@ impl Verifier for Verdict {
 pub struct FileClock(pub PathBuf);
 
 impl FileClock {
-    /// Moves the clock a `FileClock` on `path` reads to `at`.
+    /// Moves the clock a `FileClock` on `path` reads to `at`, at once: the
+    /// new time renamed over the old, so a read never finds the file
+    /// empty, half written, and takes the machine's clock instead.
     pub fn set(path: &Path, at: Timestamp) -> std::io::Result<()> {
-        std::fs::write(path, at.to_string())
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(format!(".{}.tmp", std::process::id()));
+        std::fs::write(&tmp, at.to_string())?;
+        std::fs::rename(&tmp, path)
     }
 }
 
