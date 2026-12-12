@@ -27,24 +27,15 @@ fn target(p: Option<&str>) -> Result<Target, Error> {
         Some(p) if p.starts_with('/') || p.starts_with("./") => std::path::PathBuf::from(p),
         Some(p) if p.starts_with("~/") => std::env::home_dir().unwrap_or_default().join(&p[2..]),
         Some(origin) => {
-            let origin = origin.trim();
             // Named by D10 among the person's projects (an alias, any of its
             // origins, the end of its path); an origin no project of theirs
             // holds yet is taken as given.
             let env = |k: &str| std::env::var(k).unwrap_or_default();
-            match super::named(&env, None, origin, Vec::new()) {
-                Ok(k) if k.is_local() => return Err(fail("local_project", "a repo with no remote stays on this machine and can't be shared — add an origin first: git remote add origin <url>")),
-                Ok(k) => return Ok(Target { origin: k.origin, name: k.name, alias: k.alias }),
-                Err(e) if !origin.contains('/') => return Err(e),
-                Err(_) => {}
-            }
-            if !origin.contains('/') {
-                return Err(fail("bad_argument", format!("name a project by its origin, like github.com/acme/{origin}, or run this in its repository")));
-            }
-            // Canonical first, so the alias is the repository's name.
-            let origin = Target { origin: origin.to_owned(), alias: "project".into(), name: "project".into() }.canonical().map_err(refusal)?.origin;
-            let alias = project::default_alias(&origin);
-            return Ok(Target { name: alias.clone(), alias, origin });
+            return match super::named(&env, None, origin.trim(), Vec::new()) {
+                Ok(k) if k.is_local() => Err(fail("local_project", "a repo with no remote stays on this machine and can't be shared — add an origin first: git remote add origin <url>")),
+                Ok(k) => Ok(Target { origin: k.origin, name: k.name, alias: k.alias }),
+                Err(e) => Err(e),
+            };
         }
     };
     match project::resolve(&dir) {

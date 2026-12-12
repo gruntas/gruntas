@@ -36,8 +36,8 @@ pub(super) fn remote(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let resolution = project::choose_remote(&dir, &name).map_err(|why| fail("bad_remote", why))?;
     // A remote picked is a choice, not a rename (D4, D8): the origin it
     // names is the one this repository is seen under from now on.
-    if let Resolution::Project(p) = &resolution {
-        project::remember_origin(&p.common_dir, &p.origin);
+    if let (Resolution::Project(p), Ok(dir)) = (&resolution, gruntas_harness::daemon::dir(ctx.io.env)) {
+        projects::remember(&dir, &p.common_dir, &p.origin);
     }
     let shown = match &resolution {
         Resolution::Project(p) => format!("{} ({})", p.alias, p.origin),
@@ -90,7 +90,13 @@ pub(crate) fn named(env: &dyn Fn(&str) -> String, shared: Option<&Shared>, arg: 
         }
         return here(&dir, shared, &catalog, project::resolve(&at));
     }
-    catalog.name(arg, resolver.canonical_name(arg).as_deref()).cloned().map_err(|line| fail(if line.starts_with("No project") { "unknown_project" } else { "ambiguous_project" }, line))
+    let canonical = resolver.canonical_name(arg);
+    catalog.name(arg, canonical.as_deref()).cloned().or_else(|line| match projects::typed_origin(arg, canonical.as_deref(), &line) {
+        // An origin the person has nothing of yet (on this machine, or at
+        // all): taken as given, so another machine's work under it shows.
+        Some(origin) => Ok(Known::implicit(&origin, project::default_alias(&origin))),
+        None => Err(fail(if line.starts_with("No project") { "unknown_project" } else { "ambiguous_project" }, line)),
+    })
 }
 
 /// The directory a path argument names: `.`, relative to the current

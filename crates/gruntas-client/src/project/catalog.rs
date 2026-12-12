@@ -132,7 +132,17 @@ impl Catalog {
             return free.clone();
         }
         let last = candidates.last().cloned().unwrap_or_else(|| "repo".into());
-        (2..).map(|n| fit(&format!("{last}-{n}"))).find(|a| self.holder(a).is_none()).expect("some number is free")
+        (2..=self.projects.len() + 2)
+            .map(|n| {
+                let tail = format!("-{n}");
+                let mut head = last.clone();
+                while head.len() + tail.len() > MAX_ALIAS {
+                    head.pop();
+                }
+                format!("{head}{tail}")
+            })
+            .find(|a| self.holder(a).is_none())
+            .expect("one of more numbers than projects is free")
     }
 
     /// The project `name` names (D10 steps 2–6), compared case-
@@ -309,6 +319,15 @@ mod tests {
         let aliases: Vec<&str> = c.projects.iter().map(|p| p.alias.as_str()).collect();
         assert_eq!(aliases, ["app", "trip1-app", "gitlab.com-trip1-app"]);
         assert_eq!(c.free_alias("codeberg.org/trip1/app"), "codeberg.org-trip1-app");
+        // Long names that fill the alias still find a free number.
+        let long = "a".repeat(70);
+        let keys: Vec<String> = (0..12).map(|i| format!("h{i}.example/{long}/{long}")).collect();
+        let c = Catalog::new([], keys.clone());
+        let mut aliases: Vec<&str> = c.projects.iter().map(|p| p.alias.as_str()).collect();
+        aliases.sort();
+        aliases.dedup();
+        assert_eq!(aliases.len(), keys.len());
+        assert!(aliases.iter().all(|a| a.len() <= MAX_ALIAS));
     }
 
     #[test]

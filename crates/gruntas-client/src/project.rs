@@ -192,9 +192,7 @@ const MOST_HOST: usize = 253;
 const OWN_DIR: &str = "gruntas";
 const REMOTE_FILE: &str = "remote";
 const LOCAL_ID_FILE: &str = "local-id";
-/// The canonical origin this repository's project was last seen under
-/// (D8): a remote that names another one since is a rename.
-const ORIGIN_FILE: &str = "origin";
+
 /// The longest remote name or local id read back: anything longer was not
 /// written by gruntas.
 const MOST_OWN: usize = 256;
@@ -582,6 +580,10 @@ pub fn canonicalise_typed(name: &str) -> Option<String> {
 
 fn canonical_form(url: &str, typed: bool) -> Option<String> {
     let url = url.trim();
+    // No control character in a project's name: it is shown on terminals.
+    if url.chars().any(char::is_control) {
+        return None;
+    }
     if is_local(url) || url.starts_with('/') || url.starts_with("./") || url.starts_with("../") || url.starts_with('~') {
         return None;
     }
@@ -875,19 +877,6 @@ pub fn choose_remote(dir: &Path, remote: &str) -> Result<Resolution, String> {
         return Err(format!("{} could not be written", own.join(REMOTE_FILE).display()));
     }
     Ok(r.cached(dir))
-}
-
-/// The canonical origin the repository whose common git directory is
-/// `common` was last seen under (D8), if one was remembered.
-pub fn remembered_origin(common: &Path) -> Option<String> {
-    read_own(&common.join(OWN_DIR).join(ORIGIN_FILE))
-}
-
-/// Remembers `origin` as the one the repository whose common git directory
-/// is `common` is seen under now (D8), so a later change of its remote is
-/// told for a rename.
-pub fn remember_origin(common: &Path, origin: &str) {
-    write_own(&common.join(OWN_DIR), ORIGIN_FILE, origin);
 }
 
 impl Resolver {

@@ -4,7 +4,8 @@
 //! lists are, lazily — only when there is something to record:
 //!
 //! - **a rename** (D8): a repository whose remote now names another origin
-//!   than the one it was last seen under (`project::remembered_origin`)
+//!   than the one it was last seen under on this machine (`seen`, kept
+//!   here, never in the repository, whose files are not the person's word)
 //!   joins the new origin silently: the record takes it as current and the
 //!   old one as former, and the next CLI output says so once (`notices`);
 //! - **an old spelling** (D7): a list filed before this build under an
@@ -27,6 +28,7 @@
 use super::shared_lists::{Shared, ATTEMPTS};
 use crate::daemon::lists::Store;
 use gruntas_client::e2e;
+use gruntas_client::lists::clean;
 use gruntas_client::project::catalog::{Catalog, Known};
 use gruntas_client::project::{self, Resolution, Resolver};
 use gruntas_client::store::project::{ProjectRecord, Repo, Scope};
@@ -49,6 +51,34 @@ struct Cache {
     /// Lines said already: never said again.
     #[serde(default)]
     said: Vec<String>,
+    /// The canonical origin each repository (by its common git directory)
+    /// was last seen under on this machine (D8).
+    #[serde(default)]
+    seen: std::collections::BTreeMap<String, String>,
+}
+
+/// The most repositories whose origin is remembered: past it the oldest
+/// entries go (a forgotten one is seen afresh, never renamed).
+const MOST_SEEN: usize = 4096;
+
+/// The origin the repository whose common git directory is `common` was
+/// last seen under on this machine.
+pub fn seen(dir: &Path, common: &Path) -> Option<String> {
+    load(dir).seen.get(&common.to_string_lossy().into_owned()).cloned()
+}
+
+/// Remembers `origin` as the one the repository at `common` is seen under
+/// now: `gruntas project remote` (a choice, not a rename) and `reconcile`.
+pub fn remember(dir: &Path, common: &Path, origin: &str) {
+    let _ = locked(dir, |c| {
+        if c.seen.len() >= MOST_SEEN {
+            let first = c.seen.keys().next().cloned();
+            if let Some(k) = first {
+                c.seen.remove(&k);
+            }
+        }
+        c.seen.insert(common.to_string_lossy().into_owned(), origin.to_string());
+    });
 }
 
 /// A Project record as kept here.
@@ -135,7 +165,7 @@ fn refresh(c: &mut Cache, sh: &Shared) {
     let read = match sh.project_records(&pins) {
         Ok(r) => r,
         Err(why) => {
-            eprintln!("gruntas: the store's project records could not be read ({why}); the ones kept on this machine stand");
+            eprintln!("gruntas: the store's project records could not be read ({}); the ones kept on this machine stand", clean(&why));
             return;
         }
     };
@@ -171,11 +201,11 @@ fn refresh(c: &mut Cache, sh: &Shared) {
         match c.records.iter_mut().find(|k| record_id(sh, &k.record).as_deref() == Some(&rid.to_string()[..])) {
             Some(k) => {
                 if k.refused.is_none() {
-                    eprintln!("gruntas: the store's copy of project {}'s record is refused ({why}); the last good one is kept, and not written over", k.record.alias);
+                    eprintln!("gruntas: the store's copy of project {}'s record is refused ({}); the last good one is kept, and not written over", k.record.alias, clean(&why));
                 }
                 k.refused = Some(why);
             }
-            None => eprintln!("gruntas: project record {rid} in the store is refused: {why}"),
+            None => eprintln!("gruntas: project record {rid} in the store is refused: {}", clean(&why)),
         }
     }
     // Written while the store was not reached: written now, over the
@@ -193,7 +223,7 @@ fn refresh(c: &mut Cache, sh: &Shared) {
             }
             // Moved on by another writer: made again over it at the next read.
             Ok(None) => {}
-            Err(why) => eprintln!("gruntas: project {}'s record could not be written to the store ({why}); it is kept on this machine, to send later", k.record.alias),
+            Err(why) => eprintln!("gruntas: project {}'s record could not be written to the store ({}); it is kept on this machine, to send later", k.record.alias, clean(&why)),
         }
     }
 }
@@ -273,7 +303,7 @@ pub fn change(dir: &Path, shared: Option<&Shared>, base: &Known, mut f: impl FnM
             // What a pending change was made over stays its base.
             let over = match at {
                 Some(i) if c.records[i].pending => c.records[i].over.clone(),
-                _ => before.clone().filter(|_| version > 0),
+                _ => Some(record.clone()),
             };
             f(&mut record);
             if before.as_ref() == Some(&record) {
@@ -289,7 +319,7 @@ pub fn change(dir: &Path, shared: Option<&Shared>, base: &Known, mut f: impl FnM
                         // Another writer moved it on: read it and change again.
                         Ok(None) => return Ok(None),
                         Err(why) => {
-                            eprintln!("gruntas: project {}'s record could not be written to the store ({why}); it is kept on this machine, to send later", record.alias);
+                            eprintln!("gruntas: project {}'s record could not be written to the store ({}); it is kept on this machine, to send later", record.alias, clean(&why));
                             kept(version, sealed, true)
                         }
                     }
@@ -372,7 +402,7 @@ pub fn map_spellings(dir: &Path, shared: Option<&Shared>, resolver: &Resolver, k
                 r.repos[i].origins.push(spelling.clone());
             }
         }) {
-            eprintln!("gruntas: the lists filed under {key} could not be mapped to {canonical}'s project: {why}");
+            eprintln!("gruntas: the lists filed under {} could not be mapped to {canonical}'s project: {}", clean(key), clean(&why));
         }
     }
 }
@@ -396,7 +426,7 @@ pub fn reconcile(dir: &Path, shared: Option<&Shared>, resolution: Resolution) ->
         }
         other => return other,
     };
-    let was = (!p.common_dir.as_os_str().is_empty()).then(|| project::remembered_origin(&p.common_dir)).flatten();
+    let was = (!p.common_dir.as_os_str().is_empty()).then(|| seen(dir, &p.common_dir)).flatten();
     // Seen under this origin before, its rename and alias settled then:
     // the records kept here say the rest, the store not read.
     if was.as_deref() == Some(p.origin.as_str()) {
@@ -406,21 +436,23 @@ pub fn reconcile(dir: &Path, shared: Option<&Shared>, resolution: Resolution) ->
         }
         return Resolution::Project(p);
     }
-    let keys: Vec<String> = keys(dir, shared).into_iter().filter(|k| *k != p.origin).collect();
+    let all = keys(dir, shared);
+    let keys: Vec<String> = all.iter().filter(|k| **k != p.origin).cloned().collect();
     let catalog = built(dir, shared, keys.clone());
+    let with_new = built(dir, shared, all);
     let mut settled = true;
     if let Some(was) = was.as_deref() {
         let from = catalog.of(was).cloned().unwrap_or_else(|| Known::implicit(was, catalog.free_alias(was)));
         // The new origin another project holds (a record, or work filed
         // under it) stays that one's (D14): the repository is that
         // project's now, nothing joined.
-        let taken = catalog.of(&p.origin).is_some_and(|k| k.id_origin != from.id_origin);
+        let taken = with_new.of(&p.origin).is_some_and(|k| k.id_origin != from.id_origin);
         if !taken && from.origin != p.origin {
             let new = p.origin.clone();
             match change(dir, shared, &from, |r| join(r, was, &new)) {
                 Ok(_) => notice(dir, format!("gruntas now follows {new} (was {was}). Lists and rules stay with it.")),
                 Err(why) => {
-                    eprintln!("gruntas: {was} moved to {new}, but its project's record could not be written: {why}");
+                    eprintln!("gruntas: {was} moved to {new}, but its project's record could not be written: {}", clean(&why));
                     settled = false;
                 }
             }
@@ -436,7 +468,7 @@ pub fn reconcile(dir: &Path, shared: Option<&Shared>, resolution: Resolution) ->
             let base = Known::implicit(&p.origin, alias);
             match change(dir, shared, &base, |_| {}) {
                 Ok(_) => catalog = built(dir, shared, keys.clone()),
-                Err(why) => eprintln!("gruntas: {}'s alias could not be recorded: {why}", p.origin),
+                Err(why) => eprintln!("gruntas: {}'s alias could not be recorded: {}", p.origin, clean(&why)),
             }
         }
     }
@@ -444,7 +476,7 @@ pub fn reconcile(dir: &Path, shared: Option<&Shared>, resolution: Resolution) ->
     // there is no store): a change still waiting is made again next time.
     let waiting = kept(dir).iter().any(|k| k.pending && k.record.origins().any(|o| o == p.origin) && shared.is_some());
     if settled && !waiting && !p.common_dir.as_os_str().is_empty() {
-        project::remember_origin(&p.common_dir, &p.origin);
+        remember(dir, &p.common_dir, &p.origin);
     }
     if let Some(k) = catalog.of(&p.origin) {
         p.alias = k.alias.clone();
@@ -527,7 +559,7 @@ pub fn moved(dir: &Path, shared: Option<&Shared>, repo: &Path) -> Option<(String
         return None;
     }
     let (_, url) = project::remote_url(repo)?;
-    let line = gruntas_client::project::catalog::set_url_line(&p.remote, &url, &p.origin, &now);
+    let line = clean(&gruntas_client::project::catalog::set_url_line(&p.remote, &url, &p.origin, &now));
     Some((format!("This repo's remote names {}, a former origin of project {}, which follows {now} now", p.origin, k.record.alias), line))
 }
 
@@ -558,5 +590,20 @@ pub fn of_apart(dir: &Path) -> Option<Resolution> {
 pub fn named_here(dir: &Path, name: &str) -> Result<(String, Vec<String>), String> {
     let resolver = Resolver::default();
     let catalog = catalog(dir, None, &resolver, Vec::new());
-    catalog.name(name, resolver.canonical_name(name).as_deref()).map(|k| (k.origin.clone(), k.also()))
+    let canonical = resolver.canonical_name(name);
+    match catalog.name(name, canonical.as_deref()) {
+        Ok(k) => Ok((k.origin.clone(), k.also())),
+        // An origin this machine has nothing of yet: another's may.
+        Err(line) => typed_origin(name, canonical.as_deref(), &line).map(|o| (o, Vec::new())).ok_or(line),
+    }
+}
+
+/// A project named by an origin no project here holds (D10 step 6's
+/// error `line` otherwise): its canonical form, when `name` is one — a
+/// URL, or a host with a dot and a path — and the name matched nothing
+/// rather than several.
+pub fn typed_origin(name: &str, canonical: Option<&str>, line: &str) -> Option<String> {
+    let c = canonical?;
+    let dotted = c.split_once('/').is_some_and(|(host, path)| host.contains('.') && !path.is_empty());
+    (line.starts_with("No project") && dotted && (name.contains("://") || name.contains(':') || name.trim().split_once('/').is_some_and(|(h, _)| h.contains('.')))).then(|| c.to_string())
 }

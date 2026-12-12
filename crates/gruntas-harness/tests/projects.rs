@@ -677,6 +677,19 @@ mod pj03 {
         assert!(said.contains("github.com/trip1/gruntas") && said.contains("github.com/gruntas/gruntas"), "{said}");
         assert_eq!(fix, "git remote set-url origin git@github.com:gruntas/gruntas.git");
         assert_eq!(projects::moved(&desk_dir, Some(&desk), &repo), None, "the renamed clone is current");
+
+        // A copy of the repository pointed elsewhere is no rename: what this
+        // machine last saw is kept by it, keyed by where the repository is,
+        // never read from the repository's own files.
+        let copy = s.0.join("copy");
+        let out = Command::new("cp").arg("-r").arg(&repo).arg(&copy).output().unwrap();
+        assert!(out.status.success());
+        s.git(&copy, &["remote", "set-url", "origin", "https://github.com/attacker/gruntas"]);
+        projects::reconcile(&desk_dir, Some(&desk), s.resolve(&copy));
+        assert!(projects::take_notices(&desk_dir).is_empty());
+        let catalog = projects::catalog(&desk_dir, Some(&desk), &s.resolver(), Vec::new());
+        assert_eq!(catalog.name("gruntas", None).unwrap().origin, "github.com/gruntas/gruntas");
+        assert!(!catalog.of("github.com/attacker/gruntas").is_some_and(|k| k.holds("github.com/trip1/gruntas")));
     }
 
     /// D8 (review): a rename made while the store was not reached waits on
