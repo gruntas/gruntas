@@ -117,6 +117,7 @@ fn record(me: &DeviceId) -> Announcement {
         form: Some(gruntas_core::presence::Form::Laptop), capabilities: Vec::new(),
         assistant_record: 0,
         teammates: None,
+        auto_upgrade: None,
     }
 }
 
@@ -294,6 +295,45 @@ fn r_srv_8_a_record_without_a_reason_reads_as_accept_off() {
     assert_eq!(opened(&json).not_accepting(), Some(NotAccepting::Other));
     let a = Announcement { accepting: false, not_accepting_reason: Some(NotAccepting::OnBattery), ..record(&me) };
     assert_eq!(serde_json::to_value(&a).unwrap()["notAcceptingReason"], "on_battery");
+}
+
+/// Auto-upgrade R-AUP-17: a machine says its auto-upgrade as
+/// `autoUpgrade`, absent when it says nothing. A record without it (an
+/// older machine's) opens with none, never off; one this device cannot
+/// read reads as none, and a state it does not know as `other`. An older
+/// reader opens the new record, the field ignored.
+#[test]
+fn r_aup_17_auto_upgrade_is_optional_lenient_and_skipped_when_empty() {
+    use gruntas_core::presence::{AutoUpgrade, UpgradeState};
+    let w = world();
+    let me = w.laptop.id();
+    let opened = |json: &serde_json::Value| {
+        let sealed = e2e::seal_to_person(&keys(1), 1, Label::Presence, &me.0, &serde_json::to_vec(json).unwrap()).unwrap();
+        presence::open(&sealed, &me, &keys(1), &chain(&w)).unwrap()
+    };
+    let mut json = serde_json::to_value(record(&me)).unwrap();
+    assert_eq!(json.get("autoUpgrade"), None, "skipped when empty");
+    assert_eq!(opened(&json).auto_upgrade, None, "an older machine shows nothing");
+    let upgrade = AutoUpgrade { state: UpgradeState::Blocked, reason: Some("checksums.txt is not signed by the release workflow".into()), staged: Some("2026.12.12".into()), restart_due_ms: Some(1_790_010_000_000) };
+    let a = Announcement { auto_upgrade: Some(upgrade.clone()), ..record(&me) };
+    let wire = serde_json::to_value(&a).unwrap();
+    assert_eq!(wire["autoUpgrade"], serde_json::json!({"state": "blocked", "reason": "checksums.txt is not signed by the release workflow", "staged": "2026.12.12", "restartDueMs": 1_790_010_000_000u64}));
+    assert_eq!(opened(&wire).auto_upgrade, Some(upgrade));
+    json["autoUpgrade"] = serde_json::json!({"state": "canary", "staged": "2026.12.13"});
+    assert_eq!(opened(&json).auto_upgrade.map(|u| (u.state, u.staged)), Some((UpgradeState::Other, Some("2026.12.13".into()))));
+    json["autoUpgrade"] = serde_json::json!({"state": 7});
+    assert_eq!(opened(&json).auto_upgrade, None, "one that does not read reads as none");
+    // The release before auto-upgrade, which knows nothing of it.
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Older {
+        device: String,
+        version: String,
+    }
+    let older: Older = serde_json::from_value(wire).unwrap();
+    assert_eq!((older.device, older.version), (me.to_string(), "0.31.0".to_string()));
+    let long = Announcement { auto_upgrade: Some(AutoUpgrade { reason: Some("x".repeat(presence::MAX_UPGRADE_REASON + 1)), ..AutoUpgrade::default() }), ..record(&me) };
+    assert!(long.check().unwrap_err().contains("auto-upgrade reason"));
 }
 
 /// Slice 02 (R-ALLOC-1, D7): SSH and HTTPS forms of one repository's

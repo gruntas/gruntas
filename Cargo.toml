@@ -77,6 +77,15 @@ opt-level = 3
 
 # What the image tests decode and re-encode: a pasted photo shrunk to fit,
 # the sync_attach image cases. At opt-level 0 a few megapixels take seconds.
+# The auto-upgrade tests' fixture releases (crates/gruntas/tests/
+# auto_upgrade/fixture.rs) hash and pack a copy of the debug gruntas,
+# hundreds of megabytes: at opt-level 0 that alone takes most of a minute.
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.crc32fast]
+opt-level = 3
+
 [profile.dev.package.image]
 opt-level = 3
 

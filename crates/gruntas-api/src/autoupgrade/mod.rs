@@ -32,21 +32,31 @@
 //! Elsewhere, each a stub that does nothing until its ticket fills it:
 //!
 //! - `gruntas::cli::upgrade::auto` (crates/gruntas/src/cli/upgrade/auto.rs):
-//!   the production seams (the GitHub releases API, the Sigstore verifier,
-//!   the system clock, the stamped version), and `spawn_checker`, the
-//!   check-and-stage supervisor thread `gruntas host serve` starts (AU04),
-//!   staging and swapping through `stage` and `swap` (AU02).
+//!   `seams`, the production seams (`GitHub`, `Sigstore`, the system clock,
+//!   the stamped version) with a debug build's test stand-ins in their
+//!   place; `stage` (AU02), a release staged beside the live binaries,
+//!   which `gruntas upgrade` and the checker share; `spawn_checker` (AU04),
+//!   the check-and-stage supervisor thread `gruntas host serve` starts.
 //! - `gruntas_harness::daemon::upgrade` (crates/gruntas-harness/src/daemon/
-//!   upgrade.rs): the daemon's hook points: `Tracker::decide`, the restart
-//!   decision the sweep asks every second (AU05); `restart`, the restart
-//!   step for each run mode once the daemon is down (AU06); `begin_trial`,
-//!   called as the daemon starts, and `mark_deliberate_exit`, called on
-//!   every deliberate way out (AU07).
+//!   upgrade.rs), the daemon's hook points: `Tracker::decide` (AU05), the
+//!   restart decision the sweep asks every second with `Quiet`;
+//!   `restart` (AU06), the swap and the restart step by `RunMode` once
+//!   the daemon is down, given how it `Ending`ed; `begin_trial` (AU07),
+//!   called by `gruntas host serve` before the socket is bound; and
+//!   `mark_deliberate_exit` (AU07), called on every way out of the serve
+//!   loop. `server::Options::upgrade` carries the daemon's own path,
+//!   captured once at start, its home and its version.
 //! - The announcement's `autoUpgrade` (`gruntas_core::presence::AutoUpgrade`,
-//!   R-AUP-17) and a change's `upgrade` (`gruntas_core::host_command::
-//!   UpgradeChange`, R-AUP-18), filled by AU09.
-//! - The fixture releases and the pending acceptance tests, per ticket:
-//!   crates/gruntas/tests/auto_upgrade/.
+//!   R-AUP-17, in `sync::announce::fit`'s shrink order) and a change's
+//!   `upgrade` (`gruntas_core::host_command::UpgradeChange`, R-AUP-18, the
+//!   change's `session` then `MACHINE_SESSION`), both filled by AU09.
+//! - The fixture releases (crates/gruntas/tests/auto_upgrade/fixture.rs: a
+//!   healthy release stamped with another version, a broken one that exits
+//!   at once) and the pending acceptance tests, one module a ticket, in the
+//!   same test binary.
+//!
+//! None of it runs in a shipped build yet: the stubs decide nothing, stage
+//! nothing and start nothing.
 
 pub mod home;
 pub mod policy;

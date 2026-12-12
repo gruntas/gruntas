@@ -107,6 +107,8 @@ pub struct Options {
     /// The command a handover runs to start the service (R-SRV-6); none for
     /// the service manager's own (`service::start`). A test's stand-in.
     pub service_start: Option<Vec<String>>,
+    /// Auto-upgrade's hook points (`upgrade`); none calls none of them.
+    pub upgrade: Option<super::upgrade::Options>,
 }
 
 /// Reads the person's accounts, with their ladder, as they are now.
@@ -139,7 +141,7 @@ pub struct TurnEvent {
 
 impl Default for Options {
     fn default() -> Options {
-        Options { socket: PathBuf::new(), idle: Some(super::DEFAULT_IDLE), gruntas_version: String::new(), websocket: None, heartbeat: super::ws::HEARTBEAT, caps: Caps::default(), replay_cap: replay::CAP, lateness: None, kick: None, turns: None, bridged: None, introductions: None, usage: None, accounts: None, cross: None, mode: None, announced: None, service_start: None }
+        Options { socket: PathBuf::new(), idle: Some(super::DEFAULT_IDLE), gruntas_version: String::new(), websocket: None, heartbeat: super::ws::HEARTBEAT, caps: Caps::default(), replay_cap: replay::CAP, lateness: None, kick: None, turns: None, bridged: None, introductions: None, usage: None, accounts: None, cross: None, mode: None, announced: None, service_start: None, upgrade: None }
     }
 }
 
@@ -161,6 +163,7 @@ type MakeHost = dyn Fn(&Path, bool) -> Result<HostConfig, EngineError> + Send + 
 /// Serves until idle or told to stop (SIGTERM, SIGINT), on a runtime of its
 /// own.
 pub fn run(opts: Options, factory: Factory) -> Result<(), String> {
+    let upgrade = opts.upgrade.clone().map(|u| (u, super::upgrade::RunMode::of(opts.mode.as_deref())));
     if let Some(addr) = opts.websocket
         && !addr.ip().is_loopback()
     {
@@ -178,8 +181,16 @@ pub fn run(opts: Options, factory: Factory) -> Result<(), String> {
     // once.
     drop(local);
     rt.shutdown_background();
-    if let Some(h) = r? {
+    let (handover, ended) = r?;
+    if let Some(h) = handover {
         h.start();
+    }
+    // Auto-upgrade's restart step, once nothing is left of the daemon
+    // (AU06): it does nothing yet.
+    if let Some((u, mode)) = upgrade
+        && let Err(e) = super::upgrade::restart(&u, mode, &ended)
+    {
+        eprintln!("the restart onto the new release failed: {e}");
     }
     Ok(())
 }
@@ -325,6 +336,11 @@ pub(super) struct State {
     /// The directories and pull requests each session was seen touch,
     /// looked at once each for a sibling repository (projects D15).
     signed: HashMap<String, HashSet<String>>,
+    /// Auto-upgrade's restart decision between sweeps (`upgrade`).
+    upgrade: super::upgrade::Tracker,
+    /// A restart onto a staged release it decided: the daemon takes no
+    /// new turn from then, and exits.
+    restart: Option<super::upgrade::Restart>,
 }
 
 /// How often the daemon looks for harnesses gone, git context due and
@@ -450,9 +466,10 @@ fn bind(path: &Path) -> Result<UnixListener, String> {
     Ok(l)
 }
 
-/// Serves until idle, stopped or handed over; a handover answers what
-/// `run` needs to start the service once the daemon is down.
-pub async fn serve(opts: Options, factory: Factory) -> Result<Option<Handover>, String> {
+/// Serves until idle, stopped, handed over or restarting; a handover
+/// answers what `run` needs to start the service once the daemon is down,
+/// and the ending how it ended, for auto-upgrade's restart step.
+pub async fn serve(opts: Options, factory: Factory) -> Result<(Option<Handover>, super::upgrade::Ending), String> {
     let listener = bind(&opts.socket)?;
     let ours = inode(&opts.socket);
     let wake = Rc::new(Notify::new());
@@ -515,6 +532,8 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<Option<Handover>, 
         handed: HashMap::new(),
         holding: std::collections::HashSet::new(),
         signed: HashMap::new(),
+        upgrade: super::upgrade::Tracker::default(),
+        restart: None,
         working: 0,
         started: Instant::now(),
         opts,
@@ -575,6 +594,7 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<Option<Handover>, 
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).map_err(|e| e.to_string())?;
     let mut int = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).map_err(|e| e.to_string())?;
     let mut signalled = false;
+    let mut idled = false;
     loop {
         // The window is read afresh: `server start` drops it (`Stay`).
         let (quiet, ending, idle) = {
@@ -597,6 +617,7 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<Option<Handover>, 
             _ = wake.notified() => {}
             _ = window => {
                 eprintln!("idle for {:?} with no session running: exiting", idle.unwrap_or_default());
+                idled = true;
                 break;
             }
             _ = term.recv() => {
@@ -621,6 +642,7 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<Option<Handover>, 
         Some(start) => Some(handing_over(start, &socket, ours, accepting).await),
         None => None,
     };
+    let ended = ended(&state, signalled, handover.is_some(), idled);
     // The registry as it stands, when a write of it may still be queued:
     // the runtime is dropped without waiting for one, and a deregistration
     // lost here would come back with the next daemon.
@@ -660,7 +682,27 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<Option<Handover>, 
         _ = term.recv() => eprintln!("terminated again: exiting now"),
         _ = int.recv() => eprintln!("interrupted again: exiting now"),
     }
-    Ok(handover)
+    Ok((handover, ended))
+}
+
+/// How the serve loop ended, for auto-upgrade, with the deliberate-exit
+/// mark written for it (`upgrade::mark_deliberate_exit`): every way out of
+/// the loop is one.
+// blocking: on the way out, with nobody left to serve.
+fn ended(state: &Shared, signalled: bool, handed_over: bool, idled: bool) -> super::upgrade::Ending {
+    use super::upgrade::Ending;
+    let restart = state.borrow_mut().restart.take();
+    let ended = match restart {
+        _ if signalled => Ending::Signalled,
+        _ if handed_over => Ending::HandedOver,
+        Some(r) => Ending::Restart(r),
+        None if idled => Ending::Idle,
+        None => Ending::Stopped,
+    };
+    if let Some(u) = &state.borrow().opts.upgrade {
+        super::upgrade::mark_deliberate_exit(u, &ended);
+    }
+    ended
 }
 
 /// An account out of usage (`config_home`, a window at 100%): each
@@ -740,6 +782,7 @@ async fn sweep(state: Shared) {
             return;
         }
         let reads = state.borrow_mut().sweep();
+        state.borrow_mut().decide_restart();
         for (id, cwd) in reads {
             let state = state.clone();
             let registration = state.borrow().registry.get(&id).cloned();
@@ -1621,11 +1664,35 @@ impl State {
     /// Why it exits now, when it does: asked to stop, or told to hand over
     /// and no turn runs — an open client then reconnects to the service's
     /// daemon, as after a forced `stop`.
+    /// Auto-upgrade's restart decision (`upgrade::Tracker::decide`), asked
+    /// at every sweep with what upgrade-idle counts now. A restart decided
+    /// wakes the serve loop, which takes no new turn from then and exits.
+    fn decide_restart(&mut self) {
+        let Some(opts) = self.opts.upgrade.as_ref() else { return };
+        if self.restart.is_some() || self.stopping {
+            return;
+        }
+        let quiet = super::upgrade::Quiet {
+            turns: self.working,
+            clients: self.clients.values().filter(|c| !c.background).count(),
+            held_prompts: self.holding.len(),
+            list_changes: self.clients.values().map(|c| c.pending.get()).sum(),
+            handover: self.handover.is_some(),
+        };
+        if let Some(r) = self.upgrade.decide(opts, quiet, Instant::now()) {
+            eprintln!("upgrade-idle: restarting onto {}", r.version);
+            self.restart = Some(r);
+            self.wake.notify_one();
+        }
+    }
+
     fn ending(&self) -> Option<&'static str> {
         if self.stopping {
             Some("asked to stop: exiting")
         } else if self.handover.is_some() && self.working == 0 {
             Some("no turn running: handing over to the service")
+        } else if self.restart.is_some() {
+            Some("upgrade-idle: restarting onto the staged release")
         } else {
             None
         }

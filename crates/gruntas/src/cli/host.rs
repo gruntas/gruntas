@@ -50,6 +50,22 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
     let socket = daemon::socket(ctx.io.env).map_err(|e| fail("host_unavailable", e))?;
     let idle = daemon::idle_window(ctx.io.env, Some(&config)).map_err(|e| fail("bad_config", e))?;
     let websocket = daemon::websocket_addr(ctx.io.env, Some(&config)).map_err(|e| fail("bad_config", e))?;
+    // Auto-upgrade (gruntas_api::autoupgrade): this binary's path captured
+    // once, now, and never resolved again after a swap (R-AUP-11); its
+    // first start put on trial before the socket is bound (R-AUP-12); and
+    // the check-and-stage supervisor on a thread of its own (R-AUP-4). The
+    // hooks do nothing yet.
+    let upgrade = match (std::env::current_exe(), gruntas_api::home::dir(ctx.io.env)) {
+        (Ok(exe), Ok(home)) => Some(daemon::upgrade::Options { exe, home, version: gruntas_api::autoupgrade::seams::own_version(super::VERSION) }),
+        _ => None,
+    };
+    if let Some(u) = &upgrade {
+        daemon::upgrade::begin_trial(u);
+    }
+    let _checker = upgrade.as_ref().and_then(|u| {
+        let dir = u.exe.parent()?.to_path_buf();
+        super::upgrade::auto::spawn_checker(super::upgrade::auto::Checker { seams: super::upgrade::auto::seams(ctx.io.env), home: u.home.clone(), dir })
+    });
     let home = Some(ctx.env("HOME")).filter(|h| !h.trim().is_empty()).map(std::path::PathBuf::from);
     let store = trust::Store::new(Some(super::providers::gruntas_dir()?.join(trust::FILE)), home);
     let trusted_store = store.clone();
@@ -139,7 +155,7 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
     // Its continuation on the other harness, as the launcher starts one.
     let cross_flags = ctx.f.clone();
     let cross: gruntas_harness::daemon::roll::Cross = Arc::new(move |step: &gruntas_harness::ladder::Step, from: &str, cwd: Option<&std::path::Path>| own_ctx(&cross_flags, |ctx| super::launcher::continue_in(ctx, step, from, cwd)).map_err(|e| gruntas_harness::sync::announce::words(&e)));
-    let served = server::run(server::Options { socket, idle, gruntas_version: super::VERSION.into(), websocket, turns: Some(turns_tx), bridged: Some(bridged), introductions: Some(introductions), usage: Some(usage), accounts: Some(accounts), cross: Some(cross), mode: Some(mode(ctx.io.env, idle).into()), announced: Some(announced), ..Default::default() }, factory).map_err(|e| fail("host_failed", e));
+    let served = server::run(server::Options { socket, idle, gruntas_version: super::VERSION.into(), websocket, turns: Some(turns_tx), bridged: Some(bridged), introductions: Some(introductions), usage: Some(usage), accounts: Some(accounts), cross: Some(cross), mode: Some(mode(ctx.io.env, idle).into()), announced: Some(announced), upgrade, ..Default::default() }, factory).map_err(|e| fail("host_failed", e));
     // However the daemon ended — idle, `gruntas host stop`, a signal — each
     // bridge ends its stream and gives its lease back before the process
     // exits, rather than leaving it to lapse. The daemon's runtime is gone,

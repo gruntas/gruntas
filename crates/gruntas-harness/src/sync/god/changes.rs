@@ -126,7 +126,7 @@ impl Watch {
             let reported = !summary.is_empty() && was.is_none_or(|w| w.1 != summary);
             if moved || reported {
                 at += jiff::SignedDuration::from_nanos(1);
-                log.changes.push(Change { session: t.id.clone(), at: at.to_string(), state: Some(state), summary: reported.then(|| summary.clone()), list: None, project: t.metadata.gruntas.project.as_ref().map(|p| p.value.clone()) });
+                log.changes.push(Change { session: t.id.clone(), at: at.to_string(), state: Some(state), summary: reported.then(|| summary.clone()), list: None, project: t.metadata.gruntas.project.as_ref().map(|p| p.value.clone()), upgrade: None });
                 changed = true;
             }
             if was != Some(&(state, summary.clone())) {
@@ -236,7 +236,7 @@ impl Log {
         let changed = !events.is_empty() || first || seen != was;
         for (session, list) in events {
             *at += jiff::SignedDuration::from_nanos(1);
-            self.changes.push(Change { session, at: at.to_string(), state: None, summary: None, list: Some(list), project: None });
+            self.changes.push(Change { session, at: at.to_string(), state: None, summary: None, list: Some(list), project: None, upgrade: None });
         }
         self.lists = Some(seen);
         changed

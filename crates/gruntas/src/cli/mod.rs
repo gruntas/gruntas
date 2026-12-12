@@ -262,7 +262,9 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     }
 
     if f.version {
-        let _ = writeln!(io.stdout, "{VERSION}");
+        // The stamped version; in a debug build, the one a fixture release
+        // wrote into this binary instead (auto-upgrade's R-AUP-21).
+        let _ = writeln!(io.stdout, "{}", gruntas_api::autoupgrade::seams::own_version(VERSION));
         return exit::OK;
     }
     // A home gruntas cannot use — a GRUNTAS_HOME that is not absolute, a

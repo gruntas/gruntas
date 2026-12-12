@@ -448,7 +448,7 @@ fn ga01_an_answer_too_big_goes_in_the_answer_record() {
     let c = chain(&w);
     let small = [
         HostAnswer::Delivered { session: GOD_SESSION.into() },
-        HostAnswer::Changes(ChangesSince { since: "2026-11-24T10:00:00Z".into(), at: "2026-11-24T10:05:00Z".into(), changes: vec![Change { session: GOD_SESSION.into(), at: "2026-11-24T10:01:00Z".into(), state: Some(gruntas_core::status::TaskState::Completed), summary: Some("PR opened".into()), list: None, project: None }] }),
+        HostAnswer::Changes(ChangesSince { since: "2026-11-24T10:00:00Z".into(), at: "2026-11-24T10:05:00Z".into(), changes: vec![Change { session: GOD_SESSION.into(), at: "2026-11-24T10:01:00Z".into(), state: Some(gruntas_core::status::TaskState::Completed), summary: Some("PR opened".into()), list: None, project: None, upgrade: None }] }),
         HostAnswer::refused(host_command::refusal::NOTHING_RUNNING, "nothing is running"),
     ];
     for answer in small {
@@ -629,6 +629,7 @@ fn ld01_older_peers_decode_the_new_optional_fields() {
         summary: None,
         list: Some(ListChange { event: ListEvent::DecisionOpened, project: "github.com/acme/app".into(), key: "integration/lists".into(), title: "Lists".into(), decision: Some(DECISION.into()) }),
         project: Some("github.com/acme/app".into()),
+        upgrade: None,
     };
     let older: OlderChange = serde_json::from_value(serde_json::to_value(&change).unwrap()).unwrap();
     assert_eq!((older.session.as_str(), older.summary), (GOD_SESSION, None));
@@ -640,6 +641,47 @@ fn ld01_older_peers_decode_the_new_optional_fields() {
     let mut d = serde_json::to_value(a_decision()).unwrap();
     d["answeredInThread"] = serde_json::json!("t-1");
     assert_eq!(serde_json::from_value::<gruntas_core::lists::Decision>(d).unwrap(), a_decision());
+}
+
+/// Auto-upgrade R-AUP-18: a machine's auto-upgrade event is a change of
+/// the machine's own (`MACHINE_SESSION`), its words in `summary`. A reader
+/// older than it reads the change, the event ignored; an event a later
+/// build adds reads as `other`.
+#[test]
+fn r_aup_18_older_peers_read_a_machines_upgrade_change() {
+    use gruntas_core::host_command::{Change, UpgradeChange, UpgradeEvent, MACHINE_SESSION};
+    let change = Change {
+        session: MACHINE_SESSION.into(),
+        at: "2026-12-12T03:10:00Z".into(),
+        state: None,
+        summary: Some("rolled back from 2026.12.12 to 2026.12.11: it exited within its first 5 minutes".into()),
+        list: None,
+        project: None,
+        upgrade: Some(UpgradeChange { event: UpgradeEvent::RolledBack, version: "2026.12.12".into(), from: Some("2026.12.11".into()), reason: Some("it exited within its first 5 minutes".into()) }),
+    };
+    let wire = serde_json::to_value(&change).unwrap();
+    assert_eq!(wire["upgrade"], serde_json::json!({"event": "rolledBack", "version": "2026.12.12", "from": "2026.12.11", "reason": "it exited within its first 5 minutes"}));
+    assert_eq!(serde_json::from_value::<Change>(wire.clone()).unwrap(), change);
+    // The release before auto-upgrade: its whole `Change`, as it was.
+    #[derive(serde::Deserialize, Debug)]
+    #[serde(rename_all = "camelCase")]
+    #[allow(dead_code)]
+    struct OlderChange {
+        session: String,
+        at: String,
+        state: Option<gruntas_core::status::TaskState>,
+        summary: Option<String>,
+        list: Option<gruntas_core::host_command::ListChange>,
+        project: Option<String>,
+    }
+    let older: OlderChange = serde_json::from_value(wire).unwrap();
+    assert_eq!((older.session.as_str(), older.state, older.list.is_none()), ("machine", None, true));
+    assert!(older.summary.unwrap().starts_with("rolled back"));
+    let answer = HostAnswer::Changes(host_command::ChangesSince { since: "2026-12-12T00:00:00Z".into(), at: "2026-12-12T03:10:00Z".into(), changes: vec![change] });
+    let read: HostAnswer = serde_json::from_value(serde_json::to_value(&answer).unwrap()).unwrap();
+    assert_eq!(read, answer);
+    let later: Change = serde_json::from_value(serde_json::json!({"session": "machine", "at": "2026-12-12T03:10:00Z", "upgrade": {"event": "canaried", "version": "2026.12.13"}})).unwrap();
+    assert_eq!(later.upgrade.map(|u| u.event), Some(UpgradeEvent::Other));
 }
 
 /// LD01 (D11, D12): one list, one task and one decision at their caps, in
