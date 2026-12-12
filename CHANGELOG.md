@@ -134,7 +134,7 @@ breaking changes may affect it without notice.
   same name takes `<owner>-<name>` and the first keeps its name. An alias
   another project holds is refused, naming that project.
 - **Renaming a repo keeps its project.** When a repo's remote changes, its
-  project follows the new address, says so once (`gruntas now follows …
+  project follows the new address, says so once (`<alias> now follows …
   (was …)`), and keeps its lists and rules. Your other machines still on
   the old address resolve to the same project, and `gruntas doctor` there
   prints the `git remote set-url` line to catch up. Your projects' names

@@ -2070,7 +2070,7 @@ mod pj10 {
     const DAY: u64 = 24 * 60 * 60;
 
     /// `change`, signed by Maya's desk onto the list as it stands, at `at`.
-    fn admin(w: &World, change: Change, at: u64) -> PeopleList {
+    pub(super) fn admin(w: &World, change: Change, at: u64) -> PeopleList {
         let l = pinned(people::read(&w.maya.me(0), &w.ws).unwrap());
         let e = l.next_entry(change, by(&w.maya, 0), at).sign(&w.maya.devices[0].signing).unwrap();
         w.maya.devices[0].api.append_people(&w.ws, &[(&e.bytes[..], &e.signature[..])]).unwrap();
@@ -2078,7 +2078,7 @@ mod pj10 {
     }
 
     /// Maya's desk, online: what an admin's machine does each time.
-    fn admin_online(w: &World, at: u64) -> share::Workspace {
+    pub(super) fn admin_online(w: &World, at: u64) -> share::Workspace {
         share::keep(&w.maya.me(0), &w.maya.devices[0].device, w.maya.workspace(&w.ws, 0), at)
     }
 
@@ -2098,13 +2098,13 @@ mod pj10 {
     }
 
     /// Machine `i` of `who`'s process opening its shared projects at `at`.
-    fn scopes(w: &World, who: &Who, i: usize, at: u64) -> Scopes {
+    pub(super) fn scopes(w: &World, who: &Who, i: usize, at: u64) -> Scopes {
         Scopes::open_at(&who.opener(&w.url, &w.ws, i), &who.personal(&w.url, i), at)
     }
 
     /// The stand-in, playing a hostile registry, serves the workspace's list
     /// cut to its first `keep` entries from now on.
-    fn withhold(url: &str, ws: &str, keep: u64) {
+    pub(super) fn withhold(url: &str, ws: &str, keep: u64) {
         let addr = url.trim_start_matches("http://").trim_end_matches("/v1");
         let mut conn = std::net::TcpStream::connect(addr).unwrap();
         write!(conn, "POST /_people_list/inject?ws={ws}&keep={keep} HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
@@ -2113,7 +2113,7 @@ mod pj10 {
         assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
     }
 
-    fn lists_here(home: &std::path::Path) -> Vec<(String, String)> {
+    pub(super) fn lists_here(home: &std::path::Path) -> Vec<(String, String)> {
         Store::read(home, jiff::Timestamp::now()).unwrap().lists().iter().map(|l| (l.project.clone(), l.key.clone())).collect()
     }
 
@@ -2410,7 +2410,6 @@ mod pj10 {
     }
 }
 
-/// PJ11 — Prove projects end to end against a hostile registry.
 /// PJ09b — The shared-rename prompt, answers on lists in a shared
 /// project's store, and pins for its views. The pj09 world: Maya owns the
 /// workspace (desk, laptop), Dana is a member (laptop, rig); APP is shared.
@@ -2707,16 +2706,547 @@ mod pj09b {
     }
 }
 
+/// PJ11 — Prove projects end to end against a hostile registry. The
+/// slices together on one stand-in, with each ticket's own helpers: the
+/// pj09 world (Maya owns the workspace, her desk and laptop; Dana is a
+/// member, her laptop and rig), each home with a daemon directory for its
+/// Project records (pj03's scratch repositories and resolver) and, for the
+/// ledger, a status publisher of its own (as pj06's).
 mod pj11 {
-    #[test]
-    #[ignore = "pending PJ11: Prove projects end to end against a hostile registry"]
-    fn pj11_the_end_to_end_suite_passes_on_the_stand_in() {
-        unimplemented!("PJ11");
+    use super::pj03::{list as filed, Scratch};
+    use super::pj06::{day, Days, TODAY};
+    use super::pj09::*;
+    use super::pj10::{admin, admin_online, lists_here, scopes, withhold};
+    use gruntas_harness::daemon::lists::Store;
+    use gruntas_client::people_list::{Change, Share, WRAPPED_KEYS_LEN};
+    use gruntas_client::project::Resolution;
+    use gruntas_client::status::Board;
+    use gruntas_client::store::id_key::ProjectId;
+    use gruntas_client::store::ledger::{Activity, LedgerProject, LedgerRecord};
+    use gruntas_client::user_key::UserKeys;
+    use gruntas_harness::sync::announce::Announcer;
+    use gruntas_harness::sync::ledger;
+    use gruntas_harness::sync::people;
+    use gruntas_harness::sync::project_share::{self as share, Prefs, ProjectStore, Target};
+    use gruntas_harness::sync::project_views::{self as views, Seen};
+    use gruntas_harness::sync::projects;
+    use gruntas_harness::sync::status_store::{self, Publisher, Reading};
+    use std::io::{Read as _, Write as _};
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    const NOTES: &str = "github.com/acme/notes";
+    const NOTEBOOK: &str = "github.com/acme/notebook";
+    const MOVED: &str = "github.com/acme/application";
+    const YESTERDAY: &str = "2026-12-11";
+
+    /// One machine's status publisher writing its ledger from `days`.
+    struct Ledger {
+        a: Announcer,
+        publisher: Publisher,
+        days: Days,
+        at: Instant,
     }
 
+    impl Ledger {
+        fn of(w: &World, who: &Who, i: usize) -> Ledger {
+            let d = &who.devices[i];
+            let days = Days::default();
+            let a = Announcer { api: Arc::new(signed(&w.url, &d.token, &d.device, &d.signing)), keys: UserKeys::new(who.newest.clone(), []).unwrap(), chain: who.chain.clone(), device: d.device.id() };
+            Ledger { a, publisher: Publisher::signed_by(&d.signing).with_ledger(Box::new(days.clone())), days, at: Instant::now() }
+        }
+
+        /// One tick, the ledger due, with `turns` in `origin` today.
+        fn publish(&mut self, origin: &str, turns: u32) {
+            self.days.set(TODAY, vec![day(Some(origin), TODAY, turns, turns * 10)]);
+            self.at += ledger::EVERY + Duration::from_secs(1);
+            let b = Board { device: self.a.device.to_string(), published_at: jiff::Timestamp::now().to_string(), sessions: Vec::new(), tasks: Vec::new(), load_history: Vec::new() };
+            self.publisher.publish(&b, &self.a, self.at).unwrap();
+        }
+
+        /// Every machine's records as this one reads them, through `cache`.
+        fn read(&self, cache: &Path) -> Reading {
+            std::fs::create_dir_all(cache).unwrap();
+            let r = status_store::Reader { api: &self.a.api, keys: &self.a.keys, chain: &self.a.chain, cache: Some(&cache.join(status_store::CACHE_FILE)) };
+            status_store::read(&r).unwrap()
+        }
+    }
+
+    /// `d` as the ledger writer recorded it, at `at`.
+    fn rec(d: &ledger::Day, at: &str) -> LedgerRecord {
+        LedgerRecord { device: String::new(), project: LedgerProject::Unattributed, day: d.day.clone(), written_at: at.into(), activity: d.activity, cost: Vec::new() }
+    }
+
+    /// The stand-in told to misbehave with the central store's records
+    /// (`POST /_state_store/hostile`).
+    fn hostile(url: &str, act: &str) {
+        let addr = url.trim_start_matches("http://").trim_end_matches("/v1");
+        let mut conn = std::net::TcpStream::connect(addr).unwrap();
+        write!(conn, "POST /_state_store/hostile?act={act} HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        conn.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    }
+
+    fn origin_of(r: &Resolution) -> (&str, &str, &str) {
+        match r {
+            Resolution::Project(p) => (p.origin.as_str(), p.id_origin.as_str(), p.alias.as_str()),
+            other => panic!("not a project: {other:?}"),
+        }
+    }
+
+    /// Every list key `v` shows, sorted.
+    fn keys(v: &share::View) -> Vec<String> {
+        let mut k: Vec<String> = v.lists.iter().map(|l| l.record.list.key.clone()).collect();
+        k.sort();
+        k
+    }
+
+    /// Maya's laptop's view of app's store.
+    fn maya_view(w: &World) -> share::View {
+        let mw = w.maya.workspace(&w.ws, 1);
+        ProjectStore::open(&w.maya.me(1), &mw, &project(&mw, APP)).view().unwrap()
+    }
+
+    /// A personal project across two machines, and add-repo: Maya works in
+    /// app and in web on her desk, and joins web to app; her laptop, a
+    /// clone of app, sees the project whole — its record (web part of it),
+    /// both lists, both machines' days summed, each as last reported.
+    fn personal_project_across_two_machines_with_add_repo(w: &World, s: &Scratch) {
+        let res = s.resolver();
+        let (maya_desk, maya_laptop) = (w.maya.personal(&w.url, 0), w.maya.personal(&w.url, 1));
+        let (md, ml) = (s.daemon("maya-desk"), s.daemon("maya-laptop"));
+        let app = s.repo("maya/app", "git@github.com:acme/app.git");
+        let web = s.repo("maya/web", "https://github.com/Acme/Web.git");
+        let here = projects::reconcile(&md, Some(&*maya_desk), s.resolve(&app));
+        assert_eq!(origin_of(&here), (APP, APP, "app"));
+        assert_eq!(filed(&md, Some(&*maya_desk), APP, "cache"), APP);
+        projects::reconcile(&md, Some(&*maya_desk), s.resolve(&web));
+        assert_eq!(filed(&md, Some(&*maya_desk), WEB, "docs"), WEB);
+        let ids = [maya_desk.list(APP, "cache").unwrap().unwrap().id, maya_desk.list(WEB, "docs").unwrap().unwrap().id];
+        let catalog = projects::catalog(&md, Some(&*maya_desk), &res, vec![APP.into(), WEB.into()]);
+        let joined = projects::add_repo(&md, Some(&*maya_desk), catalog.of(APP).unwrap(), &catalog, WEB).unwrap();
+        assert_eq!(joined.repos.iter().map(|r| r.current()).collect::<Vec<_>>(), [APP, WEB]);
+        assert_eq!([maya_desk.list(APP, "cache").unwrap().unwrap().id, maya_desk.list(WEB, "docs").unwrap().unwrap().id], ids, "nothing re-keyed");
+        // Each machine's day in the ledger.
+        let (mut desk_ledger, mut laptop_ledger) = (Ledger::of(w, &w.maya, 0), Ledger::of(w, &w.maya, 1));
+        desk_ledger.publish(APP, 3);
+        laptop_ledger.publish(APP, 2);
+        let clone = s.repo("maya-laptop/app", "https://github.com/acme/app");
+        assert_eq!(origin_of(&projects::reconcile(&ml, Some(&*maya_laptop), s.resolve(&clone))), (APP, APP, "app"));
+        let catalog = projects::catalog(&ml, Some(&*maya_laptop), &res, Vec::new());
+        assert_eq!(catalog.name("web", None).unwrap().alias, "app", "web names the project it is part of");
+        let reading = laptop_ledger.read(&w.root.join("maya-laptop-cache"));
+        let now = jiff::Timestamp::now();
+        let names = [(&w.maya.devices[0], "desk"), (&w.maya.devices[1], "laptop")].into_iter().map(|(d, n)| (d.device.id().to_string().to_ascii_lowercase(), n.to_string())).collect();
+        let seen = Seen {
+            projects: catalog.projects.clone(),
+            records: projects::standing(projects::kept(&ml)).into_iter().map(|k| k.record).collect(),
+            lists: maya_laptop.lists(None).unwrap().into_iter().map(|h| h.record).collect(),
+            ledger: reading.ledger.iter().map(|r| r.record.clone()).collect(),
+            ledger_ids: [APP, WEB].iter().map(|o| (o.to_string(), LedgerProject::Project(maya_laptop.ids().canonical_project(o)))).collect(),
+            names,
+            now: Some(now),
+            today: TODAY.into(),
+            ..Seen::default()
+        };
+        let page = views::page(&seen, catalog.of(APP).unwrap());
+        assert_eq!(page.activity.days[6].turns, 5, "the desk's 3 and the laptop's 2");
+        let text = views::page_lines(&page, now, false);
+        assert_eq!(text[0], "app  github.com/acme/app  only you", "{text:#?}");
+        assert_eq!(text[1], "Repos      github.com/acme/app · github.com/acme/web", "{text:#?}");
+        assert!(text[3].starts_with("           as last reported: ") && text[3].contains("desk just now") && text[3].contains("laptop just now"), "{text:#?}");
+        assert_eq!(text[5..7], ["Lists      cache   0/0", "           docs    0/0"], "{text:#?}");
+    }
+
+    /// A rename: Dana's notes repository moves on her laptop; her rig,
+    /// still on the old URL, resolves to the same project, and doctor there
+    /// prints the fix.
+    fn a_rename_across_two_machines(w: &World, s: &Scratch) {
+        let res = s.resolver();
+        let (dana_laptop, dana_rig) = (w.dana.personal(&w.url, 0), w.dana.personal(&w.url, 1));
+        let (dl, dr) = (s.daemon("dana-laptop"), s.daemon("dana-rig"));
+        let notes = s.repo("dana/notes", "https://github.com/acme/notes");
+        let before = projects::reconcile(&dl, Some(&*dana_laptop), s.resolve(&notes));
+        assert_eq!(filed(&dl, Some(&*dana_laptop), &before.key().unwrap(), "draft"), NOTES);
+        s.git(&notes, &["remote", "set-url", "origin", "https://github.com/acme/notebook"]);
+        assert_eq!(origin_of(&projects::reconcile(&dl, Some(&*dana_laptop), s.resolve(&notes))), (NOTEBOOK, NOTES, "notes"));
+        assert_eq!(projects::take_notices(&dl), ["notes now follows github.com/acme/notebook (was github.com/acme/notes). Lists and rules stay with it."]);
+        let old = s.repo("dana-rig/notes", "git@github.com:acme/notes.git");
+        assert_eq!(origin_of(&projects::reconcile(&dr, Some(&*dana_rig), s.resolve(&old))), (NOTES, NOTES, "notes"));
+        assert_eq!(projects::catalog(&dr, Some(&*dana_rig), &res, Vec::new()).name("notes", None).unwrap().origin, NOTEBOOK);
+        assert_eq!(projects::moved(&dr, Some(&*dana_rig), &old).expect("doctor names the move").1, "git remote set-url origin git@github.com:acme/notebook.git");
+    }
+
+    /// An admin's share: Maya shares app with web as part of it; her
+    /// unfinished lists move into the project, and Dana's two homes read
+    /// it, its status lines and its activity.
+    fn an_admins_share(w: &World) {
+        let maya_desk = w.maya.personal(&w.url, 0);
+        let t = Target { origin: APP.into(), alias: "app".into(), name: "app".into(), also: vec![WEB.into()] };
+        let share::Shared::Shared { project: id, readers } = share::share(&w.maya.me(0), &w.maya.devices[0].device, &w.ws, NAME, &t, T + 100).unwrap() else { panic!("an admin's share is made") };
+        assert_eq!(readers, 2);
+        let mw = w.maya.workspace(&w.ws, 0);
+        let mp = project(&mw, APP);
+        assert_eq!(project(&mw, WEB).id, id, "web is shared as part of it");
+        let store = ProjectStore::open(&w.maya.me(0), &mw, &mp);
+        share::adopt(&mw, &mp, &store, &maya_desk).unwrap();
+        assert!(maya_desk.lists(None).unwrap().is_empty(), "no personal copy of an unfinished list remains");
+        let laptop = scopes(w, &w.maya, 1, T + 150);
+        laptop.mirror(&session(&w.maya.devices[1], APP, "0190f3c2-0000-7000-8000-0000000000c1")).unwrap();
+        // Its day, as the ledger writer copies it after writing the
+        // laptop's own: app's and web's activity here summed and stamped
+        // with the newer of the two, nothing of another project's.
+        let days = [day(Some(APP), TODAY, 2, 20), day(Some(WEB), TODAY, 1, 5), day(Some(NOTES), TODAY, 9, 90), day(Some(APP), YESTERDAY, 4, 40)];
+        let origin_at = |i: usize| days[i].project.as_deref().unwrap();
+        laptop.mirror_activity(&[(origin_at(0), &rec(&days[0], "2026-12-12T08:00:00Z")), (origin_at(1), &rec(&days[1], "2026-12-12T09:00:00Z")), (origin_at(2), &rec(&days[2], "2026-12-12T10:00:00Z"))]).unwrap();
+        // A later pass sends yesterday's day too, and leaves today's, which
+        // the store holds already, as it is.
+        let later = scopes(w, &w.maya, 1, T + 160);
+        later.mirror_activity(&[(origin_at(0), &rec(&days[0], "2026-12-12T11:00:00Z")), (origin_at(1), &rec(&days[1], "2026-12-12T09:00:00Z")), (origin_at(3), &rec(&days[3], "2026-12-11T09:00:00Z"))]).unwrap();
+        for i in 0..2 {
+            let dw = w.dana.workspace(&w.ws, i);
+            let v = ProjectStore::open(&w.dana.me(i), &dw, &project(&dw, WEB)).view().unwrap();
+            assert!(v.refused.is_empty(), "{:?}", v.refused);
+            let record = v.record.clone().unwrap();
+            assert_eq!(record.repos.iter().map(|r| r.current()).collect::<Vec<_>>(), [APP, WEB]);
+            assert_eq!(keys(&v), ["cache", "docs"]);
+            assert_eq!((v.status.len(), v.activity.len()), (1, 2));
+            let today = v.activity.iter().find(|d| d.part.day == TODAY).unwrap();
+            assert_eq!((today.part.activity, today.part.written_at.as_str()), (Activity { sessions: 2, turns: 3, active_minutes: 25 }, "2026-12-12T09:00:00Z"), "one record for the project's day");
+            assert!(v.activity.iter().any(|d| d.part.day == YESTERDAY && d.part.activity.turns == 4), "{:?}", v.activity);
+            assert!(v.status[0].record.task.history.is_empty(), "never a transcript");
+        }
+    }
+
+    /// A member's share request, answered in one step: Dana's notebook.
+    fn a_members_request(w: &World) {
+        let t = Target { origin: NOTEBOOK.into(), alias: "notes".into(), name: "notes".into(), also: Vec::new() };
+        let share::Shared::Requested { id: asked } = share::share(&w.dana.me(0), &w.dana.devices[0].device, &w.ws, NAME, &t, T + 200).unwrap() else { panic!("a member's share is a request") };
+        assert!(w.dana.workspace(&w.ws, 1).find(NOTEBOOK).is_none(), "nothing shared until an admin says yes");
+        let open = share::requests(&w.maya.me(1), &w.maya.devices[1].device, &w.ws).unwrap();
+        assert_eq!(open.iter().map(|r| (r.id.as_str(), r.target.origin.as_str())).collect::<Vec<_>>(), [(asked.as_str(), NOTEBOOK)]);
+        let (_, done) = share::approve(&w.maya.me(1), &w.maya.devices[1].device, &w.ws, NAME, &asked, T + 210).unwrap();
+        assert!(matches!(done, share::Shared::Shared { readers: 2, .. }));
+        let dw = w.dana.workspace(&w.ws, 1);
+        assert_eq!(ProjectStore::open(&w.dana.me(1), &dw, &project(&dw, NOTEBOOK)).view().unwrap().record.unwrap().alias, "notes");
+    }
+
+    /// Open follow and mute: Dana mutes app on her laptop. It sorts last in
+    /// her overview and changes nobody's access; following again puts it
+    /// back.
+    fn follow_and_mute(w: &World) {
+        let home = &w.dana.devices[0].home;
+        let overview = || {
+            let dw = w.dana.workspace(&w.ws, 0);
+            let prefs = Prefs::load(home);
+            let shared = dw.projects().into_iter().map(|p| views::Shared { id: p.hex(), workspace: NAME.into(), restricted: p.restricted.clone(), followed: prefs.followed(&p.hex()), view: ProjectStore::open(&w.dana.me(0), &dw, &p).view().unwrap() }).collect();
+            let o = views::overview(&Seen { shared, now: Some(jiff::Timestamp::now()), today: TODAY.into(), ..Seen::default() });
+            o.projects.into_iter().map(|r| (r.alias, r.follow.unwrap_or_default())).collect::<Vec<_>>()
+        };
+        assert_eq!(overview(), [("app".to_string(), "followed".to_string()), ("notes".into(), "followed".into())]);
+        let hex = project(&w.maya.workspace(&w.ws, 0), APP).hex();
+        let mut prefs = Prefs::load(home);
+        prefs.follow.insert(hex.clone(), false);
+        prefs.save(home).unwrap();
+        assert_eq!(overview(), [("notes".to_string(), "followed".to_string()), ("app".into(), "muted".into())]);
+        assert!(project(&w.dana.workspace(&w.ws, 0), APP).reads && project(&w.maya.workspace(&w.ws, 0), APP).reads, "a mute is this machine's alone");
+        prefs.follow.insert(hex, true);
+        prefs.save(home).unwrap();
+        assert_eq!(overview()[0].1, "followed");
+    }
+
+    /// Restricted to the named cluster design, Maya's and Dana's: both still
+    /// read it, under a key made for the cluster. What Dana's laptop holds
+    /// of it.
+    fn restricted_to_a_named_cluster(w: &World) -> share::Project {
+        let home = &w.dana.devices[0].home;
+        admin(w, Change::CreateCluster("design".into()), T + 300);
+        admin(w, Change::ClusterAdd("design".into(), w.maya.chain.root()), T + 301);
+        admin(w, Change::ClusterAdd("design".into(), w.dana.chain.root()), T + 302);
+        assert_eq!(share::restrict(&w.maya.me(0), &w.maya.devices[0].device, &w.ws, NAME, APP, "design", T + 310).unwrap(), 2);
+        let held = project(&w.dana.workspace(&w.ws, 0), APP);
+        assert!(held.reads && held.current && held.keys.generation() > 1 && held.restricted.as_deref() == Some("design"), "{held:?}");
+        // Each writer's process reseals what it wrote under the new key.
+        for i in 0..2 {
+            assert!(scopes(w, &w.maya, i, T + 315).find(APP).is_some());
+        }
+        let dana = scopes(w, &w.dana, 0, T + 320);
+        dana.mirror(&session(&w.dana.devices[0], APP, "0190f3c2-0000-7000-8000-0000000000d1")).unwrap();
+        assert_eq!(share::take_notices(home), [share::notice_line("app", NAME, 1)], "told once that her status here is visible");
+        let v = maya_view(w);
+        assert!(v.refused.is_empty(), "{:?}", v.refused);
+        assert_eq!((v.status.len(), keys(&v).len(), v.activity.len()), (2, 2, 2), "both people's lines, Maya's lists and days, all under the new key");
+        held
+    }
+
+    /// A removal with key rotation: Dana leaves the cluster. The next admin
+    /// device online makes the key again; her machines stop publishing,
+    /// and what Maya writes next is closed to `held`, the keys she kept.
+    fn a_removal_rotates_the_key(w: &World, held: &share::Project) {
+        let home = &w.dana.devices[0].home;
+        // What her laptop holds of it: a list of the project.
+        let now = jiff::Timestamp::now();
+        let cached = list(APP, "cached", "working");
+        Store::update(home, now, |s| {
+            s.adopt([&cached], now);
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+        assert!(lists_here(home).iter().any(|(p, _)| p == APP));
+        admin(w, Change::ClusterRemove("design".into(), w.dana.chain.root()), T + 400);
+        let after = project(&admin_online(w, T + 401), APP);
+        assert!(after.current && after.keys.generation() > held.keys.generation(), "rotated: {held:?} → {after:?}");
+        assert!(scopes(w, &w.dana, 0, T + 402).find(APP).is_none() && scopes(w, &w.dana, 1, T + 402).find(APP).is_none(), "stopped publishing to app");
+        assert!(!lists_here(home).iter().any(|(p, _)| p == APP), "dropped what she held");
+        let ms = ProjectStore::open(&w.maya.me(1), &w.maya.workspace(&w.ws, 1), &project(&w.maya.workspace(&w.ws, 1), APP));
+        ms.put_list(&list(APP, "after", "working")).unwrap();
+        // Maya's machines reseal what they wrote under the new key.
+        for i in 0..2 {
+            assert!(scopes(w, &w.maya, i, T + 403).find(APP).is_some());
+        }
+        let dana = w.maya.workspace(&w.ws, 1).list.person(&w.dana.chain.root()).unwrap().name.clone();
+        let lines: Vec<String> = maya_view(w).status.iter().map(|l| l.who.clone()).collect();
+        assert!(lines.len() == 1 && !lines.contains(&dana), "Dana's line is no longer taken: {lines:?}");
+        let theirs = ProjectStore::open(&w.dana.me(0), &w.dana.workspace(&w.ws, 0), held).view().unwrap();
+        assert!(!keys(&theirs).contains(&"after".to_string()) && theirs.refused.iter().any(|r| r.starts_with("list")), "{theirs:?}");
+    }
+
+    /// The non-reader's hint, then adoption: Dana keeps working in app,
+    /// personally, and is told once; let back into design, her unfinished
+    /// list for the repo moves into the project.
+    fn a_non_readers_hint_then_adoption(w: &World) {
+        let home = &w.dana.devices[0].home;
+        let dana_rig = w.dana.personal(&w.url, 1);
+        let rig = &w.dana.devices[1];
+        put_personal(&rig.api, &dana_rig, &list(APP, "fix", "working"));
+        let laptop = scopes(w, &w.dana, 0, T + 410);
+        laptop.mirror(&session(&w.dana.devices[0], APP, "0190f3c2-0000-7000-8000-0000000000d2")).unwrap();
+        laptop.mirror(&session(&w.dana.devices[0], APP, "0190f3c2-0000-7000-8000-0000000000d2")).unwrap();
+        assert_eq!(share::take_notices(home), ["Acme has a project for this repo; you can't see it yet — ask an admin to add you to the cluster design"]);
+        assert!(scopes(w, &w.dana, 1, T + 411).find(APP).is_none());
+        assert!(dana_rig.lists(None).unwrap().iter().any(|h| h.record.list.key == "fix"), "her work stays personal meanwhile");
+        admin(w, Change::ClusterAdd("design".into(), w.dana.chain.root()), T + 500);
+        admin_online(w, T + 501);
+        assert!(scopes(w, &w.dana, 1, T + 502).find(APP).is_some(), "she reads it again");
+        assert!(!dana_rig.lists(None).unwrap().iter().any(|h| h.record.list.key == "fix"), "moved, no personal copy left");
+        let v = maya_view(w);
+        let dana_name = w.maya.workspace(&w.ws, 1).list.person(&w.dana.chain.root()).unwrap().name.clone();
+        assert!(v.lists.iter().any(|l| l.who == dana_name && l.record.list.key == "fix"), "{:?}", v.lists.iter().map(|l| (&l.who, &l.record.list.key)).collect::<Vec<_>>());
+    }
+
+
+    /// The spec's whole path, on the stand-in, two people with two homes
+    /// each: a personal project seen whole from both of Maya's machines
+    /// (lists, its record, the ledger summed), add-repo, a rename (Dana's,
+    /// her rig still on the old URL), an admin's share, a member's share
+    /// request answered in one step, open follow and mute, a restriction
+    /// to a named cluster, a removal rotating the key, and the removed
+    /// person's hint followed by adoption once she is let back.
     #[test]
-    #[ignore = "pending PJ11: Prove projects end to end against a hostile registry"]
+    fn pj11_the_end_to_end_suite_passes_on_the_stand_in() {
+        let w = world("pj11-e2e", "business");
+        let s = Scratch::new("pj11-e2e");
+        personal_project_across_two_machines_with_add_repo(&w, &s);
+        a_rename_across_two_machines(&w, &s);
+        an_admins_share(&w);
+        a_members_request(&w);
+        follow_and_mute(&w);
+        let held = restricted_to_a_named_cluster(&w);
+        a_removal_rotates_the_key(&w, &held);
+        a_non_readers_hint_then_adoption(&w);
+    }
+
+    /// The ledger writer's own pass, with the process's shared projects
+    /// installed as the daemon installs them: each day it writes reaches
+    /// the shared project's store as its activity part, and a changed day
+    /// replaces it. The install is the process's for good, so this runs
+    /// under nextest only, where each test is its own process (`make`'s
+    /// gates); under `cargo test` it would reach every other test.
+    #[test]
+    fn pj11_the_ledger_writer_copies_a_days_activity_to_its_shared_project() {
+        if std::env::var_os("NEXTEST").is_none() {
+            eprintln!("skipped: installs the process's shared projects, so nextest only");
+            return;
+        }
+        let w = world("pj11-ledger", "business");
+        let t = Target { origin: APP.into(), alias: "app".into(), name: "app".into(), also: Vec::new() };
+        // Shared now: the installed view opens at the clock's time, and
+        // holds a people list signed long before it stale.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let share::Shared::Shared { .. } = share::share(&w.maya.me(0), &w.maya.devices[0].device, &w.ws, NAME, &t, now).unwrap() else { panic!("an admin's share is made") };
+        let once = std::sync::Mutex::new(Some((w.maya.opener(&w.url, &w.ws, 1), w.maya.personal(&w.url, 1))));
+        share::install(Box::new(move || once.lock().unwrap().take().ok_or_else(|| "opened once".to_string())));
+        let mut laptop = Ledger::of(&w, &w.maya, 1);
+        let turns = |n: usize| {
+            let dw = w.dana.workspace(&w.ws, 0);
+            let v = ProjectStore::open(&w.dana.me(0), &dw, &project(&dw, APP)).view().unwrap();
+            assert!(v.refused.is_empty(), "{:?}", v.refused);
+            assert_eq!(v.activity.len(), n, "{:?}", v.activity);
+            v.activity.first().map(|d| (d.part.day.clone(), d.part.activity.turns))
+        };
+        laptop.publish(APP, 3);
+        assert_eq!(turns(1), Some((TODAY.into(), 3)));
+        laptop.publish(APP, 5);
+        assert_eq!(turns(1), Some((TODAY.into(), 5)));
+        laptop.publish(NOTES, 9);
+        assert_eq!(turns(1), Some((TODAY.into(), 5)), "another project's day stays out");
+    }
+
+    /// A personal Project record, renamed on the desk (version 2), then
+    /// rolled back — the stand-in serves version 1, un-renaming it — and
+    /// forked: the laptop, which never saw version 2 (it can't tell),
+    /// writes its own version 2 over the version 1 served. The desk
+    /// refuses both; its rename stands.
+    fn a_project_record_rolled_back_and_forked(w: &World) {
+        let s = Scratch::new("pj11-hostile");
+        let res = s.resolver();
+        let (desk, laptop) = (w.maya.personal(&w.url, 0), w.maya.personal(&w.url, 1));
+        let (md, ml) = (s.daemon("desk"), s.daemon("laptop"));
+        let follows = |dir: &Path, sh: &gruntas_harness::sync::shared_lists::Shared| projects::catalog(dir, Some(sh), &res, Vec::new()).name("app", None).map(|k| (k.origin.clone(), k.name.clone())).unwrap();
+        let refusal = |dir: &Path| projects::kept(dir).iter().filter_map(|k| k.refused.clone()).collect::<Vec<_>>();
+        let repo = s.repo("app", "https://github.com/acme/app");
+        let base = projects::catalog(&md, Some(&*desk), &res, vec![APP.into()]).of(APP).unwrap().clone();
+        projects::change(&md, Some(&*desk), &base, |r| r.name = "App".into()).unwrap();
+        projects::reconcile(&md, Some(&*desk), s.resolve(&repo));
+        s.git(&repo, &["remote", "set-url", "origin", "https://github.com/acme/application"]);
+        projects::reconcile(&md, Some(&*desk), s.resolve(&repo));
+        assert_eq!(follows(&md, &desk), (MOVED.to_string(), "App".to_string()));
+        let record_id = desk.ids().project_record(&desk.ids().canonical_project(APP)).to_string();
+        hostile(&w.url, &format!("serve&id={record_id}&index=0"));
+        assert_eq!(follows(&md, &desk).0, MOVED, "refused: never un-renamed");
+        assert!(refusal(&md).iter().any(|r| r.contains("rollback") || r.contains("version 1")), "{:?}", refusal(&md));
+        assert_eq!(follows(&ml, &laptop).0, APP, "a machine with no pin takes what it is served");
+        let un = projects::catalog(&ml, Some(&*laptop), &res, Vec::new()).name("app", None).unwrap().clone();
+        projects::change(&ml, Some(&*laptop), &un, |r| r.name = "Forked".into()).unwrap();
+        assert_eq!(follows(&md, &desk), (MOVED.to_string(), "App".to_string()), "the fork is refused");
+        assert!(refusal(&md).iter().any(|r| r.contains("conflicting version 2")), "{:?}", refusal(&md));
+    }
+
+    /// A stale ledger: the desk reports 4 turns, then 9; the stand-in serves
+    /// the first again. The laptop, which read 9, keeps it and says so; a
+    /// reader that never did shows 4, at the time it was reported — never
+    /// a sum, never a figure no machine wrote.
+    fn a_stale_ledger(w: &World) {
+        let desk = w.maya.personal(&w.url, 0);
+        let (mut desk_ledger, laptop_ledger) = (Ledger::of(w, &w.maya, 0), Ledger::of(w, &w.maya, 1));
+        let today = |r: &Reading| r.ledger.iter().filter(|x| x.record.day == TODAY).map(|x| (x.record.activity.turns, x.record.written_at.clone())).collect::<Vec<_>>();
+        let cache = w.root.join("laptop-cache");
+        desk_ledger.publish(APP, 4);
+        let first = today(&laptop_ledger.read(&cache));
+        std::thread::sleep(Duration::from_millis(1100));
+        desk_ledger.publish(APP, 9);
+        assert_eq!(today(&laptop_ledger.read(&cache))[0].0, 9);
+        let ledger_id = desk.ids().ledger(&w.maya.devices[0].device.id(), &LedgerProject::Project(desk.ids().canonical_project(APP)), TODAY).to_string();
+        hostile(&w.url, &format!("serve&id={ledger_id}&index=0"));
+        let held = laptop_ledger.read(&cache);
+        assert_eq!(today(&held)[0].0, 9, "the newer figure is kept");
+        assert!(held.notes.iter().chain(held.machines.iter().flat_map(|m| &m.reports)).any(|n| n.contains("a ledger record was refused")), "{:?}", held.notes);
+        assert_eq!(today(&laptop_ledger.read(&w.root.join("never-saw"))), first, "as last reported, at its older time");
+    }
+
+    /// A shared project's record and activity, rolled back. Maya renames the
+    /// shared project (its record's version 2) and her laptop reports 3
+    /// turns, then 8; Dana's laptop reads both. The stand-in serves the
+    /// first of each again: her laptop refuses both, never showing the
+    /// older name or figure; her rig, which never read the newer, shows
+    /// them as last reported.
+    fn a_shared_projects_record_and_activity_rolled_back(w: &World) {
+        let share::Shared::Shared { project: id, .. } = w.maya.share(&w.ws, 0, APP).unwrap() else { panic!("shared") };
+        let mw = w.maya.workspace(&w.ws, 1);
+        let ms = ProjectStore::open(&w.maya.me(1), &mw, &project(&mw, APP));
+        let admin_store = ProjectStore::open(&w.maya.me(0), &w.maya.workspace(&w.ws, 0), &project(&w.maya.workspace(&w.ws, 0), APP));
+        let mut record = admin_store.view().unwrap().record.unwrap();
+        record.name = "Acme App".into();
+        admin_store.put_record(&record).unwrap();
+        let laptop = scopes(w, &w.maya, 1, T + 150);
+        laptop.mirror_activity(&[(APP, &rec(&day(Some(APP), TODAY, 3, 30), "2026-12-12T09:00:00Z"))]).unwrap();
+        laptop.mirror_activity(&[(APP, &rec(&day(Some(APP), TODAY, 8, 80), "2026-12-12T10:00:00Z"))]).unwrap();
+        let dana_view = |i: usize| {
+            let dw = w.dana.workspace(&w.ws, i);
+            ProjectStore::open(&w.dana.me(i), &dw, &project(&dw, APP)).view().unwrap()
+        };
+        let v = dana_view(0);
+        assert_eq!((v.record.unwrap().name.as_str(), v.activity[0].part.activity.turns), ("Acme App", 8));
+        hostile(&w.url, &format!("serve&id={}&index=0", ms.ids().project_record(&ProjectId(id))));
+        let laptop_dev = w.maya.devices[1].device.id();
+        hostile(&w.url, &format!("serve&id={}&index=0", ms.ids().ledger(&laptop_dev, &LedgerProject::Project(ProjectId(id)), TODAY)));
+        let v = dana_view(0);
+        assert!(v.record.is_none() && v.activity.is_empty(), "never the older name or figure: {v:?}");
+        assert_eq!(v.refused.len(), 2, "{:?}", v.refused);
+        assert!(v.refused.iter().any(|r| r.starts_with("project record")) && v.refused.iter().any(|r| r.starts_with("ledger record")), "{:?}", v.refused);
+        let rig = dana_view(1);
+        assert_eq!((rig.record.unwrap().name.as_str(), rig.activity[0].part.activity.turns, rig.activity[0].part.written_at.as_str()), ("app", 3, "2026-12-12T09:00:00Z"));
+    }
+
+    /// A share no admin signed, injected: every machine refuses the list,
+    /// and none publishes to or reads a project on it.
+    fn an_injected_share(w: &World) {
+        let dw = w.dana.workspace(&w.ws, 0);
+        let l = pinned(people::read(&w.dana.me(0), &w.ws).unwrap());
+        let forged = Share { project: [0x5a; 32], generation: 1, keys: [7; WRAPPED_KEYS_LEN], tags: vec![dw.tag(WEB).unwrap()] };
+        let e = l.next_entry(Change::Share(forged), by(&w.dana, 0), T + 400).sign(&w.dana.devices[0].signing).unwrap();
+        inject(&w.url, &w.ws, &e);
+        for (who, i) in [(&w.maya, 0), (&w.maya, 1), (&w.dana, 0), (&w.dana, 1)] {
+            assert_eq!(people::read(&who.me(i), &w.ws).unwrap_err().code, "people_list_refused");
+            assert!(share::read(&who.me(i), &who.devices[i].device, &w.ws).is_err());
+            assert!(scopes(w, who, i, T + 500).scoped.is_empty());
+        }
+    }
+
+    /// A withheld share entry. Dana's laptop read the share; her rig didn't.
+    /// The stand-in serves the list as it was before it: the laptop refuses
+    /// the rollback, and the rig sees no project — undercounted, never
+    /// forged. Her work stays personal.
+    fn a_withheld_share_entry() {
+        let w = world("pj11-withheld", "");
+        let before = pinned(people::read(&w.maya.me(0), &w.ws).unwrap()).head().seq;
+        w.maya.share(&w.ws, 0, APP).unwrap();
+        assert!(w.dana.workspace(&w.ws, 0).find(APP).is_some());
+        withhold(&w.url, &w.ws, before + 1);
+        for (who, i) in [(&w.dana, 0), (&w.maya, 0)] {
+            assert_eq!(people::read(&who.me(i), &w.ws).unwrap_err().code, "people_list_refused", "{} read the share", who.name);
+            assert!(scopes(&w, who, i, T + 200).scoped.is_empty());
+        }
+        assert!(w.dana.workspace(&w.ws, 1).find(APP).is_none(), "the rig never saw it: no project");
+        let rig = scopes(&w, &w.dana, 1, T + 200);
+        rig.mirror(&session(&w.dana.devices[1], APP, "0190f3c2-0000-7000-8000-0000000000e1")).unwrap();
+        assert!(rig.scoped.is_empty() && share::take_notices(&w.dana.devices[1].home).is_empty());
+    }
+
+    /// A reader no admin signed, injected onto a restricted project.
+    fn an_injected_reader() {
+        let w = world("pj11-reader", "business");
+        w.maya.share(&w.ws, 0, APP).unwrap();
+        admin(&w, Change::CreateCluster("design".into()), T + 110);
+        admin(&w, Change::ClusterAdd("design".into(), w.maya.chain.root()), T + 111);
+        share::restrict(&w.maya.me(0), &w.maya.devices[0].device, &w.ws, NAME, APP, "design", T + 120).unwrap();
+        assert!(!project(&w.dana.workspace(&w.ws, 0), APP).reads);
+        let l = pinned(people::read(&w.dana.me(0), &w.ws).unwrap());
+        let e = l.next_entry(Change::ClusterAdd("design".into(), w.dana.chain.root()), by(&w.dana, 0), T + 200).sign(&w.dana.devices[0].signing).unwrap();
+        inject(&w.url, &w.ws, &e);
+        for (who, i) in [(&w.maya, 0), (&w.dana, 0), (&w.dana, 1)] {
+            assert_eq!(people::read(&who.me(i), &w.ws).unwrap_err().code, "people_list_refused");
+            assert!(scopes(&w, who, i, T + 300).scoped.is_empty());
+        }
+    }
+
+    /// The hostile registry: it rolls back a Project record (un-renaming
+    /// it) and forks it, serves a stale ledger, rolls back a shared
+    /// project's record and activity, withholds a share entry, and injects
+    /// a share and a reader no admin signed. Each is refused, or shown as
+    /// last reported by a machine that never saw newer.
+    #[test]
     fn pj11_every_hostile_case_is_refused_or_shown_as_last_reported() {
-        unimplemented!("PJ11");
+        let w = world("pj11-hostile", "");
+        hostile(&w.url, "record");
+        a_project_record_rolled_back_and_forked(&w);
+        a_stale_ledger(&w);
+        a_shared_projects_record_and_activity_rolled_back(&w);
+        an_injected_share(&w);
+        a_withheld_share_entry();
+        an_injected_reader();
     }
 }

@@ -765,6 +765,26 @@ impl ProjectStore {
         Err(refused("registry", "the record kept changing in the project's store — try again"))
     }
 
+    /// This machine's days held in the store, by day: what the ledger
+    /// writer's copy is measured against.
+    fn own_activity(&self) -> Result<BTreeMap<String, ledger::Activity>, Refused> {
+        let mut held = BTreeMap::new();
+        for r in self.snapshot()? {
+            if !matches!(r.kind, wire::Kind::Ledger) || r.sealed.is_empty() {
+                continue;
+            }
+            let Some(id) = RecordId::parse(&r.id) else { continue };
+            let stored = Stored { id, kind: Kind::Ledger, version: r.version, sealed: r.sealed };
+            if let Ok((rec, o)) = ledger::open_ledger_shared(&stored, None, &self.ids, &self.reader())
+                && o.signer == self.device
+                && id == self.ids.ledger(&self.device, &rec.project, &rec.day)
+            {
+                held.insert(rec.day, rec.activity);
+            }
+        }
+        Ok(held)
+    }
+
     /// The project's record, written over the one held.
     pub fn put_record(&self, record: &ProjectRecord) -> Result<(), Refused> {
         let project = record.project().ok_or_else(|| refused("invalid", "the project record's id is not one"))?;
@@ -798,7 +818,8 @@ impl ProjectStore {
     }
 
     /// This machine's day in the project: the activity part alone, never
-    /// its cost (D27). PJ06's ledger writer calls it for a shared project.
+    /// its cost (D27). The ledger writer calls it through
+    /// `Scopes::mirror_activity` for a shared project.
     pub fn put_activity(&self, project: &[u8; 32], day: &str, written_at: &str, activity: ledger::Activity) -> Result<(), Refused> {
         let record = LedgerRecord { device: self.device.to_string(), project: LedgerProject::Project(ProjectId(*project)), day: day.to_owned(), written_at: written_at.to_owned(), activity, cost: Vec::new() };
         let id = self.ids.ledger(&self.device, &record.project, day);
@@ -1666,6 +1687,12 @@ pub struct Scoped {
     home: PathBuf,
 }
 
+/// This machine's days held in each shared project's store, by device and
+/// project, then by day, as this process last read or wrote them
+/// (`Scopes::mirror_activity`): the store is read once a process.
+type Mirrored = BTreeMap<(String, [u8; 32]), BTreeMap<String, ledger::Activity>>;
+static MIRRORED: Mutex<Mirrored> = Mutex::new(BTreeMap::new());
+
 /// How a process opens what its shared projects need: blocking.
 pub type OpenScopes = Box<dyn Fn() -> Result<(Opener, Arc<shared_lists::Shared>), String> + Send + Sync>;
 
@@ -1897,6 +1924,65 @@ impl Scopes {
         }
     }
 
+    /// The activity part of this machine's ledger copied to the shared
+    /// projects it publishes to (D27). `days` are the ledger's records this
+    /// machine wrote, each with the origin it names: per project and day,
+    /// the activity of every repository of that project here, summed, as
+    /// one record stamped with the newest of theirs. Never the cost part.
+    /// Written only where the store doesn't hold that figure, as this
+    /// process last read or wrote it, so a copy that failed goes again
+    /// next time. The first refusal is returned; the rest are tried, but
+    /// not in a project whose store couldn't be read.
+    pub fn mirror_activity(&self, days: &[(&str, &LedgerRecord)]) -> Result<(), Refused> {
+        type Copy = (Arc<Scoped>, String, ledger::Activity);
+        // By project and day: its project, the newest time, the sum.
+        let mut due: BTreeMap<([u8; 32], String), Copy> = BTreeMap::new();
+        for (origin, r) in days {
+            let Some(s) = self.find(origin) else { continue };
+            let e = due.entry((s.project.id, r.day.clone())).or_insert_with(|| (s.clone(), String::new(), ledger::Activity::default()));
+            if r.written_at > e.1 {
+                e.1.clone_from(&r.written_at);
+            }
+            e.2.sessions = e.2.sessions.saturating_add(r.activity.sessions);
+            e.2.turns = e.2.turns.saturating_add(r.activity.turns);
+            e.2.active_minutes = e.2.active_minutes.saturating_add(r.activity.active_minutes);
+        }
+        let mut mirrored = MIRRORED.lock().unwrap_or_else(|e| e.into_inner());
+        let mut first = None;
+        let mut unread: Vec<[u8; 32]> = Vec::new();
+        for ((id, day), (s, at, sum)) in due {
+            let key = (s.store.device.to_string(), id);
+            if !mirrored.contains_key(&key) {
+                if unread.contains(&id) {
+                    continue;
+                }
+                match s.store.own_activity() {
+                    Ok(h) => {
+                        mirrored.insert(key.clone(), h);
+                    }
+                    Err(e) => {
+                        unread.push(id);
+                        first.get_or_insert(e);
+                        continue;
+                    }
+                }
+            }
+            let held = mirrored.entry(key).or_default();
+            if held.get(&day) == Some(&sum) {
+                continue;
+            }
+            match s.store.put_activity(&id, &day, &at, sum) {
+                Ok(()) => {
+                    held.insert(day, sum);
+                }
+                Err(e) => {
+                    first.get_or_insert(e);
+                }
+            }
+        }
+        first.map_or(Ok(()), Err)
+    }
+
     /// A session's status line mirrored to its shared project's store,
     /// when its project is one of these; the publishing notice queued the
     /// first time (D30).
@@ -1987,6 +2073,20 @@ fn bound_elsewhere<'a>(prefs: &'a Prefs, w: &Workspace, tag: &[u8; 32]) -> Optio
 pub fn withdraw_status(task: &Task) {
     if let Some(scopes) = installed() {
         let _ = scopes.withdraw(task);
+    }
+}
+
+/// The ledger's activity part copied to the shared projects this machine
+/// publishes to (`Scopes::mirror_activity`), after the ledger writer wrote
+/// `days`; best effort, said once.
+pub fn mirror_activity(days: &[(&str, &LedgerRecord)]) {
+    if days.is_empty() {
+        return;
+    }
+    let Some(scopes) = installed() else { return };
+    if let Err(e) = scopes.mirror_activity(days) {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| eprintln!("gruntas: a day's activity could not be published to the shared project ({e})"));
     }
 }
 
