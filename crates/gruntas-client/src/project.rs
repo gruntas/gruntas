@@ -34,6 +34,7 @@
 //! shares them and moving the folder keeps them.
 
 pub mod catalog;
+pub mod package;
 
 use crate::presence::normalise_origin;
 use crate::store::IdKey;

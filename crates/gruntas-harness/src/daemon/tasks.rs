@@ -475,6 +475,20 @@ impl Tasks {
         before != (g.branch.clone(), g.head.clone(), g.worktree.clone(), g.dirty.clone())
     }
 
+    /// The monorepo member a session's directory is in (projects D16): a
+    /// label on its status line, none outside a workspace. Whether it
+    /// changed.
+    pub fn set_package(&mut self, session_id: &str, label: Option<String>) -> bool {
+        let Some(e) = self.tasks.get_mut(session_id) else { return false };
+        let label = label.map(|l| Field::harness(cap(&l, MOST_NAME)));
+        let g = &mut e.task.metadata.gruntas;
+        if g.package.as_ref().map(|f| &f.value) == label.as_ref().map(|f| &f.value) {
+            return false;
+        }
+        g.package = label;
+        true
+    }
+
     /// A session's project as the daemon resolved it again (projects D13):
     /// a remote changed mid-session is filed under its new origin. Whether
     /// it changed.

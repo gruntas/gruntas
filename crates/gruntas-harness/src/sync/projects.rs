@@ -758,3 +758,12 @@ pub fn ignore(dir: &Path, shared: Option<&Shared>, known: &Known, origin: &str) 
         r.extra.insert(IGNORED.into(), serde_json::json!(list));
     })
 }
+
+/// What tells two keys work is filed under apart by project, as the
+/// records kept here group them (D14): the origin a record's id derives
+/// from for one it holds, the key itself for any other. Views merge the
+/// lists of one key whose keys give the same answer into one row.
+pub fn grouping(dir: &Path) -> impl Fn(&str) -> String + use<> {
+    let recs = standing(kept(dir));
+    move |key: &str| recs.iter().find(|k| k.record.origins().any(|o| o == key)).map_or_else(|| key.to_string(), |k| k.id_origin.clone())
+}

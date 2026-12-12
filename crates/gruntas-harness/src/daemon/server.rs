@@ -743,7 +743,7 @@ async fn sweep(state: Shared) {
                 // Its project resolved again beside its git context (projects
                 // D13): the cache reads git only when a file it came from
                 // changed, so a remote set mid-session is seen here.
-                let read = tokio::task::spawn_blocking(move || (super::tasks::git(&cwd), registration.map(|r| super::registry::project_of(&r).key()))).await;
+                let read = tokio::task::spawn_blocking(move || (super::tasks::git(&cwd), registration.map(|r| super::registry::project_of(&r).key()), gruntas_client::project::package::label(&cwd))).await;
                 let mut s = state.borrow_mut();
                 if s.stopping {
                     return;
@@ -751,7 +751,10 @@ async fn sweep(state: Shared) {
                 if let Some(c) = s.git.get_mut(&id) {
                     c.running = false;
                 }
-                let Ok((git, project)) = read else { return };
+                let Ok((git, project, package)) = read else { return };
+                if s.tasks.set_package(&id, package) {
+                    s.tasks_changed = true;
+                }
                 if let Some(project) = project
                     && s.tasks.set_project(&id, project)
                 {
