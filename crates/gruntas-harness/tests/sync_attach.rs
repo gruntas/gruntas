@@ -3308,6 +3308,7 @@ impl World {
             joins: None,
             announced: None,
             on_battery: Box::new(|| false),
+            ledger: None,
         }
     }
 
