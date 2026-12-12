@@ -443,10 +443,10 @@ pub fn swap_with(dir: &Path, how: &Swap, plugins: Option<PlacePlugins>, rename: 
         p.keep();
     }
     // What no part of the record names any more goes: the staged binaries
-    // (their bundles live on), the confirmed ones replaced, and the earlier
-    // live bundles not kept as confirmed.
+    // and their bundles unless they were put in place, the confirmed ones
+    // replaced, and the earlier live bundles not kept as confirmed.
     let named = |p: &str| [&s.confirmed, &s.staged].into_iter().flatten().flat_map(|b| b.files.iter().chain(&b.plugins)).any(|k| k.path == p) || live_plugins(&s).is_some_and(|(_, k)| k.path == p);
-    let gone: Vec<&Kept> = staged.files.iter().chain(old_confirmed.iter().flat_map(|b| b.files.iter().chain(&b.plugins))).chain(live_bundles.iter().map(|(_, k)| k)).collect();
+    let gone: Vec<&Kept> = staged.files.iter().chain(&staged.plugins).chain(old_confirmed.iter().flat_map(|b| b.files.iter().chain(&b.plugins))).chain(live_bundles.iter().map(|(_, k)| k)).collect();
     for k in gone {
         if !named(&k.path) {
             let _ = std::fs::remove_file(dir.join(&k.path));
@@ -759,6 +759,13 @@ mod tests {
         assert_eq!((confirmed.version.as_str(), confirmed.plugins.map(|k| k.path)), ("2026.12.12", Some(staged.path.clone())));
         assert_eq!(live_plugins(&state::read(&dir).unwrap()).unwrap().0, "2026.12.13");
         assert_eq!(kept_names(&dir).len(), 4, "the confirmed binaries and bundles, and the live bundles: {:?}", kept_names(&dir));
+
+        // Bundles nothing places are not left behind.
+        stage(&dir, "2026.12.14", &release("2026.12.14"), Some(b"bundles 2026.12.14")).unwrap();
+        let unplaced = state::read(&dir).unwrap().staged.unwrap().plugins.unwrap();
+        swap(&dir, &how("2026.12.13", None), None).unwrap();
+        assert!(!dir.join(&unplaced.path).exists(), "the unplaced bundles are let go");
+        assert!(live_plugins(&state::read(&dir).unwrap()).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

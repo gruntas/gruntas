@@ -324,7 +324,7 @@ fn running_file() -> Option<(u64, u64)> {
 /// What a failed download says, by its code: a server's answer is a
 /// malformed response, anything else an unreachable network.
 fn failed_fetch(e: &str) -> &'static str {
-    if e.contains("answered HTTP") { "malformed_response" } else { "network_unreachable" }
+    if e.contains(" answered ") { "malformed_response" } else { "network_unreachable" }
 }
 
 /// Release `version` staged beside the live binaries, the directory of
