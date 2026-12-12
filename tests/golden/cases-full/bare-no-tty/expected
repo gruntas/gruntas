@@ -1922,6 +1922,26 @@ stdout:
       "hidden": true
     },
     {
+      "name": "project",
+      "summary": "The project this repo is part of",
+      "subcommands": [
+        {
+          "name": "remote",
+          "usage": "gruntas project remote <name>",
+          "summary": "Read this repo's project from this remote",
+          "args": [
+            {
+              "name": "name",
+              "summary": "One of this repo's remotes, e.g. upstream",
+              "required": true
+            }
+          ],
+          "hidden": false
+        }
+      ],
+      "hidden": true
+    },
+    {
       "name": "instance",
       "summary": "One instance's settings",
       "subcommands": [
@@ -4873,6 +4893,26 @@ tty:
             {
               "name": "person",
               "summary": "Their name or user id on the people list",
+              "required": true
+            }
+          ],
+          "hidden": false
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "name": "project",
+      "summary": "The project this repo is part of",
+      "subcommands": [
+        {
+          "name": "remote",
+          "usage": "gruntas project remote <name>",
+          "summary": "Read this repo's project from this remote",
+          "args": [
+            {
+              "name": "name",
+              "summary": "One of this repo's remotes, e.g. upstream",
               "required": true
             }
           ],

@@ -206,6 +206,7 @@ More
   cluster create         Business: make a named cluster
   cluster add-person     Business: add a person to a named cluster
   cluster remove-person  Business: take a person out of a named cluster
+  project remote         Read this repo's project from this remote
   instance share         Let teammates' tasks use an API-key instance, or not
   pricing refresh        Refresh the models.dev price cache
   help                   This, a command's help, or a topic
