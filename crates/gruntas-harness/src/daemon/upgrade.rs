@@ -279,34 +279,20 @@ pub fn newest_here<'a>(running: &'a str, record: &'a BinaryState) -> &'a str {
 }
 
 /// `host.lock` and the socket of a daemon that decided to restart, taken
-/// before its socket went (`server::serve`) and let go once it is back:
-/// for a spawned daemon once it answers, within `BACK_WAIT`; for a service
-/// as the process exits.
-static HELD: std::sync::Mutex<Option<(super::Lock, PathBuf)>> = std::sync::Mutex::new(None);
+/// before its socket went (`server::serve`): held through the wind-down
+/// and the swap, let go once a daemon is spawned again, or as a service's
+/// process exits.
+static HELD: std::sync::Mutex<Option<super::Lock>> = std::sync::Mutex::new(None);
 
-/// How long a restart holds `host.lock` waiting for the daemon it spawned
-/// to answer, as a handover waits for the service.
-const BACK_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
-
-/// Holds `lock`, `host.lock`, through the restart of the daemon on
-/// `socket` (`restart`).
-pub fn hold_through_restart(lock: super::Lock, socket: PathBuf) {
-    *HELD.lock().unwrap_or_else(|e| e.into_inner()) = Some((lock, socket));
+/// Holds `lock`, `host.lock`, through the restart (`restart`).
+pub fn hold_through_restart(lock: super::Lock) {
+    *HELD.lock().unwrap_or_else(|e| e.into_inner()) = Some(lock);
 }
 
-/// `host.lock` let go once a daemon answers on the socket, or `BACK_WAIT`
-/// has passed without one; at once when `wait` is false.
-fn let_go(wait: bool) {
-    let Some((lock, socket)) = HELD.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
-    let deadline = std::time::Instant::now() + BACK_WAIT;
-    while wait && std::os::unix::net::UnixStream::connect(&socket).is_err() {
-        if std::time::Instant::now() >= deadline {
-            eprintln!("auto-upgrade: the daemon did not answer on {} within {BACK_WAIT:?}: letting go", socket.display());
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    drop(lock);
+/// `host.lock` let go. Not held until the spawned daemon answers: held so,
+/// the daemon coming back failed its trial's first start under load.
+fn let_go() {
+    drop(HELD.lock().unwrap_or_else(|e| e.into_inner()).take());
 }
 
 /// The staging that would not swap in taken out of the record and its
@@ -406,15 +392,15 @@ pub fn restart(opts: &Options, mode: RunMode, ended: &Ending) -> Result<Option<i
                     // for a service (`trial::mode_here`).
                     let spawned = super::spawn_detached_without(Path::new(&argv[0]), &args, &opts.home.join("host.log"), &["INVOCATION_ID"]);
                     if let Err(e) = spawned {
-                        let_go(false);
+                        let_go();
                         return Err(format!("the daemon could not be started again: {e}"));
                     }
-                    let_go(true);
+                    let_go();
                     refresh_plugins(opts, env);
                     Ok(None)
                 }
                 Comeback::Nothing => {
-                    let_go(false);
+                    let_go();
                     Ok(None)
                 }
             }
@@ -631,8 +617,8 @@ mod tests {
 
         let run = s.root.join("run");
         std::fs::create_dir_all(&run).unwrap();
-        hold_through_restart(super::super::Lock::take(&run).unwrap(), run.join("host.sock"));
-        let_go(false);
+        hold_through_restart(super::super::Lock::take(&run).unwrap());
+        let_go();
         let (tx, rx) = std::sync::mpsc::channel();
         let r = run.clone();
         std::thread::spawn(move || tx.send(super::super::Lock::take(&r).is_ok()).unwrap());

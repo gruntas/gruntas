@@ -104,7 +104,8 @@ fn r_aup_7_a_release_that_does_not_verify_blocks_and_is_not_retried() {
     d.kill().unwrap();
     let _ = d.wait();
     small(&m.releases, "2099.1.4", "2099-01-21T00:00:00Z", false);
-    m.releases.clock("2099-02-02T01:00:00Z");
+    // 7 hours after the last check: past 6 hours and the largest delay.
+    m.releases.clock("2099-02-02T01:31:00Z");
     serve(&m);
     m.said("auto-upgrade: staged 2099.1.4", 30);
     assert_eq!(m.record().halt, None, "{}", m.log());

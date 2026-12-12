@@ -248,8 +248,8 @@ async fn handing_over(start: Vec<String>, socket: &Path, ours: Option<u64>, acce
 }
 
 /// On a restart (R-AUP-11), `host.lock` taken before the socket goes and held
-/// until the daemon is back (`upgrade::hold_through_restart`), as a
-/// handover holds it: a hook that fires meanwhile waits rather than
+/// through the wind-down and the swap (`upgrade::hold_through_restart`), as
+/// a handover holds it: a hook that fires meanwhile waits rather than
 /// starting an on-demand daemon the one coming back would not bind beside.
 async fn restarting(socket: &Path, ended: &super::upgrade::Ending) {
     if !matches!(ended, super::upgrade::Ending::Restart(_)) {
@@ -257,7 +257,7 @@ async fn restarting(socket: &Path, ended: &super::upgrade::Ending) {
     }
     let dir = socket.parent().unwrap_or(Path::new("/")).to_path_buf();
     match tokio::task::spawn_blocking(move || super::Lock::take(&dir)).await.map_err(|e| e.to_string()).and_then(|l| l) {
-        Ok(lock) => super::upgrade::hold_through_restart(lock, socket.to_path_buf()),
+        Ok(lock) => super::upgrade::hold_through_restart(lock),
         Err(e) => eprintln!("restarting without the lock: {e}"),
     }
 }
