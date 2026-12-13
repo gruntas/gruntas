@@ -117,6 +117,9 @@ pub struct State {
     held: Option<Held>,
     roster: Vec<Machine>,
     refused: Option<NamesError>,
+    /// The revision the registry served last: what a second conflict
+    /// reports it holds now, as the CLI reports the 409's.
+    served: u64,
     pending: Option<Pending>,
 }
 
@@ -167,7 +170,7 @@ impl State {
         // A write waiting on a conflict carries over to the record read
         // after it, for the same person only.
         let pending = previous.filter(|p| p.person == person).and_then(|p| p.pending);
-        State { person: person.into(), held, roster: roster(chain, tailscale), refused, pending }
+        State { person: person.into(), held, roster: roster(chain, tailscale), refused, served: served.map_or(0, |(_, r)| r), pending }
     }
 
     pub fn person(&self) -> &str {
@@ -190,7 +193,8 @@ impl State {
     }
 
     /// `change` to the machine `device`, made by this browser at `now`, on
-    /// the record held, and kept to be made again once on a conflict.
+    /// the record held; when signed, kept to be made again once on a
+    /// conflict.
     pub fn write(&mut self, device: &str, change: Change, by: &Writer<'_>, now: jiff::Timestamp) -> Result<Written, NamesError> {
         self.pending = Some(Pending { device: device.into(), change, retried: false });
         self.attempt(by, now)
@@ -204,11 +208,12 @@ impl State {
     /// The write the registry refused as a conflict made again, on the
     /// record read since (R-NAME-3); a second conflict is reported.
     pub fn retry(&mut self, by: &Writer<'_>, now: jiff::Timestamp) -> Result<Written, NamesError> {
+        let stored = self.served.max(self.held.as_ref().map_or(0, |h| h.revision));
         match self.pending.as_mut() {
-            None => Err(NamesError::Conflict { stored: self.held.as_ref().map_or(0, |h| h.revision) }),
+            None => Err(NamesError::Conflict { stored }),
             Some(p) if p.retried => {
                 self.pending = None;
-                Err(NamesError::Conflict { stored: self.held.as_ref().map_or(0, |h| h.revision) })
+                Err(NamesError::Conflict { stored })
             }
             Some(p) => {
                 p.retried = true;
@@ -217,7 +222,18 @@ impl State {
         }
     }
 
+    /// The pending change made on the record held: only a signed one stays
+    /// pending, for a conflict to make again; a refused or unchanged one is
+    /// done.
     fn attempt(&mut self, by: &Writer<'_>, now: jiff::Timestamp) -> Result<Written, NamesError> {
+        let out = self.make(by, now);
+        if !matches!(out, Ok(Written::Sealed { .. })) {
+            self.pending = None;
+        }
+        out
+    }
+
+    fn make(&mut self, by: &Writer<'_>, now: jiff::Timestamp) -> Result<Written, NamesError> {
         if let Some(e) = &self.refused {
             return Err(e.clone());
         }
@@ -228,7 +244,6 @@ impl State {
         // As the CLI: a change that changes nothing writes nothing, unless
         // there is no record yet.
         if applied.unchanged && self.held.is_some() {
-            self.pending = None;
             return Ok(Written::Unchanged { message: applied.message() });
         }
         let replaces = self.held.as_ref().map_or(0, |h| h.revision);

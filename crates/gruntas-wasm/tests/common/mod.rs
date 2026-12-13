@@ -1053,9 +1053,16 @@ pub fn mn05_the_record_is_held_to_its_pin_and_a_conflict_is_made_again_once<A: A
     b.names_open(USER, Some((&r2, 2)), Some((&r3, 3)), none.clone(), NOW).unwrap();
     let out = b.names_retry(USER, NOW).unwrap();
     assert_eq!((out["outcome"].as_str(), out["code"].as_str(), out["message"].as_str()), (Some("refused"), Some("name_taken"), Some("\"studio-2\" already names laptop.")));
+    assert!(b.names_retry(USER, NOW).is_err(), "a refused change is done: nothing waits to be made again");
+    // A change refused because the record is (a rollback) does not wait
+    // either: a later conflict does not make it on a good record.
+    b.names_open(USER, Some((&r3, 3)), Some((&r2, 2)), none.clone(), NOW).unwrap();
+    assert_eq!(b.names_write(USER, &host, json!({"op": "aliasAdd", "alias": "later"}), NOW).unwrap()["code"], "names_refused");
+    assert!(b.names_retry(USER, NOW).is_err());
 
     // Another conflict on 3: made again on the machine's 4, it goes
     // through as revision 5, both changes in it, verified on a machine.
+    b.names_open(USER, Some((&r3, 3)), Some((&r3, 3)), none.clone(), NOW).unwrap();
     assert_eq!(b.names_write(USER, &host, json!({"op": "aliasAdd", "alias": "arch"}), NOW).unwrap()["revision"], 4);
     let (n4, r4) = machine(&n3, Change::Rename { name: "Laptop Two".into() }, &second, 4, Some(&r3));
     b.names_open(USER, Some((&r3, 3)), Some((&r4, 4)), none.clone(), NOW).unwrap();

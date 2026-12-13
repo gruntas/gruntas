@@ -51,6 +51,20 @@ test("MN05: the record brought is opened against the kept one and kept when the 
   assert.deepEqual(w.rows.get(USER), record(3));
 });
 
+test("MN05: two tabs' opens run one after the other, each against what the one before kept", async () => {
+  const w = world();
+  w.rows.set(USER, record(2));
+  // Saves that resolve slowly: interleaved, the second open would load revision 2 too.
+  const save = w.kept.save;
+  w.kept.save = async (u, r) => {
+    await new Promise((done) => setTimeout(done, 5));
+    return save(u, r);
+  };
+  await Promise.all([namesOpen(w.keys, w.kept, { userId: USER, record: record(5) }), namesOpen(w.keys, w.kept, { userId: USER, record: record(3) })]);
+  const kept = w.calls.filter((c) => c[0] === "namesOpen").map((c) => c[3]);
+  assert.deepEqual(kept, [2, 5], "the second opened against the first's kept record");
+});
+
 test("MN05: a refused record leaves the last good one kept", async () => {
   const w = world("the machine names the registry serves are refused, and the last good ones kept: the registry served version 1 of a record this device has seen at version 2");
   w.rows.set(USER, record(2));

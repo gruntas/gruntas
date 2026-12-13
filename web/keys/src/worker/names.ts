@@ -26,8 +26,17 @@ export interface NamesRequest {
   tailscale?: Record<string, string>;
 }
 
+/** Every names op, one after another: each loads, opens and saves the kept record whole, so two tabs cannot keep an older record over a newer one. */
+let queue: Promise<unknown> = Promise.resolve();
+
 /** The record the dashboard brought, opened against the kept one's pin, and kept when good; then `then`, on what it opened, in the same turn of the keys. */
-async function opened<T>(k: Keys, kept: NamesKept, m: NamesRequest, then: (view: NamesView, d: BrowserDevice) => T): Promise<T> {
+function opened<T>(k: Keys, kept: NamesKept, m: NamesRequest, then: (view: NamesView, d: BrowserDevice) => T): Promise<T> {
+  const run = queue.then(() => openedNow(k, kept, m, then));
+  queue = run.catch(() => undefined);
+  return run;
+}
+
+async function openedNow<T>(k: Keys, kept: NamesKept, m: NamesRequest, then: (view: NamesView, d: BrowserDevice) => T): Promise<T> {
   const last = await kept.load(m.userId);
   const [view, out] = await k.use((d) => {
     const view = d.namesOpen(m.userId, last?.sealed, last?.revision ?? 0, m.record?.sealed, m.record?.revision ?? 0, m.tailscale, Date.now());
