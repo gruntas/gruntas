@@ -466,7 +466,7 @@ mod cl03 {
     }
 
     fn ready(name: &str) -> AnnouncedInstance {
-        AnnouncedInstance { name: name.into(), kind: "anthropic-api".into(), ready: true, state: "ready".into(), fix: None, models: vec!["claude-opus-5-5".into()], limit: None }
+        AnnouncedInstance { name: name.into(), kind: "anthropic-api".into(), ready: true, state: "ready".into(), fix: None, models: vec!["claude-opus-5-5".into()], limit: None, login: None, windows: Vec::new() }
     }
 
     fn announcement(teammates: Option<presence::Teammates>) -> Announcement {
@@ -799,7 +799,7 @@ mod cl04 {
     }
 
     fn instance(name: &str, kind: &str) -> AnnouncedInstance {
-        AnnouncedInstance { name: name.into(), kind: kind.into(), ready: true, state: "ready".into(), fix: None, models: vec![MODEL.into()], limit: None }
+        AnnouncedInstance { name: name.into(), kind: kind.into(), ready: true, state: "ready".into(), fix: None, models: vec![MODEL.into()], limit: None, login: None, windows: Vec::new() }
     }
 
     /// The desk now: accepting, on mains, a shareable API-key account and
@@ -1291,7 +1291,7 @@ mod cl05 {
 
     fn announcement(name: &str, instance: &str) -> Announcement {
         let capacity = Capacity { cores: 8, load_1m: 1.0, free_memory: 16 << 30, memory_pressure: None, build_slots: Slots { in_use: 0, total: 4 }, agent_slots: Slots { in_use: 0, total: 8 } };
-        let i = AnnouncedInstance { name: instance.into(), kind: "anthropic".into(), ready: true, state: "ready".into(), fix: None, models: vec!["claude-sonnet-5-5".into()], limit: None };
+        let i = AnnouncedInstance { name: instance.into(), kind: "anthropic".into(), ready: true, state: "ready".into(), fix: None, models: vec!["claude-sonnet-5-5".into()], limit: None, login: None, windows: Vec::new() };
         Announcement { device: format!("{name}-id"), name: name.into(), os: "linux".into(), version: "dev".into(), online_since_ms: 0, instances: vec![i], directories: Vec::new(), sessions: Vec::new(), capacity: Some(capacity), repositories: vec![AnnouncedRepository { directory: String::new(), origin: ORIGIN.into() }], accepting: true, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None, auto_upgrade: None, ..Default::default() }
     }
 
@@ -1830,7 +1830,7 @@ mod cl07 {
     }
 
     fn instance(name: &str, kind: &str) -> AnnouncedInstance {
-        AnnouncedInstance { name: name.into(), kind: kind.into(), ready: true, state: "ready".into(), fix: None, models: vec![MODEL.into()], limit: None }
+        AnnouncedInstance { name: name.into(), kind: kind.into(), ready: true, state: "ready".into(), fix: None, models: vec![MODEL.into()], limit: None, login: None, windows: Vec::new() }
     }
 
     fn capacity(builds_in_use: u32) -> Capacity {

@@ -1628,7 +1628,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&runtime);
         let agents = crate::slots::Pool::new(runtime.clone(), crate::children::AGENT_SLOTS, 1);
         let repositories = [AnnouncedRepository { directory: "/home/ann/app".into(), origin: "github.com/acme/app".into() }];
-        let instances = [AnnouncedInstance { name: "anthropic".into(), kind: "anthropic".into(), ready: true, state: "ready".into(), fix: None, models: vec!["claude-opus-5-5".into()], limit: None }];
+        let instances = [AnnouncedInstance { name: "anthropic".into(), kind: "anthropic".into(), ready: true, state: "ready".into(), fix: None, models: vec!["claude-opus-5-5".into()], limit: None, login: None, windows: Vec::new() }];
         let here = Admission { now_ms: 1_000, accepting: true, on_battery: false, repositories: &repositories, instances: &instances, agents: &agents };
         let task = RunTask {
             origin: "github.com/acme/app".into(),

@@ -173,7 +173,7 @@ impl Fleet for Registry {
     fn here(&self, model: &ModelRef) -> super::placement::Candidate {
         let (name, os) = self.named();
         let attended = crate::keyboard::attended_now();
-        let instance = AnnouncedInstance { name: model.instance.clone(), kind: String::new(), ready: true, state: "ready".into(), fix: None, models: vec![model.model.clone()], limit: None };
+        let instance = AnnouncedInstance { name: model.instance.clone(), kind: String::new(), ready: true, state: "ready".into(), fix: None, models: vec![model.model.clone()], limit: None, login: None, windows: Vec::new() };
         let announcement = Announcement {
             device: self.me(),
             name,

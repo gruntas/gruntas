@@ -106,6 +106,8 @@ fn record(me: &DeviceId) -> Announcement {
             fix: None,
             models: vec!["claude-opus-5-5".into(), "claude-sonnet-5-5".into()],
             limit: Some(LimitStatus { status: LimitState::Warning, window: Some("five_hour".into()), used_percent: Some(81.0), resets_at_ms: Some(1_790_000_600_000) }),
+            login: None,
+            windows: Vec::new(),
         }],
         directories: vec!["/home/someone/Repositories/secret-project".into()],
         sessions: vec!["0123456789abcdef0123456789abcdef".into()],
@@ -698,7 +700,7 @@ fn cl05_a_teammates_copy_opens_only_on_the_teammate_devices_it_was_sealed_to() {
     let me = w.laptop.id();
     let owner = chain(&w);
     let mut a = record(&me);
-    a.instances.push(AnnouncedInstance { name: "claude:personal".into(), kind: "claude".into(), ready: true, state: "ready".into(), fix: None, models: vec!["claude-opus-5-5".into()], limit: None });
+    a.instances.push(AnnouncedInstance { name: "claude:personal".into(), kind: "claude".into(), ready: true, state: "ready".into(), fix: None, models: vec!["claude-opus-5-5".into()], limit: None, login: None, windows: Vec::new() });
     a.teammates = Some(Teammates {
         owner: hex(&owner.root()),
         clusters: vec![ClusterRef { workspace: "acme".into(), cluster: "default".into() }],
@@ -741,4 +743,56 @@ fn cl05_a_teammates_copy_opens_only_on_the_teammate_devices_it_was_sealed_to() {
     assert!(record(&me).for_teammates(T).is_none());
     assert!(presence::seal_for_teammates(&record(&me), &me, &w.laptop.signing, &[dana_desk.key.public()]).is_err());
     assert!(presence::seal_for_teammates(&copy, &me, &w.laptop.signing, &[]).is_err(), "sealed to nobody");
+}
+
+/// FL18: an instance announces its login's key and its usage windows,
+/// absent when it has none. A device older than them opens the record, its
+/// instances read as before; a window this device cannot read empties the
+/// list rather than refusing the record; more windows than the bound, or a
+/// use that is not a percentage, are refused on seal; and a teammate's copy
+/// carries neither the login nor its usage.
+#[test]
+fn fl18_usage_windows_are_optional_bounded_and_read_by_older_devices() {
+    use gruntas_core::presence::AnnouncedWindow;
+    let w = world();
+    let me = w.laptop.id();
+    let opened = |json: &serde_json::Value| {
+        let sealed = e2e::seal_to_person(&keys(1), 1, Label::Presence, &me.0, &serde_json::to_vec(json).unwrap()).unwrap();
+        presence::open(&sealed, &me, &keys(1), &chain(&w)).unwrap()
+    };
+    let plain = serde_json::to_value(record(&me)).unwrap();
+    assert_eq!((plain["instances"][0].get("windows"), plain["instances"][0].get("login")), (None, None), "skipped when empty");
+    let window = |name: &str, used: f64, seen: i64| AnnouncedWindow { window: name.into(), status: LimitState::Allowed, used_percent: Some(used), resets_at_ms: Some(seen + 3_600_000), seen_at_ms: seen };
+    let mut a = record(&me);
+    a.instances[0].login = Some("0123456789abcdef01234567".into());
+    a.instances[0].windows = vec![window("five_hour", 30.0, 1_790_000_100_000), window("seven_day", 70.0, 1_790_000_000_000)];
+    let sealed = presence::seal(&a, &keys(1), 1, &me).unwrap();
+    assert_eq!(presence::open(&sealed, &me, &keys(1), &chain(&w)).unwrap().instances, a.instances, "both windows travel");
+    let wire = serde_json::to_value(&a).unwrap();
+    assert_eq!(wire["instances"][0]["windows"][1], serde_json::json!({"window": "seven_day", "status": "allowed", "usedPercent": 70.0, "resetsAtMs": 1_790_003_600_000u64, "seenAtMs": 1_790_000_000_000u64}));
+    // The instance as the release before FL18 read it.
+    #[derive(serde::Deserialize)]
+    struct OlderInstance {
+        name: String,
+        models: Vec<String>,
+        limit: Option<LimitStatus>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Older {
+        instances: Vec<OlderInstance>,
+    }
+    let older: Older = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!((older.instances[0].name.as_str(), older.instances[0].models.len(), older.instances[0].limit.as_ref().map(|l| l.status)), ("anthropic", 2, Some(LimitState::Warning)));
+    let mut newer = wire.clone();
+    newer["instances"][0]["windows"][0]["status"] = serde_json::json!("exhausted");
+    assert_eq!(opened(&newer).instances[0].windows, Vec::new(), "a list this device cannot read reads as empty");
+    let mut over = a.clone();
+    over.instances[0].windows = (0..=presence::MAX_WINDOWS as i64).map(|i| window(&format!("w{i}"), 1.0, i)).collect();
+    assert!(presence::seal(&over, &keys(1), 1, &me).is_err(), "more windows than the bound");
+    let mut wrong = a.clone();
+    wrong.instances[0].windows[0].used_percent = Some(f64::NAN);
+    assert!(presence::seal(&wrong, &keys(1), 1, &me).is_err(), "a use that is not a percentage");
+    a.teammates = Some(presence::Teammates { shareable: vec!["anthropic".into()], ..Default::default() });
+    let shared = a.for_teammates(1).unwrap();
+    assert_eq!((shared.instances[0].login.as_deref(), shared.instances[0].windows.len()), (None, 0), "the owner's accounts stay the owner's");
 }

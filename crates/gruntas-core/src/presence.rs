@@ -17,7 +17,7 @@
 use crate::device_chain::{refused_in_name, Chain, Kind};
 use crate::e2e::{self, DeviceId, Label};
 use crate::pairing::{MAX_NAME, MAX_OS};
-use crate::protocol::LimitStatus;
+use crate::protocol::{LimitState, LimitStatus};
 use crate::user_key::UserKeys;
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +33,10 @@ pub const MAX_SESSIONS: usize = 256;
 pub const MAX_REPOSITORIES: usize = 64;
 /// The most clusters one record lists.
 pub const MAX_CLUSTERS: usize = 64;
+/// The most usage windows one instance lists, newest first (FL18).
+pub const MAX_WINDOWS: usize = 4;
+/// The most bytes an instance's login key takes (`AnnouncedInstance::login`).
+pub const MAX_LOGIN: usize = 64;
 /// The most capabilities one record names.
 pub const MAX_CAPABILITIES: usize = 16;
 /// The most teammate spend rows (`Teammates::spend`): the largest bills
@@ -341,7 +345,9 @@ impl Announcement {
             os: self.os.clone(),
             version: self.version.clone(),
             online_since_ms: self.online_since_ms,
-            instances: self.instances.iter().filter(|i| t.shareable.contains(&i.name)).cloned().collect(),
+            // A teammate places by readiness and models: the owner's
+            // accounts and their usage stay the owner's (FL18).
+            instances: self.instances.iter().filter(|i| t.shareable.contains(&i.name)).map(|i| AnnouncedInstance { login: None, windows: Vec::new(), ..i.clone() }).collect(),
             directories: Vec::new(),
             sessions: Vec::new(),
             capacity: self.capacity,
@@ -487,6 +493,36 @@ pub struct AnnouncedInstance {
     /// refusing the whole record.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub limit: Option<LimitStatus>,
+    /// The login it is signed in as, as an opaque key (FL18): instances
+    /// on one account, on any of the person's machines, share it, and it
+    /// never spells the account. None from a host older than it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<String>,
+    /// Every usage window its login last reported and that is not stale
+    /// yet, newest first, `MAX_WINDOWS` at most (FL18): what spending
+    /// tokens before a reset reads. Beside `limit`, which older devices
+    /// read. Empty from a host older than it; a list this device cannot
+    /// read reads as empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_list")]
+    pub windows: Vec<AnnouncedWindow>,
+}
+
+/// One usage window of an instance's login, as last reported (FL18).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnouncedWindow {
+    /// The window as the provider names it: `five_hour`, `seven_day`.
+    pub window: String,
+    pub status: LimitState,
+    /// How much of it is used, 0–100, when the provider said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_percent: Option<f64>,
+    /// When it resets, in milliseconds since the Unix epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at_ms: Option<i64>,
+    /// When the reading was taken, in milliseconds since the Unix epoch:
+    /// a reader holds it to the window's length.
+    pub seen_at_ms: i64,
 }
 
 /// A list that does not read reads as empty.
@@ -521,6 +557,12 @@ impl Announcement {
         }
         if let Some(i) = self.instances.iter().find(|i| i.models.len() > MAX_MODELS) {
             return Err(format!("the announcement lists more than {MAX_MODELS} models for {}", i.name));
+        }
+        if let Some(i) = self.instances.iter().find(|i| i.windows.len() > MAX_WINDOWS || i.login.as_ref().is_some_and(|l| l.len() > MAX_LOGIN)) {
+            return Err(format!("the announcement lists more than {MAX_WINDOWS} usage windows, or a login key longer than {MAX_LOGIN} bytes, for {}", i.name));
+        }
+        if self.instances.iter().flat_map(|i| &i.windows).any(|w| w.used_percent.is_some_and(|u| !u.is_finite() || !(0.0..=100.0).contains(&u))) {
+            return Err("the announcement has a usage window whose use is not a percentage".into());
         }
         if self.directories.len() > MAX_DIRECTORIES {
             return Err(format!("the announcement lists more than {MAX_DIRECTORIES} directories"));
@@ -564,7 +606,7 @@ impl Announcement {
     fn strings(&self) -> impl Iterator<Item = &str> {
         let top = [&self.device, &self.name, &self.os, &self.version].into_iter().map(String::as_str);
         let instances = self.instances.iter().flat_map(|i| {
-            let own = [&i.name, &i.kind, &i.state].into_iter().chain(&i.fix).chain(&i.models).chain(i.limit.as_ref().and_then(|l| l.window.as_ref()));
+            let own = [&i.name, &i.kind, &i.state].into_iter().chain(&i.fix).chain(&i.models).chain(i.limit.as_ref().and_then(|l| l.window.as_ref())).chain(&i.login).chain(i.windows.iter().map(|w| &w.window));
             own.map(String::as_str)
         });
         let repositories = self.repositories.iter().flat_map(|r| [r.directory.as_str(), r.origin.as_str()]);

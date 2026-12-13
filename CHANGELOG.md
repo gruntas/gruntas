@@ -21,6 +21,13 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **Every machine knows every account's usage.** Each machine now tells
+  your other machines every usage window its accounts last reported (the
+  five-hour and the seven-day, not only the last one), with how much is
+  used and when it resets; a reading older than its window is left out.
+  `gruntas machines --json` shows them as `windows` on each instance. The
+  account itself travels only as an opaque key, and teammates see none of
+  it.
 - **A machine leaves room for the person at its keyboard.** While someone
   has used a machine in the last 5 minutes (its OS's idle time, or a
   session they attend that moved lately), the heavy commands gruntas runs

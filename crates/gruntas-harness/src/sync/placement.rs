@@ -2312,7 +2312,7 @@ mod tests {
     /// 1, 16 GiB free, 0 of 4 build slots and 0 of 8 agent slots in use.
     fn machine(name: &str, here: bool) -> Candidate {
         let capacity = Capacity { cores: 8, load_1m: 1.0, free_memory: 16 << 30, memory_pressure: None, build_slots: Slots { in_use: 0, total: 4 }, agent_slots: Slots { in_use: 0, total: 8 } };
-        let instance = AnnouncedInstance { name: "anthropic".into(), kind: "anthropic".into(), ready: true, state: "ready".into(), fix: None, models: vec!["claude-opus-5-5".into()], limit: None };
+        let instance = AnnouncedInstance { name: "anthropic".into(), kind: "anthropic".into(), ready: true, state: "ready".into(), fix: None, models: vec!["claude-opus-5-5".into()], limit: None, login: None, windows: Vec::new() };
         let announcement = Announcement {
             device: format!("{name}-id"),
             name: name.into(),

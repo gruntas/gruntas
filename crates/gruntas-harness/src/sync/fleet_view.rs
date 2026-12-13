@@ -160,7 +160,7 @@ mod tests {
             os: "linux".into(),
             version: "dev".into(),
             online_since_ms: 0,
-            instances: vec![AnnouncedInstance { name: "claude".into(), kind: "claude".into(), ready: true, state: "ready".into(), fix: None, models: Vec::new(), limit: None }],
+            instances: vec![AnnouncedInstance { name: "claude".into(), kind: "claude".into(), ready: true, state: "ready".into(), fix: None, models: Vec::new(), limit: None, login: None, windows: Vec::new() }],
             directories: Vec::new(),
             sessions: Vec::new(),
             capacity: Some(Capacity { cores: 8, load_1m: 1.0, free_memory: 8 << 30, memory_pressure: None, build_slots: Slots { in_use: 0, total: 2 }, agent_slots: Slots { in_use: 0, total: 4 } }),
