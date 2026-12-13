@@ -19,6 +19,15 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.23] - 2026-12-13
+
+**Tokens you'd lose at a reset turn into finished work.** Every machine now
+knows every account's usage windows. Delegated work can wait in a sealed
+backlog that outlives the agent that queued it (`priority: "idle"`, or
+`detach: true` to run now), listed by `gruntas backlog` on any machine. An
+idle machine starts that work on an account whose tokens would otherwise go
+unused before its window resets.
+
 ### Added
 
 - **Spare tokens turn into finished work.** Once a minute, a machine that
