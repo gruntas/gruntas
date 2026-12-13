@@ -75,7 +75,7 @@ pub(super) fn run(ctx: &mut Ctx, prompt: &str, budget: Option<BudgetLimits>, mod
     let changes = uncommitted(&cwd);
     let model = gruntas_client::host_command::ModelChoice { instance: None, model: Some(ctx.f.model.trim().to_string()).filter(|m| !m.is_empty()) };
     let description: String = prompt.trim().lines().next().unwrap_or_default().chars().take(80).collect();
-    let spec = TaskSpec { description, prompt: prompt.to_string(), cwd, host: Some(pin), model, budget: budget.unwrap_or_default(), permission_mode: mode, store: None, sending_session: None, strict: ctx.f.strict };
+    let spec = TaskSpec { description, prompt: prompt.to_string(), cwd, host: Some(pin), model, budget: budget.unwrap_or_default(), permission_mode: mode, store: None, sending_session: None, strict: ctx.f.strict, needs: Vec::new() };
     let h = placer.start(spec, Here::Worktree);
     // Waiting for room (FL09): said once for each reason, until it is
     // placed or runs here anyway.

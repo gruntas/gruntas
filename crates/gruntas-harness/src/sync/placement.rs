@@ -241,6 +241,9 @@ pub struct TaskSpec {
     pub sending_session: Option<String>,
     /// `--strict`: a full cluster refuses rather than running here (D23).
     pub strict: bool,
+    /// What the task needs of its machine (FL13), as `features::TAGS`: only
+    /// a machine announcing every one takes it.
+    pub needs: Vec<String>,
 }
 
 /// One machine as placement sees it.
@@ -371,6 +374,8 @@ pub struct Ask<'a> {
     /// model id is not held to the announced list, which is trimmed first.
     pub model: &'a ModelRef,
     pub host: Option<&'a HostPin>,
+    /// What the task needs of its machine (FL13).
+    pub needs: &'a [String],
 }
 
 /// One machine picked.
@@ -519,6 +524,9 @@ pub fn ruled_out(c: &Candidate, ask: &Ask<'_>) -> Option<String> {
     if !c.here && a.asleep {
         return Some(format!("{name} is asleep"));
     }
+    if let Some(need) = lacks(c, ask) {
+        return Some(format!("{name} has no {need}"));
+    }
     if !c.here {
         let Some(cap) = &a.capacity else {
             return Some(format!("{name} runs a gruntas older than automatic allocation: update gruntas there"));
@@ -543,6 +551,28 @@ pub fn ruled_out(c: &Candidate, ask: &Ask<'_>) -> Option<String> {
         Some(i) => Some(format!("{name} cannot run {}: {}", ask.model.instance, i.fix.clone().unwrap_or_else(|| format!("{} is not ready ({})", i.name, i.state)))),
         None => Some(format!("{name} has no account {} to run {}: sign one in there with gruntas connect", ask.model.instance, ask.model)),
     }
+}
+
+/// The first of the task's needs `c` does not announce (FL13); none when it
+/// has them all.
+fn lacks<'a>(c: &Candidate, ask: &Ask<'a>) -> Option<&'a str> {
+    ask.needs.iter().find(|n| !c.announcement.features.contains(n)).map(String::as_str)
+}
+
+/// Why a task that needs `needs` is refused at once (FL13): no machine
+/// online and awake announces them all. Each that does but is offline or
+/// asleep is named; none when one can take it, busy or not.
+pub fn no_machine_has(candidates: &[Candidate], needs: &[String]) -> Option<String> {
+    if needs.is_empty() {
+        return None;
+    }
+    let has = |c: &&Candidate| needs.iter().all(|n| c.announcement.features.contains(n));
+    if candidates.iter().filter(has).any(|c| c.here || (c.online && !c.announcement.asleep)) {
+        return None;
+    }
+    let with: Vec<String> = candidates.iter().filter(has).map(|c| format!("{} is {}", c.announcement.name, if c.online { "asleep" } else { "offline" })).collect();
+    let with = if with.is_empty() { "none".to_string() } else { format!("none ({})", with.join(", ")) };
+    Some(format!("No machine of yours has {}; machines with it: {with}.", needs.join(" and ")))
 }
 
 /// Whether a machine's instance of the model reports it is near its usage
@@ -742,6 +772,9 @@ pub fn teammate_ruled_out(c: &Candidate, ask: &Ask<'_>, team: &Team, named: bool
     }
     if a.asleep {
         return Some(format!("{name} is asleep"));
+    }
+    if let Some(need) = lacks(c, ask) {
+        return Some(format!("{name} has no {need}"));
     }
     let (Some(cap), Some(offer)) = (&a.capacity, &a.teammates) else {
         return Some(format!("{name} runs a gruntas older than clusters — {owner} can update it: gruntas upgrade"));
@@ -1662,7 +1695,10 @@ impl Placer {
         };
         let repository = f.repository(&spec.cwd);
         let (origin, clone_url) = repository.clone().unwrap_or_default();
-        let ask = Ask { origin: &origin, clone_url: &clone_url, model: &model, host: spec.host.as_ref() };
+        if let Some(why) = crate::features::unknown(&spec.needs) {
+            return Err(Failure::NoMachine(why));
+        }
+        let ask = Ask { origin: &origin, clone_url: &clone_url, model: &model, host: spec.host.as_ref(), needs: &spec.needs };
         let mut here = f.here(&model);
         here.placed_recently = self.recently(&here.announcement.device);
         let here_name = here.announcement.name.clone();
@@ -1709,6 +1745,14 @@ impl Placer {
             }
         }
         let _leave = Leave(self, place);
+        // A need no machine of the person's has is refused now, never
+        // waited for (FL13).
+        if !spec.needs.is_empty() {
+            let (all, _, _) = self.candidates(&spec, &model, &ask, repository.is_some());
+            if let Some(why) = no_machine_has(&all, &spec.needs) {
+                return Err(Failure::NoMachine(why));
+            }
+        }
         let mut began = Instant::now();
         let mut in_line = waits && self.anyone_waits();
         if in_line {
@@ -2300,7 +2344,7 @@ mod tests {
     }
 
     fn ask<'a>(model: &'a ModelRef, host: Option<&'a HostPin>) -> Ask<'a> {
-        Ask { origin: ORIGIN, clone_url: "https://github.com/acme/app.git", model, host }
+        Ask { origin: ORIGIN, clone_url: "https://github.com/acme/app.git", model, host, needs: &[] }
     }
 
     /// R-ALLOC-10: a host is a machine's name, any, or an OS filter.
@@ -2790,7 +2834,7 @@ mod tests {
     }
 
     fn spec() -> TaskSpec {
-        TaskSpec { description: "fix it".into(), prompt: "fix the test".into(), cwd: "/work/app".into(), host: None, model: ModelChoice::default(), budget: BudgetLimits::default(), permission_mode: None, store: None, sending_session: None, strict: false }
+        TaskSpec { description: "fix it".into(), prompt: "fix the test".into(), cwd: "/work/app".into(), host: None, model: ModelChoice::default(), budget: BudgetLimits::default(), permission_mode: None, store: None, sending_session: None, strict: false, needs: Vec::new() }
     }
 
     /// A fleet of `here` busy (all build slots in use) and the machines
@@ -3405,5 +3449,73 @@ mod tests {
         assert!(!why.contains("c is cooling"), "one loss is no cooldown: {why}");
         p.cancel(&h);
         assert_eq!((LOST_GRACE, COOLDOWN, Timing::default().grace, Timing::default().cooldown), (Duration::from_secs(120), Duration::from_secs(600), Duration::from_secs(120), Duration::from_secs(600)));
+    }
+
+    /// `name` announcing `features`.
+    fn with_features(name: &str, here: bool, features: &[&str]) -> Candidate {
+        let mut c = machine(name, here);
+        c.announcement.features = features.iter().map(|f| f.to_string()).collect();
+        c
+    }
+
+    /// FL13: a task that needs xcode goes only to a machine announcing it,
+    /// with here and another machine passed by for want of it.
+    #[test]
+    fn fl13_a_need_places_only_on_a_machine_that_has_it() {
+        let f = Arc::new(Fake { here: Some(with_features("here", true, &["linux"])), others: vec![with_features("b", false, &["linux", "docker"]), with_features("mac", false, &["macos", "xcode"])], answers: Mutex::new(HashMap::from([("mac".to_string(), VecDeque::from([started()]))])), ..Fake::default() });
+        *f.events.lock().unwrap() = completed_child();
+        let p = placer(&f);
+        let h = p.start(TaskSpec { needs: vec!["xcode".into()], ..spec() }, Here::Caller);
+        let Ok(Progress::Running { machine, .. }) = p.placed(&h, Duration::from_secs(5)) else { panic!("not placed") };
+        assert_eq!(machine, "mac");
+        let model = anthropic();
+        let needs = ["xcode".to_string()];
+        let a = Ask { needs: &needs, ..ask(&model, None) };
+        assert_eq!(ruled_out(&with_features("b", false, &["linux"]), &a).as_deref(), Some("b has no xcode"));
+        assert_eq!(ruled_out(&with_features("here", true, &["linux"]), &a).as_deref(), Some("here has no xcode"));
+    }
+
+    /// FL13: an unknown tag is refused, with the tags there are; a need no
+    /// machine of the person's has is refused at once, naming one with it
+    /// that is offline; one whose machines are busy waits.
+    #[test]
+    fn fl13_a_need_none_has_is_refused_at_once_and_a_busy_one_waits() {
+        let f = fleet(true, &[], &[]);
+        let p = placer(&f);
+        let h = p.start(TaskSpec { needs: vec!["tpu".into()], ..spec() }, Here::Caller);
+        let Err(Failure::NoMachine(why)) = p.wait(&h, Duration::from_secs(5)) else { panic!("placed") };
+        assert!(why.starts_with("gruntas knows no tpu: needs takes macos, linux"), "{why}");
+
+        let mut mac = with_features("mac-mini", false, &["macos", "xcode"]);
+        mac.online = false;
+        let f = Arc::new(Fake { here: Some(with_features("here", true, &["linux"])), others: vec![mac], ..Fake::default() });
+        let p = placer(&f);
+        let h = p.start(TaskSpec { needs: vec!["xcode".into()], ..spec() }, Here::Caller);
+        let began = Instant::now();
+        assert_eq!(p.wait(&h, Duration::from_secs(5)), Err(Failure::NoMachine("No machine of yours has xcode; machines with it: none (mac-mini is offline).".into())));
+        assert!(began.elapsed() < Duration::from_secs(1), "at once");
+        assert_eq!(no_machine_has(&[with_features("here", true, &["linux"])], &["cuda".to_string()]).as_deref(), Some("No machine of yours has cuda; machines with it: none."));
+
+        let mut busy = with_features("mac-mini", false, &["macos", "xcode"]);
+        cap(&mut busy).load_1m = 9.8;
+        let f = Arc::new(Fake { here: Some(with_features("here", true, &["linux"])), others: vec![busy], ..Fake::default() });
+        let p = placer(&f);
+        let h = p.start(TaskSpec { needs: vec!["xcode".into()], ..spec() }, Here::Caller);
+        let Ok(Progress::Waiting { why }) = p.placed(&h, Duration::from_millis(100)) else { panic!("not waiting") };
+        assert!(why.contains("here has no xcode") && why.contains("mac-mini is busy (load 9.8 on 8 cores)"), "{why}");
+        p.cancel(&h);
+    }
+
+    /// FL13: needs combine with `any:<os>`: both must hold.
+    #[test]
+    fn fl13_needs_combine_with_an_os_pin() {
+        let model = anthropic();
+        let needs = ["docker".to_string()];
+        let os = HostPin::Os("linux".into());
+        let a = Ask { needs: &needs, ..ask(&model, Some(&os)) };
+        let mut mac = with_features("mac", false, &["macos", "docker"]);
+        mac.announcement.os = "macos".into();
+        let candidates = [with_features("here", true, &["linux"]), mac, with_features("b", false, &["linux"]), with_features("c", false, &["linux", "docker"])];
+        assert_eq!(choose(&candidates, &a).unwrap().picks, [Pick::There(3)]);
     }
 }

@@ -21,6 +21,19 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **Each machine says what it can run, and a delegated task asks for what
+  it needs.** A machine announces short tags for its OS and processor and
+  the tools it has (`macos`, `linux`, `windows`, `arm64`, `amd64`,
+  `xcode`, `cuda`, `gpu`, `docker`, `browser`, `android`). It finds them at
+  start and hourly, each probe in under 2 seconds. `gruntas machines`
+  shows them as `can run`, and `--json` and `gruntas_machines` as
+  `features`. `gruntas_delegate` takes `needs` — `["xcode"]` to run the iOS
+  tests, `["cuda"]` to train on the GPU — and only a machine with all of
+  them takes the task, combined with `host` where one is given. A need none
+  of your machines has is refused at once, naming any machine with it that
+  is offline; an unknown tag is refused with the list of tags. A need whose
+  machines are busy waits for them.
+
 - **A machine running a task from another of yours stays awake, and says
   so before it sleeps.** While a delegated task runs, gruntas holds the
   OS's idle-sleep inhibitor (an `idle` one on Linux, so you can still

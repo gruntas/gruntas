@@ -191,6 +191,9 @@ impl Fleet for Registry {
             assistant_record: 0,
             teammates: None,
             auto_upgrade: None,
+            // What this machine can run (FL12), found as the daemon finds
+            // it, for a task's needs (FL13).
+            features: crate::features::here(),
             ..Default::default()
         };
         super::placement::Candidate { announcement, online: true, here: true, placed_recently: 0, teammate: None }

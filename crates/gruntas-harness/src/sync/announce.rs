@@ -629,6 +629,10 @@ struct Ticks {
     /// Since when the machine says it is about to sleep (FL10), by the wall
     /// clock, which runs on through a sleep: none awake.
     asleep: Option<std::time::SystemTime>,
+    /// What this machine can run (FL12), found on a thread of its own at
+    /// start and every `features::EVERY`, so a slow probe never holds up an
+    /// announcement.
+    features: Arc<Mutex<Vec<String>>>,
 }
 
 impl Ticks {
@@ -649,7 +653,8 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     // The commands sent this machine, taken over the registry's feed as
     // they are sent (D20); its own thread, ending with this one.
     super::feed::spawn(c.clone(), stopping.clone(), live.clone(), commands.clone());
-    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), shareable: Vec::new(), pools: None, spend: Vec::new(), copies: TeamCopies::default(), paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), live, asleep: None };
+    let found = features(&stopping);
+    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), shareable: Vec::new(), pools: None, spend: Vec::new(), copies: TeamCopies::default(), paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), live, asleep: None, features: found };
     let mut last: Option<Announcer> = None;
     // The status board (R-STA-5) is checked every `boards::POLL` between
     // refreshes, and owed with each.
@@ -726,6 +731,24 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     }
 }
 
+/// What this machine can run (FL12): found now on a thread of its own, and
+/// again every `features::EVERY` until `stopping`.
+fn features(stopping: &Arc<std::sync::atomic::AtomicBool>) -> Arc<Mutex<Vec<String>>> {
+    let found: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (into, stop) = (found.clone(), stopping.clone());
+    let _ = std::thread::Builder::new().name("gruntas-features".into()).spawn(move || {
+        while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+            let tags = crate::features::detect(&crate::features::System);
+            *into.lock().unwrap_or_else(|e| e.into_inner()) = tags;
+            let until = Instant::now() + crate::features::EVERY;
+            while Instant::now() < until && !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+    });
+    found
+}
+
 /// One refresh: the policy and the setup read, the record gathered, sealed
 /// and sent, and the commands its answer carries taken (`commands`).
 fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Ticks, last: &mut Option<Announcer>, commands: &Arc<Commands>) -> Next {
@@ -789,6 +812,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     // at most, should that word be missed.
     t.asleep = t.asleep.filter(|since| since.elapsed().is_ok_and(|d| d < ASLEEP_FOR));
     record.asleep = t.asleep.is_some();
+    record.features = t.features.lock().unwrap_or_else(|e| e.into_inner()).clone();
     record.auto_upgrade = o.upgrade.as_ref().map(super::upgrades::Source::read);
     record.teammates = c.gruntas_home.as_deref().and_then(|home| teammates_offer(home, &a.chain.root(), &record, &t.shareable));
     if let Some(shared) = record.teammates.as_mut() {
