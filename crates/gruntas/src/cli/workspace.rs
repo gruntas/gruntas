@@ -92,14 +92,15 @@ pub(crate) fn config_set(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     ctx.emit(&rendered)
 }
 
-/// `config set defaultMode|rollover|steer|decide`: always the global config, as the
-/// terminal UI's settings wrote it.
-#[cfg(feature = "harness")]
 /// The `rename` setting's key (the machine names spec, D10): the harness's
 /// `sync::renames::KEY`, which is Unix-only, as every setting here is
 /// read on every platform.
+#[cfg(feature = "harness")]
 const RENAME_KEY: &str = "rename";
 
+/// `config set defaultMode|rollover|steer|decide`: always the global config, as the
+/// terminal UI's settings wrote it.
+#[cfg(feature = "harness")]
 fn config_set_global(ctx: &mut Ctx, key: &str, value: Option<&str>) -> Result<(), Error> {
     use crate::settings;
     use gruntas_harness::protocol::Rollover;
