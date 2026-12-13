@@ -98,7 +98,7 @@ test("an operation outside the allowlist is refused, and never reaches the worke
 });
 
 const user = "u_42";
-const allowed = [`/v1/users/${user}/devices`, `/v1/users/${user}/devices?after=12`, `/v1/users/${user}/devices/${ME}/key`, `/v1/users/${user}/devices/${HOST}/commands/${SESSION}`, `/v1/users/${user}/devices/${HOST}/commands/${SESSION}/answer_record`];
+const allowed = [`/v1/users/${user}/devices`, `/v1/users/${user}/devices?after=12`, `/v1/users/${user}/devices/${ME}/key`, `/v1/users/${user}/devices/${HOST}/commands/${SESSION}`, `/v1/users/${user}/devices/${HOST}/commands/${SESSION}/answer_record`, `/v1/users/${user}/records/machine_names`];
 const refused = [
   `/v1/users/${user}/devices/${HOST}/commands`,
   `/v1/users/${user}/devices/pairings`,
@@ -124,9 +124,13 @@ const refused = [
   `/v1/users/${user}/devices/`,
   `/v1/users/${user}/devices?`,
   `/v1/users/${user}/devices#x`,
+  `/v1/users/${user}/records/machine_names?known=1`,
+  `/v1/users/${user}/records/machine_names/x`,
+  `/v1/users/${user}/records/assistantV2`,
+  `/v1/users/../records/machine_names`,
 ];
 
-test("a registry request is a GET of one of the four routes", async () => {
+test("a registry request is a GET of one of the four routes, or the machine names record", async () => {
   for (const t of allowed) assert.ok(allowedTarget(t), t);
   for (const t of refused) assert.ok(!allowedTarget(t), t);
 
@@ -147,7 +151,7 @@ test("a registry request is a GET of one of the four routes", async () => {
   for (const r of replies) assert.ok(!r.ok && r.error.code === "refused", JSON.stringify(r));
   assert.equal(worker.seen.length, 1);
 
-  // The four, as GETs, are passed on.
+  // These, as GETs, are passed on.
   allowed.forEach((target, i) => app.port.postMessage({ id: `ok${i}`, op: "signRequest", method: "GET", target }));
   await settle();
   assert.equal(worker.seen.length, 1 + allowed.length);
@@ -168,4 +172,34 @@ test("a command is one of the five types, rebuilt from its own fields", () => {
   assert.ok(!admit(null).ok);
   const sealed = admit({ id: "3", op: "openBoard", host: HOST, sealed: [1, 2, 3] });
   assert.ok(!sealed.ok && sealed.code === "bad_request");
+});
+
+test("MN05: a machine names op is rebuilt from its own fields, and a change is one of the five", () => {
+  const record = { sealed: new Uint8Array([1, 2, 3]), revision: 4 };
+  const open = admit({ id: "1", op: "namesOpen", userId: user, record, tailscale: { [HOST]: "studio.tail8b1d70.ts.net" }, extra: "dropped" });
+  assert.ok(open.ok);
+  assert.deepEqual(open.request, { id: "1", op: "namesOpen", userId: user, record, tailscale: { [HOST]: "studio.tail8b1d70.ts.net" } });
+  // No record (the registry's 404), no Tailscale names.
+  const none = admit({ id: "2", op: "namesConflict", userId: user, record: null });
+  assert.ok(none.ok);
+  assert.deepEqual(none.request, { id: "2", op: "namesConflict", userId: user, record: null });
+  // An empty name reaches the module, which refuses it in the CLI's words; a change it does not make does not.
+  const write = admit({ id: "3", op: "namesWrite", userId: user, record, device: HOST, change: { op: "rename", name: "", by: "session" } });
+  assert.ok(write.ok);
+  assert.deepEqual(write.request, { id: "3", op: "namesWrite", userId: user, record, device: HOST, change: { op: "rename", name: "" } });
+  for (const change of [{ op: "remove" }, { op: "rename" }, { op: "aliasAdd", alias: 7 }, { op: "rename", name: "x".repeat(1025) }, null]) {
+    const a = admit({ id: "4", op: "namesWrite", userId: user, record, device: HOST, change });
+    assert.ok(!a.ok && a.code === "bad_request", JSON.stringify(change));
+  }
+  for (const bad of [
+    { op: "namesOpen", userId: "../x", record: null },
+    { op: "namesOpen", userId: user },
+    { op: "namesOpen", userId: user, record: { sealed: new Uint8Array([1]), revision: 0 } },
+    { op: "namesOpen", userId: user, record: { sealed: [1], revision: 1 } },
+    { op: "namesOpen", userId: user, record: null, tailscale: { "not-a-device": "x.ts.net" } },
+    { op: "namesWrite", userId: user, record: null, device: "studio", change: { op: "clear" } },
+  ]) {
+    const a = admit({ id: "5", ...bad });
+    assert.ok(!a.ok && a.code === "bad_request", JSON.stringify(bad));
+  }
 });

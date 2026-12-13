@@ -7,7 +7,9 @@
 //
 //  - **frame**: protocol.ts's `Request`s, answered with `Reply`s, and
 //    `FrameEvent`s pushed. `unlock` arrives with the key the frame derived
-//    from the passkey (`passkey/passkey.ts`), as `key`.
+//    from the passkey (`passkey/passkey.ts`), as `key`. The machine names
+//    record's ops (`namesOpen`, `namesWrite`, `namesConflict`) are
+//    `names.ts`'s.
 //  - **pairing**: `enroll`, with the new passkey's credential id and key,
 //    then `pairBegin` and `pairCancel` (`pairing.ts`). The frames carry
 //    the pairing's messages to the dashboard and A's back (`pairingMessage`);
@@ -38,6 +40,7 @@ import { Pairing, PairingError } from "./pairing.ts";
 import { ConfirmationError, Confirmations } from "../popup/confirmations.ts";
 import { INBOX_OPS, InboxGate } from "../inbox/gate.ts";
 import { gruntasOp } from "../assistant/ops.ts";
+import { idbNames, namesConflict, namesOpen, namesWrite } from "./names.ts";
 
 type Role = "frame" | "popup" | "pairing" | "inbox";
 type Incoming = { id?: unknown; op?: unknown; [field: string]: unknown };
@@ -163,6 +166,14 @@ async function frame(k: Keys, m: Incoming): Promise<Results[Op]> {
     case "cancelConfirmation":
       if (!text(m.requestId)) bad(`${m.op} takes a request id`);
       return m.op === "confirmation" ? gate.confirmation(m.requestId) : gate.cancel(m.requestId);
+    // The frame rebuilt each from its fields (`frame/allow.ts`); the module
+    // holds every one to its rules again.
+    case "namesOpen":
+      return namesOpen(k, idbNames, m as never);
+    case "namesWrite":
+      return namesWrite(k, idbNames, m as never);
+    case "namesConflict":
+      return namesConflict(k, idbNames, m as never);
     default:
       throw new KeyError("refused", `${String(m.op)} is not an operation the key frame answers`);
   }
