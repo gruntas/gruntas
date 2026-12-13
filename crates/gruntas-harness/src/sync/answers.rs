@@ -246,14 +246,16 @@ pub fn status_in(shared: &Shared, projects: &[Arc<Shared>], answer: &str, now: j
     Ok(Some(Status { answer: answer.to_string(), progress, decision: d, machine: name(&holder.to_string()), online: host.map(|(_, fresh)| fresh), ruled_by }))
 }
 
-/// `st` once the holder's machine ruled on it, waiting up to `most` while
-/// it is queued or sent and that machine is not known to be offline (a
+/// `st` once the holder's machine ruled on it and, when it accepted,
+/// applied it, waiting up to `most` while it is queued, sent or accepted
+/// but not yet applied, and that machine is not known to be offline (a
 /// machine online rules within a second or two of its feed carrying the
-/// answer); as it stands then.
+/// answer, and applies an accepted one in its next round, so who answered
+/// is there to say); as it stands then.
 pub fn settle(shared: &Shared, st: Status, most: std::time::Duration) -> Status {
     let until = std::time::Instant::now() + most;
     let mut st = st;
-    while matches!(st.progress, Progress::Queued | Progress::Sent) && st.online != Some(false) && std::time::Instant::now() < until {
+    while matches!(st.progress, Progress::Queued | Progress::Sent | Progress::Accepted { applied: false, .. }) && st.online != Some(false) && std::time::Instant::now() < until {
         std::thread::sleep(std::time::Duration::from_millis(250));
         match status(shared, &st.answer, jiff::Timestamp::now()) {
             Ok(Some(again)) => st = again,

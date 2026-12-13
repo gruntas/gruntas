@@ -122,6 +122,13 @@ machines can take work.
   Code or Codex process's, on Linux; a machine that doesn't report it, or
   runs an older gruntas, leaves that part out.
 
+### Fixed
+
+- **`gruntas_decide` and `gruntas decide` say who answered.** They waited
+  for the list's machine to accept an answer but not to apply it, so on a
+  busy machine they could stop at "Accepted" with no answer to show. They now
+  wait the moment longer for it to be applied, within the same few seconds.
+
 ## [2026.12.18] - 2026-12-13
 
 **Your machines keep themselves current.** Every machine gruntas installed now
