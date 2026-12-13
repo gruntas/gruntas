@@ -153,11 +153,14 @@ fn through_store(ctx: &mut Ctx, shared: &gruntas_harness::sync::shared_lists::Sh
 }
 
 /// Who is answering: the agent whose session this runs in, else a person
-/// on a terminal, else an agent with no session (a script).
+/// on a terminal with no agent's marker around (`cli::origin`, so a yes
+/// only a person gives — a rename's, machine names D10 — is never an
+/// agent's on a terminal of its own), else an agent with no session (a
+/// script).
 fn origin(ctx: &Ctx) -> Origin {
     match crate::mcp::enclosing_session(ctx.io.env) {
         Some(r) => Origin { role: None, kind: OriginKind::Agent, session_id: Some(r.session_id), device: None, attendance: r.attendance, via: None },
-        None => Origin { role: None, kind: if super::chain::attended(ctx) { OriginKind::Person } else { OriginKind::Agent }, session_id: None, device: None, attendance: None, via: None },
+        None => Origin { role: None, kind: if super::chain::attended(ctx) && !super::origin::has_agent_marker(ctx.io.env) { OriginKind::Person } else { OriginKind::Agent }, session_id: None, device: None, attendance: None, via: None },
     }
 }
 

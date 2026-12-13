@@ -5,12 +5,19 @@
 use super::sync::printable;
 use super::synced::keys;
 
-/// This machine's name on the verified device list; none without sync set
-/// up here (`ask_holder` then says how to set it up).
+/// This machine's name as the person's machine names show it, with its
+/// handle beside it (the machine names spec, R-NAME-4; the names kept
+/// here, nothing read), else its name on the verified device list; none
+/// without sync set up here (`ask_holder` then says how to set it up).
 pub fn this_machine() -> Option<String> {
     super::host::own_ctx(&super::flags::Flags::default(), |ctx| {
         let k = keys(ctx).ok()?;
-        k.chain.devices().iter().find(|d| d.id() == k.device).map(|d| printable(&d.name))
+        let me = k.device.to_string();
+        let user = super::sync::keyed_client(ctx, "the god agent").ok().and_then(|c| c.user_id().ok());
+        use gruntas_harness::sync::tailscale;
+        let status = tailscale::status(&tailscale::socket(ctx.io.env)).ok().filter(|s| s.running());
+        let shown = gruntas_api::home::dir(ctx.io.env).ok().zip(user).and_then(|(home, user)| gruntas_harness::sync::machine_names::Named::kept(&home, &user, &k.chain, &me, status.as_ref()).shown(&me));
+        shown.or_else(|| k.chain.devices().iter().find(|d| d.id() == k.device).map(|d| d.name.clone())).map(|n| printable(&n))
     })
 }
 

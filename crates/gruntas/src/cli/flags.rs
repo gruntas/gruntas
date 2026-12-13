@@ -179,6 +179,12 @@ pub struct Flags {
     pub default: bool,
     #[cfg(feature = "harness")]
     pub remove: bool,
+    /// `machines rename`: back to the machine's default name, or the names
+    /// before the last change (the machine names spec, D11).
+    #[cfg(feature = "harness")]
+    pub clear: bool,
+    #[cfg(feature = "harness")]
+    pub undo: bool,
     #[cfg(feature = "harness")]
     pub sign_out_vendor: bool,
     /// `mcp add`: the server's `--env K=V` and `--header "Name: value"`, and
@@ -536,6 +542,10 @@ impl Flags {
                     "default" => &mut self.default,
                     #[cfg(feature = "harness")]
                     "remove" => &mut self.remove,
+                    #[cfg(feature = "harness")]
+                    "clear" => &mut self.clear,
+                    #[cfg(feature = "harness")]
+                    "undo" => &mut self.undo,
                     #[cfg(feature = "harness")]
                     "sign-out-vendor" => &mut self.sign_out_vendor,
                     #[cfg(feature = "harness")]

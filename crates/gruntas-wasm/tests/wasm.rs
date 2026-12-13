@@ -125,6 +125,15 @@ impl Api for Wasm {
     fn open_assistant(&mut self, user: &str, record: Option<(&[u8], u64)>, notebook: Option<(&[u8], u64)>) -> Result<Value, String> {
         self.0.open_assistant(user, record.map(|(b, _)| b.to_vec()), record.map_or(0, |(_, r)| r) as f64, notebook.map(|(b, _)| b.to_vec()), notebook.map_or(0, |(_, r)| r) as f64, common::NOW as f64).map(json).map_err(words)
     }
+    fn names_open(&mut self, user: &str, kept: Option<(&[u8], u64)>, record: Option<(&[u8], u64)>, tailscale: Value, now: i64) -> Result<Value, String> {
+        self.0.names_open(user, kept.map(|(b, _)| b.to_vec()), kept.map_or(0, |(_, r)| r) as f64, record.map(|(b, _)| b.to_vec()), record.map_or(0, |(_, r)| r) as f64, to_js(&tailscale), now as f64).map(json).map_err(words)
+    }
+    fn names_write(&mut self, user: &str, device: &str, change: Value, now: i64) -> Result<Value, String> {
+        self.0.names_write(user, device, to_js(&change), now as f64).map(json).map_err(words)
+    }
+    fn names_retry(&mut self, user: &str, now: i64) -> Result<Value, String> {
+        self.0.names_retry(user, now as f64).map(json).map_err(words)
+    }
     fn lock(&mut self) {
         self.0.lock()
     }
@@ -157,4 +166,6 @@ scenarios!(
     writes_the_assistant_record_with_attribution,
     opens_the_assistants_epoch_and_recommendations,
     puts_its_approval_key_into_the_persons_record,
+    mn05_a_browser_writes_and_refuses_as_the_shared_vectors_say,
+    mn05_the_record_is_held_to_its_pin_and_a_conflict_is_made_again_once,
 );

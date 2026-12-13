@@ -17,6 +17,7 @@ export const RING_CLASSES: [string, string][] = [
   ["brief", "The brief"],
   ["wrap", "The evening wrap"],
   ["plan_failed", "A plan's step failed"],
+  ["machine_name", "A machine was renamed"],
 ];
 
 /** The settings a phone may lower on a machine (D10, D11), narrowest value first. */

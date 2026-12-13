@@ -18,9 +18,9 @@
 // is typed fields, a registry request a method and a target the module checks
 // against its allowlist.
 
-import type { Announcement, Board, CommandPost, CommandRequest, HostAnswer, KeyWraps, ListEntry, SignedRequest, State } from "./gruntas_wasm";
+import type { Announcement, Board, CommandPost, CommandRequest, HostAnswer, KeyWraps, ListEntry, NamesChange, NamesOutcome, NamesView, SignedRequest, State } from "./gruntas_wasm";
 
-export type { Announcement, Board, CommandPost, CommandRequest, HostAnswer, KeyWraps, ListEntry, SignedRequest, State };
+export type { Announcement, Board, CommandPost, CommandRequest, HostAnswer, KeyWraps, ListEntry, NamesChange, NamesOutcome, NamesView, SignedRequest, State };
 
 /** Bumped when a shape below changes incompatibly. The connect message carries it, and the frame refuses another. */
 export const PROTOCOL_VERSION = 1;
@@ -93,7 +93,40 @@ export type Request = { id: string } & (
    */
   | { op: "pairingMessage"; step: "spake" | "reply"; message: Uint8Array }
   | { op: "pairingMessage"; step: "ended" }
+  /**
+   * The machine names record (the machine names spec, R-NAME-1, R-NAME-10),
+   * for Settings → Devices: `record` is what `GET
+   * /v1/users/:id/records/machine_names` (signed by `signRequest`) answered,
+   * null on its `404 no_record`. The key origin opens it against the pin of
+   * the last good one it kept, keeps it when it is good, and answers each
+   * machine on the device list as its names show it; a rolled-back, forked
+   * or unchained record is refused (`refused`) and the last good one shown.
+   * `tailscale` gives a machine's MagicDNS name by device id, where the
+   * dashboard knows it: its Tailscale default (D7).
+   */
+  | { op: "namesOpen"; userId: string; record: NamesRecord | null; tailscale?: Record<string, string> }
+  /**
+   * A change to the machine `device`'s names, made by the person in this
+   * browser (D10: never asked; D11: recorded as a browser's), on `record`
+   * as `namesOpen` takes it: `signed`, a PUT to send as it is, or `refused`
+   * in the CLI's code and words. On the PUT's `409 conflict`, GET the record
+   * again and send `namesConflict` (R-NAME-3).
+   */
+  | { op: "namesWrite"; userId: string; record: NamesRecord | null; tailscale?: Record<string, string>; device: string; change: NamesChange }
+  /**
+   * The registry answered the last `namesWrite`'s PUT `409 conflict`:
+   * `record` is the one GET answered since. The same change is made again,
+   * once, on it and checked again (`signed`, sent the same way); after a
+   * second conflict this answers `refused` with code `conflict`.
+   */
+  | { op: "namesConflict"; userId: string; record: NamesRecord | null; tailscale?: Record<string, string> }
 );
+
+/** A person record as the registry serves it: its sealed bytes (from the answer's hex) and its revision. */
+export interface NamesRecord {
+  sealed: Uint8Array;
+  revision: number;
+}
 
 export type Op = Request["op"];
 
@@ -126,6 +159,9 @@ export interface Results {
   cancelConfirmation: ConfirmationState;
   /** Nothing to report: what comes next arrives as a `pairing` event. */
   pairingMessage: null;
+  namesOpen: NamesView;
+  namesWrite: NamesOutcome;
+  namesConflict: NamesOutcome;
 }
 
 /** Every `Request` has a `Results` entry, and the reverse. */

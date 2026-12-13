@@ -78,6 +78,7 @@ export const TEMPLATES = {
   wrap: () => "Your evening wrap is ready",
   rule_answer: (n: number, m: string) => `${plural(n, "decision answered", "decisions answered")} by your rules · ${m}`,
   list_finished: (n: number, m: string) => `${plural(n, "list finished", "lists finished")} · ${m}`,
+  machine_name: (n: number, m: string) => `${plural(n, "machine renamed", "machines renamed")} · ${m}`,
   digest: (n: number) => `${plural(n, "thing needs", "things need")} you`,
 } as const;
 export type RingClass = keyof typeof TEMPLATES;

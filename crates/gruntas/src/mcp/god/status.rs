@@ -60,7 +60,7 @@ fn told_status(machines: &[Machine], only: Option<&[String]>, page: usize, now: 
     for p in &tree {
         let project = one_line(p["project"].as_str().unwrap_or_default());
         for m in p["machines"].as_array().into_iter().flatten() {
-            let machine = format!("  {}  {}{}", one_line(m["name"].as_str().unwrap_or_default()), m["health"].as_str().unwrap_or_default(), crate::cli::last_known_words(m));
+            let machine = format!("  {}  {}{}", one_line(&crate::cli::labelled(m["name"].as_str().unwrap_or_default(), m["handle"].as_str())), m["health"].as_str().unwrap_or_default(), crate::cli::last_known_words(m));
             for s in m["sessions"].as_array().into_iter().flatten() {
                 session_rows(s, 2, &mut |line| rows.push((project.clone(), machine.clone(), line)));
             }
@@ -296,7 +296,7 @@ mod tests {
 
     fn machine(name: &str, tasks: Vec<Task>) -> Machine {
         let board = Board { device: format!("{name}-device"), published_at: AT.into(), sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks, load_history: Vec::new() };
-        Machine { device: board.device.clone(), name: name.into(), health: Health::Serving, board, received_at: AT.parse().unwrap(), live: None, needs_update: false, reports: Vec::new(), changes: None }
+        Machine { device: board.device.clone(), name: name.into(), handle: Some(name.into()), health: Health::Serving, board, received_at: AT.parse().unwrap(), live: None, needs_update: false, reports: Vec::new(), changes: None }
     }
 
     /// R-GOD-2: one line per session under its project and machine, one

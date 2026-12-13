@@ -948,9 +948,10 @@ test("TC07: the tabs are gone: Confirm, Settings and Pairing are the three scree
       "Gruntas answers for me",
       "A list finishes",
       "Morning brief and evening wrap",
+      "A machine is renamed",
     ]);
     // The defaults: a rule's answer and a finished list ring silently off.
-    assert.deepEqual(await Promise.all([0, 1, 2, 3, 4, 5, 6].map((i) => page.isChecked(`#ring-${i}`))), [true, true, true, true, false, false, true]);
+    assert.deepEqual(await Promise.all([0, 1, 2, 3, 4, 5, 6, 7].map((i) => page.isChecked(`#ring-${i}`))), [true, true, true, true, false, false, true, true]);
     const studio = page.locator(`[data-machine="${info.host}"]`);
     await page.waitForFunction((id) => document.querySelector(`[data-machine="${id}"]`)?.dataset.level === "full", info.host, { timeout: 30000 });
     assert.match(await studio.innerText(), /studio\s+Everything/);

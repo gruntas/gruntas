@@ -116,6 +116,7 @@ test("each class renders its fixed template, with one Open button to the Mini Ap
     wrap: ["Your evening wrap is ready", "Your evening wrap is ready"],
     rule_answer: ["1 decision answered by your rules · primevise-arch", "3 decisions answered by your rules · primevise-arch"],
     list_finished: ["1 list finished · primevise-arch", "3 lists finished · primevise-arch"],
+    machine_name: ["1 machine renamed · primevise-arch", "3 machines renamed · primevise-arch"],
     digest: ["1 thing needs you", "3 things need you"],
   };
   assert.deepEqual(Object.keys(want).sort(), Object.keys(TEMPLATES).sort());

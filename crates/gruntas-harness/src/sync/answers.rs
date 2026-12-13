@@ -405,7 +405,9 @@ pub fn rule_in(h: &Holder<'_>, shared: &Shared, scoped: &[Arc<Shared>], now: jif
             for (holder, d, origin) in done {
                 // A grouping proposal a person said yes to is the daemon's to
                 // apply (projects D17), never the agent's.
-                if super::suggestions::apply_proposal(h.dir, &d, now) {
+                // So is a change to the machine names an agent asked for
+                // (the machine names spec, D10).
+                if super::suggestions::apply_proposal(h.dir, &d, now) || super::renames::answered(h.dir, h.sessions, &d, now) {
                     applied.push(d.id);
                     continue;
                 }

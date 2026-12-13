@@ -92,13 +92,19 @@ pub(crate) fn config_set(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     ctx.emit(&rendered)
 }
 
+/// The `rename` setting's key (the machine names spec, D10): the harness's
+/// `sync::renames::KEY`, which is Unix-only, as every setting here is
+/// read on every platform.
+#[cfg(feature = "harness")]
+const RENAME_KEY: &str = "rename";
+
 /// `config set defaultMode|rollover|steer|decide`: always the global config, as the
 /// terminal UI's settings wrote it.
 #[cfg(feature = "harness")]
 fn config_set_global(ctx: &mut Ctx, key: &str, value: Option<&str>) -> Result<(), Error> {
     use crate::settings;
     use gruntas_harness::protocol::Rollover;
-    if key == "steer" || key == "decide" {
+    if key == "steer" || key == "decide" || key == RENAME_KEY {
         return config_set_setting(ctx, key, value);
     }
     if key == "assistant" {
@@ -185,10 +191,11 @@ fn acknowledge_auto_rollover(ctx: &mut Ctx, path: &std::path::Path) -> Result<()
     .map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))
 }
 
-/// `config set steer` and `config set decide`: how far an agent's steering
-/// of other sessions reaches (D4, D6), and which agents may answer the
-/// decisions on this machine's lists (lists-and-decisions D9), with
-/// steer's values. Only a person writes either — a yes typed at a
+/// `config set steer`, `config set decide` and `config set rename`: how far
+/// an agent's steering of other sessions reaches (D4, D6), which agents may
+/// answer the decisions on this machine's lists (lists-and-decisions D9),
+/// and which agents may change the machines' names without asking (the
+/// machine names spec, D10), with steer's values. Only a person writes any — a yes typed at a
 /// terminal — so no agent can widen its own reach through gruntas: an
 /// agent's shell has no terminal to answer on, and refuses here.
 #[cfg(feature = "harness")]
@@ -206,6 +213,13 @@ fn config_set_setting(ctx: &mut Ctx, key: &str, value: Option<&str>) -> Result<(
             Setting::Any => "every agent answer every decision on this machine's lists",
         };
         ("which agents may answer the decisions on this machine's lists", lets)
+    } else if key == RENAME_KEY {
+        let lets = match setting {
+            Setting::Children => "an agent change your machines' names without asking you only from a session you started; any other asks you",
+            Setting::Attended => "an agent change your machines' names without asking you from a session you attend or started; an unattended one you did not start asks you",
+            Setting::Any => "every agent change your machines' names without asking you",
+        };
+        ("which agents may change your machines' names without asking you", lets)
     } else {
         let lets = match setting {
             Setting::Children => "an agent steer only the sessions it started",
@@ -531,7 +545,7 @@ pub(super) fn effective_global(ctx: &Ctx, key: &str) -> Result<(String, String),
         let source = if raw.get(key).is_some_and(|v| !v.is_null()) { "global" } else { "default" };
         return Ok((value, source.into()));
     }
-    if key == "steer" || key == "decide" {
+    if key == "steer" || key == "decide" || key == RENAME_KEY {
         // Global only: no repository or environment layer names it.
         return Ok(match raw.get(key).filter(|v| !v.is_null()) {
             None => (gruntas_harness::steer::Setting::default().name().into(), "default".into()),

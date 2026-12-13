@@ -913,6 +913,8 @@ fn sl06_ping_answers_for_a_machine_and_a_session_and_not_for_an_unknown_one() {
 
     let (code, _, err) = run(&p, b, &["ping", "nothing-by-this-name"]);
     assert_eq!(code, 2, "{err}");
+    // D8 (machine names, MN03): refused listing what the machines answer to.
+    assert!(err.contains("No machine answers to") && err.contains("It names no session either."), "{err}");
 }
 
 // ---- LD04 (lists and decisions): `gruntas decide` on a terminal ----

@@ -791,20 +791,24 @@ fn r_net_4_hosts_lists_your_machines_that_host_with_no_tailscale_tags() {
     let hosts = v["machines"].as_array().unwrap();
     assert_eq!(hosts.len(), 1, "A alone: {v}");
     let h = &hosts[0];
-    assert_eq!((h["name"].as_str(), h["hosting"].as_bool(), h["online"].as_bool(), h["direct"].as_bool(), h["thisMachine"].as_bool(), h["sessions"].as_u64()), (Some("a"), Some(true), Some(true), Some(true), Some(false), Some(1)), "{h}");
+    assert_eq!((h["name"].as_str(), h["hosting"].as_bool(), h["online"].as_bool(), h["direct"].as_bool(), h["thisMachine"].as_bool(), h["sessions"].as_u64()), (Some("a-box"), Some(true), Some(true), Some(true), Some(false), Some(1)), "{h}");
     assert_eq!(h["dnsName"], "a-box.tail1.ts.net");
+    // D7 (machine names, MN03): no chosen name, so it shows its Tailscale
+    // default, with its chain name beside it in --json.
+    assert_eq!((h["handle"].as_str(), h["chainName"].as_str(), h["tailscale"].as_str(), h["chosen"].as_bool()), (Some("a-box"), Some("a"), Some("a-box"), Some(false)), "{h}");
 
     let human = b.command(&["hosts", "--format", "human"]).output().unwrap();
     let human = String::from_utf8_lossy(&human.stdout);
     // A's daemon may have announced A by now: its lines follow, indented.
-    assert!(human.lines().next().is_some_and(|l| l.starts_with("a  online  ")), "{human}");
+    assert!(human.lines().next().is_some_and(|l| l.starts_with("a-box  online  ")), "{human}");
     assert!(human.lines().any(|l| l == "  hosting  reachable directly  1 session"), "{human}");
 
     b.env = b_plain;
     let out = b.command(&["hosts", "--json"]).output().unwrap();
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["tailscale"], false);
-    assert_eq!((v["machines"][0]["name"].as_str(), v["machines"][0]["direct"].as_bool()), (Some("a"), Some(false)), "{v}");
+    // Tailscale off here, A's node as `gruntas machines` kept it names it.
+    assert_eq!((v["machines"][0]["name"].as_str(), v["machines"][0]["direct"].as_bool()), (Some("a-box"), Some(false)), "{v}");
 }
 
 /// A tailscaled on a unix socket in `dir`, answering `status` for a node
@@ -1299,7 +1303,8 @@ fn r_host_4_an_offline_host_is_refused_and_nothing_is_sent() {
     let err = sync_new_refused(&w, &b, &["--host", "a", "--cwd", &a.repo.display().to_string(), "say hi"]);
     assert!(err.contains("a is offline (") && err.contains("): start gruntas there, or gruntas server install"), "{err}");
     let err = sync_new_refused(&w, &b, &["--host", "nobody", "--cwd", "/x", "say hi"]);
-    assert!(err.contains("no machine named 'nobody' — gruntas machines lists yours"), "{err}");
+    // D8 (machine names, MN03): refused listing what the machines answer to.
+    assert!(err.contains("No machine answers to") && err.contains("nobody") && err.contains("Name one of: a, b."), "{err}");
 }
 
 /// R-HOST-4: a directory A did not announce — its home, untrusted — is
@@ -1743,6 +1748,38 @@ fn alloc_03_gruntas_machines_lists_each_machine_and_hosts_is_its_alias() {
     assert_eq!(shape(&["hosts", "--json"]), shape(&["machines", "--json"]), "gruntas machines is gruntas machines");
     let human = String::from_utf8_lossy(&b.command(&["machines", "--format", "human"]).stdin(Stdio::null()).output().unwrap().stdout).into_owned();
     assert!(human.lines().any(|l| l.starts_with("a ") && l.contains("accepting")) && human.contains("ready"), "{human}");
+}
+
+/// MN04 (the machine names spec, R-NAME-7, D8, D11): B, a person at its
+/// terminal, renames A by its chain name, gives it an alias and undoes
+/// that, each saying the handle; an unknown machine gets D8's words; and
+/// gruntas_rename makes the same change, saying the handle too.
+#[test]
+fn mn04_gruntas_machines_rename_and_alias_say_the_handle() {
+    let w = World::new("rename");
+    let (_a, mut b, _serve) = allocating(&w);
+    b.env.push(("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL".into(), "1".into()));
+    let run = |args: &[&str]| {
+        let out = b.command(args).stdin(Stdio::null()).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).trim().to_string(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    assert_eq!(run(&["machines", "rename", "a", "Elvinas'", "Arch", "--format", "human"]), (true, r#"Renamed a to "Elvinas' Arch" (elvinas-arch)."#.into(), String::new()));
+    assert_eq!(run(&["machines", "alias", "add", "ELVINAS-ARCH", "Studio", "--format", "human"]).1, r#"Elvinas' Arch (elvinas-arch) now also answers to "studio"."#);
+    assert_eq!(run(&["machines", "rename", "--undo", "studio", "--format", "human"]).1, r#"Restored Elvinas' Arch to "Elvinas' Arch" (elvinas-arch)."#);
+    let (ok, _, err) = run(&["machines", "rename", "nowhere", "x"]);
+    assert!(!ok && err.contains(r#"No machine answers to \"nowhere\""#) && err.contains("elvinas-arch"), "{err}");
+    let (ok, out, err) = run(&["machines", "rename", "--clear", "elvinas-arch", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_default();
+    assert!(ok && v["data"]["handle"] == "a" && v["data"]["changed"] == true, "{out}{err}");
+    // D10: an agent's marker makes it an agent even where the person would
+    // be taken as at hand, and one with no session is refused, nothing
+    // changed.
+    let out = b.command(&["machines", "rename", "a", "Agent", "Box"]).env("CLAUDECODE", "1").stdin(Stdio::null()).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains("not_permitted") && err.contains("rename setting is attended"), "{err}");
+    let mut mcp = Mcp::start(&b);
+    let (said, err, data) = mcp.call("gruntas_rename", serde_json::json!({"machine": "a", "name": "Build Box"}));
+    assert!(!err && said == r#"Renamed a to "Build Box" (build-box)."# && data["handle"] == "build-box", "{said} {data}");
 }
 
 /// R-SRV-8, R-SRV-9: A serving on battery is announced not accepting,

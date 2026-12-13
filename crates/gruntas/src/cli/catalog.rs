@@ -241,7 +241,11 @@ const CONFIG_ABOUT: &str = concat!(
     "started, `any` every session. A person's own commands always pass. `config set\n",
     "decide children|attended|any` sets, with the same values, which agents may\n",
     "answer the decisions on this machine's lists, judged as a steer of the list's\n",
-    "holder. `config set assistant on|off` sets whether this machine takes the\n",
+    "holder. `config set rename children|attended|any` sets, with the same values,\n",
+    "which agents' changes to your machines' names go through without asking you:\n",
+    "`children` only a session you started, `attended` (the default) also one you\n",
+    "attend, `any` every agent; any other change becomes a decision you answer.\n",
+    "`config set assistant on|off` sets whether this machine takes the\n",
     "assistant's answers and plan steps. `config set permissions off|deny|allow`\n",
     "sets whether a Claude Code permission prompt here waits up to 9 minutes for\n",
     "your phone, which may deny it, or with allow also allow it once with a second\n",
@@ -255,11 +259,11 @@ const CONFIG_ABOUT: &str = concat!(
 #[cfg(not(feature = "harness"))]
 const CONFIG_ABOUT: &str = "Pins a repository, or the machine, to a workspace: `gruntas help workspaces`.\n`config get <key>` prints one key's effective value and its source.";
 #[cfg(feature = "harness")]
-const CONFIG_GET_KEYS: &str = "workspace, defaultMode, rollover, steer, decide, assistant, remote, permissions, autoUpgrade or autoUpgradeWindow";
+const CONFIG_GET_KEYS: &str = "workspace, defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, autoUpgrade or autoUpgradeWindow";
 #[cfg(not(feature = "harness"))]
 const CONFIG_GET_KEYS: &str = "workspace";
 #[cfg(feature = "harness")]
-const CONFIG_SET_KEYS: &str = "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide`, `assistant`, `remote`, `permissions`, `autoUpgrade` and `autoUpgradeWindow`, which always write the global config";
+const CONFIG_SET_KEYS: &str = "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide`, `rename`, `assistant`, `remote`, `permissions`, `autoUpgrade` and `autoUpgradeWindow`, which always write the global config";
 #[cfg(not(feature = "harness"))]
 const CONFIG_SET_KEYS: &str = "A configuration key, e.g. `workspace`";
 
@@ -311,6 +315,11 @@ Managing them:
                                      asks you to confirm the new one by name
                                      before anything is added
   gruntas machines remove NAME       take one off and rotate your key
+  gruntas machines rename M NAME     show it by a name of yours, and say the
+                                     handle it answers to; `--clear M` or
+                                     `--undo M` (once) instead of a name
+  gruntas machines alias add M A     another name it answers to; `remove`
+                                     takes one away
   gruntas machines recovery          whether you have a recovery kit; `new`,
                                      `check` or `discard-old` act on it
 
@@ -1083,6 +1092,15 @@ fn machines_subcommands() -> Vec<Command> {
         machines_accept(),
         Command { args: vec![arg("host", "Add the machine at this ssh host (an alias or user@host), over your ssh, with no code", false)], ..cmd("add", "gruntas machines add [<host>]", "Add a machine over ssh, or show a code that adds one") },
         Command { args: vec![arg("name", "The machine's name, as `gruntas machines` lists it", true)], ..cmd("remove", "gruntas machines remove NAME", "Take a machine off your list and rotate your key") },
+        Command {
+            args: vec![arg("machine", "The machine: its handle, an alias, its chain name or its Tailscale name", true), arg("name", "The name to show it by: free text, up to 64 characters", false)],
+            flags: vec![flag("clear", BOOL, "Drop its chosen name: it shows its Tailscale or chain name again"), flag("undo", BOOL, "Restore the names before the last change, once")],
+            ..cmd("rename", "gruntas machines rename <machine> <name> | --clear <machine> | --undo <machine>", "Show a machine by a name of yours, and say its handle")
+        },
+        Command {
+            args: vec![arg("op", "add or remove", true), arg("machine", "The machine: its handle, an alias, its chain name or its Tailscale name", true), arg("alias", "Another name it answers to, kept as a handle", true)],
+            ..cmd("alias", "gruntas machines alias add|remove <machine> <alias>", "Add or remove another name a machine answers to")
+        },
         Command { hidden: true, args: vec![arg("state", "on or off", true)], ..cmd("always-on", "gruntas machines always-on on|off", "The same as gruntas server install, or uninstall") },
         Command {
             subcommands: vec![
