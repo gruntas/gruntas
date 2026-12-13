@@ -1809,6 +1809,30 @@ fn r_srv_8_a_machine_on_battery_is_announced_so_and_takes_no_task() {
     assert!(said.contains("a is on battery — it takes work again on mains power") && !said.contains("accept on"), "{said}");
 }
 
+/// FL12, FL13: A announces what it can run, its OS among it, which B's
+/// `gruntas machines --json` and gruntas_machines list as its features; a
+/// need gruntas has no tag for is refused, listing the tags it has.
+#[test]
+fn fl12_machines_list_what_each_can_run() {
+    let w = World::new("features");
+    let (_a, b, _serve) = allocating(&w);
+    let os = match std::env::consts::OS {
+        "macos" => "macos",
+        "windows" => "windows",
+        _ => "linux",
+    };
+    let has_os = |m: &serde_json::Value| m["features"].as_array().is_some_and(|f| f.iter().any(|t| t == os));
+    let row = machines_row(&b, "a", has_os);
+    assert!(has_os(&row), "{row}");
+    let mut mcp = Mcp::start(&b);
+    let (said, err, machines) = mcp.call("gruntas_machines", serde_json::json!({}));
+    assert!(!err, "{said}");
+    let listed = machines["machines"].as_array().and_then(|l| l.iter().find(|r| r["name"] == "a")).cloned().unwrap_or_default();
+    assert!(has_os(&listed), "{machines}");
+    let (said, err, _) = mcp.call("gruntas_delegate", serde_json::json!({"task": DELEGATED, "needs": ["tpu"]}));
+    assert!(err && said.contains("gruntas knows no tpu: needs takes macos, linux, windows, arm64, amd64, xcode, cuda, gpu, docker, browser, android"), "{said}");
+}
+
 /// Slice 08 (R-ALLOC-11, D18): from gruntas-mcp on B, a task pinned to A is
 /// delegated, collected while it runs, and collected again once done, its
 /// file (the fake's `@touch`, empty) landed in B's working tree.
@@ -1916,8 +1940,9 @@ fn alloc_10_with_this_machine_busy_gruntas_mcp_runs_the_task_on_the_other() {
 }
 
 /// Slice 10 (R-ALLOC-9): A stops announcing mid-task, its daemon gone; B's
-/// collect fails within OFFLINE_AFTER and a margin, naming A and where the
-/// work is.
+/// collect fails within OFFLINE_AFTER, the grace a lost machine has to come
+/// back (FL11) and a margin, naming A and where the work is. Pinned to A, it
+/// is never run again elsewhere.
 #[test]
 fn alloc_10_a_target_that_drops_mid_task_fails_naming_it() {
     let w = World::new("dropped");
@@ -1942,7 +1967,7 @@ fn alloc_10_a_target_that_drops_mid_task_fails_naming_it() {
     let dropped = Instant::now();
     let (said, err, _) = mcp.call("gruntas_collect", serde_json::json!({"task_id": id}));
     assert!(err && said.contains("a went offline mid-task; its work is in a worktree there."), "{said}");
-    assert!(dropped.elapsed() < Duration::from_secs(120), "within the offline limit and a margin: {:?}", dropped.elapsed());
+    assert!(dropped.elapsed() < Duration::from_secs(240), "within the offline limit, the grace and a margin: {:?}", dropped.elapsed());
 }
 
 /// A machine with no sync for `gruntas server`'s own commands: its command

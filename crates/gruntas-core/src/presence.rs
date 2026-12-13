@@ -49,7 +49,7 @@ pub const PAD: usize = 1024;
 /// What a host says about itself. Every field past the first release's is
 /// `#[serde(default)]`, and unknown fields are ignored, so a newer host's
 /// record still opens on an older device.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Announcement {
     /// This device's id, in hex (`DeviceId`'s display form).
@@ -125,6 +125,36 @@ pub struct Announcement {
     /// off; one this device cannot read reads as none.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub auto_upgrade: Option<AutoUpgrade>,
+    /// It is about to sleep (FL10): its last word before the OS suspends
+    /// it, cleared by its first announcement awake. Placement passes it by,
+    /// and a supervisor following a child on it takes the child as lost at
+    /// once. False from a host older than it, and from one awake; a reader
+    /// older than it ignores it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asleep: bool,
+    /// What it can run, as short tags (FL12): its OS and processor
+    /// (`linux`, `arm64`) and the tools it has (`xcode`, `cuda`, `gpu`,
+    /// `docker`, `browser`, `android`), so a task names what it needs and
+    /// never a machine (FL13). Empty from a host older than it; a reader
+    /// older than it ignores it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
+    /// A person used it in the last few minutes (FL14): its capacity
+    /// already holds back their reserve, and placement prefers a machine
+    /// nobody is at. False from a host older than it; a reader older than
+    /// it ignores it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub attended: bool,
+    /// The memory a task can book here now (FL17): what is available less
+    /// what the heavy commands and tasks running here are learned to need
+    /// (`sizes`), never below zero. None from a host older than it.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub bookable_memory: Option<u64>,
+    /// What a task of each of its repositories is learned to need here
+    /// (FL16, FL17), by normalised origin. Empty from a host older than it,
+    /// and for a repository it has run none of.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub task_sizes: std::collections::BTreeMap<String, u64>,
 }
 
 /// A machine's auto-upgrade as it announces it (`Announcement::auto_upgrade`).
@@ -309,9 +339,9 @@ impl Announcement {
     /// The copy a shared machine seals to its teammates (the clusters
     /// spec, R-CLU-10, R-CLU-18): what placement needs and no more — its
     /// shareable instances alone, its repositories' origins without their
-    /// directories, its capacity, whether it accepts, and its offer with the
-    /// people list's time and no spend. None for a machine that offers
-    /// teammates nothing.
+    /// directories, its capacity, whether it accepts or is asleep (FL10),
+    /// and its offer with the people list's time and no spend. None for a
+    /// machine that offers teammates nothing.
     pub fn for_teammates(&self, people_list_at: u64) -> Option<Announcement> {
         let t = self.teammates.as_ref()?;
         let offer = Teammates { owner: t.owner.clone(), clusters: t.clusters.clone(), shareable: t.shareable.clone(), slots: t.slots, spend: Vec::new(), people_list_at };
@@ -334,6 +364,11 @@ impl Announcement {
             capabilities: Vec::new(),
             teammates: Some(offer),
             auto_upgrade: None,
+            asleep: self.asleep,
+            features: self.features.clone(),
+            attended: self.attended,
+            bookable_memory: self.bookable_memory,
+            task_sizes: self.task_sizes.clone(),
         })
     }
 

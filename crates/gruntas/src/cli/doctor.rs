@@ -82,6 +82,13 @@ fn all_checks(ctx: &Ctx, report: &Map<String, Value>, signed_in: bool, verified:
     let (mut ours, machine) = health::local(ctx, signed_in, &lookup, accounts_ready);
     let plan = verified.as_ref().and_then(|v| v.as_ref().ok()).map(|k| k.plan.as_str());
     ours.extend([health::trusted(&health::trust_here(ctx)), health::recovery_kit(&machine), health::plan(plan, &machine)]);
+    // FL15: why heavy commands run uncapped, where they do (the build that
+    // runs them).
+    #[cfg(feature = "harness")]
+    {
+        let max = super::prompt::load_instances().ok().and_then(|c| c.builds.max_memory).as_deref().and_then(gruntas_harness::memcap::parse);
+        ours.push(health::memory_cap(gruntas_harness::memcap::unavailable(), gruntas_harness::children::memory_bytes().map(|total| gruntas_harness::memcap::cap(total, max))));
+    }
     let mut out: Vec<Value> = ours.iter().map(Check::json).collect();
     // The older checks, which carry a `hint` for the fix.
     let mut older = ["providers", "store", "pricing", "rollover", "sandbox"].into_iter().filter_map(|k| report.get(k)).map(|c| {

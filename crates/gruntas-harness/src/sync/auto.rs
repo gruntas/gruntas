@@ -484,6 +484,14 @@ impl Handle {
     pub fn crash_presence(&self) {
         self.presence.crash();
     }
+
+    /// The machine is about to sleep (`asleep`), or woke (FL10): announced
+    /// now, saying so, as the sleep watcher does, waiting up to `most`;
+    /// whether it went out. For a test of what another device sees then.
+    #[doc(hidden)]
+    pub fn sleeping(&self, asleep: bool, most: Duration) -> bool {
+        self.presence.sleeping(asleep, most)
+    }
 }
 
 impl Drop for Handle {

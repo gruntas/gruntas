@@ -863,6 +863,7 @@ mod delegation {
         task: String,
         host: String,
         model: String,
+        needs: Vec<String>,
     }
 
     #[derive(Deserialize, Default)]
@@ -890,11 +891,17 @@ mod delegation {
             "" => None,
             h => Some(HostPin::parse(h).map_err(|e| fail("bad_arguments", format!("invalid host: {e}")))?),
         };
+        // What it needs of its machine (FL13): a tag gruntas does not know
+        // is refused with those it does.
+        let needs: Vec<String> = a.needs.iter().map(|n| n.trim().to_ascii_lowercase()).filter(|n| !n.is_empty()).collect();
+        if let Some(why) = gruntas_harness::features::unknown(&needs) {
+            return Err(fail("bad_arguments", format!("invalid needs: {why}")));
+        }
         let placer = crate::cli::placer().ok_or_else(no_sync)?;
         let cwd = std::env::current_dir().map_err(|e| fail("no_working_directory", format!("the working directory is not readable: {e}")))?;
         let model = gruntas_client::host_command::ModelChoice { instance: None, model: Some(a.model.trim().to_string()).filter(|m| !m.is_empty()) };
         let description: String = a.task.trim().lines().next().unwrap_or_default().chars().take(80).collect();
-        let spec = gruntas_harness::sync::placement::TaskSpec { description, prompt: a.task, cwd, host, model, budget: Default::default(), permission_mode: None, store: None, sending_session: std::env::var("GRUNTAS_SESSION").ok().filter(|s| gruntas_harness::log::valid_id(s)), strict: false };
+        let spec = gruntas_harness::sync::placement::TaskSpec { description, prompt: a.task, cwd, host, model, budget: Default::default(), permission_mode: None, store: None, sending_session: std::env::var("GRUNTAS_SESSION").ok().filter(|s| gruntas_harness::log::valid_id(s)), strict: false, needs };
         let h = placer.start(spec, gruntas_harness::sync::placement::Here::Worktree);
         {
             let mut started = DELEGATED.lock().unwrap_or_else(|e| e.into_inner());
@@ -946,7 +953,7 @@ mod delegation {
             "" => {
                 let placer = crate::cli::placer().ok_or_else(none_running)?;
                 let started = DELEGATED.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                let unfinished = |id: &str| handle(id).is_ok_and(|h| matches!(placer.wait(&h, Duration::ZERO), Ok(Progress::Placing | Progress::Running { .. })));
+                let unfinished = |id: &str| handle(id).is_ok_and(|h| matches!(placer.wait(&h, Duration::ZERO), Ok(Progress::Placing | Progress::Waiting { .. } | Progress::Running { .. })));
                 (newest_unfinished(&started, unfinished).ok_or_else(none_running)?, true)
             }
             id => (id.to_string(), false),
@@ -962,6 +969,7 @@ mod delegation {
             let age = minutes(since.unwrap_or(begun).elapsed());
             let message = match p {
                 Progress::Running { machine, .. } => format!("running on {}, {age}", machine.chars().filter(|c| !c.is_control()).collect::<String>()),
+                Progress::Waiting { why } => format!("waiting for room: {}, {age}", why.chars().filter(|c| !c.is_control()).collect::<String>()),
                 _ => format!("being placed, {age}"),
             };
             say(waited.as_millis() as f64 / 1000.0, most.as_secs(), message);
@@ -997,9 +1005,13 @@ mod delegation {
                 if let Some(peak) = o.peak_memory_bytes {
                     data["peak_memory_bytes"] = json!(peak);
                 }
+                if let Some(rerun) = &o.rerun {
+                    data["rerun"] = json!(rerun);
+                }
                 Ok((text, data))
             }
             Progress::Running { machine, why, .. } => Ok((format!("Task {} is still running on {machine} ({why}). Call gruntas_collect again to keep waiting.{notice}", h.id), json!({ "status": "running", "task_id": h.id, "machine": machine, "owner": whose }))),
+            Progress::Waiting { why } => Ok((format!("Task {} is waiting for room: {why}. It is placed as soon as a machine has room, and runs here anyway after {} of waiting. Call gruntas_collect again to keep waiting.{notice}", h.id, minutes(placement::MAX_WAIT)), json!({ "status": "waiting", "task_id": h.id, "waiting_for": why }))),
             Progress::Placing | Progress::Here { .. } => Ok((format!("Task {} is still running: it is still being placed. Call gruntas_collect again to keep waiting.{notice}", h.id), json!({ "status": "running", "task_id": h.id }))),
         };
         answer.map(|(text, data)| if data["status"] == "done" { (text, data) } else { (lead + &text, data) })
@@ -1563,16 +1575,17 @@ fn delegation_schemas() -> Vec<Value> {
     vec![
         json!({
             "name": "gruntas_delegate",
-            "description": "Hand a self-contained task to a gruntas agent that runs on whichever of your machines has room, and return a task_id at once. Use it instead of your own subagent tool when the task should run on whichever of your machines has room, for example when this machine is busy with builds or tests; for a quick task that can run here, use your own subagent tool. The task runs on this machine unless it is busy or another of your machines has clearly more room, otherwise on another of your machines that has a clone of this repository and a ready account, starting from this working tree's exact state: your uncommitted changes and unpushed commits included. The other agent has none of this conversation, so the task must say everything it needs. It runs one turn and cannot ask questions: what it would have asked is refused. Call gruntas_collect with the task_id to wait for it. Its changes are applied to this working tree when it finishes, or kept in a worktree that the result names when they conflict, so do not edit the files it was asked to change while it runs; gruntas_collect reports what landed. Tasks live in this gruntas-mcp process: restarting the MCP server forgets them (the child keeps running on its machine, and its work stays in that machine's worktree). gruntas_machines says what each machine has room for.",
+            "description": "Hand a self-contained task to a gruntas agent that runs on whichever of your machines has room, and return a task_id at once. Use it instead of your own subagent tool when the task should run on whichever of your machines has room, for example when this machine is busy with builds or tests; for a quick task that can run here, use your own subagent tool. The task runs on this machine unless it is busy or another of your machines has clearly more room, otherwise on another of your machines that has a clone of this repository and a ready account, starting from this working tree's exact state: your uncommitted changes and unpushed commits included. The other agent has none of this conversation, so the task must say everything it needs. It runs one turn and cannot ask questions: what it would have asked is refused. Call gruntas_collect with the task_id to wait for it. Its changes are applied to this working tree when it finishes, or kept in a worktree that the result names when they conflict, so do not edit the files it was asked to change while it runs; gruntas_collect reports what landed. Tasks live in this gruntas-mcp process: restarting the MCP server forgets them (the child keeps running on its machine, and its work stays in that machine's worktree). gruntas_machines says what each machine has room for, and what it can run. Name what the task needs of its machine in needs, not which machine in host: [\"xcode\"] to run the iOS tests, [\"cuda\"] to train on the GPU.",
             "inputSchema": { "type": "object", "required": ["task"], "properties": {
                 "task": { "type": "string", "description": "What the agent should do, in full." },
                 "host": { "type": "string", "description": "Run it on this machine, named by its handle, an alias or its chain name (as gruntas_machines lists them), or `any` for any other machine than a busy one, or `any:macos`, `any:linux` or `any:windows` for one of that kind, or `cluster:<name>` (`cluster:<workspace>/<name>`) for a machine of that cluster, a teammate's shared one included. Without it gruntas picks: this machine unless it is busy or another has clearly more room, then teammates' shared machines in this repository's workspace when all yours are busy." },
-                "model": { "type": "string", "description": "The model or account to run it on: `<instance>/<model>`, an account such as `claude:work`, or a model id. Without it gruntas picks one that is ready." }
+                "model": { "type": "string", "description": "The model or account to run it on: `<instance>/<model>`, an account such as `claude:work`, or a model id. Without it gruntas picks one that is ready." },
+                "needs": { "type": "array", "items": { "type": "string" }, "description": "What the task needs of its machine, each one of macos, linux, windows, arm64, amd64, xcode, cuda, gpu, docker, browser, android: only a machine announcing all of them takes it, and it combines with host (any:macos with [\"xcode\"]). A need none of your machines has is refused at once, naming any with it that is offline; one whose machines are busy waits for them." }
             }, "additionalProperties": false }
         }),
         json!({
             "name": "gruntas_collect",
-            "description": "Wait for a task started with gruntas_delegate. Returns its summary once it has finished, after one line of where it ran, how long it took, the tokens it spent on which account and, where its machine reports it, its peak memory (the same as structured fields), with the changes applied to this working tree (or kept in a named worktree on a conflict), the approvals a task on another machine was denied, its token usage and the machine it ran on. If it has not finished when the wait is over, it says the task is still running, and you call gruntas_collect again with the same task_id. A task still being placed reads as still running too. A task that failed says why and on which machine. It waits 540 s unless told otherwise and 1500 s at most, under the 1800 s Claude Code gives a tool call, so pass less in wait_seconds if your client gives less; a request with a progressToken is sent progress about every 30 s meanwhile. Without a task_id it waits for the newest task you delegated that has not finished, and names it.",
+            "description": "Wait for a task started with gruntas_delegate. Returns its summary once it has finished, after one line of where it ran, how long it took, the tokens it spent on which account and, where its machine reports it, its peak memory (the same as structured fields), with the changes applied to this working tree (or kept in a named worktree on a conflict), the approvals a task on another machine was denied, its token usage and the machine it ran on. If it has not finished when the wait is over, it says the task is still running, and you call gruntas_collect again with the same task_id. A task still being placed reads as still running too; one that no machine has room for yet says it is waiting and why (status waiting), and is placed as soon as one has, or runs here after 10 minutes of waiting. A task that failed says why and on which machine. It waits 540 s unless told otherwise and 1500 s at most, under the 1800 s Claude Code gives a tool call, so pass less in wait_seconds if your client gives less; a request with a progressToken is sent progress about every 30 s meanwhile. Without a task_id it waits for the newest task you delegated that has not finished, and names it.",
             "inputSchema": { "type": "object", "properties": {
                 "task_id": { "type": "string", "description": "The task_id gruntas_delegate returned. Without it, the newest task you delegated that has not finished." },
                 "wait_seconds": { "type": "integer", "minimum": 0, "maximum": 1500, "description": "How long to wait for it, at most (default 540, the most 1500: under the 1800 s Claude Code gives a tool call). Pass less if your client gives a tool call less time. 0 only asks where it is." }
@@ -1594,7 +1607,7 @@ fn delegation_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "gruntas_machines",
-            "description": "List your machines, and teammates' machines shared with you, as `gruntas machines --json` does: each one's name and handle — a machine is named by its handle, an alias or its chain name, which it also lists (aliases, chainName), with its Tailscale default (tailscale) — its owner (you, or the teammate), the clusters it is in, its teammate slots in use and total, whether it is usable for this repository and the reason when not, whether it is online, its capacity (cores, load, free memory, build and agent slots), the repositories it has, whether it accepts work and why not (notAcceptingReason: accept_off, or on_battery until it is on mains power again), whether it is ready for this repository or what would make it ready, and its auto-upgrade (autoUpgrade: on, asap, off, paused or blocked with the reason, or unsupported with the reason; the release staged and restartDueMs, when the restart onto it is due; null from a machine on a gruntas older than auto-upgrade).",
+            "description": "List your machines, and teammates' machines shared with you, as `gruntas machines --json` does: each one's name and handle — a machine is named by its handle, an alias or its chain name, which it also lists (aliases, chainName), with its Tailscale default (tailscale) — its owner (you, or the teammate), the clusters it is in, its teammate slots in use and total, whether it is usable for this repository and the reason when not, whether it is online, its capacity (cores, load, free memory, build and agent slots), the repositories it has, whether it accepts work and why not (notAcceptingReason: accept_off, or on_battery until it is on mains power again), whether it is asleep (asleep), what it can run (features: its OS and processor, and xcode, cuda, gpu, docker, browser or android where it has them), whether it is ready for this repository or what would make it ready, and its auto-upgrade (autoUpgrade: on, asap, off, paused or blocked with the reason, or unsupported with the reason; the release staged and restartDueMs, when the restart onto it is due; null from a machine on a gruntas older than auto-upgrade).",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         }),
     ]

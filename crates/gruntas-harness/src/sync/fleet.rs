@@ -172,6 +172,11 @@ impl Fleet for Registry {
 
     fn here(&self, model: &ModelRef) -> super::placement::Candidate {
         let (name, os) = self.named();
+        let attended = crate::keyboard::attended_now();
+        // Less the person's reserve while they are at it (FL14).
+        let capacity = Some(announce::capacity(&self.builds, &self.agents)).map(|c| if attended { crate::keyboard::reserved(c) } else { c });
+        // What a task can book here now (FL17), as the daemon announces it.
+        let bookable_memory = self.home.as_deref().map(|h| crate::sizes::booked(h, &crate::daemon::registry::alive)).zip(capacity).map(|(booked, c)| c.free_memory.saturating_sub(booked));
         let instance = AnnouncedInstance { name: model.instance.clone(), kind: String::new(), ready: true, state: "ready".into(), fix: None, models: vec![model.model.clone()], limit: None };
         let announcement = Announcement {
             device: self.me(),
@@ -182,7 +187,7 @@ impl Fleet for Registry {
             instances: vec![instance],
             directories: Vec::new(),
             sessions: Vec::new(),
-            capacity: Some(announce::capacity(&self.builds, &self.agents)),
+            capacity,
             repositories: Vec::new(),
             accepting: true,
             not_accepting_reason: None,
@@ -191,6 +196,12 @@ impl Fleet for Registry {
             assistant_record: 0,
             teammates: None,
             auto_upgrade: None,
+            // What this machine can run (FL12), found as the daemon finds
+            // it, for a task's needs (FL13).
+            features: crate::features::here(),
+            attended,
+            bookable_memory,
+            ..Default::default()
         };
         super::placement::Candidate { announcement, online: true, here: true, placed_recently: 0, teammate: None }
     }
@@ -376,6 +387,17 @@ impl Fleet for Registry {
         let presences = self.announcer.api.list_presences().ok()?;
         let p = presences.into_iter().find(|p| p.device.eq_ignore_ascii_case(device))?;
         crate::http::rfc3339_ms(&p.updated_at)
+    }
+
+    fn task_memory(&self, origin: &str) -> Option<u64> {
+        crate::sizes::size(self.home.as_deref()?, &crate::sizes::task_kind(origin))
+    }
+
+    fn asleep(&self, device: &str) -> bool {
+        let a = &self.announcer;
+        let Ok(presences) = a.api.list_presences() else { return false };
+        let Some(p) = presences.into_iter().find(|p| p.device.eq_ignore_ascii_case(device)) else { return false };
+        DeviceId::parse(&p.device).and_then(|from| presence::open(&p.sealed, &from, &a.keys, &a.chain).ok()).is_some_and(|a| a.asleep)
     }
 
     fn read_result(&self, child: &str, transport: &str, key: &str) -> Result<Bundle, String> {

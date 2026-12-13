@@ -60,6 +60,9 @@ const _: () = assert!(TTL >= 2 * EVERY.as_secs(), "a refresh may be missed witho
 /// how long after (the god agent's D8): a conversation with the god agent
 /// asks again within seconds, and is answered at the next refresh.
 pub const RESPONSIVE_EVERY: Duration = Duration::from_secs(2);
+/// How long a machine says it is asleep (FL10) with no word that it woke:
+/// a sleep that never came, or a wake not heard.
+pub const ASLEEP_FOR: Duration = Duration::from_secs(2 * 60);
 pub const RESPONSIVE_FOR: Duration = Duration::from_secs(120);
 
 /// Whether the refresh is quick now: until `RESPONSIVE_FOR` after the last
@@ -154,6 +157,10 @@ pub struct Options {
     /// announcement, and the machine's upgrade events into the changes
     /// log. None announces none, which every reader shows as nothing.
     pub upgrade: Option<super::upgrades::Source>,
+    /// Whether this machine keeps itself awake while it runs another
+    /// machine's task, and announces itself asleep before it sleeps
+    /// (FL10, `awake`): the daemon's own; a test's leaves the OS alone.
+    pub awake: bool,
 }
 
 /// The host's default permission mode for a directory.
@@ -448,6 +455,9 @@ enum End {
     Clean,
     /// A test's crash: it ends with the announcement left to lapse.
     Crash,
+    /// Not an end: the machine is about to sleep (`true`) or woke (FL10).
+    /// Announced now, and told whether it was.
+    Sleep(bool, Sender<bool>),
 }
 
 /// The publisher's place in the supervisor: whether its thread runs, and
@@ -512,6 +522,17 @@ impl Publisher {
             // The assistant, on the machine it designates (the assistant's
             // D2): its own thread, ending with this publisher.
             super::chat::spawn(c2.clone(), run.stopping.clone());
+            // Asleep said before the machine sleeps (FL10), on the daemon's.
+            if c2.announce.as_ref().is_some_and(|o| o.awake) {
+                let said = me.clone();
+                let sleep = crate::awake::Sleep {
+                    say: Box::new(move |asleep| {
+                        said.sleeping(asleep, crate::awake::SAY_ASLEEP);
+                    }),
+                    delay: Box::new(|| crate::awake::spawn(&crate::awake::delay(std::process::id())).map(|p| Box::new(p) as Box<dyn Send>)),
+                };
+                crate::awake::watch(sleep, run.stopping.clone());
+            }
             super::designated::spawn(c2, run.stopping.clone());
         }
     }
@@ -544,6 +565,21 @@ impl Publisher {
     /// Ends it, taking the announcement down, without waiting.
     pub(crate) fn drop_clean(&self) {
         self.end(End::Clean);
+    }
+
+    /// The machine is about to sleep (`asleep`), or woke (FL10): announced
+    /// now, saying so, waiting up to `most` for it to be sent. Whether it
+    /// was.
+    pub fn sleeping(&self, asleep: bool, most: Duration) -> bool {
+        let (said, heard) = std::sync::mpsc::channel();
+        {
+            let run = self.lock();
+            let Some(tx) = run.stop.as_ref() else { return false };
+            if tx.send(End::Sleep(asleep, said)).is_err() {
+                return false;
+            }
+        }
+        heard.recv_timeout(most).unwrap_or(false)
     }
 }
 
@@ -590,6 +626,13 @@ struct Ticks {
     announced: Option<Arc<std::sync::atomic::AtomicI64>>,
     /// The announcement is up: the feed's thread polls while it is.
     live: Arc<std::sync::atomic::AtomicBool>,
+    /// Since when the machine says it is about to sleep (FL10), by the wall
+    /// clock, which runs on through a sleep: none awake.
+    asleep: Option<std::time::SystemTime>,
+    /// What this machine can run (FL12), found on a thread of its own at
+    /// start and every `features::EVERY`, so a slow probe never holds up an
+    /// announcement.
+    features: Arc<Mutex<Vec<String>>>,
 }
 
 impl Ticks {
@@ -610,7 +653,8 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     // The commands sent this machine, taken over the registry's feed as
     // they are sent (D20); its own thread, ending with this one.
     super::feed::spawn(c.clone(), stopping.clone(), live.clone(), commands.clone());
-    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), shareable: Vec::new(), pools: None, spend: Vec::new(), copies: TeamCopies::default(), paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), live };
+    let found = features(&stopping);
+    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), shareable: Vec::new(), pools: None, spend: Vec::new(), copies: TeamCopies::default(), paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), live, asleep: None, features: found };
     let mut last: Option<Announcer> = None;
     // The status board (R-STA-5) is checked every `boards::POLL` between
     // refreshes, and owed with each.
@@ -636,12 +680,17 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     // `FRESH_EVERY`.
     let mut joins = super::joins::Watcher::new(c.gruntas_home.clone(), Box::new(super::introduce::desktop));
     let mut refresh_at = Instant::now();
+    // Owed whether the announcement a coming sleep asked for went out (FL10).
+    let mut owed: Option<Sender<bool>> = None;
     loop {
         if Instant::now() >= refresh_at {
             let refreshes = t.refreshes;
             match tick(c, o, &rt, &mut t, &mut last, commands) {
                 Next::After(d) => refresh_at = Instant::now() + d,
                 Next::Over(revoked) => return revoked,
+            }
+            if let Some(said) = owed.take() {
+                let _ = said.send(t.refreshes != refreshes);
             }
             if t.refreshes != refreshes {
                 board.due.refreshed();
@@ -668,6 +717,11 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
         let told = if t.stopping() { stop.recv().map_err(|_| RecvTimeoutError::Disconnected) } else { stop.recv_timeout(wait) };
         match told {
             Err(RecvTimeoutError::Timeout) => {}
+            Ok(End::Sleep(asleep, said)) => {
+                t.asleep = asleep.then(std::time::SystemTime::now);
+                refresh_at = Instant::now();
+                owed = Some(said);
+            }
             Ok(End::Crash) => return false,
             Ok(End::Clean) | Err(RecvTimeoutError::Disconnected) => {
                 take_down(&mut t, &last);
@@ -675,6 +729,24 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
             }
         }
     }
+}
+
+/// What this machine can run (FL12): found now on a thread of its own, and
+/// again every `features::EVERY` until `stopping`.
+fn features(stopping: &Arc<std::sync::atomic::AtomicBool>) -> Arc<Mutex<Vec<String>>> {
+    let found: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (into, stop) = (found.clone(), stopping.clone());
+    let _ = std::thread::Builder::new().name("gruntas-features".into()).spawn(move || {
+        while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+            let tags = crate::features::detect(&crate::features::System);
+            *into.lock().unwrap_or_else(|e| e.into_inner()) = tags;
+            let until = Instant::now() + crate::features::EVERY;
+            while Instant::now() < until && !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+    });
+    found
 }
 
 /// One refresh: the policy and the setup read, the record gathered, sealed
@@ -730,12 +802,29 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         return Next::After(o.every.min(DAEMON_WAIT));
     };
     let directories = offered(c, o, &policy);
-    let mut record = Announcement { device: a.device.to_string(), name: me.name.clone(), os: me.os.clone(), version: c.version.clone(), online_since_ms: o.online_since_ms, instances: t.instances.clone(), directories, sessions, capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer_of(&c.sessions)), form: form(), not_accepting_reason: None, assistant_record: gruntas_client::assistant::attributed::FORMAT, capabilities: vec![presence::STATE.into()], teammates: None, auto_upgrade: None };
+    let mut record = Announcement { device: a.device.to_string(), name: me.name.clone(), os: me.os.clone(), version: c.version.clone(), online_since_ms: o.online_since_ms, instances: t.instances.clone(), directories, sessions, capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer_of(&c.sessions)), form: form(), not_accepting_reason: None, assistant_record: gruntas_client::assistant::attributed::FORMAT, capabilities: vec![presence::STATE.into()], teammates: None, auto_upgrade: None, ..Default::default() };
     let (builds, agents) = t.pools.get_or_insert_with(|| pools_of(&Registry::default()));
     let capacity = capacity(builds, agents);
     let (in_use, total) = processor_load(&capacity);
     t.load.record(jiff::Timestamp::now(), in_use, total);
+    // A person at the keyboard keeps their reserve (FL14): offered less.
+    let attended = crate::keyboard::attended(c.socket.parent());
+    let capacity = if attended { crate::keyboard::reserved(capacity) } else { capacity };
     fill(&mut record, &policy, capacity, (o.on_battery)());
+    record.attended = attended;
+    // What a task can book here, and what one of each repository needs
+    // (FL16, FL17).
+    if let Some(home) = c.gruntas_home.as_deref() {
+        let booked = crate::sizes::booked(home, &crate::daemon::registry::alive);
+        record.bookable_memory = record.capacity.map(|c| c.free_memory.saturating_sub(booked));
+        let sizes = crate::sizes::sizes(home);
+        record.task_sizes = record.repositories.iter().filter_map(|r| sizes.get(&crate::sizes::task_kind(&r.origin)).map(|s| (r.origin.clone(), *s))).collect();
+    }
+    // About to sleep (FL10): said until it says it woke, or for `ASLEEP_FOR`
+    // at most, should that word be missed.
+    t.asleep = t.asleep.filter(|since| since.elapsed().is_ok_and(|d| d < ASLEEP_FOR));
+    record.asleep = t.asleep.is_some();
+    record.features = t.features.lock().unwrap_or_else(|e| e.into_inner()).clone();
     record.auto_upgrade = o.upgrade.as_ref().map(super::upgrades::Source::read);
     record.teammates = c.gruntas_home.as_deref().and_then(|home| teammates_offer(home, &a.chain.root(), &record, &t.shareable));
     if let Some(shared) = record.teammates.as_mut() {
@@ -1199,7 +1288,7 @@ mod tests {
     }
 
     fn record() -> Announcement {
-        Announcement { device: "d".into(), name: "n".into(), os: "linux".into(), version: "1\n".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None, auto_upgrade: None }
+        Announcement { device: "d".into(), name: "n".into(), os: "linux".into(), version: "1\n".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None, auto_upgrade: None, ..Default::default() }
     }
 
     fn instance(name: &str, models: usize) -> AnnouncedInstance {

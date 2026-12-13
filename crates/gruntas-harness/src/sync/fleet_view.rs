@@ -173,6 +173,7 @@ mod tests {
             assistant_record: 0,
             teammates: None,
             auto_upgrade: None,
+            ..Default::default()
         }
     }
 

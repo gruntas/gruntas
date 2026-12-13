@@ -19,6 +19,84 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- **gruntas learns how much memory each kind of build and task needs, and
+  books it.** Every heavy command gruntas runs, and every task another
+  machine hands this one, records its peak memory, cores, duration and exit
+  status per kind (the repository and `cargo test`, `npm run build`…). The
+  history is local and kept in gruntas's home. A kind's learned size is its
+  recent peak plus a quarter, rounded up to 512 MB and at least 1 GB, from
+  passing runs and memory-cap stops only. A heavy command now starts only
+  when that much memory (2 GB for a kind with no history) is available
+  beside the usual headroom. Each machine announces the memory a task can
+  still book, and placement books a task at its repository's learned size,
+  not a flat 2 GB, preferring the machine it fits. `gruntas machines
+  --json` shows this machine's learned sizes (`learnedSizes`) and every
+  machine's `bookableMemory`.
+
+- **A machine leaves room for the person at its keyboard.** While someone
+  has used a machine in the last 5 minutes (its OS's idle time, or a
+  session they attend that moved lately), the heavy commands gruntas runs
+  there start at the lowest CPU and IO priority. Its announcement also
+  holds back 2 cores and 4 GB (1 core on a machine with 4 or fewer), and
+  says `attended`, so delegated work goes to a machine nobody is using
+  first. `gruntas machines` shows `attended`. There is nothing to set up.
+- **A runaway build can no longer take the agent with it, on Linux.** Where
+  your systemd user manager has the memory controller (the default on
+  Arch, Fedora and Ubuntu with cgroup v2), a heavy command gruntas runs
+  goes in a transient user scope capped at 75% of memory (or
+  `builds.maxMemory`, e.g. `24G`), with no swap. It is stopped as a whole
+  at the cap, saying `was stopped at its 24G memory cap`, instead of the
+  kernel's OOM killer picking the agent session. No root is needed.
+  Elsewhere commands run as before, and `gruntas doctor` says why.
+
+- **Each machine says what it can run, and a delegated task asks for what
+  it needs.** A machine announces short tags for its OS and processor and
+  the tools it has (`macos`, `linux`, `windows`, `arm64`, `amd64`,
+  `xcode`, `cuda`, `gpu`, `docker`, `browser`, `android`). It finds them at
+  start and hourly, each probe in under 2 seconds. `gruntas machines`
+  shows them as `can run`, and `--json` and `gruntas_machines` as
+  `features`. `gruntas_delegate` takes `needs` — `["xcode"]` to run the iOS
+  tests, `["cuda"]` to train on the GPU — and only a machine with all of
+  them takes the task, combined with `host` where one is given. A need none
+  of your machines has is refused at once, naming any machine with it that
+  is offline; an unknown tag is refused with the list of tags. A need whose
+  machines are busy waits for them.
+
+- **A machine running a task from another of yours stays awake, and says
+  so before it sleeps.** While a delegated task runs, gruntas holds the
+  OS's idle-sleep inhibitor (an `idle` one on Linux, so you can still
+  suspend on purpose; `caffeinate -i` on macOS), and lets it go when the
+  task ends. On Linux, a machine about to sleep announces it first, so the
+  machine waiting on its task learns at once instead of after a minute of
+  silence. `gruntas machines` shows such a machine as `asleep`, and a task
+  is never placed on it.
+- **A delegated task whose machine is lost runs again once, elsewhere.**
+  A machine that goes to sleep, drops off the network or restarts its
+  daemon before the task's result no longer fails the task as if the work
+  were wrong. It has two minutes to come back and keep the task. After
+  that, the same task runs again from the same starting point on another
+  machine (once), and the result says so: `reran on build-box after
+  mac-mini was lost (asleep)`. A task whose own work failed is never
+  rerun. A machine that loses two tasks in a row is skipped for 10
+  minutes. A task pinned to a machine by name or to a cluster fails as
+  before.
+
+### Changed
+
+- **A delegated task waits for a machine with room instead of piling onto
+  a busy one.** When every machine is busy, this one included, a task from
+  `gruntas_delegate`, the subagent tool or `--on any` now waits and is
+  placed on the first machine whose announcement shows room, usually
+  within seconds. `gruntas_collect` says it is waiting and why — `mac-mini
+  is busy (load 9.8 on 10 cores), build-box has no free agent slot` — with
+  status `waiting`. A machine that refuses sends the task back to waiting,
+  not onto this machine. A small task is never held up behind one no
+  machine can take yet. After 10 minutes of waiting the task runs here
+  anyway, and says so. A task pinned to a machine by name, or to a
+  cluster, is placed as before.
+
 ## [2026.12.20] - 2026-12-13
 
 **Call a machine whatever you like, everywhere.** `gruntas machines rename`

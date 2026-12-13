@@ -10,7 +10,7 @@
 use super::Ctx;
 use gruntas_api::{fail, Error};
 use gruntas_harness::protocol::{BudgetLimits, PermissionMode};
-use gruntas_harness::sync::placement::{lines, told, Failure, Here, HostPin, Progress, TaskSpec};
+use gruntas_harness::sync::placement::{lines, stream_line, told, Failure, Here, HostPin, Progress, TaskSpec};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -75,9 +75,24 @@ pub(super) fn run(ctx: &mut Ctx, prompt: &str, budget: Option<BudgetLimits>, mod
     let changes = uncommitted(&cwd);
     let model = gruntas_client::host_command::ModelChoice { instance: None, model: Some(ctx.f.model.trim().to_string()).filter(|m| !m.is_empty()) };
     let description: String = prompt.trim().lines().next().unwrap_or_default().chars().take(80).collect();
-    let spec = TaskSpec { description, prompt: prompt.to_string(), cwd, host: Some(pin), model, budget: budget.unwrap_or_default(), permission_mode: mode, store: None, sending_session: None, strict: ctx.f.strict };
+    let spec = TaskSpec { description, prompt: prompt.to_string(), cwd, host: Some(pin), model, budget: budget.unwrap_or_default(), permission_mode: mode, store: None, sending_session: None, strict: ctx.f.strict, needs: Vec::new() };
     let h = placer.start(spec, Here::Worktree);
-    let machine = match placer.placed(&h, PLACING).map_err(failed)? {
+    // Waiting for room (FL09): said once for each reason, until it is
+    // placed or runs here anyway.
+    let mut said = String::new();
+    let placed = loop {
+        match placer.placed(&h, PLACING).map_err(failed)? {
+            Progress::Waiting { why } => {
+                let line = stream_line(&Progress::Waiting { why }).unwrap_or_default();
+                if line != said {
+                    let _ = writeln!(ctx.io.stderr, "{}", super::sync::printable(&line));
+                    said = line;
+                }
+            }
+            p => break p,
+        }
+    };
+    let machine = match placed {
         Progress::Running { machine, child, why } if !child.is_empty() => {
             let whose = placer.whose(&h);
             let whose = whose.as_ref().map(|(o, c)| (o.as_str(), c.as_str()));
@@ -100,7 +115,7 @@ pub(super) fn run(ctx: &mut Ctx, prompt: &str, budget: Option<BudgetLimits>, mod
             let _ = writeln!(ctx.io.stdout, "{}", told(&o));
             return Ok(());
         }
-        Progress::Placing => return Err(fail("no_answer", "no machine took the task in time — try again, or pin a machine: gruntas machines")),
+        Progress::Placing | Progress::Waiting { .. } => return Err(fail("no_answer", "no machine took the task in time — try again, or pin a machine: gruntas machines")),
     };
     if ctx.f.detach && machine.is_some() {
         return Ok(());

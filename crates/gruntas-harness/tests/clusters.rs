@@ -470,7 +470,7 @@ mod cl03 {
     }
 
     fn announcement(teammates: Option<presence::Teammates>) -> Announcement {
-        Announcement { device: "d".into(), name: "desk".into(), os: "linux".into(), version: "dev".into(), online_since_ms: 0, instances: vec![ready("work-api")], directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: true, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates, auto_upgrade: None }
+        Announcement { device: "d".into(), name: "desk".into(), os: "linux".into(), version: "dev".into(), online_since_ms: 0, instances: vec![ready("work-api")], directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: true, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates, auto_upgrade: None, ..Default::default() }
     }
 
     #[test]
@@ -1216,7 +1216,7 @@ mod cl04 {
         assert_eq!(to.iter().map(|d| d.id()).collect::<Vec<_>>(), vec![w.dana.d.device.id()], "sealed to Dana's laptop alone");
         let capacity = Capacity { cores: 8, load_1m: 0.5, free_memory: 16 << 30, memory_pressure: None, build_slots: Slots { in_use: 0, total: 4 }, agent_slots: Slots { in_use: 0, total: 4 } };
         let offer = Teammates { owner: hex(&w.maya.chain.root()), clusters, shareable: vec!["work-api".into()], slots: Slots { in_use: 0, total: 2 }, spend: Vec::new(), people_list_at: now };
-        let copy = Announcement { device: w.maya.d.device.id().to_string(), name: "desk".into(), os: "linux".into(), version: "dev".into(), online_since_ms: 0, instances: vec![instance("work-api", "claude")], directories: Vec::new(), sessions: Vec::new(), capacity: Some(capacity), repositories: vec![AnnouncedRepository { directory: String::new(), origin: "github.com/acme/app".into() }], accepting: true, not_accepting_reason: None, steer: None, form: None, capabilities: Vec::new(), assistant_record: 0, teammates: Some(offer), auto_upgrade: None };
+        let copy = Announcement { device: w.maya.d.device.id().to_string(), name: "desk".into(), os: "linux".into(), version: "dev".into(), online_since_ms: 0, instances: vec![instance("work-api", "claude")], directories: Vec::new(), sessions: Vec::new(), capacity: Some(capacity), repositories: vec![AnnouncedRepository { directory: String::new(), origin: "github.com/acme/app".into() }], accepting: true, not_accepting_reason: None, steer: None, form: None, capabilities: Vec::new(), assistant_record: 0, teammates: Some(offer), auto_upgrade: None, ..Default::default() };
         team::publish(&w.maya.d.api, &w.ws, &copy, &w.maya.d.device.id(), &w.maya.d.signing, &to, 60).unwrap();
 
         // Dana's fleet, as her daemon builds it, with her home's keys and
@@ -1229,7 +1229,7 @@ mod cl04 {
         assert_eq!(machines.iter().map(|m| (m.announcement.name.as_str(), m.teammate.as_ref().map(|t| t.user.as_str()))).collect::<Vec<_>>(), vec![("desk", Some(w.maya.user.as_str()))]);
         let model = ModelRef { instance: "anthropic".into(), model: MODEL.into() };
         let pin = HostPin::parse("cluster:default").unwrap();
-        let ask = Ask { origin: "github.com/acme/app", clone_url: "https://github.com/acme/app.git", model: &model, host: Some(&pin) };
+        let ask = Ask { origin: "github.com/acme/app", clone_url: "https://github.com/acme/app.git", model: &model, host: Some(&pin), needs: &[], task_memory: None };
         let choice = choose_with(&machines, &ask, &t).unwrap();
         let Some(Pick::There(i)) = choice.picks.first() else { panic!("{choice:?}") };
         assert_eq!(machines[*i].announcement.name, "desk");
@@ -1292,7 +1292,7 @@ mod cl05 {
     fn announcement(name: &str, instance: &str) -> Announcement {
         let capacity = Capacity { cores: 8, load_1m: 1.0, free_memory: 16 << 30, memory_pressure: None, build_slots: Slots { in_use: 0, total: 4 }, agent_slots: Slots { in_use: 0, total: 8 } };
         let i = AnnouncedInstance { name: instance.into(), kind: "anthropic".into(), ready: true, state: "ready".into(), fix: None, models: vec!["claude-sonnet-5-5".into()], limit: None };
-        Announcement { device: format!("{name}-id"), name: name.into(), os: "linux".into(), version: "dev".into(), online_since_ms: 0, instances: vec![i], directories: Vec::new(), sessions: Vec::new(), capacity: Some(capacity), repositories: vec![AnnouncedRepository { directory: String::new(), origin: ORIGIN.into() }], accepting: true, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None, auto_upgrade: None }
+        Announcement { device: format!("{name}-id"), name: name.into(), os: "linux".into(), version: "dev".into(), online_since_ms: 0, instances: vec![i], directories: Vec::new(), sessions: Vec::new(), capacity: Some(capacity), repositories: vec![AnnouncedRepository { directory: String::new(), origin: ORIGIN.into() }], accepting: true, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None, auto_upgrade: None, ..Default::default() }
     }
 
     /// One of the person's own machines; `here` is this one.
@@ -1320,7 +1320,7 @@ mod cl05 {
 
     fn pick(c: &[Candidate], host: Option<&HostPin>, t: &Team) -> Result<Choice, String> {
         let m = model();
-        choose_with(c, &Ask { origin: ORIGIN, clone_url: URL, model: &m, host }, t)
+        choose_with(c, &Ask { origin: ORIGIN, clone_url: URL, model: &m, host, needs: &[], task_memory: None }, t)
     }
 
     fn first(c: &[Candidate], choice: &Choice) -> String {
@@ -1476,7 +1476,7 @@ mod cl05 {
         let mut old = base();
         old.announcement.teammates = None;
         let m = model();
-        let ask = Ask { origin: ORIGIN, clone_url: URL, model: &m, host: None };
+        let ask = Ask { origin: ORIGIN, clone_url: URL, model: &m, host: None, needs: &[], task_memory: None };
         assert_eq!(teammate_ruled_out(&old, &ask, &t, false).as_deref(), Some("rig runs a gruntas older than clusters — Maya can update it: gruntas upgrade"));
         assert_eq!(pick(&[busy_here(), old], None, &t).unwrap().picks, vec![Pick::Here]);
         assert_eq!(lines::no_account("rig", "Maya", "default", Some("claude-sonnet-5-5")), "rig has no account teammates can use for claude-sonnet-5-5 — Maya can add one: gruntas cluster join default --account <api-key account>");
@@ -1840,7 +1840,7 @@ mod cl07 {
     /// A machine's own announcement: a clone of the origin, the API-key
     /// account and the subscription login, accepting, `builds` in use.
     fn announcement(device: &DeviceKey, name: &str, builds: u32) -> Announcement {
-        Announcement { device: device.id().to_string(), name: name.into(), os: "linux".into(), version: "dev".into(), online_since_ms: 0, instances: vec![instance("work-api", "claude"), instance("claude:personal", "claude")], directories: Vec::new(), sessions: Vec::new(), capacity: Some(capacity(builds)), repositories: vec![AnnouncedRepository { directory: "/src/app".into(), origin: ORIGIN.into() }], accepting: true, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None, auto_upgrade: None }
+        Announcement { device: device.id().to_string(), name: name.into(), os: "linux".into(), version: "dev".into(), online_since_ms: 0, instances: vec![instance("work-api", "claude"), instance("claude:personal", "claude")], directories: Vec::new(), sessions: Vec::new(), capacity: Some(capacity(builds)), repositories: vec![AnnouncedRepository { directory: "/src/app".into(), origin: ORIGIN.into() }], accepting: true, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None, auto_upgrade: None, ..Default::default() }
     }
 
     /// The desk as admission reads it at `now`.
@@ -1942,11 +1942,11 @@ mod cl07 {
                 t.workspace = Some(self.ws.clone());
                 all.extend(theirs);
                 let m = model();
-                let choice = choose_with(&all, &Ask { origin: ORIGIN, clone_url: URL, model: &m, host: pin }, &t);
+                let choice = choose_with(&all, &Ask { origin: ORIGIN, clone_url: URL, model: &m, host: pin, needs: &[], task_memory: None }, &t);
                 return (f, all, choice);
             }
             let m = model();
-            let choice = choose_with(&all, &Ask { origin: ORIGIN, clone_url: URL, model: &m, host: pin }, &Default::default());
+            let choice = choose_with(&all, &Ask { origin: ORIGIN, clone_url: URL, model: &m, host: pin, needs: &[], task_memory: None }, &Default::default());
             (f, all, choice)
         }
 
