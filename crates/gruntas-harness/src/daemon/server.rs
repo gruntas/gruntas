@@ -484,6 +484,11 @@ fn bind(path: &Path) -> Result<UnixListener, String> {
 /// answers what `run` needs to start the service once the daemon is down,
 /// and the ending how it ended, for auto-upgrade's restart step.
 pub async fn serve(opts: Options, factory: Factory) -> Result<(Option<Handover>, super::upgrade::Ending), String> {
+    // SIGTERM and SIGINT are caught before the socket is bound: one sent
+    // the moment the daemon answers (a service manager stopping it, say)
+    // is a stop, with its deliberate-exit mark, never a death.
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).map_err(|e| e.to_string())?;
+    let mut int = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).map_err(|e| e.to_string())?;
     let listener = bind(&opts.socket)?;
     let ours = inode(&opts.socket);
     crate::sync::commands::release_restart_hold();
@@ -606,8 +611,6 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<(Option<Handover>,
             }
         })
     };
-    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).map_err(|e| e.to_string())?;
-    let mut int = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).map_err(|e| e.to_string())?;
     let mut signalled = false;
     let mut idled = false;
     loop {
