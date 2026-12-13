@@ -170,7 +170,9 @@ pub fn answer_with(dir: &Path, sessions: &Path, user: &str, device: &str, reques
     Ok(done.map(|(d, holder)| {
         // A grouping proposal a person said yes to is the daemon's to apply
         // (projects D17), never the agent's: it comes back closed.
-        if super::suggestions::apply_proposal(dir, &d, now) {
+        // So is a change to the machine names an agent asked for (the
+        // machine names spec, D10).
+        if super::suggestions::apply_proposal(dir, &d, now) || super::renames::answered(dir, sessions, &d, now) {
             return Store::read(dir, now).ok().and_then(|s| s.decision(&d.id).cloned()).unwrap_or(d);
         }
         if let Some(holder) = holder {
@@ -236,6 +238,11 @@ pub(crate) fn permitted(s: &Store, d: &Decision, origin: &Origin, ancestry: &[St
     // A grouping proposal (projects D17): a person's alone.
     if d.group.is_some() && (origin.kind != OriginKind::Person || origin.role.is_some()) {
         return Err(refuse("only a person answers a proposal to group repos into one project".into()));
+    }
+    // An agent's change to the machines' names (machine names D10): a
+    // person's alone.
+    if d.kind.as_deref() == Some(super::renames::KIND) && (origin.kind != OriginKind::Person || origin.role.is_some()) {
+        return Err(refuse("only a person allows an agent's change to your machines' names".into()));
     }
     if origin.kind == OriginKind::Agent {
         // An agent that names no session could be the one that asked.

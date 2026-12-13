@@ -745,7 +745,7 @@ stdout:
           "args": [
             {
               "name": "key",
-              "summary": "workspace, defaultMode, rollover, steer, decide, assistant, remote, permissions, autoUpgrade or autoUpgradeWindow",
+              "summary": "workspace, defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, autoUpgrade or autoUpgradeWindow",
               "required": true
             }
           ],
@@ -758,7 +758,7 @@ stdout:
           "args": [
             {
               "name": "key",
-              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide`, `assistant`, `remote`, `permissions`, `autoUpgrade` and `autoUpgradeWindow`, which always write the global config",
+              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide`, `rename`, `assistant`, `remote`, `permissions`, `autoUpgrade` and `autoUpgradeWindow`, which always write the global config",
               "required": true
             },
             {
@@ -1738,6 +1738,61 @@ stdout:
             {
               "name": "name",
               "summary": "The machine's name, as `gruntas machines` lists it",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "rename",
+          "usage": "gruntas machines rename <machine> <name> | --clear <machine> | --undo <machine>",
+          "summary": "Show a machine by a name of yours, and say its handle",
+          "args": [
+            {
+              "name": "machine",
+              "summary": "The machine: its handle, an alias, its chain name or its Tailscale name",
+              "required": true
+            },
+            {
+              "name": "name",
+              "summary": "The name to show it by: free text, up to 64 characters",
+              "required": false
+            }
+          ],
+          "flags": [
+            {
+              "name": "clear",
+              "type": "bool",
+              "default": "false",
+              "usage": "Drop its chosen name: it shows its Tailscale or chain name again"
+            },
+            {
+              "name": "undo",
+              "type": "bool",
+              "default": "false",
+              "usage": "Restore the names before the last change, once"
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "alias",
+          "usage": "gruntas machines alias add|remove <machine> <alias>",
+          "summary": "Add or remove another name a machine answers to",
+          "args": [
+            {
+              "name": "op",
+              "summary": "add or remove",
+              "required": true
+            },
+            {
+              "name": "machine",
+              "summary": "The machine: its handle, an alias, its chain name or its Tailscale name",
+              "required": true
+            },
+            {
+              "name": "alias",
+              "summary": "Another name it answers to, kept as a handle",
               "required": true
             }
           ],
@@ -4072,7 +4127,7 @@ tty:
           "args": [
             {
               "name": "key",
-              "summary": "workspace, defaultMode, rollover, steer, decide, assistant, remote, permissions, autoUpgrade or autoUpgradeWindow",
+              "summary": "workspace, defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, autoUpgrade or autoUpgradeWindow",
               "required": true
             }
           ],
@@ -4085,7 +4140,7 @@ tty:
           "args": [
             {
               "name": "key",
-              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide`, `assistant`, `remote`, `permissions`, `autoUpgrade` and `autoUpgradeWindow`, which always write the global config",
+              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide`, `rename`, `assistant`, `remote`, `permissions`, `autoUpgrade` and `autoUpgradeWindow`, which always write the global config",
               "required": true
             },
             {
@@ -5065,6 +5120,61 @@ tty:
             {
               "name": "name",
               "summary": "The machine's name, as `gruntas machines` lists it",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "rename",
+          "usage": "gruntas machines rename <machine> <name> | --clear <machine> | --undo <machine>",
+          "summary": "Show a machine by a name of yours, and say its handle",
+          "args": [
+            {
+              "name": "machine",
+              "summary": "The machine: its handle, an alias, its chain name or its Tailscale name",
+              "required": true
+            },
+            {
+              "name": "name",
+              "summary": "The name to show it by: free text, up to 64 characters",
+              "required": false
+            }
+          ],
+          "flags": [
+            {
+              "name": "clear",
+              "type": "bool",
+              "default": "false",
+              "usage": "Drop its chosen name: it shows its Tailscale or chain name again"
+            },
+            {
+              "name": "undo",
+              "type": "bool",
+              "default": "false",
+              "usage": "Restore the names before the last change, once"
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "alias",
+          "usage": "gruntas machines alias add|remove <machine> <alias>",
+          "summary": "Add or remove another name a machine answers to",
+          "args": [
+            {
+              "name": "op",
+              "summary": "add or remove",
+              "required": true
+            },
+            {
+              "name": "machine",
+              "summary": "The machine: its handle, an alias, its chain name or its Tailscale name",
+              "required": true
+            },
+            {
+              "name": "alias",
+              "summary": "Another name it answers to, kept as a handle",
               "required": true
             }
           ],

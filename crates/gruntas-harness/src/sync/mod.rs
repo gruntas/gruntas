@@ -42,6 +42,7 @@ pub mod project_views;
 pub mod projects;
 pub mod records;
 pub mod remote;
+pub mod renames;
 pub mod rings;
 pub mod rules;
 pub mod shared_lists;

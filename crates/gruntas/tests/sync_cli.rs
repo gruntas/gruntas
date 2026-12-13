@@ -1750,6 +1750,38 @@ fn alloc_03_gruntas_machines_lists_each_machine_and_hosts_is_its_alias() {
     assert!(human.lines().any(|l| l.starts_with("a ") && l.contains("accepting")) && human.contains("ready"), "{human}");
 }
 
+/// MN04 (the machine names spec, R-NAME-7, D8, D11): B, a person at its
+/// terminal, renames A by its chain name, gives it an alias and undoes
+/// that, each saying the handle; an unknown machine gets D8's words; and
+/// gruntas_rename makes the same change, saying the handle too.
+#[test]
+fn mn04_gruntas_machines_rename_and_alias_say_the_handle() {
+    let w = World::new("rename");
+    let (_a, mut b, _serve) = allocating(&w);
+    b.env.push(("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL".into(), "1".into()));
+    let run = |args: &[&str]| {
+        let out = b.command(args).stdin(Stdio::null()).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).trim().to_string(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    assert_eq!(run(&["machines", "rename", "a", "Elvinas'", "Arch", "--format", "human"]), (true, r#"Renamed a to "Elvinas' Arch" (elvinas-arch)."#.into(), String::new()));
+    assert_eq!(run(&["machines", "alias", "add", "ELVINAS-ARCH", "Studio", "--format", "human"]).1, r#"Elvinas' Arch (elvinas-arch) now also answers to "studio"."#);
+    assert_eq!(run(&["machines", "rename", "--undo", "studio", "--format", "human"]).1, r#"Restored Elvinas' Arch to "Elvinas' Arch" (elvinas-arch)."#);
+    let (ok, _, err) = run(&["machines", "rename", "nowhere", "x"]);
+    assert!(!ok && err.contains(r#"No machine answers to \"nowhere\""#) && err.contains("elvinas-arch"), "{err}");
+    let (ok, out, err) = run(&["machines", "rename", "--clear", "elvinas-arch", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_default();
+    assert!(ok && v["data"]["handle"] == "a" && v["data"]["changed"] == true, "{out}{err}");
+    // D10: an agent's marker makes it an agent even where the person would
+    // be taken as at hand, and one with no session is refused, nothing
+    // changed.
+    let out = b.command(&["machines", "rename", "a", "Agent", "Box"]).env("CLAUDECODE", "1").stdin(Stdio::null()).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains("not_permitted") && err.contains("rename setting is attended"), "{err}");
+    let mut mcp = Mcp::start(&b);
+    let (said, err, data) = mcp.call("gruntas_rename", serde_json::json!({"machine": "a", "name": "Build Box"}));
+    assert!(!err && said == r#"Renamed a to "Build Box" (build-box)."# && data["handle"] == "build-box", "{said} {data}");
+}
+
 /// R-SRV-8, R-SRV-9: A serving on battery is announced not accepting,
 /// `on_battery`; B's `gruntas machines`, its `--json` and gruntas_machines
 /// say so and that it takes work again on mains power, never `accept on`,

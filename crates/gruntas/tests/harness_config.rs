@@ -320,6 +320,32 @@ fn ld04_config_set_decide_asks_on_a_terminal_and_refuses_off_one() {
     assert!(!out.status.success() && said(&out).contains("everyone"), "{}", said(&out));
 }
 
+/// MN04 (the machine names spec, D10, R-NAME-8): `config get rename` is
+/// attended by default; `config set rename` refuses off a terminal, writing
+/// nothing, and on one says what the value lets an agent do and asks, a yes
+/// writing the global config and keeping `steer` and `decide` apart.
+#[test]
+fn mn04_config_set_rename_asks_on_a_terminal_and_refuses_off_one() {
+    let b = Sandbox::new("rename");
+    assert_eq!(b.get("rename"), ("attended".into(), "default".into()));
+    let out = b.gruntas(&["config", "set", "rename", "any"]);
+    assert!(!out.status.success() && said(&out).contains("terminal"), "{}", said(&out));
+    assert!(!b.gruntas(&["config", "unset", "rename"]).status.success(), "it is set, never removed");
+    assert!(!b.global().exists(), "nothing was written");
+
+    let mut t = pty::Pty::spawn(b.command(&["config", "set", "rename", "children"]), 120, 40);
+    assert!(t.wait_for("Set rename to children? [y/N]", Duration::from_secs(20)).is_some(), "{:?}", t.text());
+    assert!(t.text().contains("change your machines' names without asking you only from a session you started"), "it says what the value allows: {:?}", t.text());
+    t.write(b"y\r");
+    assert!(t.wait(Duration::from_secs(20)).is_some_and(|s| s.success()), "{:?}", t.text());
+    assert_eq!(b.read_global(), json!({"rename": "children"}));
+    assert_eq!(b.get("rename"), ("children".into(), "global".into()));
+    assert_eq!((b.get("steer").0, b.get("decide").0), ("attended".into(), "attended".into()));
+    std::fs::write(b.global(), json!({"rename": "everyone"}).to_string()).unwrap();
+    let out = b.gruntas(&["config", "get", "rename"]);
+    assert!(!out.status.success() && said(&out).contains("everyone"), "{}", said(&out));
+}
+
 /// TG02 (Telegram spec, D10, D11, R-TG-8): `config get remote` is steer by
 /// default; `config set remote` and `gruntas remote` refuse off a terminal,
 /// writing nothing, and on one say what the level lets a browser send and

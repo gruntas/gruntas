@@ -45,10 +45,13 @@ pub enum Class {
     Wrap,
     /// A step of an approved plan failed (the designated machine).
     PlanFailed,
+    /// A machine's name or aliases changed: who changed them, before and
+    /// after (the machine names spec, D11).
+    MachineName,
 }
 
 impl Class {
-    pub const ALL: [Class; 10] = [Class::Decision, Class::RuleAnswer, Class::ListFinished, Class::ListFailed, Class::HolderGone, Class::Stalled, Class::Permission, Class::Brief, Class::Wrap, Class::PlanFailed];
+    pub const ALL: [Class; 11] = [Class::Decision, Class::RuleAnswer, Class::ListFinished, Class::ListFailed, Class::HolderGone, Class::Stalled, Class::Permission, Class::Brief, Class::Wrap, Class::PlanFailed, Class::MachineName];
 
     /// Its name on the wire.
     pub fn as_str(self) -> &'static str {
@@ -63,6 +66,7 @@ impl Class {
             Class::Brief => "brief",
             Class::Wrap => "wrap",
             Class::PlanFailed => "plan_failed",
+            Class::MachineName => "machine_name",
         }
     }
 }
@@ -91,6 +95,9 @@ pub enum Item {
     RuleProposal { proposal: String },
     /// One of the person's rules, by its id, to delete with Face ID (D4).
     Rule { rule: String },
+    /// One of the person's machines, by its device id, whose names changed
+    /// (the machine names spec, D11).
+    Machine { device: String },
 }
 
 /// What a `ring` host command asks: the nonce a ring carried.

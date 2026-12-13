@@ -212,6 +212,12 @@ impl Shared {
         &self.person
     }
 
+    /// The device's keys and client this handle reads and writes with: the
+    /// machine names record's writer too (`renames::answered`).
+    pub fn keys(&self) -> &Keys {
+        &self.k
+    }
+
     /// The verified device list this handle reads under.
     pub fn chain(&self) -> &Chain {
         &self.k.chain
