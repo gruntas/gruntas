@@ -122,7 +122,7 @@ fn launch_from(ctx: &mut Ctx, words: &[String]) -> Result<i32, Error> {
     // Checked as every command's is, and named by its resolved path (D4).
     let home = gruntas_api::home::dir(ctx.io.env)?;
     let plugin_dir = launch::plugin_dir(ctx.io.env).ok_or_else(|| fail("no_home", "there is no home directory to keep the gruntas plugin in — set HOME"))?;
-    let gruntas = std::env::current_exe().map_err(|e| fail("no_binary", format!("this gruntas's own path cannot be read, which the worktree hooks run: {e}")))?;
+    let gruntas = gruntas_harness::daemon::own_exe().map_err(|e| fail("no_binary", format!("this gruntas's own path cannot be read, which the worktree hooks run: {e}")))?;
     let mode = match asked.unattended {
         Some(task) => Mode::Unattended { task },
         None if asked.passthrough => Mode::Passthrough,
@@ -405,7 +405,7 @@ pub(super) fn continue_in(ctx: &mut Ctx, step: &gruntas_harness::ladder::Step, f
     let prompt = gruntas_harness::crossover::prompt(&task, transcript.as_deref());
     let home = gruntas_api::home::dir(ctx.io.env)?;
     let plugin_dir = launch::plugin_dir(ctx.io.env).ok_or_else(|| fail("no_home", "there is no home directory to keep the gruntas plugin in — set HOME"))?;
-    let gruntas = std::env::current_exe().map_err(|e| fail("no_binary", format!("this gruntas's own path cannot be read, which the worktree hooks run: {e}")))?;
+    let gruntas = gruntas_harness::daemon::own_exe().map_err(|e| fail("no_binary", format!("this gruntas's own path cannot be read, which the worktree hooks run: {e}")))?;
     if harness == Harness::Claude
         && let Err(e) = install_plugin(&plugin_dir, &gruntas)
     {
@@ -1031,7 +1031,10 @@ fn plugin_hint(ctx: &mut Ctx, instance: &Resolved) -> Result<(), Error> {
         Some(d) => format!("CODEX_HOME={} ", gruntas_harness::worktree::manage::quote(d)),
         None => String::new(),
     };
-    ctx.warn(&format!("the gruntas plugin is not installed in {}, and Codex loads a plugin only once it is — install it once with `{on}codex plugin marketplace add gruntas/gruntas && {on}codex plugin add gruntas@gruntas`", instance.name));
+    // From this release's copy where gruntas keeps one (R-AUP-16).
+    let codex = &super::plugins::HARNESSES[1];
+    let install = super::plugins::add_by_hand(ctx, codex, &on);
+    ctx.warn(&format!("the gruntas plugin is not installed in {}, and Codex loads a plugin only once it is — install it once with `{install}`", instance.name));
     // Said, or not remembered: a hint is no reason not to start.
     if let Some(dir) = told.parent() {
         let _ = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&told, format!("{said}{}\n", instance.name)));

@@ -7,7 +7,9 @@
 #   scripts/dist.sh matrix                  the table as a GitHub Actions matrix
 #   scripts/dist.sh archive-name GOOS GOARCH VERSION [full|lean]
 #   scripts/dist.sh build TRIPLE VERSION    both builds for one target, archived
-#   scripts/dist.sh assemble VERSION        checksums.txt, metadata.json, artifacts.json
+#   scripts/dist.sh assemble VERSION        the plugin bundles, release.json, checksums.txt,
+#                                           metadata.json, artifacts.json
+#   scripts/dist.sh notes VERSION           the version's CHANGELOG.md section
 #   scripts/dist.sh all VERSION             build every target, then assemble
 #
 # The layout is what GoReleaser wrote, because npm/build.mjs, install.sh and the
@@ -23,6 +25,15 @@
 # one's serves allocation's tools and session info too (the plugin's server,
 # which npm carries), the lean one's only publishes.
 # install.sh picks between them; an upgrade stays on the build it is.
+#
+# Beside the binaries, two files every platform shares, both covered by
+# checksums.txt and so by its signature (auto-upgrade's R-AUP-16, R-AUP-22):
+# dist/gruntas-plugins_<version>.tar.gz, the Claude Code plugin, the Codex
+# plugin and the pi package at this version (scripts/plugin_bundle.mjs), and
+# dist/release.json, the signed release metadata: the bundles' names, and
+# whether the release fixes a security issue, which is whether its
+# CHANGELOG.md section has a `### Security` heading. A release's editable
+# notes decide nothing; this file does.
 #
 # GRUNTAS_FAST_BUILD=1 builds without LTO and with parallel codegen: the same
 # binaries in every way a packaging test can see, minutes sooner. Releases
@@ -119,6 +130,43 @@ build() {
   archive "$lean" "$goos" "$goarch" "$version" lean
 }
 
+plugins_name() {
+  echo "gruntas-plugins_${1}.tar.gz"
+}
+
+# notes VERSION: the CHANGELOG.md section the release notes are. A
+# pre-release (2026.11.0-rc1) reads its release's section.
+notes() {
+  awk -v v="${1%%-*}" '
+    $0 ~ "^## \\[" v "\\]" { found = 1; next }
+    found && /^## \[/ { exit }
+    found { print }
+  ' CHANGELOG.md
+}
+
+# plugins VERSION: the plugin bundles' archive and release.json, which names
+# it and carries the security marker. The archive holds the three bundles'
+# directories at its top level and nothing else, which is all the unpacking
+# in gruntas takes.
+plugins() {
+  local version="$1" archive security=false staging section
+  archive="$(plugins_name "$version")"
+  staging="dist/plugins"
+  node scripts/plugin_bundle.mjs "$version" "$staging" >/dev/null
+  rm -f "dist/$archive"
+  COPYFILE_DISABLE=1 tar -czf "dist/$archive" -C "$staging" claude-code codex pi
+  rm -rf "$staging"
+  # Read whole before it is searched: under pipefail, grep stopping at the
+  # first match could fail awk's write and read as no match.
+  section="$(notes "$version")"
+  if grep -qix '[[:space:]]*### security[[:space:]]*' <<<"$section"; then
+    security=true
+  fi
+  printf '{"version":"%s","security":%s,"plugins":{"archive":"%s","claude":"claude-code","codex":"codex","pi":"pi"}}\n' \
+    "$version" "$security" "$archive" >dist/release.json
+  echo "dist.sh: dist/$archive, dist/release.json (security: $security)"
+}
+
 assemble() {
   local version="$1" archives=() triple goos goarch ext
   while read -r triple goos goarch _; do
@@ -129,6 +177,8 @@ assemble() {
       archives+=("$archive")
     done
   done <<<"$TARGETS"
+  plugins "$version"
+  archives+=("$(plugins_name "$version")" release.json)
   (cd dist && sha256 "${archives[@]}" >checksums.txt)
 
   printf '{"project_name":"gruntas","tag":"v%s","version":"%s"}\n' "$version" "$version" >dist/metadata.json
@@ -164,10 +214,11 @@ case "${1:-}" in
   archive-name) archive_name "${2:?goos}" "${3:?goarch}" "${4:?version}" "${5:-full}" ;;
   build) build "${2:?triple}" "${3:?version}" ;;
   assemble) assemble "${2:?version}" ;;
+  notes) notes "${2:?version}" ;;
   all)
     rm -rf dist && mkdir -p dist
     while read -r triple _; do build "$triple" "${2:?version}"; done <<<"$TARGETS"
     assemble "$2"
     ;;
-  *) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac

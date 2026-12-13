@@ -745,7 +745,7 @@ stdout:
           "args": [
             {
               "name": "key",
-              "summary": "workspace, defaultMode, rollover, steer, decide, assistant, remote or permissions",
+              "summary": "workspace, defaultMode, rollover, steer, decide, assistant, remote, permissions, autoUpgrade or autoUpgradeWindow",
               "required": true
             }
           ],
@@ -758,7 +758,7 @@ stdout:
           "args": [
             {
               "name": "key",
-              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide`, `assistant`, `remote` and `permissions`, which always write the global config",
+              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide`, `assistant`, `remote`, `permissions`, `autoUpgrade` and `autoUpgradeWindow`, which always write the global config",
               "required": true
             },
             {
@@ -1166,6 +1166,31 @@ stdout:
       "name": "upgrade",
       "usage": "gruntas upgrade",
       "summary": "Upgrade gruntas",
+      "subcommands": [
+        {
+          "name": "place",
+          "usage": "gruntas upgrade place <into> <by> <version>",
+          "summary": "Install the binaries beside this one into <into>",
+          "args": [
+            {
+              "name": "into",
+              "summary": "The directory of the binaries to replace",
+              "required": true
+            },
+            {
+              "name": "by",
+              "summary": "Who is installing: installer or machinesAdd",
+              "required": true
+            },
+            {
+              "name": "version",
+              "summary": "The release version being installed",
+              "required": true
+            }
+          ],
+          "hidden": true
+        }
+      ],
       "hidden": false
     },
     {
@@ -1577,6 +1602,29 @@ stdout:
           "name": "serve",
           "usage": "gruntas host serve",
           "summary": "The same as gruntas server run",
+          "hidden": true
+        },
+        {
+          "name": "trial",
+          "usage": "gruntas host trial <dir> <started> [start]",
+          "summary": "Watch a new version's first start (auto-upgrade)",
+          "args": [
+            {
+              "name": "dir",
+              "summary": "The directory of the binaries on trial",
+              "required": true
+            },
+            {
+              "name": "started",
+              "summary": "When the trial started, as the record says",
+              "required": true
+            },
+            {
+              "name": "start",
+              "summary": "`start`: start the daemon first",
+              "required": false
+            }
+          ],
           "hidden": true
         },
         {
@@ -4024,7 +4072,7 @@ tty:
           "args": [
             {
               "name": "key",
-              "summary": "workspace, defaultMode, rollover, steer, decide, assistant, remote or permissions",
+              "summary": "workspace, defaultMode, rollover, steer, decide, assistant, remote, permissions, autoUpgrade or autoUpgradeWindow",
               "required": true
             }
           ],
@@ -4037,7 +4085,7 @@ tty:
           "args": [
             {
               "name": "key",
-              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide`, `assistant`, `remote` and `permissions`, which always write the global config",
+              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide`, `assistant`, `remote`, `permissions`, `autoUpgrade` and `autoUpgradeWindow`, which always write the global config",
               "required": true
             },
             {
@@ -4445,6 +4493,31 @@ tty:
       "name": "upgrade",
       "usage": "gruntas upgrade",
       "summary": "Upgrade gruntas",
+      "subcommands": [
+        {
+          "name": "place",
+          "usage": "gruntas upgrade place <into> <by> <version>",
+          "summary": "Install the binaries beside this one into <into>",
+          "args": [
+            {
+              "name": "into",
+              "summary": "The directory of the binaries to replace",
+              "required": true
+            },
+            {
+              "name": "by",
+              "summary": "Who is installing: installer or machinesAdd",
+              "required": true
+            },
+            {
+              "name": "version",
+              "summary": "The release version being installed",
+              "required": true
+            }
+          ],
+          "hidden": true
+        }
+      ],
       "hidden": false
     },
     {
@@ -4856,6 +4929,29 @@ tty:
           "name": "serve",
           "usage": "gruntas host serve",
           "summary": "The same as gruntas server run",
+          "hidden": true
+        },
+        {
+          "name": "trial",
+          "usage": "gruntas host trial <dir> <started> [start]",
+          "summary": "Watch a new version's first start (auto-upgrade)",
+          "args": [
+            {
+              "name": "dir",
+              "summary": "The directory of the binaries on trial",
+              "required": true
+            },
+            {
+              "name": "started",
+              "summary": "When the trial started, as the record says",
+              "required": true
+            },
+            {
+              "name": "start",
+              "summary": "`start`: start the daemon first",
+              "required": false
+            }
+          ],
           "hidden": true
         },
         {

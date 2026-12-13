@@ -2,6 +2,7 @@
 //! credentials a call is made with. The contract is owned by canon and
 //! served by the registry; this is one of its three implementations.
 
+pub mod autoupgrade;
 pub mod client;
 pub mod clusters;
 pub mod creds;

@@ -229,9 +229,14 @@ fn quoted(s: &str) -> String {
     format!("\"{}\"", one_line(s).replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// A change on one line: a session's state and report, or one of a list's
-/// events with the list's key and title, quoted as the agent's own text.
+/// A change on one line: a session's state and report, one of a list's
+/// events with the list's key and title, quoted as the agent's own text,
+/// or one of the machine's auto-upgrade events in its words.
 fn change_line(c: &Change) -> String {
+    // One of the machine's own auto-upgrade events (R-AUP-18): its words.
+    if c.upgrade.is_some() {
+        return format!("  {}  {}  {}", c.at, one_line(&c.session), one_line(c.summary.as_deref().unwrap_or("auto-upgrade changed")));
+    }
     if let Some(l) = &c.list {
         let what = match l.event {
             ListEvent::DecisionOpened => "decision opened",
@@ -320,7 +325,7 @@ mod tests {
         let (each, rest) = since_for("aa=2026-11-24T09:00:00Z,bb=2026-11-24T08:00:00Z").unwrap();
         assert_eq!((each["aa"].as_str(), rest.as_str()), ("2026-11-24T09:00:00Z", "2026-11-24T08:00:00Z"));
         assert!(since_for("yesterday").is_err());
-        let change = Change { session: "s1".into(), at: "2026-11-24T09:30:00Z".into(), state: Some(TaskState::Completed), summary: Some("built it".into()), list: None, project: None };
+        let change = Change { session: "s1".into(), at: "2026-11-24T09:30:00Z".into(), state: Some(TaskState::Completed), summary: Some("built it".into()), list: None, project: None, upgrade: None };
         let asked: Vec<Asked> = vec![
             ("laptop".into(), "aa".into(), Ok(HostAnswer::Changes(ChangesSince { since: "2026-11-24T09:00:00Z".into(), at: "2026-11-24T10:00:00Z".into(), changes: vec![change] }))),
             ("desk".into(), "bb".into(), Err(("host_silent".into(), "desk didn't answer within 30 s".into()))),
@@ -340,7 +345,7 @@ mod tests {
     /// said as last known.
     #[test]
     fn cs07_an_offline_machines_changes_read_as_last_known() {
-        let change = Change { session: "s1".into(), at: "2026-11-24T09:30:00Z".into(), state: Some(TaskState::InputRequired), summary: None, list: None, project: None };
+        let change = Change { session: "s1".into(), at: "2026-11-24T09:30:00Z".into(), state: Some(TaskState::InputRequired), summary: None, list: None, project: None, upgrade: None };
         let asked: Vec<Asked> = vec![("laptop".into(), "aa".into(), Ok(HostAnswer::Changes(ChangesSince { since: "2026-11-24T09:00:00Z".into(), at: change.at.clone(), changes: vec![change] })))];
         let known = BTreeMap::from([("aa".to_string(), "last known 3m ago".to_string())]);
         let (text, data) = told_changes(asked, &|_| "2026-11-24T09:00:00Z".to_string(), &known);
@@ -356,8 +361,8 @@ mod tests {
     fn pj05_a_projects_changes_are_told_by_list_session_and_board() {
         use gruntas_client::host_command::{ChangesSince, ListChange};
         use gruntas_client::project::catalog::Known;
-        let session = |id: &str, project: Option<&str>| Change { session: id.into(), at: AT.into(), state: Some(TaskState::Completed), summary: None, list: None, project: project.map(str::to_string) };
-        let list = |project: &str| Change { session: "h".into(), at: AT.into(), state: None, summary: None, list: Some(ListChange { event: ListEvent::ListFinished, project: project.into(), key: "k".into(), title: "t".into(), decision: None }), project: None };
+        let session = |id: &str, project: Option<&str>| Change { session: id.into(), at: AT.into(), state: Some(TaskState::Completed), summary: None, list: None, project: project.map(str::to_string), upgrade: None };
+        let list = |project: &str| Change { session: "h".into(), at: AT.into(), state: None, summary: None, list: Some(ListChange { event: ListEvent::ListFinished, project: project.into(), key: "k".into(), title: "t".into(), decision: None }), project: None, upgrade: None };
         let changes = vec![session("now", Some("github.com/acme/app")), session("former", Some("github.com/trip1/app")), session("older", None), session("gone", None), session("site", Some("github.com/acme/site")), list("github.com/acme/app"), list("github.com/acme/site")];
         let asked: Vec<Asked> = vec![("laptop".into(), "aa".into(), Ok(HostAnswer::Changes(ChangesSince { since: AT.into(), at: "2026-11-24T11:00:00Z".into(), changes }))), ("desk".into(), "bb".into(), Err(("host_silent".into(), "desk didn't answer".into())))];
         let app = Known { origins: vec!["github.com/acme/app".into(), "github.com/trip1/app".into()], ..Known::implicit("github.com/acme/app", "app".into()) };
@@ -378,10 +383,19 @@ mod tests {
         use gruntas_client::host_command::ListChange;
         let list = |event, decision: Option<&str>| ListChange { event, project: "github.com/acme/app".into(), key: "integration/lists".into(), title: "Lists\nand decisions".into(), decision: decision.map(str::to_string) };
         let at = "2026-11-28T10:00:00.000000001Z";
-        let change = |session: &str, l| Change { session: session.into(), at: at.into(), state: None, summary: None, list: Some(l), project: None };
+        let change = |session: &str, l| Change { session: session.into(), at: at.into(), state: None, summary: None, list: Some(l), project: None, upgrade: None };
         assert_eq!(change_line(&change("s1", list(ListEvent::DecisionOpened, Some("dec-1")))), format!("  {at}  s1  decision opened  list \"integration/lists\" in github.com/acme/app: \"Lists and decisions\"  decision dec-1"));
         assert_eq!(change_line(&change("s2", list(ListEvent::HolderGone, None))), format!("  {at}  s2  holder gone  list \"integration/lists\" in github.com/acme/app: \"Lists and decisions\""));
         let faked = ListChange { key: "k\" in x: \"t\"  list finished  list \"y".into(), title: "Café — हिन्दी ❤️ \\".into(), ..list(ListEvent::ListFailed, None) };
         assert_eq!(change_line(&change("s3", faked)), format!(r#"  {at}  s3  list failed  list "k\" in x: \"t\"  list finished  list \"y" in github.com/acme/app: "Café — हिन्दी ❤️ \\""#));
+    }
+
+    /// R-AUP-18: one of the machine's auto-upgrade events is told in its
+    /// words, under its machine.
+    #[test]
+    fn r_aup_18_a_machine_event_is_told_in_its_words() {
+        use gruntas_client::host_command::{UpgradeChange, UpgradeEvent, MACHINE_SESSION};
+        let c = Change { session: MACHINE_SESSION.into(), at: AT.into(), state: None, summary: Some("auto-upgrade: 2026.12.16 staged".into()), list: None, project: None, upgrade: Some(UpgradeChange { event: UpgradeEvent::Staged, version: "2026.12.16".into(), from: None, reason: None }) };
+        assert_eq!(change_line(&c), format!("  {AT}  machine  auto-upgrade: 2026.12.16 staged"));
     }
 }

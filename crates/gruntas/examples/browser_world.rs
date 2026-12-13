@@ -177,6 +177,7 @@ fn main() {
             form: Some(presence::Form::Laptop), capabilities: Vec::new(),
             assistant_record: 1,
             teammates: None,
+            auto_upgrade: None,
         };
         let task = |id: &str, state: status::TaskState, said: &str| status::Task {
             id: id.into(),

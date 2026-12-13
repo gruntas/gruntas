@@ -135,6 +135,7 @@ Health
   status                 Every agent on your machines, by project and machine
   doctor                 Check this machine's setup
   upgrade                Upgrade gruntas
+  upgrade place          Install the binaries beside this one into <into>
   config show            The effective config, and which layer set each value
   config get             One key's effective value and where it comes from
   config set             Write one value into the repo config, or the global one
@@ -197,6 +198,7 @@ More
   host attach            Follow a session in the daemon, live, as stream-json
   host stop              The same as gruntas server stop
   host serve             The same as gruntas server run
+  host trial             Watch a new version's first start (auto-upgrade)
   host enable            The same as gruntas server install
   host disable           The same as gruntas server uninstall
   hosts                  The same as gruntas machines

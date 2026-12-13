@@ -150,6 +150,10 @@ pub struct Options {
     /// writes from its session store beside its sessions' status, with the
     /// price table `gruntas sessions` uses. None writes no ledger.
     pub ledger: Option<crate::host::Pricer>,
+    /// The daemon's own auto-upgrade (R-AUP-17, R-AUP-18): read into each
+    /// announcement, and the machine's upgrade events into the changes
+    /// log. None announces none, which every reader shows as nothing.
+    pub upgrade: Option<super::upgrades::Source>,
 }
 
 /// The host's default permission mode for a directory.
@@ -402,11 +406,13 @@ pub fn repositories(directories: &[String]) -> Vec<presence::AnnouncedRepository
 
 /// `a` brought within the record's bounds before it is sealed: whatever
 /// names a thing with a character the record refuses is left out (a fix
-/// line has it replaced), the lists cut to their counts, and then, while
-/// the record is still too long, teammate spend (the smallest bill first), then models, then directories, then sessions,
-/// then repositories go: the oldest-released model, the directory last on
-/// the list, the oldest session, the repository last on the list; the
-/// capacity only after all of them (R-ALLOC-1). Pure.
+/// line, and an auto-upgrade reason, has it replaced), the lists cut to
+/// their counts, and then, while the record is still too long, teammate
+/// spend (the smallest bill first), then the auto-upgrade reason, then
+/// models, then directories, then sessions, then repositories go: the
+/// oldest-released model, the directory last on the list, the oldest
+/// session, the repository last on the list; then the auto-upgrade state
+/// (R-AUP-17), and the capacity only after all of them (R-ALLOC-1). Pure.
 pub fn fit(a: &mut Announcement) {
     let clean = |s: &str| !s.chars().any(refused_in_name);
     a.version = a.version.chars().map(|c| if refused_in_name(c) { ' ' } else { c }).collect();
@@ -425,6 +431,17 @@ pub fn fit(a: &mut Announcement) {
     a.sessions.drain(..over);
     a.repositories.retain(|r| clean(&r.directory) && clean(&r.origin));
     a.repositories.truncate(MAX_REPOSITORIES);
+    if let Some(u) = &mut a.auto_upgrade {
+        u.reason = u.reason.as_ref().map(|r| {
+            let r: String = r.chars().map(|c| if refused_in_name(c) { ' ' } else { c }).collect();
+            let mut end = r.len().min(presence::MAX_UPGRADE_REASON);
+            while !r.is_char_boundary(end) {
+                end -= 1;
+            }
+            r[..end].to_string()
+        });
+        u.staged = u.staged.take().filter(|v| clean(v));
+    }
     if let Some(t) = &mut a.teammates {
         t.spend.retain(|s| clean(&s.teammate) && clean(&s.name) && clean(&s.instance) && s.usd.is_finite());
         // The largest bills are kept: the owner most needs them.
@@ -437,6 +454,8 @@ pub fn fit(a: &mut Announcement) {
         // is for show, where models, directories and sessions route work.
         let dropped = if let Some(t) = a.teammates.as_mut().filter(|t| !t.spend.is_empty()) {
             t.spend.pop().is_some()
+        } else if let Some(u) = a.auto_upgrade.as_mut().filter(|u| u.reason.is_some()) {
+            u.reason.take().is_some()
         } else if let Some(i) = a.instances.iter_mut().filter(|i| !i.models.is_empty()).max_by_key(|i| i.models.len()) {
             i.models.pop().is_some()
         } else if a.directories.pop().is_some() {
@@ -445,7 +464,7 @@ pub fn fit(a: &mut Announcement) {
             a.sessions.remove(0);
             true
         } else {
-            a.repositories.pop().is_some() || a.capacity.take().is_some()
+            a.repositories.pop().is_some() || a.auto_upgrade.take().is_some() || a.capacity.take().is_some()
         };
         if !dropped {
             break;
@@ -625,7 +644,7 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     let mut last: Option<Announcer> = None;
     // The status board (R-STA-5) is checked every `boards::POLL` between
     // refreshes, and owed with each.
-    let mut board = Boards { due: boards::Coalescer::default(), said: HashSet::new(), statistics_id: boards::statistics_id(c.gruntas_home.as_deref()).unwrap_or_else(gruntas_client::status::statistics_id), store: {
+    let mut board = Boards { due: boards::Coalescer::default(), said: HashSet::new(), upgrade: o.upgrade.clone(), statistics_id: boards::statistics_id(c.gruntas_home.as_deref()).unwrap_or_else(gruntas_client::status::statistics_id), store: {
             let publisher = super::status_store::Publisher::new(c.gruntas_home.clone());
             match &o.ledger {
                 Some(pricer) => publisher.with_ledger(Box::new(super::ledger::FromStore { pricer: pricer.clone() })),
@@ -741,12 +760,13 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         return Next::After(o.every.min(DAEMON_WAIT));
     };
     let directories = offered(c, o, &policy);
-    let mut record = Announcement { device: a.device.to_string(), name: me.name.clone(), os: me.os.clone(), version: c.version.clone(), online_since_ms: o.online_since_ms, instances: t.instances.clone(), directories, sessions, capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer_of(&c.sessions)), form: form(), not_accepting_reason: None, assistant_record: gruntas_client::assistant::attributed::FORMAT, capabilities: vec![presence::STATE.into()], teammates: None };
+    let mut record = Announcement { device: a.device.to_string(), name: me.name.clone(), os: me.os.clone(), version: c.version.clone(), online_since_ms: o.online_since_ms, instances: t.instances.clone(), directories, sessions, capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer_of(&c.sessions)), form: form(), not_accepting_reason: None, assistant_record: gruntas_client::assistant::attributed::FORMAT, capabilities: vec![presence::STATE.into()], teammates: None, auto_upgrade: None };
     let (builds, agents) = t.pools.get_or_insert_with(|| pools_of(&Registry::default()));
     let capacity = capacity(builds, agents);
     let (in_use, total) = processor_load(&capacity);
     t.load.record(jiff::Timestamp::now(), in_use, total);
     fill(&mut record, &policy, capacity, (o.on_battery)());
+    record.auto_upgrade = o.upgrade.as_ref().map(super::upgrades::Source::read);
     record.teammates = c.gruntas_home.as_deref().and_then(|home| teammates_offer(home, &a.chain.root(), &record, &t.shareable));
     if let Some(shared) = record.teammates.as_mut() {
         shared.spend = t.spend.clone();
@@ -847,13 +867,16 @@ struct Boards {
     /// The sessions' records and the head in the central store (central
     /// state D3, D8), published beside the board for one release (D22).
     store: super::status_store::Publisher,
+    /// Where the machine's auto-upgrade events are read from (R-AUP-18).
+    upgrade: Option<super::upgrades::Source>,
 }
 
 impl Boards {
     /// One check of the board, beside the socket's registrations; a
     /// refusal said once per code in host.log.
     fn tick(&mut self, socket: &Path, a: &Announcer, load: &[gruntas_client::status::LoadSample]) {
-        match boards::tick(&mut self.due, Some(&mut self.store), socket.parent().unwrap_or(Path::new("/")), a, &self.statistics_id, load) {
+        let upgrade = self.upgrade.as_ref().and_then(super::upgrades::Source::seen);
+        match boards::tick(&mut self.due, Some(&mut self.store), socket.parent().unwrap_or(Path::new("/")), a, &self.statistics_id, load, upgrade.as_ref()) {
             Ok(()) => {}
             Err((code, message)) => {
                 if self.said.insert(code.clone()) {
@@ -1157,7 +1180,7 @@ mod tests {
     }
 
     fn record() -> Announcement {
-        Announcement { device: "d".into(), name: "n".into(), os: "linux".into(), version: "1\n".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None }
+        Announcement { device: "d".into(), name: "n".into(), os: "linux".into(), version: "1\n".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None, auto_upgrade: None }
     }
 
     fn instance(name: &str, models: usize) -> AnnouncedInstance {
@@ -1222,6 +1245,38 @@ mod tests {
         assert!(spend.len() < presence::MAX_SPEND, "spend went first: {}", spend.len());
         assert!(spend.iter().all(|s| s.usd >= 99.0 - presence::MAX_SPEND as f64 && !s.name.contains('\u{1b}')), "the largest kept, the refused name left out");
         assert_eq!(a.instances[0].models.len(), 20, "models are kept while spend can go");
+    }
+
+    /// Auto-upgrade R-AUP-17: the auto-upgrade reason is cleaned and cut to
+    /// its bound, goes right after teammate spend when the record is too
+    /// long, and the state itself goes only after the repositories, before
+    /// the capacity.
+    #[test]
+    fn r_aup_17_the_auto_upgrade_state_has_its_place_in_the_shrink_order() {
+        let upgrade = presence::AutoUpgrade { state: presence::UpgradeState::Blocked, reason: Some(format!("bad\u{1b}sig{}", "é".repeat(presence::MAX_UPGRADE_REASON))), staged: Some("2026.12.12".into()), restart_due_ms: Some(1) };
+        let mut a = record();
+        a.auto_upgrade = Some(upgrade.clone());
+        fit(&mut a);
+        a.check().unwrap();
+        let reason = a.auto_upgrade.as_ref().and_then(|u| u.reason.clone()).unwrap();
+        assert!(reason.starts_with("bad sig") && reason.len() <= presence::MAX_UPGRADE_REASON, "{reason:?}");
+
+        let mut full = record();
+        full.instances = vec![instance("anthropic", 20)];
+        full.auto_upgrade = Some(upgrade.clone());
+        full.directories = (0..64).map(|i| format!("/work/{}/{i}", "d".repeat(200))).collect();
+        fit(&mut full);
+        full.check().unwrap();
+        let kept = full.auto_upgrade.clone().unwrap();
+        assert_eq!((kept.reason, kept.state, kept.staged.as_deref()), (None, presence::UpgradeState::Blocked, Some("2026.12.12")), "the reason went, the state stayed");
+        assert!(full.instances[0].models.len() < 20, "then models");
+
+        let mut overflow = record();
+        overflow.auto_upgrade = Some(upgrade);
+        overflow.capacity = Some(presence::Capacity { cores: 1, ..presence::Capacity::default() });
+        overflow.version = "v".repeat(MAX_JSON);
+        fit(&mut overflow);
+        assert_eq!((overflow.auto_upgrade, overflow.capacity), (None, None), "the state goes before the capacity");
     }
 
     /// R-ALLOC-1: 64 repositories, the most models and a capacity fit in
