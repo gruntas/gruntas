@@ -398,6 +398,29 @@ fn fl12_features_are_optional_and_an_older_reader_opens_them() {
     assert_eq!(shared.for_teammates(1).unwrap().features, tags);
 }
 
+/// FL14, FL17: a machine says it is attended, what can be booked of its
+/// memory and what a task of each repository is learned to need; absent
+/// when it says nothing, and an older reader opens the record.
+#[test]
+fn fl17_bookable_memory_and_task_sizes_are_optional() {
+    let w = world();
+    let me = w.laptop.id();
+    let none = serde_json::to_value(record(&me)).unwrap();
+    for key in ["attended", "bookableMemory", "taskSizes"] {
+        assert_eq!(none.get(key), None, "{key} skipped when empty");
+    }
+    let a = Announcement { attended: true, bookable_memory: Some(3 << 30), task_sizes: [("github.com/acme/app".to_string(), 6u64 << 30)].into(), ..record(&me) };
+    let wire = serde_json::to_value(&a).unwrap();
+    assert_eq!((wire["attended"].clone(), wire["bookableMemory"].clone(), wire["taskSizes"]["github.com/acme/app"].clone()), (serde_json::json!(true), serde_json::json!(3u64 << 30), serde_json::json!(6u64 << 30)));
+    let back: Announcement = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(back, a);
+    #[derive(serde::Deserialize)]
+    struct Older {
+        device: String,
+    }
+    assert_eq!(serde_json::from_value::<Older>(wire).unwrap().device, me.to_string());
+}
+
 /// Slice 02 (R-ALLOC-1, D7): SSH and HTTPS forms of one repository's
 /// origin are the same string, and a local path is none.
 #[test]
