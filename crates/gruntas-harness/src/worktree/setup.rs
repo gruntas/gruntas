@@ -157,8 +157,15 @@ fn run_setup(p: &Prepare<'_>, command: &str, from: &str, timeout: Duration) -> O
     env.extend(builds.into_iter().flat_map(|b| b.share.iter().cloned()));
     // Why it waited, each reason once, at the top of its output.
     let mut waited = String::new();
+    // What a run of this kind needs, learned here (FL16), admits it (FL17).
+    let home = gruntas_api::home::get().ok();
+    let kind = builds.and(home.as_ref()).and_then(|_| {
+        let origin = gruntas_client::project::remote_url(&wt.main).map_or_else(|| wt.main.display().to_string(), |(o, _)| o);
+        crate::sizes::command_kind(&origin, command, &crate::builds::BuildsConfig::default().heavy_list())
+    });
+    let size = home.as_deref().zip(kind.as_deref()).and_then(|(h, k)| crate::sizes::size(h, k)).unwrap_or(crate::sizes::UNKNOWN);
     let _slot = match builds.and_then(|b| b.pool.as_ref()) {
-        Some(pool) => match crate::builds::wait_for_slot(pool, &crate::builds::Memory::now, &|| stopped() || Instant::now() >= deadline, &mut |why| waited.push_str(&why)) {
+        Some(pool) => match crate::builds::wait_for_slot(pool, &crate::builds::Memory::now, size, &|| stopped() || Instant::now() >= deadline, &mut |why| waited.push_str(&why)) {
             Ok(Some(slot)) => Some(slot),
             Ok(None) => {
                 ended = Some(if stopped() { Ended::Interrupted } else { Ended::TimedOut });
@@ -169,16 +176,30 @@ fn run_setup(p: &Prepare<'_>, command: &str, from: &str, timeout: Duration) -> O
         },
         None => None,
     };
-    let (ended, mut output, removed) = match ended {
-        Some(e) => (e, b"(it was still waiting to start)\n".to_vec(), Vec::new()),
+    let began = Instant::now();
+    let _booked = builds.and(home.as_deref()).map(|h| crate::sizes::Running::book(h, size));
+    let (ended, mut output, removed, measured) = match ended {
+        Some(e) => (e, b"(it was still waiting to start)\n".to_vec(), Vec::new(), None),
         // With a person at the keyboard, a heavy one yields to them (FL14),
         // and its memory is capped where Linux lets it be (FL15).
         None => {
             let attended = builds.is_some() && crate::keyboard::attended_now();
             let cap = builds.filter(|_| crate::memcap::unavailable().is_none()).and_then(|b| crate::children::memory_bytes().map(|total| crate::memcap::cap(total, b.max_memory)));
-            run_in(plan, command, &wt.path, &env, deadline, &stopped, Run { lowest: attended, cap })
+            run_in(plan, command, &wt.path, &env, deadline, &stopped, Run { lowest: attended, cap, measure: kind.is_some() })
         }
     };
+    // A heavy run of a known kind kept for what its kind needs (FL16).
+    if let (Some(home), Some(kind), Some((peak, cpu))) = (home.as_deref(), kind.as_deref(), measured) {
+        let took = began.elapsed();
+        let (status, capped) = match &ended {
+            Ended::Exited(code) => (*code, false),
+            Ended::Capped(_) => (-1, true),
+            _ => (-1, false),
+        };
+        let cores = cpu.map_or(0.0, |c| c.as_secs_f64() / took.as_secs_f64().max(0.001));
+        let at_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+        let _ = crate::sizes::record(home, kind, crate::sizes::Run { peak, cores, duration_ms: took.as_millis() as u64, status, capped, at_ms });
+    }
     output.splice(0..0, waited.into_bytes());
     let how = match &ended {
         Ended::Exited(0) => None,
@@ -227,6 +248,9 @@ fn tail(text: &str) -> String {
 struct Run {
     lowest: bool,
     cap: Option<u64>,
+    /// Its process tree's peak memory and CPU time sampled as it runs
+    /// (FL16).
+    measure: bool,
 }
 
 /// Runs `command` in `dir` — in `plan`'s sandbox, or as it is when there is
@@ -234,8 +258,8 @@ struct Run {
 /// stdout and stderr on one pipe in the order they were written, as `how`
 /// says (`Run`). How it ended, the end of its output, and what the sandbox
 /// removed after it.
-fn run_in(plan: Option<&crate::sandbox::Plan>, command: &str, dir: &Path, env: &[(String, String)], deadline: Instant, stopped: &dyn Fn() -> bool, how: Run) -> (Ended, Vec<u8>, Vec<PathBuf>) {
-    let not_started = |e: String| (Ended::NotStarted(e), Vec::new(), Vec::new());
+fn run_in(plan: Option<&crate::sandbox::Plan>, command: &str, dir: &Path, env: &[(String, String)], deadline: Instant, stopped: &dyn Fn() -> bool, how: Run) -> (Ended, Vec<u8>, Vec<PathBuf>, Option<Measured>) {
+    let not_started = |e: String| (Ended::NotStarted(e), Vec::new(), Vec::new(), None);
     let (mut argv, sandboxed): (Vec<String>, bool) = match plan.filter(|p| p.kernel).map(|p| crate::sandbox::bash(p, command, env)) {
         None => (vec!["bash".into(), "-c".into(), command.into()], false),
         Some(Ok((program, args))) => (std::iter::once(program.display().to_string()).chain(args).collect(), true),
@@ -326,7 +350,17 @@ fn run_in(plan: Option<&crate::sandbox::Plan>, command: &str, dir: &Path, env: &
         }
         let _ = done.send(kept);
     });
+    let mut measured: Option<Measured> = None;
+    let mut sampled = Instant::now() - SAMPLE_EVERY;
     let ended = loop {
+        if how.measure && sampled.elapsed() >= SAMPLE_EVERY {
+            sampled = Instant::now();
+            if let Some((peak, cpu)) = crate::sizes::sample(child.id()) {
+                let (most, _) = measured.get_or_insert((0, None));
+                *most = (*most).max(peak);
+                measured = measured.map(|(m, c)| (m, cpu.or(c)));
+            }
+        }
         match child.try_wait() {
             Ok(Some(status)) => {
                 // What it left running in its session, holding the pipe,
@@ -360,8 +394,14 @@ fn run_in(plan: Option<&crate::sandbox::Plan>, command: &str, dir: &Path, env: &
     // on only briefly once the command is over.
     let output = finished.recv_timeout(Duration::from_secs(1)).unwrap_or_else(|_| b"(its output could not be read to the end: a process it started still holds it)\n".to_vec());
     let removed = unfenced.as_mut().map(|u| u.appeared()).unwrap_or_default();
-    (ended, output, removed)
+    (ended, output, removed, measured)
 }
+
+/// A run's process tree's peak memory, and its CPU time where known.
+type Measured = (u64, Option<Duration>);
+
+/// How often a measured run's process tree is sampled.
+const SAMPLE_EVERY: Duration = Duration::from_millis(250);
 
 fn exit(status: std::process::ExitStatus) -> Ended {
     #[cfg(unix)]
@@ -691,13 +731,41 @@ mod tests {
         let dir = std::env::temp_dir();
         let far = Instant::now() + Duration::from_secs(60);
         let cap = 64u64 << 20;
-        let how = Run { lowest: false, cap: Some(cap) };
-        let (ended, out, _) = run_in(None, "cat /sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.max; cut -d: -f3 /proc/self/cgroup", &dir, &[], far, &|| false, how);
+        let how = Run { lowest: false, cap: Some(cap), measure: false };
+        let (ended, out, _, _) = run_in(None, "cat /sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.max; cut -d: -f3 /proc/self/cgroup", &dir, &[], far, &|| false, how);
         let out = String::from_utf8_lossy(&out);
         assert!(matches!(ended, Ended::Exited(0)), "{ended:?} {out}");
         assert!(out.starts_with(&format!("{cap}\n")) && out.contains("gruntas-setup-"), "{out}");
-        let (ended, out, _) = run_in(None, "x=$(head -c 300000000 /dev/zero | tr '\\0' a); echo survived", &dir, &[], far, &|| false, how);
+        let (ended, out, _, _) = run_in(None, "x=$(head -c 300000000 /dev/zero | tr '\\0' a); echo survived", &dir, &[], far, &|| false, how);
         assert!(matches!(ended, Ended::Capped(c) if c == cap), "{ended:?} {}", String::from_utf8_lossy(&out));
         assert!(!String::from_utf8_lossy(&out).contains("survived"));
+    }
+
+    /// FL16: a heavy setup command gruntas runs is recorded in its kind's
+    /// history in gruntas's home: the repository and the family, its peak,
+    /// how long it took and how it exited.
+    #[test]
+    fn fl16_a_heavy_command_records_its_run() {
+        if !has_git() {
+            eprintln!("git is not installed: skipping");
+            return;
+        }
+        let Ok(home) = gruntas_api::home::get() else { return };
+        let d = scratch("sizes");
+        let (_, main, root) = repo_in(&d, "sizes");
+        let run = d.join("run");
+        let env = |k: &str| if k == "XDG_RUNTIME_DIR" { run.display().to_string() } else { String::new() };
+        let builds = crate::builds::Builds::resolve(&crate::builds::BuildsConfig { slots: Some(1), ..Default::default() }, &env);
+        let w = create(&main, &root, "s1").unwrap();
+        let user = setup_config("cargo test --help >/dev/null 2>&1; sleep 0.6; exit 0", None);
+        assert_eq!(prepare(&Prepare { trusted: true, builds: Some(&builds), ..Prepare::new(&w, &user) }), Vec::<String>::new());
+        let h = crate::sizes::read(&home);
+        let (kind, runs) = h.kinds.iter().find(|(k, _)| k.ends_with(" cargo test")).unwrap_or_else(|| panic!("{h:?}"));
+        let last = runs.last().unwrap();
+        assert!(last.status == 0 && last.duration_ms >= 500, "{kind}: {last:?}");
+        if cfg!(target_os = "linux") {
+            assert!(last.peak > 0, "{kind}: {last:?}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

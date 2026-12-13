@@ -376,6 +376,9 @@ pub struct Ask<'a> {
     pub host: Option<&'a HostPin>,
     /// What the task needs of its machine (FL13).
     pub needs: &'a [String],
+    /// What a task of its repository is learned to need on this machine
+    /// (FL17), for a machine that announces none of its own.
+    pub task_memory: Option<u64>,
 }
 
 /// One machine picked.
@@ -419,12 +422,43 @@ pub fn busy(c: &Capacity) -> Option<String> {
     None
 }
 
-/// `c`'s capacity as placement weighs it (FL03): its free memory less
-/// `TASK_MEMORY` for each of its recent placements, saturating.
-pub fn weighed(c: &Candidate) -> Option<Capacity> {
+/// The memory a task of `ask` is counted to take on `c` (FL17): its
+/// repository's learned task size from `c`'s own history where it announces
+/// one, else this machine's own history for it (`Ask::task_memory`), else
+/// `TASK_MEMORY`, as before anything was learned (FL03).
+pub fn task_memory(c: &Candidate, ask: &Ask<'_>) -> u64 {
+    c.announcement.task_sizes.get(ask.origin).copied().or(ask.task_memory).unwrap_or(TASK_MEMORY)
+}
+
+/// What this supervisor's recent placements on `c` booked of its memory.
+fn bookings(c: &Candidate, ask: &Ask<'_>) -> u64 {
+    task_memory(c, ask).saturating_mul(u64::from(c.placed_recently))
+}
+
+/// `c`'s capacity as placement weighs it (FL03, FL17): its free memory less
+/// what its recent placements booked, saturating.
+pub fn weighed(c: &Candidate, ask: &Ask<'_>) -> Option<Capacity> {
     let mut cap = c.announcement.capacity?;
-    cap.free_memory = cap.free_memory.saturating_sub(TASK_MEMORY.saturating_mul(u64::from(c.placed_recently)));
+    cap.free_memory = cap.free_memory.saturating_sub(bookings(c, ask));
     Some(cap)
+}
+
+/// The memory a task could book on `c` now (FL17): what it announces as
+/// bookable less its recent placements' bookings; none from a machine that
+/// announces none.
+pub fn bookable(c: &Candidate, ask: &Ask<'_>) -> Option<u64> {
+    c.announcement.bookable_memory.map(|b| b.saturating_sub(bookings(c, ask)))
+}
+
+/// Why `c` is busy for a task of `ask` (D5, FL17), in words: `busy` of its
+/// weighed capacity, or its bookable memory under the task's size.
+pub fn busy_for(c: &Candidate, ask: &Ask<'_>) -> Option<String> {
+    if let Some(b) = weighed(c, ask).as_ref().and_then(busy) {
+        return Some(b);
+    }
+    let (left, need) = (bookable(c, ask)?, task_memory(c, ask));
+    let gib = |b: u64| b as f64 / (1u64 << 30) as f64;
+    (left < need).then(|| format!("{:.1} GiB bookable, {:.1} GiB needed", gib(left), gib(need)))
 }
 
 /// How much room a machine has, 0 to 1 (the server's D5): 1 − the largest
@@ -442,8 +476,8 @@ pub fn headroom(c: &Candidate) -> f64 {
 /// Why `c` has no room for a task now (FL09), naming it: busy as placement
 /// weighs it (`weighed`, `busy`); none when it has room. Whether it can
 /// take the task at all is `ruled_out`'s.
-fn busy_now(c: &Candidate) -> Option<String> {
-    let b = weighed(c).as_ref().and_then(busy)?;
+fn busy_now(c: &Candidate, ask: &Ask<'_>) -> Option<String> {
+    let b = busy_for(c, ask)?;
     Some(if c.here { format!("this machine is busy ({b})") } else { format!("{} is busy ({b})", c.announcement.name) })
 }
 
@@ -457,7 +491,7 @@ pub fn waiting_why(candidates: &[Candidate], ask: &Ask<'_>) -> String {
         Some(HostPin::Os(os)) => c.announcement.os.eq_ignore_ascii_case(os),
         _ => true,
     };
-    let why: Vec<String> = candidates.iter().filter(|c| within(c)).filter_map(|c| if c.teammate.is_some() { busy_now(c) } else { ruled_out(c, ask).or_else(|| busy_now(c)) }).collect();
+    let why: Vec<String> = candidates.iter().filter(|c| within(c)).filter_map(|c| if c.teammate.is_some() { busy_now(c, ask) } else { ruled_out(c, ask).or_else(|| busy_now(c, ask)) }).collect();
     if why.is_empty() { "no machine has room".into() } else { why.join(", ") }
 }
 
@@ -476,7 +510,7 @@ fn choose_waiting(all: Vec<Candidate>, ask: &Ask<'_>, team: &Team, holding: bool
     }
     let why = waiting_why(&all, ask);
     let mut roomy = all.clone();
-    roomy.retain(|c| c.here || busy_now(c).is_none());
+    roomy.retain(|c| c.here || busy_now(c, ask).is_none());
     match choose_with(&roomy, ask, team) {
         Ok(c) => Ok((roomy, Some(c), Some(why))),
         Err(_) => {
@@ -594,11 +628,13 @@ type Rank = ((bool, bool), std::cmp::Reverse<u32>, bool, std::cmp::Reverse<u32>,
 
 /// How a machine ranks among the others (D5, D6): lower sorts first.
 fn rank(c: &Candidate, ask: &Ask<'_>) -> Rank {
-    let cap = weighed(c).unwrap_or_default();
+    let cap = weighed(c, ask).unwrap_or_default();
     let near = (pressured(c), near_limit(c, ask));
     let agents = cap.agent_slots.total.saturating_sub(cap.agent_slots.in_use).saturating_sub(c.placed_recently);
     let builds = cap.build_slots.total.saturating_sub(cap.build_slots.in_use);
-    (near, std::cmp::Reverse(agents), c.announcement.attended, std::cmp::Reverse(builds), cap.load_1m / f64::from(cap.cores.max(1)), std::cmp::Reverse(cap.free_memory))
+    // Bookable memory where it is announced (FL17), else free memory.
+    let memory = bookable(c, ask).unwrap_or(cap.free_memory);
+    (near, std::cmp::Reverse(agents), c.announcement.attended, std::cmp::Reverse(builds), cap.load_1m / f64::from(cap.cores.max(1)), std::cmp::Reverse(memory))
 }
 
 /// `of` sorted best first; machines that rank alike stay in the order given.
@@ -672,7 +708,7 @@ fn choose_in(candidates: &[Candidate], base: &[usize], ask: &Ask<'_>) -> Result<
             Ok(Choice { picks, why })
         }
         None => {
-            let here_busy = here.and_then(|i| weighed(&candidates[i]).as_ref().and_then(busy));
+            let here_busy = here.and_then(|i| busy_for(&candidates[i], ask));
             let others: Vec<usize> = can.iter().copied().filter(|&i| !candidates[i].here).collect();
             let order = ranked(&others, candidates, ask);
             let mut why = here_busy.map(|b| format!("this machine is busy ({b})"));
@@ -845,7 +881,7 @@ pub fn choose_with(candidates: &[Candidate], ask: &Ask<'_>, team: &Team) -> Resu
     let own: Vec<usize> = (0..candidates.len()).filter(|&i| candidates[i].teammate.is_none()).collect();
     let theirs = |i: &usize| candidates[*i].teammate.is_some();
     let here = candidates.iter().position(|c| c.here && ruled_out(c, ask).is_none());
-    let here_busy = here.and_then(|i| weighed(&candidates[i]).as_ref().and_then(busy));
+    let here_busy = here.and_then(|i| busy_for(&candidates[i], ask));
     match ask.host {
         Some(HostPin::Any | HostPin::Os(_)) => choose_in(candidates, &own, ask),
         Some(HostPin::Machine(n)) => {
@@ -1321,6 +1357,11 @@ pub trait Fleet: Send + Sync {
     /// When the machine last announced, in ms by the registry's clock;
     /// none when it never has.
     fn seen(&self, device: &str) -> Option<i64>;
+    /// What a task of the repository `origin` is learned to need on this
+    /// machine (FL16, FL17); none where nothing was learned.
+    fn task_memory(&self, _origin: &str) -> Option<u64> {
+        None
+    }
     /// Whether the machine's last announcement says it is about to sleep
     /// (FL10).
     fn asleep(&self, _device: &str) -> bool {
@@ -1699,7 +1740,8 @@ impl Placer {
         if let Some(why) = crate::features::unknown(&spec.needs) {
             return Err(Failure::NoMachine(why));
         }
-        let ask = Ask { origin: &origin, clone_url: &clone_url, model: &model, host: spec.host.as_ref(), needs: &spec.needs };
+        let task_memory = f.task_memory(&origin);
+        let ask = Ask { origin: &origin, clone_url: &clone_url, model: &model, host: spec.host.as_ref(), needs: &spec.needs, task_memory };
         let mut here = f.here(&model);
         here.placed_recently = self.recently(&here.announcement.device);
         let here_name = here.announcement.name.clone();
@@ -1708,7 +1750,7 @@ impl Placer {
         // a busy machine. A pin by name, or to a cluster, keeps its own
         // fallback.
         let waits = matches!(spec.host, None | Some(HostPin::Any | HostPin::Os(_)));
-        let room = ruled_out(&here, &ask).is_none() && weighed(&here).as_ref().and_then(busy).is_none();
+        let room = ruled_out(&here, &ask).is_none() && busy_for(&here, &ask).is_none();
         // The usual case reads nothing from the registry: here has room, and
         // more headroom than any other machine could beat (the server's D5),
         // and no task waits ahead of this one.
@@ -1791,7 +1833,7 @@ impl Placer {
             let (all, choice, why_none) = choose_waiting(all, &ask, &team, holding).map_err(as_asked).map_err(unread_too)?;
             let mut picks: Vec<Pick> = choice.as_ref().map_or_else(Vec::new, |c| c.picks.clone());
             let mut why = choice.as_ref().map_or_else(String::new, |c| c.why.clone());
-            if holding && busy_now(&all[0]).is_some() {
+            if holding && busy_now(&all[0], &ask).is_some() {
                 picks.retain(|p| *p != Pick::Here);
             }
             // Waited its most: today's rule, here first, saying why.
@@ -2007,7 +2049,7 @@ impl Placer {
         let f = &*self.fleet;
         let mut here = f.here(model);
         here.placed_recently = self.recently(&here.announcement.device);
-        let room = ruled_out(&here, ask).is_none() && weighed(&here).as_ref().and_then(busy).is_none() && headroom(&here) > 1.0 - ROOMIER_BY;
+        let room = ruled_out(&here, ask).is_none() && busy_for(&here, ask).is_none() && headroom(&here) > 1.0 - ROOMIER_BY;
         let mut all = vec![here];
         let mut unread = None;
         let mut team = Team::default();
@@ -2345,7 +2387,7 @@ mod tests {
     }
 
     fn ask<'a>(model: &'a ModelRef, host: Option<&'a HostPin>) -> Ask<'a> {
-        Ask { origin: ORIGIN, clone_url: "https://github.com/acme/app.git", model, host, needs: &[] }
+        Ask { origin: ORIGIN, clone_url: "https://github.com/acme/app.git", model, host, needs: &[], task_memory: None }
     }
 
     /// R-ALLOC-10: a host is a machine's name, any, or an OS filter.
@@ -2614,12 +2656,13 @@ mod tests {
         let none = anthropic();
         let mut m = machine("m", true);
         cap(&mut m).free_memory = 3 << 30;
-        assert_eq!(weighed(&m).as_ref().and_then(busy), None, "3 GiB free: room");
+        let a = ask(&none, None);
+        assert_eq!(busy_for(&m, &a), None, "3 GiB free: room");
         m.placed_recently = 1;
-        assert_eq!(weighed(&m).unwrap().free_memory, 1 << 30);
-        assert_eq!(weighed(&m).as_ref().and_then(busy).as_deref(), Some("1.0 GiB of memory free"), "1 GiB left: busy");
+        assert_eq!(weighed(&m, &a).unwrap().free_memory, 1 << 30);
+        assert_eq!(busy_for(&m, &a).as_deref(), Some("1.0 GiB of memory free"), "1 GiB left: busy");
         m.placed_recently = u32::MAX;
-        assert_eq!(weighed(&m).unwrap().free_memory, 0, "saturating");
+        assert_eq!(weighed(&m, &a).unwrap().free_memory, 0, "saturating");
 
         // Two calls in a row on two equal machines: the second goes to the
         // other, its agent slots plentiful, because the first's memory was
@@ -3531,5 +3574,37 @@ mod tests {
         desk.announcement.attended = true;
         let c = choose(&[here, desk, machine("rack", false)], &ask(&model, None)).unwrap();
         assert_eq!(c.picks[0], Pick::There(2));
+    }
+
+    /// FL17: placement books a repository's learned task size, the target's
+    /// where it announces one, else this machine's own, and a machine whose
+    /// bookable memory is under it is busy; ranking prefers the one it fits.
+    #[test]
+    fn fl17_placement_prefers_the_machine_whose_bookable_memory_fits() {
+        let model = anthropic();
+        let a = ask(&model, None);
+        let mut here = machine("here", true);
+        cap(&mut here).build_slots.in_use = 4;
+        let mut small = machine("small", false);
+        small.announcement.bookable_memory = Some(3 << 30);
+        small.announcement.task_sizes.insert(ORIGIN.into(), 6 << 30);
+        let mut big = machine("big", false);
+        big.announcement.bookable_memory = Some(8 << 30);
+        big.announcement.task_sizes.insert(ORIGIN.into(), 6 << 30);
+        assert_eq!(busy_for(&small, &a).as_deref(), Some("3.0 GiB bookable, 6.0 GiB needed"));
+        assert_eq!(busy_for(&big, &a), None);
+        assert_eq!(choose(&[here.clone(), small.clone(), big.clone()], &a).unwrap().picks[0], Pick::There(2));
+        // Equal otherwise, the most bookable ranks first.
+        small.announcement.bookable_memory = Some(7 << 30);
+        assert_eq!(choose(&[here.clone(), small.clone(), big.clone()], &a).unwrap().picks[0], Pick::There(2));
+        // A recent placement books the learned size, not 2 GiB; a machine
+        // with no history of its own takes this machine's.
+        big.placed_recently = 1;
+        assert_eq!(bookable(&big, &a), Some(2 << 30));
+        let mut plain = machine("plain", false);
+        plain.placed_recently = 1;
+        assert_eq!(task_memory(&plain, &a), TASK_MEMORY, "no history: as FL03");
+        let mine = Ask { task_memory: Some(5 << 30), ..a };
+        assert_eq!((task_memory(&plain, &mine), weighed(&plain, &mine).unwrap().free_memory), (5 << 30, 11 << 30));
     }
 }

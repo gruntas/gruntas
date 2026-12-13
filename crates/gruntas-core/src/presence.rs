@@ -145,6 +145,16 @@ pub struct Announcement {
     /// it ignores it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub attended: bool,
+    /// The memory a task can book here now (FL17): what is available less
+    /// what the heavy commands and tasks running here are learned to need
+    /// (`sizes`), never below zero. None from a host older than it.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub bookable_memory: Option<u64>,
+    /// What a task of each of its repositories is learned to need here
+    /// (FL16, FL17), by normalised origin. Empty from a host older than it,
+    /// and for a repository it has run none of.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub task_sizes: std::collections::BTreeMap<String, u64>,
 }
 
 /// A machine's auto-upgrade as it announces it (`Announcement::auto_upgrade`).
@@ -357,6 +367,8 @@ impl Announcement {
             asleep: self.asleep,
             features: self.features.clone(),
             attended: self.attended,
+            bookable_memory: self.bookable_memory,
+            task_sizes: self.task_sizes.clone(),
         })
     }
 
