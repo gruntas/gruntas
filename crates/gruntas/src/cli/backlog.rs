@@ -213,7 +213,7 @@ pub(crate) fn queue(ctx: &mut Ctx, q: Queued) -> Result<String, Error> {
 /// outlives a supervisor that exits.
 pub(crate) fn spawn_runner(task: &str) -> Result<(), String> {
     use std::os::unix::process::CommandExt as _;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = gruntas_exe()?;
     let home = super::providers::gruntas_dir().map_err(|e| e.fix())?;
     let dir = home.join("backlog");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -228,6 +228,18 @@ pub(crate) fn spawn_runner(task: &str) -> Result<(), String> {
         });
     }
     cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// The `gruntas` binary: this one, or from gruntas-mcp, the `gruntas`
+/// beside it (else on the PATH), since gruntas-mcp runs no commands.
+fn gruntas_exe() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mcp = exe.file_stem().is_some_and(|n| n.to_string_lossy().starts_with("gruntas-mcp"));
+    if !mcp {
+        return Ok(exe);
+    }
+    let beside = exe.with_file_name(format!("gruntas{}", std::env::consts::EXE_SUFFIX));
+    Ok(if beside.is_file() { beside } else { PathBuf::from("gruntas") })
 }
 
 /// This machine's trusted clone of `origin`.
@@ -298,6 +310,8 @@ fn execute(b: &Backlog<'_>, e: &Entry, instance: Option<&str>) -> Result<Ran, St
     let env = |k: &str| std::env::var(k).unwrap_or_default();
     let root = gruntas_api::home::worktrees_root(&env).ok_or("gruntas found no home directory for its worktrees")?;
     let landing = handoff::apply(&bundle, &repo, &root)?;
+    // A child run here works in this process's directory: the landing.
+    std::env::set_current_dir(&landing.cwd).map_err(|e| format!("{} could not be entered: {e}", landing.cwd.display()))?;
     let placer = super::delegate::placer().ok_or("gruntas is not set up to sync on this machine")?;
     // Released on spare tokens (FL20): here, on that account; the model the
     // task named, when it named one beside the account.
