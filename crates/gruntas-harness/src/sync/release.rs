@@ -41,6 +41,9 @@ pub const IDLE_FOR_MS: i64 = 30 * 60_000;
 pub const AGED_MS: i64 = 24 * 3_600_000;
 /// How often the daemon runs the pass.
 pub const EVERY: Duration = Duration::from_secs(60);
+/// How long the daemon waits to read the backlog again after a pass that
+/// found nothing to start: the store's feed is not read every minute.
+pub const NOTHING_AGAIN: Duration = Duration::from_secs(10 * 60);
 
 /// One login on this machine, as the pass weighs it.
 #[derive(Debug, Clone, PartialEq)]
@@ -152,6 +155,8 @@ pub fn machine(record: &Announcement, usage: &crate::usage::Data, now_ms: i64) -
 #[derive(Default)]
 pub struct Releaser {
     last: Option<Instant>,
+    /// No registry read before then: the last pass found nothing.
+    quiet_until: Option<Instant>,
     signing: Option<gruntas_client::e2e::SigningKey>,
     said: Option<String>,
 }
@@ -159,7 +164,7 @@ pub struct Releaser {
 impl Releaser {
     /// Runs the pass when one is due: only on a machine that accepts work.
     pub fn tick(&mut self, home: &std::path::Path, a: &super::announce::Announcer, record: &Announcement) {
-        if !record.accepting || self.last.is_some_and(|at| at.elapsed() < EVERY) {
+        if !record.accepting || self.last.is_some_and(|at| at.elapsed() < EVERY) || self.quiet_until.is_some_and(|t| Instant::now() < t) {
             return;
         }
         self.last = Some(Instant::now());
@@ -173,11 +178,26 @@ impl Releaser {
             self.signing = gruntas_client::keystore::Keystore::new(home).signing_key().ok();
         }
         let Some(signing) = self.signing.as_ref() else { return };
-        let said = match Backlog::open(&a.api, &a.keys, &a.chain, a.device, signing).and_then(|b| release(&b, &m, now_ms)) {
-            Ok(Some((e, instance))) => start(&e.task.task, &instance).err().map(|why| format!("backlog task {} was claimed here but did not start: {why}", e.task.task)),
-            Ok(None) => None,
+        let b = match Backlog::open(&a.api, &a.keys, &a.chain, a.device, signing) {
+            Ok(b) => b,
+            Err(why) => return self.say(Some(format!("the backlog could not be read for spare tokens: {why}"))),
+        };
+        let said = match release(&b, &m, now_ms) {
+            Ok(Some((e, instance))) => start(&e.task.task, &instance).err().map(|why| {
+                // Let go, for this machine or another to start later.
+                let _ = b.change(&e, |t| t.state = TaskState::Waiting);
+                format!("backlog task {} was claimed here but did not start: {why}", e.task.task)
+            }),
+            Ok(None) => {
+                self.quiet_until = Some(Instant::now() + NOTHING_AGAIN);
+                None
+            }
             Err(why) => Some(format!("the backlog could not be read for spare tokens: {why}")),
         };
+        self.say(said);
+    }
+
+    fn say(&mut self, said: Option<String>) {
         // Said once in host.log, until it changes.
         if let Some(s) = &said
             && self.said.as_ref() != Some(s)

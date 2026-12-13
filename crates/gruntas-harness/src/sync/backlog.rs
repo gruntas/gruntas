@@ -9,6 +9,11 @@
 //! writer read: claiming a task (`Waiting` to `Running`) is such a write, so
 //! two machines never both start it (`Changed::Conflict`).
 //!
+//! **Accepted risk**: every record is sealed and signed, so the registry
+//! can neither read a task nor forge or alter one; it can serve an older
+//! version of one (a rollback), which can make a task run again. No pin is
+//! kept: a rerun spends tokens on work the person queued, nothing else.
+//!
 //! **Results** never land in the supervisor's working tree, which may be
 //! gone: the machine that ran the task keeps them as a branch, in a worktree
 //! of its own clone (`TaskState::Done` names both).
@@ -203,7 +208,9 @@ impl<'a> Backlog<'a> {
                 self.change(e, |t| t.state = TaskState::Stopping { by, at_ms: now_ms })?;
                 Ok("asked to stop: the machine running it stops it")
             }
-            TaskState::Stopping { .. } => Ok("already stopping"),
+            // Asked before and still not stopped (its machine gone, or its
+            // runner): taken out, so the person is never stuck with it.
+            TaskState::Stopping { .. } => self.remove(e).map(|()| "removed, though its machine never said it stopped"),
             _ => self.remove(e).map(|()| "removed"),
         }
     }
