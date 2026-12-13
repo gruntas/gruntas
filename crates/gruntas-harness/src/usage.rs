@@ -876,7 +876,8 @@ mod tests {
         let now = 100 * h;
         use LimitState::{Allowed, Limited, Warning};
         // (case, windows, want headroom and reset and status; None: unknown)
-        let cases: Vec<(&str, Vec<AnnouncedWindow>, Option<(f64, Option<i64>, LimitState)>)> = vec![
+        type Want = Option<(f64, Option<i64>, LimitState)>;
+        let cases: Vec<(&str, Vec<AnnouncedWindow>, Want)> = vec![
             ("the five-hour binds", vec![aw("five_hour", Allowed, 80.0, now + h, now - h), aw("seven_day", Allowed, 30.0, now + 50 * h, now - h)], Some((20.0, Some(now + h), Allowed))),
             ("the seven-day binds", vec![aw("five_hour", Allowed, 10.0, now + h, now - h), aw("seven_day", Warning, 85.0, now + 50 * h, now - h)], Some((15.0, Some(now + 50 * h), Warning))),
             ("a window that reset counts as unused", vec![aw("five_hour", Limited, 100.0, now - 1, now - 2 * h), aw("seven_day", Allowed, 40.0, now + 50 * h, now - h)], Some((60.0, Some(now + 50 * h), Allowed))),
