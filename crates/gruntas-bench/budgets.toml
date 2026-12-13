@@ -44,7 +44,14 @@ unit = "bytes"
 # brings its own crypto, x509 and TUF stacks, far past this headroom. Its
 # review round 1 (the repository and trigger extensions, the checkpoint's
 # origin, 32-byte proof hashes) adds 1,504: 4,064,160, 130,144 under this.
-max = { x86_64-linux = 4_194_304 }
+# Raised 4.00 -> 4.25 MiB to release 2026.12.18, the auto-upgrade build
+# (gruntas/gruntas#833), with no new crate (the lean-deps check passed). The
+# agent build still never upgrades itself, but it reads the shared types:
+# the autoUpgrade settings, the announcement's and the changes feed's new
+# optional fields, and the release reader's signed metadata. 2026.12.17
+# measured 4,180,584 bytes (3.99 MiB, 13,720 under the old budget); main at
+# the train's merge measured 4,309,880 (4.11 MiB), 146,568 under this.
+max = { x86_64-linux = 4_456_448 }
 status = "enforced"
 
 [[budget]]
