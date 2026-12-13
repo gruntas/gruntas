@@ -297,6 +297,8 @@ impl Server<'_> {
             #[cfg(all(feature = "harness", unix))]
             "gruntas_machines" => machines(),
             #[cfg(all(feature = "harness", unix))]
+            "gruntas_backlog" => backlog(&args),
+            #[cfg(all(feature = "harness", unix))]
             "gruntas_rename" | "gruntas_alias" => crate::cli::rename_tool(name, &args),
             #[cfg(all(feature = "harness", unix))]
             "gruntas_clusters" => clusters(&args),
@@ -864,6 +866,11 @@ mod delegation {
         host: String,
         model: String,
         needs: Vec<String>,
+        /// `now` (the default) or `idle` (FL19).
+        priority: String,
+        /// Keep running after this process exits (FL19). An idle task
+        /// always is.
+        detach: bool,
     }
 
     #[derive(Deserialize, Default)]
@@ -871,6 +878,29 @@ mod delegation {
     struct CollectArgs {
         task_id: String,
         wait_seconds: Option<u64>,
+        /// Cancel the task rather than wait for it (FL19).
+        cancel: bool,
+    }
+
+    /// A backlog task's state as gruntas_collect and gruntas_backlog say it.
+    fn backlog_answer(t: &gruntas_client::store::backlog::BacklogTask) -> (String, Value) {
+        let mut data = crate::cli::backlog::row(t, false);
+        data["status"] = json!(t.state.word());
+        (format!("Backlog task {}: {}", t.task, crate::cli::backlog::told(t)), data)
+    }
+
+    pub fn backlog(args: &Value) -> Outcome {
+        let id = args.get("task_id").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+        if !id.is_empty() {
+            let t = crate::cli::backlog::here(|ctx| crate::cli::backlog::find(ctx, &id)).ok_or_else(|| fail("unknown_task", format!("no backlog task {id}: gruntas_backlog without a task_id lists them")))?;
+            let (text, mut data) = backlog_answer(&t);
+            data["prompt"] = json!(t.prompt);
+            return Ok((text, data));
+        }
+        let all = crate::cli::backlog::here(crate::cli::backlog::all).map_err(|e| fail(&e.code(), e.fix()))?;
+        let rows: Vec<Value> = all.iter().map(|t| crate::cli::backlog::row(t, false)).collect();
+        let text = if all.is_empty() { "The backlog is empty.".to_string() } else { all.iter().map(|t| format!("{}  {:?}  {}  {}", t.task, t.priority, t.state.word(), t.description)).collect::<Vec<_>>().join("\n") };
+        Ok((text, json!({ "tasks": rows })))
     }
 
     fn handle(id: &str) -> Result<Handle, Error> {
@@ -897,11 +927,28 @@ mod delegation {
         if let Some(why) = gruntas_harness::features::unknown(&needs) {
             return Err(fail("bad_arguments", format!("invalid needs: {why}")));
         }
+        let priority = match a.priority.trim() {
+            "" | "now" => gruntas_client::store::backlog::Priority::Now,
+            "idle" => gruntas_client::store::backlog::Priority::Idle,
+            other => return Err(fail("bad_arguments", format!("invalid priority {other:?}: now, or idle"))),
+        };
+        // FL19: an idle task, or a detached one, goes to the backlog, which
+        // outlives this process; it never lands in this working tree.
+        if priority == gruntas_client::store::backlog::Priority::Idle || a.detach {
+            if host.is_some() {
+                return Err(fail("bad_arguments", "a backlog task takes no host: it runs on whichever of your machines has room, or spare tokens"));
+            }
+            let cwd = std::env::current_dir().map_err(|e| fail("no_working_directory", format!("the working directory is not readable: {e}")))?;
+            let q = crate::cli::backlog::Queued { prompt: a.task, cwd, model: Some(a.model.trim().to_string()).filter(|m| !m.is_empty()), needs, priority };
+            let id = crate::cli::backlog::here(|ctx| crate::cli::backlog::queue(ctx, q)).map_err(|e| fail(&e.code(), e.fix()))?;
+            let when = if priority == gruntas_client::store::backlog::Priority::Idle { "It runs when one of your machines is idle and an account has tokens that would otherwise go unused" } else { "It is placed now, by a process of its own that outlives this one" };
+            return Ok((format!("Queued task {id} in the backlog. {when}. Its result is kept as a branch on the machine that runs it, not in this working tree: gruntas_collect or gruntas_backlog with this task_id says where it is, and gruntas_collect with cancel stops it."), json!({ "task_id": id, "backlog": true, "priority": priority })));
+        }
         let placer = crate::cli::placer().ok_or_else(no_sync)?;
         let cwd = std::env::current_dir().map_err(|e| fail("no_working_directory", format!("the working directory is not readable: {e}")))?;
         let model = gruntas_client::host_command::ModelChoice { instance: None, model: Some(a.model.trim().to_string()).filter(|m| !m.is_empty()) };
         let description: String = a.task.trim().lines().next().unwrap_or_default().chars().take(80).collect();
-        let spec = gruntas_harness::sync::placement::TaskSpec { description, prompt: a.task, cwd, host, model, budget: Default::default(), permission_mode: None, store: None, sending_session: std::env::var("GRUNTAS_SESSION").ok().filter(|s| gruntas_harness::log::valid_id(s)), strict: false, needs };
+        let spec = gruntas_harness::sync::placement::TaskSpec { description, prompt: a.task, cwd, host, model, budget: Default::default(), permission_mode: None, store: None, sending_session: std::env::var("GRUNTAS_SESSION").ok().filter(|s| gruntas_harness::log::valid_id(s)), strict: false, needs, job: None };
         let h = placer.start(spec, gruntas_harness::sync::placement::Here::Worktree);
         {
             let mut started = DELEGATED.lock().unwrap_or_else(|e| e.into_inner());
@@ -960,7 +1007,21 @@ mod delegation {
         };
         let h = handle(&id)?;
         let unknown = || fail("unknown_task", Failure::Unknown(h.id.clone()).to_string() + " Tasks live in the gruntas-mcp process that started them, so a restart forgets them (the child keeps running on its machine, and its work stays in that machine's worktree).");
+        // Not one of this process's: a backlog task (FL19), read or cancelled
+        // there.
+        let ours = crate::cli::placer().is_some_and(|p| !matches!(p.wait(&h, Duration::ZERO), Err(Failure::Unknown(_))));
+        if !ours {
+            if a.cancel {
+                let said = crate::cli::backlog::here(|ctx| crate::cli::backlog::cancel_task(ctx, &h.id)).map_err(|_| unknown())?;
+                return Ok((said, json!({ "status": "canceled", "task_id": h.id })));
+            }
+            return crate::cli::backlog::here(|ctx| crate::cli::backlog::find(ctx, &h.id)).map(|t| backlog_answer(&t)).ok_or_else(unknown);
+        }
         let placer = crate::cli::placer().ok_or_else(unknown)?;
+        if a.cancel {
+            placer.cancel(&h);
+            return Ok((format!("Task {} is cancelled: a child that started is stopped, and its result is not landed.", h.id), json!({ "status": "canceled", "task_id": h.id })));
+        }
         let most = how_long(a.wait_seconds);
         let since = DELEGATED.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(i, _)| *i == h.id).map(|(_, at)| *at);
         let begun = Instant::now();
@@ -1092,7 +1153,7 @@ mod delegation {
     }
 }
 #[cfg(all(feature = "harness", unix))]
-use delegation::{clusters, collect, delegate, machines};
+use delegation::{backlog, clusters, collect, delegate, machines};
 
 /// How long gruntas_invite waits for the code to be shown.
 #[cfg(all(feature = "harness", unix))]
@@ -1580,6 +1641,8 @@ fn delegation_schemas() -> Vec<Value> {
                 "task": { "type": "string", "description": "What the agent should do, in full." },
                 "host": { "type": "string", "description": "Run it on this machine, named by its handle, an alias or its chain name (as gruntas_machines lists them), or `any` for any other machine than a busy one, or `any:macos`, `any:linux` or `any:windows` for one of that kind, or `cluster:<name>` (`cluster:<workspace>/<name>`) for a machine of that cluster, a teammate's shared one included. Without it gruntas picks: this machine unless it is busy or another has clearly more room, then teammates' shared machines in this repository's workspace when all yours are busy." },
                 "model": { "type": "string", "description": "The model or account to run it on: `<instance>/<model>`, an account such as `claude:work`, or a model id. Without it gruntas picks one that is ready." },
+                "priority": { "type": "string", "enum": ["now", "idle"], "description": "now (the default): placed at once, waiting for room. idle: queued in the backlog to run when one of your machines is idle and an account has tokens that would otherwise go unused before its usage window resets; always detached." },
+                "detach": { "type": "boolean", "description": "Queue it in the backlog, where it outlives this agent and this process: placed now, its result kept as a branch on the machine that ran it instead of landing in this working tree. gruntas_backlog lists the backlog." },
                 "needs": { "type": "array", "items": { "type": "string" }, "description": "What the task needs of its machine, each one of macos, linux, windows, arm64, amd64, xcode, cuda, gpu, docker, browser, android: only a machine announcing all of them takes it, and it combines with host (any:macos with [\"xcode\"]). A need none of your machines has is refused at once, naming any with it that is offline; one whose machines are busy waits for them." }
             }, "additionalProperties": false }
         }),
@@ -1588,7 +1651,15 @@ fn delegation_schemas() -> Vec<Value> {
             "description": "Wait for a task started with gruntas_delegate. Returns its summary once it has finished, after one line of where it ran, how long it took, the tokens it spent on which account and, where its machine reports it, its peak memory (the same as structured fields), with the changes applied to this working tree (or kept in a named worktree on a conflict), the approvals a task on another machine was denied, its token usage and the machine it ran on. If it has not finished when the wait is over, it says the task is still running, and you call gruntas_collect again with the same task_id. A task still being placed reads as still running too; one that no machine has room for yet says it is waiting and why (status waiting), and is placed as soon as one has, or runs here after 10 minutes of waiting. A task that failed says why and on which machine. It waits 540 s unless told otherwise and 1500 s at most, under the 1800 s Claude Code gives a tool call, so pass less in wait_seconds if your client gives less; a request with a progressToken is sent progress about every 30 s meanwhile. Without a task_id it waits for the newest task you delegated that has not finished, and names it.",
             "inputSchema": { "type": "object", "properties": {
                 "task_id": { "type": "string", "description": "The task_id gruntas_delegate returned. Without it, the newest task you delegated that has not finished." },
-                "wait_seconds": { "type": "integer", "minimum": 0, "maximum": 1500, "description": "How long to wait for it, at most (default 540, the most 1500: under the 1800 s Claude Code gives a tool call). Pass less if your client gives a tool call less time. 0 only asks where it is." }
+                "wait_seconds": { "type": "integer", "minimum": 0, "maximum": 1500, "description": "How long to wait for it, at most (default 540, the most 1500: under the 1800 s Claude Code gives a tool call). Pass less if your client gives a tool call less time. 0 only asks where it is." },
+                "cancel": { "type": "boolean", "description": "Cancel the task instead of waiting: a backlog task waiting is removed, one running is stopped." }
+            }, "additionalProperties": false }
+        }),
+        json!({
+            "name": "gruntas_backlog",
+            "description": "The backlog: tasks delegated with priority idle (waiting for spare tokens) or detach (running apart from the agent that queued them), on any of your machines, as `gruntas backlog --json` lists them: each one's task_id, priority, state (waiting, running, stopping, done, failed, canceled) and what it does. With task_id, that one task with its prompt and, once done, the branch and worktree its result is kept in on the machine that ran it. Cancel one with gruntas_collect's cancel.",
+            "inputSchema": { "type": "object", "properties": {
+                "task_id": { "type": "string", "description": "One task's id, to show it alone." }
             }, "additionalProperties": false }
         }),
         json!({
@@ -1775,7 +1846,7 @@ mod tests {
         let listed: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
         let mut names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         names.sort_unstable();
-        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_history", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_collect", "gruntas_machines", "gruntas_clusters", "gruntas_invite", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve", "gruntas_projects", "gruntas_rename", "gruntas_alias"];
+        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_history", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_collect", "gruntas_backlog", "gruntas_machines", "gruntas_clusters", "gruntas_invite", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve", "gruntas_projects", "gruntas_rename", "gruntas_alias"];
         want.sort_unstable();
         assert_eq!(names, want);
     }

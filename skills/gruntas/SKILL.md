@@ -502,6 +502,16 @@ hears how the task goes about every 30 seconds meanwhile. If it says the task is
 still running, call it again. Without a `task_id` it waits for the newest task
 you delegated that has not finished, and names it.
 
+**Work that can wait goes to the backlog.** Pass `priority: "idle"` for a
+task that should run whenever one of the person's accounts has tokens that
+would otherwise go unused before its usage window resets, on a machine nobody
+is using; pass `detach: true` for one to run now that must outlive you. Either
+returns a `task_id` at once and never lands in your working tree: the machine
+that runs it keeps the result as a branch `gruntas/backlog/<id>`.
+`gruntas_backlog` lists the backlog (with `task_id`, one task, and where its
+result is); `gruntas_collect` with that `task_id` says where it is, and with
+`cancel: true` removes a waiting task or stops a running one.
+
 **Name what the task needs, not which machine.** Pass `needs` the tags it
 needs of its machine — `["xcode"]` to run the iOS tests, `["cuda"]` to train on
 the GPU, `["browser"]` for Playwright — and gruntas places it on a machine that

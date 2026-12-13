@@ -41,6 +41,7 @@
 //! head and segments): a reader refuses a record sealed under an older
 //! generation, since a removed device still holds it.
 
+pub mod backlog;
 pub mod changes;
 pub mod fold;
 pub mod head;
@@ -95,10 +96,12 @@ pub enum Kind {
     /// One device's day for one project (projects D21,
     /// `ledger::LedgerRecord`).
     Ledger,
+    /// One delegated task in the backlog (FL19, `backlog::BacklogTask`).
+    Backlog,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 9] = [Kind::Session, Kind::List, Kind::Answer, Kind::Retraction, Kind::Head, Kind::Changes, Kind::MachineAdded, Kind::Project, Kind::Ledger];
+    pub const ALL: [Kind; 10] = [Kind::Session, Kind::List, Kind::Answer, Kind::Retraction, Kind::Head, Kind::Changes, Kind::MachineAdded, Kind::Project, Kind::Ledger, Kind::Backlog];
 
     /// The byte the signature and the seal's binding carry.
     pub fn byte(self) -> u8 {
@@ -112,6 +115,7 @@ impl Kind {
             Kind::MachineAdded => 7,
             Kind::Project => 8,
             Kind::Ledger => 9,
+            Kind::Backlog => 10,
         }
     }
 
@@ -127,6 +131,7 @@ impl Kind {
             Kind::MachineAdded => "machine_added",
             Kind::Project => "project",
             Kind::Ledger => "ledger",
+            Kind::Backlog => "backlog",
         }
     }
 
@@ -144,6 +149,8 @@ impl Kind {
     pub fn padded(self, sealed: usize) -> usize {
         match self {
             Kind::Session | Kind::Answer | Kind::Retraction | Kind::Head | Kind::MachineAdded | Kind::Project | Kind::Ledger => sealed.max(1).div_ceil(PAD_UNIT) * PAD_UNIT,
+            // A backlog task carries its job: a power of two, as a list.
+            Kind::Backlog => sealed.max(PAD_UNIT).next_power_of_two(),
             Kind::List | Kind::Changes => sealed.max(PAD_UNIT).next_power_of_two(),
         }
     }

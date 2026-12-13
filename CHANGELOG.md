@@ -21,6 +21,35 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **Spare tokens turn into finished work.** Once a minute, a machine that
+  takes work starts the oldest `idle` backlog task when one of its accounts
+  would otherwise waste tokens: at least 20% of its tightest usage window
+  left with the reset under 90 minutes away, or no turn for 30 minutes with
+  at least half left. Only while the machine has room and nobody is at its
+  keyboard, only on an account that hasn't reported `warning` or `limited`,
+  and only for a task whose repository it has a clone of and whose needs it
+  meets; a task waiting over a day goes first. Two machines never start the
+  same task. The result rings like any finished work, and
+  `gruntas backlog show` says which account ran it, on spare tokens.
+- **A backlog of delegated work that outlives the agent that queued it.**
+  `gruntas_delegate` takes `priority: "idle"` to queue a task for when an
+  account has tokens that would otherwise go unused, and `detach: true` to
+  run one now in a process of its own that keeps going after the agent and
+  its gruntas-mcp exit. Queued tasks wait in your central store, sealed like
+  everything else, so `gruntas backlog` (and the `gruntas_backlog` tool)
+  lists them on any of your machines. A finished task's changes are kept as
+  a branch `gruntas/backlog/<id>` on the machine that ran it, never applied
+  to the queuing agent's working tree. `gruntas backlog cancel` (or
+  `gruntas_collect` with `cancel`) removes a waiting task and stops a
+  running one. A task with more than 128 KiB of unpushed work is refused:
+  push it first.
+- **Every machine knows every account's usage.** Each machine now tells
+  your other machines every usage window its accounts last reported (the
+  five-hour and the seven-day, not only the last one), with how much is
+  used and when it resets; a reading older than its window is left out.
+  `gruntas machines --json` shows them as `windows` on each instance. The
+  account itself travels only as an opaque key, and teammates see none of
+  it.
 - **gruntas learns how much memory each kind of build and task needs, and
   books it.** Every heavy command gruntas runs, and every task another
   machine hands this one, records its peak memory, cores, duration and exit

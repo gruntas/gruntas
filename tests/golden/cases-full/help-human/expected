@@ -193,6 +193,10 @@ More
   devices list           The devices on your device list, this one marked
   devices add            Show a code that adds a new machine to your devices
   devices remove         Take a device off your list and rotate your key
+  backlog list           Each task: id, priority, state, age, what it does
+  backlog show           One task: its prompt, and where it is or how it ended
+  backlog cancel         Remove a waiting task, or stop a running one
+  backlog run            Claim a task and run it here, detached
   remote                 How much a phone or other browser device may do here
   telegram               Pair your phone from Telegram: a QR, then a code
   budget                 What teammates spent on this machine's shared keys

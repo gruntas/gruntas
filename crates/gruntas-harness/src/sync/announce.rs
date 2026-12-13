@@ -205,9 +205,27 @@ pub fn instances(registry: &Registry, reports: &[Report], raw: Option<&[u8]>) ->
                 Some(inst) if ready => models(raw, &inst.provider, r.kind, own),
                 _ => Vec::new(),
             };
-            AnnouncedInstance { name: r.instance.clone(), kind: r.kind.into(), ready, state: r.readiness.state().into(), fix: r.fix.clone(), models, limit: None }
+            AnnouncedInstance { name: r.instance.clone(), kind: r.kind.into(), ready, state: r.readiness.state().into(), fix: r.fix.clone(), models, limit: None, login: None, windows: Vec::new() }
         })
         .collect()
+}
+
+/// Each instance's login and the windows it last reported (FL18), from the
+/// usage store as it reads at `now_ms`: stale ones left out. An instance
+/// that never reported a login and has no reading is left without either,
+/// so two machines' instances of one name are not taken for one account.
+pub fn with_usage(instances: &mut [AnnouncedInstance], data: &crate::usage::Data, now_ms: i64) {
+    for i in instances {
+        let login = data.login_of(&i.name);
+        i.windows = data.announced(login, now_ms);
+        i.login = (data.instance(&i.name).is_some() || !i.windows.is_empty()).then(|| crate::usage::login_key(login));
+    }
+}
+
+/// A ready instance of `name` with no models, for tests elsewhere.
+#[cfg(test)]
+pub(crate) fn tests_instance(name: &str) -> AnnouncedInstance {
+    AnnouncedInstance { name: name.into(), kind: "claude".into(), ready: true, state: "ready".into(), fix: None, models: Vec::new(), limit: None, login: None, windows: Vec::new() }
 }
 
 /// This machine's capacity now (R-ALLOC-1): its cores, 1-minute load,
@@ -399,6 +417,9 @@ pub fn fit(a: &mut Announcement) {
         i.fix = i.fix.as_ref().map(|f| f.chars().map(|c| if refused_in_name(c) { ' ' } else { c }).collect());
         i.models.retain(|m| clean(m));
         i.models.truncate(MAX_MODELS);
+        i.windows.retain(|w| clean(&w.window));
+        i.windows.truncate(presence::MAX_WINDOWS);
+        i.login = i.login.take().filter(|l| clean(l) && l.len() <= presence::MAX_LOGIN);
     }
     a.directories.retain(|d| clean(d));
     a.directories.truncate(MAX_DIRECTORIES);
@@ -433,6 +454,10 @@ pub fn fit(a: &mut Announcement) {
             t.spend.pop().is_some()
         } else if let Some(u) = a.auto_upgrade.as_mut().filter(|u| u.reason.is_some()) {
             u.reason.take().is_some()
+        } else if let Some(i) = a.instances.iter_mut().filter(|i| !i.windows.is_empty()).max_by_key(|i| i.windows.len()) {
+            // Usage next, the oldest reading first: a hint for spending
+            // spare tokens (FL18), where models route work.
+            i.windows.pop().is_some()
         } else if let Some(i) = a.instances.iter_mut().filter(|i| !i.models.is_empty()).max_by_key(|i| i.models.len()) {
             i.models.pop().is_some()
         } else if a.directories.pop().is_some() {
@@ -613,6 +638,8 @@ struct Ticks {
     spend: Vec<presence::TeammateSpend>,
     /// The teammates' copies of the announcement (CL05).
     copies: TeamCopies,
+    /// The backlog's release pass (FL20).
+    release: super::release::Releaser,
     /// No call until then: the workspace has no paid plan.
     paused: Option<Instant>,
     daemon: Option<Daemon>,
@@ -654,7 +681,7 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     // they are sent (D20); its own thread, ending with this one.
     super::feed::spawn(c.clone(), stopping.clone(), live.clone(), commands.clone());
     let found = features(&stopping);
-    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), shareable: Vec::new(), pools: None, spend: Vec::new(), copies: TeamCopies::default(), paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), live, asleep: None, features: found };
+    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), shareable: Vec::new(), pools: None, spend: Vec::new(), copies: TeamCopies::default(), release: super::release::Releaser::default(), paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), live, asleep: None, features: found };
     let mut last: Option<Announcer> = None;
     // The status board (R-STA-5) is checked every `boards::POLL` between
     // refreshes, and owed with each.
@@ -789,6 +816,9 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     if fresh || t.instances.is_empty() {
         let (registry, reports) = (o.instances)();
         t.instances = instances(&registry, &reports, (o.catalog)().as_deref());
+        if let Some(home) = c.gruntas_home.as_deref() {
+            with_usage(&mut t.instances, &crate::usage::Usage::in_home(home).read(), jiff::Timestamp::now().as_millisecond());
+        }
         t.shareable = registry.instances.values().filter(|i| super::sharing::shareable(i).is_ok()).map(|i| i.name.clone()).collect();
         t.pools = Some(pools_of(&registry));
         t.spend = c.gruntas_home.as_deref().and_then(|home| crate::spend::read(home).ok()).map(|turns| crate::spend::totals(&turns)).unwrap_or_default();
@@ -864,6 +894,9 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         && let Some(home) = c.gruntas_home.as_deref()
     {
         t.copies.tick(home, &a, &record, o.ttl);
+        // Spare tokens into backlog work (FL20), as this record says the
+        // machine is.
+        t.release.tick(home, &a, &record);
     }
     // The other machines as a new session is told of them (FL07), read
     // with the device list: once every `FRESH_EVERY`.
@@ -1292,7 +1325,7 @@ mod tests {
     }
 
     fn instance(name: &str, models: usize) -> AnnouncedInstance {
-        AnnouncedInstance { name: name.into(), kind: "anthropic-api".into(), ready: true, state: "ready".into(), fix: Some("a\u{202e}b".into()), models: (0..models).map(|i| format!("model-{i:03}")).collect(), limit: None }
+        AnnouncedInstance { name: name.into(), kind: "anthropic-api".into(), ready: true, state: "ready".into(), fix: Some("a\u{202e}b".into()), models: (0..models).map(|i| format!("model-{i:03}")).collect(), limit: None, login: None, windows: Vec::new() }
     }
 
     /// GA01 (D8): a host that was delivered a command refreshes every 2 s
@@ -1335,6 +1368,20 @@ mod tests {
         small.directories = vec!["/work/a".into()];
         fit(&mut small);
         assert_eq!((small.instances[0].models.len(), small.directories.len()), (3, 1), "a record within its bounds keeps everything");
+    }
+
+    /// FL18: windows past their bound are cut to it, and a record over its
+    /// size loses usage windows, the oldest first, before any model.
+    #[test]
+    fn fl18_usage_windows_go_before_models() {
+        use gruntas_client::presence::AnnouncedWindow;
+        let w = |i: i64| AnnouncedWindow { window: format!("window_{i}_{}", "w".repeat(40)), status: crate::protocol::LimitState::Allowed, used_percent: Some(1.0), resets_at_ms: Some(i), seen_at_ms: i };
+        let mut a = record();
+        a.instances = (0..MAX_INSTANCES).map(|i| AnnouncedInstance { windows: (0..6).map(w).collect(), ..instance(&format!("i{i}"), 2) }).collect();
+        fit(&mut a);
+        a.check().unwrap();
+        assert!(a.instances.iter().all(|i| i.models.len() == 2), "no model went");
+        assert!(a.instances.iter().all(|i| i.windows.len() < presence::MAX_WINDOWS && i.windows.first() == Some(&w(0))), "the newest windows stay");
     }
 
     /// R-CLU-24: teammate spend is cut to its count keeping the largest

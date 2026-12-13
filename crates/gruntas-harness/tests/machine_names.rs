@@ -68,7 +68,7 @@ mod mn03 {
     /// a clone of the repository and a ready account, announcing the name
     /// it was added with — all an older client knows of itself.
     pub(super) fn candidate(device: &str, name: &str) -> Candidate {
-        let instance = AnnouncedInstance { name: "claude".into(), kind: "claude".into(), ready: true, state: "ready".into(), fix: None, models: vec!["opus".into()], limit: None };
+        let instance = AnnouncedInstance { name: "claude".into(), kind: "claude".into(), ready: true, state: "ready".into(), fix: None, models: vec!["opus".into()], limit: None, login: None, windows: Vec::new() };
         let capacity = Capacity { cores: 8, load_1m: 0.1, free_memory: 16 << 30, memory_pressure: None, build_slots: Slots { in_use: 0, total: 2 }, agent_slots: Slots { in_use: 0, total: 2 } };
         let announcement = Announcement { device: device.into(), name: name.into(), os: "linux".into(), version: "0.31.0".into(), online_since_ms: 0, instances: vec![instance], directories: vec!["/w/app".into()], sessions: Vec::new(), capacity: Some(capacity), repositories: vec![AnnouncedRepository { directory: "/w/app".into(), origin: ORIGIN.into() }], accepting: true, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None, auto_upgrade: None, ..Default::default() };
         Candidate { announcement, online: true, here: false, placed_recently: 0, teammate: None }

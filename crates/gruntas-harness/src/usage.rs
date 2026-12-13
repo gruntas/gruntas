@@ -15,6 +15,7 @@
 //! (`login_of`); any other instance is its own login.
 
 use crate::protocol::{LimitState, LimitStatus, ModelRef, UsageWindow};
+use gruntas_client::presence::{AnnouncedWindow, Announcement, MAX_WINDOWS};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -489,6 +490,67 @@ pub fn claude_login(email: &str, organization: &str) -> Option<String> {
     }
 }
 
+/// A login as an announcement names it (FL18): an opaque key, the same for
+/// one login on every machine, that never spells the account.
+pub fn login_key(login: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest([b"gruntas login\0".as_slice(), login.as_bytes()].concat());
+    digest[..12].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+impl Data {
+    /// `login`'s windows as an announcement carries them (FL18): those not
+    /// stale at `now_ms` (`readings`), newest first, `MAX_WINDOWS` at most.
+    pub fn announced(&self, login: &str, now_ms: i64) -> Vec<AnnouncedWindow> {
+        let mut readings = self.readings(login, now_ms);
+        readings.sort_by(|a, b| b.seen_at_ms.cmp(&a.seen_at_ms).then_with(|| a.window.cmp(&b.window)));
+        readings.truncate(MAX_WINDOWS);
+        readings
+            .into_iter()
+            .map(|r| AnnouncedWindow { window: r.window, status: r.status, used_percent: r.used_percent.filter(|u| u.is_finite()).map(|u| u.clamp(0.0, 100.0)), resets_at_ms: r.resets_at_ms, seen_at_ms: r.seen_at_ms })
+            .collect()
+    }
+}
+
+/// What a login has left, across the person's machines (FL18).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Headroom {
+    /// The most-constrained window's unused percent.
+    pub headroom: f64,
+    /// That window's reset; none when every window has reset.
+    pub resets_at_ms: Option<i64>,
+    /// The worst status among its windows that are not stale.
+    pub status: LimitState,
+}
+
+/// Each announced login's `Headroom` at `now_ms` (FL18), by its key
+/// (`login_key`). Pure: the windows of every instance on one login, on any
+/// machine, the latest reading of each window kept, held to the store's
+/// rules (`Data::standing`). A reading older than its window's length is
+/// unknown, and a login with only those is left out.
+pub fn headroom<'a>(announcements: impl IntoIterator<Item = &'a Announcement>, now_ms: i64) -> BTreeMap<String, Headroom> {
+    let mut d = Data::default();
+    for i in announcements.into_iter().flat_map(|a| &a.instances) {
+        let Some(login) = &i.login else { continue };
+        let windows = d.logins.entry(login.clone()).or_default();
+        for w in &i.windows {
+            if windows.get(&w.window).is_some_and(|k| k.seen_at_ms >= w.seen_at_ms) {
+                continue;
+            }
+            windows.insert(w.window.clone(), Window { status: w.status, used_percent: w.used_percent, resets_at_ms: w.resets_at_ms, seen_at_ms: w.seen_at_ms, first_span_ms: None });
+        }
+    }
+    let worst = |l: &str| {
+        let rank = |s: &LimitState| match s {
+            LimitState::Allowed => 0,
+            LimitState::Warning => 1,
+            LimitState::Limited => 2,
+        };
+        d.readings(l, now_ms).iter().map(|r| r.status).max_by_key(rank).unwrap_or(LimitState::Allowed)
+    };
+    d.logins.keys().filter_map(|l| d.standing(l, now_ms).map(|s| (l.clone(), Headroom { headroom: s.headroom, resets_at_ms: s.reset_ms, status: worst(l) }))).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -760,5 +822,84 @@ mod tests {
         assert!(!first.contains(&"b".to_string()), "7% left is under the floor: {first:?}");
         // After C, A is under the floor while its window is unreset.
         assert!(!pick(&d, "c", &["a", "b", "d", "e"], 200).contains(&"a".to_string()));
+    }
+
+    fn win(d: &mut Data, login: &str, window: &str, used: f64, resets: i64, seen: i64) {
+        d.logins.entry(login.into()).or_default().insert(window.into(), Window { status: LimitState::Allowed, used_percent: Some(used), resets_at_ms: Some(resets), seen_at_ms: seen, first_span_ms: None });
+    }
+
+    /// FL18: an instance whose login has five-hour and seven-day readings
+    /// announces both, newest first, under its login's key; a reading older
+    /// than its window is not announced; more than `MAX_WINDOWS`, the
+    /// newest are kept; an instance with no login and no reading announces
+    /// neither.
+    #[test]
+    fn fl18_an_instance_announces_every_window_of_its_login_and_no_stale_one() {
+        let h = HOUR_MS;
+        let mut d = Data::default();
+        d.instances.insert("claude:work".into(), InstanceRecord { login: "me@work".into(), models: Vec::new(), seen_at_ms: 0, config_home: None });
+        win(&mut d, "me@work", "five_hour", 40.0, 10 * h, 9 * h);
+        win(&mut d, "me@work", "seven_day", 70.0, 100 * h, 8 * h);
+        let mut instances = vec![crate::sync::announce::tests_instance("claude:work"), crate::sync::announce::tests_instance("codex")];
+        crate::sync::announce::with_usage(&mut instances, &d, 9 * h + 1);
+        let names: Vec<&str> = instances[0].windows.iter().map(|w| w.window.as_str()).collect();
+        assert_eq!(names, ["five_hour", "seven_day"]);
+        assert_eq!(instances[0].login, Some(login_key("me@work")));
+        assert!(!instances[0].login.as_ref().unwrap().contains("work"), "the key never spells the account");
+        assert_eq!((instances[1].login.as_deref(), instances[1].windows.len()), (None, 0));
+        // Six hours on, the five-hour reading is stale: not announced as current.
+        crate::sync::announce::with_usage(&mut instances, &d, 15 * h);
+        let names: Vec<&str> = instances[0].windows.iter().map(|w| w.window.as_str()).collect();
+        assert_eq!(names, ["seven_day"]);
+        for (i, w) in ["a", "b", "c", "d", "e"].iter().enumerate() {
+            win(&mut d, "me@work", &format!("seven_day_{w}"), 1.0, 100 * h, 8 * h + i as i64);
+        }
+        assert_eq!(d.announced("me@work", 9 * h).len(), MAX_WINDOWS);
+        assert_eq!(d.announced("me@work", 9 * h)[0].window, "five_hour", "newest first");
+    }
+
+
+    fn announcement(instances: Vec<(&str, Vec<AnnouncedWindow>)>) -> Announcement {
+        let instances = instances.into_iter().map(|(login, windows)| gruntas_client::presence::AnnouncedInstance { login: Some(login.into()), windows, ..crate::sync::announce::tests_instance("claude") }).collect();
+        Announcement { instances, ..Default::default() }
+    }
+
+    fn aw(window: &str, status: LimitState, used: f64, resets: i64, seen: i64) -> AnnouncedWindow {
+        AnnouncedWindow { window: window.into(), status, used_percent: Some(used), resets_at_ms: Some(resets), seen_at_ms: seen }
+    }
+
+    /// FL18: the headroom helper picks each login's tightest window, its
+    /// reset beside it, across machines; a stale reading is unknown.
+    #[test]
+    fn fl18_headroom_is_the_tightest_window() {
+        let h = HOUR_MS;
+        let now = 100 * h;
+        use LimitState::{Allowed, Limited, Warning};
+        // (case, windows, want headroom and reset and status; None: unknown)
+        type Want = Option<(f64, Option<i64>, LimitState)>;
+        let cases: Vec<(&str, Vec<AnnouncedWindow>, Want)> = vec![
+            ("the five-hour binds", vec![aw("five_hour", Allowed, 80.0, now + h, now - h), aw("seven_day", Allowed, 30.0, now + 50 * h, now - h)], Some((20.0, Some(now + h), Allowed))),
+            ("the seven-day binds", vec![aw("five_hour", Allowed, 10.0, now + h, now - h), aw("seven_day", Warning, 85.0, now + 50 * h, now - h)], Some((15.0, Some(now + 50 * h), Warning))),
+            ("a window that reset counts as unused", vec![aw("five_hour", Limited, 100.0, now - 1, now - 2 * h), aw("seven_day", Allowed, 40.0, now + 50 * h, now - h)], Some((60.0, Some(now + 50 * h), Allowed))),
+            ("every window reset", vec![aw("five_hour", Allowed, 90.0, now - 1, now - 2 * h)], Some((100.0, None, Allowed))),
+            ("a stale five-hour is unknown", vec![aw("five_hour", Allowed, 95.0, now + h, now - 6 * h), aw("seven_day", Allowed, 30.0, now + 50 * h, now - h)], Some((70.0, Some(now + 50 * h), Allowed))),
+            ("only stale readings", vec![aw("five_hour", Allowed, 95.0, now + h, now - 6 * h)], None),
+            ("limited", vec![aw("five_hour", Limited, 100.0, now + h, now - h)], Some((0.0, Some(now + h), Limited))),
+        ];
+        for (case, windows, want) in cases {
+            let got = headroom(&[announcement(vec![("k", windows)])], now).get("k").map(|r| (r.headroom, r.resets_at_ms, r.status));
+            assert_eq!(got, want, "{case}");
+        }
+        // One login on two machines: the later reading of a window wins.
+        let older = announcement(vec![("k", vec![aw("five_hour", Allowed, 90.0, now + h, now - 2 * h)])]);
+        let newer = announcement(vec![("k", vec![aw("five_hour", Allowed, 50.0, now + h, now - h)]), ("other", vec![aw("five_hour", Allowed, 10.0, now + h, now - h)])]);
+        let got = headroom([&older, &newer], now);
+        assert_eq!((got["k"].headroom, got["other"].headroom), (50.0, 90.0));
+        let got = headroom([&newer, &older], now);
+        assert_eq!(got["k"].headroom, 50.0, "in either order");
+        // An instance without a login key is no one's.
+        let mut nobody = announcement(vec![("k", vec![aw("five_hour", Allowed, 10.0, now + h, now - h)])]);
+        nobody.instances[0].login = None;
+        assert!(headroom([&nobody], now).is_empty());
     }
 }
