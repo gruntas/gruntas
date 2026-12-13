@@ -750,6 +750,10 @@ mod tests {
             eprintln!("git is not installed: skipping");
             return;
         }
+        // Measured where gruntas can read a process tree's memory.
+        if !cfg!(any(target_os = "linux", target_os = "macos")) {
+            return;
+        }
         let Ok(home) = gruntas_api::home::get() else { return };
         let d = scratch("sizes");
         let (_, main, root) = repo_in(&d, "sizes");
@@ -763,9 +767,7 @@ mod tests {
         let (kind, runs) = h.kinds.iter().find(|(k, _)| k.ends_with(" cargo test")).unwrap_or_else(|| panic!("{h:?}"));
         let last = runs.last().unwrap();
         assert!(last.status == 0 && last.duration_ms >= 500, "{kind}: {last:?}");
-        if cfg!(target_os = "linux") {
-            assert!(last.peak > 0, "{kind}: {last:?}");
-        }
+        assert!(last.peak > 0, "{kind}: {last:?}");
         let _ = std::fs::remove_dir_all(&d);
     }
 }
