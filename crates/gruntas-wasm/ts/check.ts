@@ -54,7 +54,7 @@ export function show(reply: Reply): string {
       return reply.result.headers["X-Krowk-Signature"];
     case "namesWrite":
     case "namesConflict":
-      return reply.result.outcome === "signed" ? reply.result.request.target : reply.result.code;
+      return reply.result.outcome === "signed" ? reply.result.request.target : reply.result.outcome === "refused" ? reply.result.code : reply.result.message;
     default:
       return reply.op;
   }

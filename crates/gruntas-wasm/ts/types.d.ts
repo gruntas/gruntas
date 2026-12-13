@@ -483,9 +483,11 @@ export type NamesOutcome =
       /** What the ring says (D11), naming a browser as who made it. */
       ring: string;
     }
+  /** The change changes nothing (an alias the machine has, the name it shows): nothing to send, nothing rung. */
+  | { outcome: "unchanged"; message: string }
   | {
       outcome: "refused";
-      /** A name's refusal (`name_taken`, `reserved_handle`, …, as the shared vectors name them), `names_refused` (the record held is refused) or `conflict` (another write landed first twice running, R-NAME-3). */
+      /** A name's refusal (`name_taken`, `reserved_handle`, …, as the shared vectors name them), `names_refused` (the record held is refused), `unsealed` (this browser could not seal it) or `conflict` (another write landed first twice running, R-NAME-3). */
       code: string;
       message: string;
     };

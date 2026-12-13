@@ -79,9 +79,13 @@ pub enum NamesOutcome {
         /// What the ring says (D11), naming a browser as who made it.
         ring: String,
     },
+    /// The change changes nothing (an alias the machine has, the name it
+    /// shows): nothing is written or rung.
+    Unchanged { message: String },
     Refused {
         /// A `NameRefusal`'s code, `names_refused` (the record held is
-        /// refused, R-NAME-1) or `conflict` (R-NAME-3).
+        /// refused, R-NAME-1), `unsealed` (this browser could not seal it)
+        /// or `conflict` (R-NAME-3).
         code: String,
         message: String,
     },
@@ -94,6 +98,7 @@ impl NamesOutcome {
             NamesError::Name(n) => n.code(),
             NamesError::Conflict { .. } => "conflict",
             NamesError::Refused(_) | NamesError::Store(_) => "names_refused",
+            NamesError::Unsealed(_) => "unsealed",
         };
         NamesOutcome::Refused { code: code.into(), message: e.to_string() }
     }
@@ -130,13 +135,11 @@ fn roster(chain: &Chain, tailscale: &BTreeMap<String, String>) -> Vec<Machine> {
         .collect()
 }
 
-/// A change sealed one revision up from the one it replaces.
-pub struct Sealed {
-    pub revision: u64,
-    pub replaces: u64,
-    pub sealed: Vec<u8>,
-    pub message: String,
-    pub ring: String,
+/// A change made: sealed one revision up from the one it replaces, or
+/// nothing to write.
+pub enum Written {
+    Sealed { revision: u64, replaces: u64, sealed: Vec<u8>, message: String, ring: String },
+    Unchanged { message: String },
 }
 
 impl State {
@@ -144,19 +147,19 @@ impl State {
     /// kept (sealed, at its revision), and `served`, what the registry
     /// serves now (none: it holds none), opened against the kept one's pin
     /// (R-NAME-1). A kept record that no longer opens (its signer left the
-    /// list) is dropped, as a machine drops a file that does not read. A
-    /// write `previous` held waiting on a conflict carries over.
+    /// list since) shows nothing, but its pin still holds what is served:
+    /// a machine on the list writes it again (`machine_names::rewrap`), and
+    /// that opens. A write `previous` held waiting on a conflict carries
+    /// over.
     pub fn open(person: &str, kept: Option<(&[u8], u64)>, served: Option<(&[u8], u64)>, tailscale: &BTreeMap<String, String>, keys: &UserKeys, chain: &Chain, previous: Option<State>) -> State {
         let r = Reader { keys, chain };
+        let pin = kept.map(|(sealed, revision)| Pin::of(revision, sealed));
         let held = kept.and_then(|(sealed, revision)| names::open(sealed, revision, person, None, &r).ok());
-        let (held, refused) = match (served, held) {
+        let (held, refused) = match (served, &pin) {
             (None, None) => (None, None),
-            (None, Some(h)) => {
-                let pinned = h.revision;
-                (Some(h), Some(NamesError::Refused(Refusal::Rollback { pinned, got: 0 })))
-            }
-            (Some((sealed, revision)), held) if held.as_ref().is_some_and(|h| h.pin == Pin::of(revision, sealed)) => (held, None),
-            (Some((sealed, revision)), held) => match names::open(sealed, revision, person, held.as_ref().map(|h| &h.pin), &r) {
+            (None, Some(p)) => (held, Some(NamesError::Refused(Refusal::Rollback { pinned: p.version, got: 0 }))),
+            (Some((sealed, revision)), Some(p)) if held.is_some() && *p == Pin::of(revision, sealed) => (held, None),
+            (Some((sealed, revision)), pin) => match names::open(sealed, revision, person, pin.as_ref(), &r) {
                 Ok(fresh) => (Some(fresh), None),
                 Err(e) => (held, Some(NamesError::Refused(e))),
             },
@@ -188,7 +191,7 @@ impl State {
 
     /// `change` to the machine `device`, made by this browser at `now`, on
     /// the record held, and kept to be made again once on a conflict.
-    pub fn write(&mut self, device: &str, change: Change, by: &Writer<'_>, now: jiff::Timestamp) -> Result<Sealed, NamesError> {
+    pub fn write(&mut self, device: &str, change: Change, by: &Writer<'_>, now: jiff::Timestamp) -> Result<Written, NamesError> {
         self.pending = Some(Pending { device: device.into(), change, retried: false });
         self.attempt(by, now)
     }
@@ -200,7 +203,7 @@ impl State {
 
     /// The write the registry refused as a conflict made again, on the
     /// record read since (R-NAME-3); a second conflict is reported.
-    pub fn retry(&mut self, by: &Writer<'_>, now: jiff::Timestamp) -> Result<Sealed, NamesError> {
+    pub fn retry(&mut self, by: &Writer<'_>, now: jiff::Timestamp) -> Result<Written, NamesError> {
         match self.pending.as_mut() {
             None => Err(NamesError::Conflict { stored: self.held.as_ref().map_or(0, |h| h.revision) }),
             Some(p) if p.retried => {
@@ -214,7 +217,7 @@ impl State {
         }
     }
 
-    fn attempt(&mut self, by: &Writer<'_>, now: jiff::Timestamp) -> Result<Sealed, NamesError> {
+    fn attempt(&mut self, by: &Writer<'_>, now: jiff::Timestamp) -> Result<Written, NamesError> {
         if let Some(e) = &self.refused {
             return Err(e.clone());
         }
@@ -222,8 +225,14 @@ impl State {
         let mut record = self.held.as_ref().map(|h| h.names.clone()).unwrap_or_default();
         let who = ChangedBy::Browser { device: by.device.to_string() };
         let applied = record.apply(&p.device, &p.change, &who, now, &self.roster).map_err(NamesError::Name)?;
+        // As the CLI: a change that changes nothing writes nothing, unless
+        // there is no record yet.
+        if applied.unchanged && self.held.is_some() {
+            self.pending = None;
+            return Ok(Written::Unchanged { message: applied.message() });
+        }
         let replaces = self.held.as_ref().map_or(0, |h| h.revision);
-        let sealed = names::seal(&record, &self.person, replaces + 1, self.held.as_ref().map(|h| &h.pin), by).map_err(NamesError::Refused)?;
-        Ok(Sealed { revision: replaces + 1, replaces, sealed, message: applied.message(), ring: applied.ring() })
+        let sealed = names::seal(&record, &self.person, replaces + 1, self.held.as_ref().map(|h| &h.pin), by).map_err(NamesError::Unsealed)?;
+        Ok(Written::Sealed { revision: replaces + 1, replaces, sealed, message: applied.message(), ring: applied.ring() })
     }
 }

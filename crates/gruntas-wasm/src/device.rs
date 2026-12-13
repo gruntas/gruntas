@@ -963,7 +963,7 @@ impl Browser {
         self.names_put(user_id, now_ms, |state, by, now| state.retry(by, now))
     }
 
-    fn names_put(&mut self, user_id: &str, now_ms: i64, f: impl FnOnce(&mut crate::names::State, &gruntas_core::store::Writer<'_>, jiff::Timestamp) -> Result<crate::names::Sealed, gruntas_core::machine_names::NamesError>) -> Result<crate::names::NamesOutcome, String> {
+    fn names_put(&mut self, user_id: &str, now_ms: i64, f: impl FnOnce(&mut crate::names::State, &gruntas_core::store::Writer<'_>, jiff::Timestamp) -> Result<crate::names::Written, gruntas_core::machine_names::NamesError>) -> Result<crate::names::NamesOutcome, String> {
         use crate::names::NamesOutcome;
         let now = jiff::Timestamp::from_millisecond(now_ms).map_err(|_| "the time is not a Unix time in milliseconds".to_string())?;
         let signing = self.keystore.signing_key()?;
@@ -973,13 +973,14 @@ impl Browser {
         let mut state = self.names.take().expect("just checked");
         let done = self.ready().map(|l| f(&mut state, &gruntas_core::store::Writer { device: l.device.id(), signing: &signing, keys: &l.keys, current_generation: l.chain.generation() }, now));
         self.names = Some(state);
-        let sealed = match done? {
-            Ok(s) => s,
+        let (revision, replaces, sealed, message, ring) = match done? {
+            Ok(crate::names::Written::Sealed { revision, replaces, sealed, message, ring }) => (revision, replaces, sealed, message, ring),
+            Ok(crate::names::Written::Unchanged { message }) => return Ok(NamesOutcome::Unchanged { message }),
             Err(e) => return Ok(NamesOutcome::refused(e)),
         };
-        let body = serde_json::json!({ "record": { "sealed": e2e::hex(&sealed.sealed), "revision": sealed.revision, "replaces": sealed.replaces } }).to_string();
+        let body = serde_json::json!({ "record": { "sealed": e2e::hex(&sealed), "revision": revision, "replaces": replaces } }).to_string();
         let request = self.sign("PUT", format!("{API_PREFIX}/users/{user_id}/records/{}", RecordKind::MachineNames.wire()), Some(body), now_ms)?;
-        Ok(NamesOutcome::Signed { revision: sealed.revision, replaces: sealed.replaces, request, message: sealed.message, ring: sealed.ring })
+        Ok(NamesOutcome::Signed { revision, replaces, request, message, ring })
     }
 
     /// `f` over the open store and the loaded keys and list.

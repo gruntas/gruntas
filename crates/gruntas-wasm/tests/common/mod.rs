@@ -963,6 +963,14 @@ pub fn mn05_a_browser_writes_and_refuses_as_the_shared_vectors_say<A: Api>() {
             assert_eq!((out["outcome"].as_str(), out["code"].as_str(), &out["message"]), (Some("refused"), Some(code), &expect["message"]), "{case}");
             continue;
         }
+        // A change that changes nothing writes nothing, as the CLI's: the
+        // vectors' after is the machine's names as the record holds them.
+        if out["outcome"] == "unchanged" {
+            assert_eq!(out["message"], expect["message"], "{case}");
+            let held = &v["record"]["machines"][device];
+            assert_eq!((&expect["after"]["aliases"], expect["after"]["chosen"].as_bool().unwrap().then(|| &expect["after"]["name"])), (&held["aliases"], held.get("name")), "{case}");
+            continue;
+        }
         signed += 1;
         assert_eq!((out["outcome"].as_str(), &out["message"]), (Some("signed"), &expect["message"]), "{case}");
         assert_eq!(out["ring"].as_str().unwrap(), expect["ring"].as_str().unwrap().replace("by you", "by a browser"), "{case}");
@@ -1010,6 +1018,11 @@ pub fn mn05_the_record_is_held_to_its_pin_and_a_conflict_is_made_again_once<A: A
     assert_eq!((revision, replaces), (1, 0));
     let held = names::open(&r1, 1, USER, None, &Reader { keys: &w.keys, chain: &w.chain }).unwrap();
     assert_eq!(held.signer.to_string(), me);
+
+    // The same name again changes nothing: nothing is signed or rung.
+    b.names_open(USER, None, Some((&r1, 1)), none.clone(), NOW).unwrap();
+    let same = b.names_write(USER, &host, json!({"op": "rename", "name": "Elvinas' Arch"}), NOW).unwrap();
+    assert_eq!((same["outcome"].as_str(), same.get("request"), same.get("ring")), (Some("unchanged"), None, None), "{same}");
 
     // Kept at revision 1; a machine writes revision 2.
     let (n2, r2) = machine(&held.names, Change::AliasAdd { alias: "box".into() }, &second, 2, Some(&r1));
