@@ -239,6 +239,11 @@ pub(crate) fn permitted(s: &Store, d: &Decision, origin: &Origin, ancestry: &[St
     if d.group.is_some() && (origin.kind != OriginKind::Person || origin.role.is_some()) {
         return Err(refuse("only a person answers a proposal to group repos into one project".into()));
     }
+    // An agent's change to the machines' names (machine names D10): a
+    // person's alone.
+    if d.kind.as_deref() == Some(super::renames::KIND) && (origin.kind != OriginKind::Person || origin.role.is_some()) {
+        return Err(refuse("only a person allows an agent's change to your machines' names".into()));
+    }
     if origin.kind == OriginKind::Agent {
         // An agent that names no session could be the one that asked.
         let Some(from) = origin.session_id.as_deref() else {

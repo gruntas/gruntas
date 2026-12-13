@@ -1766,6 +1766,12 @@ fn mn04_gruntas_machines_rename_and_alias_say_the_handle() {
     let (ok, out, err) = run(&["machines", "rename", "--clear", "elvinas-arch", "--json"]);
     let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_default();
     assert!(ok && v["data"]["handle"] == "a" && v["data"]["changed"] == true, "{out}{err}");
+    // D10: an agent's marker makes it an agent even where the person would
+    // be taken as at hand, and one with no session is refused, nothing
+    // changed.
+    let out = b.command(&["machines", "rename", "a", "Agent", "Box"]).env("CLAUDECODE", "1").stdin(Stdio::null()).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains("not_permitted") && err.contains("rename setting is attended"), "{err}");
     let mut mcp = Mcp::start(&b);
     let (said, err, data) = mcp.call("gruntas_rename", serde_json::json!({"machine": "a", "name": "Build Box"}));
     assert!(!err && said == r#"Renamed a to "Build Box" (build-box)."# && data["handle"] == "build-box", "{said} {data}");

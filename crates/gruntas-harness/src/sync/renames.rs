@@ -9,7 +9,9 @@
 //! default, one that can't be read the strictest):
 //!
 //! - `children`: from a session the person started (its start record names
-//!   no session that started it);
+//!   no session that started it). Positive evidence only: a session with no
+//!   start record here (a plugin's Claude Code or Codex session, which
+//!   gruntas registers but did not start) is never taken as started;
 //! - `attended` (the default, attended-or-started): from such a session, or
 //!   from one the person is attending;
 //! - `any`: from any session.
