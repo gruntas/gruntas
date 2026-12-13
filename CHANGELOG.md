@@ -19,6 +19,16 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.18] - 2026-12-13
+
+**Your machines keep themselves current.** Every machine gruntas installed now
+downloads each release once it is a day old, verifies it, and restarts onto it
+only when it has been idle overnight, with the plugins moving with the
+binaries from the same signed release. A release that won't start is rolled
+back on its own. Upgrading to this release is still `gruntas upgrade`; every
+release after it arrives by itself (`gruntas config set autoUpgrade off` to
+opt out).
+
 ### Added
 
 - **Your machines keep themselves current.** A machine that gruntas's
