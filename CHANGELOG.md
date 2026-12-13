@@ -61,6 +61,11 @@ breaking changes may affect it without notice.
   other becomes a decision you answer, and nothing changes until you do.
   `gruntas config set rename children|attended|any` changes it on a
   terminal, like `steer` and `decide`; your own renames are never asked.
+- **A rename made in the registry app rings too.** A browser has no machine
+  to ring from, so the machine you renamed rings once when it next reads
+  your names — `Studio is now elvinas-arch (renamed by a browser)` — and no
+  other machine does, so every change to your machine names reaches your
+  phone whoever made it.
 
 ## [2026.12.19] - 2026-12-13
 

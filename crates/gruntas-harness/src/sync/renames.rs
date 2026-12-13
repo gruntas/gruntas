@@ -28,7 +28,9 @@
 //!
 //! **Audit** (D11, R-NAME-9): every change made rings the person
 //! (`ring::Class::MachineName`) with `Applied::ring`'s words: who made it,
-//! before and after. Keeping the replaced handle as an alias for 7 days and
+//! before and after; a browser's change, which no machine made, is rung by
+//! the machine it renamed when its daemon first reads it (`ring_browser`).
+//! Keeping the replaced handle as an alias for 7 days and
 //! the one undo are the record's (`gruntas_client::machine_names`).
 
 use super::chat::Spoken;
@@ -37,7 +39,7 @@ use super::shared_lists::Shared;
 use crate::daemon::lists::{Claim, Store};
 use crate::steer::{self, Setting};
 use gruntas_client::lists::{Choice, Decision, DecisionState, ListState, NewDecision, Refusal, Resolution};
-use gruntas_client::machine_names::{handle, Applied, Change, ChangedBy, Machine, NameRefusal, NamesError, ResolveError};
+use gruntas_client::machine_names::{handle, Applied, Change, Changed, ChangedBy, Machine, NameRefusal, Names, NamesError, ResolveError};
 use gruntas_client::protocol::{Attendance, Origin, OriginKind};
 use gruntas_client::ring::{Class, Item};
 use jiff::Timestamp;
@@ -381,10 +383,48 @@ fn close(s: &mut Store, d: &Decision, outcome: Resolution, now: Timestamp) -> Re
 /// The ring for a change made (D11): who made it, before and after, sent
 /// by this machine's daemon from `dir`'s outbox.
 pub fn ring(dir: &Path, applied: &Applied, now: Timestamp) {
+    ring_for(dir, applied, &format!("machine_name:{}:{}:{now}", applied.after.device, applied.ring()), now);
+}
+
+/// `ring` for `event`, this machine's own id for the change: whether it
+/// was queued (an event that rang already does not ring again).
+fn ring_for(dir: &Path, applied: &Applied, event: &str, now: Timestamp) -> bool {
     let spoken = Spoken { project: None, kind: "Machine names".into(), text: applied.ring(), buttons: Vec::new(), item: None, answer: false };
     let item = Item::Machine { device: applied.after.device.clone() };
-    let event = format!("machine_name:{}:{}:{now}", applied.after.device, applied.ring());
-    if let Err(e) = super::rings::ring_saying(dir, Class::MachineName, 1, item, &event, now, Some(spoken)) {
+    super::rings::ring_saying(dir, Class::MachineName, 1, item, event, now, Some(spoken)).unwrap_or_else(|e| {
         eprintln!("gruntas: the ring for a change to your machine names was not queued: {e}");
+        false
+    })
+}
+
+/// The ring for a change a browser made to this machine's own names (D11,
+/// R-NAME-9): the key origin that wrote it (MN05) has no machine to ring
+/// from, so the renamed machine's daemon rings it, once, when a refresh
+/// finds this machine's entry changed by a browser between `before` (the
+/// record as it held it) and `after` (as it holds it now). Only `machine`
+/// rings for it, as only its entry is looked at; the change's own time is
+/// the event's id, so a re-read or a restart never rings it twice. Whether
+/// it rang.
+pub fn ring_browser(dir: &Path, machine: &Machine, before: &Names, after: &Names, now: Timestamp) -> bool {
+    let (was, is) = (before.machines.get(&machine.device), after.machines.get(&machine.device));
+    let Some(changed @ Changed { by: by @ ChangedBy::Browser { .. }, .. }) = is.and_then(|e| e.changed.as_ref()) else { return false };
+    if was.and_then(|e| e.changed.as_ref()) == Some(changed) {
+        return false;
     }
+    let (was, is) = (was.cloned().unwrap_or_default(), is.cloned().unwrap_or_default());
+    let change = if is.name != was.name {
+        match (&is.name, &is.previous) {
+            (_, None) => Change::Undo,
+            (None, _) => Change::Clear,
+            (Some(name), _) => Change::Rename { name: name.clone() },
+        }
+    } else if let Some(a) = is.aliases.iter().find(|a| !was.aliases.contains(a)) {
+        Change::AliasAdd { alias: a.clone() }
+    } else if let Some(a) = was.aliases.iter().find(|a| !is.aliases.contains(a)) {
+        Change::AliasRemove { alias: a.clone() }
+    } else {
+        return false;
+    };
+    let applied = Applied { change, before: before.view(machine, now), after: after.view(machine, now), by: by.clone(), unchanged: false };
+    ring_for(dir, &applied, &format!("machine_name:browser:{}:{}", machine.device, changed.at), now)
 }
