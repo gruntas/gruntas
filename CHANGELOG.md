@@ -19,6 +19,17 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.20] - 2026-12-13
+
+**Call a machine whatever you like, everywhere.** `gruntas machines rename`
+gives a machine a name of your own, and it shows by that name with a short
+handle beside it — `Elvinas' Arch (elvinas-arch)` — in `gruntas machines`,
+`gruntas status`, rings and every agent's tools; a delegated task, `gruntas
+ping` and the rest find it by its handle, an alias, its original name or its
+Tailscale name. The names are sealed to your devices, so the registry can
+neither read nor change where a task lands, and an agent's rename waits for
+you unless you attend the session or started it.
+
 ### Added
 
 - **Your machines show by the name you chose, and answer to it
