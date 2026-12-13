@@ -21,6 +21,22 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **A machine leaves room for the person at its keyboard.** While someone
+  has used a machine in the last 5 minutes (its OS's idle time, or a
+  session they attend that moved lately), the heavy commands gruntas runs
+  there start at the lowest CPU and IO priority. Its announcement also
+  holds back 2 cores and 4 GB (1 core on a machine with 4 or fewer), and
+  says `attended`, so delegated work goes to a machine nobody is using
+  first. `gruntas machines` shows `attended`. There is nothing to set up.
+- **A runaway build can no longer take the agent with it, on Linux.** Where
+  your systemd user manager has the memory controller (the default on
+  Arch, Fedora and Ubuntu with cgroup v2), a heavy command gruntas runs
+  goes in a transient user scope capped at 75% of memory (or
+  `builds.maxMemory`, e.g. `24G`), with no swap. It is stopped as a whole
+  at the cap, saying `was stopped at its 24G memory cap`, instead of the
+  kernel's OOM killer picking the agent session. No root is needed.
+  Elsewhere commands run as before, and `gruntas doctor` says why.
+
 - **Each machine says what it can run, and a delegated task asks for what
   it needs.** A machine announces short tags for its OS and processor and
   the tools it has (`macos`, `linux`, `windows`, `arm64`, `amd64`,

@@ -139,6 +139,12 @@ pub struct Announcement {
     /// older than it ignores it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
+    /// A person used it in the last few minutes (FL14): its capacity
+    /// already holds back their reserve, and placement prefers a machine
+    /// nobody is at. False from a host older than it; a reader older than
+    /// it ignores it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub attended: bool,
 }
 
 /// A machine's auto-upgrade as it announces it (`Announcement::auto_upgrade`).
@@ -350,6 +356,7 @@ impl Announcement {
             auto_upgrade: None,
             asleep: self.asleep,
             features: self.features.clone(),
+            attended: self.attended,
         })
     }
 

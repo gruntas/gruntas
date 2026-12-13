@@ -305,7 +305,7 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
                 json!({"device": h.device, "name": v.as_ref().map_or(&h.name, |v| &v.name), "handle": v.as_ref().map(|v| v.typed()), "chosen": v.as_ref().is_some_and(|v| v.chosen), "aliases": v.as_ref().map(|v| &v.aliases[..]).unwrap_or_default(), "chainName": h.name, "tailscale": v.as_ref().and_then(|v| v.tailscale.as_deref()), "os": h.os, "thisMachine": h.this_machine, "hosting": h.hosting, "online": online, "direct": h.direct(), "sessions": h.sessions, "dnsName": dns, "addresses": ips,
                     "announced": a.is_some(), "lastSeen": a.map(|a| &a.updated_at), "version": a.map(|a| &a.announcement.version), "instances": instances, "directories": a.map(|a| &a.announcement.directories[..]).unwrap_or_default(),
                     "capacity": a.and_then(|a| a.announcement.capacity.as_ref()), "repositories": a.map(|a| &a.announcement.repositories[..]).unwrap_or_default(), "accepting": a.is_some_and(|a| a.announcement.accepting),
-                    "notAcceptingReason": a.and_then(|a| a.announcement.not_accepting()).map(|r| r.code()), "asleep": a.is_some_and(|a| a.announcement.asleep), "features": a.map(|a| &a.announcement.features[..]).unwrap_or_default(), "here": ready,
+                    "notAcceptingReason": a.and_then(|a| a.announcement.not_accepting()).map(|r| r.code()), "asleep": a.is_some_and(|a| a.announcement.asleep), "attended": a.is_some_and(|a| a.announcement.attended), "features": a.map(|a| &a.announcement.features[..]).unwrap_or_default(), "here": ready,
                     "teammateSpend": a.and_then(|a| a.announcement.teammates.as_ref()).map(|t| &t.spend[..]).unwrap_or_default(),
                     "owner": "you", "clusters": a.map(|a| cluster_names(&a.announcement)).unwrap_or_default(), "teammateSlots": a.and_then(|a| a.announcement.teammates.as_ref()).map(|t| json!({"inUse": t.slots.in_use, "total": t.slots.total})),
                     "usable": own_reason(h.this_machine, *online, a, ready.as_deref()).is_none(), "reason": own_reason(h.this_machine, *online, a, ready.as_deref()),
@@ -315,7 +315,7 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
         rows.extend(teammates.iter().map(|(c, reason)| {
             let a = &c.announcement;
             let instances: Vec<_> = a.instances.iter().map(|i| json!({"name": i.name, "kind": i.kind, "ready": i.ready, "state": i.state, "models": i.models})).collect();
-            json!({"device": a.device, "name": a.name, "os": a.os, "thisMachine": false, "online": c.online, "version": a.version, "instances": instances, "capacity": a.capacity, "accepting": a.accepting, "notAcceptingReason": a.not_accepting().map(|r| r.code()), "asleep": a.asleep, "features": a.features,
+            json!({"device": a.device, "name": a.name, "os": a.os, "thisMachine": false, "online": c.online, "version": a.version, "instances": instances, "capacity": a.capacity, "accepting": a.accepting, "notAcceptingReason": a.not_accepting().map(|r| r.code()), "asleep": a.asleep, "attended": a.attended, "features": a.features,
                 "owner": c.teammate.as_ref().map(|t| t.owner.as_str()), "clusters": cluster_names(a), "teammateSlots": a.teammates.as_ref().map(|t| json!({"inUse": t.slots.in_use, "total": t.slots.total})),
                 "usable": reason.is_none(), "reason": reason})
         }));
@@ -431,6 +431,7 @@ fn capacity_line(a: &gruntas_client::presence::Announcement) -> String {
         Some(gruntas_client::presence::NotAccepting::OnBattery) => "not accepting: on battery",
         Some(_) => "not accepting",
     };
+    let accepting = if a.attended { format!("{accepting}  attended") } else { accepting.to_string() };
     match &a.capacity {
         Some(c) => format!("load {:.2}/core  {} free  builds {}/{}  agents {}/{}  {accepting}", c.load_1m / f64::from(c.cores.max(1)), crate::output::human_bytes(i64::try_from(c.free_memory).unwrap_or(i64::MAX)), c.build_slots.in_use, c.build_slots.total, c.agent_slots.in_use, c.agent_slots.total),
         None => format!("capacity not announced  {accepting}"),
