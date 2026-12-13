@@ -1229,7 +1229,7 @@ mod cl04 {
         assert_eq!(machines.iter().map(|m| (m.announcement.name.as_str(), m.teammate.as_ref().map(|t| t.user.as_str()))).collect::<Vec<_>>(), vec![("desk", Some(w.maya.user.as_str()))]);
         let model = ModelRef { instance: "anthropic".into(), model: MODEL.into() };
         let pin = HostPin::parse("cluster:default").unwrap();
-        let ask = Ask { origin: "github.com/acme/app", clone_url: "https://github.com/acme/app.git", model: &model, host: Some(&pin) };
+        let ask = Ask { origin: "github.com/acme/app", clone_url: "https://github.com/acme/app.git", model: &model, host: Some(&pin), needs: &[] };
         let choice = choose_with(&machines, &ask, &t).unwrap();
         let Some(Pick::There(i)) = choice.picks.first() else { panic!("{choice:?}") };
         assert_eq!(machines[*i].announcement.name, "desk");
@@ -1320,7 +1320,7 @@ mod cl05 {
 
     fn pick(c: &[Candidate], host: Option<&HostPin>, t: &Team) -> Result<Choice, String> {
         let m = model();
-        choose_with(c, &Ask { origin: ORIGIN, clone_url: URL, model: &m, host }, t)
+        choose_with(c, &Ask { origin: ORIGIN, clone_url: URL, model: &m, host, needs: &[] }, t)
     }
 
     fn first(c: &[Candidate], choice: &Choice) -> String {
@@ -1476,7 +1476,7 @@ mod cl05 {
         let mut old = base();
         old.announcement.teammates = None;
         let m = model();
-        let ask = Ask { origin: ORIGIN, clone_url: URL, model: &m, host: None };
+        let ask = Ask { origin: ORIGIN, clone_url: URL, model: &m, host: None, needs: &[] };
         assert_eq!(teammate_ruled_out(&old, &ask, &t, false).as_deref(), Some("rig runs a gruntas older than clusters — Maya can update it: gruntas upgrade"));
         assert_eq!(pick(&[busy_here(), old], None, &t).unwrap().picks, vec![Pick::Here]);
         assert_eq!(lines::no_account("rig", "Maya", "default", Some("claude-sonnet-5-5")), "rig has no account teammates can use for claude-sonnet-5-5 — Maya can add one: gruntas cluster join default --account <api-key account>");
@@ -1942,11 +1942,11 @@ mod cl07 {
                 t.workspace = Some(self.ws.clone());
                 all.extend(theirs);
                 let m = model();
-                let choice = choose_with(&all, &Ask { origin: ORIGIN, clone_url: URL, model: &m, host: pin }, &t);
+                let choice = choose_with(&all, &Ask { origin: ORIGIN, clone_url: URL, model: &m, host: pin, needs: &[] }, &t);
                 return (f, all, choice);
             }
             let m = model();
-            let choice = choose_with(&all, &Ask { origin: ORIGIN, clone_url: URL, model: &m, host: pin }, &Default::default());
+            let choice = choose_with(&all, &Ask { origin: ORIGIN, clone_url: URL, model: &m, host: pin, needs: &[] }, &Default::default());
             (f, all, choice)
         }
 

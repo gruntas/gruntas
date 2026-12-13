@@ -67,7 +67,7 @@ fn machine(name: &str, here: bool, builds_in_use: u32) -> Candidate {
 #[test]
 fn alloc_10_with_this_machine_busy_the_task_runs_on_the_other_and_lands_here() {
     let model = ModelRef { instance: "anthropic".into(), model: "claude-opus-5-5".into() };
-    let ask = Ask { origin: ORIGIN, clone_url: "https://github.com/acme/app.git", model: &model, host: None };
+    let ask = Ask { origin: ORIGIN, clone_url: "https://github.com/acme/app.git", model: &model, host: None, needs: &[] };
     let choice = placement::choose(&[machine("a", true, 3), machine("b", false, 0)], &ask).unwrap();
     assert_eq!(choice.picks[0], Pick::There(1));
     assert_eq!(choice.why, "this machine is busy (3 of 3 build slots in use)");
@@ -113,7 +113,7 @@ fn alloc_10_with_this_machine_busy_the_task_runs_on_the_other_and_lands_here() {
 #[test]
 fn alloc_10_a_refusal_moves_on_once_and_a_dropped_machine_fails_plainly() {
     let model = ModelRef { instance: "anthropic".into(), model: "claude-opus-5-5".into() };
-    let ask = Ask { origin: ORIGIN, clone_url: "https://github.com/acme/app.git", model: &model, host: None };
+    let ask = Ask { origin: ORIGIN, clone_url: "https://github.com/acme/app.git", model: &model, host: None, needs: &[] };
     let choice = placement::choose(&[machine("a", true, 3), machine("b", false, 0), machine("c", false, 1)], &ask).unwrap();
     assert_eq!(choice.picks, [Pick::There(1), Pick::There(2), Pick::Here], "B, then C once, then here");
     assert_eq!(Failure::Offline { machine: "b".into() }.to_string(), "b went offline mid-task; its work is in a worktree there.");

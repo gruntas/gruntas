@@ -1809,6 +1809,30 @@ fn r_srv_8_a_machine_on_battery_is_announced_so_and_takes_no_task() {
     assert!(said.contains("a is on battery — it takes work again on mains power") && !said.contains("accept on"), "{said}");
 }
 
+/// FL12, FL13: A announces what it can run, its OS among it, which B's
+/// `gruntas machines --json` and gruntas_machines list as its features; a
+/// need gruntas has no tag for is refused, listing the tags it has.
+#[test]
+fn fl12_machines_list_what_each_can_run() {
+    let w = World::new("features");
+    let (_a, b, _serve) = allocating(&w);
+    let os = match std::env::consts::OS {
+        "macos" => "macos",
+        "windows" => "windows",
+        _ => "linux",
+    };
+    let has_os = |m: &serde_json::Value| m["features"].as_array().is_some_and(|f| f.iter().any(|t| t == os));
+    let row = machines_row(&b, "a", has_os);
+    assert!(has_os(&row), "{row}");
+    let mut mcp = Mcp::start(&b);
+    let (said, err, machines) = mcp.call("gruntas_machines", serde_json::json!({}));
+    assert!(!err, "{said}");
+    let listed = machines["machines"].as_array().and_then(|l| l.iter().find(|r| r["name"] == "a")).cloned().unwrap_or_default();
+    assert!(has_os(&listed), "{machines}");
+    let (said, err, _) = mcp.call("gruntas_delegate", serde_json::json!({"task": DELEGATED, "needs": ["tpu"]}));
+    assert!(err && said.contains("gruntas knows no tpu: needs takes macos, linux, windows, arm64, amd64, xcode, cuda, gpu, docker, browser, android"), "{said}");
+}
+
 /// Slice 08 (R-ALLOC-11, D18): from gruntas-mcp on B, a task pinned to A is
 /// delegated, collected while it runs, and collected again once done, its
 /// file (the fake's `@touch`, empty) landed in B's working tree.

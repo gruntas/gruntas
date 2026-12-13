@@ -502,6 +502,14 @@ hears how the task goes about every 30 seconds meanwhile. If it says the task is
 still running, call it again. Without a `task_id` it waits for the newest task
 you delegated that has not finished, and names it.
 
+**Name what the task needs, not which machine.** Pass `needs` the tags it
+needs of its machine — `["xcode"]` to run the iOS tests, `["cuda"]` to train on
+the GPU, `["browser"]` for Playwright — and gruntas places it on a machine that
+has them, waiting while they are busy. The tags are `macos`, `linux`,
+`windows`, `arm64`, `amd64`, `xcode`, `cuda`, `gpu`, `docker`, `browser` and
+`android`; `gruntas_machines` lists each machine's as `features`. A need none
+of your machines has is refused at once.
+
 To run it on one machine, pass `host` the machine by its **handle**, an
 **alias** or its **chain name**, as `gruntas_machines` lists them: `elvinas-arch`,
 not `"Elvinas' Arch"`. A name two machines answer to is refused naming both; use

@@ -132,6 +132,13 @@ pub struct Announcement {
     /// older than it ignores it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asleep: bool,
+    /// What it can run, as short tags (FL12): its OS and processor
+    /// (`linux`, `arm64`) and the tools it has (`xcode`, `cuda`, `gpu`,
+    /// `docker`, `browser`, `android`), so a task names what it needs and
+    /// never a machine (FL13). Empty from a host older than it; a reader
+    /// older than it ignores it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
 }
 
 /// A machine's auto-upgrade as it announces it (`Announcement::auto_upgrade`).
@@ -342,6 +349,7 @@ impl Announcement {
             teammates: Some(offer),
             auto_upgrade: None,
             asleep: self.asleep,
+            features: self.features.clone(),
         })
     }
 

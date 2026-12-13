@@ -93,6 +93,7 @@ pub mod effort;
 pub mod egress;
 pub mod engine;
 pub mod evidence;
+pub mod features;
 pub mod group;
 pub mod handoff;
 pub mod headless;
