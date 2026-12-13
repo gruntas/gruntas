@@ -795,9 +795,11 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> i32 {
 /// With a person at the terminal, Claude Code's and Codex's plugin is
 /// offered in every config home gruntas knows, one question for them all
 /// (FL08); off one, setup adds it to their default homes, as it was asked to.
+/// Either way from this release's own copy, which `add` puts in place first
+/// (R-AUP-16).
 fn add_plugins(ctx: &mut Ctx, person: bool) {
-    let offered = if person { plugins::offer(ctx, None) } else { Vec::new() };
     let outcomes = plugins::add(ctx, if person { &["pi"] } else { &["claude", "codex", "pi"] });
+    let offered = if person { plugins::offer(ctx, None) } else { Vec::new() };
     for line in &offered {
         let _ = writeln!(ctx.io.stdout, "  {line}");
     }
@@ -829,12 +831,15 @@ fn status(ctx: &mut Ctx) -> i32 {
     let mut items: Vec<(String, &str, &str, &str)> = Vec::new();
     let mut ready = true;
     for h in &plugins::HARNESSES {
-        let (state, fix) = match h.standing(ctx) {
+        let (state, fix) = match plugins::standing(ctx, h) {
             plugins::Standing::NoHarness => {
                 items.push((format!("plugin:{}", h.bin), h.name, "not installed", ""));
                 continue;
             }
             plugins::Standing::Current => ("current", ""),
+            // It works, from GitHub or npm: setup moves it to the copy in
+            // this release.
+            plugins::Standing::Remote => ("current", "gruntas setup moves it to this release's copy"),
             plugins::Standing::Missing if ctx.f.no_plugins => ("missing", "--no-plugins leaves it"),
             plugins::Standing::Missing => ("missing", "gruntas setup adds it"),
             // Not known to be there, so not current; and not guessed at.

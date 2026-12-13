@@ -52,6 +52,7 @@ pub mod tailscale;
 pub mod team;
 pub mod teammates;
 pub mod triggers;
+pub mod upgrades;
 pub mod viewer;
 
 use futures_util::{SinkExt, StreamExt};

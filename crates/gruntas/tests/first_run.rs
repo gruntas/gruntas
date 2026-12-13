@@ -26,6 +26,9 @@ const REMINDER: &str = "One machine, no recovery kit: losing it loses your sessi
 
 struct Sandbox {
     root: PathBuf,
+    /// The second home (way B's, and way A's remote), off the quota'd
+    /// temporary directory: way A installs a full pair of binaries into it.
+    home2: PathBuf,
 }
 
 impl Sandbox {
@@ -72,7 +75,12 @@ impl Sandbox {
         // The gruntas plugin current in both agents, so setup at a terminal
         // has nothing to offer: `without_plugins` takes it away.
         plugins::install_current(&root.join("home"));
-        Sandbox { root: root.canonicalize().unwrap() }
+        static SECOND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = SECOND.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let home2 = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("fr-{}-{n}", std::process::id())).join("home2");
+        let _ = std::fs::remove_dir_all(home2.parent().unwrap());
+        std::fs::create_dir_all(home2.parent().unwrap()).unwrap();
+        Sandbox { root: root.canonicalize().unwrap(), home2: home2.parent().unwrap().canonicalize().unwrap().join("home2") }
     }
 
     /// No gruntas plugin in this home's Claude Code or Codex (FL08).
@@ -108,10 +116,10 @@ impl Sandbox {
     /// A second home on the same machine, for way B: `home2`, with its own
     /// device name, in the same sandbox.
     fn second_home(&self, api: &str, args: &[&str]) -> Command {
-        std::fs::create_dir_all(self.root.join("home2")).unwrap();
-        plugins::install_current(&self.root.join("home2"));
+        std::fs::create_dir_all(self.home2.clone()).unwrap();
+        plugins::install_current(&self.home2);
         let mut c = self.command(api, args);
-        c.env("HOME", self.root.join("home2")).env("GRUNTAS_DEVICE_NAME", "second");
+        c.env("HOME", self.home2.clone()).env("GRUNTAS_DEVICE_NAME", "second");
         c
     }
 
@@ -171,6 +179,7 @@ impl Sandbox {
 impl Drop for Sandbox {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
+        let _ = std::fs::remove_dir_all(self.home2.parent().unwrap());
     }
 }
 
@@ -706,7 +715,7 @@ fn two_homes_keep_their_own_setup() {
     let mut second = b.second_home(&api, &["setup"]);
     second.stdin(std::process::Stdio::null());
     assert_eq!(second.output().unwrap().status.code(), Some(3));
-    assert!(b.root.join("home2/.gruntas").is_dir() && !b.root.join("home2/.gruntas/first-run.json").exists());
+    assert!(b.home2.join(".gruntas").is_dir() && !b.home2.join(".gruntas/first-run.json").exists());
 }
 
 /// A first run with a model ready and the server answered, counted: no
@@ -783,7 +792,7 @@ fn the_fake_harnesses_record_plugin_commands() {
 #[test]
 fn the_fake_ssh_runs_the_remote_command_in_the_second_home() {
     let b = Sandbox::new("fake-ssh");
-    std::fs::create_dir_all(b.root.join("home2")).unwrap();
+    std::fs::create_dir_all(b.home2.clone()).unwrap();
     let ssh = b.root.join("bin/ssh");
     let run = |unknown: bool| {
         let mut c = Command::new(&ssh);
@@ -791,7 +800,7 @@ fn the_fake_ssh_runs_the_remote_command_in_the_second_home() {
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("FAKE_SSH_LOG", b.root.join("ssh.log"))
-            .env("FAKE_SSH_REMOTE_HOME", b.root.join("home2"));
+            .env("FAKE_SSH_REMOTE_HOME", b.home2.clone());
         if unknown {
             c.env("FAKE_SSH_UNKNOWN_HOST", "1");
         }
@@ -799,7 +808,7 @@ fn the_fake_ssh_runs_the_remote_command_in_the_second_home() {
     };
     let out = run(false);
     assert!(out.status.success());
-    assert_eq!(String::from_utf8_lossy(&out.stdout), b.root.join("home2").display().to_string());
+    assert_eq!(String::from_utf8_lossy(&out.stdout), b.home2.clone().display().to_string());
     let log = std::fs::read_to_string(b.root.join("ssh.log")).unwrap();
     assert!(log.contains("option -o BatchMode=yes") && log.contains("option -o StrictHostKeyChecking=yes") && log.contains("host box"), "{log}");
     let refused = run(true);
@@ -1316,7 +1325,7 @@ fn breaker_unattended_refused() {
             said(&out)
         );
         assert!(!b.root.join("ssh.log").exists(), "{who}: ssh ran");
-        assert!(!b.root.join("home2/.local").exists(), "{who}");
+        assert!(!b.home2.join(".local").exists(), "{who}");
     }
 }
 
@@ -1843,11 +1852,11 @@ fn way_a(b: &Sandbox, api: &str, args: &[&str]) -> Command {
 
 /// Way A off a terminal, with no session registered: a script.
 fn way_a_as_is(b: &Sandbox, api: &str, args: &[&str]) -> Command {
-    std::fs::create_dir_all(b.root.join("home2")).unwrap();
+    std::fs::create_dir_all(b.home2.clone()).unwrap();
     std::fs::create_dir_all(b.root.join("run")).unwrap();
     let mut c = b.without_terminal(api, args);
     c.env("FAKE_SSH_LOG", b.root.join("ssh.log"))
-        .env("FAKE_SSH_REMOTE_HOME", b.root.join("home2"))
+        .env("FAKE_SSH_REMOTE_HOME", b.home2.clone())
         .env("FAKE_SSH_REMOTE_NAME", "studio")
         .env("XDG_RUNTIME_DIR", b.root.join("run"))
         .env("GRUNTAS_TEST_VERSION", "2026.12.14");
@@ -1930,7 +1939,7 @@ fn studio_ready(b: &Sandbox, api: &str) {
         "{}",
         said(&out)
     );
-    assert!(b.root.join("home2/.gruntas/user-keys.json").exists());
+    assert!(b.home2.join(".gruntas/user-keys.json").exists());
 }
 
 /// R-ONB-24..28: one command, and B is listed and ready — with no link, no
@@ -1967,16 +1976,22 @@ fn way_a_add() {
         );
     }
     studio_ready(&b, &api);
-    assert!(b.root.join("home2/.local/bin/gruntas").is_file());
+    assert!(b.home2.join(".local/bin/gruntas").is_file());
+    // Auto-upgrade R-AUP-2: the receipt beside what it installed, as
+    // `machines add`'s; nothing there before, so nothing kept.
+    let record = gruntas_api::autoupgrade::state::read(&b.home2.join(".local/bin")).unwrap();
+    let receipt = record.receipt.as_ref().expect("machines add writes the receipt");
+    assert_eq!((receipt.by.clone(), receipt.version.as_str()), (gruntas_api::autoupgrade::state::Installer::MachinesAdd, "2026.12.14"));
+    assert!(record.confirmed.is_none() && record.staged.is_none(), "{record:?}");
     // The profile the installer would pick for the remote shell.
     let profile: String = [".profile", ".bashrc", ".zshrc"]
         .iter()
-        .filter_map(|f| std::fs::read_to_string(b.root.join("home2").join(f)).ok())
+        .filter_map(|f| std::fs::read_to_string(b.home2.clone().join(f)).ok())
         .collect();
     assert!(
         profile.contains(&format!(
             "export PATH=\"{}:$PATH\"",
-            b.root.join("home2/.local/bin").display()
+            b.home2.join(".local/bin").display()
         )),
         "{profile}"
     );
@@ -2019,7 +2034,7 @@ fn way_a_rerun_idempotent() {
                 said(&out)
             );
             assert!(
-                !b.root.join("home2/.local/bin/gruntas").exists(),
+                !b.home2.join(".local/bin/gruntas").exists(),
                 "{drop}: the push was taken back"
             );
         } else {
@@ -2080,7 +2095,7 @@ fn way_a_windows_refused() {
         "{}",
         said(&out)
     );
-    assert!(!b.root.join("home2/.local").exists());
+    assert!(!b.home2.join(".local").exists());
 }
 
 /// R-ONB-24, R-ONB-31, D17: run by an agent (attended, so let through),
@@ -2102,7 +2117,7 @@ fn way_a_unknown_host_key_no_tty() {
             && ssh.contains("option -o StrictHostKeyChecking=yes"),
         "{ssh}"
     );
-    assert!(!b.root.join("home2/.local").exists());
+    assert!(!b.home2.join(".local").exists());
 }
 
 /// R-ONB-24: a host that ssh would read as an option is refused, and ssh
@@ -2140,7 +2155,7 @@ fn way_a_host_signed_in_to_another_person_is_refused() {
     assert!(!out.status.success());
     assert!(said(&out).contains("signed in to another account"), "{}", said(&out));
     assert!(!served_names(&api).iter().any(|(n, _)| n.starts_with("studio")), "listed: {:?}", served_names(&api));
-    assert!(std::fs::read_to_string(b.root.join("home2/.gruntas/credentials.json")).unwrap().contains("krowk_sk_someone#else"));
+    assert!(std::fs::read_to_string(b.home2.join(".gruntas/credentials.json")).unwrap().contains("krowk_sk_someone#else"));
 }
 
 // OB09: way B with one code, and nothing to answer on the machine that

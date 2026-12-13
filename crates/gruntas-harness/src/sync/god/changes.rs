@@ -18,11 +18,22 @@
 //! daemon has deregistered (not in `registrations.json`), with no session
 //! claiming the list for `HOLDER_GONE_AFTER`. The log's first look at the
 //! lists logs none of what is already there.
+//!
+//! And the machine's own auto-upgrade events (auto-upgrade R-AUP-18, D8),
+//! the same way, from the binary-state record beside its binaries and the
+//! version the daemon runs against what the log last saw of them
+//! (`UpgradeSeen`): a release staged, a restart onto a newer version, a
+//! release rolled back (with the failure), a pause and a block. Their
+//! `session` is `MACHINE_SESSION`, and their `summary` says them in words,
+//! which is what a gruntas older than the events shows. They are kept as
+//! long as every other change.
 
 use super::super::auto::Config;
 use crate::daemon::lists::Store;
 use crate::daemon::registry::{write_private, Registry};
-use gruntas_client::host_command::{Change, ChangesSince, HostAnswer, ListChange, ListEvent, MAX_RECORD};
+use gruntas_api::autoupgrade::release::{is_release, version_less};
+use gruntas_api::autoupgrade::state::{BinaryState, HaltKind};
+use gruntas_client::host_command::{Change, ChangesSince, HostAnswer, ListChange, ListEvent, UpgradeChange, UpgradeEvent, MACHINE_SESSION, MAX_RECORD};
 use gruntas_client::lists::{List, ListState};
 use gruntas_client::status::{Task, TaskState};
 use serde::{Deserialize, Serialize};
@@ -55,7 +66,46 @@ struct Log {
     /// What the lists were last seen as; none before the first look.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lists: Option<ListsSeen>,
+    /// What the machine's auto-upgrade was last seen as; none before the
+    /// first look.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    upgrade: Option<UpgradeSeen>,
 }
+
+/// What the changes log compares of the machine's auto-upgrade: the
+/// version the daemon runs, and from the binary-state record the release
+/// staged, the releases skipped (each one rolled back) and why the last
+/// one failed, and a pause or block with its reason.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UpgradeSeen {
+    pub running: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<(String, String)>,
+    /// `paused` or `blocked` (or a kind a newer gruntas names), and why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub halt: Option<(String, String)>,
+}
+
+impl UpgradeSeen {
+    /// The daemon running `running` over binaries whose record is `record`.
+    pub fn of(running: &str, record: &BinaryState) -> UpgradeSeen {
+        UpgradeSeen {
+            running: running.to_string(),
+            staged: record.staged.as_ref().map(|b| b.version.clone()),
+            skipped: record.skipped.clone(),
+            failure: record.failure.as_ref().map(|f| (f.version.clone(), f.reason.clone())),
+            halt: record.halt.as_ref().map(|h| (String::from(h.kind.clone()), h.reason.clone())),
+        }
+    }
+}
+
+/// The most of a reason an event's summary carries: as much as an
+/// announcement's (`presence::MAX_UPGRADE_REASON`).
+const MOST_REASON: usize = gruntas_client::presence::MAX_UPGRADE_REASON;
 
 /// What this machine's lists and decisions were last seen as.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -114,6 +164,13 @@ impl Watch {
     /// events; the log cut to 24 hours and `MAX_CHANGES`. Written only
     /// when something changed.
     pub fn observe(&mut self, dir: &Path, tasks: &[Task], now: jiff::Timestamp) {
+        self.observe_with(dir, tasks, None, now);
+    }
+
+    /// `observe`, with the machine's auto-upgrade as it stands `now`
+    /// (`UpgradeSeen`): its events logged too. None leaves them as last
+    /// seen.
+    pub fn observe_with(&mut self, dir: &Path, tasks: &[Task], upgrade: Option<&UpgradeSeen>, now: jiff::Timestamp) {
         let store = read_lists(&mut self.store, dir);
         let log = self.log.get_or_insert_with(|| Log::load(dir));
         let mut at = log.changes.last().and_then(|c| c.at.parse::<jiff::Timestamp>().ok()).map_or(now, |last| now.max(last));
@@ -126,7 +183,7 @@ impl Watch {
             let reported = !summary.is_empty() && was.is_none_or(|w| w.1 != summary);
             if moved || reported {
                 at += jiff::SignedDuration::from_nanos(1);
-                log.changes.push(Change { session: t.id.clone(), at: at.to_string(), state: Some(state), summary: reported.then(|| summary.clone()), list: None, project: t.metadata.gruntas.project.as_ref().map(|p| p.value.clone()) });
+                log.changes.push(Change { session: t.id.clone(), at: at.to_string(), state: Some(state), summary: reported.then(|| summary.clone()), list: None, project: t.metadata.gruntas.project.as_ref().map(|p| p.value.clone()), upgrade: None });
                 changed = true;
             }
             if was != Some(&(state, summary.clone())) {
@@ -142,6 +199,9 @@ impl Watch {
         }
         if let Some(store) = store {
             changed |= log.observe_lists(dir, store, now, &mut at);
+        }
+        if let Some(upgrade) = upgrade {
+            changed |= log.observe_upgrade(upgrade, &mut at);
         }
         if !changed && log.seen.len() == before {
             return;
@@ -236,11 +296,82 @@ impl Log {
         let changed = !events.is_empty() || first || seen != was;
         for (session, list) in events {
             *at += jiff::SignedDuration::from_nanos(1);
-            self.changes.push(Change { session, at: at.to_string(), state: None, summary: None, list: Some(list), project: None });
+            self.changes.push(Change { session, at: at.to_string(), state: None, summary: None, list: Some(list), project: None, upgrade: None });
         }
         self.lists = Some(seen);
         changed
     }
+}
+
+impl Log {
+    /// The machine's auto-upgrade events since the last look, from `now`
+    /// against what the log last saw, each at the next nanosecond from
+    /// `at`; whether the log changed. The first look logs none.
+    fn observe_upgrade(&mut self, now: &UpgradeSeen, at: &mut jiff::Timestamp) -> bool {
+        let Some(was) = self.upgrade.replace(now.clone()) else { return true };
+        if was == *now {
+            return false;
+        }
+        for (event, summary) in upgrade_events(&was, now) {
+            *at += jiff::SignedDuration::from_nanos(1);
+            self.changes.push(Change { session: MACHINE_SESSION.into(), at: at.to_string(), state: None, summary: Some(summary), list: None, project: None, upgrade: Some(event) });
+        }
+        true
+    }
+}
+
+/// What happened to the machine's binaries between two looks, oldest
+/// first, each with its words: a release staged; the daemon onto a newer
+/// version than it ran (a restart: a rollback brings an older one back);
+/// each release newly skipped, which is one rolled back; a pause, and a
+/// block.
+fn upgrade_events(was: &UpgradeSeen, now: &UpgradeSeen) -> Vec<(UpgradeChange, String)> {
+    let mut out = Vec::new();
+    let halt = |kind: &str| now.halt.as_ref().filter(|(k, _)| k == kind && was.halt.as_ref().is_none_or(|(w, _)| w != kind)).map(|(_, r)| trimmed(r));
+    let (paused, blocked) = (halt(&String::from(HaltKind::Paused)), halt(&String::from(HaltKind::Blocked)));
+    let change = |event, version: &str, from: Option<&str>, reason: Option<&str>| UpgradeChange { event, version: version.to_string(), from: from.map(str::to_string), reason: reason.map(str::to_string) };
+    if let Some(v) = now.staged.as_deref().filter(|v| was.staged.as_deref() != Some(v)) {
+        out.push((change(UpgradeEvent::Staged, v, None, None), format!("auto-upgrade: {v} staged")));
+    }
+    if version_less(&was.running, &now.running) {
+        let (v, from) = (&now.running, &was.running);
+        out.push((change(UpgradeEvent::Restarted, v, Some(from), None), format!("auto-upgrade: restarted onto {v}, from {from}")));
+    }
+    for v in now.skipped.iter().filter(|v| !was.skipped.contains(v)) {
+        // The record keeps the failure of the release last rolled back; a
+        // record without it says why only when it pauses.
+        let failure = now.failure.as_ref().filter(|(of, _)| of == v).map(|(_, f)| trimmed(&format!("{v} failed its first start ({f})")));
+        let last = now.skipped.last() == Some(v);
+        let why = failure.or_else(|| paused.clone().filter(|_| last)).unwrap_or_else(|| "it failed its first start".into());
+        out.push((change(UpgradeEvent::RolledBack, v, None, Some(&why)), format!("auto-upgrade: {v} rolled back: {why}")));
+    }
+    // The release a halt is about: the one its reason names other than the
+    // running one (a rollback's reason names where it went back to), else
+    // the one last skipped, else the running one.
+    let about = |reason: &str| named_release(reason, &now.running).or_else(|| now.skipped.last().cloned()).unwrap_or_else(|| now.running.clone());
+    if let Some(why) = paused {
+        out.push((change(UpgradeEvent::Paused, &about(&why), None, Some(&why)), format!("auto-upgrade paused: {why}")));
+    }
+    if let Some(why) = blocked {
+        out.push((change(UpgradeEvent::Blocked, &about(&why), None, Some(&why)), format!("auto-upgrade blocked: {why}")));
+    }
+    out
+}
+
+/// The first release version a reason names (`2026.12.18`, `v2026.12.18`)
+/// other than `not`.
+fn named_release(reason: &str, not: &str) -> Option<String> {
+    reason.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | ':' | ';' | '`')).map(|w| w.trim_end_matches('.').trim_start_matches('v')).find(|w| is_release(w) && *w != not).map(str::to_string)
+}
+
+/// `reason` on one line, cut at a character to `MOST_REASON` bytes.
+fn trimmed(reason: &str) -> String {
+    let one: String = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut end = one.len().min(MOST_REASON);
+    while !one.is_char_boundary(end) {
+        end -= 1;
+    }
+    one[..end].to_string()
 }
 
 /// The answer to `changes { since }`: `HostAnswer::Changes`, oldest first.
@@ -486,6 +617,64 @@ mod tests {
         w.observe(&dir, &[filed, task("b", TaskState::Working, "")], at("2026-11-24T10:00:00Z"));
         let projects: Vec<Option<String>> = since_in(&dir, "2026-11-24T00:00:00Z").changes.into_iter().map(|c| c.project).collect();
         assert_eq!(projects, [Some("github.com/acme/app".to_string()), None]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R-AUP-18: the machine's auto-upgrade events, derived from the
+    /// binary-state record and the running version as list events are from
+    /// lists.json, each with its words; the first look logs none, and a
+    /// restarted daemon's log remembers what it last saw.
+    #[test]
+    fn r_aup_18_staging_restart_rollback_pause_and_block_are_derived() {
+        use gruntas_api::autoupgrade::state::{Binaries, Halt};
+        let dir = std::env::temp_dir().join(format!("gruntas-aup18-changes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let seen = |running: &str, staged: Option<&str>, skipped: &[&str], halt: Option<(HaltKind, &str)>| {
+            let record = BinaryState {
+                staged: staged.map(|v| Binaries { version: v.into(), ..Binaries::default() }),
+                skipped: skipped.iter().map(|v| v.to_string()).collect(),
+                halt: halt.map(|(kind, reason)| Halt { kind, reason: reason.into(), ..Halt::default() }),
+                ..BinaryState::default()
+            };
+            UpgradeSeen::of(running, &record)
+        };
+        let mut w = Watch::default();
+        let look = |w: &mut Watch, s: UpgradeSeen, t: &str| w.observe_with(&dir, &[], Some(&s), at(t));
+        look(&mut w, seen("2026.12.15", Some("2026.12.16"), &[], None), "2026-12-16T10:00:00Z");
+        assert!(since_in(&dir, "2026-12-16T00:00:00Z").changes.is_empty(), "the first look logs none");
+        look(&mut w, seen("2026.12.15", Some("2026.12.17"), &[], None), "2026-12-16T11:00:00Z");
+        // A daemon restarted onto 2026.12.17 reads the log the last one left.
+        let mut w = Watch::default();
+        look(&mut w, seen("2026.12.17", None, &[], None), "2026-12-16T12:00:00Z");
+        look(&mut w, seen("2026.12.17", None, &["2026.12.18"], None), "2026-12-16T13:00:00Z");
+        // Within a day: the log keeps 24 hours.
+        let reason = "2026.12.19 failed its first start (it exited at once), the second new version in a row to fail: rolled back to 2026.12.17";
+        let mut second = seen("2026.12.17", None, &["2026.12.18", "2026.12.19"], Some((HaltKind::Paused, reason)));
+        second.failure = Some(("2026.12.19".into(), "it exited at once".into()));
+        look(&mut w, second, "2026-12-16T14:00:00Z");
+        look(&mut w, seen("2026.12.17", None, &[], Some((HaltKind::Blocked, "checksums.txt on release v2026.12.20 is not signed by gruntas's release workflow"))), "2026-12-16T15:00:00Z");
+        look(&mut w, seen("2026.12.17", None, &[], Some((HaltKind::Blocked, "the same block, said again"))), "2026-12-16T16:00:00Z");
+        let all = since_in(&dir, "2026-12-16T00:00:00Z").changes;
+        assert!(all.iter().all(|c| c.session == MACHINE_SESSION && c.state.is_none() && c.list.is_none()));
+        let events: Vec<(UpgradeEvent, &str, Option<&str>)> = all.iter().map(|c| c.upgrade.as_ref().map(|u| (u.event, u.version.as_str(), u.from.as_deref())).unwrap()).collect();
+        assert_eq!(
+            events,
+            [
+                (UpgradeEvent::Staged, "2026.12.17", None),
+                (UpgradeEvent::Restarted, "2026.12.17", Some("2026.12.15")),
+                (UpgradeEvent::RolledBack, "2026.12.18", None),
+                (UpgradeEvent::RolledBack, "2026.12.19", None),
+                (UpgradeEvent::Paused, "2026.12.19", None),
+                (UpgradeEvent::Blocked, "2026.12.20", None),
+            ]
+        );
+        let said: Vec<&str> = all.iter().filter_map(|c| c.summary.as_deref()).collect();
+        assert_eq!(said[..3], ["auto-upgrade: 2026.12.17 staged", "auto-upgrade: restarted onto 2026.12.17, from 2026.12.15", "auto-upgrade: 2026.12.18 rolled back: it failed its first start"]);
+        assert_eq!(said[3], "auto-upgrade: 2026.12.19 rolled back: 2026.12.19 failed its first start (it exited at once)", "the failure, where the record keeps it");
+        assert_eq!(all[4].upgrade.as_ref().unwrap().reason.as_deref(), Some(reason));
+        assert!(said[5].starts_with("auto-upgrade blocked: checksums.txt on release v2026.12.20"));
+        assert_eq!(named_release("rolled back to 2026.12.17: 2026.12.19 failed", "2026.12.17").as_deref(), Some("2026.12.19"), "never the version it runs");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

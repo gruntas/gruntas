@@ -2,9 +2,10 @@
 //! `gruntas doctor`: the plugin, its MCP server and its hooks, each read
 //! from the files Claude Code and Codex keep in the home. No vendor CLI is
 //! run, and nothing is written: the command that fixes a row is said, never
-//! run.
+//! run, and takes the plugin from where this build takes it (a release
+//! build's own copy, R-AUP-16).
 
-use super::plugins::HARNESSES;
+use super::plugins::{Act, Origin, HARNESSES};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -112,19 +113,21 @@ impl Row {
         (user_home.is_empty() || self.home != default).then_some((self.agent.var(), self.home.as_path()))
     }
 
-    /// The command that fixes the row, run against its home: none when
-    /// nothing needs fixing. `user_home` and `env` tell whether the home is
-    /// the agent's default, which needs no variable.
-    pub fn fix(&self, user_home: &str, env: &dyn Fn(&str) -> String) -> Option<String> {
+    /// The command that fixes the row, run against its home, from
+    /// `origin`: none when nothing needs fixing. `user_home` and `env` tell
+    /// whether the home is the agent's default, which needs no variable.
+    /// An outdated plugin is moved to `origin` as it is updated, as its
+    /// source is not read here.
+    pub fn fix(&self, user_home: &str, env: &dyn Fn(&str) -> String, origin: &Origin) -> Option<String> {
         let h = self.agent.harness();
         let on = self.on(user_home, env).map_or_else(String::new, |(var, home)| format!("{var}={} ", gruntas_harness::worktree::manage::quote(home)));
         let states = [self.plugin, self.mcp, self.hooks];
         Some(if states.contains(&State::Foreign) {
-            format!("{} && {}", h.remove_in(&on), h.by_hand_in(&on))
+            origin.by_hand(h, Act::Foreign, &on)
         } else if states.contains(&State::Missing) {
-            h.by_hand_in(&on)
+            origin.by_hand(h, Act::Install, &on)
         } else if states.contains(&State::Outdated) {
-            h.update_in(&on)
+            origin.by_hand(h, Act::Switch, &on)
         } else if states.contains(&State::Untrusted) {
             format!("run `{on}codex`, type /hooks and trust the gruntas hooks")
         } else {
@@ -132,7 +135,7 @@ impl Row {
         })
     }
 
-    pub fn json(&self, user_home: &str, env: &dyn Fn(&str) -> String) -> Value {
+    pub fn json(&self, user_home: &str, env: &dyn Fn(&str) -> String, origin: &Origin) -> Value {
         let mut v = json!({
             "agent": self.agent.harness().bin,
             "home": self.home.display().to_string(),
@@ -144,7 +147,7 @@ impl Row {
         if let Some(version) = &self.version {
             v["version"] = json!(version);
         }
-        if let Some(fix) = self.fix(user_home, env) {
+        if let Some(fix) = self.fix(user_home, env, origin) {
             v["fix"] = json!(fix);
         }
         v
@@ -345,7 +348,7 @@ pub(super) fn rows(ctx: &super::Ctx) -> Vec<Row> {
     for agent in [Agent::Claude, Agent::Codex] {
         let set = ctx.env(agent.var());
         let default = if !set.is_empty() { Some(PathBuf::from(set)) } else { Some(user_home.as_str()).filter(|h| !h.trim().is_empty()).map(|h| Path::new(h).join(agent.default_dir())) };
-        if let Some(d) = default.filter(|_| agent.harness().found(ctx).is_some()) {
+        if let Some(d) = default.filter(|_| agent.harness().found(ctx.io.env).is_some()) {
             add(agent, d, None);
         }
     }
@@ -372,10 +375,10 @@ pub(super) fn check(ctx: &super::Ctx) -> Option<Value> {
     if rows.is_empty() {
         return None;
     }
-    Some(check_of(&rows, &ctx.env("HOME"), ctx.io.env))
+    Some(check_of(&rows, &ctx.env("HOME"), ctx.io.env, &Origin::of(ctx)))
 }
 
-fn check_of(rows: &[Row], user_home: &str, env: &dyn Fn(&str) -> String) -> Value {
+fn check_of(rows: &[Row], user_home: &str, env: &dyn Fn(&str) -> String, origin: &Origin) -> Value {
     let broken = rows.iter().filter(|r| r.needs_fixing()).count();
     let message = match broken {
         0 if rows.len() == 1 => "the gruntas plugin is current in the one agent install".to_string(),
@@ -386,7 +389,7 @@ fn check_of(rows: &[Row], user_home: &str, env: &dyn Fn(&str) -> String) -> Valu
         "name": "agent_plugins",
         "status": if broken == 0 { "pass" } else { "fail" },
         "message": message,
-        "rows": rows.iter().map(|r| r.json(user_home, env)).collect::<Vec<_>>(),
+        "rows": rows.iter().map(|r| r.json(user_home, env, origin)).collect::<Vec<_>>(),
     });
     if broken > 0 {
         v["fix"] = json!("run the command under each install that needs fixing");
@@ -462,15 +465,31 @@ mod tests {
         String::new()
     }
 
+    /// A source build's: GitHub's marketplace.
+    const SOURCE: Origin = Origin { home: None };
+
+    /// A release build's, its own copy in place in `s`'s gruntas home; and
+    /// where its Claude Code bundle is.
+    fn release(s: &Scratch) -> (Origin, String) {
+        let home = s.0.join("gruntas-home");
+        let current = gruntas_harness::plugins::current(&home);
+        for b in ["claude-code", "codex", "pi"] {
+            std::fs::create_dir_all(current.join(b)).unwrap();
+        }
+        std::fs::write(current.join(".bundle.json"), format!("{{\"version\":\"{}\"}}", Agent::Claude.ours())).unwrap();
+        let at = HARNESSES[0].local(&home).display().to_string();
+        (Origin { home: Some(home) }, at)
+    }
+
     #[test]
     fn fl06_current_everywhere_passes() {
         let s = Scratch::new("current");
         let rows = [Row::read(Agent::Claude, &claude_home(&s, Some(&Agent::Claude.ours())), vec![]), Row::read(Agent::Codex, &codex_home(&s, &Agent::Codex.ours(), true), vec!["codex".into()])];
         for r in &rows {
             assert_eq!(parts(r), ["current"; 3], "{r:?}");
-            assert_eq!(r.fix("/u", &no_env), None);
+            assert_eq!(r.fix("/u", &no_env, &SOURCE), None);
         }
-        let check = check_of(&rows, "/u", &no_env);
+        let check = check_of(&rows, "/u", &no_env, &release(&s).0);
         assert_eq!(check["status"], "pass", "{check}");
         assert!(check.get("fix").is_none() && check["rows"][1]["accounts"] == json!(["codex"]), "{check}");
     }
@@ -482,12 +501,17 @@ mod tests {
         let row = Row::read(Agent::Claude, &home, vec!["claude-work".into()]);
         assert_eq!(parts(&row), ["missing"; 3]);
         let on = format!("CLAUDE_CONFIG_DIR={}", home.display());
-        assert_eq!(row.fix("/u", &no_env).unwrap(), format!("{on} claude plugin marketplace add gruntas/gruntas && {on} claude plugin install gruntas@gruntas"));
+        // A release build's own copy (R-AUP-16); a source build's GitHub.
+        let (origin, at) = release(&s);
+        assert_eq!(row.fix("/u", &no_env, &origin).unwrap(), format!("{on} claude plugin marketplace add {at} && {on} claude plugin install gruntas@gruntas"));
+        assert_eq!(row.fix("/u", &no_env, &SOURCE).unwrap(), format!("{on} claude plugin marketplace add gruntas/gruntas && {on} claude plugin install gruntas@gruntas"));
+        // A release build whose copy is not in place yet: setup puts it there.
+        assert_eq!(row.fix("/u", &no_env, &Origin { home: Some(s.0.join("elsewhere")) }).unwrap(), "gruntas setup");
         // The default home needs no variable.
         let user_home = s.0.parent().unwrap().display().to_string();
         let row = Row { home: Path::new(&user_home).join(".claude"), ..row };
-        assert_eq!(row.fix(&user_home, &no_env).unwrap(), "claude plugin marketplace add gruntas/gruntas && claude plugin install gruntas@gruntas");
-        let check = check_of(&[row], &user_home, &no_env);
+        assert_eq!(row.fix(&user_home, &no_env, &origin).unwrap(), format!("claude plugin marketplace add {at} && claude plugin install gruntas@gruntas"));
+        let check = check_of(&[row], &user_home, &no_env, &origin);
         assert_eq!((check["status"].as_str(), check["rows"][0]["plugin"].as_str()), (Some("fail"), Some("missing")), "{check}");
         assert!(check["rows"][0]["fix"].as_str().unwrap().starts_with("claude plugin marketplace add"), "{check}");
     }
@@ -498,7 +522,7 @@ mod tests {
         let home = codex_home(&s, &Agent::Codex.ours(), false);
         let row = Row::read(Agent::Codex, &home, vec![]);
         assert_eq!(parts(&row), ["current", "current", "untrusted"]);
-        assert_eq!(row.fix("/u", &no_env).unwrap(), format!("run `CODEX_HOME={} codex`, type /hooks and trust the gruntas hooks", home.display()));
+        assert_eq!(row.fix("/u", &no_env, &SOURCE).unwrap(), format!("run `CODEX_HOME={} codex`, type /hooks and trust the gruntas hooks", home.display()));
         // One hook left untrusted is still untrusted.
         let config = std::fs::read_to_string(codex_home(&s, &Agent::Codex.ours(), true).join("config.toml")).unwrap();
         s.put("codex/config.toml", &config.replace(&format!("[hooks.state.\"{ID}:hooks/codex.json:stop:0:0\"]"), "[elsewhere]"));
@@ -512,10 +536,15 @@ mod tests {
         let claude = Row::read(Agent::Claude, &home, vec![]);
         assert_eq!((parts(&claude), claude.version.as_deref()), (["outdated"; 3], Some("2020.01.01")));
         let on = format!("CLAUDE_CONFIG_DIR={}", home.display());
-        assert_eq!(claude.fix("/u", &no_env).unwrap(), format!("{on} claude plugin marketplace update gruntas && {on} claude plugin update gruntas@gruntas"));
+        // Moved to a release build's own copy as it is updated, wherever
+        // it came from.
+        let (origin, at) = release(&s);
+        assert_eq!(claude.fix("/u", &no_env, &origin).unwrap(), format!("{on} claude plugin marketplace add {at} && {on} claude plugin marketplace update gruntas && {on} claude plugin update gruntas@gruntas"));
+        assert_eq!(claude.fix("/u", &no_env, &SOURCE).unwrap(), format!("{on} claude plugin marketplace update gruntas && {on} claude plugin update gruntas@gruntas"));
         let codex = Row::read(Agent::Codex, &codex_home(&s, "2020.01.01", true), vec![]);
         assert_eq!(parts(&codex), ["outdated"; 3]);
-        assert!(codex.fix("/u", &no_env).unwrap().ends_with("codex plugin marketplace upgrade gruntas"));
+        assert!(codex.fix("/u", &no_env, &origin).unwrap().ends_with("codex plugin add gruntas@gruntas"));
+        assert!(codex.fix("/u", &no_env, &SOURCE).unwrap().ends_with("codex plugin marketplace upgrade gruntas"));
         // Of two older copies, the newer by number is the one said.
         let home = codex_home(&s, "2026.9.1", true);
         codex_home(&s, "2026.12.0", true);
@@ -529,7 +558,7 @@ mod tests {
         s.put("claude/plugins/cache/gruntas/gruntas/1.0.0/.claude-plugin/plugin.json", &manifest("not-gruntas", "1.0.0"));
         let row = Row::read(Agent::Claude, &home, vec![]);
         assert_eq!(parts(&row), ["foreign"; 3]);
-        assert!(row.fix("/u", &no_env).unwrap().contains("claude plugin uninstall gruntas@gruntas && "), "{row:?}");
+        assert!(row.fix("/u", &no_env, &release(&s).0).unwrap().contains("claude plugin uninstall gruntas@gruntas && "), "{row:?}");
         // A Codex plugin switched off counts as not there.
         let home = codex_home(&s, &Agent::Codex.ours(), true);
         let config = std::fs::read_to_string(home.join("config.toml")).unwrap();

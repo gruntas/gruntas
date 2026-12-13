@@ -55,6 +55,7 @@ fn machine(name: &str, here: bool, builds_in_use: u32) -> Candidate {
         form: None, capabilities: Vec::new(),
         assistant_record: 0,
         teammates: None,
+        auto_upgrade: None,
     };
     Candidate { announcement, online: true, here, placed_recently: 0, teammate: None }
 }

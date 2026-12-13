@@ -22,7 +22,7 @@ It works underneath Claude Code, Codex and pi. Keep your harness, subscription, 
 curl -fsSL https://gruntas.com/install | bash
 ```
 
-It finds Claude Code, Codex and pi, adds gruntas to each, and gives you one link to sign in. On its first run at a terminal, `gruntas` offers the gruntas plugin to every Claude Code and Codex config home it knows, yours and each connected account's, with one question (Enter is yes); `gruntas upgrade` does the same to keep them current, and off a terminal only says what it would run.
+It finds Claude Code, Codex and pi, adds gruntas to each, and gives you one link to sign in. The plugins come from gruntas's own signed release, not GitHub or npm, and move with it when it upgrades. On its first run at a terminal, `gruntas` offers the gruntas plugin to every Claude Code and Codex config home it knows, yours and each connected account's, with one question (Enter is yes); `gruntas upgrade` does the same to keep them current, and off a terminal only says what it would run.
 
 Or paste this into Claude Code or Codex:
 

@@ -81,6 +81,12 @@ impl Home {
     /// `serve_as`, with the in-process hooks an automatic sync's supervisor
     /// would hand it: where turns are told, and the sessions it bridges.
     fn serve_hooked(&self, version: &str, idle: Option<Duration>, kick: Option<Arc<tokio::sync::Notify>>, hooks: Hooks) -> std::thread::JoinHandle<Result<(), String>> {
+        let t = self.serve_to_end(version, idle, kick, hooks);
+        std::thread::spawn(move || t.join().unwrap().map(drop))
+    }
+
+    /// `serve_hooked`, answering how the daemon ended (`server::run_to_end`).
+    fn serve_to_end(&self, version: &str, idle: Option<Duration>, kick: Option<Arc<tokio::sync::Notify>>, hooks: Hooks) -> std::thread::JoinHandle<Result<daemon::upgrade::Ending, String>> {
         let (env, socket, version) = (self.env(), self.socket(), version.to_string());
         let credentials = self.root.join("home/.gruntas/credentials.json");
         let (made, instances) = (self.made.clone(), self.instances.clone());
@@ -102,7 +108,7 @@ impl Home {
                     session: Default::default(),
                 })
             });
-            server::run(server::Options { socket, idle, gruntas_version: version, kick, turns: hooks.turns, bridged: hooks.bridged, introductions: hooks.introductions, service_start: hooks.service_start, ..Default::default() }, factory)
+            server::run_to_end(server::Options { socket, idle, gruntas_version: version, kick, turns: hooks.turns, bridged: hooks.bridged, introductions: hooks.introductions, service_start: hooks.service_start, upgrade: hooks.upgrade, ..Default::default() }, factory)
         });
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while std::os::unix::net::UnixStream::connect(self.socket()).is_err() {
@@ -145,6 +151,8 @@ struct Hooks {
     introductions: Option<Arc<gruntas_harness::sync::introduce::Introductions>>,
     /// The command a handover runs in place of the service manager's.
     service_start: Option<Vec<String>>,
+    /// Auto-upgrade's hook points.
+    upgrade: Option<daemon::upgrade::Options>,
 }
 
 impl Drop for Home {
@@ -1402,4 +1410,135 @@ fn kt01_activity_registers_persists_across_a_restart_and_prunes_the_dead() {
     send(Activity::Deregister { session_id: "live".into() }).unwrap();
     ids(&["other"]);
     daemon.join().unwrap().unwrap();
+}
+
+/// Auto-upgrade's hook options for a daemon of release 2099.1.2 in `home`:
+/// its binaries, with a receipt, in a directory of their own, `staged` a
+/// release staged beside them, its own version on trial for its home, and
+/// the time `clock`'s, in UTC.
+fn upgrading(home: &Home, clock: Arc<gruntas_api::autoupgrade::seams::ManualClock>, staged: Option<&str>) -> daemon::upgrade::Options {
+    use gruntas_api::autoupgrade::seams::{DirSource, Seams, Verdict};
+    use gruntas_api::autoupgrade::state::{self, Binaries, Installer, Kept, Receipt, Trial};
+    let (bin, gruntas_home) = (home.root.join("bin"), home.root.join("home/.gruntas"));
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&gruntas_home).unwrap();
+    let at = clock_now(&clock);
+    state::modify(&bin, |s| {
+        s.receipt = Some(Receipt { by: Installer::Installer, version: "2099.1.2".into(), at: at.clone(), ..Receipt::default() });
+        s.staged = staged.map(|v| Binaries { version: v.into(), files: vec![Kept { name: "gruntas".into(), path: ".gruntas.staged-x".into(), sha256: "ab".repeat(32), ..Kept::default() }], ..Binaries::default() });
+        s.trial = Some(Trial { version: "2099.1.2".into(), home: gruntas_home.display().to_string(), started_at: at.clone(), ..Trial::default() });
+        ((), true)
+    })
+    .unwrap();
+    let seams = Seams { source: Arc::new(DirSource(home.root.join("no-releases"))), verifier: Arc::new(Verdict::Accept), clock, version: "2099.1.2".into() };
+    daemon::upgrade::Options { exe: bin.join("gruntas"), home: gruntas_home, seams, supported: Ok(()) }
+}
+
+fn clock_now(clock: &gruntas_api::autoupgrade::seams::ManualClock) -> String {
+    gruntas_api::autoupgrade::seams::Clock::now(clock).to_string()
+}
+
+fn manual_clock(at: &str) -> Arc<gruntas_api::autoupgrade::seams::ManualClock> {
+    Arc::new(gruntas_api::autoupgrade::seams::ManualClock::new(at.parse().unwrap(), jiff::tz::TimeZone::UTC))
+}
+
+/// The deliberate-exit mark of the trial in the record beside `opts.exe`.
+fn marked(opts: &daemon::upgrade::Options) -> Option<String> {
+    gruntas_api::autoupgrade::state::read(opts.exe.parent().unwrap()).unwrap().trial.and_then(|t| t.deliberate_exit)
+}
+
+/// Moves `clock` on eleven minutes every second and a half until `daemon`
+/// has exited (an upgrade-idle restart, inside the window), at most ten
+/// times; answers how it ended.
+fn tick_until_done(clock: &gruntas_api::autoupgrade::seams::ManualClock, daemon: std::thread::JoinHandle<Result<daemon::upgrade::Ending, String>>) -> daemon::upgrade::Ending {
+    for _ in 0..10 {
+        if daemon.is_finished() {
+            break;
+        }
+        clock.advance(jiff::SignedDuration::from_mins(11));
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+    assert!(daemon.is_finished(), "the daemon never restarted (the clock at {})", clock_now(clock));
+    daemon.join().unwrap().unwrap()
+}
+
+/// R-AUP-12, R-AUP-11: every deliberate way out of the daemon writes the
+/// deliberate-exit mark before it exits: its idle exit, `server stop`, a
+/// handover to the service, and an upgrade-idle restart. (A signal's is
+/// the binary's own test in `auto_upgrade::trial`; a crash writes none.)
+#[test]
+fn r_aup_12_every_deliberate_way_out_writes_the_deliberate_exit_mark() {
+    use daemon::upgrade::Ending;
+    let clock = manual_clock("2099-02-01T12:00:00Z");
+
+    let home = Home::new("mark-idle", None);
+    let opts = upgrading(&home, clock.clone(), None);
+    let d = home.serve_to_end("test", Some(Duration::from_millis(300)), None, Hooks { upgrade: Some(opts.clone()), ..Hooks::default() });
+    assert_eq!(d.join().unwrap().unwrap(), Ending::Idle);
+    assert!(marked(&opts).is_some(), "an idle exit");
+
+    let home = Home::new("mark-stop", None);
+    let opts = upgrading(&home, clock.clone(), None);
+    let d = home.serve_to_end("test", None, None, Hooks { upgrade: Some(opts.clone()), ..Hooks::default() });
+    rt().block_on(async { home.client().await.stop(true).await.unwrap() });
+    assert_eq!(d.join().unwrap().unwrap(), Ending::Stopped);
+    assert!(marked(&opts).is_some(), "server stop");
+
+    let home = Home::new("mark-handover", None);
+    let opts = upgrading(&home, clock.clone(), None);
+    let record = home.root.join("started");
+    let d = home.serve_to_end("test", None, None, Hooks { upgrade: Some(opts.clone()), service_start: Some(recorded_start(&home, &record)), ..Hooks::default() });
+    rt().block_on(async { home.client().await.hand_over(false).await.unwrap() });
+    assert_eq!(d.join().unwrap().unwrap(), Ending::HandedOver);
+    assert!(marked(&opts).is_some(), "a handover");
+
+    let night = manual_clock("2099-02-01T03:00:00Z");
+    let home = Home::new("mark-restart", None);
+    let opts = upgrading(&home, night.clone(), Some("2099.1.3"));
+    let d = home.serve_to_end("test", None, None, Hooks { upgrade: Some(opts.clone()), ..Hooks::default() });
+    assert!(matches!(tick_until_done(&night, d), Ending::Restart(r) if r.version == "2099.1.3"));
+    assert!(marked(&opts).is_some(), "a restart");
+}
+
+/// R-AUP-8: a turn running holds the restart however long the daemon has
+/// been otherwise quiet: it runs to its end, and the daemon restarts only
+/// once ten quiet minutes have passed after it.
+#[test]
+fn r_aup_8_a_running_turn_holds_the_restart_until_ten_quiet_minutes_after_it() {
+    let home = Home::new("upgrade-turn", Some(&format!("@when \"user\"\n{}", fake::typed(60, 0.05, "w", 1))));
+    let clock = manual_clock("2099-02-01T03:00:00Z");
+    let opts = upgrading(&home, clock.clone(), Some("2099.1.3"));
+    let d = home.serve_to_end("test", None, None, Hooks { upgrade: Some(opts), ..Hooks::default() });
+    let rt = rt();
+    let status = rt.block_on(async {
+        let a = home.client().await;
+        let (tx, mut rx) = mpsc::channel(1024);
+        let exec = a.execute(home_prompt(), tx);
+        // Each second of the turn is twenty minutes on the clock, for two
+        // hours at most: far past ten quiet minutes, and the turn still
+        // ends inside the 03:00-06:00 window where the fake harness types
+        // slowly (on macOS each word's pause is a process of its own).
+        let tick = async {
+            for _ in 0..6 {
+                tokio::time::sleep(Duration::from_millis(1000)).await;
+                clock.advance(jiff::SignedDuration::from_mins(20));
+            }
+            std::future::pending::<()>().await
+        };
+        let drain = async { while rx.recv().await.is_some() {} };
+        tokio::select! {
+            r = exec => r.unwrap().unwrap().status,
+            () = tick => unreachable!(),
+            () = async { drain.await; std::future::pending::<()>().await } => unreachable!(),
+        }
+    });
+    assert_eq!(status, TurnStatus::Completed, "the turn ran to its end");
+    assert!(!d.is_finished(), "the daemon stayed while it ran");
+    drop(rt);
+    assert!(matches!(tick_until_done(&clock, d), daemon::upgrade::Ending::Restart(_)));
+}
+
+fn home_prompt() -> Command {
+    let model = ModelRef { instance: "claude".into(), model: "sonnet".into() };
+    Command::Prompt { session_id: None, text: "count".into(), images: Vec::new(), model: Some(model), permission_mode: PermissionMode::Default, toolset: None, effort: None, rollover: None, budget: None, attendance: None, fenced: false, origin: None }
 }

@@ -1,10 +1,12 @@
 name: Release
 
-# A tag is the whole trigger. `git tag -a v2026.11.0 -m ... && git push origin v2026.11.0`
+# A tag starts it. `git tag -a v2026.11.0 -m ... && git push origin v2026.11.0`
 # checks the tag, builds both builds of gruntas (full and lean) and gruntas-mcp for
-# five platforms in parallel (dist.yml), rebuilds one platform on a second
+# five platforms in parallel (dist.yml), with the plugin bundles and the signed
+# release metadata beside them, rebuilds one platform on a second
 # runner and refuses to go on unless the bytes match, signs the checksums and
-# the SBOMs, opens the GitHub Release with all of it on it, and publishes the
+# the SBOMs once a person approves (the `release` environment, below), and
+# with a second approval opens the GitHub Release with all of it on it, and publishes the
 # seven npm packages with provenance (an eighth, @gruntas/pi, is built and
 # held back: npm/build.mjs says until when) and, for a stable release, server.json to
 # the MCP registry. SECURITY.md says how to verify each.
@@ -51,15 +53,13 @@ jobs:
         run: |
           set -euo pipefail
           # A pre-release (v2026.11.0-rc1) carries its release's notes, so
-          # every rc of one version reads the same CHANGELOG.md section.
-          v="${VERSION%%-*}"
-          awk -v v="$v" '
-            $0 ~ "^## \\[" v "\\]" { found = 1; next }
-            found && /^## \[/ { exit }
-            found { print }
-          ' CHANGELOG.md > release-notes.md
+          # every rc of one version reads the same CHANGELOG.md section. The
+          # same section's `### Security` heading is the security marker
+          # scripts/dist.sh signs into release.json; the notes on the GitHub
+          # Release, which anyone who can edit it can change, decide nothing.
+          scripts/dist.sh notes "$VERSION" > release-notes.md
           grep -q '[^[:space:]]' release-notes.md \
-            || { echo "::error::CHANGELOG.md has no section for $v" >&2; exit 1; }
+            || { echo "::error::CHANGELOG.md has no section for ${VERSION%%-*}" >&2; exit 1; }
 
       # The Claude Code plugin, the Gemini extension and the MCP registry
       # entry are read from main, not from a release, so their versions are
@@ -325,10 +325,17 @@ jobs:
   # The one job that can mint the release's identity: it downloads what was
   # built, runs cosign and nothing else, and hands the bundles on. No Rust
   # build and no third-party code but cosign runs here.
+  #
+  # D13: it waits for a person's approval, as `publish` does (the `release`
+  # environment, below): a signature made without one could be put on a
+  # release by hand, and every machine that upgrades itself would take it.
+  # The environment changes the OIDC token's subject, not the workflow
+  # identity Fulcio certifies, which is what gruntas upgrade checks.
   sign:
     needs: [check, dist, reproduce, site]
     if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: read
       # Sigstore's keyless signing: GitHub's OIDC token names this workflow at
@@ -423,10 +430,18 @@ jobs:
             cli::upgrade::sigstore::tests::r_oss_3_the_release_being_published_verifies_as_gruntas_upgrade_will_check_it \
             --ignored --exact
 
+  # D13: nothing reaches a GitHub Release, npm or a machine that upgrades
+  # itself until a person approves this job, and `sign` before it. The
+  # `release` environment is protected in the repository's settings, with a
+  # tag ruleset beside it (SECURITY.md → Verifying a release says how): a
+  # tag push builds and checks, then waits for an approval to sign, and
+  # another to publish. Auto-upgrade takes a release from the GitHub
+  # Release, so a bare tag push no longer reaches every machine unattended.
   publish:
     needs: [check, dist, reproduce, site, sign, verify]
     if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       # Creates the release and uploads the archives to it.
       contents: write
@@ -497,7 +512,12 @@ jobs:
           \`\`\`
 
           \`checksums.txt\` covers every archive on this release, and
-          \`checksums.txt.sigstore.json\` is its signature. To verify a
+          \`checksums.txt.sigstore.json\` is its signature. It also covers
+          \`gruntas-plugins_${VERSION}.tar.gz\`, the Claude Code plugin, the
+          Codex plugin and the pi package at this version, which a gruntas
+          release build installs its plugins from, and \`release.json\`, the
+          signed release metadata: the bundles' names and whether this release
+          fixes a security issue. To verify a
           download (with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)):
 
           \`\`\`bash
@@ -524,7 +544,7 @@ jobs:
           how to rebuild a release and compare the bytes; this release's
           \`reproduce\` job already did it once for Linux x86-64.
           EOF
-          assets=(dist/*.tar.gz dist/*.zip dist/checksums.txt dist/*.cdx.json dist/gruntas-keys_*.sha256 dist/gruntas-ring_*.sha256 dist/*.sigstore.json)
+          assets=(dist/*.tar.gz dist/*.zip dist/checksums.txt dist/release.json dist/*.cdx.json dist/gruntas-keys_*.sha256 dist/gruntas-ring_*.sha256 dist/*.sigstore.json)
           prerelease=()
           case "$tag" in *-*) prerelease=(--prerelease) ;; esac
           if gh release view "$tag" >/dev/null 2>&1; then
@@ -562,7 +582,7 @@ jobs:
       #   1. On npmjs.com, for each package in dist/npm/manifest.json (@gruntas/cli,
       #      @gruntas/mcp and the five @gruntas/cli-<platform>), Settings →
       #      Trusted publisher → GitHub Actions: organization gruntas,
-      #      repository gruntas, workflow release.yml, no environment.
+      #      repository gruntas, workflow release.yml, environment release.
       #   2. Delete the NPM_TOKEN repo secret, and revoke the token on npmjs.com.
       # The next release publishes through OIDC; a package missing step 1 fails
       # the step and names itself.

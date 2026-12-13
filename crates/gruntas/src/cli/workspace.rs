@@ -4,6 +4,8 @@
 use super::{interactive, Ctx};
 use crate::config;
 use crate::output::workspace::{self as render, ConfigView, Workspaces};
+#[cfg(feature = "harness")]
+use gruntas_api::autoupgrade;
 use gruntas_api::creds::{self, WorkspaceKey};
 use gruntas_api::{fail, Error};
 
@@ -108,6 +110,9 @@ fn config_set_global(ctx: &mut Ctx, key: &str, value: Option<&str>) -> Result<()
     if key == "permissions" {
         return config_set_permissions(ctx, value);
     }
+    if key == autoupgrade::MODE_KEY || key == autoupgrade::WINDOW_KEY {
+        return config_set_auto_upgrade(ctx, key, value);
+    }
     let valid = if key == "rollover" { Rollover::NAMES.join("|") } else { settings::DEFAULT_MODES.map(|m| m.name()).join("|") };
     let Some(value) = value else {
         return Err(fail("missing_argument", format!("pass the value: `gruntas config set {key} <{valid}>`")));
@@ -127,6 +132,27 @@ fn config_set_global(ctx: &mut Ctx, key: &str, value: Option<&str>) -> Result<()
         m.name()
     };
     let rendered = render::config_wrote(key, value, &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
+    ctx.emit(&rendered)
+}
+
+/// `config set autoUpgrade on|asap|off` and `config set autoUpgradeWindow
+/// HH:MM-HH:MM` (auto-upgrade's R-AUP-3): whether this machine keeps itself
+/// current, and the local-time window its daemon restarts in. Global only,
+/// as every key here; the daemon reads both again at each check.
+#[cfg(feature = "harness")]
+fn config_set_auto_upgrade(ctx: &mut Ctx, key: &str, value: Option<&str>) -> Result<(), Error> {
+    let Some(value) = value else {
+        let valid = if key == autoupgrade::MODE_KEY { autoupgrade::Mode::NAMES.join("|") } else { "HH:MM-HH:MM".into() };
+        return Err(fail("missing_argument", format!("pass the value: `gruntas config set {key} <{valid}>`")));
+    };
+    let value = if key == autoupgrade::MODE_KEY { autoupgrade::Mode::parse(value).map(|m| m.name().to_string()) } else { autoupgrade::Window::parse(value).map(|w| w.to_string()) };
+    let value = value.map_err(|e| fail("bad_config_value", e))?;
+    let path = config::global_path()?;
+    config::edit(&path, |raw| {
+        raw.insert(key.into(), serde_json::Value::String(value.clone()));
+    })
+    .map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))?;
+    let rendered = render::config_wrote(key, &value, &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
     ctx.emit(&rendered)
 }
 
@@ -493,6 +519,17 @@ pub(super) fn effective_global(ctx: &Ctx, key: &str) -> Result<(String, String),
                 (r.ok_or_else(|| fail("bad_config", format!("{}: remote is not a string, so this machine takes only ping and lower from a browser", config::global_text())))?.name().into(), "global".into())
             }
         });
+    }
+    if key == autoupgrade::MODE_KEY || key == autoupgrade::WINDOW_KEY {
+        // Global only, as the daemon reads them: no repository or
+        // environment layer names either, and a value that does not read
+        // is said, never shown as the default. Only the key asked is read:
+        // the other one unreadable is not this one's error.
+        let only: serde_json::Map<String, serde_json::Value> = raw.get(key).map(|v| (key.to_string(), v.clone())).into_iter().collect();
+        let settings = autoupgrade::Settings::read(&serde_json::Value::Object(only)).map_err(|e| fail("bad_config", format!("{}: {e}, so this machine does not upgrade itself", config::global_text())))?;
+        let value = if key == autoupgrade::MODE_KEY { settings.mode.name().to_string() } else { settings.window.to_string() };
+        let source = if raw.get(key).is_some_and(|v| !v.is_null()) { "global" } else { "default" };
+        return Ok((value, source.into()));
     }
     if key == "steer" || key == "decide" {
         // Global only: no repository or environment layer names it.

@@ -1127,6 +1127,9 @@ fn r_host_3_gruntas_hosts_shows_an_announced_host_online_with_no_tailscale() {
     assert_eq!((claude["ready"].as_bool(), claude["state"].as_str()), (Some(true), Some("ready")), "{h}");
     assert!(claude["models"].as_array().is_some_and(|m| !m.is_empty()), "{h}");
     assert_eq!(h["directories"], serde_json::json!([a.repo]), "{h}");
+    // R-AUP-17: its auto-upgrade, through the announcement: a test build
+    // is a source build, which auto-upgrade never touches.
+    assert_eq!(h["autoUpgrade"]["state"], "unsupported", "{h}");
 
     let human = b.command(&["hosts", "--format", "human"]).stdin(Stdio::null()).output().unwrap();
     let human = String::from_utf8_lossy(&human.stdout);
@@ -1136,6 +1139,7 @@ fn r_host_3_gruntas_hosts_shows_an_announced_host_online_with_no_tailscale() {
     assert!(lines.next().is_some_and(|l| l.contains("  Tailscale is not running here  ")), "{human}");
     assert!(lines.next().is_some_and(|l| l.starts_with("  online · gruntas ")), "{human}");
     assert!(human.contains("  ready: claude (") && human.contains("  directories: "), "{human}");
+    assert!(human.contains("\n  auto-upgrade: unsupported: "), "{human}");
 }
 
 /// A with sync set up, its repository trusted and its host daemon kept up

@@ -326,7 +326,7 @@
       ]
     },
     "Change": {
-      "description": "One session's state transition or report.",
+      "description": "One session's state transition or report, one of a list's events, or\none of the machine's own auto-upgrade events.",
       "type": "object",
       "properties": {
         "session": {
@@ -370,6 +370,17 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "upgrade": {
+          "description": "For one of the machine's auto-upgrade events (auto-upgrade\nR-AUP-18), what happened to its binaries; `session` is then\n`MACHINE_SESSION`, and `summary` says it in words, which is what a\nreader older than the event shows. Absent from an older daemon's.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UpgradeChange"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
@@ -441,6 +452,73 @@
           "description": "The holder's session was deregistered, and no session claimed the\nunfinished list within 2 minutes.",
           "type": "string",
           "const": "holderGone"
+        }
+      ]
+    },
+    "UpgradeChange": {
+      "description": "One of the machine's auto-upgrade events in `changes` (R-AUP-18), from\nwhat the binary-state record says.",
+      "type": "object",
+      "properties": {
+        "event": {
+          "$ref": "#/$defs/UpgradeEvent"
+        },
+        "version": {
+          "description": "The release the event is about: the one staged, restarted onto,\nrolled back from, or that blocked it.",
+          "type": "string"
+        },
+        "from": {
+          "description": "The version it ran before, for a restart or a rollback.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "Why, for a rollback (the failure), a pause or a block (the error).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "event",
+        "version"
+      ]
+    },
+    "UpgradeEvent": {
+      "description": "What happened to the machine's binaries. One this build does not know\nreads as `other`, rather than refusing the whole answer.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "other"
+          ]
+        },
+        {
+          "description": "A release was verified and staged beside the live binaries.",
+          "type": "string",
+          "const": "staged"
+        },
+        {
+          "description": "The daemon restarted onto a new version.",
+          "type": "string",
+          "const": "restarted"
+        },
+        {
+          "description": "A new version failed its trial and the last confirmed came back.",
+          "type": "string",
+          "const": "rolledBack"
+        },
+        {
+          "description": "A second failure in a row paused auto-upgrade.",
+          "type": "string",
+          "const": "paused"
+        },
+        {
+          "description": "A release this binary cannot verify blocked it.",
+          "type": "string",
+          "const": "blocked"
         }
       ]
     },

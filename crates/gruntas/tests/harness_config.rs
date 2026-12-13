@@ -132,6 +132,45 @@ fn r_cut_7_rollover_source_is_repo_when_trusted_else_global_else_default() {
     assert_eq!(b.get("rollover"), ("off".into(), "repo".into()));
 }
 
+/// Auto-upgrade R-AUP-3: `autoUpgrade` and `autoUpgradeWindow` are set
+/// in the global config, read back with their source, refuse a bad value
+/// naming the good ones, and are never read from a repository's config,
+/// trusted or not.
+#[test]
+fn r_aup_3_auto_upgrade_settings_are_set_read_refused_and_global_only() {
+    let b = Sandbox::new("auto-upgrade");
+    assert_eq!(b.get("autoUpgrade"), ("on".into(), "default".into()));
+    assert_eq!(b.get("autoUpgradeWindow"), ("03:00-06:00".into(), "default".into()));
+    let wrote = b.ok(&["config", "set", "autoUpgrade", "asap", "--json"]);
+    assert_eq!(wrote["data"]["value"], "asap");
+    b.ok(&["config", "set", "autoUpgradeWindow", "23:30-02:00"]);
+    assert_eq!((b.read_global()["autoUpgrade"].clone(), b.read_global()["autoUpgradeWindow"].clone()), (json!("asap"), json!("23:30-02:00")));
+    assert_eq!(b.get("autoUpgrade"), ("asap".into(), "global".into()));
+    assert_eq!(b.get("autoUpgradeWindow"), ("23:30-02:00".into(), "global".into()));
+    assert!(!b.root.join("repo/.gruntas/config.json").exists(), "never the repo's");
+
+    for (key, bad, valid) in [("autoUpgrade", "sometimes", "on, asap, off"), ("autoUpgradeWindow", "3-6", "HH:MM-HH:MM"), ("autoUpgradeWindow", "04:00-04:00", "a length")] {
+        let out = b.gruntas(&["config", "set", key, bad]);
+        assert!(!out.status.success() && said(&out).contains(valid), "{key} {bad}: {}", said(&out));
+    }
+    let out = b.gruntas(&["config", "set", "autoUpgrade"]);
+    assert!(!out.status.success() && said(&out).contains("on|asap|off"), "a missing value names them");
+    assert!(!b.gruntas(&["config", "unset", "autoUpgrade"]).status.success(), "set, not removed");
+    assert_eq!(b.read_global()["autoUpgrade"], "asap", "nothing refused was written");
+
+    std::fs::create_dir_all(b.root.join("repo/.gruntas")).unwrap();
+    std::fs::write(b.root.join("repo/.gruntas/config.json"), json!({"autoUpgrade": "off", "autoUpgradeWindow": "12:00-13:00"}).to_string()).unwrap();
+    b.trust_repo();
+    assert_eq!(b.get("autoUpgrade"), ("asap".into(), "global".into()), "a repository cannot set it, trusted or not");
+    assert_eq!(b.get("autoUpgradeWindow"), ("23:30-02:00".into(), "global".into()));
+
+    let mut raw = b.read_global();
+    raw["autoUpgrade"] = json!("sometimes");
+    std::fs::write(b.global(), raw.to_string()).unwrap();
+    let out = b.gruntas(&["config", "get", "autoUpgrade"]);
+    assert!(!out.status.success() && said(&out).contains("does not upgrade itself"), "a value that does not read is said: {}", said(&out));
+}
+
 #[test]
 fn r_cut_7_get_reads_workspace_and_refuses_an_unknown_key() {
     let b = Sandbox::new("workspace");

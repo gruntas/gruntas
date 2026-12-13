@@ -300,7 +300,8 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
                     "notAcceptingReason": a.and_then(|a| a.announcement.not_accepting()).map(|r| r.code()), "here": ready,
                     "teammateSpend": a.and_then(|a| a.announcement.teammates.as_ref()).map(|t| &t.spend[..]).unwrap_or_default(),
                     "owner": "you", "clusters": a.map(|a| cluster_names(&a.announcement)).unwrap_or_default(), "teammateSlots": a.and_then(|a| a.announcement.teammates.as_ref()).map(|t| json!({"inUse": t.slots.in_use, "total": t.slots.total})),
-                    "usable": own_reason(h.this_machine, *online, a, ready.as_deref()).is_none(), "reason": own_reason(h.this_machine, *online, a, ready.as_deref())})
+                    "usable": own_reason(h.this_machine, *online, a, ready.as_deref()).is_none(), "reason": own_reason(h.this_machine, *online, a, ready.as_deref()),
+                    "autoUpgrade": a.and_then(|a| a.announcement.auto_upgrade.as_ref())})
             })
             .collect();
         rows.extend(teammates.iter().map(|(c, reason)| {
@@ -327,7 +328,7 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
         let _ = writeln!(ctx.io.stdout, "{}  {}  {}", super::sync::printable(&h.name), if *online { "online" } else { "offline" }, a.map_or_else(|| "no announcement yet".to_string(), |a| capacity_line(&a.announcement)));
         let _ = writeln!(ctx.io.stdout, "  {}  {reach}  {n}", if h.hosting { "hosting" } else { "not hosting" });
         if let Some(a) = a {
-            for line in announced_lines(a, now) {
+            for line in announced_lines(a, now, &jiff::tz::TimeZone::system()) {
                 let _ = writeln!(ctx.io.stdout, "  {}", super::sync::printable(&line));
             }
         }
@@ -414,8 +415,9 @@ fn repository_here() -> Option<(String, String)> {
 
 /// The lines under an announced host: online or when it was last seen,
 /// its ready instances with their first model, the others with their fix,
-/// and its directories, home as `~`.
-fn announced_lines(a: &gruntas_harness::sync::hosts::Announced, now: jiff::Timestamp) -> Vec<String> {
+/// its directories, home as `~`, and its auto-upgrade, in the time zone
+/// `tz`.
+fn announced_lines(a: &gruntas_harness::sync::hosts::Announced, now: jiff::Timestamp, tz: &jiff::tz::TimeZone) -> Vec<String> {
     let r = &a.announcement;
     let mut out = vec![if a.online { format!("online · gruntas {}", r.version) } else { format!("offline · last seen {}", ago(&a.updated_at, now)) }];
     let ready: Vec<String> = r.instances.iter().filter(|i| i.ready).map(|i| match &i.models[..] {
@@ -444,6 +446,11 @@ fn announced_lines(a: &gruntas_harness::sync::hosts::Announced, now: jiff::Times
     // owner's view, as only the owner's devices open the announcement.
     if let Some(t) = &r.teammates {
         out.extend(t.spend.iter().map(super::spend::line));
+    }
+    // R-AUP-17: a machine on a gruntas older than auto-upgrade announces
+    // none, and shows nothing here, never "off".
+    if let Some(u) = &r.auto_upgrade {
+        out.push(format!("auto-upgrade: {}", gruntas_harness::sync::upgrades::line(u, now, tz)));
     }
     out
 }
@@ -1225,15 +1232,39 @@ mod tests {
     fn r_host_3_an_announced_host_is_shown_in_a_few_lines() {
         use gruntas_client::presence::{AnnouncedInstance, Announcement};
         let inst = |name: &str, ready: bool, models: &[&str]| AnnouncedInstance { name: name.into(), kind: "k".into(), ready, state: if ready { "ready" } else { "key_not_set" }.into(), fix: (!ready).then(|| "set OPENAI_API_KEY".into()), models: models.iter().map(|m| m.to_string()).collect(), limit: None };
-        let announcement = Announcement { device: "d".into(), name: "a".into(), os: "linux".into(), version: "0.31.0".into(), online_since_ms: 0, instances: vec![inst("anthropic", true, &["claude-sonnet-4-5", "claude-opus-4-1"]), inst("codex", true, &[]), inst("openai", false, &[])], directories: vec!["/home/ann/code/gruntas".into(), "/Users/ann".into(), "/srv/x".into(), "/root/y".into()], sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None };
+        let announcement = Announcement { device: "d".into(), name: "a".into(), os: "linux".into(), version: "0.31.0".into(), online_since_ms: 0, instances: vec![inst("anthropic", true, &["claude-sonnet-4-5", "claude-opus-4-1"]), inst("codex", true, &[]), inst("openai", false, &[])], directories: vec!["/home/ann/code/gruntas".into(), "/Users/ann".into(), "/srv/x".into(), "/root/y".into()], sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None, auto_upgrade: None };
         let mut a = gruntas_harness::sync::hosts::Announced { online: true, updated_at: "2026-10-25T10:00:00Z".into(), announcement };
         let now: jiff::Timestamp = "2026-10-25T10:12:30Z".parse().unwrap();
-        assert_eq!(super::announced_lines(&a, now), ["online · gruntas 0.31.0", "ready: anthropic (claude-sonnet-4-5, …), codex", "not ready: openai — set OPENAI_API_KEY", "directories: ~/code/gruntas, ~, /srv/x, …"]);
+        assert_eq!(super::announced_lines(&a, now, &jiff::tz::TimeZone::UTC), ["online · gruntas 0.31.0", "ready: anthropic (claude-sonnet-4-5, …), codex", "not ready: openai — set OPENAI_API_KEY", "directories: ~/code/gruntas, ~, /srv/x, …"]);
         a.online = false;
-        assert_eq!(super::announced_lines(&a, now)[0], "offline · last seen 12m ago");
+        assert_eq!(super::announced_lines(&a, now, &jiff::tz::TimeZone::UTC)[0], "offline · last seen 12m ago");
         assert_eq!(super::home_as_tilde("/root/y"), "~/y");
         assert_eq!(super::home_as_tilde("/home/"), "/home/");
         assert_eq!(super::ago("not a time", now), "a while ago");
+    }
+
+    /// R-AUP-17: a machine's auto-upgrade is one line under it, as its
+    /// announcement says it; a machine on a gruntas older than auto-upgrade
+    /// announces none and shows nothing there, never "off".
+    #[test]
+    fn r_aup_17_an_older_machine_shows_nothing_never_off() {
+        use gruntas_client::presence::{Announcement, AutoUpgrade, UpgradeState};
+        let older: Announcement = serde_json::from_value(serde_json::json!({ "device": "d", "name": "old", "os": "linux", "version": "2026.12.1", "onlineSinceMs": 0 })).unwrap();
+        assert_eq!(older.auto_upgrade, None);
+        let mut a = gruntas_harness::sync::hosts::Announced { online: true, updated_at: "2026-12-16T14:00:00Z".into(), announcement: older };
+        let now: jiff::Timestamp = "2026-12-16T14:00:00Z".parse().unwrap();
+        let utc = jiff::tz::TimeZone::UTC;
+        assert_eq!(super::announced_lines(&a, now, &utc), ["online · gruntas 2026.12.1"], "nothing about auto-upgrade");
+        let says = |a: &mut gruntas_harness::sync::hosts::Announced, u: AutoUpgrade| {
+            a.announcement.auto_upgrade = Some(u);
+            super::announced_lines(a, now, &utc).pop().unwrap()
+        };
+        let due = "2026-12-17T03:00:00Z".parse::<jiff::Timestamp>().unwrap().as_millisecond();
+        assert_eq!(says(&mut a, AutoUpgrade { state: UpgradeState::On, staged: Some("2026.12.16".into()), restart_due_ms: Some(due), ..AutoUpgrade::default() }), "auto-upgrade: 2026.12.16 staged, restarts tonight");
+        assert_eq!(says(&mut a, AutoUpgrade { state: UpgradeState::Paused, reason: Some("2026.12.17 failed to start twice".into()), ..AutoUpgrade::default() }), "auto-upgrade: paused: 2026.12.17 failed to start twice — gruntas upgrade resumes");
+        assert_eq!(says(&mut a, AutoUpgrade { state: UpgradeState::Blocked, reason: Some("can't verify 2026.12.18".into()), ..AutoUpgrade::default() }), "auto-upgrade: blocked: can't verify 2026.12.18 — reinstall");
+        assert_eq!(says(&mut a, AutoUpgrade { state: UpgradeState::Off, ..AutoUpgrade::default() }), "auto-upgrade: off");
+        assert_eq!(says(&mut a, AutoUpgrade { state: UpgradeState::Unsupported, reason: Some("installed by npm".into()), ..AutoUpgrade::default() }), "auto-upgrade: unsupported: installed by npm");
     }
 
     /// R-HOST-4, R-SWITCH-4: `gruntas sync new` refuses, from the host's
@@ -1244,7 +1275,7 @@ mod tests {
     fn r_host_4_sync_new_checks_the_announcement_before_it_sends() {
         use gruntas_client::presence::{AnnouncedInstance, Announcement};
         let inst = |name: &str, ready: bool, models: &[&str]| AnnouncedInstance { name: name.into(), kind: "k".into(), ready, state: if ready { "ready" } else { "keyNotSet" }.into(), fix: (!ready).then(|| format!("set the key of {name}")), models: models.iter().map(|m| m.to_string()).collect(), limit: None };
-        let announcement = Announcement { device: "d".into(), name: "desk".into(), os: "linux".into(), version: "0.31.0".into(), online_since_ms: 0, instances: vec![inst("openai", false, &["gpt-5"]), inst("codex", true, &[]), inst("anthropic", true, &["claude-opus-5-5", "claude-sonnet-5-5"])], directories: vec!["/home/ann/app".into(), "/srv/x".into()], sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None };
+        let announcement = Announcement { device: "d".into(), name: "desk".into(), os: "linux".into(), version: "0.31.0".into(), online_since_ms: 0, instances: vec![inst("openai", false, &["gpt-5"]), inst("codex", true, &[]), inst("anthropic", true, &["claude-opus-5-5", "claude-sonnet-5-5"])], directories: vec!["/home/ann/app".into(), "/srv/x".into()], sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None, auto_upgrade: None };
         let mut a = gruntas_harness::sync::hosts::Announced { online: true, updated_at: "2026-10-25T10:00:00Z".into(), announcement };
         let now: jiff::Timestamp = "2026-10-25T10:12:30Z".parse().unwrap();
         let refused = |a: Option<&gruntas_harness::sync::hosts::Announced>, cwd: &str, model: &str| {

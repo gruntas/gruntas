@@ -245,16 +245,21 @@ const CONFIG_ABOUT: &str = concat!(
     "assistant's answers and plan steps. `config set permissions off|deny|allow`\n",
     "sets whether a Claude Code permission prompt here waits up to 9 minutes for\n",
     "your phone, which may deny it, or with allow also allow it once with a second\n",
-    "Face ID. Each asks for a yes on a terminal, and refuses without one."
+    "Face ID. Each asks for a yes on a terminal, and refuses without one. `config\n",
+    "set autoUpgrade on|asap|off` sets whether this machine keeps itself current:\n",
+    "`on` (the default) takes a release once it is a day old, `asap` as soon as it\n",
+    "is out, and either takes a security fix at once. `config set autoUpgradeWindow\n",
+    "HH:MM-HH:MM` sets the local time the server restarts onto a new release in,\n",
+    "03:00-06:00 by default; it may cross midnight."
 );
 #[cfg(not(feature = "harness"))]
 const CONFIG_ABOUT: &str = "Pins a repository, or the machine, to a workspace: `gruntas help workspaces`.\n`config get <key>` prints one key's effective value and its source.";
 #[cfg(feature = "harness")]
-const CONFIG_GET_KEYS: &str = "workspace, defaultMode, rollover, steer, decide, assistant, remote or permissions";
+const CONFIG_GET_KEYS: &str = "workspace, defaultMode, rollover, steer, decide, assistant, remote, permissions, autoUpgrade or autoUpgradeWindow";
 #[cfg(not(feature = "harness"))]
 const CONFIG_GET_KEYS: &str = "workspace";
 #[cfg(feature = "harness")]
-const CONFIG_SET_KEYS: &str = "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide`, `assistant`, `remote` and `permissions`, which always write the global config";
+const CONFIG_SET_KEYS: &str = "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide`, `assistant`, `remote`, `permissions`, `autoUpgrade` and `autoUpgradeWindow`, which always write the global config";
 #[cfg(not(feature = "harness"))]
 const CONFIG_SET_KEYS: &str = "A configuration key, e.g. `workspace`";
 
@@ -624,7 +629,22 @@ pub fn catalog(version: &str) -> Catalog {
                 subcommands: vec![cmd("refresh", "gruntas pricing refresh", "Refresh the models.dev price cache")],
                 ..cmd("pricing", "", "Refresh model prices")
             },
-            cmd("upgrade", "gruntas upgrade", "Upgrade gruntas"),
+            Command {
+                subcommands: vec![Command {
+                    hidden: true,
+                    args: vec![
+                        arg("into", "The directory of the binaries to replace", true),
+                        arg("by", "Who is installing: installer or machinesAdd", true),
+                        arg("version", "The release version being installed", true),
+                    ],
+                    ..cmd(
+                        "place",
+                        "gruntas upgrade place <into> <by> <version>",
+                        "Install the binaries beside this one into <into>",
+                    )
+                }],
+                ..cmd("upgrade", "gruntas upgrade", "Upgrade gruntas")
+            },
             Command {
                 args: vec![arg("command", "The command or topic to describe, e.g. `artifacts attach` or `exit-codes`", false)],
                 flags: vec![flag("all", BOOL, "List every command and subcommand")],
@@ -1203,6 +1223,11 @@ fn host_command() -> Command {
                 ..cmd("stop", "gruntas host stop [--force]", "The same as gruntas server stop")
             },
             Command { hidden: true, ..cmd("serve", "gruntas host serve", "The same as gruntas server run") },
+            Command {
+                hidden: true,
+                args: vec![arg("dir", "The directory of the binaries on trial", true), arg("started", "When the trial started, as the record says", true), arg("start", "`start`: start the daemon first", false)],
+                ..cmd("trial", "gruntas host trial <dir> <started> [start]", "Watch a new version's first start (auto-upgrade)")
+            },
             Command { hidden: true, ..cmd("enable", "gruntas host enable", "The same as gruntas server install") },
             Command { hidden: true, ..cmd("disable", "gruntas host disable", "The same as gruntas server uninstall") },
         ],
@@ -1413,7 +1438,8 @@ fn prompt_flags() -> Vec<Flag> {
 
 impl Catalog {
     /// The commands that can be run, each named by its whole path. A group is
-    /// not one — except `sessions`, whose bare form lists.
+    /// not one — except `sessions`, whose bare form lists, and `upgrade`,
+    /// whose only subcommand is the installers' hidden `place`.
     pub fn leaves(&self) -> Vec<Command> {
         let mut out = Vec::new();
         for c in &self.commands {
@@ -1421,7 +1447,7 @@ impl Catalog {
                 out.push(c.clone());
                 continue;
             }
-            if c.name == "sessions" && !c.usage.is_empty() {
+            if matches!(c.name.as_str(), "sessions" | "upgrade") && !c.usage.is_empty() {
                 out.push(Command { subcommands: Vec::new(), ..c.clone() });
             }
             for sub in &c.subcommands {
@@ -1489,7 +1515,7 @@ pub fn about(name: &str) -> &'static str {
         "setup" => "Sets this machine up, and says where setup stands. Exits 0 when ready,\n3 while it waits on you, 1 if it failed; --json prints the events. Safe to\nrun again: `status` and --dry-run show what it would change, `remove` takes\naway what it installed.",
         "sessions budget" => BUDGET_ABOUT,
         "sessions" => "Lists every agent thread on this machine, newest first.",
-        "upgrade" => "Upgrades gruntas to the latest release.",
+        "upgrade" => "Upgrades gruntas to the latest release, its plugins with it. Where auto-upgrade\npaused after two new versions failed to start, it resumes it, even when\nnothing is newer.",
         "billing" => BILLING_ABOUT,
         #[cfg(all(feature = "harness", unix))]
         "machines" | "hosts" => MACHINES_ABOUT,

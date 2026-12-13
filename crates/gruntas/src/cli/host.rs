@@ -29,7 +29,7 @@ pub(super) fn log_path(ctx: &Ctx) -> Result<std::path::PathBuf, Error> {
 
 /// Starts the daemon, detached, from this very binary.
 pub(super) fn spawner(ctx: &Ctx) -> Result<impl Fn() -> Result<Option<std::process::Child>, String> + Send + Sync + use<>, Error> {
-    let exe = std::env::current_exe().map_err(|e| fail("host_unavailable", format!("gruntas cannot find its own binary to start the host daemon: {e}")))?;
+    let exe = daemon::own_exe().map_err(|e| fail("host_unavailable", format!("gruntas cannot find its own binary to start the host daemon: {e}")))?;
     let log = log_path(ctx)?;
     Ok(move || daemon::spawn_detached(&exe, &["host", "serve"], &log).map(Some))
 }
@@ -50,6 +50,29 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
     let socket = daemon::socket(ctx.io.env).map_err(|e| fail("host_unavailable", e))?;
     let idle = daemon::idle_window(ctx.io.env, Some(&config)).map_err(|e| fail("bad_config", e))?;
     let websocket = daemon::websocket_addr(ctx.io.env, Some(&config)).map_err(|e| fail("bad_config", e))?;
+    // Auto-upgrade (gruntas_api::autoupgrade): this binary's path captured
+    // once, now, and never resolved again after a swap (R-AUP-11), with
+    // whether auto-upgrade may run here at all (R-AUP-1); its first start
+    // put on trial before the socket is bound (R-AUP-12); and the
+    // check-and-stage supervisor on a thread of its own (R-AUP-4). Every
+    // later use of this binary's path, in this process, is this one
+    // (`daemon::own_exe`).
+    let upgrade = match (daemon::capture_own_exe(), gruntas_api::home::dir(ctx.io.env)) {
+        (Ok(exe), Ok(home)) => {
+            let seams = super::upgrade::auto::seams(ctx.io.env);
+            let supported = gruntas_api::autoupgrade::policy::supported(&seams.version, &exe, ctx.io.env);
+            Some(daemon::upgrade::Options { exe, home, seams, supported })
+        }
+        _ => None,
+    };
+    // A daemon that says it is a service when no service manager started
+    // it is the detached one.
+    let run_mode = daemon::upgrade::trial::mode_here(daemon::upgrade::RunMode::of(Some(mode(ctx.io.env, idle))), ctx.io.env);
+    if let Some(u) = &upgrade {
+        daemon::upgrade::begin_trial(u, run_mode);
+    }
+    let _checker = upgrade.as_ref().and_then(|u| super::upgrade::auto::spawn_checker(u.clone()));
+    let restarting = upgrade.clone();
     let home = Some(ctx.env("HOME")).filter(|h| !h.trim().is_empty()).map(std::path::PathBuf::from);
     let store = trust::Store::new(Some(super::providers::gruntas_dir()?.join(trust::FILE)), home);
     let trusted_store = store.clone();
@@ -86,7 +109,7 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
             sessions_dir: sessions_dir.clone(),
             cwd: cwd.to_path_buf(),
             registry: Registry::resolve(&instances, &env),
-            gruntas_version: super::VERSION.into(),
+            gruntas_version: super::running_version(),
             pricer: prompt::pricer(&env),
             catalog: prompt::catalog(&env),
             credentials: credentials.clone(),
@@ -121,7 +144,11 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
     // When this machine was last announced, shared by the announcement's
     // thread and the daemon's status (R-SRV-1).
     let announced = Arc::new(std::sync::atomic::AtomicI64::new(0));
-    let auto = gruntas_harness::sync::auto::Supervisor::spawn(auto_sync(ctx, &socket, log::sessions_dir(ctx.io.env)?, bridged.clone(), announced_store, mode_for, introductions.clone(), joins, announced.clone()), turns_rx);
+    // Its auto-upgrade, announced and logged as changes (R-AUP-17, R-AUP-18).
+    // In the trial's mode: a "service" no service manager started is the
+    // detached one.
+    let shown = upgrade.clone().map(|opts| gruntas_harness::sync::upgrades::Source { opts, mode: daemon::upgrade::trial::mode_here(run_mode, ctx.io.env) });
+    let auto = gruntas_harness::sync::auto::Supervisor::spawn(auto_sync(ctx, &socket, log::sessions_dir(ctx.io.env)?, bridged.clone(), announced_store, mode_for, introductions.clone(), joins, announced.clone(), shown), turns_rx);
     // The store's lists (central state D4): this daemon's handle on them,
     // connected at the first list change that needs it, off its thread.
     super::synced::install_store_lists(ctx);
@@ -139,7 +166,7 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
     // Its continuation on the other harness, as the launcher starts one.
     let cross_flags = ctx.f.clone();
     let cross: gruntas_harness::daemon::roll::Cross = Arc::new(move |step: &gruntas_harness::ladder::Step, from: &str, cwd: Option<&std::path::Path>| own_ctx(&cross_flags, |ctx| super::launcher::continue_in(ctx, step, from, cwd)).map_err(|e| gruntas_harness::sync::announce::words(&e)));
-    let served = server::run(server::Options { socket, idle, gruntas_version: super::VERSION.into(), websocket, turns: Some(turns_tx), bridged: Some(bridged), introductions: Some(introductions), usage: Some(usage), accounts: Some(accounts), cross: Some(cross), mode: Some(mode(ctx.io.env, idle).into()), announced: Some(announced), ..Default::default() }, factory).map_err(|e| fail("host_failed", e));
+    let served = server::run_to_end(server::Options { socket, idle, gruntas_version: super::running_version(), websocket, turns: Some(turns_tx), bridged: Some(bridged), introductions: Some(introductions), usage: Some(usage), accounts: Some(accounts), cross: Some(cross), mode: Some(mode(ctx.io.env, idle).into()), announced: Some(announced), upgrade, ..Default::default() }, factory).map_err(|e| fail("host_failed", e));
     // However the daemon ended — idle, `gruntas host stop`, a signal — each
     // bridge ends its stream and gives its lease back before the process
     // exits, rather than leaving it to lapse. The daemon's runtime is gone,
@@ -153,7 +180,33 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
         libc::signal(libc::SIGINT, libc::SIG_DFL);
     }
     auto.stop(gruntas_harness::host::SHUTDOWN_GRACE);
-    served
+    let ended = served?;
+    // Auto-upgrade's restart step, once nothing is left of the daemon, its
+    // bridges' leases given back: the swap, and the daemon back on the new
+    // binary by its mode. A code it answers is the one the process exits
+    // with, for a service manager.
+    if let Some(u) = &restarting {
+        match daemon::upgrade::restart(u, run_mode, &ended) {
+            Ok(Some(code)) => std::process::exit(code),
+            Ok(None) => {}
+            Err(e) => eprintln!("the restart onto the new release failed: {e}"),
+        }
+    }
+    Ok(())
+}
+
+/// `gruntas host trial <dir> <started> [start]`: auto-upgrade's watcher of
+/// a new version's first start, run from the last confirmed binary by
+/// whoever recorded the trial (`daemon::upgrade::trial`). Not for people.
+pub(super) fn trial(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
+    let (Some(dir), Some(started)) = (args.first(), args.get(1)) else {
+        return Err(fail("bad_args", "a trial's watcher needs the binaries' directory and the trial's start: auto-upgrade runs it itself"));
+    };
+    let start = args.get(2).is_some_and(|a| a == "start");
+    let seams = super::upgrade::auto::seams(ctx.io.env);
+    let said = daemon::upgrade::trial::watch(std::path::Path::new(dir), started, start, &seams, ctx.io.env).map_err(|e| fail("host_failed", format!("auto-upgrade: {e}")))?;
+    eprintln!("auto-upgrade: {said}");
+    Ok(())
 }
 
 /// The open files the daemon asks for: room for well over fifty synced
@@ -195,7 +248,7 @@ pub(super) fn mode(env: &dyn Fn(&str) -> String, idle: Option<std::time::Duratio
 /// repositories `trusted` lists. The sessions another device starts here
 /// (R-HOST-4) run in `mode_for`'s mode.
 #[allow(clippy::too_many_arguments)]
-fn auto_sync(ctx: &Ctx, socket: &std::path::Path, sessions: std::path::PathBuf, bridged: Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>, trusted: trust::Store, mode_for: gruntas_harness::sync::announce::ModeFor, introductions: Arc<gruntas_harness::sync::introduce::Introductions>, joins: Arc<gruntas_harness::sync::join_requests::Joins>, announced: Arc<std::sync::atomic::AtomicI64>) -> gruntas_harness::sync::auto::Config {
+fn auto_sync(ctx: &Ctx, socket: &std::path::Path, sessions: std::path::PathBuf, bridged: Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>, trusted: trust::Store, mode_for: gruntas_harness::sync::announce::ModeFor, introductions: Arc<gruntas_harness::sync::introduce::Introductions>, joins: Arc<gruntas_harness::sync::join_requests::Joins>, announced: Arc<std::sync::atomic::AtomicI64>, upgrade: Option<gruntas_harness::sync::upgrades::Source>) -> gruntas_harness::sync::auto::Config {
     use gruntas_harness::sync::{announce, auto};
     let (f, f2, f3, f4) = (ctx.f.clone(), ctx.f.clone(), ctx.f.clone(), ctx.f.clone());
     let env = gruntas_api::home::process_env;
@@ -203,7 +256,7 @@ fn auto_sync(ctx: &Ctx, socket: &std::path::Path, sessions: std::path::PathBuf, 
     auto::Config {
         socket: socket.to_path_buf(),
         sessions,
-        version: super::VERSION.into(),
+        version: super::running_version(),
         gruntas_home: gruntas_api::home::dir(ctx.io.env).ok(),
         // A config that does not read is an Err, which is off.
         policy: Box::new(move || auto::policy(&env, Some(&prompt::config_json().map_err(|e| e.fix())?))),
@@ -242,6 +295,7 @@ fn auto_sync(ctx: &Ctx, socket: &std::path::Path, sessions: std::path::PathBuf, 
             announced: Some(announced),
             on_battery: Box::new(move || super::power::power_unless_pinned(&pin) == super::power::Power::Battery),
             ledger: Some(prompt::pricer(&env)),
+            upgrade,
         }),
     }
 }
@@ -252,7 +306,7 @@ fn auto_sync(ctx: &Ctx, socket: &std::path::Path, sessions: std::path::PathBuf, 
 /// gruntas's home, made afresh for each take. None when either can't be
 /// found: this host then takes none.
 fn take_up(ctx: &Ctx) -> Option<gruntas_harness::sync::announce::TakeUp> {
-    let exe = std::env::current_exe().ok()?;
+    let exe = daemon::own_exe().ok()?;
     let dir = gruntas_api::home::dir(ctx.io.env).ok()?.join("takes");
     Some(Box::new(move |session: &str, cwd: &std::path::Path, from_log: bool| {
         use std::os::unix::fs::DirBuilderExt;
@@ -396,7 +450,7 @@ pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> 
         }
         return Ok((file, None));
     }
-    let exe = std::env::current_exe().map_err(|e| fail("host_unavailable", format!("gruntas cannot find its own binary: {e}")))?;
+    let exe = daemon::own_exe().map_err(|e| fail("host_unavailable", format!("gruntas cannot find its own binary: {e}")))?;
     let path = server_path(ctx);
     let outer = ctx.io.env;
     let env = move |k: &str| if k == "PATH" { path.clone() } else { outer(k) };
@@ -550,7 +604,7 @@ pub(super) fn remove_detached(ctx: &Ctx) {
 /// The last rung: the service (when one is up) taken away, one `@reboot`
 /// line in the person's crontab, and a server started `setsid`.
 fn detach(ctx: &mut Ctx, service_up: bool) -> bool {
-    let Ok(exe) = std::env::current_exe() else { return false };
+    let Ok(exe) = daemon::own_exe() else { return false };
     let Ok(log) = log_path(ctx) else { return false };
     let path = server_path(ctx);
     let outer = ctx.io.env;

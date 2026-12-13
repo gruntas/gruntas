@@ -123,6 +123,12 @@ pub const VERSION: &str = match option_env!("GRUNTAS_VERSION") {
     None => "dev",
 };
 
+/// The version this binary runs as: `VERSION`, or in a debug build the one
+/// a fixture release stamped into it (auto-upgrade's R-AUP-21).
+pub fn running_version() -> String {
+    gruntas_api::autoupgrade::seams::own_version(VERSION)
+}
+
 /// Everything one invocation reads and writes.
 pub struct Io<'a> {
     pub stdout: &'a mut dyn Write,
@@ -264,7 +270,9 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     }
 
     if f.version {
-        let _ = writeln!(io.stdout, "{VERSION}");
+        // The stamped version; in a debug build, the one a fixture release
+        // wrote into this binary instead (auto-upgrade's R-AUP-21).
+        let _ = writeln!(io.stdout, "{}", running_version());
         return exit::OK;
     }
     // A home gruntas cannot use — a GRUNTAS_HOME that is not absolute, a
@@ -432,6 +440,7 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["logout", ..] => auth::logout(ctx, rest(1)),
         ["whoami", ..] => auth::verify(ctx),
         ["billing", ..] => billing::billing(ctx, rest(1)),
+        ["upgrade", "place", ..] => upgrade::place(ctx, rest(2)),
         ["upgrade", ..] => upgrade::upgrade(ctx),
         ["doctor", ..] => doctor::doctor(ctx),
         // Answered in `run`, before this: setup's exit code (0, 3, 1) is its own.
@@ -592,6 +601,8 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["host"] => server::host_status(ctx),
         #[cfg(all(feature = "harness", unix))]
         ["host", "serve", ..] => host::serve(ctx),
+        #[cfg(all(feature = "harness", unix))]
+        ["host", "trial", ..] => host::trial(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["host", "status", ..] => server::host_status(ctx),
         #[cfg(all(feature = "harness", unix))]

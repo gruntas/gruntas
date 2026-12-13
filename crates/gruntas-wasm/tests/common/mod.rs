@@ -138,6 +138,7 @@ impl World {
             form: Some(presence::Form::Laptop), capabilities: Vec::new(),
             assistant_record: 0,
             teammates: None,
+            auto_upgrade: None,
         }
     }
 

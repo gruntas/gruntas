@@ -1166,7 +1166,10 @@ impl Proc {
         let mut cmd = tokio::process::Command::new(b.path.as_deref().unwrap_or(Path::new(&b.binary)));
         // Unix only: how Codex runs a hook's command on Windows is not
         // known here, so it is not guessed at.
-        let guard = std::env::current_exe().ok().filter(|_| cfg!(unix)).map(|exe| paste_guard_command(&exe));
+        #[cfg(unix)]
+        let guard = crate::daemon::own_exe().ok().map(|exe| paste_guard_command(&exe));
+        #[cfg(not(unix))]
+        let guard: Option<String> = None;
         let argv = fenced_args(b.args.clone(), fence.as_ref(), cwd);
         let argv = match &guard {
             Some(command) => args(&with_paste_guard(argv, command)),
