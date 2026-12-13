@@ -19,6 +19,7 @@ pub mod designated;
 pub mod direct;
 pub mod feed;
 pub mod fleet;
+pub mod fleet_view;
 pub mod follow;
 pub mod god;
 pub mod handoff;
@@ -689,7 +690,7 @@ mod tests {
     fn offered(session: &str, turn: &str) -> super::viewer::Update {
         use crate::protocol::{LiveEvent, ModelRef, StreamLine, SwitchOffer};
         let m = |i: &str| ModelRef { instance: i.into(), model: "m".into() };
-        let r = crate::protocol::RunResult { session_id: session.into(), turn_id: turn.into(), status: crate::protocol::TurnStatus::Failed, is_error: true, result: String::new(), model: m("a"), usage: Default::default(), cost_usd: None, duration_ms: 0, num_model_calls: 1, error: None, unread_steers: Vec::new(), switch_offer: Some(SwitchOffer { from: m("a"), to: m("b"), resets_at_ms: None, room: None, early: false }), worktree: None };
+        let r = crate::protocol::RunResult { session_id: session.into(), turn_id: turn.into(), status: crate::protocol::TurnStatus::Failed, is_error: true, result: String::new(), model: m("a"), usage: Default::default(), cost_usd: None, duration_ms: 0, num_model_calls: 1, error: None, unread_steers: Vec::new(), switch_offer: Some(SwitchOffer { from: m("a"), to: m("b"), resets_at_ms: None, room: None, early: false }), worktree: None, peak_memory_bytes: None };
         super::viewer::Update::Line(StreamLine::Live(LiveEvent::Result(r)))
     }
 

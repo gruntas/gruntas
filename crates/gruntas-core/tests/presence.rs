@@ -109,7 +109,7 @@ fn record(me: &DeviceId) -> Announcement {
         }],
         directories: vec!["/home/someone/Repositories/secret-project".into()],
         sessions: vec!["0123456789abcdef0123456789abcdef".into()],
-        capacity: Some(Capacity { cores: 16, load_1m: 3.25, free_memory: 9 << 30, build_slots: Slots { in_use: 3, total: 3 }, agent_slots: Slots { in_use: 1, total: 32 } }),
+        capacity: Some(Capacity { cores: 16, load_1m: 3.25, free_memory: 9 << 30, memory_pressure: None, build_slots: Slots { in_use: 3, total: 3 }, agent_slots: Slots { in_use: 1, total: 32 } }),
         repositories: vec![AnnouncedRepository { directory: "/home/someone/Repositories/secret-project".into(), origin: "github.com/someone/secret-project".into() }],
         accepting: true,
         not_accepting_reason: None,

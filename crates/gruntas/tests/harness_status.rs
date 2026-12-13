@@ -7,6 +7,9 @@
 
 #![cfg(all(feature = "harness", unix))]
 
+#[path = "common/plugins.rs"]
+mod plugins;
+
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -253,27 +256,37 @@ fn doctor_checks_everything_names_the_fix_and_exits_non_zero_exactly_when_a_chec
     // No account, and not chosen to go without: it fails, and says how to sign in.
     let out = b.gruntas(&["doctor", "--json"], &[]);
     let d = stdout_json(&out);
-    // Then one line per harness on the PATH for its plugin (R-ONB-7): the
-    // fake claude and codex here, and a pi wherever /usr/bin has one.
+    // Then the plugin in each agent install (FL06): the fake claude and
+    // codex here, neither with a config home yet, so it is missing in both,
+    // with the commands that add it. A pi wherever /usr/bin has one.
     let ours: Vec<String> = names(&d).into_iter().filter(|n| !n.starts_with("plugin_")).collect();
-    assert_eq!(ours, ["account", "machine", "always_on", "providers", "trust", "recovery_kit", "plan", "store", "pricing", "rollover", "sandbox"], "{d}");
-    for harness in ["claude", "codex"] {
-        let plugin = check(&d, &format!("plugin_{harness}"));
-        assert_eq!((plugin["status"].as_str(), plugin["fix"].as_str()), (Some("warn"), Some("gruntas setup")), "a missing plugin warns, never fails: {d}");
-    }
+    assert_eq!(ours, ["account", "machine", "always_on", "providers", "trust", "recovery_kit", "plan", "store", "pricing", "rollover", "sandbox", "agent_plugins"], "{d}");
+    let plugins = check(&d, "agent_plugins");
+    assert_eq!(plugins["status"], "fail", "{d}");
+    let rows = plugins["rows"].as_array().unwrap();
+    assert_eq!(rows.iter().map(|r| (r["agent"].as_str().unwrap(), r["plugin"].as_str().unwrap())).collect::<Vec<_>>(), [("claude", "missing"), ("codex", "missing")], "{plugins}");
+    assert_eq!(rows[0]["fix"], "claude plugin marketplace add gruntas/gruntas && claude plugin install gruntas@gruntas", "{plugins}");
+    assert_eq!(rows[1]["fix"], "codex plugin marketplace add gruntas/gruntas && codex plugin add gruntas@gruntas", "{plugins}");
     assert_eq!((check(&d, "account")["status"].as_str(), check(&d, "account")["fix"].as_str()), (Some("fail"), Some("gruntas login")), "{d}");
     assert!(!out.status.success(), "a failed check is a non-zero exit");
     let human = b.gruntas(&["doctor", "--format", "human"], &[]);
     assert!(String::from_utf8_lossy(&human.stdout).contains("✗ Not signed in to gruntas — gruntas login"), "{}", String::from_utf8_lossy(&human.stdout));
     assert!(!human.status.success());
 
-    // Using gruntas locally: the account step is skipped, nothing needs fixing.
+    let human = b.gruntas(&["doctor", "--format", "human"], &[]);
+    let said = String::from_utf8_lossy(&human.stdout);
+    assert!(said.contains(&format!("  claude {}/.claude: plugin missing · MCP server missing · hooks missing\n    claude plugin marketplace add", b.home().display())), "{said}");
+
+    // Using gruntas locally, with the plugin current in both agents: the
+    // account step is skipped, nothing needs fixing.
+    plugins::install_current(&b.home());
     std::fs::create_dir_all(b.home().join(".gruntas")).unwrap();
     std::fs::write(b.home().join(".gruntas/first-run.json"), "{\"local\": true}\n").unwrap();
     let out = b.gruntas(&["doctor", "--json"], &[]);
     let d = stdout_json(&out);
     assert!(d["checks"].as_array().unwrap().iter().all(|c| c["status"] != "fail"), "{d}");
     assert_eq!(check(&d, "account")["status"], "skip", "{d}");
+    assert_eq!(check(&d, "agent_plugins")["status"], "pass", "{d}");
     assert!(out.status.success(), "no failed check, exit 0: {d}");
 
     // A key in GRUNTAS_TOKEN (CI, an agent): signed in, and no machine of the

@@ -412,6 +412,12 @@ pub trait Engine: Send + Sync {
     fn busy(&self) -> bool {
         false
     }
+    /// The most memory the backend's process has held, in bytes, where
+    /// the machine says (`group::peak_rss`); none for an engine that runs
+    /// in gruntas's own process.
+    fn peak_memory_bytes(&self) -> Option<u64> {
+        None
+    }
     /// Stops one of the backend's own agents alone, by the backend's id for
     /// it (R-SUB-10): once the backend has taken the stop, the agent ends
     /// as its events say. A backend that cannot answers `not_stoppable`,

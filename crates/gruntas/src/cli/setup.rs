@@ -695,7 +695,7 @@ fn vendor_attention(ctx: &mut Ctx) {
 fn steps(ctx: &mut Ctx, person: bool) -> (bool, SignIn) {
     found_step(ctx);
     if !ctx.f.no_plugins {
-        add_plugins(ctx);
+        add_plugins(ctx, person);
     }
     if person {
         first_run::server_step(ctx);
@@ -792,8 +792,17 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> i32 {
 
 /// Setup's plugin step (D1, R-ONB-6): one line per harness here, or a
 /// `step` event each with `--json` (and Codex's approval as `attention`).
-fn add_plugins(ctx: &mut Ctx) {
-    let outcomes = plugins::add(ctx);
+/// With a person at the terminal, Claude Code's and Codex's plugin is
+/// offered in every config home gruntas knows, one question for them all
+/// (FL08); off one, setup adds it to their default homes, as it was asked to.
+/// Either way from this release's own copy, which `add` puts in place first
+/// (R-AUP-16).
+fn add_plugins(ctx: &mut Ctx, person: bool) {
+    let outcomes = plugins::add(ctx, if person { &["pi"] } else { &["claude", "codex", "pi"] });
+    let offered = if person { plugins::offer(ctx, None) } else { Vec::new() };
+    for line in &offered {
+        let _ = writeln!(ctx.io.stdout, "  {line}");
+    }
     for o in &outcomes {
         let h = o.harness;
         if ctx.format == Format::Json {
@@ -808,7 +817,7 @@ fn add_plugins(ctx: &mut Ctx) {
             let _ = writeln!(ctx.io.stdout, "  {:<13} {}", h.name, o.line);
         }
     }
-    if ctx.format != Format::Json && !outcomes.is_empty() {
+    if ctx.format != Format::Json && !(outcomes.is_empty() && offered.is_empty()) {
         let _ = writeln!(ctx.io.stdout);
         let _ = ctx.io.stdout.flush();
     }

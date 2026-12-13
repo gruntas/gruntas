@@ -19,6 +19,98 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- **A new Claude Code or Codex session is told how much of your fleet can
+  take work.** Its start context says how many of your other machines can
+  take work now, by name, and to hand long builds, tests or side tasks to
+  `gruntas_delegate`; in a repository no other machine has a clone of, it
+  says delegated tasks run here instead. It comes from what the daemon last
+  read of your machines' announcements, so the session start never waits
+  on the network, and it says nothing when you have no other machines or
+  the daemon does not answer.
+
+- **First run and `gruntas upgrade` put the gruntas plugin in every
+  Claude Code and Codex config home, after one question.** Until the
+  plugin is in an account's home, that account's sessions don't count
+  toward your fleet, and installing it meant two commands per harness and
+  per account. Now bare `gruntas` on its first run (and `gruntas setup` at
+  a terminal) and `gruntas upgrade` list each home — the default
+  `~/.claude` and `~/.codex`, and every connected account's — ask
+  "Install or update the gruntas plugin in N agent homes?" (Enter is yes),
+  and run each agent's own plugin commands against that home, taking the
+  plugin from the release itself rather than GitHub, as setup does since
+  2026.12.18. Each home then reads `plugin installed`, `plugin updated`,
+  `plugin already current`, or `failed` with the reason and the command to
+  run by hand; a
+  failure never stops the other homes, and Codex's `/hooks` trust is said
+  once. With nobody to ask (a pipe, `--json`, CI), nothing is installed
+  and each home's line says what would be run. `gruntas setup` off a
+  terminal, which the installer runs, still adds the plugin to the default
+  homes without asking.
+
+- **`gruntas doctor` shows where the gruntas plugin stands in every
+  Claude Code and Codex config home, and the command that fixes each.**
+  A session counts toward your fleet only when its agent has the plugin,
+  so doctor now lists each account's home (the default `~/.claude` and
+  `~/.codex`, and every connected account's) with the plugin, its MCP
+  server and its hooks as `current`, `outdated`, `missing`, `untrusted`
+  (Codex hasn't trusted the hooks in `/hooks`) or `foreign` (something
+  else sits where the plugin goes). Each row that needs fixing ends with
+  the command for that home, such as
+  `CLAUDE_CONFIG_DIR=… claude plugin install gruntas@gruntas`, taking the
+  plugin from the release's own copy (`gruntas setup` while that copy isn't
+  in place yet), and doctor exits non-zero until every row is current;
+  `--json` carries the same
+  rows. It reads the agents' own files, so no `claude` or `codex` is run.
+
+### Changed
+
+- **A worktree's setup command keeps every build tool to its share of
+  the cores, not just cargo.** A heavy setup command (`make`, `npm
+  install`, `go test`, …) already got `CARGO_BUILD_JOBS` set to the cores
+  split between the build slots. Now it also gets `MAKEFLAGS=-jN`,
+  `GOMAXPROCS`, `CMAKE_BUILD_PARALLEL_LEVEL`, `OMP_NUM_THREADS`,
+  `PYTEST_XDIST_AUTO_NUM_WORKERS`, `PARALLEL_WORKERS` (Rails) and
+  `GRUNTAS_CORES`, for a tool that reads none of these
+  (`jest --maxWorkers=$GRUNTAS_CORES`). So several worktrees setting up
+  at once no longer each start a worker per core. Any of them you set
+  yourself keeps your value, in the sandbox too; other commands get none
+  of them.
+- **Delegated tasks sent off together no longer pile onto one machine's
+  memory.** For 30 seconds after a task is placed on a machine, this one
+  included, placement counts it as taking 2 GiB of that machine's free
+  memory, before the machine's own reading can show it. So a second
+  `gruntas_delegate` or subagent fired right after the first sees the
+  memory the first will use: a machine left under 2 GiB is busy, and the
+  placement line says how much is left (`this machine is busy (1.0 GiB of
+  memory free)`).
+- **A heavy setup command waits for memory as well as a build slot.**
+  With a slot free, a worktree's build or install step starts only once
+  the machine has 5% of its memory available (at least 512 MiB, at most
+  2 GiB) and, on Linux, its memory pressure (`/proc/pressure/memory`) is
+  under 10%. So a build no longer starts into a machine already short
+  of memory and swaps, or gets an agent killed. It waits, never refuses,
+  and the setup log says why it waited. A machine under
+  memory pressure also counts as busy when a delegated task is placed,
+  and the placement line says so.
+- **`gruntas_collect` waits up to 9 minutes by default, and up to 25 when
+  asked**, in place of 5 and 10, so an agent waiting on a long delegated
+  task spends fewer turns and tokens calling it again; both stay under the
+  30 minutes Claude Code gives a tool call. While it waits, a client that
+  asks for progress hears where the task is about every 30 seconds
+  (`running on mac-mini, 4m12s`), which keeps it from timing out the call.
+  Its `task_id` is optional now: without one it waits for the newest task
+  you delegated that hasn't finished, and says which.
+- **A delegated task's result starts with one line of where it ran and
+  what it used**: `done on mac-mini in 6m41s · 182k tokens (claude:work) ·
+  peak 3.1G memory`, or `failed on mac-mini after 2m10s`. The same comes
+  back as `machine`, `wall_seconds`, `tokens`, `account` and
+  `peak_memory_bytes` in `gruntas_collect`'s structured result, so an
+  agent can size its next task from the last. Peak memory is the Claude
+  Code or Codex process's, on Linux; a machine that doesn't report it, or
+  runs an older gruntas, leaves that part out.
+
 ## [2026.12.18] - 2026-12-13
 
 **Your machines keep themselves current.** Every machine gruntas installed now

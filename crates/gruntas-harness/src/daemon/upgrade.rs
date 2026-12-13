@@ -447,7 +447,7 @@ fn on_trial(opts: &Options, version: &str, mode: RunMode, start: bool, env: &dyn
 /// the plugin step's own budget (R-AUP-16), said in the log.
 fn refresh_plugins(opts: &Options, env: &dyn Fn(&str) -> String) {
     let note = |_: &str| {};
-    for line in crate::plugins::refresh(&crate::plugins::Here { env, note: &note }, &opts.home) {
+    for line in crate::plugins::refresh(&crate::plugins::Here { env, note: &note, on: None }, &opts.home) {
         eprintln!("auto-upgrade: {line}");
     }
 }

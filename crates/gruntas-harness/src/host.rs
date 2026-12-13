@@ -1628,7 +1628,8 @@ impl Shared {
         };
         let (after, offer, next) = self.follow_up(&outcome, (plan.announce, plan.past.reached.as_ref(), &plan.tried, &plan.cwd, plan.rollover), (&w, read_before.as_ref()), (&model, &session_id, tally.calls), error.as_mut()).await;
         let duration_ms = plan.started.elapsed().as_millis() as u64;
-        let completed = LogBody::TurnCompleted { turn_id: turn_id.clone(), status, usage: tally.usage, duration_ms, error: error.clone(), reported_cost_usd: tally.reported, reported_tokens: None };
+        let peak_memory_bytes = engine.peak_memory_bytes();
+        let completed = LogBody::TurnCompleted { turn_id: turn_id.clone(), status, usage: tally.usage, duration_ms, error: error.clone(), reported_cost_usd: tally.reported, reported_tokens: None, peak_memory_bytes };
         let finished = w.finish(completed, &model, after.as_ref(), &mut plan.here, next).await;
         // Nothing of a teammate's outlives their turn: its agents and
         // background commands would run on unslotted, past a revocation's
@@ -1677,6 +1678,7 @@ impl Shared {
             unread_steers,
             switch_offer: offer,
             worktree: None,
+            peak_memory_bytes,
         };
         if plan.announce {
             let _ = out.send(StreamLine::Live(LiveEvent::Result(result.clone()))).await;
@@ -2203,7 +2205,7 @@ async fn end_child(mut c: OpenChild, status: ChildState, error: Option<String>) 
         ChildState::Running | ChildState::Failed => TurnStatus::Failed,
     };
     let error = error.map(|message| crate::protocol::ErrorInfo { code: "agent_ended".into(), message, http_status: None, resets_at_ms: None });
-    let completed = LogBody::TurnCompleted { turn_id: c.turn_id.clone(), status: ended, usage: Usage::default(), duration_ms: c.started.elapsed().as_millis() as u64, error, reported_cost_usd: None, reported_tokens: Some(c.watch.tokens()).filter(|t| *t > 0) };
+    let completed = LogBody::TurnCompleted { turn_id: c.turn_id.clone(), status: ended, usage: Usage::default(), duration_ms: c.started.elapsed().as_millis() as u64, error, reported_cost_usd: None, reported_tokens: Some(c.watch.tokens()).filter(|t| *t > 0), peak_memory_bytes: None };
     let out = match c.log.append_off(completed).await {
         Ok(ev) => (vec![StreamLine::Log(ev), StreamLine::Live(c.watch.frame(status))], None),
         Err(e) => (vec![StreamLine::Live(c.watch.frame(ChildState::Failed))], Some(lost_words(&c.log.session_id, &e))),

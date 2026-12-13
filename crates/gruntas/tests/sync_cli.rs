@@ -1785,9 +1785,24 @@ fn alloc_08_gruntas_mcp_delegates_collects_and_lands_the_result() {
     let id = started["task_id"].as_str().unwrap_or_else(|| panic!("a task id: {started}")).to_string();
     let (said, err, _) = mcp.call("gruntas_collect", serde_json::json!({"task_id": id, "wait_seconds": 0}));
     assert!(!err && said.contains("still running"), "{said}");
-    let (said, err, done) = mcp.call("gruntas_collect", serde_json::json!({"task_id": id}));
+    // FL04: no task_id waits for the newest unfinished task, and names it.
+    let (said, err, done) = mcp.call("gruntas_collect", serde_json::json!({}));
     assert!(!err, "{said}");
+    // FL05: the line of where it ran and what it used comes first.
+    let (line, rest) = said.split_once('\n').unwrap_or_default();
+    assert!(line.starts_with("done on a in ") && line.contains(" tokens (claude)"), "{said}");
+    assert!(rest.starts_with(&format!("No task_id given: waited for task {id}")), "{said}");
+    assert_eq!(done["task_id"], id.as_str(), "{done}");
     assert_eq!(done["machine"], "a", "{done}");
+    assert_eq!(done["account"], "claude", "{done}");
+    assert!(done["wall_seconds"].is_u64() && done["tokens"].as_i64().is_some_and(|t| t > 0), "{done}");
+    // A peak where the machine reports one, which Linux does.
+    if cfg!(target_os = "linux") {
+        assert!(done["peak_memory_bytes"].as_u64().is_some_and(|b| b > 0) && line.contains(" · peak "), "{done}");
+    }
+    // Finished, it is no longer picked: `{}` asks for a task_id.
+    let (said, err, _) = mcp.call("gruntas_collect", serde_json::json!({}));
+    assert!(err && said.contains("needs a task_id"), "{said}");
     assert_eq!(std::fs::read_to_string(b.repo.join("delegated.txt")).unwrap(), "", "the change is in B's working tree");
 }
 

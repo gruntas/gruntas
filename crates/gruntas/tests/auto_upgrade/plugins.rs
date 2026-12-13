@@ -303,7 +303,7 @@ fn r_aup_16_plugins_swap_and_roll_back_with_the_binaries() {
     let (staged, confirmed) = kept_releases(&m, "2099.1.3", "2099.1.2");
     let env: Vec<(String, String)> = m.env();
     let lookup = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_default();
-    let here = Here { env: &lookup, note: &|_| {} };
+    let here = Here { env: &lookup, note: &|_| {}, on: None };
 
     // The last confirmed release's bundles, as setup put them in place.
     plugins::place(&m.home, &m.bin, &confirmed, "2099.1.2").unwrap().keep();
@@ -351,7 +351,7 @@ fn r_aup_16_a_harness_not_installed_is_skipped() {
     std::fs::write(m.harnesses.join("codex.refuse"), "").unwrap();
     let env = m.env();
     let lookup = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_default();
-    let here = Here { env: &lookup, note: &|_| {} };
+    let here = Here { env: &lookup, note: &|_| {}, on: None };
     plugins::place(&m.home, &m.bin, &staged, "2099.1.3").unwrap().keep();
     let lines = plugins::refresh(&here, &m.home);
     assert_eq!(lines, ["Claude Code: plugin updated", "Codex: plugin not updated: Error: this source is not supported. Try: codex plugin add gruntas@gruntas"]);

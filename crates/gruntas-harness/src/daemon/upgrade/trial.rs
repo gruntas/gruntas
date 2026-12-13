@@ -594,7 +594,7 @@ fn roll_back(dir: &Path, started: &str, why: &str, seams: &Seams, home: &Path, e
                 match crate::plugins::place(home, dir, &kept, &version) {
                     Ok(placed) => {
                         placed.keep();
-                        for line in crate::plugins::refresh(&crate::plugins::Here { env, note: &|_| {} }, home) {
+                        for line in crate::plugins::refresh(&crate::plugins::Here { env, note: &|_| {}, on: None }, home) {
                             eprintln!("auto-upgrade: {line}");
                         }
                     }

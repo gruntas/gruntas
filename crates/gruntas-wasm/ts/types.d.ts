@@ -149,6 +149,7 @@ export interface Capacity {
   cores: number;
   load1m: number;
   freeMemory: number;
+  memoryPressure?: number | null;
   buildSlots: { inUse: number; total: number };
   agentSlots: { inUse: number; total: number };
 }

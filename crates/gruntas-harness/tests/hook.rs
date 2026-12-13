@@ -509,3 +509,113 @@ mod held {
         assert_eq!(w.hold("Bash", &input()), None, "off by default");
     }
 }
+
+/// FL07: a session's start context tells the agent of the other machines,
+/// from the view the daemon keeps beside its socket, in the shape Claude
+/// Code and Codex both read; nothing when the daemon does not answer.
+mod fleet {
+    use super::*;
+    use gruntas_harness::sync::fleet_view::{self, Machine, View};
+    use std::path::PathBuf;
+
+    fn env(root: &Path) -> impl Fn(&str) -> String + '_ {
+        move |k: &str| match k {
+            "XDG_RUNTIME_DIR" => root.join("run").display().to_string(),
+            "GRUNTAS_HOME" => root.join("home").display().to_string(),
+            _ => String::new(),
+        }
+    }
+
+    /// A daemon that answers one registration.
+    fn daemon(socket: &Path) -> std::thread::JoinHandle<()> {
+        let l = std::os::unix::net::UnixListener::bind(socket).unwrap();
+        std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let mut out = s.try_clone().unwrap();
+            for line in BufReader::new(s).lines() {
+                let v: Value = serde_json::from_str(&line.unwrap()).unwrap();
+                if v["type"] == "activity" {
+                    assert_eq!(v["activity"]["type"], "register", "{v}");
+                    writeln!(out, "{}", serde_json::json!({"type": "activity", "id": 1})).unwrap();
+                    break;
+                }
+            }
+        })
+    }
+
+    /// A repository of origin `github.com/acme/app` in `root/repo`, and the
+    /// daemon's view of `machines` in its directory.
+    fn world(name: &str, machines: Vec<Machine>) -> (PathBuf, PathBuf) {
+        let root = scratch::root(&format!("fl07-{name}"));
+        std::fs::create_dir_all(root.join("run")).unwrap();
+        std::fs::create_dir_all(root.join("home")).unwrap();
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        for args in [&["init", "-q"][..], &["remote", "add", "origin", "https://github.com/acme/app.git"]] {
+            assert!(std::process::Command::new("git").args(args).current_dir(&repo).status().unwrap().success());
+        }
+        let dir = gruntas_harness::daemon::dir(&env(&root)).unwrap();
+        fleet_view::write(&dir, &View { at_ms: jiff::Timestamp::now().as_millisecond(), machines }).unwrap();
+        (root, repo)
+    }
+
+    fn start(root: &Path, repo: &Path, harness: &str, answer: bool) -> Option<Value> {
+        let env = env(root);
+        let socket = gruntas_harness::daemon::socket(&env).unwrap();
+        let _ = std::fs::remove_file(&socket);
+        let t = if answer { daemon(&socket) } else { old_daemon(&socket) };
+        let mut payload = fixture(harness, "SessionStart");
+        payload["cwd"] = Value::String(repo.display().to_string());
+        let (out, _) = hook::run(&[harness.to_string(), "SessionStart".to_string()], serde_json::to_vec(&payload).unwrap().as_slice(), &env, "t");
+        t.join().unwrap();
+        out.map(|o| serde_json::from_str(&o).unwrap())
+    }
+
+    fn context(out: &Value) -> &str {
+        assert_eq!(out["hookSpecificOutput"]["hookEventName"], "SessionStart", "{out}");
+        out["hookSpecificOutput"]["additionalContext"].as_str().unwrap()
+    }
+
+    fn machine(name: &str, ready: bool, origin: &str) -> Machine {
+        Machine { name: name.into(), ready, origins: vec![origin.into()] }
+    }
+
+    #[test]
+    fn fl07_claude_and_codex_are_told_how_many_machines_can_take_work() {
+        let (root, repo) = world("ready", vec![machine("mac-mini", true, "github.com/acme/app"), machine("build-box", true, "github.com/acme/other"), machine("vps-1", false, "github.com/acme/app")]);
+        let line = "gruntas: 2 of your 3 other machines can take work now (mac-mini, build-box); delegate long builds, tests or side tasks with gruntas_delegate.";
+        for harness in ["claude", "codex"] {
+            let out = start(&root, &repo, harness, true).unwrap_or_else(|| panic!("{harness}: nothing"));
+            assert_eq!(context(&out), line, "{harness}");
+            assert!(out.get("systemMessage").is_none(), "{harness}: {out}");
+        }
+        // pi reads no start context: it is told nothing.
+        assert_eq!(start(&root, &repo, "pi", true), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn fl07_no_other_clone_says_delegated_tasks_run_here() {
+        let (root, repo) = world("clone", vec![machine("mac-mini", false, "github.com/acme/other")]);
+        for harness in ["claude", "codex"] {
+            let out = start(&root, &repo, harness, true).unwrap();
+            assert_eq!(context(&out), "gruntas: no other machine has a clone of this repository, so delegated tasks run here.", "{harness}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn fl07_no_other_machine_or_no_answer_adds_nothing() {
+        let (root, repo) = world("none", Vec::new());
+        assert_eq!(start(&root, &repo, "claude", true), None);
+        assert_eq!(start(&root, &repo, "codex", true), None);
+        let _ = std::fs::remove_dir_all(&root);
+        // A daemon that does not answer the registration: nothing, at once.
+        let (root, repo) = world("silent", vec![machine("mac-mini", true, "github.com/acme/app")]);
+        let at = Instant::now();
+        assert_eq!(start(&root, &repo, "claude", false), None);
+        assert_eq!(start(&root, &repo, "codex", false), None);
+        assert!(at.elapsed() < hook::GIVE_UP, "{:?}", at.elapsed());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

@@ -179,6 +179,6 @@ pub fn run_local() -> RunLocal {
                 Some(found.worktree().ok_or_else(|| format!("the child's worktree {} has no known base", kept.path))?)
             }
         };
-        Ok(LocalRun { summary: result.result, usage: result.usage, worktree, denied: Vec::new() })
+        Ok(LocalRun { summary: result.result, usage: result.usage, worktree, denied: Vec::new(), peak_memory_bytes: result.peak_memory_bytes })
     })
 }

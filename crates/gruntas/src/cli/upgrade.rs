@@ -166,7 +166,8 @@ pub(crate) fn upgrade(ctx: &mut Ctx) -> Result<(), Error> {
         // Nothing newer, but a pause is still a person's to lift, and a
         // release binary with no receipt is adopted (R-AUP-14, R-AUP-2).
         let auto = if npm { Vec::new() } else { settle(ctx, &seams, &exe) };
-        // The plugin may have moved on without gruntas (R-ONB-7).
+        // The plugin may have moved on without gruntas, or be missing from
+        // a config home (R-ONB-7, FL08).
         #[cfg(feature = "harness")]
         let plugins = super::plugins::update(ctx, &current);
         #[cfg(not(feature = "harness"))]
@@ -190,8 +191,9 @@ pub(crate) fn upgrade(ctx: &mut Ctx) -> Result<(), Error> {
     }
     let replaced = self_upgrade(ctx.io.env, &seams, &exe, running, &current, &latest)?;
     let auto = settle(ctx, &seams, &exe);
-    // The plugin in each harness that has it, updated with it from the
-    // same release (R-ONB-7, R-AUP-16).
+    // The plugin in each harness, updated with it from the same release:
+    // Claude Code's and Codex's offered in each of their config homes
+    // (R-ONB-7, R-AUP-16, FL08).
     #[cfg(feature = "harness")]
     let plugins = super::plugins::update(ctx, &latest);
     #[cfg(not(feature = "harness"))]

@@ -36,7 +36,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 /// A machine as its announcement says, with `in_use` of its 3 build slots
 /// taken.
 fn machine(name: &str, here: bool, builds_in_use: u32) -> Candidate {
-    let capacity = Capacity { cores: 8, load_1m: 0.5, free_memory: 16 << 30, build_slots: Slots { in_use: builds_in_use, total: 3 }, agent_slots: Slots { in_use: 0, total: 8 } };
+    let capacity = Capacity { cores: 8, load_1m: 0.5, free_memory: 16 << 30, memory_pressure: None, build_slots: Slots { in_use: builds_in_use, total: 3 }, agent_slots: Slots { in_use: 0, total: 8 } };
     let instance = AnnouncedInstance { name: "anthropic".into(), kind: "anthropic".into(), ready: true, state: "ready".into(), fix: None, models: vec!["claude-opus-5-5".into()], limit: None };
     let announcement = Announcement {
         device: format!("{name}-id"),

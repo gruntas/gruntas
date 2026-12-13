@@ -104,6 +104,10 @@ pub struct Here<'a> {
     pub env: &'a dyn Fn(&str) -> String,
     /// Told each command before it runs (the CLI's journey log).
     pub note: &'a dyn Fn(&str),
+    /// The variable and config home the commands run against (FL08's
+    /// `CLAUDE_CONFIG_DIR` or `CODEX_HOME` for one account's home): none
+    /// for the harness's own default.
+    pub on: Option<(&'a str, &'a Path)>,
 }
 
 /// One command's arguments.
@@ -295,6 +299,9 @@ pub fn run(here: &Here, bin: &Path, name: &str, args: &[String], timeout: Durati
     let home = (here.env)("HOME");
     let mut c = Command::new(bin);
     c.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if let Some((var, dir)) = here.on {
+        c.env(var, dir);
+    }
     if !home.is_empty() && Path::new(&home).is_dir() {
         c.current_dir(&home);
     }
@@ -708,13 +715,19 @@ pub fn ensure(home: &Path, bin_dir: &Path, version: &str, download: &dyn Fn() ->
 /// updated:` and why, never a fetch from GitHub or npm in its place. All
 /// within one budget.
 pub fn refresh(here: &Here, home: &Path) -> Vec<String> {
+    refresh_some(here, home, &HARNESSES.map(|h| h.bin))
+}
+
+/// `refresh`, for the harnesses of `bins` only: `gruntas upgrade` offers
+/// Claude Code's and Codex's in each of their config homes itself (FL08).
+pub fn refresh_some(here: &Here, home: &Path, bins: &[&str]) -> Vec<String> {
     let budget = Budget::default();
     let mut lines = Vec::new();
     if placed(home).is_none() {
         return lines;
     }
     let from = Source::Local(home);
-    for h in &HARNESSES {
+    for h in HARNESSES.iter().filter(|h| bins.contains(&h.bin)) {
         let Some(bin) = h.found(here.env) else { continue };
         let not = |why: &str, commands: &[Args]| format!("{}: plugin not updated: {}. Try: {}", h.name, why.trim_end_matches('.'), h.by_hand(commands));
         let commands = match budget.left(LIST_TIMEOUT).map(|t| h.standing(here, from, t)) {
@@ -803,7 +816,7 @@ mod tests {
     #[test]
     fn a_harness_that_does_not_answer_in_time_is_stopped_with_what_it_started_and_said_so() {
         let env = |k: &str| if k == "HOME" { std::env::temp_dir().display().to_string() } else { String::new() };
-        let here = Here { env: &env, note: &|_| {} };
+        let here = Here { env: &env, note: &|_| {}, on: None };
         let sh = |s: &str| vec!["-c".to_string(), s.to_string()];
         let started = Instant::now();
         // A grandchild holding the pipe is killed with the group.
