@@ -834,6 +834,10 @@ mod mn07 {
         by_browser(Change::Undo);
         assert_eq!(look(&p.a), 1);
         assert_eq!(rung(&p.a), ["Elvinas' Arch is now elvinas-arch (rename undone by a browser)"]);
+        // The replaced handle, answering for 7 days, taken away early.
+        by_browser(Change::AliasRemove { alias: "studio".into() });
+        assert_eq!(look(&p.a), 1);
+        assert_eq!(rung(&p.a), ["elvinas-arch no longer answers to studio (alias removed by a browser)"]);
         // A person's change rang where it was made, never again here.
         p.change(&p.b, "elvinas-arch", Change::Clear);
         assert_eq!(look(&p.a), 0);

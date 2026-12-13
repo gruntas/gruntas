@@ -39,7 +39,7 @@ use super::shared_lists::Shared;
 use crate::daemon::lists::{Claim, Store};
 use crate::steer::{self, Setting};
 use gruntas_client::lists::{Choice, Decision, DecisionState, ListState, NewDecision, Refusal, Resolution};
-use gruntas_client::machine_names::{handle, Applied, Change, Changed, ChangedBy, Entry, Machine, NameRefusal, Names, NamesError, ResolveError};
+use gruntas_client::machine_names::{handle, Applied, Change, Changed, ChangedBy, Entry, Machine, NameRefusal, Names, NamesError, ResolveError, Retired};
 use gruntas_client::protocol::{Attendance, Origin, OriginKind};
 use gruntas_client::ring::{Class, Item};
 use jiff::Timestamp;
@@ -438,6 +438,12 @@ pub fn ring_browser(dir: &Path, machine: &Machine, after: &Names, now: Timestamp
                 }
                 changes.extend(is.aliases.iter().filter(|a| !was.aliases.contains(a)).map(|a| Change::AliasAdd { alias: a.clone() }));
                 changes.extend(was.aliases.iter().filter(|a| !is.aliases.contains(a)).map(|a| Change::AliasRemove { alias: a.clone() }));
+                // A replaced handle still answering, removed: not one that
+                // ran out, nor one the machine answers to again.
+                let shown = after.view(machine, now).handle;
+                let live = |r: &&Retired| r.until.parse::<Timestamp>().is_ok_and(|t| t > now);
+                let gone = |r: &&Retired| !is.retired.iter().any(|i| i.handle == r.handle) && !is.aliases.contains(&r.handle) && shown.as_deref() != Some(r.handle.as_str());
+                changes.extend(was.retired.iter().filter(live).filter(gone).map(|r| Change::AliasRemove { alias: r.handle.clone() }));
             }
             changes
                 .into_iter()
