@@ -143,7 +143,7 @@ fn roster(ctx: &Ctx, k: &super::synced::Keys, api: &gruntas_api::Client) -> Resu
         .collect();
     let status = tailscale::status(&tailscale::socket(ctx.io.env)).ok().filter(|s| s.running());
     let hosts = gruntas_harness::sync::hosts::hosts(&listed, &announced, &k.chain, &k.device.to_string(), status.as_ref());
-    Ok(names::roster(&hosts))
+    Ok(names::roster(&k.chain, &hosts))
 }
 
 #[cfg(test)]

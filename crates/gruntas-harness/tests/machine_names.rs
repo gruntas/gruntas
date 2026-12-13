@@ -297,6 +297,8 @@ mod mn04 {
         applied(w.ask(&person(), "elvinas-arch", Change::AliasAdd { alias: "box".into() }));
         assert_eq!(w.rung(), ["desk is now studio-mac (renamed by session 01a0…)", "Studio Mac is now elvinas-arch (renamed by you)", "elvinas-arch now also answers to box (alias added by you)"]);
         assert!(w.rung().is_empty(), "each rings once");
+        applied(w.ask(&person(), "elvinas-arch", Change::AliasAdd { alias: "box".into() }));
+        assert!(w.rung().is_empty(), "a change that changes nothing rings nothing");
         let now = Timestamp::now();
         assert_eq!(w.resolves("studio-mac", now).unwrap(), ("desk".into(), Matched::Alias), "the old handle still answers");
         let later = now + SignedDuration::from_secs(RETIRED_SECONDS + 60);

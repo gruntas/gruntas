@@ -112,7 +112,7 @@ impl Outcome {
     pub fn message(&self) -> String {
         match self {
             Outcome::Applied(a) => a.message(),
-            Outcome::Asked { decision, what } => format!("This machine's rename setting holds the change for you: decision {decision} asks you to allow it to {what}. Nothing changes until you answer it."),
+            Outcome::Asked { decision, what } => format!("This machine's rename setting holds the change for the person: decision {decision} asks them to allow it to {what}. Nothing changes until they answer it."),
         }
     }
 }
@@ -137,6 +137,7 @@ impl RenameError {
             RenameError::Names(NamesError::Name(n)) => n.code(),
             RenameError::Names(NamesError::Store(_)) => "store_unreachable",
             RenameError::Names(NamesError::Refused(_)) => "names_refused",
+            RenameError::Names(NamesError::Unsealed(_)) => "names_unsealed",
             RenameError::Names(NamesError::Conflict { .. }) => "conflict",
             RenameError::NotPermitted(_) => "not_permitted",
             RenameError::Lists(_) => "lists_unwritable",
@@ -201,7 +202,9 @@ pub fn change(a: &Asking<'_>, reference: &str, change: &Change, now: Timestamp) 
     match judge(setting(a.sessions), a.origin, a.sessions) {
         Ok(()) => {
             let applied = kept::write(a.me, &machine.device, change, by, a.machines)?;
-            ring(a.dir, &applied, now);
+            if !applied.unchanged {
+                ring(a.dir, &applied, now);
+            }
             Ok(Outcome::Applied(Box::new(applied)))
         }
         Err(why) => {
@@ -209,6 +212,10 @@ pub fn change(a: &Asking<'_>, reference: &str, change: &Change, now: Timestamp) 
             // Checked now, so the person is never asked for a change that
             // can't be made.
             let preview = names.clone().apply(&machine.device, change, &by, now, a.machines)?;
+            // One that changes nothing writes nothing, and asks nothing.
+            if preview.unchanged {
+                return Ok(Outcome::Applied(Box::new(preview)));
+            }
             let what = proposal(&preview);
             let pending = Pending { device: machine.device.clone(), change: change.clone(), by, machines: a.machines.iter().map(Kept::of).collect() };
             let decision = ask(a, session, &what, &why, &pending, now)?;
@@ -340,7 +347,9 @@ pub fn apply(dir: &Path, d: &Decision, me: Option<&Me<'_>>, shared: Option<&Shar
             let machines: Vec<Machine> = p.machines.iter().map(Kept::machine).collect();
             match kept::write(me, &p.device, &p.change, p.by.clone(), &machines) {
                 Ok(applied) => {
-                    ring(dir, &applied, now);
+                    if !applied.unchanged {
+                        ring(dir, &applied, now);
+                    }
                     Resolution::Applied
                 }
                 Err(e) => {
