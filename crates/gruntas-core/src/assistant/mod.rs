@@ -103,6 +103,11 @@ pub enum RecordKind {
     /// assistant's either; its wire name is `people_pins`.
     #[serde(rename = "people_pins")]
     PeoplePins,
+    /// The names the person gave their machines (`machine_names`, the
+    /// machine names spec D1). Not the assistant's either; its wire name is
+    /// `machine_names`.
+    #[serde(rename = "machine_names")]
+    MachineNames,
 }
 
 impl RecordKind {
@@ -115,6 +120,7 @@ impl RecordKind {
             RecordKind::AssistantV2 => "assistantV2",
             RecordKind::StoreIdKey => "id_key",
             RecordKind::PeoplePins => "people_pins",
+            RecordKind::MachineNames => "machine_names",
         }
     }
 
@@ -126,6 +132,7 @@ impl RecordKind {
             RecordKind::AssistantV2 => Label::AssistantRecordV2,
             RecordKind::StoreIdKey => Label::StoreIdKey,
             RecordKind::PeoplePins => Label::PeoplePins,
+            RecordKind::MachineNames => Label::MachineNames,
         }
     }
 
@@ -137,6 +144,7 @@ impl RecordKind {
             RecordKind::AssistantV2 => 4,
             RecordKind::StoreIdKey => 5,
             RecordKind::PeoplePins => 6,
+            RecordKind::MachineNames => 7,
         }
     }
 }

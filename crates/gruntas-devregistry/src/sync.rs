@@ -245,6 +245,9 @@ pub struct SyncStore {
     /// (Person, kind) → the person's sealed record of that kind (the
     /// assistant's spec, D3), latest only.
     pub person_records: HashMap<(String, String), crate::records::PersonRecord>,
+    /// The person records misbehaving on purpose, when a test asks
+    /// (`records::hostile`).
+    pub person_hostile: crate::records::Hostile,
     /// Person → their central state store (R-CST-1): sealed records by
     /// HMAC id, and the feed's sequence (`state.rs`).
     pub state: HashMap<String, crate::state::Store>,

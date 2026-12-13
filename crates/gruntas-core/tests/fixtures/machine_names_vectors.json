@@ -1,0 +1,905 @@
+{
+  "about": "Shared vectors of the machine names (the machine names spec MN01; D4–D8, R-NAME-2): handle derivation, the text rule and reserved handles for names and aliases, changes applied to a record against the person's machines, each with what it says or the refusal it gets, and references resolved. Inputs are hand-written; every expect is what this build gives. Regenerate the expects with UPDATE=1 cargo test -p gruntas-core --test machine_names. The browser (gruntas-wasm) and the CLI read the same file.",
+  "limits": {
+    "maxName": 64,
+    "maxHandle": 32,
+    "maxAliases": 8,
+    "retiredSeconds": 604800,
+    "reserved": [
+      "any",
+      "any-…",
+      "desktop"
+    ]
+  },
+  "handles": [
+    {
+      "name": "Elvinas' Mac",
+      "expect": "elvinas-mac"
+    },
+    {
+      "name": "Žalias Mac",
+      "expect": "zalias-mac"
+    },
+    {
+      "name": "Elvinas' Arch",
+      "expect": "elvinas-arch"
+    },
+    {
+      "name": "MacBook-Pro.local",
+      "expect": "macbook-pro-local"
+    },
+    {
+      "name": "primevise-arch-machine-1",
+      "expect": "primevise-arch-machine-1"
+    },
+    {
+      "name": "  --Łódź!! Studio--  ",
+      "expect": "lodz-studio"
+    },
+    {
+      "name": "Straße 5",
+      "expect": "strasse-5"
+    },
+    {
+      "name": "Ærø ŒUVRE",
+      "expect": "aero-oeuvre"
+    },
+    {
+      "name": "Ünïcödé Ñame",
+      "expect": "unicode-name"
+    },
+    {
+      "name": "日本 box",
+      "expect": "box"
+    },
+    {
+      "name": "🚀🚀",
+      "expect": ""
+    },
+    {
+      "name": "---",
+      "expect": ""
+    },
+    {
+      "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expect": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "name": "Büro xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "expect": "buro-xxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    {
+      "name": "ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab a",
+      "expect": "ab-ab-ab-ab-ab-ab-ab-ab-ab-ab-ab"
+    }
+  ],
+  "names": [
+    {
+      "name": "Elvinas' Mac",
+      "expect": {
+        "handle": "elvinas-mac"
+      }
+    },
+    {
+      "name": "Žalias Mac",
+      "expect": {
+        "handle": "zalias-mac"
+      }
+    },
+    {
+      "name": "",
+      "expect": {
+        "refused": "name_length",
+        "message": "A machine's name is 1–64 characters; this one is 0."
+      }
+    },
+    {
+      "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expect": {
+        "handle": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expect": {
+        "refused": "name_length",
+        "message": "A machine's name is 1–64 characters; this one is 65."
+      }
+    },
+    {
+      "name": "any",
+      "expect": {
+        "refused": "reserved_handle",
+        "message": "\"any\" is reserved: gruntas uses it for itself (any, any-…, desktop)."
+      }
+    },
+    {
+      "name": "Any",
+      "expect": {
+        "refused": "reserved_handle",
+        "message": "\"any\" is reserved: gruntas uses it for itself (any, any-…, desktop)."
+      }
+    },
+    {
+      "name": "ANY box",
+      "expect": {
+        "refused": "reserved_handle",
+        "message": "\"any-box\" is reserved: gruntas uses it for itself (any, any-…, desktop)."
+      }
+    },
+    {
+      "name": "any-thing",
+      "expect": {
+        "refused": "reserved_handle",
+        "message": "\"any-thing\" is reserved: gruntas uses it for itself (any, any-…, desktop)."
+      }
+    },
+    {
+      "name": "Desktop",
+      "expect": {
+        "refused": "reserved_handle",
+        "message": "\"desktop\" is reserved: gruntas uses it for itself (any, any-…, desktop)."
+      }
+    },
+    {
+      "name": "desktop 2",
+      "expect": {
+        "handle": "desktop-2"
+      }
+    },
+    {
+      "name": "anybody",
+      "expect": {
+        "handle": "anybody"
+      }
+    },
+    {
+      "name": "!!!",
+      "expect": {
+        "refused": "empty_handle",
+        "message": "\"!!!\" leaves no handle to type: use some letters or digits."
+      }
+    },
+    {
+      "name": "🚀",
+      "expect": {
+        "refused": "empty_handle",
+        "message": "\"🚀\" leaves no handle to type: use some letters or digits."
+      }
+    },
+    {
+      "name": "a‮b",
+      "expect": {
+        "refused": "name_character",
+        "message": "A machine's name can't have a control, bidirectional or invisible character."
+      }
+    },
+    {
+      "name": "tab\there",
+      "expect": {
+        "refused": "name_character",
+        "message": "A machine's name can't have a control, bidirectional or invisible character."
+      }
+    },
+    {
+      "name": "line\nbreak",
+      "expect": {
+        "refused": "name_character",
+        "message": "A machine's name can't have a control, bidirectional or invisible character."
+      }
+    },
+    {
+      "name": "zero​width",
+      "expect": {
+        "refused": "name_character",
+        "message": "A machine's name can't have a control, bidirectional or invisible character."
+      }
+    },
+    {
+      "name": "a⁦b",
+      "expect": {
+        "refused": "name_character",
+        "message": "A machine's name can't have a control, bidirectional or invisible character."
+      }
+    },
+    {
+      "name": "\u0000",
+      "expect": {
+        "refused": "name_character",
+        "message": "A machine's name can't have a control, bidirectional or invisible character."
+      }
+    }
+  ],
+  "aliases": [
+    {
+      "alias": "studio",
+      "expect": {
+        "handle": "studio"
+      }
+    },
+    {
+      "alias": "Studio",
+      "expect": {
+        "handle": "studio"
+      }
+    },
+    {
+      "alias": "Big Mac",
+      "expect": {
+        "handle": "big-mac"
+      }
+    },
+    {
+      "alias": "any-x",
+      "expect": {
+        "refused": "reserved_handle",
+        "message": "\"any-x\" is reserved: gruntas uses it for itself (any, any-…, desktop)."
+      }
+    },
+    {
+      "alias": "desktop",
+      "expect": {
+        "refused": "reserved_handle",
+        "message": "\"desktop\" is reserved: gruntas uses it for itself (any, any-…, desktop)."
+      }
+    },
+    {
+      "alias": "…",
+      "expect": {
+        "refused": "empty_handle",
+        "message": "\"…\" leaves no handle to type: use some letters or digits."
+      }
+    },
+    {
+      "alias": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "expect": {
+        "refused": "name_length",
+        "message": "A machine's name is 1–64 characters; this one is 65."
+      }
+    }
+  ],
+  "machines": [
+    {
+      "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "chainName": "primevise-arch-machine-1",
+      "tailscale": "primevise-arch"
+    },
+    {
+      "device": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "chainName": "MacBook-Pro.local",
+      "tailscale": null
+    },
+    {
+      "device": "cccccccccccccccccccccccccccccccc",
+      "chainName": "mac-mini",
+      "tailscale": "mac-mini"
+    },
+    {
+      "device": "dddddddddddddddddddddddddddddddd",
+      "chainName": "old-box",
+      "tailscale": null
+    }
+  ],
+  "now": "2026-12-12T12:00:00Z",
+  "record": {
+    "machines": {
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+        "name": "Elvinas' Arch",
+        "aliases": [
+          "arch"
+        ],
+        "retired": [
+          {
+            "handle": "primevise-old",
+            "until": "2026-12-15T00:00:00Z"
+          },
+          {
+            "handle": "long-gone",
+            "until": "2026-12-01T00:00:00Z"
+          }
+        ]
+      },
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {
+        "aliases": [
+          "studio",
+          "mac"
+        ]
+      },
+      "cccccccccccccccccccccccccccccccc": {
+        "aliases": [
+          "mac"
+        ]
+      },
+      "dddddddddddddddddddddddddddddddd": {
+        "aliases": [
+          "a1",
+          "a2",
+          "a3",
+          "a4",
+          "a5",
+          "a6",
+          "a7",
+          "a8"
+        ],
+        "previous": {
+          "name": "Old Box"
+        }
+      }
+    }
+  },
+  "changes": [
+    {
+      "device": "dddddddddddddddddddddddddddddddd",
+      "change": {
+        "op": "rename",
+        "name": "Elvinas' Mac"
+      },
+      "expect": {
+        "message": "Renamed old-box to \"Elvinas' Mac\" (elvinas-mac).",
+        "ring": "old-box is now elvinas-mac (renamed by you)",
+        "after": {
+          "name": "Elvinas' Mac",
+          "chosen": true,
+          "handle": "elvinas-mac",
+          "aliases": [
+            "a1",
+            "a2",
+            "a3",
+            "a4",
+            "a5",
+            "a6",
+            "a7",
+            "a8"
+          ],
+          "retired": []
+        }
+      }
+    },
+    {
+      "device": "dddddddddddddddddddddddddddddddd",
+      "change": {
+        "op": "rename",
+        "name": "Žalias Mac"
+      },
+      "expect": {
+        "message": "Renamed old-box to \"Žalias Mac\" (zalias-mac).",
+        "ring": "old-box is now zalias-mac (renamed by you)",
+        "after": {
+          "name": "Žalias Mac",
+          "chosen": true,
+          "handle": "zalias-mac",
+          "aliases": [
+            "a1",
+            "a2",
+            "a3",
+            "a4",
+            "a5",
+            "a6",
+            "a7",
+            "a8"
+          ],
+          "retired": []
+        }
+      }
+    },
+    {
+      "device": "dddddddddddddddddddddddddddddddd",
+      "change": {
+        "op": "rename",
+        "name": "Studio"
+      },
+      "expect": {
+        "refused": "name_taken",
+        "message": "\"studio\" already names MacBook-Pro.local."
+      }
+    },
+    {
+      "device": "dddddddddddddddddddddddddddddddd",
+      "change": {
+        "op": "rename",
+        "name": "Mac Mini"
+      },
+      "expect": {
+        "refused": "name_taken",
+        "message": "\"mac-mini\" already names mac-mini."
+      }
+    },
+    {
+      "device": "dddddddddddddddddddddddddddddddd",
+      "change": {
+        "op": "rename",
+        "name": "Primevise Arch"
+      },
+      "expect": {
+        "refused": "name_taken",
+        "message": "\"primevise-arch\" already names Elvinas' Arch."
+      }
+    },
+    {
+      "device": "dddddddddddddddddddddddddddddddd",
+      "change": {
+        "op": "rename",
+        "name": "Primevise Old"
+      },
+      "expect": {
+        "refused": "name_taken",
+        "message": "\"primevise-old\" already names Elvinas' Arch."
+      }
+    },
+    {
+      "device": "dddddddddddddddddddddddddddddddd",
+      "change": {
+        "op": "rename",
+        "name": "Long Gone"
+      },
+      "expect": {
+        "message": "Renamed old-box to \"Long Gone\" (long-gone).",
+        "ring": "old-box is now long-gone (renamed by you)",
+        "after": {
+          "name": "Long Gone",
+          "chosen": true,
+          "handle": "long-gone",
+          "aliases": [
+            "a1",
+            "a2",
+            "a3",
+            "a4",
+            "a5",
+            "a6",
+            "a7",
+            "a8"
+          ],
+          "retired": []
+        }
+      }
+    },
+    {
+      "device": "dddddddddddddddddddddddddddddddd",
+      "change": {
+        "op": "rename",
+        "name": "any"
+      },
+      "expect": {
+        "refused": "reserved_handle",
+        "message": "\"any\" is reserved: gruntas uses it for itself (any, any-…, desktop)."
+      }
+    },
+    {
+      "device": "dddddddddddddddddddddddddddddddd",
+      "change": {
+        "op": "rename",
+        "name": "Any Box"
+      },
+      "expect": {
+        "refused": "reserved_handle",
+        "message": "\"any-box\" is reserved: gruntas uses it for itself (any, any-…, desktop)."
+      }
+    },
+    {
+      "device": "dddddddddddddddddddddddddddddddd",
+      "change": {
+        "op": "rename",
+        "name": "Desktop"
+      },
+      "expect": {
+        "refused": "reserved_handle",
+        "message": "\"desktop\" is reserved: gruntas uses it for itself (any, any-…, desktop)."
+      }
+    },
+    {
+      "device": "dddddddddddddddddddddddddddddddd",
+      "change": {
+        "op": "rename",
+        "name": "!!!"
+      },
+      "expect": {
+        "refused": "empty_handle",
+        "message": "\"!!!\" leaves no handle to type: use some letters or digits."
+      }
+    },
+    {
+      "device": "dddddddddddddddddddddddddddddddd",
+      "change": {
+        "op": "rename",
+        "name": ""
+      },
+      "expect": {
+        "refused": "name_length",
+        "message": "A machine's name is 1–64 characters; this one is 0."
+      }
+    },
+    {
+      "device": "dddddddddddddddddddddddddddddddd",
+      "change": {
+        "op": "rename",
+        "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "expect": {
+        "refused": "name_length",
+        "message": "A machine's name is 1–64 characters; this one is 65."
+      }
+    },
+    {
+      "device": "dddddddddddddddddddddddddddddddd",
+      "change": {
+        "op": "rename",
+        "name": "evil‮name"
+      },
+      "expect": {
+        "refused": "name_character",
+        "message": "A machine's name can't have a control, bidirectional or invisible character."
+      }
+    },
+    {
+      "device": "dddddddddddddddddddddddddddddddd",
+      "change": {
+        "op": "aliasAdd",
+        "alias": "a9"
+      },
+      "expect": {
+        "refused": "too_many_aliases",
+        "message": "old-box already has 8 aliases, the most a machine takes: remove one first."
+      }
+    },
+    {
+      "device": "dddddddddddddddddddddddddddddddd",
+      "change": {
+        "op": "aliasAdd",
+        "alias": "A8"
+      },
+      "expect": {
+        "message": "old-box (old-box) now also answers to \"a8\".",
+        "ring": "old-box now also answers to a8 (alias added by you)",
+        "after": {
+          "name": "old-box",
+          "chosen": false,
+          "handle": "old-box",
+          "aliases": [
+            "a1",
+            "a2",
+            "a3",
+            "a4",
+            "a5",
+            "a6",
+            "a7",
+            "a8"
+          ],
+          "retired": []
+        }
+      }
+    },
+    {
+      "device": "dddddddddddddddddddddddddddddddd",
+      "change": {
+        "op": "aliasRemove",
+        "alias": "zzz"
+      },
+      "expect": {
+        "refused": "not_an_alias",
+        "message": "old-box has no alias \"zzz\"."
+      }
+    },
+    {
+      "device": "dddddddddddddddddddddddddddddddd",
+      "change": {
+        "op": "aliasRemove",
+        "alias": "A3"
+      },
+      "expect": {
+        "message": "old-box (old-box) no longer answers to \"a3\".",
+        "ring": "old-box no longer answers to a3 (alias removed by you)",
+        "after": {
+          "name": "old-box",
+          "chosen": false,
+          "handle": "old-box",
+          "aliases": [
+            "a1",
+            "a2",
+            "a4",
+            "a5",
+            "a6",
+            "a7",
+            "a8"
+          ],
+          "retired": []
+        }
+      }
+    },
+    {
+      "device": "dddddddddddddddddddddddddddddddd",
+      "change": {
+        "op": "undo"
+      },
+      "expect": {
+        "message": "Restored old-box to \"Old Box\" (old-box).",
+        "ring": "old-box is now old-box (rename undone by you)",
+        "after": {
+          "name": "Old Box",
+          "chosen": true,
+          "handle": "old-box",
+          "aliases": [],
+          "retired": []
+        }
+      }
+    },
+    {
+      "device": "cccccccccccccccccccccccccccccccc",
+      "change": {
+        "op": "undo"
+      },
+      "expect": {
+        "refused": "nothing_to_undo",
+        "message": "mac-mini has no change to undo."
+      }
+    },
+    {
+      "device": "cccccccccccccccccccccccccccccccc",
+      "change": {
+        "op": "aliasAdd",
+        "alias": "primevise-arch"
+      },
+      "expect": {
+        "refused": "name_taken",
+        "message": "\"primevise-arch\" already names Elvinas' Arch."
+      }
+    },
+    {
+      "device": "cccccccccccccccccccccccccccccccc",
+      "change": {
+        "op": "aliasAdd",
+        "alias": "Elvinas Arch"
+      },
+      "expect": {
+        "refused": "name_taken",
+        "message": "\"elvinas-arch\" already names Elvinas' Arch."
+      }
+    },
+    {
+      "device": "cccccccccccccccccccccccccccccccc",
+      "change": {
+        "op": "aliasAdd",
+        "alias": "old-box"
+      },
+      "expect": {
+        "refused": "name_taken",
+        "message": "\"old-box\" already names old-box."
+      }
+    },
+    {
+      "device": "cccccccccccccccccccccccccccccccc",
+      "change": {
+        "op": "aliasAdd",
+        "alias": "Kitchen"
+      },
+      "expect": {
+        "message": "mac-mini (mac-mini) now also answers to \"kitchen\".",
+        "ring": "mac-mini now also answers to kitchen (alias added by you)",
+        "after": {
+          "name": "mac-mini",
+          "chosen": false,
+          "handle": "mac-mini",
+          "aliases": [
+            "mac",
+            "kitchen"
+          ],
+          "retired": []
+        }
+      }
+    },
+    {
+      "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "change": {
+        "op": "clear"
+      },
+      "expect": {
+        "message": "Cleared Elvinas' Arch's name: it shows as primevise-arch (primevise-arch) again.",
+        "ring": "Elvinas' Arch is now primevise-arch (name cleared by you)",
+        "after": {
+          "name": "primevise-arch",
+          "chosen": false,
+          "handle": "primevise-arch",
+          "aliases": [
+            "arch"
+          ],
+          "retired": [
+            "primevise-old",
+            "elvinas-arch"
+          ]
+        }
+      }
+    },
+    {
+      "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "change": {
+        "op": "rename",
+        "name": "Elvinas' Arch"
+      },
+      "expect": {
+        "message": "Renamed Elvinas' Arch to \"Elvinas' Arch\" (elvinas-arch).",
+        "ring": "Elvinas' Arch is now elvinas-arch (renamed by you)",
+        "after": {
+          "name": "Elvinas' Arch",
+          "chosen": true,
+          "handle": "elvinas-arch",
+          "aliases": [
+            "arch"
+          ],
+          "retired": [
+            "primevise-old"
+          ]
+        }
+      }
+    },
+    {
+      "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "change": {
+        "op": "rename",
+        "name": "Arch"
+      },
+      "expect": {
+        "message": "Renamed Elvinas' Arch to \"Arch\" (arch).",
+        "ring": "Elvinas' Arch is now arch (renamed by you)",
+        "after": {
+          "name": "Arch",
+          "chosen": true,
+          "handle": "arch",
+          "aliases": [
+            "arch"
+          ],
+          "retired": [
+            "primevise-old",
+            "elvinas-arch"
+          ]
+        }
+      }
+    },
+    {
+      "device": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "change": {
+        "op": "rename",
+        "name": "Elvinas' Mac"
+      },
+      "expect": {
+        "message": "Renamed MacBook-Pro.local to \"Elvinas' Mac\" (elvinas-mac).",
+        "ring": "MacBook-Pro.local is now elvinas-mac (renamed by you)",
+        "after": {
+          "name": "Elvinas' Mac",
+          "chosen": true,
+          "handle": "elvinas-mac",
+          "aliases": [
+            "studio",
+            "mac"
+          ],
+          "retired": [
+            "macbook-pro-local"
+          ]
+        }
+      }
+    },
+    {
+      "device": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "change": {
+        "op": "rename",
+        "name": "Ghost"
+      },
+      "expect": {
+        "refused": "unknown_machine",
+        "message": "No machine of yours has device id eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee."
+      }
+    }
+  ],
+  "resolutions": [
+    {
+      "reference": "elvinas-arch",
+      "expect": {
+        "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "matched": "handle"
+      }
+    },
+    {
+      "reference": "ELVINAS-ARCH",
+      "expect": {
+        "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "matched": "handle"
+      }
+    },
+    {
+      "reference": " arch ",
+      "expect": {
+        "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "matched": "alias"
+      }
+    },
+    {
+      "reference": "primevise-old",
+      "expect": {
+        "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "matched": "alias"
+      }
+    },
+    {
+      "reference": "long-gone",
+      "expect": {
+        "refused": "unknown_machine",
+        "message": "No machine answers to \"long-gone\". Name one of: elvinas-arch, macbook-pro-local, mac-mini, old-box."
+      }
+    },
+    {
+      "reference": "primevise-arch-machine-1",
+      "expect": {
+        "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "matched": "chainName"
+      }
+    },
+    {
+      "reference": "primevise-arch",
+      "expect": {
+        "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "matched": "tailscale"
+      }
+    },
+    {
+      "reference": "macbook-pro-local",
+      "expect": {
+        "device": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "matched": "handle"
+      }
+    },
+    {
+      "reference": "MacBook-Pro.local",
+      "expect": {
+        "device": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "matched": "chainName"
+      }
+    },
+    {
+      "reference": "studio",
+      "expect": {
+        "device": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "matched": "alias"
+      }
+    },
+    {
+      "reference": "mac",
+      "expect": {
+        "refused": "ambiguous_machine",
+        "message": "\"mac\" names two machines: MacBook-Pro.local and mac-mini. Name one by its handle."
+      }
+    },
+    {
+      "reference": "mac-mini",
+      "expect": {
+        "device": "cccccccccccccccccccccccccccccccc",
+        "matched": "handle"
+      }
+    },
+    {
+      "reference": "old-box",
+      "expect": {
+        "device": "dddddddddddddddddddddddddddddddd",
+        "matched": "handle"
+      }
+    },
+    {
+      "reference": "a1",
+      "expect": {
+        "device": "dddddddddddddddddddddddddddddddd",
+        "matched": "alias"
+      }
+    },
+    {
+      "reference": "nope",
+      "expect": {
+        "refused": "unknown_machine",
+        "message": "No machine answers to \"nope\". Name one of: elvinas-arch, macbook-pro-local, mac-mini, old-box."
+      }
+    },
+    {
+      "reference": "",
+      "expect": {
+        "refused": "unknown_machine",
+        "message": "No machine answers to \"\". Name one of: elvinas-arch, macbook-pro-local, mac-mini, old-box."
+      }
+    }
+  ]
+}
