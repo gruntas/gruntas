@@ -225,6 +225,16 @@ impl Fleet for Registry {
         super::team::project_cluster(&dir, super::shared_lists::installed().as_deref(), cwd)
     }
 
+    fn named(&self) -> Option<super::machine_names::Named> {
+        let a = &self.announcer;
+        let home = self.home.as_deref()?;
+        let user = a.api.user_id().ok()?;
+        let env = |k: &str| std::env::var(k).unwrap_or_default();
+        let status = super::tailscale::status(&super::tailscale::socket(&env)).ok().filter(super::tailscale::Status::running);
+        let store = super::records::Registry(&a.api);
+        Some(super::machine_names::Named::read(&store, &user, &a.keys, &a.chain, &self.me(), home, status.as_ref()))
+    }
+
     fn repository(&self, cwd: &Path) -> Option<(String, String)> {
         gruntas_client::project::remote_url(cwd)
     }

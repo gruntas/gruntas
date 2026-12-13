@@ -41,6 +41,20 @@ pub const FILE: &str = "lists.json";
 /// Held while a change is made (`Store::update`).
 pub const LOCK: &str = "lists.lock";
 
+/// A list the unfinished-lists cap does not count: a session's
+/// permissions list (the Telegram spec, D12) or its rename decisions,
+/// kept outside any project (machine names D10).
+fn uncapped(project: &str, key: &str) -> bool {
+    key.starts_with(permission::LIST_PREFIX) || (project == gruntas_client::project::NOT_A_REPO && key.starts_with(crate::sync::renames::LIST_PREFIX))
+}
+
+/// Why an agent may not name a list `key`: its prefix is gruntas's own,
+/// for the permission prompts it holds or the rename decisions it asks.
+fn reserved(key: &str) -> Option<String> {
+    let own = |prefix: &str, what: &str| key.starts_with(prefix).then(|| format!("list keys starting {prefix:?} are gruntas's own, for {what}: name another"));
+    own(permission::LIST_PREFIX, "the permission prompts it holds").or_else(|| own(crate::sync::renames::LIST_PREFIX, "the changes to machine names it asks the person about"))
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Store {
@@ -203,6 +217,11 @@ impl Store {
         if d.group.is_some() && !person {
             return Err(Refusal::NotPermitted { why: "only a person answers a proposal to group repos into one project".into() });
         }
+        // A change to the machine names an agent asked for (the machine
+        // names spec, D10): a person's alone, since a yes renames a machine.
+        if d.kind.as_deref() == Some(crate::sync::renames::KIND) && !person {
+            return Err(Refusal::NotPermitted { why: "only a person allows an agent's change to your machines' names".into() });
+        }
         // A permission prompt (the Telegram spec, D12): a person's, and one
         // of its two options.
         if d.permission.is_some() {
@@ -307,15 +326,12 @@ impl Store {
     }
 
     /// The unfinished lists of `project` the cap counts: not the
-    /// per-session permissions lists (the Telegram spec, D12).
+    /// per-session permissions lists (the Telegram spec, D12), nor a
+    /// session's rename decisions (machine names D10).
     fn unfinished(&self, project: &str) -> usize {
         self.lists
             .iter()
-            .filter(|l| {
-                l.project == project
-                    && !l.state.is_finished()
-                    && !l.key.starts_with(permission::LIST_PREFIX)
-            })
+            .filter(|l| l.project == project && !l.state.is_finished() && !uncapped(&l.project, &l.key))
             .count()
     }
 
@@ -475,7 +491,7 @@ impl Store {
             .position(|l| l.project == project && l.key == key)
         {
             Some(i) => {
-                if self.lists[i].state.is_finished() && !key.starts_with(permission::LIST_PREFIX) {
+                if self.lists[i].state.is_finished() && !uncapped(&project, &key) {
                     self.room(&project)?;
                 }
                 let l = &mut self.lists[i];
@@ -495,7 +511,7 @@ impl Store {
                 i
             }
             None => {
-                if !key.starts_with(permission::LIST_PREFIX) {
+                if !uncapped(&project, &key) {
                     self.room(&project)?;
                 }
                 let reference = reference.filter(|r| !r.is_empty());
@@ -983,11 +999,8 @@ pub fn local(
         LocalCall::Ask { list, decision, .. } => {
             let l = store.writable(list, caller, project)?;
             let (project, key) = (l.project.clone(), l.key.clone());
-            if key.starts_with(permission::LIST_PREFIX) {
-                return Err(Refusal::Invalid(format!(
-                    "list keys starting {:?} are gruntas's own, for the permission prompts it holds: name another",
-                    permission::LIST_PREFIX
-                )));
+            if let Some(why) = reserved(&key) {
+                return Err(Refusal::Invalid(why));
             }
             let mut decision = (**decision).clone();
             // A grouping proposal (projects D17): its repo by its
@@ -1227,12 +1240,7 @@ pub fn take(
                 store.adopt_local(from, project);
             }
             match a {
-            Activity::List { key, .. } if key.starts_with(permission::LIST_PREFIX) => {
-                Err(Refusal::Invalid(format!(
-                    "list keys starting {:?} are gruntas's own, for the permission prompts it holds: name another",
-                    permission::LIST_PREFIX
-                )))
-            }
+            Activity::List { key, .. } if reserved(key).is_some() => Err(Refusal::Invalid(reserved(key).unwrap_or_default())),
             Activity::List {
                 key,
                 title,
@@ -1527,6 +1535,17 @@ mod tests {
             estimate_minutes: Some(30),
             ..NewTask::default()
         }
+    }
+
+    /// Machine names D10: a rename's list key is gruntas's own, refused to
+    /// an agent, and out of the cap only outside a project.
+    #[test]
+    fn mn04_a_rename_list_key_is_reserved_and_uncapped_outside_a_project() {
+        let key = format!("{}{HOLDER}", crate::sync::renames::LIST_PREFIX);
+        assert!(reserved(&key).is_some_and(|why| why.contains("machine names")));
+        assert!(reserved("permissions/x").is_some() && reserved("build").is_none());
+        assert!(uncapped(gruntas_client::project::NOT_A_REPO, &key));
+        assert!(!uncapped(PROJECT, &key) && uncapped(PROJECT, "permissions/x") && !uncapped(PROJECT, "build"));
     }
 
     fn claim(tasks: Vec<NewTask>) -> Claim {

@@ -297,6 +297,8 @@ impl Server<'_> {
             #[cfg(all(feature = "harness", unix))]
             "gruntas_machines" => machines(),
             #[cfg(all(feature = "harness", unix))]
+            "gruntas_rename" | "gruntas_alias" => crate::cli::rename_tool(name, &args),
+            #[cfg(all(feature = "harness", unix))]
             "gruntas_clusters" => clusters(&args),
             #[cfg(all(feature = "harness", unix))]
             "gruntas_invite" => invite(self.env, &args),
@@ -1520,8 +1522,38 @@ fn tool_schemas() -> Value {
         list.extend(god::schemas());
         list.extend(lists::schemas());
         list.extend(projects::schemas());
+        list.extend(rename_schemas());
     }
     tools
+}
+
+/// gruntas_rename and gruntas_alias (the machine names spec, R-NAME-7,
+/// R-NAME-8): `gruntas machines rename|alias` as this session.
+#[cfg(all(feature = "harness", unix))]
+fn rename_schemas() -> Vec<Value> {
+    let machine = json!({ "type": "string", "description": "The machine: its handle, an alias, its chain name or its Tailscale name, as gruntas_machines lists it." });
+    let held = "This machine's rename setting decides whether it is made at once (by default: when a person attends this session, or started it) or asked of the person as a decision, which this returns at once, changing nothing until they answer.";
+    vec![
+        json!({
+            "name": "gruntas_rename",
+            "description": format!("Give one of the person's machines a name to show it by (free text, up to 64 characters), clear it, or undo the last change to its names, once. Says the handle the name became, which is what you, the person and delegated tasks then type to reach it; the replaced handle still answers for 7 days. The person is told of each change. {held}"),
+            "inputSchema": { "type": "object", "required": ["machine"], "properties": {
+                "machine": machine,
+                "name": { "type": "string", "maxLength": gruntas_client::machine_names::MAX_NAME, "description": "The new name. Give name, or clear or undo." },
+                "clear": { "type": "boolean", "description": "Drop its chosen name: it shows its Tailscale or chain name again." },
+                "undo": { "type": "boolean", "description": "Restore the names before the last change." }
+            }, "additionalProperties": false }
+        }),
+        json!({
+            "name": "gruntas_alias",
+            "description": format!("Give one of the person's machines another name to answer to (kept as a handle; up to 8 a machine), or take one away. The person is told of each change. {held}"),
+            "inputSchema": { "type": "object", "required": ["op", "machine", "alias"], "properties": {
+                "op": { "type": "string", "enum": ["add", "remove"] },
+                "machine": machine,
+                "alias": { "type": "string", "maxLength": gruntas_client::machine_names::MAX_NAME, "description": "The alias." }
+            }, "additionalProperties": false }
+        }),
+    ]
 }
 
 /// The tools that hand work to another of the person's machines. Only where
@@ -1534,7 +1566,7 @@ fn delegation_schemas() -> Vec<Value> {
             "description": "Hand a self-contained task to a gruntas agent that runs on whichever of your machines has room, and return a task_id at once. Use it instead of your own subagent tool when the task should run on whichever of your machines has room, for example when this machine is busy with builds or tests; for a quick task that can run here, use your own subagent tool. The task runs on this machine unless it is busy or another of your machines has clearly more room, otherwise on another of your machines that has a clone of this repository and a ready account, starting from this working tree's exact state: your uncommitted changes and unpushed commits included. The other agent has none of this conversation, so the task must say everything it needs. It runs one turn and cannot ask questions: what it would have asked is refused. Call gruntas_collect with the task_id to wait for it. Its changes are applied to this working tree when it finishes, or kept in a worktree that the result names when they conflict, so do not edit the files it was asked to change while it runs; gruntas_collect reports what landed. Tasks live in this gruntas-mcp process: restarting the MCP server forgets them (the child keeps running on its machine, and its work stays in that machine's worktree). gruntas_machines says what each machine has room for.",
             "inputSchema": { "type": "object", "required": ["task"], "properties": {
                 "task": { "type": "string", "description": "What the agent should do, in full." },
-                "host": { "type": "string", "description": "Run it on this machine, by the name gruntas_machines gives, or `any` for any other machine than a busy one, or `any:macos`, `any:linux` or `any:windows` for one of that kind, or `cluster:<name>` (`cluster:<workspace>/<name>`) for a machine of that cluster, a teammate's shared one included. Without it gruntas picks: this machine unless it is busy or another has clearly more room, then teammates' shared machines in this repository's workspace when all yours are busy." },
+                "host": { "type": "string", "description": "Run it on this machine, named by its handle, an alias or its chain name (as gruntas_machines lists them), or `any` for any other machine than a busy one, or `any:macos`, `any:linux` or `any:windows` for one of that kind, or `cluster:<name>` (`cluster:<workspace>/<name>`) for a machine of that cluster, a teammate's shared one included. Without it gruntas picks: this machine unless it is busy or another has clearly more room, then teammates' shared machines in this repository's workspace when all yours are busy." },
                 "model": { "type": "string", "description": "The model or account to run it on: `<instance>/<model>`, an account such as `claude:work`, or a model id. Without it gruntas picks one that is ready." }
             }, "additionalProperties": false }
         }),
@@ -1562,7 +1594,7 @@ fn delegation_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "gruntas_machines",
-            "description": "List your machines, and teammates' machines shared with you, as `gruntas machines --json` does: each one's name, its owner (you, or the teammate), the clusters it is in, its teammate slots in use and total, whether it is usable for this repository and the reason when not, whether it is online, its capacity (cores, load, free memory, build and agent slots), the repositories it has, whether it accepts work and why not (notAcceptingReason: accept_off, or on_battery until it is on mains power again), whether it is ready for this repository or what would make it ready, and its auto-upgrade (autoUpgrade: on, asap, off, paused or blocked with the reason, or unsupported with the reason; the release staged and restartDueMs, when the restart onto it is due; null from a machine on a gruntas older than auto-upgrade).",
+            "description": "List your machines, and teammates' machines shared with you, as `gruntas machines --json` does: each one's name and handle — a machine is named by its handle, an alias or its chain name, which it also lists (aliases, chainName), with its Tailscale default (tailscale) — its owner (you, or the teammate), the clusters it is in, its teammate slots in use and total, whether it is usable for this repository and the reason when not, whether it is online, its capacity (cores, load, free memory, build and agent slots), the repositories it has, whether it accepts work and why not (notAcceptingReason: accept_off, or on_battery until it is on mains power again), whether it is ready for this repository or what would make it ready, and its auto-upgrade (autoUpgrade: on, asap, off, paused or blocked with the reason, or unsupported with the reason; the release staged and restartDueMs, when the restart onto it is due; null from a machine on a gruntas older than auto-upgrade).",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         }),
     ]
@@ -1730,7 +1762,7 @@ mod tests {
         let listed: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
         let mut names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         names.sort_unstable();
-        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_history", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_collect", "gruntas_machines", "gruntas_clusters", "gruntas_invite", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve", "gruntas_projects"];
+        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_history", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_collect", "gruntas_machines", "gruntas_clusters", "gruntas_invite", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve", "gruntas_projects", "gruntas_rename", "gruntas_alias"];
         want.sort_unstable();
         assert_eq!(names, want);
     }
@@ -1845,7 +1877,11 @@ mod tests {
         assert_eq!(collect["inputSchema"]["properties"]["wait_seconds"]["maximum"], 1500, "how long to wait, bounded; 0 asks where it is");
         let said = collect["description"].as_str().unwrap();
         assert!(said.contains("540") && said.contains("1800") && said.contains("progressToken"), "{said}");
-        tool("gruntas_machines");
+        // R-NAME-13: a machine is named by its handle, an alias or its
+        // chain name.
+        let naming = "by its handle, an alias or its chain name";
+        assert!(delegate["inputSchema"]["properties"]["host"]["description"].as_str().unwrap().contains(naming));
+        assert!(tool("gruntas_machines")["description"].as_str().unwrap().contains(naming));
         let (_, out) = serve(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"gruntas_collect\",\"arguments\":{\"task_id\":\"0190f3c2-0000-7000-8000-000000000009\"}}}\n");
         let called: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
         assert_eq!(called["result"]["isError"], true, "{called}");

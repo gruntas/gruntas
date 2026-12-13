@@ -353,7 +353,7 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
             sync::signed(a, req, |a, req, by| sync::show_transport(a, req, slug, &site, by))
         }
         ("DELETE", ["v1", "transports", slug]) => sync::signed(a, req, |a, req, by| sync::spend_transport(a, req, slug, by)),
-        (_, ["_settings" | "_presences" | "_host_commands" | "_status_layer" | "_state_store" | "_people_list" | "_pushes" | "_rings" | "_chat" | "_pairing_codes", ..]) => stand_in_route(a, req, &m, &segs),
+        (_, ["_settings" | "_presences" | "_host_commands" | "_status_layer" | "_state_store" | "_people_list" | "_pushes" | "_rings" | "_chat" | "_pairing_codes" | "_records", ..]) => stand_in_route(a, req, &m, &segs),
         (_, ["a", slug]) if get => page::artifact_page(a, req, slug),
         _ => no_such_endpoint(),
     }
@@ -377,6 +377,8 @@ fn stand_in_route(a: &App, req: &mut Req, m: &str, segs: &[&str]) -> Resp {
         (_, ["_pushes"]) if get => state::pushes_seen(a),
         // The store misbehaving on purpose (central state CS10).
         ("POST", ["_state_store", "hostile"]) => state::hostile(a, req),
+        // The person records misbehaving on purpose (machine names MN01).
+        ("POST", ["_records", "hostile"]) => records::hostile(a, req),
         ("POST", ["_people_list", "inject"]) => clusters::inject(a, req),
         ("POST", ["_people_list", "cut_device_list"]) => clusters::cut_device_list(a, req),
         // The pairing codes held, and one planted as a hostile registry would

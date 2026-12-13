@@ -19,6 +19,54 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- **Your machines show by the name you chose, and answer to it
+  everywhere.** `gruntas machines`, `gruntas status`, `gruntas ping`, the
+  god agent's views, `gruntas_machines`, `gruntas_status`, `gruntas_lists`
+  and rings show each machine by its display name with its handle beside
+  it — `Elvinas' Arch (elvinas-arch)` — and `gruntas machines --json` adds
+  its aliases, its chain name and its Tailscale default. A machine with no
+  chosen name shows its Tailscale name, following a rename there, else the
+  name it joined with. Every place that takes a machine — a delegated
+  task's `host` and `--on`, `gruntas_ping`, `gruntas ping` and `gruntas
+  machines remove` — finds it by its handle, an alias, its chain name or its
+  Tailscale name, and a name two machines answer to is refused naming both
+  rather than guessed. A machine on an older gruntas is still reached by its
+  handle: the machine sending the task resolves it.
+
+- **The key origin reads and writes the names you give your machines, for
+  the registry app.** Its worker opens the machine names record the
+  registry serves, held to the last good one it kept (a rolled-back, forked
+  or unchained record is refused and the last good one shown), and seals
+  and signs a rename, clear, undo or alias change as made in a browser.
+  The rules are the CLI's own, compiled to WebAssembly, so a browser
+  refuses exactly what `gruntas machines` refuses, in the same words; a
+  write that crosses another is made again once on the newer record, as
+  the CLI does. Settings → Devices builds on it; the registry still never
+  sees the names.
+
+- **Call a machine whatever you like.** `gruntas machines rename <machine>
+  <name>` gives one of your machines a name of your own, and says the short
+  handle it became (`Elvinas' Arch` answers to `elvinas-arch`); `--clear`
+  goes back to its Tailscale or original name, and `--undo` restores the
+  names before the last change, once. `gruntas machines alias add|remove`
+  gives it other names to answer to. Agents get the same as the
+  `gruntas_rename` and `gruntas_alias` tools. The old handle keeps answering
+  for 7 days, and every change rings your phone saying who made it and the
+  names before and after, so a renamed machine never surprises you.
+- **An agent's rename is held to a new `rename` setting**, so a
+  prompt-injected agent can't quietly reroute the next delegated task. By
+  default (`attended`) a session you attend or started renames at once; any
+  other becomes a decision you answer, and nothing changes until you do.
+  `gruntas config set rename children|attended|any` changes it on a
+  terminal, like `steer` and `decide`; your own renames are never asked.
+- **A rename made in the registry app rings too.** A browser has no machine
+  to ring from, so the machine you renamed rings once when it next reads
+  your names — `Studio is now elvinas-arch (renamed by a browser)` — and no
+  other machine does, so a change made there reaches your phone like one
+  made at a terminal.
+
 ## [2026.12.19] - 2026-12-13
 
 **Your machines share the work better, and setup just works.** Builds in

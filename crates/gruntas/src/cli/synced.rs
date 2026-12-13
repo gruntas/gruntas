@@ -35,6 +35,8 @@ use gruntas_api::{fail, Client, Error};
 use gruntas_client::e2e::{DeviceId, SigningKey};
 use gruntas_client::device_chain::Chain;
 use gruntas_client::user_key::UserKeys;
+use gruntas_client::machine_names::ResolveError;
+use gruntas_harness::sync::machine_names::{self, Named};
 use gruntas_harness::sync::{host, viewer};
 use serde_json::json;
 use std::sync::Arc;
@@ -257,6 +259,9 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
         .collect();
     let status = tailscale::status(&tailscale::socket(ctx.io.env)).ok().filter(|s| s.running());
     let hosts = gruntas_harness::sync::hosts::hosts(&listed, &announced, &k.chain, &k.device.to_string(), status.as_ref());
+    let named = hosts_named(ctx, &k, &api, &hosts, status.as_ref());
+    let views: Vec<_> = hosts.iter().map(|h| named.view(&h.device)).collect();
+    let shown = |i: usize| views[i].as_ref().map_or_else(|| hosts[i].name.clone(), machine_names::label);
     let here = repository_here();
     // This machine is the one asking: whether it would take a task from
     // itself is no question, so it has no readiness to show.
@@ -290,11 +295,14 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
         let mut rows: Vec<_> = hosts
             .iter()
             .zip(online.iter().zip(&ready))
-            .map(|(h, (online, ready))| {
+            .zip(&views)
+            .map(|((h, (online, ready)), v)| {
                 let (dns, ips) = h.tailnet.as_ref().map_or((String::new(), Vec::new()), |t| (t.dns_name.clone(), t.ips.clone()));
                 let a = h.announced.as_ref();
                 let instances: Vec<_> = a.map(|a| &a.announcement.instances[..]).unwrap_or_default().iter().map(|i| json!({"name": i.name, "kind": i.kind, "ready": i.ready, "state": i.state, "fix": i.fix, "models": i.models, "limit": i.limit})).collect();
-                json!({"device": h.device, "name": h.name, "os": h.os, "thisMachine": h.this_machine, "hosting": h.hosting, "online": online, "direct": h.direct(), "sessions": h.sessions, "dnsName": dns, "addresses": ips,
+                // The shown name and its handle; the names it also
+                // answers to (R-NAME-4).
+                json!({"device": h.device, "name": v.as_ref().map_or(&h.name, |v| &v.name), "handle": v.as_ref().map(|v| v.typed()), "chosen": v.as_ref().is_some_and(|v| v.chosen), "aliases": v.as_ref().map(|v| &v.aliases[..]).unwrap_or_default(), "chainName": h.name, "tailscale": v.as_ref().and_then(|v| v.tailscale.as_deref()), "os": h.os, "thisMachine": h.this_machine, "hosting": h.hosting, "online": online, "direct": h.direct(), "sessions": h.sessions, "dnsName": dns, "addresses": ips,
                     "announced": a.is_some(), "lastSeen": a.map(|a| &a.updated_at), "version": a.map(|a| &a.announcement.version), "instances": instances, "directories": a.map(|a| &a.announcement.directories[..]).unwrap_or_default(),
                     "capacity": a.and_then(|a| a.announcement.capacity.as_ref()), "repositories": a.map(|a| &a.announcement.repositories[..]).unwrap_or_default(), "accepting": a.is_some_and(|a| a.announcement.accepting),
                     "notAcceptingReason": a.and_then(|a| a.announcement.not_accepting()).map(|r| r.code()), "here": ready,
@@ -314,7 +322,7 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
         return ctx.emit(&json!({"machines": rows, "repository": here.as_ref().map(|(origin, _)| origin), "tailscale": status.is_some(), "unopened": unopened, "recoveryReminder": super::recovery::reminder_due(&k.chain)}).to_string());
     }
     let now = jiff::Timestamp::now();
-    for (h, online) in hosts.iter().zip(&online) {
+    for (i, (h, online)) in hosts.iter().zip(&online).enumerate() {
         let reach = match (&h.tailnet, &h.peer) {
             _ if h.this_machine => "this machine",
             _ if status.is_none() => "Tailscale is not running here",
@@ -325,7 +333,7 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
         };
         let n = if h.sessions == 1 { "1 session".to_string() } else { format!("{} sessions", h.sessions) };
         let a = h.announced.as_ref();
-        let _ = writeln!(ctx.io.stdout, "{}  {}  {}", super::sync::printable(&h.name), if *online { "online" } else { "offline" }, a.map_or_else(|| "no announcement yet".to_string(), |a| capacity_line(&a.announcement)));
+        let _ = writeln!(ctx.io.stdout, "{}  {}  {}", super::sync::printable(&shown(i)), if *online { "online" } else { "offline" }, a.map_or_else(|| "no announcement yet".to_string(), |a| capacity_line(&a.announcement)));
         let _ = writeln!(ctx.io.stdout, "  {}  {reach}  {n}", if h.hosting { "hosting" } else { "not hosting" });
         if let Some(a) = a {
             for line in announced_lines(a, now, &jiff::tz::TimeZone::system()) {
@@ -335,9 +343,9 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
     }
     if let Some((origin, _)) = &here {
         let _ = writeln!(ctx.io.stdout, "\nFor {}:", super::sync::printable(origin));
-        for (h, ready) in hosts.iter().zip(&ready) {
+        for (i, ready) in ready.iter().enumerate() {
             if let Some(ready) = ready {
-                let _ = writeln!(ctx.io.stdout, "  {}  {}", super::sync::printable(&h.name), super::sync::printable(ready));
+                let _ = writeln!(ctx.io.stdout, "  {}  {}", super::sync::printable(&shown(i)), super::sync::printable(ready));
             }
         }
     }
@@ -367,6 +375,21 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
     // waits on a person.
     super::pairing::show_offer(ctx);
     Ok(())
+}
+
+/// The names `gruntas machines` shows `hosts` by (R-NAME-4, R-NAME-6):
+/// each host's node kept first, so every other surface follows its
+/// Tailscale name without reading every session; a record that could not
+/// be refreshed said, the last good one shown.
+fn hosts_named(ctx: &mut Ctx, k: &Keys, api: &Client, hosts: &[gruntas_harness::sync::hosts::Host], status: Option<&gruntas_harness::sync::tailscale::Status>) -> Named {
+    if let Ok(home) = gruntas_api::home::dir(ctx.io.env) {
+        machine_names::keep_nodes(&home, hosts);
+    }
+    let named = named_with(ctx, k, api, status);
+    if let Some(e) = named.refused.as_ref().filter(|_| ctx.format != crate::output::Format::Json) {
+        let _ = writeln!(ctx.io.stderr, "gruntas: your machine names could not be refreshed, so the last ones this machine kept are shown: {}", super::sync::printable(&e.to_string()));
+    }
+    named
 }
 
 /// The clusters a machine announces, by name (R-CLU-21).
@@ -1013,7 +1036,7 @@ pub(super) fn new_session(ctx: &mut Ctx, args: &[String], form: &str) -> Result<
     current(ctx)?;
     let k = keys(ctx)?;
     let api = signed(ctx, &k, "gruntas sessions new")?;
-    let host = find_host(&k.chain, &asked)?;
+    let host = find_host(&k.chain, &named(ctx, &k, &api), &asked)?;
     let (to, name, now) = (host.id(), host.name.clone(), jiff::Timestamp::now());
     let presences = match api.list_presences() {
         Ok(p) => p,
@@ -1102,25 +1125,53 @@ fn refusal_code(code: &str) -> &str {
     if ours { code } else { "host_refused" }
 }
 
-/// The machine `asked` names on the device list: by its name, in any case,
-/// or by 8 or more hex characters its device id starts with. The recovery
-/// kit is no machine.
-fn find_host<'a>(chain: &'a Chain, asked: &str) -> Result<&'a gruntas_client::device_chain::Device, Error> {
-    find_device(chain, asked)?.ok_or_else(|| fail("no_host", format!("no machine named '{}' — gruntas machines lists yours", super::sync::printable(asked))))
+/// The machine `asked` names: as the person's machine names resolve it
+/// (the machine names spec, D8, R-NAME-5) — its handle, an alias, its
+/// chain name or its Tailscale default — or by 8 or more hex characters
+/// its device id starts with. The recovery kit is no machine. None
+/// answering is D8's refusal, listing what they answer to.
+fn find_host<'a>(chain: &'a Chain, named: &Named, asked: &str) -> Result<&'a gruntas_client::device_chain::Device, Error> {
+    find_device(chain, named, asked)?.ok_or_else(|| match named.resolve(asked) {
+        Err(e) => fail("no_host", super::sync::printable(&e.to_string())),
+        Ok(_) => fail("no_host", format!("no machine named '{}' — gruntas machines lists yours", super::sync::printable(asked))),
+    })
 }
 
-/// The machine `asked` names, as `find_host`; None when none does.
-pub(super) fn find_device<'a>(chain: &'a Chain, asked: &str) -> Result<Option<&'a gruntas_client::device_chain::Device>, Error> {
-    let lower = asked.to_lowercase();
+/// The machine `asked` names, as `find_host`; None when none does. Two
+/// machines answering to it is D8's refusal, naming both.
+pub(super) fn find_device<'a>(chain: &'a Chain, named: &Named, asked: &str) -> Result<Option<&'a gruntas_client::device_chain::Device>, Error> {
+    let machines = || chain.devices().iter().filter(|d| d.kind == gruntas_client::device_chain::Kind::Device);
+    match named.resolve(asked) {
+        Ok(m) => return Ok(machines().find(|d| d.id().to_string() == m.device)),
+        Err(e @ ResolveError::Ambiguous { .. }) => return Err(fail(e.code(), super::sync::printable(&e.to_string()))),
+        Err(_) => {}
+    }
+    let lower = asked.trim().to_lowercase();
     let by_id = lower.len() >= 8 && lower.chars().all(|c| c.is_ascii_hexdigit());
-    let found: Vec<_> = chain.devices().iter().filter(|d| d.kind == gruntas_client::device_chain::Kind::Device).filter(|d| d.name.to_lowercase() == lower || (by_id && d.id().to_string().starts_with(&lower))).collect();
+    let found: Vec<_> = machines().filter(|d| by_id && d.id().to_string().starts_with(&lower)).collect();
     match found[..] {
-        [one] => Ok(Some(one)),
         [] => Ok(None),
-        _ => {
-            let named: Vec<String> = found.iter().map(|d| format!("{} ({})", super::sync::printable(&d.name), &d.id().to_string()[..12])).collect();
-            Err(fail("ambiguous_host", format!("'{}' names more than one machine: {} — name it by 8 or more characters of its id", super::sync::printable(asked), named.join(", "))))
-        }
+        [one] => Ok(Some(one)),
+        _ => Err(fail("ambiguous_host", format!("'{}' starts more than one machine's id — give more of it", super::sync::printable(asked)))),
+    }
+}
+
+/// The person's machine names over their machines (R-NAME-4, R-NAME-5):
+/// the record refreshed through `api`, else the last good one kept, the
+/// Tailscale defaults live where this machine's Tailscale finds them.
+pub(super) fn named(ctx: &Ctx, k: &Keys, api: &Client) -> Named {
+    use gruntas_harness::sync::tailscale;
+    let status = tailscale::status(&tailscale::socket(ctx.io.env)).ok().filter(|s| s.running());
+    named_with(ctx, k, api, status.as_ref())
+}
+
+/// `named`, with this machine's Tailscale status read already.
+fn named_with(ctx: &Ctx, k: &Keys, api: &Client, status: Option<&gruntas_harness::sync::tailscale::Status>) -> Named {
+    let me = k.device.to_string();
+    match (gruntas_api::home::dir(ctx.io.env), api.user_id()) {
+        (Ok(home), Ok(user)) => Named::read(&gruntas_harness::sync::records::Registry(api), &user, &k.user, &k.chain, &me, &home, status),
+        // No home, or the person not known: the chain's names alone.
+        (home, _) => Named::new(Default::default(), machine_names::roster_of(&k.chain, &me, &home.map(|h| machine_names::kept_nodes(&h)).unwrap_or_default(), status)),
     }
 }
 
@@ -1311,7 +1362,9 @@ mod tests {
         let (twin, laptop) = (subject("twin", Kind::Device).0, subject("laptop", Kind::Device).0);
         let (chain, start) = Chain::start(desk.clone(), &signing, Some((kit.clone(), &kit_key)), 1).unwrap();
         let (chain, _) = chain.batch(&start.newest, vec![Change::Add(twin.clone()), Change::Add(laptop)], desk.id(), &signing, 2).unwrap();
-        let found = |asked: &str| super::find_host(&chain, asked).map(|d| d.id()).map_err(|e| e.code());
+        let roster = gruntas_harness::sync::machine_names::roster_of(&chain, "", &Default::default(), None);
+        let none = super::Named::new(Default::default(), roster.clone());
+        let found = |asked: &str| super::find_host(&chain, &none, asked).map(|d| d.id()).map_err(|e| e.code());
         assert_eq!(found("desk"), Ok(desk.id()));
         assert_eq!(found(&desk.id().to_string()[..8].to_uppercase()), Ok(desk.id()));
         assert_eq!(found(&twin.id().to_string()[..10]), Ok(twin.id()));
@@ -1319,7 +1372,20 @@ mod tests {
         assert_eq!(found("recovery"), Err("no_host".into()), "the kit is no machine");
         assert_eq!(found(&kit.id().to_string()[..8]), Err("no_host".into()));
         assert_eq!(found("TWIN"), Ok(twin.id()));
-        assert_eq!(super::find_host(&chain, "nope").unwrap_err().fix(), "no machine named 'nope' — gruntas machines lists yours");
+        assert_eq!(super::find_host(&chain, &none, "nope").unwrap_err().fix(), "No machine answers to \"nope\". Name one of: desk, twin, laptop.");
+        // MN03 (D8): by a chosen name's handle and an alias too; one two
+        // machines answer to is refused naming both.
+        use gruntas_client::machine_names::{Change as NameChange, ChangedBy, Names};
+        let mut names = Names::default();
+        let by = ChangedBy::Person { device: desk.id().to_string() };
+        let now = jiff::Timestamp::now();
+        names.apply(&desk.id().to_string(), &NameChange::Rename { name: "Elvinas' Desk".into() }, &by, now, &roster).unwrap();
+        names.apply(&twin.id().to_string(), &NameChange::AliasAdd { alias: "studio".into() }, &by, now, &roster).unwrap();
+        let named = super::Named::new(names, roster);
+        let found = |asked: &str| super::find_host(&chain, &named, asked).map(|d| d.id()).map_err(|e| e.code());
+        assert_eq!(found("elvinas-desk"), Ok(desk.id()));
+        assert_eq!(found("Desk"), Ok(desk.id()), "the chain name still answers");
+        assert_eq!(found("studio"), Ok(twin.id()));
     }
 
     /// `--cwd` is the host's path: `~` expanded and made absolute, never

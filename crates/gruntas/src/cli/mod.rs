@@ -39,6 +39,8 @@ mod delegate;
 #[cfg(all(feature = "harness", unix))]
 mod decide;
 #[cfg(all(feature = "harness", unix))]
+mod rename;
+#[cfg(all(feature = "harness", unix))]
 mod god;
 #[cfg(all(feature = "harness", unix))]
 mod host;
@@ -200,7 +202,7 @@ pub use delegate::invite_for_agent;
 pub use agents::ask_holder;
 /// gruntas-mcp's gruntas_status, gruntas_changes and gruntas_ping (GA03).
 #[cfg(all(feature = "harness", unix))]
-pub(crate) use agents::{ask_every, ask_some, boards, changes_every, last_known_words, ping_data, projects_of, said, span, state_word, tree, Asked, Machine};
+pub(crate) use agents::{ask_every, ask_some, boards, changes_every, last_known_words, ping_data, projects_of, said, span, state_word, tree, Asked, labelled, Machine};
 /// gruntas-mcp's steering tools: this machine's name, for a steer's origin.
 #[cfg(all(feature = "harness", unix))]
 pub use god::{this_device, this_machine};
@@ -210,6 +212,9 @@ pub(crate) use synced::store_lists;
 pub(crate) use project::{default_header, default_in, default_json, named, say_notices};
 #[cfg(all(feature = "harness", unix))]
 pub(crate) use projects::tool as projects_tool;
+/// gruntas-mcp's gruntas_rename and gruntas_alias (the machine names spec, R-NAME-7).
+#[cfg(all(feature = "harness", unix))]
+pub(crate) use rename::tool as rename_tool;
 
 pub fn run(args: &[String], io: &mut Io) -> i32 {
     // `gruntas run <harness> …`: the words after the harness are the
@@ -654,6 +659,10 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["machines"] | ["machines", "list", ..] | ["hosts", ..] => synced::machines(ctx),
         #[cfg(all(feature = "harness", unix))]
         ["machines", "add", ..] => pairing::add(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["machines", "rename", ..] => rename::rename(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["machines", "alias", ..] => rename::alias(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["machines", "remove", ..] => devices::remove(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]

@@ -9,7 +9,13 @@
 //! that is the stored one; a read names the revision the device has and
 //! gets nothing when the stored one is not above it. Both calls are signed
 //! by a device of the person that is not revoked or removed. The client's
-//! side is `gruntas_client::assistant::wire`.
+//! side is `gruntas_client::assistant::wire`. Kind `machine_names` (the
+//! machine names spec, D1) is the names the person gave their machines.
+//!
+//! For a test it misbehaves as a hostile registry would
+//! (`POST /_records/hostile`, `hostile`): it serves an older write again,
+//! under its own revision or a newer one, or keeps serving a record as it
+//! was while newer writes land.
 
 use crate::encode::Json;
 use crate::errors::{error, invalid};
@@ -18,9 +24,10 @@ use crate::json::Value;
 use crate::store::{App, hex, rfc3339_nano};
 use crate::sync::{blob, burst, caller};
 use jiff::Timestamp;
+use std::collections::{HashMap, HashSet};
 
 /// The kinds there are.
-const KINDS: [&str; 6] = ["assistant", "notebook", "approvalKeys", "assistantV2", "id_key", "people_pins"];
+const KINDS: [&str; 7] = ["assistant", "notebook", "approvalKeys", "assistantV2", "id_key", "people_pins", "machine_names"];
 /// The most sealed bytes a record takes (`PersonRecord::SEALED_BYTES`).
 const SEALED_BYTES: usize = gruntas_client::assistant::MAX_SEALED;
 /// The highest revision: whole numbers a JSON client reads back exactly.
@@ -41,7 +48,7 @@ fn person(req: &Req) -> String {
 }
 
 fn kind_of(kind: &str) -> Result<(), Resp> {
-    if KINDS.contains(&kind) { Ok(()) } else { Err(error(404, "unknown_record_kind", "records are of kind assistant, notebook, approvalKeys, assistantV2 or id_key", None)) }
+    if KINDS.contains(&kind) { Ok(()) } else { Err(error(404, "unknown_record_kind", "records are of kind assistant, notebook, approvalKeys, assistantV2, id_key, people_pins or machine_names", None)) }
 }
 
 /// Room for the hex of a full record and its JSON around it
@@ -102,7 +109,12 @@ pub fn put(app: &App, req: &mut Req, kind: &str, device: &str) -> Resp {
             let details = Json::map([("revision", Json::Int(stored as i64))]);
             return Err(error(409, "record_conflict", &format!("the record is at revision {stored}, not the one this write replaces"), Some(details)));
         }
-        s.sync.person_records.insert(key, PersonRecord { sealed, revision, device: device.to_owned(), updated_at: now });
+        let row = PersonRecord { sealed, revision, device: device.to_owned(), updated_at: now };
+        if let Some(h) = &mut s.sync.person_hostile.history {
+            h.entry(key.clone()).or_default().push(row.clone());
+        }
+        s.sync.person_hostile.forced.remove(&key);
+        s.sync.person_records.insert(key, row);
         let record = Json::map([("kind", Json::str(kind)), ("revision", Json::Int(revision as i64)), ("device", Json::str(device)), ("updated_at", Json::str(rfc3339_nano(now)))]);
         Ok(Resp::json(200, &Json::map([("record", record)])))
     };
@@ -120,8 +132,9 @@ pub fn show(app: &App, req: &Req, kind: &str) -> Resp {
             true => Some(req.query_get("known").parse::<u64>().ok().filter(|n| *n <= MOST_REVISION).ok_or_else(|| invalid("known", &format!("must be a whole number from 0 to {MOST_REVISION}")))?),
         };
         let s = app.lock();
-        let row = s.sync.person_records.get(&(person(req), kind.to_owned())).ok_or_else(|| error(404, "no_record", &format!("no {kind} record has been written"), None))?;
-        if known.is_some_and(|k| row.revision <= k) {
+        let key = (person(req), kind.to_owned());
+        let row = s.sync.person_hostile.frozen.get(&key).or_else(|| s.sync.person_records.get(&key)).ok_or_else(|| error(404, "no_record", &format!("no {kind} record has been written"), None))?;
+        if known.is_some_and(|k| row.revision <= k) && !s.sync.person_hostile.forced.contains(&key) {
             return Ok(Resp::empty(204));
         }
         let record = Json::map([
@@ -134,4 +147,65 @@ pub fn show(app: &App, req: &Req, kind: &str) -> Resp {
         Ok(Resp::json(200, &Json::map([("record", record)])))
     };
     run().unwrap_or_else(|r| r)
+}
+
+/// How the person records misbehave when a test asks (`hostile`).
+#[derive(Debug, Default)]
+pub struct Hostile {
+    /// Every write each (person, kind) took since `record`.
+    history: Option<HashMap<(String, String), Vec<PersonRecord>>>,
+    /// Rows served whatever revision the reader knows, until the next
+    /// write: an older write served again.
+    forced: HashSet<(String, String)>,
+    /// Rows served as they were when withheld, newer writes hidden.
+    frozen: HashMap<(String, String), PersonRecord>,
+}
+
+/// `POST /_records/hostile?act=…&kind=K`: makes every person's records of
+/// kind `K` misbehave, for a test. Stand-in only.
+///
+/// - `record`: every write of any kind is kept from now on.
+/// - `serve&index=N[&revision=M]`: the `N`th write of `K` since `record`
+///   live again, at its own revision or at `M`, and served to a reader that
+///   knows a later one (a rollback, or with another write at its revision
+///   a fork); `404` when none was kept.
+/// - `withhold`: `K` is served as it is now while newer writes land.
+/// - `release`: `K` is served as stored again.
+pub fn hostile(app: &App, req: &Req) -> Resp {
+    let (act, kind) = (req.query_get("act"), req.query_get("kind"));
+    if !["record", "serve", "withhold", "release"].contains(&act.as_str()) {
+        return invalid("act", "must be record, serve, withhold or release");
+    }
+    if act != "record"
+        && let Err(r) = kind_of(&kind)
+    {
+        return r;
+    }
+    let mut s = app.lock();
+    let sync = &mut s.sync;
+    let mut served = false;
+    match act.as_str() {
+        "record" => sync.person_hostile.history = Some(HashMap::new()),
+        "serve" => {
+            let index = req.query_get("index").parse::<usize>().unwrap_or(usize::MAX);
+            let revision = req.query_get("revision").parse::<u64>().ok();
+            let kept: Vec<_> = sync.person_hostile.history.iter().flatten().filter(|((_, k), _)| *k == kind).filter_map(|(key, w)| w.get(index).map(|r| (key.clone(), r.clone()))).collect();
+            for (key, mut row) in kept {
+                row.revision = revision.unwrap_or(row.revision);
+                sync.person_hostile.forced.insert(key.clone());
+                sync.person_records.insert(key, row);
+                served = true;
+            }
+        }
+        "withhold" => {
+            let now: Vec<_> = sync.person_records.iter().filter(|((_, k), _)| *k == kind).map(|(key, r)| (key.clone(), r.clone())).collect();
+            sync.person_hostile.frozen.extend(now);
+        }
+        _ => sync.person_hostile.frozen.retain(|(_, k), _| *k != kind),
+    }
+    drop(s);
+    if act == "serve" && !served {
+        return error(404, "no_record", "no write of that kind was kept", None);
+    }
+    Resp::json(200, &Json::map([("act", Json::str(act))]))
 }

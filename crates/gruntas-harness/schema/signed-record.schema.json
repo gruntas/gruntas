@@ -59,6 +59,11 @@
           "description": "The heads of the people lists the person pinned (the clusters spec,\nR-CLU-2), for their other devices to pin without a code. Not the\nassistant's either; its wire name is `people_pins`.",
           "type": "string",
           "const": "people_pins"
+        },
+        {
+          "description": "The names the person gave their machines (`machine_names`, the\nmachine names spec D1). Not the assistant's either; its wire name is\n`machine_names`.",
+          "type": "string",
+          "const": "machine_names"
         }
       ]
     }

@@ -282,6 +282,11 @@
           "description": "A step of an approved plan failed (the designated machine).",
           "type": "string",
           "const": "plan_failed"
+        },
+        {
+          "description": "A machine's name or aliases changed: who changed them, before and\nafter (the machine names spec, D11).",
+          "type": "string",
+          "const": "machine_name"
         }
       ]
     }

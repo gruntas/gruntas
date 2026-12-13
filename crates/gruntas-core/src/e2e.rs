@@ -110,6 +110,10 @@ pub const LABEL_ASSISTANT_RECORD_V2_KEY: &[u8] = b"gruntas/assistant-record/v2-k
 /// clusters spec, R-CLU-2): what their other devices pin without a code.
 pub const LABEL_PEOPLE_PINS_V1: &[u8] = b"gruntas/people-pins/v1";
 pub const LABEL_PEOPLE_PINS_V1_KEY: &[u8] = b"gruntas/people-pins/v1-key";
+/// The names the person gave their machines (`machine_names`, the machine
+/// names spec D1): a person record of its own kind.
+pub const LABEL_MACHINE_NAMES_V1: &[u8] = b"gruntas/machine-names/v1";
+pub const LABEL_MACHINE_NAMES_V1_KEY: &[u8] = b"gruntas/machine-names/v1-key";
 /// A shared machine's announcement to its teammates (the clusters spec,
 /// R-CLU-10): sealed to each teammate device and signed by the machine
 /// (`seal_to_devices`). The `-key` label wraps the content key to each.
@@ -680,6 +684,8 @@ pub enum Label {
     AssistantRecordV2,
     /// The person's pinned people-list heads (`people_list`).
     PeoplePins,
+    /// The names the person gave their machines (`machine_names`).
+    MachineNames,
 }
 
 impl Label {
@@ -697,6 +703,7 @@ impl Label {
             Label::ApprovalKeys => LABEL_APPROVAL_KEYS_V1,
             Label::AssistantRecordV2 => LABEL_ASSISTANT_RECORD_V2,
             Label::PeoplePins => LABEL_PEOPLE_PINS_V1,
+            Label::MachineNames => LABEL_MACHINE_NAMES_V1,
         }
     }
 
@@ -714,6 +721,7 @@ impl Label {
             Label::ApprovalKeys => LABEL_APPROVAL_KEYS_V1_KEY,
             Label::AssistantRecordV2 => LABEL_ASSISTANT_RECORD_V2_KEY,
             Label::PeoplePins => LABEL_PEOPLE_PINS_V1_KEY,
+            Label::MachineNames => LABEL_MACHINE_NAMES_V1_KEY,
         }
     }
 }

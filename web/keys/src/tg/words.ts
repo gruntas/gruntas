@@ -34,6 +34,7 @@ export const RING_ROWS: { label: string; detail?: string; classes: string[] }[] 
   { label: "Gruntas answers for me", detail: "When one of my rules applies", classes: ["rule_answer"] },
   { label: "A list finishes", classes: ["list_finished"] },
   { label: "Morning brief and evening wrap", classes: ["brief", "wrap"] },
+  { label: "A machine is renamed", detail: "Its name or aliases, by you, an agent or a browser", classes: ["machine_name"] },
 ];
 
 /** A row is on while any of its classes is. */

@@ -103,6 +103,8 @@ Work
   machines accept        The same as gruntas server accept
   machines add           Add a machine over ssh, or show a code that adds one
   machines remove        Take a machine off your list and rotate your key
+  machines rename        Show a machine by a name of yours, and say its handle
+  machines alias         Add or remove another name a machine answers to
   machines always-on     The same as gruntas server install, or uninstall
   machines recovery      Your recovery kit: see it, make a new one, test it
   server status          Whether this machine serves, and what is in the way

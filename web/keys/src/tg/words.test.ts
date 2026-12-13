@@ -12,7 +12,7 @@ test("levels read as words, and a phone offers only the level it has and narrowe
 
 test("every ring class has its row, once", () => {
   const classes = RING_ROWS.flatMap((r) => r.classes).sort();
-  assert.deepEqual(classes, ["brief", "decision", "holder_gone", "list_failed", "list_finished", "permission", "plan_failed", "rule_answer", "stalled", "wrap"]);
+  assert.deepEqual(classes, ["brief", "decision", "holder_gone", "list_failed", "list_finished", "machine_name", "permission", "plan_failed", "rule_answer", "stalled", "wrap"]);
   assert.equal(rowOn({ list_failed: false, plan_failed: true, holder_gone: false }, RING_ROWS[3]!), true);
   assert.equal(rowOn({ brief: false, wrap: false }, RING_ROWS[6]!), false);
 });
