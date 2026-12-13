@@ -19,6 +19,24 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- **Call a machine whatever you like.** `gruntas machines rename <machine>
+  <name>` gives one of your machines a name of your own, and says the short
+  handle it became (`Elvinas' Arch` answers to `elvinas-arch`); `--clear`
+  goes back to its Tailscale or original name, and `--undo` restores the
+  names before the last change, once. `gruntas machines alias add|remove`
+  gives it other names to answer to. Agents get the same as the
+  `gruntas_rename` and `gruntas_alias` tools. The old handle keeps answering
+  for 7 days, and every change rings your phone saying who made it and the
+  names before and after, so a renamed machine never surprises you.
+- **An agent's rename is held to a new `rename` setting**, so a
+  prompt-injected agent can't quietly reroute the next delegated task. By
+  default (`attended`) a session you attend or started renames at once; any
+  other becomes a decision you answer, and nothing changes until you do.
+  `gruntas config set rename children|attended|any` changes it on a
+  terminal, like `steer` and `decide`; your own renames are never asked.
+
 ## [2026.12.19] - 2026-12-13
 
 **Your machines share the work better, and setup just works.** Builds in

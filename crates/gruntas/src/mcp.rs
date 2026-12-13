@@ -297,6 +297,8 @@ impl Server<'_> {
             #[cfg(all(feature = "harness", unix))]
             "gruntas_machines" => machines(),
             #[cfg(all(feature = "harness", unix))]
+            "gruntas_rename" | "gruntas_alias" => crate::cli::rename_tool(name, &args),
+            #[cfg(all(feature = "harness", unix))]
             "gruntas_clusters" => clusters(&args),
             #[cfg(all(feature = "harness", unix))]
             "gruntas_invite" => invite(self.env, &args),
@@ -1520,8 +1522,38 @@ fn tool_schemas() -> Value {
         list.extend(god::schemas());
         list.extend(lists::schemas());
         list.extend(projects::schemas());
+        list.extend(rename_schemas());
     }
     tools
+}
+
+/// gruntas_rename and gruntas_alias (the machine names spec, R-NAME-7,
+/// R-NAME-8): `gruntas machines rename|alias` as this session.
+#[cfg(all(feature = "harness", unix))]
+fn rename_schemas() -> Vec<Value> {
+    let machine = json!({ "type": "string", "description": "The machine: its handle, an alias, its chain name or its Tailscale name, as gruntas_machines lists it." });
+    let held = "This machine's rename setting decides whether it is made at once (by default: when a person attends this session, or started it) or asked of the person as a decision, which this returns at once, changing nothing until they answer.";
+    vec![
+        json!({
+            "name": "gruntas_rename",
+            "description": format!("Give one of the person's machines a name to show it by (free text, up to 64 characters), clear it, or undo the last change to its names, once. Says the handle the name became, which is what you, the person and delegated tasks then type to reach it; the replaced handle still answers for 7 days. The person is told of each change. {held}"),
+            "inputSchema": { "type": "object", "required": ["machine"], "properties": {
+                "machine": machine,
+                "name": { "type": "string", "maxLength": gruntas_client::machine_names::MAX_NAME, "description": "The new name. Give name, or clear or undo." },
+                "clear": { "type": "boolean", "description": "Drop its chosen name: it shows its Tailscale or chain name again." },
+                "undo": { "type": "boolean", "description": "Restore the names before the last change." }
+            }, "additionalProperties": false }
+        }),
+        json!({
+            "name": "gruntas_alias",
+            "description": format!("Give one of the person's machines another name to answer to (kept as a handle; up to 8 a machine), or take one away. The person is told of each change. {held}"),
+            "inputSchema": { "type": "object", "required": ["op", "machine", "alias"], "properties": {
+                "op": { "type": "string", "enum": ["add", "remove"] },
+                "machine": machine,
+                "alias": { "type": "string", "maxLength": gruntas_client::machine_names::MAX_NAME, "description": "The alias." }
+            }, "additionalProperties": false }
+        }),
+    ]
 }
 
 /// The tools that hand work to another of the person's machines. Only where
@@ -1730,7 +1762,7 @@ mod tests {
         let listed: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
         let mut names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         names.sort_unstable();
-        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_history", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_collect", "gruntas_machines", "gruntas_clusters", "gruntas_invite", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve", "gruntas_projects"];
+        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_history", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_collect", "gruntas_machines", "gruntas_clusters", "gruntas_invite", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve", "gruntas_projects", "gruntas_rename", "gruntas_alias"];
         want.sort_unstable();
         assert_eq!(names, want);
     }
