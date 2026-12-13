@@ -946,7 +946,7 @@ mod delegation {
             "" => {
                 let placer = crate::cli::placer().ok_or_else(none_running)?;
                 let started = DELEGATED.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                let unfinished = |id: &str| handle(id).is_ok_and(|h| matches!(placer.wait(&h, Duration::ZERO), Ok(Progress::Placing | Progress::Running { .. })));
+                let unfinished = |id: &str| handle(id).is_ok_and(|h| matches!(placer.wait(&h, Duration::ZERO), Ok(Progress::Placing | Progress::Waiting { .. } | Progress::Running { .. })));
                 (newest_unfinished(&started, unfinished).ok_or_else(none_running)?, true)
             }
             id => (id.to_string(), false),
@@ -962,6 +962,7 @@ mod delegation {
             let age = minutes(since.unwrap_or(begun).elapsed());
             let message = match p {
                 Progress::Running { machine, .. } => format!("running on {}, {age}", machine.chars().filter(|c| !c.is_control()).collect::<String>()),
+                Progress::Waiting { why } => format!("waiting for room: {}, {age}", why.chars().filter(|c| !c.is_control()).collect::<String>()),
                 _ => format!("being placed, {age}"),
             };
             say(waited.as_millis() as f64 / 1000.0, most.as_secs(), message);
@@ -1000,6 +1001,7 @@ mod delegation {
                 Ok((text, data))
             }
             Progress::Running { machine, why, .. } => Ok((format!("Task {} is still running on {machine} ({why}). Call gruntas_collect again to keep waiting.{notice}", h.id), json!({ "status": "running", "task_id": h.id, "machine": machine, "owner": whose }))),
+            Progress::Waiting { why } => Ok((format!("Task {} is waiting for room: {why}. It is placed as soon as a machine has room, and runs here anyway after {} of waiting. Call gruntas_collect again to keep waiting.{notice}", h.id, minutes(placement::MAX_WAIT)), json!({ "status": "waiting", "task_id": h.id, "waiting_for": why }))),
             Progress::Placing | Progress::Here { .. } => Ok((format!("Task {} is still running: it is still being placed. Call gruntas_collect again to keep waiting.{notice}", h.id), json!({ "status": "running", "task_id": h.id }))),
         };
         answer.map(|(text, data)| if data["status"] == "done" { (text, data) } else { (lead + &text, data) })
@@ -1572,7 +1574,7 @@ fn delegation_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "gruntas_collect",
-            "description": "Wait for a task started with gruntas_delegate. Returns its summary once it has finished, after one line of where it ran, how long it took, the tokens it spent on which account and, where its machine reports it, its peak memory (the same as structured fields), with the changes applied to this working tree (or kept in a named worktree on a conflict), the approvals a task on another machine was denied, its token usage and the machine it ran on. If it has not finished when the wait is over, it says the task is still running, and you call gruntas_collect again with the same task_id. A task still being placed reads as still running too. A task that failed says why and on which machine. It waits 540 s unless told otherwise and 1500 s at most, under the 1800 s Claude Code gives a tool call, so pass less in wait_seconds if your client gives less; a request with a progressToken is sent progress about every 30 s meanwhile. Without a task_id it waits for the newest task you delegated that has not finished, and names it.",
+            "description": "Wait for a task started with gruntas_delegate. Returns its summary once it has finished, after one line of where it ran, how long it took, the tokens it spent on which account and, where its machine reports it, its peak memory (the same as structured fields), with the changes applied to this working tree (or kept in a named worktree on a conflict), the approvals a task on another machine was denied, its token usage and the machine it ran on. If it has not finished when the wait is over, it says the task is still running, and you call gruntas_collect again with the same task_id. A task still being placed reads as still running too; one that no machine has room for yet says it is waiting and why (status waiting), and is placed as soon as one has, or runs here after 10 minutes of waiting. A task that failed says why and on which machine. It waits 540 s unless told otherwise and 1500 s at most, under the 1800 s Claude Code gives a tool call, so pass less in wait_seconds if your client gives less; a request with a progressToken is sent progress about every 30 s meanwhile. Without a task_id it waits for the newest task you delegated that has not finished, and names it.",
             "inputSchema": { "type": "object", "properties": {
                 "task_id": { "type": "string", "description": "The task_id gruntas_delegate returned. Without it, the newest task you delegated that has not finished." },
                 "wait_seconds": { "type": "integer", "minimum": 0, "maximum": 1500, "description": "How long to wait for it, at most (default 540, the most 1500: under the 1800 s Claude Code gives a tool call). Pass less if your client gives a tool call less time. 0 only asks where it is." }
