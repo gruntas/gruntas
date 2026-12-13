@@ -316,9 +316,9 @@ impl Announcement {
     /// The copy a shared machine seals to its teammates (the clusters
     /// spec, R-CLU-10, R-CLU-18): what placement needs and no more — its
     /// shareable instances alone, its repositories' origins without their
-    /// directories, its capacity, whether it accepts, and its offer with the
-    /// people list's time and no spend. None for a machine that offers
-    /// teammates nothing.
+    /// directories, its capacity, whether it accepts or is asleep (FL10),
+    /// and its offer with the people list's time and no spend. None for a
+    /// machine that offers teammates nothing.
     pub fn for_teammates(&self, people_list_at: u64) -> Option<Announcement> {
         let t = self.teammates.as_ref()?;
         let offer = Teammates { owner: t.owner.clone(), clusters: t.clusters.clone(), shareable: t.shareable.clone(), slots: t.slots, spend: Vec::new(), people_list_at };
@@ -341,7 +341,7 @@ impl Announcement {
             capabilities: Vec::new(),
             teammates: Some(offer),
             auto_upgrade: None,
-            ..Default::default()
+            asleep: self.asleep,
         })
     }
 

@@ -740,6 +740,9 @@ pub fn teammate_ruled_out(c: &Candidate, ask: &Ask<'_>, team: &Team, named: bool
     if !c.online {
         return Some(format!("{name} is offline — it takes tasks again once {owner} starts it"));
     }
+    if a.asleep {
+        return Some(format!("{name} is asleep"));
+    }
     let (Some(cap), Some(offer)) = (&a.capacity, &a.teammates) else {
         return Some(format!("{name} runs a gruntas older than clusters — {owner} can update it: gruntas upgrade"));
     };
@@ -1747,10 +1750,10 @@ impl Placer {
                 picks.retain(|p| *p != Pick::Here);
             }
             // Waited its most: today's rule, here first, saying why.
-            if !holding && waits && let Some(w) = &waited {
-                if picks.contains(&Pick::Here) {
-                    picks = vec![Pick::Here];
-                }
+            if !holding && waits && let Some(w) = &waited
+                && picks.contains(&Pick::Here)
+            {
+                picks = vec![Pick::Here];
                 why = lines::waited(t.max_wait, w);
             }
             if picks.is_empty() {
@@ -1865,6 +1868,9 @@ impl Placer {
                         if !waits {
                             return Err(if loss == "asleep" { Failure::Asleep { machine: name } } else { Failure::Offline { machine: name } });
                         }
+                        // Run again: the lost child is stopped, so a result
+                        // it still logs never lands.
+                        let _ = f.stop(&session_id);
                         excluded.push(to.device.clone());
                         task.set(State::Waiting(format!("{name} was lost ({loss}); running it again elsewhere")));
                         lost = Some((name, loss));
@@ -1928,8 +1934,8 @@ impl Placer {
 
     /// Follows the started child `child` on `machine` to its end (FL11):
     /// its outcome; or, its machine lost (asleep, or gone) with no result,
-    /// how, the child stopped so a result it still logs never lands, and
-    /// the loss counted toward a cooldown; or its failure, the code's.
+    /// how, the loss counted toward a cooldown; or its failure, the
+    /// code's.
     fn outcome(&self, task: &Task, spec: &TaskSpec, job: &super::handoff::Bundle, machine: &str, device: &str, child: &str) -> Result<Result<Outcome, &'static str>, Failure> {
         let loss = match self.follow(task, spec, job, machine, device, child) {
             Ok(o) => {
@@ -1944,7 +1950,6 @@ impl Placer {
             }
         };
         self.lost_on(device);
-        let _ = self.fleet.stop(child);
         Ok(Err(loss))
     }
 
@@ -3390,7 +3395,7 @@ mod tests {
         let h = p.start(spec(), Here::Caller);
         let got = p.wait(&h, Duration::from_secs(5)).unwrap_err();
         assert_eq!(got, Failure::Failed { machine: "c".into(), reason: "c was lost (gone) after b was lost (gone), so it is not run a third time".into() });
-        assert_eq!(f.stopped.lock().unwrap().as_slice(), [CHILD, SECOND]);
+        assert_eq!(f.stopped.lock().unwrap().as_slice(), [CHILD], "the first, once the rerun started; the second is left as a pinned one is");
         // b lost once more: two in a row, and it is passed by.
         let h = p.start(TaskSpec { host: Some(HostPin::Machine("b".into())), ..spec() }, Here::Caller);
         assert_eq!(p.wait(&h, Duration::from_secs(5)).unwrap_err(), Failure::Offline { machine: "b".into() });
