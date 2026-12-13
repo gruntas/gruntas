@@ -191,6 +191,7 @@ impl Fleet for Registry {
             assistant_record: 0,
             teammates: None,
             auto_upgrade: None,
+            ..Default::default()
         };
         super::placement::Candidate { announcement, online: true, here: true, placed_recently: 0, teammate: None }
     }
@@ -376,6 +377,13 @@ impl Fleet for Registry {
         let presences = self.announcer.api.list_presences().ok()?;
         let p = presences.into_iter().find(|p| p.device.eq_ignore_ascii_case(device))?;
         crate::http::rfc3339_ms(&p.updated_at)
+    }
+
+    fn asleep(&self, device: &str) -> bool {
+        let a = &self.announcer;
+        let Ok(presences) = a.api.list_presences() else { return false };
+        let Some(p) = presences.into_iter().find(|p| p.device.eq_ignore_ascii_case(device)) else { return false };
+        DeviceId::parse(&p.device).and_then(|from| presence::open(&p.sealed, &from, &a.keys, &a.chain).ok()).is_some_and(|a| a.asleep)
     }
 
     fn read_result(&self, child: &str, transport: &str, key: &str) -> Result<Bundle, String> {

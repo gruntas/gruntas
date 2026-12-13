@@ -118,6 +118,7 @@ fn record(me: &DeviceId) -> Announcement {
         assistant_record: 0,
         teammates: None,
         auto_upgrade: None,
+        ..Default::default()
     }
 }
 
@@ -335,6 +336,38 @@ fn r_aup_17_auto_upgrade_is_optional_lenient_and_skipped_when_empty() {
     // A longer reason than this build trims to, a newer peer's, still opens.
     json["autoUpgrade"] = serde_json::json!({"state": "paused", "reason": "x".repeat(presence::MAX_UPGRADE_REASON + 1)});
     assert_eq!(opened(&json).auto_upgrade.and_then(|u| u.reason).map(|r| r.len()), Some(presence::MAX_UPGRADE_REASON + 1));
+}
+
+/// FL10: a machine about to sleep says `asleep`, absent when awake; a record
+/// without it (an older machine's) opens awake; and a reader that knows
+/// nothing of it (an older one, whose record ignores fields it does not
+/// know) opens the new record.
+#[test]
+fn fl10_asleep_is_optional_and_an_older_reader_opens_it() {
+    let w = world();
+    let me = w.laptop.id();
+    let opened = |json: &serde_json::Value| {
+        let sealed = e2e::seal_to_person(&keys(1), 1, Label::Presence, &me.0, &serde_json::to_vec(json).unwrap()).unwrap();
+        presence::open(&sealed, &me, &keys(1), &chain(&w)).unwrap()
+    };
+    let awake = serde_json::to_value(record(&me)).unwrap();
+    assert_eq!(awake.get("asleep"), None, "skipped when awake");
+    assert!(!opened(&awake).asleep);
+    let wire = serde_json::to_value(Announcement { asleep: true, ..record(&me) }).unwrap();
+    assert_eq!(wire["asleep"], true);
+    assert!(opened(&wire).asleep);
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Older {
+        device: String,
+        accepting: bool,
+    }
+    let older: Older = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!((older.device, older.accepting), (me.to_string(), record(&me).accepting));
+    // This build, as the older reader of a newer field, opens it alike.
+    let mut newer = wire;
+    newer["somethingNewer"] = serde_json::json!({"x": 1});
+    assert!(opened(&newer).asleep);
 }
 
 /// Slice 02 (R-ALLOC-1, D7): SSH and HTTPS forms of one repository's

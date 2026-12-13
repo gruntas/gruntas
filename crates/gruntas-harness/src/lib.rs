@@ -74,6 +74,8 @@ pub mod ask;
 pub mod assistant;
 #[cfg(unix)]
 pub mod attended;
+#[cfg(unix)]
+pub mod awake;
 pub mod bridge;
 pub mod budget;
 pub mod builds;
