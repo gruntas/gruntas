@@ -874,4 +874,22 @@ mod tests {
         assert!(dir.join(".gruntas.confirmed").exists(), "the kept copy stays for the next rollback");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// R-AUP-16: confirmed plugins a rollback could not put back are no
+    /// longer recorded as the live ones; a bundle a later swap recorded is
+    /// left alone.
+    #[test]
+    fn r_aup_16_plugins_not_put_back_are_not_live() {
+        let dir = scratch("not-live");
+        let bundle = |path: &str| Kept { name: place::PLUGINS.into(), path: path.into(), sha256: "a".repeat(64), ..Kept::default() };
+        let (ours, later) = (bundle(".gruntas-plugins.staged-1"), bundle(".gruntas-plugins.staged-2"));
+        let live = |k: &Kept| state::modify(&dir, |s| (place::set_live_plugins(s, Some(("2099.1.1", k))), true)).unwrap();
+        live(&ours);
+        not_live(&dir, &ours);
+        assert!(place::live_plugins(&state::read(&dir).unwrap()).is_none());
+        live(&later);
+        not_live(&dir, &ours);
+        assert_eq!(place::live_plugins(&state::read(&dir).unwrap()).map(|(_, k)| k.path), Some(later.path));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
