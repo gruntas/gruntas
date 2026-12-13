@@ -13,6 +13,15 @@
 //! generation before it wrapped under it (`WorkspaceKey::link`), so the
 //! newest opens every older one.
 //!
+//! **The workspace key rotates** when a person is removed from the list
+//! (WSROT): the list marks it due (`PeopleList::workspace_key_due`) and
+//! takes no share until the next admin's device online makes generation
+//! g + 1, wraps it to everyone left, and signs its entry, whose link
+//! carries g. Every share after the removal is under g + 1, which the
+//! removed person never holds; what was shared before stays under the
+//! generations they held, whose project keys rotate on the removal
+//! (`SharedProject::rotate_after`).
+//!
 //! **A project's keys** are made when it is shared: a project key, which
 //! seals its records (its Project record, lists, status lines and the
 //! ledger's activity part), and a project id key, which names them in the
@@ -177,19 +186,22 @@ impl WorkspaceKey {
     }
 }
 
-/// Every generation of the workspace key the list names, from `newest`
+/// Every generation of the workspace key the list names from `newest`
 /// down by its links, each held to the id the list names: oldest first.
-/// Refused when `newest` is not the list's current generation by id, or a
+/// `newest` is the current generation, or an older one while a newer one
+/// is not wrapped to this device yet (WSROT): the ring then ends there,
+/// and whoever wraps under the current one checks that it is.
+/// Refused when the list names no such generation with `newest`'s id, or a
 /// link does not open to the id its generation has.
 pub fn ring(list: &PeopleList, newest: WorkspaceKey) -> Result<Vec<WorkspaceKey>, Error> {
     let ws = list.workspace();
     let entries = list.workspace_keys();
-    let top = entries.last().ok_or_else(|| err("the people list has no workspace key yet"))?;
-    if top.generation != newest.generation || top.id != newest.id(ws) {
+    let top = entries.iter().position(|e| e.generation == newest.generation).ok_or_else(|| err("the people list names no such workspace key generation"))?;
+    if entries[top].id != newest.id(ws) {
         return Err(err("the workspace key is not the one the people list names"));
     }
     let mut out = vec![newest];
-    for e in entries.iter().rev() {
+    for e in entries[..=top].iter().rev() {
         let held = out.last().expect("one at least");
         if e.generation == 1 {
             break;

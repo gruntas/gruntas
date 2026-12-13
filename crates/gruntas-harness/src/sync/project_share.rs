@@ -87,6 +87,7 @@ pub fn already_shared_line(alias: &str) -> String {
 /// verified people list, the people's verified device lists (held to the
 /// roots the list names), and the workspace key's generations this device
 /// holds, oldest first — none until an admin's device wraps one to it.
+#[derive(Clone)]
 pub struct Workspace {
     pub list: PeopleList,
     pub chains: Vec<Chain>,
@@ -149,9 +150,7 @@ pub fn chains(me: &Me, list: &PeopleList) -> Vec<Chain> {
     out
 }
 
-/// The workspace key's generations wrapped to this device, held to the
-/// list: the current generation's wrap from a machine of an admin on it,
-/// then down its links. Empty when none is wrapped to this device yet.
+/// The machine `from` of an admin on the list.
 fn admin_machine<'a>(list: &PeopleList, chains: &'a [Chain], from: &DeviceId) -> Option<&'a gruntas_client::device_chain::Device> {
     chains.iter().filter(|c| list.is_admin(&c.root())).flat_map(|c| c.devices()).find(|d| d.id() == *from && d.kind == DeviceKind::Device)
 }
@@ -181,20 +180,43 @@ fn rotations(me: &Me, device_key: &DeviceKey, list: &PeopleList, chains: &[Chain
     out
 }
 
+/// The newest generation any wrap opens to, by what it opens to and never
+/// by the registry's label; an older one only while the current is not
+/// wrapped to this device yet (WSROT: a member an admin's machine could
+/// not reach when it made it), so what was shared under the older ones
+/// still reads.
 fn ring(me: &Me, device_key: &DeviceKey, list: &PeopleList, chains: &[Chain]) -> Result<Vec<WorkspaceKey>, Refused> {
-    let Some(top) = list.workspace_key() else { return Ok(Vec::new()) };
-    let wraps = me.api.workspace_keys(list.workspace()).map_err(api)?;
-    for w in wraps.iter().filter(|w| w.generation == top.generation) {
+    if list.workspace_key().is_none() {
+        return Ok(Vec::new());
+    }
+    let mut best: Vec<WorkspaceKey> = Vec::new();
+    for w in me.api.workspace_keys(list.workspace()).map_err(api)? {
         let Some(from) = DeviceId::parse(&w.from) else { continue };
         let Some(sender) = admin_machine(list, chains, &from) else { continue };
         // A wrap that doesn't open, or opens to a ring the list refuses, is
-        // passed over for the next: the registry can withhold a key, never
-        // break the read.
-        if let Ok(ring) = workspace_key::open_from_admin(&w.sealed, list, &from, &sender.signing, device_key).and_then(|k| workspace_key::ring(list, k)) {
-            return Ok(ring);
+        // passed over: the registry can withhold a key, never break the
+        // read.
+        if let Ok(ring) = workspace_key::open_from_admin(&w.sealed, list, &from, &sender.signing, device_key).and_then(|k| workspace_key::ring(list, k))
+            && ring.len() > best.len()
+        {
+            best = ring;
+            // Generations run from 1 without a gap: nothing beats the current.
+            if list.workspace_key().is_some_and(|k| k.generation as usize == best.len()) {
+                break;
+            }
         }
     }
-    Ok(Vec::new())
+    Ok(best)
+}
+
+/// Why this machine can't wrap or share under the workspace key's current
+/// generation: it holds none, or only older ones.
+fn no_key(w: &Workspace) -> Refused {
+    if w.ring.is_empty() {
+        refused("no_workspace_key", "this machine holds no workspace key yet — an admin's machine that does wraps it to you when it next runs gruntas")
+    } else {
+        refused("no_workspace_key", "this machine holds an older generation of the workspace key than the people list names — an admin's machine that holds the newest wraps it to you when it next runs gruntas")
+    }
 }
 
 /// `ws` as this device reads it: its pinned list, the people's device
@@ -210,6 +232,12 @@ pub fn read(me: &Me, device_key: &DeviceKey, ws: &str) -> Result<Workspace, Refu
 impl Workspace {
     pub fn ws(&self) -> &str {
         self.list.workspace()
+    }
+
+    /// The workspace key's current generation, when this device holds it:
+    /// what shares are wrapped under, and what is wrapped to newcomers.
+    pub fn current_key(&self) -> Option<&WorkspaceKey> {
+        self.ring.last().filter(|k| self.list.workspace_key().is_some_and(|e| e.generation == k.generation()))
     }
 
     /// `origin`'s blinded tag, when this device holds the workspace key.
@@ -293,14 +321,22 @@ fn wrapped(home: &Path) -> Vec<String> {
 /// device list can't be read, or whose wrap the registry refuses, is left
 /// to the next time. How many were wrapped to; the first refusal, if any.
 pub fn wrap_missing(me: &Me, w: &Workspace) -> (usize, Option<Refused>) {
-    let Some(key) = w.ring.last() else { return (0, None) };
+    match w.current_key() {
+        Some(key) => wrap_to_people(me, w, key, w.list.people()),
+        None => (0, None),
+    }
+}
+
+/// `key` wrapped from this admin's device to each of `people` it has not
+/// wrapped it to at their device list as it stands (`wrap_missing`).
+fn wrap_to_people(me: &Me, w: &Workspace, key: &WorkspaceKey, people: &[Person]) -> (usize, Option<Refused>) {
     if !w.list.is_admin(&me.chain.root()) {
         return (0, None);
     }
     let mut done = wrapped(me.home);
     let before = done.len();
     let mut first = None;
-    for p in w.list.people() {
+    for p in people {
         let Some(chain) = w.chains.iter().find(|c| c.root() == p.root) else { continue };
         let mark = format!("{}:{}:{}:{}", w.ws(), e2e::hex(&key.id(w.ws())), e2e::hex(&p.root), chain.head().seq);
         if done.contains(&mark) {
@@ -339,14 +375,26 @@ fn keyed(me: &Me, device_key: &DeviceKey, ws: &str, now: u64) -> Result<Workspac
     if w.list.workspace_key().is_none() {
         let key = WorkspaceKey::generate(1);
         let entry = KeyEntry { generation: 1, id: key.id(ws), link: Vec::new() };
-        w.ring = vec![key];
-        if let (_, Some(e)) = wrap_missing(me, &w) {
+        if let (_, Some(e)) = wrap_to_people(me, &w, &key, w.list.people()) {
             return Err(e);
         }
+        w.ring = vec![key];
         w.list = people::append(me, &w.list, Change::WorkspaceKey(entry), now)?;
     }
-    if w.ring.is_empty() {
-        return Err(refused("no_workspace_key", "this machine holds no workspace key yet — an admin's machine that does wraps it to you when it next runs gruntas"));
+    // A person removed since the current generation may hold it: the next
+    // one first (WSROT). Lost to another admin's at once: theirs, read
+    // again.
+    if w.list.workspace_key_due() {
+        w = match rotate_workspace_key(me, device_key, &w, now) {
+            Ok(w) => w,
+            Err(e) => match read(me, device_key, ws) {
+                Ok(again) if !again.list.workspace_key_due() => again,
+                _ => return Err(e),
+            },
+        };
+    }
+    if w.current_key().is_none() {
+        return Err(no_key(&w));
     }
     // Everyone must hold the key to read the share: a refusal here is said.
     if let (_, Some(e)) = wrap_missing(me, &w) {
@@ -427,7 +475,7 @@ pub fn share(me: &Me, device_key: &DeviceKey, ws: &str, workspace_name: &str, t:
     }
     free_allows(me, ws, workspace_name)?;
     let w = keyed(me, device_key, ws, now)?;
-    let newest = w.ring.last().expect("keyed");
+    let newest = w.current_key().expect("keyed");
     let keys = ProjectKeys::generate();
     let project = keys.project_id(&t.origin);
     let tags = std::iter::once(&t.origin).chain(&t.also).map(|o| w.tag(o).ok_or_else(|| refused("no_workspace_key", "the workspace key's first generation is not held here"))).collect::<Result<Vec<_>, _>>()?;
@@ -1115,9 +1163,55 @@ fn sign_leaves(me: &Me, device_key: &DeviceKey, w: Workspace, now: u64) -> Works
     Workspace { list, ..w }
 }
 
-/// Held while this machine makes or wraps a project's key, so its daemon
-/// and a command never make two keys at one seq.
+/// Held while this machine makes or wraps a project's key, or makes the
+/// workspace key's next generation, so its daemon and a command never make
+/// two keys at one seq.
 const KEYS_LOCK: &str = "projects/keys.lock";
+
+/// `KEYS_LOCK`, held until the file is dropped; None when it can't be.
+fn keys_lock(me: &Me) -> Option<std::fs::File> {
+    let lock = std::fs::create_dir_all(me.home.join("projects")).and_then(|()| std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(me.home.join(KEYS_LOCK))).ok()?;
+    lock.lock().ok()?;
+    Some(lock)
+}
+
+/// On an admin's device, once a person was removed from the list since the
+/// workspace key's current generation (`PeopleList::workspace_key_due`),
+/// the next one (WSROT): made, its entry's link carrying the current one,
+/// wrapped to everyone left (to this person's own machines without fail,
+/// so the list never names a key no wrap was made to; anyone else
+/// unreachable is wrapped by `wrap_missing` the next time), then signed
+/// onto the list.
+/// From then on every share is under it, which the removed person never
+/// holds. Two admins at once both sign at one seq: the list's chaining
+/// takes one, the other's append is refused, and the key it wrapped is one
+/// the list names for no one, which every reader passes over. The
+/// workspace as it stands after; unchanged when nothing is due.
+pub fn rotate_workspace_key(me: &Me, device_key: &DeviceKey, w: &Workspace, now: u64) -> Result<Workspace, Refused> {
+    let mine = me.chain.root();
+    if !w.list.workspace_key_due() || !w.list.is_admin(&mine) {
+        return Ok(w.clone());
+    }
+    let _lock = keys_lock(me).ok_or_else(|| refused("keys_locked", format!("this machine's key lock ({}) can't be taken", me.home.join(KEYS_LOCK).display())))?;
+    // Read under the lock: another process here may have made it since.
+    let w = read(me, device_key, w.ws())?;
+    if !w.list.workspace_key_due() {
+        return Ok(w);
+    }
+    let ws = w.ws().to_owned();
+    let current = w.current_key().ok_or_else(|| no_key(&w))?;
+    let next = WorkspaceKey::generate(current.generation() + 1);
+    let entry = KeyEntry { generation: next.generation(), id: next.id(&ws), link: next.link(current, &ws) };
+    let (me_first, others): (Vec<Person>, Vec<Person>) = w.list.people().iter().cloned().partition(|p| p.root == mine);
+    if let (_, Some(e)) = wrap_to_people(me, &w, &next, &me_first) {
+        return Err(e);
+    }
+    let _ = wrap_to_people(me, &w, &next, &others);
+    let list = people::append(me, &w.list, Change::WorkspaceKey(entry), now)?;
+    let mut ring = w.ring;
+    ring.push(next);
+    Ok(Workspace { list, ring, ..w })
+}
 
 /// `p`'s key, sealing now, wrapped to each person of `to` it is not wrapped
 /// to yet by this machine (`done`, marks `workspace:project:key id:root:device list seq`),
@@ -1163,10 +1257,7 @@ pub fn rotate_and_wrap(me: &Me, w: &Workspace) -> (usize, Option<Refused>) {
     if !w.list.is_admin(&mine) {
         return (0, None);
     }
-    let Ok(lock) = std::fs::create_dir_all(me.home.join("projects")).and_then(|()| std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(me.home.join(KEYS_LOCK))) else { return (0, None) };
-    if lock.lock().is_err() {
-        return (0, None);
-    }
+    let Some(_lock) = keys_lock(me) else { return (0, None) };
     let ws = w.ws().to_owned();
     // Read under the lock: another process here may have made a key since.
     let (mut made, mut done) = (marks(me.home, ROTATED), marks(me.home, KEY_WRAPS));
@@ -1237,14 +1328,21 @@ fn wrap_own(me: &Me, w: &Workspace, projects: &[Project]) {
 
 /// What an admin's device does each time it reads the workspace (R-PRJ-25:
 /// "on the next admin device online"): signs the removals readers filed,
-/// makes each project's key again where a reader was taken away, and
-/// wraps keys to whoever lacks them. A member's device does nothing. The
-/// workspace as it stands after.
+/// makes the workspace key's next generation once a person was removed
+/// from the list (WSROT), makes each project's key again where a reader
+/// was taken away, and wraps keys to whoever lacks them. A member's device
+/// does nothing. The workspace as it stands after.
 pub fn keep(me: &Me, device_key: &DeviceKey, w: Workspace, now: u64) -> Workspace {
     if !w.list.is_admin(&me.chain.root()) {
         return w;
     }
     let w = sign_leaves(me, device_key, w, now);
+    let w = match rotate_workspace_key(me, device_key, &w, now) {
+        Ok(rotated) => rotated,
+        // Lost to another admin's, or refused: read again for theirs, or
+        // tried again the next time.
+        Err(_) => read(me, device_key, w.ws()).unwrap_or(w),
+    };
     let _ = wrap_missing(me, &w);
     if rotate_and_wrap(me, &w).0 == 0 {
         return w;

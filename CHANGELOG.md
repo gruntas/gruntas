@@ -19,6 +19,18 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.17] - 2026-12-12
+
+**Every repo you work in is a project.** gruntas finds it on its own, however
+you cloned it: ssh aliases, `insteadOf`, renames, forks, worktrees and repos
+with no remote included. `gruntas projects` and `gruntas project` show each
+project whole, across all your machines: its agents, lists, decisions and a
+week of activity. Several repos can be one project, a project can attach a
+cluster for its work, and `gruntas project share` shares one with your
+workspace, open or (on Business) restricted to a cluster. Inside a repo,
+`gruntas status` and `gruntas lists` now show that repo's project; `--all`
+shows every one (see Breaking change).
+
 ### Added
 
 - **Your machines keep themselves current.** A machine that gruntas's
@@ -171,6 +183,12 @@ breaking changes may affect it without notice.
 
 ### Changed
 
+- **Removing someone from your workspace locks them out of every project
+  shared after they left.** The next admin machine online makes the
+  workspace's key anew for the people still on the list, and every project
+  shared from then on is sealed under the new key, which the removed
+  person never had. An admin's machine that shares before then makes the
+  new key first.
 - **`gruntas status` shows a session outside any git repo under
   `not a repo`**, in place of `(no project)`, and a permission prompt held
   for your phone from such a session is filed there instead of under
