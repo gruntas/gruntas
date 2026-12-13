@@ -44,7 +44,11 @@ const NO_PROJECT: &str = gruntas_client::project::NOT_A_REPO;
 /// health, and the board with when it was received.
 pub(crate) struct Machine {
     pub(crate) device: String,
+    /// Its shown name (the machine names spec, R-NAME-4): the one the
+    /// person chose, else its Tailscale default, else its chain name.
     pub(crate) name: String,
+    /// The handle it is typed as; none when nothing of its name makes one.
+    pub(crate) handle: Option<String>,
     pub(crate) health: Health,
     pub(crate) board: Board,
     pub(crate) received_at: jiff::Timestamp,
@@ -88,8 +92,9 @@ pub(crate) fn read_ledger(ctx: &Ctx, k: &Keys, api: Client) -> Result<(Client, S
     let mut unopened = Vec::new();
     let cache = super::chain::home(ctx).ok().map(|h| h.join(status_store::CACHE_FILE));
     let reading = status_store::read(&status_store::Reader { api: &api, keys: &k.user, chain: &k.chain, cache: cache.as_deref() })?;
+    let named = super::synced::named(ctx, k, &api);
     for r in reading.machines {
-        let name = name_of(k, &r.device);
+        let (name, handle) = named.view(&r.device).map_or_else(|| (name_of(k, &r.device), None), |v| (printable(&v.name), v.handle.clone()));
         let health = match &r.live {
             Some(l) => if l.fresh { Health::Serving } else { Health::Unknown },
             None => if r.online { Health::Serving } else { Health::Unknown },
@@ -97,21 +102,37 @@ pub(crate) fn read_ledger(ctx: &Ctx, k: &Keys, api: Client) -> Result<(Client, S
         match r.board {
             Ok(board) => {
                 let changes = r.changes.map(Ok).or_else(|| reading.capable.contains(&r.device.to_ascii_lowercase()).then(|| Err(NONE_YET.to_string())));
-                machines.push(Machine { health, device: r.device, name, board, received_at: r.received_at, live: r.live, needs_update: r.needs_update, reports: r.reports, changes });
+                machines.push(Machine { health, device: r.device, name, handle, board, received_at: r.received_at, live: r.live, needs_update: r.needs_update, reports: r.reports, changes });
             }
-            Err(e) => unopened.push((r.device, name, e)),
+            Err(e) => unopened.push((r.device, labelled(&name, handle.as_deref()), e)),
         }
     }
     machines.sort_by(|a, b| a.name.cmp(&b.name).then(a.device.cmp(&b.device)));
     Ok((api, (machines, unopened, reading.notes), reading.ledger))
 }
 
+impl Machine {
+    /// Its shown name with its handle beside it (R-NAME-4).
+    pub(crate) fn shown(&self) -> String {
+        labelled(&self.name, self.handle.as_deref())
+    }
+}
+
+/// `name (handle)`, as `machine_names::label` says a machine; the name
+/// alone when it is its own handle, or has none.
+pub(crate) fn labelled(name: &str, handle: Option<&str>) -> String {
+    match handle {
+        Some(h) if h != name => format!("{name} ({h})"),
+        _ => name.to_string(),
+    }
+}
+
 /// What a person reads beside the tree: each machine still read through
 /// its board that needs updating, what each machine's head caught, and
 /// the notes on the read.
 pub(crate) fn said(machines: &[Machine], notes: &[String]) -> Vec<String> {
-    let mut lines: Vec<String> = machines.iter().filter(|m| m.needs_update).map(|m| format!("{} needs updating to show here live", printable(&m.name))).collect();
-    lines.extend(machines.iter().flat_map(|m| m.reports.iter().map(move |r| format!("{}: {}", printable(&m.name), printable(r)))));
+    let mut lines: Vec<String> = machines.iter().filter(|m| m.needs_update).map(|m| format!("{} needs updating to show here live", printable(&m.shown()))).collect();
+    lines.extend(machines.iter().flat_map(|m| m.reports.iter().map(move |r| format!("{}: {}", printable(&m.shown()), printable(r)))));
     lines.extend(notes.iter().map(|n| printable(n)));
     lines
 }
@@ -285,7 +306,7 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     for p in &tree {
         let _ = writeln!(out, "{}", project_heading(p["project"].as_str().unwrap_or_default()));
         for m in p["machines"].as_array().into_iter().flatten() {
-            let _ = writeln!(out, "  {}  {}{}", printable(m["name"].as_str().unwrap_or_default()), m["health"].as_str().unwrap_or_default(), last_known_words(m));
+            let _ = writeln!(out, "  {}  {}{}", printable(&labelled(m["name"].as_str().unwrap_or_default(), m["handle"].as_str())), m["health"].as_str().unwrap_or_default(), last_known_words(m));
             for s in m["sessions"].as_array().into_iter().flatten() {
                 print_session(out, s, 2);
             }
@@ -380,7 +401,7 @@ pub(crate) fn tree(machines: &[Machine], only: Option<&[String]>, now: jiff::Tim
                         v
                     };
                     let sessions: Vec<Value> = roots(&shown).into_iter().map(|t| with_children(t, &shown, &row)).collect();
-                    json!({"device": m.device, "name": m.name, "health": m.health, "publishedAt": m.board.published_at, "live": m.live.is_some(), "lastKnownSeconds": last_known(m, now).map(|d| d.as_secs()), "needsUpdate": m.needs_update, "sessions": sessions})
+                    json!({"device": m.device, "name": m.name, "handle": m.handle, "health": m.health, "publishedAt": m.board.published_at, "live": m.live.is_some(), "lastKnownSeconds": last_known(m, now).map(|d| d.as_secs()), "needsUpdate": m.needs_update, "sessions": sessions})
                 })
                 .collect();
             json!({"project": p, "machines": ms})
@@ -519,11 +540,11 @@ pub fn ask_holder(session: &str, command: impl FnOnce(String) -> HostCommand) ->
         let (_, (machines, _, _)) = read(ctx, &k, "the god agent")?;
         let (m, s, device) = holder(&machines, session, "no session")?;
         if m.health != Health::Serving {
-            return Err(fail("machine_unknown", format!("{} is UNKNOWN: its presence lapsed, so it was not asked — start the server there: gruntas server install", m.name)));
+            return Err(fail("machine_unknown", format!("{} is UNKNOWN: its presence lapsed, so it was not asked — start the server there: gruntas server install", m.shown())));
         }
         let a = super::synced::announcer(ctx, false)?;
-        let answer = god::ask(&a, &device, &m.name, &command(s.clone()), god::ASK_WAIT).map_err(|(code, why)| fail(&code, why))?;
-        Ok((m.name.clone(), answer))
+        let answer = god::ask(&a, &device, &m.shown(), &command(s.clone()), god::ASK_WAIT).map_err(|(code, why)| fail(&code, why))?;
+        Ok((m.shown(), answer))
     })
 }
 
@@ -533,17 +554,25 @@ pub(super) fn ping(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         return Err(fail("bad_args", "`gruntas ping` takes one machine or session, e.g. gruntas ping laptop — gruntas machines and gruntas status list them"));
     };
     let k = keys(ctx)?;
-    // A machine by its name or id, else a session on the boards.
-    let (api, device, session) = match find_device(&k.chain, target) {
-        Ok(Some(d)) => (signed(ctx, &k, "gruntas ping")?, d.id(), None),
+    // A machine by what it answers to (D8) or its id, else a session on
+    // the boards.
+    let api = signed(ctx, &k, "gruntas ping")?;
+    let named = super::synced::named(ctx, &k, &api);
+    let (api, device, session) = match find_device(&k.chain, &named, target) {
+        Ok(Some(d)) => (api, d.id(), None),
         Ok(None) => {
             let (api, (machines, _, _)) = read(ctx, &k, "gruntas ping")?;
-            let (_, s, d) = holder(&machines, target, "no machine or session")?;
+            // Neither a machine nor a session: D8's refusal, listing what
+            // the machines answer to.
+            let (_, s, d) = holder(&machines, target, "no machine or session").map_err(|e| match named.resolve(target) {
+                Err(d8) if e.code() == "no_agent" => fail("no_agent", format!("{} It names no session either.", printable(&d8.to_string()))),
+                _ => e,
+            })?;
             (api, d, Some(s.clone()))
         }
         Err(e) => return Err(e),
     };
-    let name = name_of(&k, &device.to_string());
+    let name = named.shown(&device.to_string()).map_or_else(|| name_of(&k, &device.to_string()), |n| printable(&n));
     // D4: a machine whose presence lapsed is UNKNOWN, said without waiting.
     let presences = match api.list_presences() {
         Ok(p) => p,
@@ -695,7 +724,7 @@ pub(crate) fn changes_every(since: impl Fn(&str) -> String + Sync) -> Result<Cha
         |m| {
             Some(match m.changes.clone()? {
                 Ok(log) => Ok(HostAnswer::Changes(gruntas_harness::sync::god::changes::after(log, &since(&m.device)))),
-                Err(why) => Err(("machine_unknown".to_string(), format!("{}: {why}", m.name))),
+                Err(why) => Err(("machine_unknown".to_string(), format!("{}: {why}", m.shown()))),
             })
         },
         |device| HostCommand::Changes { since: since(device) },
@@ -729,15 +758,15 @@ fn ask_where(want: impl Fn(&str, bool) -> bool, here: impl Fn(&Machine) -> Optio
                     s.spawn(move || {
                         let answer = match gruntas_client::e2e::DeviceId::parse(&m.device) {
                             _ if let Some(answer) = here(m) => answer,
-                            _ if m.health != Health::Serving => unknown(format!("{} is UNKNOWN: its presence lapsed, so it was not asked", m.name)),
-                            None => unknown(format!("{}'s board names no device id", m.name)),
-                            Some(d) => god::ask(a, &d, &m.name, &command(&m.device), god::ASK_WAIT),
+                            _ if m.health != Health::Serving => unknown(format!("{} is UNKNOWN: its presence lapsed, so it was not asked", m.shown())),
+                            None => unknown(format!("{}'s board names no device id", m.shown())),
+                            Some(d) => god::ask(a, &d, &m.shown(), &command(&m.device), god::ASK_WAIT),
                         };
-                        (m.name.clone(), m.device.clone(), answer)
+                        (m.shown(), m.device.clone(), answer)
                     })
                 })
                 .collect();
-            threads.into_iter().zip(&machines).map(|(t, m)| t.join().unwrap_or_else(|_| (m.name.clone(), m.device.clone(), Err(("machine_unknown".into(), format!("asking {} failed here", m.name)))))).collect()
+            threads.into_iter().zip(&machines).map(|(t, m)| t.join().unwrap_or_else(|_| (m.shown(), m.device.clone(), Err(("machine_unknown".into(), format!("asking {} failed here", m.shown())))))).collect()
         });
         asked.extend(unopened.into_iter().map(|(d, n, e)| (n.clone(), d, unknown(format!("{n}'s status board does not open here: {e}")))));
         Ok((me, asked, machines))
@@ -805,7 +834,7 @@ mod tests {
         ];
         let board = Board { device: "aa".into(), published_at: "2026-11-24T12:00:00Z".into(), sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks, load_history: Vec::new() };
         let now: jiff::Timestamp = "2026-11-24T12:00:00Z".parse().unwrap();
-        let machines = [Machine { device: "aa".into(), name: "laptop".into(), health: Health::Serving, board, received_at: now, live: None, needs_update: false, reports: Vec::new(), changes: None }];
+        let machines = [Machine { device: "aa".into(), name: "laptop".into(), handle: Some("laptop".into()), health: Health::Serving, board, received_at: now, live: None, needs_update: false, reports: Vec::new(), changes: None }];
         let (tree, _) = tree(&machines, None, now);
         let sessions = tree[0]["machines"][0]["sessions"].as_array().unwrap();
         let rows: Vec<(&str, &Value)> = sessions.iter().map(|s| (s["id"].as_str().unwrap(), &s["continuedFrom"])).collect();

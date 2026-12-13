@@ -19,6 +19,22 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- **Your machines show by the name you chose, and answer to it
+  everywhere.** `gruntas machines`, `gruntas status`, `gruntas ping`, the
+  god agent's views, `gruntas_machines`, `gruntas_status`, `gruntas_lists`
+  and rings show each machine by its display name with its handle beside
+  it — `Elvinas' Arch (elvinas-arch)` — and `gruntas machines --json` adds
+  its aliases, its chain name and its Tailscale default. A machine with no
+  chosen name shows its Tailscale name, following a rename there, else the
+  name it joined with. Every place that takes a machine — a delegated
+  task's `host` and `--on`, `gruntas_ping`, `gruntas ping` and `gruntas
+  machines remove` — finds it by its handle, an alias, its chain name or its
+  Tailscale name, and a name two machines answer to is refused naming both
+  rather than guessed. A machine on an older gruntas is still reached by its
+  handle: the machine sending the task resolves it.
+
 ## [2026.12.19] - 2026-12-13
 
 **Your machines share the work better, and setup just works.** Builds in

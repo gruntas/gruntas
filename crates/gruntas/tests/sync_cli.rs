@@ -791,20 +791,24 @@ fn r_net_4_hosts_lists_your_machines_that_host_with_no_tailscale_tags() {
     let hosts = v["machines"].as_array().unwrap();
     assert_eq!(hosts.len(), 1, "A alone: {v}");
     let h = &hosts[0];
-    assert_eq!((h["name"].as_str(), h["hosting"].as_bool(), h["online"].as_bool(), h["direct"].as_bool(), h["thisMachine"].as_bool(), h["sessions"].as_u64()), (Some("a"), Some(true), Some(true), Some(true), Some(false), Some(1)), "{h}");
+    assert_eq!((h["name"].as_str(), h["hosting"].as_bool(), h["online"].as_bool(), h["direct"].as_bool(), h["thisMachine"].as_bool(), h["sessions"].as_u64()), (Some("a-box"), Some(true), Some(true), Some(true), Some(false), Some(1)), "{h}");
     assert_eq!(h["dnsName"], "a-box.tail1.ts.net");
+    // D7 (machine names, MN03): no chosen name, so it shows its Tailscale
+    // default, with its chain name beside it in --json.
+    assert_eq!((h["handle"].as_str(), h["chainName"].as_str(), h["tailscale"].as_str(), h["chosen"].as_bool()), (Some("a-box"), Some("a"), Some("a-box"), Some(false)), "{h}");
 
     let human = b.command(&["hosts", "--format", "human"]).output().unwrap();
     let human = String::from_utf8_lossy(&human.stdout);
     // A's daemon may have announced A by now: its lines follow, indented.
-    assert!(human.lines().next().is_some_and(|l| l.starts_with("a  online  ")), "{human}");
+    assert!(human.lines().next().is_some_and(|l| l.starts_with("a-box  online  ")), "{human}");
     assert!(human.lines().any(|l| l == "  hosting  reachable directly  1 session"), "{human}");
 
     b.env = b_plain;
     let out = b.command(&["hosts", "--json"]).output().unwrap();
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["tailscale"], false);
-    assert_eq!((v["machines"][0]["name"].as_str(), v["machines"][0]["direct"].as_bool()), (Some("a"), Some(false)), "{v}");
+    // Tailscale off here, A's node as `gruntas machines` kept it names it.
+    assert_eq!((v["machines"][0]["name"].as_str(), v["machines"][0]["direct"].as_bool()), (Some("a-box"), Some(false)), "{v}");
 }
 
 /// A tailscaled on a unix socket in `dir`, answering `status` for a node
@@ -1299,7 +1303,8 @@ fn r_host_4_an_offline_host_is_refused_and_nothing_is_sent() {
     let err = sync_new_refused(&w, &b, &["--host", "a", "--cwd", &a.repo.display().to_string(), "say hi"]);
     assert!(err.contains("a is offline (") && err.contains("): start gruntas there, or gruntas server install"), "{err}");
     let err = sync_new_refused(&w, &b, &["--host", "nobody", "--cwd", "/x", "say hi"]);
-    assert!(err.contains("no machine named 'nobody' — gruntas machines lists yours"), "{err}");
+    // D8 (machine names, MN03): refused listing what the machines answer to.
+    assert!(err.contains("No machine answers to") && err.contains("nobody") && err.contains("Name one of: a, b."), "{err}");
 }
 
 /// R-HOST-4: a directory A did not announce — its home, untrusted — is
