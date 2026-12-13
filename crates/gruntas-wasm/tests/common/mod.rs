@@ -48,6 +48,9 @@ pub trait Api: Sized {
     fn record_write(&mut self, user: &str, sealed: Option<&[u8]>, revision: u64, write: Value, seed: &[u8], now: i64) -> Result<Value, String>;
     fn permission_input_hash(&self, session: &str, tool: &str, input: Value) -> Result<String, String>;
     fn open_assistant(&mut self, user: &str, record: Option<(&[u8], u64)>, notebook: Option<(&[u8], u64)>) -> Result<Value, String>;
+    fn names_open(&mut self, user: &str, kept: Option<(&[u8], u64)>, record: Option<(&[u8], u64)>, tailscale: Value, now: i64) -> Result<Value, String>;
+    fn names_write(&mut self, user: &str, device: &str, change: Value, now: i64) -> Result<Value, String>;
+    fn names_retry(&mut self, user: &str, now: i64) -> Result<Value, String>;
     fn lock(&mut self);
 }
 
@@ -83,11 +86,19 @@ pub struct World {
 
 impl World {
     pub fn new() -> World {
-        let (host, second, kit) = (Dev::new("studio", Kind::Device), Dev::new("laptop", Kind::Device), Dev::new("kit", Kind::Recovery));
+        World::named("studio", "laptop", &[]).0
+    }
+
+    /// A world whose machines are named `host`, `second` and each of
+    /// `more`, which are returned.
+    pub fn named(host: &'static str, second: &'static str, more: &[&'static str]) -> (World, Vec<Dev>) {
+        let (host, second, kit) = (Dev::new(host, Kind::Device), Dev::new(second, Kind::Device), Dev::new("kit", Kind::Recovery));
+        let more: Vec<Dev> = more.iter().map(|n| Dev::new(n, Kind::Device)).collect();
         let (chain, first) = Chain::start(host.subject(), &host.signing, Some((kit.subject(), &kit.signing)), T).unwrap();
-        let (chain, added) = chain.batch(&first.newest, vec![Change::Add(second.subject())], host.id(), &host.signing, T).unwrap();
+        let adds = std::iter::once(&second).chain(&more).map(|d| Change::Add(d.subject())).collect();
+        let (chain, added) = chain.batch(&first.newest, adds, host.id(), &host.signing, T).unwrap();
         let entries = [first.entries, added.entries].concat();
-        World { host, second, kit, chain, entries, keys: UserKeys::new(added.newest, added.links).unwrap() }
+        (World { host, second, kit, chain, entries, keys: UserKeys::new(added.newest, added.links).unwrap() }, more)
     }
 
     /// Pairs `browser` (a fresh `Api`) as device B against this world's host:
@@ -884,4 +895,173 @@ pub fn opens_the_assistants_epoch_and_recommendations<A: Api>() {
     let stale = seal_record(&Notebook { epoch: 2, ..notebook.clone() }, USER, 7, &host, &w.host.signing, &w.keys, w.chain.generation()).unwrap();
     assert_eq!(b.open_assistant(USER, Some((&record, 4)), Some((&stale, 7))).unwrap()["recommendations"], json!([]));
     assert!(b.open_assistant("../x", None, None).is_err());
+}
+
+// ------------------------------------------------------- the machine names
+
+/// The shared vectors' machines, as one person's device list, and the
+/// vectors with their device ids put in place of the vectors' (`aaaa…` is
+/// the first machine, `bbbb…` the second, and so on) in the record and in
+/// each change; a device the vectors name that no machine is stays.
+fn names_world() -> (World, Vec<String>, Value) {
+    let mut v: Value = serde_json::from_str(include_str!("../../../gruntas-core/tests/fixtures/machine_names_vectors.json")).unwrap();
+    let chain_names: Vec<&'static str> = v["machines"].as_array().unwrap().iter().map(|m| &*m["chainName"].as_str().unwrap().to_string().leak()).collect();
+    let (w, more) = World::named(chain_names[0], chain_names[1], &chain_names[2..]);
+    let ids: Vec<String> = [w.host.id(), w.second.id()].into_iter().chain(more.iter().map(Dev::id)).map(|d| d.to_string()).collect();
+    let ours: Vec<(String, String)> = v["machines"].as_array().unwrap().iter().map(|m| m["device"].as_str().unwrap().to_string()).zip(ids.clone()).collect();
+    let id_of = |d: &str| ours.iter().find(|(theirs, _)| theirs == d).map_or(d.to_string(), |(_, id)| id.clone());
+    let record = v["record"]["machines"].as_object().unwrap().iter().map(|(d, e)| (id_of(d), e.clone())).collect::<serde_json::Map<_, _>>();
+    v["record"]["machines"] = Value::Object(record);
+    for case in v["changes"].as_array_mut().unwrap() {
+        case["device"] = json!(id_of(case["device"].as_str().unwrap()));
+    }
+    for m in v["machines"].as_array_mut().unwrap() {
+        m["device"] = json!(id_of(m["device"].as_str().unwrap()));
+    }
+    (w, ids, v)
+}
+
+fn names_writer(w: &World) -> gruntas_core::store::Writer<'_> {
+    gruntas_core::store::Writer { device: w.host.id(), signing: &w.host.signing, keys: &w.keys, current_generation: w.chain.generation() }
+}
+
+/// The names record a signed PUT carries, as the body says, at its revision.
+fn names_put(put: &Value) -> (Vec<u8>, u64, u64) {
+    let body: Value = serde_json::from_str(put["request"]["body"].as_str().unwrap()).unwrap();
+    (e2e::unhex(body["record"]["sealed"].as_str().unwrap()).unwrap(), body["record"]["revision"].as_u64().unwrap(), body["record"]["replaces"].as_u64().unwrap())
+}
+
+fn ms_of(rfc3339: &str) -> i64 {
+    rfc3339.parse::<jiff::Timestamp>().unwrap().as_millisecond()
+}
+
+/// MN05 (R-NAME-2, R-NAME-10): every change of the shared vectors, made by
+/// a browser on the vectors' record, refuses with the CLI's code and words,
+/// or says what the CLI says, its ring naming a browser; and the record it
+/// signs opens on a machine, verified, held to the pin of the one it
+/// replaces, with the names the CLI's change gives and the browser as who
+/// made it.
+pub fn mn05_a_browser_writes_and_refuses_as_the_shared_vectors_say<A: Api>() {
+    use gruntas_core::machine_names::{self as names, ChangedBy, Names};
+    use gruntas_core::store::{Pin, Reader};
+    let (mut w, ids, v) = names_world();
+    let record: Names = serde_json::from_value(v["record"].clone()).unwrap();
+    let sealed = names::seal(&record, USER, 1, None, &names_writer(&w)).unwrap();
+    let (mut b, _, me) = paired::<A>(&mut w);
+    let tailscale: serde_json::Map<String, Value> = v["machines"].as_array().unwrap().iter().filter_map(|m| Some((m["device"].as_str()?.to_string(), json!(format!("{}.tail8b1d70.ts.net", m["tailscale"].as_str()?))))).collect();
+    let now = ms_of(v["now"].as_str().unwrap());
+    let view = b.names_open(USER, None, Some((&sealed, 1)), Value::Object(tailscale), now).unwrap();
+    assert_eq!((view["revision"].as_u64(), &view["refused"]), (Some(1), &Value::Null), "{view}");
+    assert_eq!(view["machines"].as_array().unwrap().iter().map(|m| m["device"].as_str().unwrap()).collect::<Vec<_>>(), ids, "the device list's machines, the browser and the kit left out");
+    assert_eq!((&view["machines"][0]["name"], &view["machines"][0]["handle"], &view["machines"][0]["tailscale"]), (&json!("Elvinas' Arch"), &json!("elvinas-arch"), &json!("primevise-arch")));
+    let r = Reader { keys: &w.keys, chain: &w.chain };
+    let mut signed = 0;
+    for case in v["changes"].as_array().unwrap() {
+        let (device, expect) = (case["device"].as_str().unwrap(), &case["expect"]);
+        let out = b.names_write(USER, device, case["change"].clone(), now).unwrap();
+        if let Some(code) = expect["refused"].as_str() {
+            assert_eq!((out["outcome"].as_str(), out["code"].as_str(), &out["message"]), (Some("refused"), Some(code), &expect["message"]), "{case}");
+            continue;
+        }
+        signed += 1;
+        assert_eq!((out["outcome"].as_str(), &out["message"]), (Some("signed"), &expect["message"]), "{case}");
+        assert_eq!(out["ring"].as_str().unwrap(), expect["ring"].as_str().unwrap().replace("by you", "by a browser"), "{case}");
+        assert_eq!((out["request"]["method"].as_str(), out["request"]["target"].as_str()), (Some("PUT"), Some(format!("/v1/users/{USER}/records/machine_names").as_str())));
+        let (next, revision, replaces) = names_put(&out);
+        assert_eq!((revision, replaces, out["revision"].as_u64(), out["replaces"].as_u64()), (2, 1, Some(2), Some(1)));
+        let held = names::open(&next, 2, USER, Some(&Pin::of(1, &sealed)), &r).unwrap_or_else(|e| panic!("a machine opens it: {e}; {case}"));
+        assert_eq!(held.signer.to_string(), me);
+        let entry = &held.names.machines[device];
+        assert_eq!(entry.changed.as_ref().unwrap().by, ChangedBy::Browser { device: me.clone() });
+        assert_eq!((json!(entry.name), json!(entry.aliases)), (expect["after"]["chosen"].as_bool().unwrap().then(|| expect["after"]["name"].clone()).unwrap_or(Value::Null), expect["after"]["aliases"].clone()), "{case}");
+    }
+    assert!(signed >= 5, "the vectors' changes that go through were written");
+}
+
+/// MN05 (R-NAME-1, R-NAME-3): the browser holds the record to the pin of
+/// the one the key origin kept — a rollback, a fork or none served is
+/// refused and the kept one shown — and a write the registry refused as a
+/// conflict is made again once on the record read after it, its
+/// collisions checked again; a second conflict is reported as the CLI
+/// reports it.
+pub fn mn05_the_record_is_held_to_its_pin_and_a_conflict_is_made_again_once<A: Api>() {
+    use gruntas_core::machine_names::{self as names, Change, ChangedBy, Names};
+    use gruntas_core::store::{Pin, Reader};
+    let mut w = World::new();
+    let (mut b, _, me) = paired::<A>(&mut w);
+    let (host, second) = (w.host.id().to_string(), w.second.id().to_string());
+    let none = json!({});
+    let by = ChangedBy::Person { device: host.clone() };
+    let ms = [names::Machine { device: host.clone(), chain_name: "studio".into(), tailscale: None }, names::Machine { device: second.clone(), chain_name: "laptop".into(), tailscale: None }];
+    let machine = |base: &Names, change: Change, on: &str, revision: u64, previous: Option<&[u8]>| {
+        let mut n = base.clone();
+        n.apply(on, &change, &by, jiff::Timestamp::from_millisecond(NOW).unwrap(), &ms).unwrap();
+        (n.clone(), names::seal(&n, USER, revision, previous.map(|p| Pin::of(revision - 1, p)).as_ref(), &names_writer(&w)).unwrap())
+    };
+
+    // None written yet: every machine shows its chain name.
+    let view = b.names_open(USER, None, None, none.clone(), NOW).unwrap();
+    assert_eq!((view["revision"].as_u64(), view["machines"][0]["name"].as_str(), view["machines"][1]["handle"].as_str()), (Some(0), Some("studio"), Some("laptop")));
+    // The first write, from the browser.
+    let out = b.names_write(USER, &host, json!({"op": "rename", "name": "Elvinas' Arch"}), NOW).unwrap();
+    assert_eq!(out["message"], "Renamed studio to \"Elvinas' Arch\" (elvinas-arch).");
+    assert_eq!(out["ring"], "studio is now elvinas-arch (renamed by a browser)");
+    let (r1, revision, replaces) = names_put(&out);
+    assert_eq!((revision, replaces), (1, 0));
+    let held = names::open(&r1, 1, USER, None, &Reader { keys: &w.keys, chain: &w.chain }).unwrap();
+    assert_eq!(held.signer.to_string(), me);
+
+    // Kept at revision 1; a machine writes revision 2.
+    let (n2, r2) = machine(&held.names, Change::AliasAdd { alias: "box".into() }, &second, 2, Some(&r1));
+    let view = b.names_open(USER, Some((&r1, 1)), Some((&r2, 2)), none.clone(), NOW).unwrap();
+    assert_eq!((view["revision"].as_u64(), &view["refused"], &view["machines"][1]["aliases"]), (Some(2), &Value::Null, &json!(["box"])));
+    // Kept at 2: revision 1 served again is a rollback, none served is one
+    // too, another revision 2 a fork, a revision 3 not chaining from 2 a
+    // broken chain; each shows the kept one, and says why.
+    let (_, fork) = machine(&held.names, Change::AliasAdd { alias: "other".into() }, &second, 2, Some(&r1));
+    let (_, unchained) = machine(&n2, Change::Clear, &host, 3, Some(&fork));
+    for (served, why) in [(Some((&r1[..], 1)), "version 1 of a record this device has seen at version 2"), (None, "version 0 of a record this device has seen at version 2"), (Some((&fork[..], 2)), "conflicting version 2"), (Some((&unchained[..], 3)), "version 3 of the record does not follow")] {
+        let view = b.names_open(USER, Some((&r2, 2)), served, none.clone(), NOW).unwrap();
+        assert_eq!((view["revision"].as_u64(), &view["machines"][1]["aliases"]), (Some(2), &json!(["box"])), "{why}");
+        let refused = view["refused"].as_str().unwrap();
+        assert!(refused.starts_with("the machine names the registry serves are refused, and the last good ones kept: ") && refused.contains(why), "{refused}");
+        // And nothing is written on top of a refused record.
+        let out = b.names_write(USER, &host, json!({"op": "clear"}), NOW).unwrap();
+        assert_eq!((out["outcome"].as_str(), out["code"].as_str()), (Some("refused"), Some("names_refused")), "{why}");
+    }
+
+    // A write on revision 2 meets a conflict: a machine wrote revision 3
+    // first, taking "studio-2" for the second machine. Made again on 3,
+    // the browser's alias for the first collides now, and is refused.
+    let view = b.names_open(USER, Some((&r2, 2)), Some((&r2, 2)), none.clone(), NOW).unwrap();
+    assert_eq!(view["refused"], Value::Null);
+    assert_eq!(b.names_write(USER, &host, json!({"op": "aliasAdd", "alias": "Studio 2"}), NOW).unwrap()["outcome"], "signed");
+    let (n3, r3) = machine(&n2, Change::AliasAdd { alias: "studio-2".into() }, &second, 3, Some(&r2));
+    b.names_open(USER, Some((&r2, 2)), Some((&r3, 3)), none.clone(), NOW).unwrap();
+    let out = b.names_retry(USER, NOW).unwrap();
+    assert_eq!((out["outcome"].as_str(), out["code"].as_str(), out["message"].as_str()), (Some("refused"), Some("name_taken"), Some("\"studio-2\" already names laptop.")));
+
+    // Another conflict on 3: made again on the machine's 4, it goes
+    // through as revision 5, both changes in it, verified on a machine.
+    assert_eq!(b.names_write(USER, &host, json!({"op": "aliasAdd", "alias": "arch"}), NOW).unwrap()["revision"], 4);
+    let (n4, r4) = machine(&n3, Change::Rename { name: "Laptop Two".into() }, &second, 4, Some(&r3));
+    b.names_open(USER, Some((&r3, 3)), Some((&r4, 4)), none.clone(), NOW).unwrap();
+    let out = b.names_retry(USER, NOW).unwrap();
+    assert_eq!((out["outcome"].as_str(), out["revision"].as_u64(), out["replaces"].as_u64()), (Some("signed"), Some(5), Some(4)), "{out}");
+    let (r5, _, _) = names_put(&out);
+    let held = names::open(&r5, 5, USER, Some(&Pin::of(4, &r4)), &Reader { keys: &w.keys, chain: &w.chain }).unwrap();
+    assert_eq!((held.names.machines[&host].aliases.clone(), held.names.machines[&second].name.clone()), (vec!["arch".to_string()], n4.machines[&second].name.clone()));
+
+    // That write met a conflict again: reported, as the CLI reports it, and
+    // nothing waits after.
+    let (_, r5m) = machine(&n4, Change::Clear, &second, 5, Some(&r4));
+    b.names_open(USER, Some((&r4, 4)), Some((&r5m, 5)), none.clone(), NOW).unwrap();
+    let out = b.names_retry(USER, NOW).unwrap();
+    assert_eq!((out["outcome"].as_str(), out["code"].as_str(), out["message"].as_str()), (Some("refused"), Some("conflict"), Some("another change to your machine names landed while this one was written (now revision 5); run it again")));
+    assert!(b.names_retry(USER, NOW).is_err(), "nothing waits on a conflict now");
+    // Another person's names are not written on what this one opened, and
+    // a lock forgets what was opened.
+    assert!(b.names_write("someone-else", &host, json!({"op": "clear"}), NOW).is_err());
+    b.lock();
+    assert!(b.names_write(USER, &host, json!({"op": "clear"}), NOW).is_err());
 }

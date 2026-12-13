@@ -433,3 +433,59 @@ export interface AnswerPut {
   answer: string;
   request: SignedRequest;
 }
+
+/** A change to one machine's names (the machine names spec, D9, D11): what Settings → Devices asks. An alias is kept as its handle. */
+export type NamesChange =
+  | { op: "rename"; name: string }
+  | { op: "clear" }
+  | { op: "undo" }
+  | { op: "aliasAdd"; alias: string }
+  | { op: "aliasRemove"; alias: string };
+
+/** One machine on the device list, as its names show it (R-NAME-4, R-NAME-10). */
+export interface NamesMachine {
+  device: string;
+  /** The display name, else the Tailscale default, else the chain name. */
+  name: string;
+  /** `name` is one the person chose. */
+  chosen: boolean;
+  /** What is typed to reach it; null when nothing usable is left of its name, and it answers to its chain name. */
+  handle: string | null;
+  aliases: string[];
+  /** Handles a change replaced, still answered to for 7 days (D11). */
+  retired: string[];
+  /** The name it joined the device list with, which never changes. */
+  chainName: string;
+  /** The first label of its MagicDNS name, when it was given one. */
+  tailscale: string | null;
+  /** The last change to it can be undone, once. */
+  undo: boolean;
+}
+
+/** The machine names record as this browser holds it. */
+export interface NamesView {
+  /** The revision held; 0: none was ever written. */
+  revision: number;
+  machines: NamesMachine[];
+  /** Why the record the registry serves was refused (a rollback, a fork, a broken chain), the last good one shown instead; null when it was taken. */
+  refused: string | null;
+}
+
+/** A names write: signed, for the caller to send as it is; or refused, in the CLI's words. */
+export type NamesOutcome =
+  | {
+      outcome: "signed";
+      revision: number;
+      replaces: number;
+      request: SignedRequest;
+      /** What the change says: `Renamed old-box to "Elvinas' Mac" (elvinas-mac).` */
+      message: string;
+      /** What the ring says (D11), naming a browser as who made it. */
+      ring: string;
+    }
+  | {
+      outcome: "refused";
+      /** A name's refusal (`name_taken`, `reserved_handle`, …, as the shared vectors name them), `names_refused` (the record held is refused) or `conflict` (another write landed first twice running, R-NAME-3). */
+      code: string;
+      message: string;
+    };

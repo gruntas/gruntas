@@ -7,7 +7,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 /// BRD-2's operations, as methods of the one exported class.
-const OPERATIONS: [&str; 33] = [
+const OPERATIONS: [&str; 36] = [
     "new",             // a device signing for a fixed registry origin
     "load_slot",       // adopt keys through a provided storage…
     "take_writes",     // …and keep them
@@ -40,6 +40,9 @@ const OPERATIONS: [&str; 33] = [
     "store_cache",     // …and kept
     "store_answer",    // a person's answer as a signed intent (central state D12, D15)
     "store_unsent",    // …not shown Sent when the registry did not take it
+    "names_open",      // the machine names record, held to its pin (machine names R-NAME-1)…
+    "names_write",     // …a change to it, sealed and signed (R-NAME-10)…
+    "names_retry",     // …and made again once on a conflict (R-NAME-3)
     "lock",
 ];
 
@@ -66,8 +69,10 @@ fn brd_2_the_module_exports_exactly_the_listed_operations() {
     assert!(!device.contains("wasm_bindgen"), "src/device.rs exports nothing: only lib.rs says wasm_bindgen");
     let store = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/store.rs")).unwrap();
     assert!(!store.contains("wasm_bindgen"), "src/store.rs exports nothing: only lib.rs says wasm_bindgen");
+    let names = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/names.rs")).unwrap();
+    assert!(!names.contains("wasm_bindgen"), "src/names.rs exports nothing: only lib.rs says wasm_bindgen");
     let sources: Vec<String> = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
-    assert_eq!({ let mut s = sources.clone(); s.sort(); s }, ["device.rs", "lib.rs", "store.rs"], "a new source file is read by this test first: {sources:?}");
+    assert_eq!({ let mut s = sources.clone(); s.sort(); s }, ["device.rs", "lib.rs", "names.rs", "store.rs"], "a new source file is read by this test first: {sources:?}");
     assert_eq!(public, OPERATIONS, "the exported methods, in order");
     // The one exported type is the class.
     let structs: Vec<&str> = code.iter().filter_map(|l| l.trim().strip_prefix("pub struct ")).collect();

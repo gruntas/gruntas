@@ -95,6 +95,17 @@ impl Api for Native {
     fn open_assistant(&mut self, user: &str, record: Option<(&[u8], u64)>, notebook: Option<(&[u8], u64)>) -> Result<Value, String> {
         v(self.0.open_assistant(user, record, notebook, common::NOW))
     }
+    fn names_open(&mut self, user: &str, kept: Option<(&[u8], u64)>, record: Option<(&[u8], u64)>, tailscale: Value, now: i64) -> Result<Value, String> {
+        let tailscale = serde_json::from_value(tailscale).map_err(|e| e.to_string())?;
+        v(self.0.names_open(user, kept, record, &tailscale, now))
+    }
+    fn names_write(&mut self, user: &str, device: &str, change: Value, now: i64) -> Result<Value, String> {
+        let change = serde_json::from_value(change).map_err(|e| e.to_string())?;
+        v(self.0.names_write(user, device, change, now))
+    }
+    fn names_retry(&mut self, user: &str, now: i64) -> Result<Value, String> {
+        v(self.0.names_retry(user, now))
+    }
     fn lock(&mut self) {
         self.0.lock()
     }
@@ -123,6 +134,8 @@ scenarios!(
     writes_the_assistant_record_with_attribution,
     opens_the_assistants_epoch_and_recommendations,
     puts_its_approval_key_into_the_persons_record,
+    mn05_a_browser_writes_and_refuses_as_the_shared_vectors_say,
+    mn05_the_record_is_held_to_its_pin_and_a_conflict_is_made_again_once,
 );
 
 /// The signing input is the registry client's, byte for byte: gruntas-api's
@@ -172,6 +185,9 @@ fn the_allowlist_is_the_routes_the_key_origin_reads() {
     assert!(allowed("GET", "/v1/users/u1/ring_preferences", me));
     // The approval keys, which the desktop inbox adds its own to (TG10).
     assert!(allowed("GET", "/v1/users/u1/records/approvalKeys", me));
+    // The machine names record, which Settings → Devices edits (MN05).
+    assert!(allowed("GET", "/v1/users/u1/records/machine_names", me));
+    assert!(!allowed("PUT", "/v1/users/u1/records/machine_names", me), "a PUT is made by names_write alone");
     assert!(!allowed("GET", "/v1/users/u1/records/assistant", me));
     assert!(!allowed("GET", "/v1/users/u1/records/assistantV2?known=3", me));
     assert!(!allowed("PUT", "/v1/users/u1/ring_preferences", me), "a PUT is made by sign_preferences alone");

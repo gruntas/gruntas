@@ -20,7 +20,9 @@
 //! from the cache the key origin keeps and its feed (`storeOpen`,
 //! `storeKeys`, `storeFeed`, `storeView`, `storeCache`, central state
 //! D20) and answer a decision there as a signed intent the approval key
-//! signs (`storeAnswer`, `storeUnsent`, D12, D15), and `lock`. No
+//! signs (`storeAnswer`, `storeUnsent`, D12, D15), read the machine names
+//! record and write a change to it (`namesOpen`, `namesWrite`,
+//! `namesRetry`, the machine names spec R-NAME-10), and `lock`. No
 //! call returns a key, and none takes
 //! bytes it will sign: every rule is in `device`, which `cargo test` runs
 //! natively too.
@@ -37,6 +39,7 @@
 use wasm_bindgen::prelude::*;
 
 pub mod device;
+pub mod names;
 pub mod store;
 
 use device::{Browser, CommandRequest, KeyWraps, ListEntry};
@@ -330,6 +333,39 @@ impl BrowserDevice {
     #[wasm_bindgen(js_name = storeUnsent)]
     pub fn store_unsent(&mut self, answer: &str) -> Result<(), JsError> {
         self.0.store_unsent(answer).map_err(js)
+    }
+
+    /// The machine names record for `userId` (the machine names spec,
+    /// R-NAME-1, R-NAME-10): `kept`, the last good one the key origin kept,
+    /// and `record`, the registry's now (none: it holds none), each sealed
+    /// at its revision, the second held to the first's pin; each machine on
+    /// the device list as it shows, with its Tailscale default where
+    /// `tailscale` gives its MagicDNS name, by device id. Keep `record` as
+    /// the last good one only when the view's `refused` is null.
+    #[wasm_bindgen(js_name = namesOpen, unchecked_return_type = "NamesView")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn names_open(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, kept: Option<Vec<u8>>, #[wasm_bindgen(js_name = keptRevision)] kept_revision: f64, record: Option<Vec<u8>>, #[wasm_bindgen(js_name = recordRevision)] record_revision: f64, #[wasm_bindgen(unchecked_param_type = "Record<string, string> | undefined")] tailscale: JsValue, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        let (k, r) = (whole(kept_revision)?, whole(record_revision)?);
+        let tailscale: std::collections::BTreeMap<String, String> = if tailscale.is_undefined() || tailscale.is_null() { Default::default() } else { from(tailscale)? };
+        out(&self.0.names_open(user_id, kept.as_deref().map(|b| (b, k)), record.as_deref().map(|b| (b, r)), &tailscale, millis(now_ms)?).map_err(js)?)
+    }
+
+    /// A rename, clear, undo or alias change to the machine `device`, made
+    /// by this browser (D10: never asked; D11: recorded as a browser's), on
+    /// the record `namesOpen` opened last: signed as the PUT that replaces
+    /// exactly that revision, or refused with the CLI's code and words.
+    #[wasm_bindgen(js_name = namesWrite, unchecked_return_type = "NamesOutcome")]
+    pub fn names_write(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, device: &str, #[wasm_bindgen(unchecked_param_type = "NamesChange")] change: JsValue, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        let change: gruntas_core::machine_names::Change = from(change)?;
+        out(&self.0.names_write(user_id, device, change, millis(now_ms)?).map_err(js)?)
+    }
+
+    /// The registry refused the last `namesWrite` as a conflict: the same
+    /// change made again, once, on the record `namesOpen` read since
+    /// (R-NAME-3); a second conflict is refused as `conflict`.
+    #[wasm_bindgen(js_name = namesRetry, unchecked_return_type = "NamesOutcome")]
+    pub fn names_retry(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        out(&self.0.names_retry(user_id, millis(now_ms)?).map_err(js)?)
     }
 
     /// Wipes every key held. The keys are back only as the caller loads them.

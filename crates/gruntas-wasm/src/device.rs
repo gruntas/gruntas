@@ -383,6 +383,9 @@ pub struct Browser {
     /// The central store as this browser read it (`crate::store`): none
     /// until the inbox opens it.
     store: Option<crate::store::State>,
+    /// The machine names record as this browser read it (`crate::names`):
+    /// none until Settings → Devices opens it.
+    names: Option<crate::names::State>,
 }
 
 impl Browser {
@@ -393,7 +396,7 @@ impl Browser {
             return Err(format!("{origin:?} is not a registry origin (http or https, a host, a port only when it is not the default, no path)"));
         }
         let slots = Arc::new(Slots::default());
-        Ok(Browser { keystore: Keystore::with(slots.clone()), slots, origin, pairing: None, ack: None, loaded: None, last_ms: 0, store: None })
+        Ok(Browser { keystore: Keystore::with(slots.clone()), slots, origin, pairing: None, ack: None, loaded: None, last_ms: 0, store: None, names: None })
     }
 
     /// Forgets everything held, wiping it: a lock. The keys are in the
@@ -922,6 +925,63 @@ impl Browser {
         Ok(())
     }
 
+    // ------------------------------------------------ the machine names
+
+    /// The machine names record for `user_id` (the machine names spec,
+    /// R-NAME-1, R-NAME-10): `kept`, the last good one the key origin kept,
+    /// and `served`, the registry's now (none: it holds none), each sealed
+    /// at its revision, the second held to the first's pin; and each
+    /// machine on the device list as it shows, with its Tailscale default
+    /// where `tailscale` gives its MagicDNS name, by device id.
+    pub fn names_open(&mut self, user_id: &str, kept: Option<(&[u8], u64)>, served: Option<(&[u8], u64)>, tailscale: &BTreeMap<String, String>, now_ms: i64) -> Result<crate::names::NamesView, String> {
+        if !user_shaped(user_id) {
+            return Err("that is not a user id".into());
+        }
+        let now = jiff::Timestamp::from_millisecond(now_ms).map_err(|_| "the time is not a Unix time in milliseconds".to_string())?;
+        let previous = self.names.take();
+        let l = self.ready()?;
+        let state = crate::names::State::open(user_id, kept, served, tailscale, &l.keys, &l.chain, previous);
+        let view = state.view(now);
+        self.names = Some(state);
+        Ok(view)
+    }
+
+    /// `change` to the machine `device`, made by this browser (D10, D11),
+    /// on the record `names_open` opened last: signed as the PUT that
+    /// replaces exactly that revision, or refused in the CLI's words.
+    pub fn names_write(&mut self, user_id: &str, device: &str, change: gruntas_core::machine_names::Change, now_ms: i64) -> Result<crate::names::NamesOutcome, String> {
+        self.names_put(user_id, now_ms, |state, by, now| state.write(device, change, by, now))
+    }
+
+    /// The last write made again once on the record `names_open` read
+    /// after the registry refused it as a conflict (R-NAME-3); a second
+    /// conflict is refused as the CLI reports it.
+    pub fn names_retry(&mut self, user_id: &str, now_ms: i64) -> Result<crate::names::NamesOutcome, String> {
+        if !self.names.as_ref().is_some_and(crate::names::State::waiting) {
+            return Err("no change to the machine names waits on a conflict".into());
+        }
+        self.names_put(user_id, now_ms, |state, by, now| state.retry(by, now))
+    }
+
+    fn names_put(&mut self, user_id: &str, now_ms: i64, f: impl FnOnce(&mut crate::names::State, &gruntas_core::store::Writer<'_>, jiff::Timestamp) -> Result<crate::names::Sealed, gruntas_core::machine_names::NamesError>) -> Result<crate::names::NamesOutcome, String> {
+        use crate::names::NamesOutcome;
+        let now = jiff::Timestamp::from_millisecond(now_ms).map_err(|_| "the time is not a Unix time in milliseconds".to_string())?;
+        let signing = self.keystore.signing_key()?;
+        if self.names.as_ref().is_none_or(|s| s.person() != user_id) {
+            return Err("the machine names are not open for that person".into());
+        }
+        let mut state = self.names.take().expect("just checked");
+        let done = self.ready().map(|l| f(&mut state, &gruntas_core::store::Writer { device: l.device.id(), signing: &signing, keys: &l.keys, current_generation: l.chain.generation() }, now));
+        self.names = Some(state);
+        let sealed = match done? {
+            Ok(s) => s,
+            Err(e) => return Ok(NamesOutcome::refused(e)),
+        };
+        let body = serde_json::json!({ "record": { "sealed": e2e::hex(&sealed.sealed), "revision": sealed.revision, "replaces": sealed.replaces } }).to_string();
+        let request = self.sign("PUT", format!("{API_PREFIX}/users/{user_id}/records/{}", RecordKind::MachineNames.wire()), Some(body), now_ms)?;
+        Ok(NamesOutcome::Signed { revision: sealed.revision, replaces: sealed.replaces, request, message: sealed.message, ring: sealed.ring })
+    }
+
     /// `f` over the open store and the loaded keys and list.
     fn with_store<T>(&mut self, f: impl FnOnce(&mut crate::store::State, &Loaded) -> Result<T, String>) -> Result<T, String> {
         let mut state = self.store.take().ok_or("the store is not open")?;
@@ -991,7 +1051,8 @@ pub fn signing_input(method: &str, target: &str, timestamp: &str, body: &[u8], d
 /// A route the key origin signs a GET of, by its target as sent: the person's
 /// device list (a page of it, by `after`), this browser's own wrapped key,
 /// the answer and answer record of a command sent to a device, the
-/// person's assistant record and notebook, and their ring preferences. Every
+/// person's assistant record and notebook, their machine names record, and
+/// their ring preferences. Every
 /// other target, any other method and any other query is refused; the
 /// person's id is a slug, never a path of its own.
 pub fn allowed(method: &str, target: &str, me: &str) -> bool {
@@ -1006,7 +1067,7 @@ pub fn allowed(method: &str, target: &str, me: &str) -> bool {
     // The person's assistant record and notebook (the Telegram spec, D9,
     // D15), and their ring preferences (D8): read whole, never a query.
     match (&segs[4..], query) {
-        (["records", kind], None) => return [RecordKind::AssistantV2.wire(), RecordKind::Notebook.wire(), RecordKind::ApprovalKeys.wire(), RecordKind::StoreIdKey.wire()].contains(kind),
+        (["records", kind], None) => return [RecordKind::AssistantV2.wire(), RecordKind::Notebook.wire(), RecordKind::ApprovalKeys.wire(), RecordKind::StoreIdKey.wire(), RecordKind::MachineNames.wire()].contains(kind),
         // The central store's feed (central state D20): a cursor and a wait.
         (["state", "feed"], Some(q)) => return feed_query(q),
         ([PREFERENCES], None) => return true,
