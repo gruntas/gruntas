@@ -812,6 +812,14 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     let capacity = if attended { crate::keyboard::reserved(capacity) } else { capacity };
     fill(&mut record, &policy, capacity, (o.on_battery)());
     record.attended = attended;
+    // What a task can book here, and what one of each repository needs
+    // (FL16, FL17).
+    if let Some(home) = c.gruntas_home.as_deref() {
+        let booked = crate::sizes::booked(home, &crate::daemon::registry::alive);
+        record.bookable_memory = record.capacity.map(|c| c.free_memory.saturating_sub(booked));
+        let sizes = crate::sizes::sizes(home);
+        record.task_sizes = record.repositories.iter().filter_map(|r| sizes.get(&crate::sizes::task_kind(&r.origin)).map(|s| (r.origin.clone(), *s))).collect();
+    }
     // About to sleep (FL10): said until it says it woke, or for `ASLEEP_FOR`
     // at most, should that word be missed.
     t.asleep = t.asleep.filter(|since| since.elapsed().is_ok_and(|d| d < ASLEEP_FOR));
