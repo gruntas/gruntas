@@ -21,6 +21,16 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **Spare tokens turn into finished work.** Once a minute, a machine that
+  takes work starts the oldest `idle` backlog task when one of its accounts
+  would otherwise waste tokens: at least 20% of its tightest usage window
+  left with the reset under 90 minutes away, or no turn for 30 minutes with
+  at least half left. Only while the machine has room and nobody is at its
+  keyboard, only on an account that hasn't reported `warning` or `limited`,
+  and only for a task whose repository it has a clone of and whose needs it
+  meets; a task waiting over a day goes first. Two machines never start the
+  same task. The result rings like any finished work, and
+  `gruntas backlog show` says which account ran it, on spare tokens.
 - **A backlog of delegated work that outlives the agent that queued it.**
   `gruntas_delegate` takes `priority: "idle"` to queue a task for when an
   account has tokens that would otherwise go unused, and `detach: true` to

@@ -28,6 +28,7 @@ pub mod hosts;
 pub mod introduce;
 pub mod join_requests;
 pub mod backlog;
+pub mod release;
 pub mod joins;
 pub mod ledger;
 pub mod list_outbox;

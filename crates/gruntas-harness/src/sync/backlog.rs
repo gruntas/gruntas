@@ -128,7 +128,10 @@ impl<'a> Backlog<'a> {
 
     fn write(&self, task: &BacklogTask, version: u64, previous: Option<&[u8]>) -> Result<Entry, Changed> {
         let (id, sealed) = seal_backlog(task, version, previous, &self.ids, &self.writer()).map_err(|e| Changed::Failed(e.to_string()))?;
-        let put = Put { id: &id.to_string(), kind: Wire::Backlog, version, replaces: version - 1, hint: gruntas_api::state::Hint::None, sealed: &sealed.bytes };
+        // A task that finished rings as finished work does (FL20): the push
+        // says only that an agent finished.
+        let hint = if matches!(task.state, TaskState::Done { .. } | TaskState::Failed { .. }) { gruntas_api::state::Hint::Finished } else { gruntas_api::state::Hint::None };
+        let put = Put { id: &id.to_string(), kind: Wire::Backlog, version, replaces: version - 1, hint, sealed: &sealed.bytes };
         self.store.put(&put)?;
         Ok(Entry { task: task.clone(), version, sealed: sealed.bytes })
     }

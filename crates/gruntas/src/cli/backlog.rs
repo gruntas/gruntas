@@ -237,24 +237,34 @@ fn clone_of(origin: &str) -> Option<PathBuf> {
     store.directories().into_iter().find(|d| matches!(gruntas_client::project::cached(d), gruntas_client::project::Resolution::Project(p) if p.origin == origin))
 }
 
-/// `gruntas backlog run <task>`: claims the task and runs it, its result
-/// kept as a branch in a worktree of this machine's clone. A task another
-/// machine claimed first is left to it.
+/// `gruntas backlog run <task> [<instance>]`: claims the task and runs it,
+/// its result kept as a branch in a worktree of this machine's clone. A task
+/// another machine claimed first is left to it. With an instance, the task
+/// was claimed here already by the release pass (FL20), and runs on this
+/// machine and that account.
 pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let id = args.first().ok_or_else(|| fail("missing_argument", "name the task"))?;
+    let instance = args.get(1).cloned();
     let p = parts(ctx)?;
     let b = opened(&p)?;
     let e = b.find(id).map_err(|e| fail("unknown_task", e))?;
-    let e = match b.claim(&e, now_ms()) {
-        Ok(e) => e,
-        Err(Changed::Conflict) => {
-            let _ = writeln!(ctx.io.stdout, "Backlog task {id} is another machine's.");
+    let me = b.me();
+    let e = match &instance {
+        Some(_) if matches!(&e.task.state, TaskState::Running { by, .. } if *by == me) => e,
+        Some(_) => {
+            let _ = writeln!(ctx.io.stdout, "Backlog task {id} is not claimed by this machine.");
             return Ok(());
         }
-        Err(c) => return Err(changed(c)),
+        None => match b.claim(&e, now_ms()) {
+            Ok(e) => e,
+            Err(Changed::Conflict) => {
+                let _ = writeln!(ctx.io.stdout, "Backlog task {id} is another machine's.");
+                return Ok(());
+            }
+            Err(c) => return Err(changed(c)),
+        },
     };
-    let me = b.me();
-    let end = match execute(&b, &e) {
+    let end = match execute(&b, &e, instance.as_deref()) {
         Ok(Ran::Done { summary, branch, worktree, account }) => TaskState::Done { by: me.clone(), at_ms: now_ms(), summary, branch, worktree, account },
         Ok(Ran::Canceled) => TaskState::Canceled { by: me.clone(), at_ms: now_ms() },
         Err(reason) => TaskState::Failed { by: me.clone(), at_ms: now_ms(), reason },
@@ -280,7 +290,7 @@ enum Ran {
 /// Runs `e`'s job through placement, in a worktree of this machine's clone
 /// at the job's state, which its result lands in and is committed to as
 /// `gruntas/backlog/<id>`.
-fn execute(b: &Backlog<'_>, e: &Entry) -> Result<Ran, String> {
+fn execute(b: &Backlog<'_>, e: &Entry, instance: Option<&str>) -> Result<Ran, String> {
     let t = &e.task;
     let repo = clone_of(&t.origin).ok_or_else(|| format!("this machine has no trusted clone of {}", t.origin))?;
     let bytes = base64::engine::general_purpose::STANDARD.decode(&t.job).map_err(|e| format!("the task's job does not read: {e}"))?;
@@ -289,8 +299,16 @@ fn execute(b: &Backlog<'_>, e: &Entry) -> Result<Ran, String> {
     let root = gruntas_api::home::worktrees_root(&env).ok_or("gruntas found no home directory for its worktrees")?;
     let landing = handoff::apply(&bundle, &repo, &root)?;
     let placer = super::delegate::placer().ok_or("gruntas is not set up to sync on this machine")?;
-    let model = gruntas_client::host_command::ModelChoice { instance: None, model: t.model.clone() };
-    let spec = TaskSpec { description: t.description.clone(), prompt: t.prompt.clone(), cwd: landing.cwd.clone(), host: None, model, budget: Default::default(), permission_mode: None, store: None, sending_session: None, strict: false, needs: t.needs.clone(), job: Some(bundle) };
+    // Released on spare tokens (FL20): here, on that account; the model the
+    // task named, when it named one beside the account.
+    let (model, host) = match instance {
+        Some(i) => {
+            let model = t.model.as_deref().and_then(|m| m.split_once('/').map(|(_, m)| m.to_string()).or_else(|| (m != i).then(|| m.to_string())));
+            (gruntas_client::host_command::ModelChoice { instance: Some(i.to_string()), model }, Some(gruntas_harness::sync::placement::HostPin::Machine(b.me())))
+        }
+        None => (gruntas_client::host_command::ModelChoice { instance: None, model: t.model.clone() }, None),
+    };
+    let spec = TaskSpec { description: t.description.clone(), prompt: t.prompt.clone(), cwd: landing.cwd.clone(), host, model, budget: Default::default(), permission_mode: None, store: None, sending_session: None, strict: false, needs: t.needs.clone(), job: Some(bundle) };
     let h = placer.start(spec, Here::Worktree);
     let mut stopping = false;
     let outcome = loop {

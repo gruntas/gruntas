@@ -638,6 +638,8 @@ struct Ticks {
     spend: Vec<presence::TeammateSpend>,
     /// The teammates' copies of the announcement (CL05).
     copies: TeamCopies,
+    /// The backlog's release pass (FL20).
+    release: super::release::Releaser,
     /// No call until then: the workspace has no paid plan.
     paused: Option<Instant>,
     daemon: Option<Daemon>,
@@ -679,7 +681,7 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     // they are sent (D20); its own thread, ending with this one.
     super::feed::spawn(c.clone(), stopping.clone(), live.clone(), commands.clone());
     let found = features(&stopping);
-    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), shareable: Vec::new(), pools: None, spend: Vec::new(), copies: TeamCopies::default(), paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), live, asleep: None, features: found };
+    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), shareable: Vec::new(), pools: None, spend: Vec::new(), copies: TeamCopies::default(), release: super::release::Releaser::default(), paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), live, asleep: None, features: found };
     let mut last: Option<Announcer> = None;
     // The status board (R-STA-5) is checked every `boards::POLL` between
     // refreshes, and owed with each.
@@ -884,6 +886,9 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         && let Some(home) = c.gruntas_home.as_deref()
     {
         t.copies.tick(home, &a, &record, o.ttl);
+        // Spare tokens into backlog work (FL20), as this record says the
+        // machine is.
+        t.release.tick(home, &a, &record);
     }
     // The other machines as a new session is told of them (FL07), read
     // with the device list: once every `FRESH_EVERY`.
