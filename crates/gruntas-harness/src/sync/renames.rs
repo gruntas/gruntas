@@ -28,7 +28,9 @@
 //!
 //! **Audit** (D11, R-NAME-9): every change made rings the person
 //! (`ring::Class::MachineName`) with `Applied::ring`'s words: who made it,
-//! before and after. Keeping the replaced handle as an alias for 7 days and
+//! before and after; a browser's change, which no machine made, is rung by
+//! the machine it renamed when its daemon next reads it (`ring_browser`).
+//! Keeping the replaced handle as an alias for 7 days and
 //! the one undo are the record's (`gruntas_client::machine_names`).
 
 use super::chat::Spoken;
@@ -37,7 +39,7 @@ use super::shared_lists::Shared;
 use crate::daemon::lists::{Claim, Store};
 use crate::steer::{self, Setting};
 use gruntas_client::lists::{Choice, Decision, DecisionState, ListState, NewDecision, Refusal, Resolution};
-use gruntas_client::machine_names::{handle, Applied, Change, ChangedBy, Machine, NameRefusal, NamesError, ResolveError};
+use gruntas_client::machine_names::{handle, Applied, Change, Changed, ChangedBy, Entry, Machine, NameRefusal, Names, NamesError, ResolveError, Retired};
 use gruntas_client::protocol::{Attendance, Origin, OriginKind};
 use gruntas_client::ring::{Class, Item};
 use jiff::Timestamp;
@@ -381,10 +383,85 @@ fn close(s: &mut Store, d: &Decision, outcome: Resolution, now: Timestamp) -> Re
 /// The ring for a change made (D11): who made it, before and after, sent
 /// by this machine's daemon from `dir`'s outbox.
 pub fn ring(dir: &Path, applied: &Applied, now: Timestamp) {
+    ring_for(dir, applied, &format!("machine_name:{}:{}:{now}", applied.after.device, applied.ring()), now);
+}
+
+/// `ring` for `event`, this machine's own id for the change: whether it
+/// was queued (an event that rang already does not ring again).
+fn ring_for(dir: &Path, applied: &Applied, event: &str, now: Timestamp) -> bool {
     let spoken = Spoken { project: None, kind: "Machine names".into(), text: applied.ring(), buttons: Vec::new(), item: None, answer: false };
     let item = Item::Machine { device: applied.after.device.clone() };
-    let event = format!("machine_name:{}:{}:{now}", applied.after.device, applied.ring());
-    if let Err(e) = super::rings::ring_saying(dir, Class::MachineName, 1, item, &event, now, Some(spoken)) {
+    super::rings::ring_saying(dir, Class::MachineName, 1, item, event, now, Some(spoken)).unwrap_or_else(|e| {
         eprintln!("gruntas: the ring for a change to your machine names was not queued: {e}");
+        false
+    })
+}
+
+/// The file in the daemon's directory holding this machine's names as its
+/// daemon last looked at them, what `ring_browser` finds a change against:
+/// its own, so a command that read the record first, the daemon stopped or
+/// not, hides no change from it.
+pub const SEEN: &str = "machine-names-seen.json";
+
+/// `SEEN`'s shape: the machine it is of, and its entry as looked at.
+#[derive(Serialize, Deserialize, PartialEq)]
+struct Seen {
+    device: String,
+    entry: Entry,
+}
+
+/// The rings for changes a browser made to this machine's own names (D11,
+/// R-NAME-9): the key origin that wrote them (MN05) has no machine to ring
+/// from, so the renamed machine's daemon rings them when a refresh finds
+/// this machine's entry in `after` changed by a browser since it last
+/// looked (`SEEN`): one for the name, one for each alias added or removed,
+/// one for an undo. Only `machine` rings, as only its entry is looked at;
+/// the change's own time is in each event's id, so a re-read or a restart
+/// never rings one twice. The first look, with nothing seen before, rings
+/// nothing; and a browser's change overtaken by another before the look
+/// rings only as that one did. How many rang.
+pub fn ring_browser(dir: &Path, machine: &Machine, after: &Names, now: Timestamp) -> usize {
+    let is = after.machines.get(&machine.device).cloned().unwrap_or_default();
+    let seen = std::fs::read(dir.join(SEEN)).ok().and_then(|b| serde_json::from_slice::<Seen>(&b).ok()).filter(|s| s.device == machine.device);
+    let rung = match (&seen, &is.changed) {
+        // The entry, not only who changed it last: two changes within one
+        // second say the same `changed`.
+        (Some(s), Some(changed @ Changed { by: ChangedBy::Browser { .. }, .. })) if s.entry != is => {
+            let was = &s.entry;
+            let before = Names { machines: [(machine.device.clone(), was.clone())].into() };
+            let mut changes = Vec::new();
+            if is.previous.is_none() && was.previous.is_some() {
+                changes.push(Change::Undo);
+            } else {
+                if is.name != was.name {
+                    changes.push(is.name.clone().map_or(Change::Clear, |name| Change::Rename { name }));
+                }
+                changes.extend(is.aliases.iter().filter(|a| !was.aliases.contains(a)).map(|a| Change::AliasAdd { alias: a.clone() }));
+                changes.extend(was.aliases.iter().filter(|a| !is.aliases.contains(a)).map(|a| Change::AliasRemove { alias: a.clone() }));
+                // A replaced handle still answering, removed: not one that
+                // ran out, nor one the machine answers to again.
+                let shown = after.view(machine, now).handle;
+                let live = |r: &&Retired| r.until.parse::<Timestamp>().is_ok_and(|t| t > now);
+                let gone = |r: &&Retired| !is.retired.iter().any(|i| i.handle == r.handle) && !is.aliases.contains(&r.handle) && shown.as_deref() != Some(r.handle.as_str());
+                changes.extend(was.retired.iter().filter(live).filter(gone).map(|r| Change::AliasRemove { alias: r.handle.clone() }));
+            }
+            changes
+                .into_iter()
+                .filter(|change| {
+                    let applied = Applied { change: change.clone(), before: before.view(machine, now), after: after.view(machine, now), by: changed.by.clone(), unchanged: false };
+                    ring_for(dir, &applied, &format!("machine_name:browser:{}:{}:{}", machine.device, changed.at, applied.ring()), now)
+                })
+                .count()
+        }
+        _ => 0,
+    };
+    let looked = Seen { device: machine.device.clone(), entry: is };
+    if seen.as_ref() != Some(&looked) {
+        // Kept after the rings: lost, the next look finds the same change,
+        // and its rings, queued already, do not ring again.
+        if let Err(e) = crate::daemon::registry::write_private_synced(dir, SEEN, &serde_json::to_vec(&looked).expect("an entry encodes")) {
+            eprintln!("gruntas: this machine's names as last looked at were not kept: {e}");
+        }
     }
+    rung
 }

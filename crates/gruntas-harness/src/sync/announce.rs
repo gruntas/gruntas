@@ -1000,7 +1000,9 @@ impl Rings {
     /// the handle beside it. Read again, the names refreshed from the
     /// registry and this machine's Tailscale asked, once every
     /// `NAMES_EVERY` at most; nothing is read in between.
-    fn names(&mut self, home: Option<&Path>, a: &Announcer, chain_name: &str) -> (String, String) {
+    /// A change a browser made to this machine's names, found by the
+    /// refresh, is rung from `dir` (`renames::ring_browser`).
+    fn names(&mut self, dir: &Path, home: Option<&Path>, a: &Announcer, chain_name: &str) -> (String, String) {
         let Some(home) = home else { return (chain_name.to_string(), chain_name.to_string()) };
         if self.names_at.is_none_or(|at| at.elapsed() >= Self::NAMES_EVERY) {
             self.names_at = Some(Instant::now());
@@ -1008,11 +1010,15 @@ impl Rings {
                 self.person = a.api.user_id().ok();
             }
             if let Some(user) = &self.person {
-                super::machine_names::current(&super::records::Registry(&a.api), user, &a.keys, &a.chain, home);
+                let current = super::machine_names::current(&super::records::Registry(&a.api), user, &a.keys, &a.chain, home);
                 let env = |k: &str| std::env::var(k).unwrap_or_default();
                 let status = super::tailscale::status(&super::tailscale::socket(&env)).ok().filter(super::tailscale::Status::running);
                 let me = a.device.to_string();
-                self.named = super::machine_names::Named::kept(home, user, &a.chain, &me, status.as_ref()).view(&me).map(|v| (if v.chosen { v.typed().to_string() } else { v.name.clone() }, super::machine_names::label(&v)));
+                let named = super::machine_names::Named::kept(home, user, &a.chain, &me, status.as_ref());
+                if let (Some(held), Some(m)) = (&current.held, named.machines.iter().find(|m| m.device == me)) {
+                    super::renames::ring_browser(dir, m, &held.names, jiff::Timestamp::now());
+                }
+                self.named = named.view(&me).map(|v| (if v.chosen { v.typed().to_string() } else { v.name.clone() }, super::machine_names::label(&v)));
             }
         }
         self.named.clone().unwrap_or_else(|| (chain_name.to_string(), chain_name.to_string()))
@@ -1037,7 +1043,7 @@ impl Rings {
             }
         }
         let chain_name = a.chain.devices().iter().find(|d| d.id() == a.device).map(|d| d.name.clone()).unwrap_or_default();
-        let (name, shown) = self.names(home, a, &chain_name);
+        let (name, shown) = self.names(dir, home, a, &chain_name);
         // What the sessions the person messaged from the chat did since
         // (D12), said in the chat; a failure said once, as a ring's is.
         let lists = crate::daemon::lists::Store::read(dir, now).ok();
