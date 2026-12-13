@@ -95,10 +95,15 @@ pub(crate) fn config_set(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 /// `config set defaultMode|rollover|steer|decide`: always the global config, as the
 /// terminal UI's settings wrote it.
 #[cfg(feature = "harness")]
+/// The `rename` setting's key (the machine names spec, D10): the harness's
+/// `sync::renames::KEY`, which is Unix-only, as every setting here is
+/// read on every platform.
+const RENAME_KEY: &str = "rename";
+
 fn config_set_global(ctx: &mut Ctx, key: &str, value: Option<&str>) -> Result<(), Error> {
     use crate::settings;
     use gruntas_harness::protocol::Rollover;
-    if key == "steer" || key == "decide" || key == gruntas_harness::sync::renames::KEY {
+    if key == "steer" || key == "decide" || key == RENAME_KEY {
         return config_set_setting(ctx, key, value);
     }
     if key == "assistant" {
@@ -207,7 +212,7 @@ fn config_set_setting(ctx: &mut Ctx, key: &str, value: Option<&str>) -> Result<(
             Setting::Any => "every agent answer every decision on this machine's lists",
         };
         ("which agents may answer the decisions on this machine's lists", lets)
-    } else if key == gruntas_harness::sync::renames::KEY {
+    } else if key == RENAME_KEY {
         let lets = match setting {
             Setting::Children => "an agent change your machines' names without asking you only from a session you started; any other asks you",
             Setting::Attended => "an agent change your machines' names without asking you from a session you attend or started; an unattended one you did not start asks you",
@@ -539,7 +544,7 @@ pub(super) fn effective_global(ctx: &Ctx, key: &str) -> Result<(String, String),
         let source = if raw.get(key).is_some_and(|v| !v.is_null()) { "global" } else { "default" };
         return Ok((value, source.into()));
     }
-    if key == "steer" || key == "decide" || key == gruntas_harness::sync::renames::KEY {
+    if key == "steer" || key == "decide" || key == RENAME_KEY {
         // Global only: no repository or environment layer names it.
         return Ok(match raw.get(key).filter(|v| !v.is_null()) {
             None => (gruntas_harness::steer::Setting::default().name().into(), "default".into()),
