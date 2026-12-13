@@ -515,11 +515,21 @@ pub fn adoption(exe: &Path, home: &Path, found: Found) -> Result<(), String> {
 }
 
 /// `adoption` judged on the file system: `exe` and `home` as they are
-/// found, symlinks in the home's own path resolved.
+/// found, symlinks in the home's own path and in the binary's directory
+/// resolved alike, so the two compare like with like. (On macOS `/var` is
+/// a link to `/private/var`, and the system may name the running binary
+/// either way.) The binary itself is not resolved: a symlink there is no
+/// regular file.
 pub fn adoptable(exe: &Path, home: &Path) -> Result<(), String> {
     let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
-    let meta = std::fs::symlink_metadata(exe).map_err(|e| format!("{} could not be read: {e}", exe.display()))?;
     let dir = exe.parent().unwrap_or(Path::new("."));
+    let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let exe = &match exe.file_name() {
+        Some(name) => dir.join(name),
+        None => exe.to_path_buf(),
+    };
+    let meta = std::fs::symlink_metadata(exe).map_err(|e| format!("{} could not be read: {e}", exe.display()))?;
+    let dir = dir.as_path();
     let c = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()).map_err(|_| format!("{} is no path", dir.display()))?;
     // SAFETY: `c` is a NUL-terminated path; access reads it and nothing else.
     let dir_writable = unsafe { libc::access(c.as_ptr(), libc::W_OK) } == 0;

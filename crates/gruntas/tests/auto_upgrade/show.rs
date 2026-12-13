@@ -25,6 +25,9 @@ use std::sync::Arc;
 
 struct Machine {
     root: PathBuf,
+    /// `XDG_RUNTIME_DIR`: under /tmp, short enough for a unix socket's
+    /// path where the temporary directory is long (macOS's is).
+    run: PathBuf,
     bin: PathBuf,
     home: PathBuf,
     releases: Releases,
@@ -35,9 +38,12 @@ impl Machine {
     /// the installer's receipt beside it.
     fn new(name: &str, version: &str) -> Machine {
         let root = std::env::temp_dir().join(format!("gruntas-au09-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let m = Machine { bin: root.join("bin"), home: root.join("gruntas-home"), releases: Releases::new(&root.join("releases")), root };
-        for d in [&m.bin, &m.home, &m.root.join("user"), &m.root.join("tools"), &m.root.join("run")] {
+        let run = PathBuf::from("/tmp").join(format!("gruntas-au09-{name}-{}", std::process::id()));
+        for d in [&root, &run] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+        let m = Machine { bin: root.join("bin"), home: root.join("gruntas-home"), releases: Releases::new(&root.join("releases")), root, run };
+        for d in [&m.bin, &m.home, &m.root.join("user"), &m.root.join("tools"), &m.run] {
             std::fs::create_dir_all(d).unwrap();
         }
         let exe = m.bin.join("gruntas");
@@ -63,7 +69,7 @@ impl Machine {
             .env("PATH", self.root.join("tools"))
             .env("HOME", self.root.join("user"))
             .env("GRUNTAS_HOME", &self.home)
-            .env("XDG_RUNTIME_DIR", self.root.join("run"))
+            .env("XDG_RUNTIME_DIR", &self.run)
             .env("GRUNTAS_API_URL", "http://127.0.0.1:9")
             .env("TZ", "UTC")
             .envs(self.releases.env())
@@ -85,6 +91,7 @@ impl Machine {
 impl Drop for Machine {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
+        let _ = std::fs::remove_dir_all(&self.run);
     }
 }
 
