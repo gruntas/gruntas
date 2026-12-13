@@ -19,7 +19,7 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
-## [2026.12.21] - 2026-12-13
+## [2026.12.22] - 2026-12-13
 
 **Delegated work goes where there is room, and survives a machine that
 sleeps.** A delegated task waits for a machine with room instead of piling
