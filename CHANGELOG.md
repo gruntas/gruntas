@@ -19,18 +19,6 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
-## [2026.12.17] - 2026-12-12
-
-**Every repo you work in is a project.** gruntas finds it on its own, however
-you cloned it: ssh aliases, `insteadOf`, renames, forks, worktrees and repos
-with no remote included. `gruntas projects` and `gruntas project` show each
-project whole, across all your machines: its agents, lists, decisions and a
-week of activity. Several repos can be one project, a project can attach a
-cluster for its work, and `gruntas project share` shares one with your
-workspace, open or (on Business) restricted to a cluster. Inside a repo,
-`gruntas status` and `gruntas lists` now show that repo's project; `--all`
-shows every one (see Breaking change).
-
 ### Added
 
 - **Your machines keep themselves current.** A machine that gruntas's
@@ -52,6 +40,21 @@ shows every one (see Breaking change).
   releases as soon as they are out, `off` turns it off, and
   `gruntas config set autoUpgradeWindow 23:00-02:00` moves the window. npm
   installs, source builds, Windows and CI are never upgraded.
+
+## [2026.12.17] - 2026-12-12
+
+**Every repo you work in is a project.** gruntas finds it on its own, however
+you cloned it: ssh aliases, `insteadOf`, renames, forks, worktrees and repos
+with no remote included. `gruntas projects` and `gruntas project` show each
+project whole, across all your machines: its agents, lists, decisions and a
+week of activity. Several repos can be one project, a project can attach a
+cluster for its work, and `gruntas project share` shares one with your
+workspace, open or (on Business) restricted to a cluster. Inside a repo,
+`gruntas status` and `gruntas lists` now show that repo's project; `--all`
+shows every one (see Breaking change).
+
+### Added
+
 - **Every repo you work in resolves to one project, however you cloned
   it.** `git@github-work:trip1/gruntas` (an ssh Host alias),
   `https://github.com/Trip1/Gruntas.git`,
