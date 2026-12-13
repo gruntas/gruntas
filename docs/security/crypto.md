@@ -1,6 +1,6 @@
 # End-to-end encryption
 
-> Published from Canon, krowk's private design specs (`canon/engineering/crypto.md` in `gruntas/cloud` at 11e2535). `threat-model.md` is in this directory. The other design files it cites, such as `relay.md`, `harness.md` and `devices.md`, are not published.
+> Published from Canon, krowk's private design specs (`canon/engineering/crypto.md` in `gruntas/cloud` at 02e6de9). `threat-model.md` is in this directory. The other design files it cites, such as `relay.md`, `harness.md` and `devices.md`, are not published.
 
 Sessions leave the machine they ran on — to the registry, the relay and R2 — so that a person can pick one up on another device. A transcript is the most sensitive thing krowk touches: source code, credentials pasted into a prompt, whatever a tool read. This file is the crypto design every sync, relay and client ticket reads instead of choosing again: the constructions and their suite, the key hierarchy, the blob formats, what the server side can and cannot learn, and what is not done yet.
 
@@ -598,3 +598,4 @@ Every secret type in `krowk-client` — the account key, every user key generati
 - **2026-09-29** — Harness P1 ticket 16c: signed registry requests — every call that acts as a device signed by its Ed25519 key over the method, target, timestamp and body digest, with ±5 minutes of skew and a replay memory; revocation binds; relay tickets minted only on the device's own signed request; the interim exposure closed.
 - **2026-09-29** — Harness P2 ticket 24: vintages — a fresh vintage key per vintage, wrapped under the account key inside the vintage's blob, both layers binding the week; the format; what an older vintage of the same week costs; the weeks and lengths the registry sees.
 - **2026-10-04** — Per-session key epochs: a host taking up a session sealed before a device's removal adds a key epoch first; the ring's version-3 blob, version-2 chunks naming their epoch and never going back to an older one, and the registry's rotation rule.
+- **2026-12-13** — Machine names (MN01, MN02; D1, D2, R-NAME-1, R-NAME-11): The machine names record — the person record of kind `machine_names` that holds the names the person gave their machines, its seal, signature, rewrap and pins, the handle rule and uniqueness; what the server side sees gains its envelope and the withheld-record risk. Mirrored from the CLI's `docs/security/crypto.md` at gruntas/gruntas#860 (8d844032d), word for word.

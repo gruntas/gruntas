@@ -79,7 +79,7 @@ mod mn03 {
     pub(super) fn placed(named: &Named, host: &str, candidates: &[Candidate]) -> Result<String, String> {
         let model = ModelRef { instance: "claude".into(), model: "opus".into() };
         let pin = resolve_pin(named, HostPin::parse(host)?, &[])?;
-        let ask = Ask { origin: ORIGIN, clone_url: "https://github.com/acme/app.git", model: &model, host: Some(&pin), needs: &[] };
+        let ask = Ask { origin: ORIGIN, clone_url: "https://github.com/acme/app.git", model: &model, host: Some(&pin), needs: &[], task_memory: None };
         let choice = choose_with(candidates, &ask, &Team::default())?;
         match choice.picks[0] {
             Pick::There(i) => Ok(candidates[i].announcement.device.clone()),

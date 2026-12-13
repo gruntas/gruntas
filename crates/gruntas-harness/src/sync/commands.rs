@@ -1076,6 +1076,9 @@ fn run_task(c: &Config, o: &Options, host: &str, task: RunTask, tell: &dyn Fn(Ho
     };
     // Kept awake while the child runs (FL10): let go with the slot.
     let awake = o.awake.then(|| crate::awake::Awake::system().hold());
+    // What a task of this repository needs here, learned (FL16), booked
+    // against the machine's memory while it runs (FL17).
+    let booked = c.gruntas_home.as_deref().map(|h| crate::sizes::Running::book(h, crate::sizes::size(h, &crate::sizes::task_kind(&task.origin)).unwrap_or(crate::sizes::UNKNOWN)));
     let bad = |message: String| tell(RunRefusal::BadJob.answer(message));
     let a = match (o.keys)(false) {
         Ok(a) => a,
@@ -1117,7 +1120,7 @@ fn run_task(c: &Config, o: &Options, host: &str, task: RunTask, tell: &dyn Fn(Ho
         // Over, stopped or never started: nothing runs in it.
         ran.store(false, std::sync::atomic::Ordering::SeqCst);
     }
-    drop((fresh, held, slot, awake));
+    drop((fresh, held, slot, awake, booked));
 }
 
 /// A worktree made for a task, removed when dropped, unless its child's
@@ -1191,6 +1194,15 @@ impl Following<'_> {
                 let (tx, rx) = std::sync::mpsc::channel();
                 self.lease = Some(rx);
                 watch_lease(self.a.api.clone(), ev.session_id, self.a.device.to_string(), self.stop.clone(), tx);
+            }
+            // Its turn over: what it took is kept for tasks of its
+            // repository (FL16).
+            StreamLine::Log(ev) if self.session.as_deref() == Some(ev.session_id.as_str()) => {
+                if let (LogBody::TurnCompleted { status, duration_ms, peak_memory_bytes: Some(peak), .. }, Some(home)) = (&ev.body, self.c.gruntas_home.as_deref()) {
+                    let at_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+                    let run = crate::sizes::Run { peak: *peak, cores: 0.0, duration_ms: *duration_ms, status: if *status == crate::protocol::TurnStatus::Completed { 0 } else { 1 }, capped: false, at_ms };
+                    let _ = crate::sizes::record(home, &crate::sizes::task_kind(&self.task.origin), run);
+                }
             }
             StreamLine::Live(LiveEvent::ApprovalRequested(r)) => {
                 deny(&mut self.denied, &r.summary);

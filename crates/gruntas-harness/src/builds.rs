@@ -511,9 +511,15 @@ impl Memory {
     /// Why a heavy command may not start on it yet, as its output says:
     /// "waiting for memory: 1.1 GiB free, 1.6 GiB needed"; none when it may.
     pub fn short(&self) -> Option<String> {
+        self.short_for(0)
+    }
+
+    /// `short` for a command that needs `size` beside the headroom (FL17):
+    /// its kind's learned size (`sizes`).
+    pub fn short_for(&self, size: u64) -> Option<String> {
         let gib = |b: u64| b as f64 / (1u64 << 30) as f64;
         if let (Some(free), Some(total)) = (self.available, self.total) {
-            let need = headroom(total);
+            let need = headroom(total).saturating_add(size);
             if free < need {
                 return Some(format!("waiting for memory: {:.1} GiB free, {:.1} GiB needed\n", gib(free), gib(need)));
             }
@@ -533,11 +539,11 @@ impl Memory {
 /// told `say` once, the first time it is met. Never refuses: an error is
 /// the pool's own, which runs the command anyway, as a pool that cannot
 /// be had does.
-pub fn wait_for_slot(pool: &crate::slots::Pool, memory: &dyn Fn() -> Memory, give_up: &dyn Fn() -> bool, say: &mut dyn FnMut(String)) -> Result<Option<crate::slots::Slot>, String> {
+pub fn wait_for_slot(pool: &crate::slots::Pool, memory: &dyn Fn() -> Memory, size: u64, give_up: &dyn Fn() -> bool, say: &mut dyn FnMut(String)) -> Result<Option<crate::slots::Slot>, String> {
     let (mut said_slot, mut said_memory) = (false, false);
     loop {
         match pool.try_take()? {
-            Some(slot) => match memory().short() {
+            Some(slot) => match memory().short_for(size) {
                 None => return Ok(Some(slot)),
                 Some(why) => {
                     drop(slot);
@@ -765,6 +771,12 @@ mod tests {
         assert_eq!(m(None, None).short(), None, "no reading: no check");
         assert_eq!(Memory { available: Some(1), total: None, pressure: None }.short(), None, "no total: no headroom to hold to");
         assert_eq!(Memory::default().short(), None);
+        // FL17: a command needs its kind's learned size beside the
+        // headroom: 6 GiB waits with 4 GiB available, though a slot is
+        // free; 1 GiB starts.
+        let four = Memory { available: Some(4 * GIB), total: Some(16 * GIB), pressure: None };
+        assert_eq!(four.short_for(6 * GIB).as_deref(), Some("waiting for memory: 4.0 GiB free, 6.8 GiB needed\n"));
+        assert_eq!(four.short_for(GIB), None);
     }
 
     /// FL02: PSI's `some avg10`; none where the file says otherwise.
@@ -797,13 +809,13 @@ mod tests {
                 if reads.get() < 4 { short } else { Memory { available: Some(8 * GIB), total: Some(16 * GIB), pressure: Some(0.5) } }
             };
             let mut said = Vec::new();
-            let slot = wait_for_slot(&p, &memory, &|| false, &mut |w| said.push(w)).unwrap();
+            let slot = wait_for_slot(&p, &memory, 0, &|| false, &mut |w| said.push(w)).unwrap();
             assert!(slot.is_some(), "it starts once the memory frees");
             assert_eq!(reads.get(), 4);
             assert_eq!(said, [short.short().unwrap()], "said once");
         }
         let mut said = Vec::new();
-        assert!(wait_for_slot(&p, &|| Memory::default(), &|| false, &mut |w| said.push(w)).unwrap().is_some());
+        assert!(wait_for_slot(&p, &|| Memory::default(), 0, &|| false, &mut |w| said.push(w)).unwrap().is_some());
         assert!(said.is_empty(), "nothing to wait for, nothing said");
         let _ = std::fs::remove_dir_all(p.dir().parent().unwrap());
     }
@@ -818,12 +830,12 @@ mod tests {
         let stop = std::sync::atomic::AtomicBool::new(false);
         let said = std::sync::Mutex::new(Vec::new());
         std::thread::scope(|s| {
-            let waiter = s.spawn(|| wait_for_slot(&p, &|| short, &|| stop.load(std::sync::atomic::Ordering::Relaxed), &mut |w| said.lock().unwrap().push(w)));
+            let waiter = s.spawn(|| wait_for_slot(&p, &|| short, 0, &|| stop.load(std::sync::atomic::Ordering::Relaxed), &mut |w| said.lock().unwrap().push(w)));
             while said.lock().unwrap().is_empty() {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             for _ in 0..3 {
-                let other = wait_for_slot(&p, &Memory::default, &|| false, &mut |_| {}).unwrap();
+                let other = wait_for_slot(&p, &Memory::default, 0, &|| false, &mut |_| {}).unwrap();
                 assert!(other.is_some(), "another command gets the slot and finishes");
             }
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -833,7 +845,7 @@ mod tests {
         let held = p.try_take().unwrap().unwrap();
         let mut said = Vec::new();
         let tries = std::cell::Cell::new(0);
-        assert!(wait_for_slot(&p, &Memory::default, &|| { tries.set(tries.get() + 1); tries.get() > 2 }, &mut |w| said.push(w)).unwrap().is_none());
+        assert!(wait_for_slot(&p, &Memory::default, 0, &|| { tries.set(tries.get() + 1); tries.get() > 2 }, &mut |w| said.push(w)).unwrap().is_none());
         assert_eq!(said, [waiting_line(1)], "the full pool said once");
         drop(held);
         let _ = std::fs::remove_dir_all(p.dir().parent().unwrap());

@@ -289,8 +289,11 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
     };
     let no_model = gruntas_client::protocol::ModelRef { instance: String::new(), model: String::new() };
     let (origin, url) = here.clone().unwrap_or_default();
-    let ask = gruntas_harness::sync::placement::Ask { origin: &origin, clone_url: &url, model: &no_model, host: None, needs: &[] };
+    let ask = gruntas_harness::sync::placement::Ask { origin: &origin, clone_url: &url, model: &no_model, host: None, needs: &[], task_memory: None };
     let teammates: Vec<(&gruntas_harness::sync::placement::Candidate, Option<String>)> = shared.iter().map(|c| (c, gruntas_harness::sync::placement::teammate_ruled_out(c, &ask, &team, false))).collect();
+    // This machine's learned sizes, for inspection (FL16): its own, never
+    // another's.
+    let learned = super::chain::home(ctx).ok().map(|home| gruntas_harness::sizes::sizes(&home));
     if ctx.format == crate::output::Format::Json {
         let mut rows: Vec<_> = hosts
             .iter()
@@ -305,7 +308,7 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
                 json!({"device": h.device, "name": v.as_ref().map_or(&h.name, |v| &v.name), "handle": v.as_ref().map(|v| v.typed()), "chosen": v.as_ref().is_some_and(|v| v.chosen), "aliases": v.as_ref().map(|v| &v.aliases[..]).unwrap_or_default(), "chainName": h.name, "tailscale": v.as_ref().and_then(|v| v.tailscale.as_deref()), "os": h.os, "thisMachine": h.this_machine, "hosting": h.hosting, "online": online, "direct": h.direct(), "sessions": h.sessions, "dnsName": dns, "addresses": ips,
                     "announced": a.is_some(), "lastSeen": a.map(|a| &a.updated_at), "version": a.map(|a| &a.announcement.version), "instances": instances, "directories": a.map(|a| &a.announcement.directories[..]).unwrap_or_default(),
                     "capacity": a.and_then(|a| a.announcement.capacity.as_ref()), "repositories": a.map(|a| &a.announcement.repositories[..]).unwrap_or_default(), "accepting": a.is_some_and(|a| a.announcement.accepting),
-                    "notAcceptingReason": a.and_then(|a| a.announcement.not_accepting()).map(|r| r.code()), "asleep": a.is_some_and(|a| a.announcement.asleep), "attended": a.is_some_and(|a| a.announcement.attended), "features": a.map(|a| &a.announcement.features[..]).unwrap_or_default(), "here": ready,
+                    "notAcceptingReason": a.and_then(|a| a.announcement.not_accepting()).map(|r| r.code()), "asleep": a.is_some_and(|a| a.announcement.asleep), "attended": a.is_some_and(|a| a.announcement.attended), "bookableMemory": a.and_then(|a| a.announcement.bookable_memory), "learnedSizes": learned.as_ref().filter(|_| h.this_machine), "features": a.map(|a| &a.announcement.features[..]).unwrap_or_default(), "here": ready,
                     "teammateSpend": a.and_then(|a| a.announcement.teammates.as_ref()).map(|t| &t.spend[..]).unwrap_or_default(),
                     "owner": "you", "clusters": a.map(|a| cluster_names(&a.announcement)).unwrap_or_default(), "teammateSlots": a.and_then(|a| a.announcement.teammates.as_ref()).map(|t| json!({"inUse": t.slots.in_use, "total": t.slots.total})),
                     "usable": own_reason(h.this_machine, *online, a, ready.as_deref()).is_none(), "reason": own_reason(h.this_machine, *online, a, ready.as_deref()),

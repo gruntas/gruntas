@@ -618,6 +618,13 @@
           "items": {
             "type": "string"
           }
+        },
+        "maxMemory": {
+          "description": "The most memory a heavy command gruntas runs may take, on Linux,\nwhere it is capped in a systemd user scope (FL15): `24G`, `512M`.\nWhen absent, three quarters of the machine's memory.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false

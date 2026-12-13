@@ -50,6 +50,20 @@ breaking changes may affect it without notice.
   `gruntas machines --json` shows them as `windows` on each instance. The
   account itself travels only as an opaque key, and teammates see none of
   it.
+- **gruntas learns how much memory each kind of build and task needs, and
+  books it.** Every heavy command gruntas runs, and every task another
+  machine hands this one, records its peak memory, cores, duration and exit
+  status per kind (the repository and `cargo test`, `npm run build`…). The
+  history is local and kept in gruntas's home. A kind's learned size is its
+  recent peak plus a quarter, rounded up to 512 MB and at least 1 GB, from
+  passing runs and memory-cap stops only. A heavy command now starts only
+  when that much memory (2 GB for a kind with no history) is available
+  beside the usual headroom. Each machine announces the memory a task can
+  still book, and placement books a task at its repository's learned size,
+  not a flat 2 GB, preferring the machine it fits. `gruntas machines
+  --json` shows this machine's learned sizes (`learnedSizes`) and every
+  machine's `bookableMemory`.
+
 - **A machine leaves room for the person at its keyboard.** While someone
   has used a machine in the last 5 minutes (its OS's idle time, or a
   session they attend that moved lately), the heavy commands gruntas runs

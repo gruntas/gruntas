@@ -451,7 +451,7 @@ pub(crate) fn lock(path: &Path) -> Result<std::fs::File, String> {
 }
 
 /// `raw` at `path`, `0600`, by rename from a file of this process's own.
-fn replace(path: &Path, raw: &[u8]) -> std::io::Result<()> {
+pub(crate) fn replace(path: &Path, raw: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
     static N: AtomicU64 = AtomicU64::new(0);
