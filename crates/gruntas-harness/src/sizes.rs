@@ -183,7 +183,8 @@ pub fn booked(home: &Path, alive: &dyn Fn(u32) -> bool) -> u64 {
 /// The memory of the process tree `pid` leads now, and its CPU time so far
 /// where it is known: the scope's own (`memory.peak`, `cpu.stat`) when it
 /// runs in a capped one (FL15), else the resident memory of its session's
-/// processes. Linux only; none elsewhere.
+/// processes; on macOS, of its process group's, as `ps` reports them.
+/// None elsewhere.
 pub fn sample(pid: u32) -> Option<(u64, Option<Duration>)> {
     #[cfg(target_os = "linux")]
     {
@@ -211,11 +212,29 @@ pub fn sample(pid: u32) -> Option<(u64, Option<Duration>)> {
         }
         Some((rss, None))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("ps").args(["-A", "-o", "pgid=", "-o", "rss="]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
+        Some((rss_of_group(&String::from_utf8_lossy(&out.stdout), pid), None))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = pid;
         None
     }
+}
+
+/// The resident memory of process group `pgid`, in bytes, from `ps -o
+/// pgid= -o rss=`'s lines (kilobytes).
+pub fn rss_of_group(ps: &str, pgid: u32) -> u64 {
+    ps.lines()
+        .filter_map(|l| {
+            let mut w = l.split_whitespace();
+            Some((w.next()?.parse::<u32>().ok()?, w.next()?.parse::<u64>().ok()?))
+        })
+        .filter(|(g, _)| *g == pgid)
+        .map(|(_, kb)| kb.saturating_mul(1024))
+        .sum()
 }
 
 #[cfg(test)]
@@ -294,6 +313,14 @@ mod tests {
         assert_eq!((runs.len(), runs.last().unwrap().peak), (KEEP, 1019));
         assert_eq!(size(&home, "k"), Some(G));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// FL16: a process group's resident memory from `ps`, as macOS reads
+    /// it.
+    #[test]
+    fn fl16_a_process_groups_memory_from_ps() {
+        assert_eq!(rss_of_group("  41  1024\n  41 2048\n  7 999999\n garbage\n", 41), 3 << 20);
+        assert_eq!(rss_of_group("", 41), 0);
     }
 
     /// FL17: what runs here books its size until it ends; a record whose
