@@ -233,7 +233,7 @@ pub(crate) fn spawn_runner(task: &str) -> Result<(), String> {
 /// The `gruntas` binary: this one, or from gruntas-mcp, the `gruntas`
 /// beside it (else on the PATH), since gruntas-mcp runs no commands.
 fn gruntas_exe() -> Result<PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = gruntas_harness::daemon::own_exe().map_err(|e| e.to_string())?;
     let mcp = exe.file_stem().is_some_and(|n| n.to_string_lossy().starts_with("gruntas-mcp"));
     if !mcp {
         return Ok(exe);

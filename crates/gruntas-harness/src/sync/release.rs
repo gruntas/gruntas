@@ -212,7 +212,7 @@ impl Releaser {
 /// it outlives.
 fn start(task: &str, instance: &str) -> Result<(), String> {
     use std::os::unix::process::CommandExt as _;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = crate::daemon::own_exe().map_err(|e| e.to_string())?;
     let mut cmd = std::process::Command::new(exe);
     cmd.args(["backlog", "run", task, instance]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     // SAFETY: setsid is async-signal-safe and touches nothing of the parent.
