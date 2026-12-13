@@ -19,6 +19,9 @@
 //! surface to show honestly.
 
 use crate::sync::hosts::Host;
+use crate::sync::tailscale::{Status, Tailnet};
+use gruntas_client::machine_names::{ResolveError, View};
+use std::collections::BTreeMap;
 use gruntas_client::assistant::RecordStore;
 use gruntas_client::device_chain::{Chain, Kind};
 use gruntas_client::e2e::{self, DeviceId, SigningKey};
@@ -134,18 +137,27 @@ pub fn refresh(me: &Me<'_>) -> Current {
             Err(_) => {}
         }
     }
-    match names::read(me.store, me.user, held.as_ref(), &reader) {
+    let c = current(me.store, me.user, me.keys, me.chain, me.home);
+    // A rewrap that failed for a reason of this device's says what to fix
+    // better than the refusal it leaves.
+    Current { refused: c.refused.map(|e| rewrap_failed.unwrap_or(e)), ..c }
+}
+
+/// `refresh` with no rewrap, for a surface that only reads: no signing
+/// key needed (MN03).
+pub fn current(store: &dyn RecordStore, user: &str, keys: &UserKeys, chain: &Chain, home: &Path) -> Current {
+    let held = kept(home, user);
+    let reader = Reader { keys, chain };
+    match names::read(store, user, held.as_ref(), &reader) {
         Ok(fresh) => {
             if let Some(f) = fresh.as_ref().filter(|f| held.as_ref().is_none_or(|h| h.revision != f.revision)) {
                 // A record not kept is fetched again next time, held to the
                 // same pin: nothing is lost but the saving.
-                let _ = keep(me.home, me.user, f);
+                let _ = keep(home, user, f);
             }
             Current { held: fresh, refused: None }
         }
-        // A rewrap that failed for a reason of this device's says what to
-        // fix better than the refusal it leaves.
-        Err(e) => Current { held, refused: Some(rewrap_failed.unwrap_or(e)) },
+        Err(e) => Current { held, refused: Some(e) },
     }
 }
 
@@ -188,6 +200,111 @@ pub fn roster(chain: &Chain, hosts: &[Host]) -> Vec<Machine> {
             Machine { device, chain_name: d.name.clone(), tailscale: dns.and_then(names::tailscale_default) }
         })
         .collect()
+}
+
+/// The file in gruntas's home each machine's tailnet node is kept in, as
+/// `gruntas machines` last found it in the sessions' indexes: what every
+/// other surface finds a machine's live Tailscale name by (D7, R-NAME-6),
+/// none of them reading every session.
+pub const NODES_FILE: &str = "machine_nodes.json";
+
+/// The nodes kept in `home`, by device id; none when none are.
+pub fn kept_nodes(home: &Path) -> BTreeMap<String, Tailnet> {
+    std::fs::read(home.join(NODES_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// Each of `hosts`' nodes kept in `home`, over the one kept for it before;
+/// a host with none known now keeps its old one. Best effort.
+pub fn keep_nodes(home: &Path, hosts: &[Host]) {
+    let mut nodes = kept_nodes(home);
+    let before = nodes.clone();
+    nodes.extend(hosts.iter().filter_map(|h| Some((h.device.clone(), h.tailnet.clone()?))));
+    if nodes != before && std::fs::create_dir_all(home).is_ok() {
+        let tmp = home.join(NODES_FILE).with_extension("tmp");
+        if std::fs::write(&tmp, serde_json::to_vec_pretty(&nodes).expect("nodes encode")).and_then(|()| std::fs::rename(&tmp, home.join(NODES_FILE))).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
+
+/// The roster every surface that does not list the hosts resolves by:
+/// each machine on `chain` (the recovery kit none), with its Tailscale
+/// default (D7) — live when this machine's Tailscale (`status`) finds its
+/// node now, so a Tailscale rename is followed; else as `nodes` kept it.
+/// `me` is this device, whose own MagicDNS name `status` says.
+pub fn roster_of(chain: &Chain, me: &str, nodes: &BTreeMap<String, Tailnet>, status: Option<&Status>) -> Vec<Machine> {
+    chain
+        .devices()
+        .iter()
+        .filter(|d| d.kind == Kind::Device)
+        .map(|d| {
+            let device = d.id().to_string();
+            let kept = nodes.get(&device);
+            let live = if device == me { status.and_then(Status::magic_dns) } else { kept.and_then(|t| status?.peer_for(t)).map(|p| p.dns_name.clone()).filter(|n| !n.is_empty()) };
+            let dns = live.or_else(|| kept.map(|t| t.dns_name.clone()));
+            Machine { device, chain_name: d.name.clone(), tailscale: dns.as_deref().and_then(names::tailscale_default) }
+        })
+        .collect()
+}
+
+/// A machine as a person reads it (R-NAME-4): its shown name with its
+/// handle beside it, `Elvinas' Arch (elvinas-arch)`; the name alone when
+/// it is its own handle.
+pub fn label(v: &View) -> String {
+    match v.handle.as_deref() {
+        Some(h) if h != v.name => format!("{} ({h})", v.name),
+        _ => v.name.clone(),
+    }
+}
+
+/// What every surface shows and resolves machines by: the names record as
+/// held, the roster, and the time retired handles are judged at.
+#[derive(Debug, Clone)]
+pub struct Named {
+    pub names: Names,
+    pub machines: Vec<Machine>,
+    pub now: jiff::Timestamp,
+    /// Why the registry's record was not taken, the last good one kept.
+    pub refused: Option<NamesError>,
+}
+
+impl Named {
+    /// `names` over `machines`, now.
+    pub fn new(names: Names, machines: Vec<Machine>) -> Named {
+        Named { names, machines, now: jiff::Timestamp::now(), refused: None }
+    }
+
+    /// The names kept in `home` for `person` (no registry read) over the
+    /// person's machines on `chain`: what a surface that must not wait
+    /// shows.
+    pub fn kept(home: &Path, person: &str, chain: &Chain, me: &str, status: Option<&Status>) -> Named {
+        Named::new(kept(home, person).map(|h| h.names).unwrap_or_default(), roster_of(chain, me, &kept_nodes(home), status))
+    }
+
+    /// The record refreshed from `store` (`current`) over the person's
+    /// machines on `chain`.
+    pub fn read(store: &dyn RecordStore, user: &str, keys: &UserKeys, chain: &Chain, me: &str, home: &Path, status: Option<&Status>) -> Named {
+        let c = current(store, user, keys, chain, home);
+        Named { refused: c.refused.clone(), ..Named::new(c.names(), roster_of(chain, me, &kept_nodes(home), status)) }
+    }
+
+    /// The machine `device` as it shows; none when it is no machine of the
+    /// roster.
+    pub fn view(&self, device: &str) -> Option<View> {
+        self.machines.iter().find(|m| m.device.eq_ignore_ascii_case(device)).map(|m| self.names.view(m, self.now))
+    }
+
+    /// `label` of the machine `device`; none when it is no machine of the
+    /// roster.
+    pub fn shown(&self, device: &str) -> Option<String> {
+        self.view(device).as_ref().map(label)
+    }
+
+    /// The machine `reference` names (D8, R-NAME-5): by handle, alias,
+    /// chain name or Tailscale default, or D8's refusal.
+    pub fn resolve(&self, reference: &str) -> Result<&Machine, ResolveError> {
+        self.names.resolve(reference, &self.machines, self.now).map(|(m, _)| m)
+    }
 }
 
 #[cfg(test)]

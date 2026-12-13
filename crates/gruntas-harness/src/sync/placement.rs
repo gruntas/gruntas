@@ -507,7 +507,7 @@ pub fn choose(candidates: &[Candidate], ask: &Ask<'_>) -> Result<Choice, String>
 fn choose_in(candidates: &[Candidate], base: &[usize], ask: &Ask<'_>) -> Result<Choice, String> {
     let named = |c: &Candidate| match ask.host {
         None | Some(HostPin::Any) | Some(HostPin::Cluster { .. }) => true,
-        Some(HostPin::Machine(n)) => c.announcement.name.eq_ignore_ascii_case(n),
+        Some(HostPin::Machine(n)) => answers(c, n),
         Some(HostPin::Os(os)) => c.announcement.os.eq_ignore_ascii_case(os),
     };
     let within: Vec<usize> = base.iter().copied().filter(|&i| named(&candidates[i])).collect();
@@ -535,7 +535,7 @@ fn choose_in(candidates: &[Candidate], base: &[usize], ask: &Ask<'_>) -> Result<
         // A machine by name: that one alone, with no fallback.
         Some(HostPin::Machine(n)) => {
             let i = can[0];
-            let why = if candidates[i].here { "you asked for this machine".to_string() } else { format!("you asked for {n}") };
+            let why = if candidates[i].here { "you asked for this machine".to_string() } else { format!("you asked for {}", if candidates[i].announcement.device.eq_ignore_ascii_case(n) { &candidates[i].announcement.name } else { n }) };
             Ok(Choice { picks: vec![pick(i)], why })
         }
         Some(pin) => {
@@ -585,6 +585,40 @@ fn choose_in(candidates: &[Candidate], base: &[usize], ask: &Ask<'_>) -> Result<
             Ok(Choice { picks, why })
         }
     }
+}
+
+/// Whether the machine pin `n` names `c`: by its device id, as a pin
+/// resolved by the person's machine names is (`resolved`), or by the name
+/// it announces.
+fn answers(c: &Candidate, n: &str) -> bool {
+    c.announcement.device.eq_ignore_ascii_case(n) || c.announcement.name.eq_ignore_ascii_case(n)
+}
+
+/// `pin` resolved by the person's machine names `named` (the machine
+/// names spec, D8, R-NAME-5, R-NAME-12): a machine by its handle, an
+/// alias, its chain name or its Tailscale default becomes a pin of its
+/// device id, so a machine on an older client, which knows nothing of its
+/// names, is still reached by its handle. A reference no machine of the
+/// person's answers to is left as it is when one of `teammates` announces
+/// that name; else, and when two machines answer to it, it is refused
+/// with D8's words, never guessed. Any other pin is left as it is.
+pub fn resolve_pin(named: &super::machine_names::Named, pin: HostPin, teammates: &[Candidate]) -> Result<HostPin, String> {
+    let HostPin::Machine(reference) = &pin else { return Ok(pin) };
+    match named.resolve(reference) {
+        Ok(m) => Ok(HostPin::Machine(m.device.clone())),
+        Err(e @ gruntas_client::machine_names::ResolveError::Ambiguous { .. }) => Err(e.to_string()),
+        Err(_) if teammates.iter().any(|c| gruntas_client::machine_names::same(&c.announcement.name, reference)) => Ok(pin),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// `spec` with its machine pin resolved (`resolve_pin`) by the fleet's
+/// machine names; as it is without them.
+fn resolved(f: &dyn Fleet, mut spec: TaskSpec) -> Result<TaskSpec, String> {
+    let (Some(pin @ HostPin::Machine(_)), Some(named)) = (spec.host.clone(), f.named()) else { return Ok(spec) };
+    let teammates = if named.resolve(&pin.written()).is_err() { f.team(&spec.cwd).1 } else { Vec::new() };
+    spec.host = Some(resolve_pin(&named, pin, &teammates)?);
+    Ok(spec)
 }
 
 /// The workspace and name of each cluster `c` is in, as it announces them.
@@ -687,7 +721,7 @@ pub fn choose_with(candidates: &[Candidate], ask: &Ask<'_>, team: &Team) -> Resu
     match ask.host {
         Some(HostPin::Any | HostPin::Os(_)) => choose_in(candidates, &own, ask),
         Some(HostPin::Machine(n)) => {
-            if own.iter().any(|&i| candidates[i].announcement.name.eq_ignore_ascii_case(n)) {
+            if own.iter().any(|&i| answers(&candidates[i], n)) {
                 return choose_in(candidates, &own, ask);
             }
             let found = (0..candidates.len()).filter(theirs).find(|&i| candidates[i].announcement.name.eq_ignore_ascii_case(n) && team.workspace.as_deref().is_some_and(|ws| candidates[i].teammate.as_ref().is_some_and(|t| t.workspace == ws)));
@@ -1090,6 +1124,12 @@ pub trait Fleet: Send + Sync {
     fn project_cluster(&self, _cwd: &std::path::Path) -> Option<ProjectCluster> {
         None
     }
+    /// The person's machine names and roster, which a machine pin is
+    /// resolved by (the machine names spec, D8, R-NAME-5); none where
+    /// they can't be read, when a pin names a machine by its chain name.
+    fn named(&self) -> Option<super::machine_names::Named> {
+        None
+    }
     /// Whether a teammate's machine can run a task `send_teammate_run`
     /// hands it: until it can, unpinned placement never picks one, so a
     /// busy machine runs its task here at once as before. A pin
@@ -1361,6 +1401,10 @@ impl Placer {
             Ok(m) => m,
             Err(why) => return fail_here(why),
         };
+        let spec = match resolved(f, spec) {
+            Ok(spec) => spec,
+            Err(why) => return Err(Failure::NoMachine(why)),
+        };
         let mut here = f.here(&model);
         here.placed_recently = self.recently(&here.announcement.device);
         let here_name = here.announcement.name.clone();
@@ -1375,7 +1419,7 @@ impl Placer {
             return self.at_home(task, &spec, here_mode, &model, &here_name, "this machine has room".into());
         }
         let elsewhere = match &spec.host {
-            Some(HostPin::Machine(n)) => !here_name.eq_ignore_ascii_case(n),
+            Some(HostPin::Machine(n)) => !here_name.eq_ignore_ascii_case(n) && !here.announcement.device.eq_ignore_ascii_case(n),
             Some(HostPin::Os(os)) => !here.announcement.os.eq_ignore_ascii_case(os),
             Some(HostPin::Cluster { .. }) => true,
             _ => false,

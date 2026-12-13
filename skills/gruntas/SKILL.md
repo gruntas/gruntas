@@ -502,6 +502,11 @@ hears how the task goes about every 30 seconds meanwhile. If it says the task is
 still running, call it again. Without a `task_id` it waits for the newest task
 you delegated that has not finished, and names it.
 
+To run it on one machine, pass `host` the machine by its **handle**, an
+**alias** or its **chain name**, as `gruntas_machines` lists them: `elvinas-arch`,
+not `"Elvinas' Arch"`. A name two machines answer to is refused naming both; use
+the handle.
+
 ### Ask a decision instead of stopping
 
 Ask when the spec, the ticket and the repository cannot answer the question and

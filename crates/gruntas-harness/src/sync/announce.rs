@@ -660,7 +660,7 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
         if !t.stopping()
             && let Some(a) = &last
         {
-            rings.tick(&c.socket, &c.sessions, a, records.keeper.as_ref().and_then(|k| k.assistant()).map(|o| &o.record));
+            rings.tick(&c.socket, &c.sessions, c.gruntas_home.as_deref(), a, records.keeper.as_ref().and_then(|k| k.assistant()).map(|o| &o.record));
             people.tick(c.gruntas_home.as_deref(), a);
         }
         let wait = refresh_at.saturating_duration_since(Instant::now()).min(boards::POLL);
@@ -979,14 +979,36 @@ struct Rings {
     /// The failure to tell the chat what a messaged session did, said
     /// since the last time it went.
     follow_said: Option<String>,
+    /// When the person's machine names were last refreshed.
+    names_at: Option<Instant>,
 }
 
 impl Rings {
     const EVERY: Duration = Duration::from_secs(5);
+    /// How often the machine names are refreshed from the registry, kept
+    /// in gruntas's home for every surface on this machine (R-NAME-4).
+    const NAMES_EVERY: Duration = Duration::from_secs(60);
+
+    /// This machine's name as its rings and chat messages say it (the
+    /// machine names spec, R-NAME-4): its handle when the person chose a
+    /// name, else its Tailscale default or chain name; and that name with
+    /// the handle beside it. The names refreshed first when due.
+    fn names(&mut self, home: Option<&Path>, a: &Announcer, chain_name: &str) -> (String, String) {
+        let (Some(home), Ok(user)) = (home, a.api.user_id()) else { return (chain_name.to_string(), chain_name.to_string()) };
+        if self.names_at.is_none_or(|at| at.elapsed() >= Self::NAMES_EVERY) {
+            self.names_at = Some(Instant::now());
+            super::machine_names::current(&super::records::Registry(&a.api), &user, &a.keys, &a.chain, home);
+        }
+        let me = a.device.to_string();
+        match super::machine_names::Named::kept(home, &user, &a.chain, &me, None).view(&me) {
+            Some(v) => (if v.chosen { v.typed().to_string() } else { v.name.clone() }, super::machine_names::label(&v)),
+            None => (chain_name.to_string(), chain_name.to_string()),
+        }
+    }
 
     /// This machine's events looked at and its waiting rings sent, at most
     /// once every `EVERY`; a failure said once in host.log.
-    fn tick(&mut self, socket: &Path, sessions: &Path, a: &Announcer, record: Option<&gruntas_client::assistant::AssistantRecord>) {
+    fn tick(&mut self, socket: &Path, sessions: &Path, home: Option<&Path>, a: &Announcer, record: Option<&gruntas_client::assistant::AssistantRecord>) {
         if self.at.is_some_and(|at| at.elapsed() < Self::EVERY) {
             return;
         }
@@ -1002,11 +1024,12 @@ impl Rings {
                 }
             }
         }
-        let name = a.chain.devices().iter().find(|d| d.id() == a.device).map(|d| d.name.clone()).unwrap_or_default();
+        let chain_name = a.chain.devices().iter().find(|d| d.id() == a.device).map(|d| d.name.clone()).unwrap_or_default();
+        let (name, shown) = self.names(home, a, &chain_name);
         // What the sessions the person messaged from the chat did since
         // (D12), said in the chat; a failure said once, as a ring's is.
         let lists = crate::daemon::lists::Store::read(dir, now).ok();
-        let said = super::follow::observe(dir, &name, &tasks, lists.as_ref(), now).map_err(|e| e.to_string()).and_then(|()| super::follow::flush(dir, a.api.as_ref(), now));
+        let said = super::follow::observe(dir, &shown, &tasks, lists.as_ref(), now).map_err(|e| e.to_string()).and_then(|()| super::follow::flush(dir, a.api.as_ref(), now));
         match said {
             Ok(()) => self.follow_said = None,
             Err(e) => {
