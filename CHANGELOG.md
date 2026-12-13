@@ -19,16 +19,6 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
-## [2026.12.21] - 2026-12-13
-
-**Delegated work goes where there is room, and survives a machine that
-sleeps.** A delegated task waits for a machine with room instead of piling
-onto a busy one. It asks for the tools it needs (`needs: ["xcode"]`), not a
-machine by name. If its machine sleeps or drops out, it runs again once
-elsewhere. Machines stay awake while they run another's task, leave room for
-the person at the keyboard, cap a runaway build's memory on Linux, and book
-memory by what each kind of build and task has really needed.
-
 ### Added
 
 - **Spare tokens turn into finished work.** Once a minute, a machine that
@@ -60,6 +50,19 @@ memory by what each kind of build and task has really needed.
   `gruntas machines --json` shows them as `windows` on each instance. The
   account itself travels only as an opaque key, and teammates see none of
   it.
+
+## [2026.12.21] - 2026-12-13
+
+**Delegated work goes where there is room, and survives a machine that
+sleeps.** A delegated task waits for a machine with room instead of piling
+onto a busy one. It asks for the tools it needs (`needs: ["xcode"]`), not a
+machine by name. If its machine sleeps or drops out, it runs again once
+elsewhere. Machines stay awake while they run another's task, leave room for
+the person at the keyboard, cap a runaway build's memory on Linux, and book
+memory by what each kind of build and task has really needed.
+
+### Added
+
 - **gruntas learns how much memory each kind of build and task needs, and
   books it.** Every heavy command gruntas runs, and every task another
   machine hands this one, records its peak memory, cores, duration and exit
