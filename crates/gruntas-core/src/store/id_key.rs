@@ -137,6 +137,11 @@ impl IdKey {
         RecordId(self.mac(Kind::Ledger.byte(), &[&device.0, p, day.as_bytes()]))
     }
 
+    /// A backlog task (FL19), by its task id: one record per task.
+    pub fn backlog(&self, task: &str) -> RecordId {
+        RecordId(self.mac(Kind::Backlog.byte(), &[task.as_bytes()]))
+    }
+
     /// A daemon's head (D8), by its device.
     pub fn head(&self, device: &DeviceId) -> RecordId {
         RecordId(self.mac(Kind::Head.byte(), &[&device.0]))

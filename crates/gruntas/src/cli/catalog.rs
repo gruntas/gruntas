@@ -786,6 +786,8 @@ pub fn catalog(version: &str) -> Catalog {
     #[cfg(feature = "harness")]
     c.commands.push(worktrees_command());
     #[cfg(all(feature = "harness", unix))]
+    c.commands.push(backlog_command());
+    #[cfg(all(feature = "harness", unix))]
     if let Some(sessions) = c.commands.iter_mut().find(|c| c.name == "sessions") {
         sessions.subcommands.extend(vintage_commands());
         sessions.subcommands.extend(machine_commands());
@@ -1032,6 +1034,22 @@ fn worktrees_command() -> Command {
             cmd("prune", "gruntas worktrees prune", "Clear what deleted worktrees left, and old snapshots"),
         ],
         ..cmd("worktrees", "", "The worktrees gruntas made for agents, across repositories")
+    }
+}
+
+/// `gruntas backlog` (FL19): delegated tasks waiting for spare tokens, or
+/// running detached from the agent that queued them.
+#[cfg(all(feature = "harness", unix))]
+fn backlog_command() -> Command {
+    let task = || arg("task", "Its id, or the start of it", true);
+    Command {
+        subcommands: vec![
+            cmd("list", "gruntas backlog list", "Each task: id, priority, state, age, what it does"),
+            Command { args: vec![task()], ..cmd("show", "gruntas backlog show <task>", "One task: its prompt, and where it is or how it ended") },
+            Command { args: vec![task()], ..cmd("cancel", "gruntas backlog cancel <task>", "Remove a waiting task, or stop a running one") },
+            Command { hidden: true, args: vec![task()], ..cmd("run", "gruntas backlog run <task>", "Claim a task and run it here, detached") },
+        ],
+        ..cmd("backlog", "", "Delegated tasks waiting for spare tokens, or running detached")
     }
 }
 
@@ -1845,6 +1863,8 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "sync",
             #[cfg(feature = "harness")]
             "devices",
+            #[cfg(all(feature = "harness", unix))]
+            "backlog",
             #[cfg(feature = "harness")]
             "remote",
             #[cfg(feature = "harness")]
@@ -1898,6 +1918,8 @@ pub const MORE_HEADING: &str = "More";
 /// commands; the GitHub Action and scripts call them by name, and nothing
 /// about how they run changes.
 pub const ALL_ONLY: &[&str] = &[
+    #[cfg(all(feature = "harness", unix))]
+    "backlog",
     "logout",
     "workspaces",
     #[cfg(all(feature = "harness", unix))]

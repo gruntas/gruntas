@@ -244,6 +244,10 @@ pub struct TaskSpec {
     /// What the task needs of its machine (FL13), as `features::TAGS`: only
     /// a machine announcing every one takes it.
     pub needs: Vec<String>,
+    /// The job, packed already (FL19: a backlog task's, packed when it was
+    /// queued): sent as it is rather than packed from `cwd`, which then
+    /// only says the repository and where the result lands.
+    pub job: Option<super::handoff::Bundle>,
 }
 
 /// One machine as placement sees it.
@@ -1762,7 +1766,7 @@ impl Placer {
         let mut release: Option<Release<'_>> = None;
         // The job as packed, kept to be stored again for a rerun (FL11),
         // and where it is stored while no child has taken it.
-        let mut packed: Option<super::handoff::Bundle> = None;
+        let mut packed: Option<super::handoff::Bundle> = spec.job.clone();
         let mut job: Option<JobRef> = None;
         // The machine a child of it was lost on, and how (FL11): left out
         // from then on, its task run again once.
@@ -2835,7 +2839,7 @@ mod tests {
     }
 
     fn spec() -> TaskSpec {
-        TaskSpec { description: "fix it".into(), prompt: "fix the test".into(), cwd: "/work/app".into(), host: None, model: ModelChoice::default(), budget: BudgetLimits::default(), permission_mode: None, store: None, sending_session: None, strict: false, needs: Vec::new() }
+        TaskSpec { description: "fix it".into(), prompt: "fix the test".into(), cwd: "/work/app".into(), host: None, model: ModelChoice::default(), budget: BudgetLimits::default(), permission_mode: None, store: None, sending_session: None, strict: false, needs: Vec::new(), job: None }
     }
 
     /// A fleet of `here` busy (all build slots in use) and the machines
