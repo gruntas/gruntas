@@ -1537,6 +1537,17 @@ mod tests {
         }
     }
 
+    /// Machine names D10: a rename's list key is gruntas's own, refused to
+    /// an agent, and out of the cap only outside a project.
+    #[test]
+    fn mn04_a_rename_list_key_is_reserved_and_uncapped_outside_a_project() {
+        let key = format!("{}{HOLDER}", crate::sync::renames::LIST_PREFIX);
+        assert!(reserved(&key).is_some_and(|why| why.contains("machine names")));
+        assert!(reserved("permissions/x").is_some() && reserved("build").is_none());
+        assert!(uncapped(gruntas_client::project::NOT_A_REPO, &key));
+        assert!(!uncapped(PROJECT, &key) && uncapped(PROJECT, "permissions/x") && !uncapped(PROJECT, "build"));
+    }
+
     fn claim(tasks: Vec<NewTask>) -> Claim {
         Claim {
             title: "t".into(),
