@@ -795,42 +795,47 @@ mod mn07 {
 
     /// D11, R-NAME-9: a change made in a browser (written by the key origin,
     /// MN05) has no machine to ring from: the renamed machine's daemon rings
-    /// it once, when its refresh first finds it, and no other machine does;
-    /// a re-read or a restart never rings it again.
+    /// it when its refresh next looks — each change since it last looked,
+    /// even when a command there read the record first — and no other
+    /// machine does; a re-read or a restart never rings it again.
     #[test]
     fn mn07_a_browsers_change_rings_once_from_the_machine_it_renamed() {
         let p = person("browser");
         let a = p.a.id();
-        p.change(&p.b, ARCH, Change::Rename { name: "Studio".into() });
-        p.named(&p.a);
-        p.named(&p.b);
-        // What the key origin writes, signed for the person's browser.
-        let browser = ChangedBy::Browser { device: "0".repeat(32) };
-        p.write(&p.b, &Registry(&p.b.client), &a, Change::Rename { name: "Elvinas' Arch".into() }, browser.clone()).unwrap();
-        p.write(&p.b, &Registry(&p.b.client), &a, Change::AliasAdd { alias: "arch".into() }, browser).unwrap();
-        // B, which wrote it here standing in for the key origin, rang nothing.
-        rung(&p.b);
-
-        // Each machine's daemon refreshes: what it held, then what it reads.
         let machines = p.machines();
-        let refresh = |at: &Node, held: &gruntas_client::machine_names::Names| {
-            let now = p.named(at).names;
+        // Each machine's daemon looks at the record as it refreshes it.
+        let look = |at: &Node| {
             let me = machines.iter().find(|m| m.device == at.id()).unwrap();
-            renames::ring_browser(&at.dir(), me, held, &now, Timestamp::now())
+            renames::ring_browser(&at.dir(), me, &p.named(at).names, Timestamp::now())
         };
-        let held = names::kept(&p.a.home, &p.id).unwrap().names;
-        assert!(refresh(&p.a, &held));
-        assert_eq!(rung(&p.a), ["Studio is now elvinas-arch (renamed by a browser)"], "one ring for the record's last change, from A");
-        let held_b = names::kept(&p.b.home, &p.id).unwrap().names;
-        assert!(!refresh(&p.b, &held), "B was not renamed: it rings nothing");
-        assert!(!refresh(&p.b, &held_b));
-        assert!(!refresh(&p.a, &held), "a restart that held the old record still rings it once");
-        assert!(!refresh(&p.a, &names::kept(&p.a.home, &p.id).unwrap().names), "a re-read finds nothing new");
+        p.change(&p.b, ARCH, Change::Rename { name: "Studio".into() });
+        rung(&p.b);
+        assert_eq!((look(&p.a), look(&p.b)), (0, 0), "the first look rings nothing");
+
+        // What the key origin writes, as the person's browser.
+        let browser = ChangedBy::Browser { device: "0".repeat(32) };
+        let by_browser = |change: Change| p.write(&p.b, &Registry(&p.b.client), &a, change, browser.clone()).unwrap();
+        by_browser(Change::Rename { name: "Elvinas' Arch".into() });
+        by_browser(Change::AliasAdd { alias: "arch".into() });
+        assert!(rung(&p.b).is_empty(), "B, writing here for the key origin, rang nothing");
+        // `gruntas machines` on A reads the record before A's daemon does.
+        p.named(&p.a);
+
+        let seen = std::fs::read(p.a.dir().join(renames::SEEN)).unwrap();
+        assert_eq!(look(&p.a), 2);
+        assert_eq!(rung(&p.a), ["Studio is now elvinas-arch (renamed by a browser)", "elvinas-arch now also answers to arch (alias added by a browser)"], "both changes since A last looked, from A");
+        assert_eq!(look(&p.b), 0, "B was not renamed: it rings nothing");
+        assert_eq!(look(&p.a), 0, "a re-read finds nothing new");
+        // A restart that lost what it looked at after queueing the rings.
+        std::fs::write(p.a.dir().join(renames::SEEN), seen).unwrap();
+        assert_eq!(look(&p.a), 0, "rung once already");
         assert!(rung(&p.a).is_empty());
 
+        by_browser(Change::Undo);
+        assert_eq!(look(&p.a), 1);
+        assert_eq!(rung(&p.a), ["Elvinas' Arch is now elvinas-arch (rename undone by a browser)"]);
         // A person's change rang where it was made, never again here.
-        let held = names::kept(&p.a.home, &p.id).unwrap().names;
         p.change(&p.b, "elvinas-arch", Change::Clear);
-        assert!(!refresh(&p.a, &held));
+        assert_eq!(look(&p.a), 0);
     }
 }

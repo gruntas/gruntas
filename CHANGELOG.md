@@ -64,8 +64,8 @@ breaking changes may affect it without notice.
 - **A rename made in the registry app rings too.** A browser has no machine
   to ring from, so the machine you renamed rings once when it next reads
   your names — `Studio is now elvinas-arch (renamed by a browser)` — and no
-  other machine does, so every change to your machine names reaches your
-  phone whoever made it.
+  other machine does, so a change made there reaches your phone like one
+  made at a terminal.
 
 ## [2026.12.19] - 2026-12-13
 

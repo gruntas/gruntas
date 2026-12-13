@@ -986,9 +986,6 @@ struct Rings {
     /// names as they last read.
     person: Option<String>,
     named: Option<(String, String)>,
-    /// The names record as this daemon last read it, what a browser's
-    /// change to this machine is found against (`renames::ring_browser`).
-    seen: Option<gruntas_client::machine_names::Names>,
 }
 
 impl Rings {
@@ -1013,19 +1010,14 @@ impl Rings {
                 self.person = a.api.user_id().ok();
             }
             if let Some(user) = &self.person {
-                // Found against what this daemon read last, else what was
-                // kept before it started: a command that read the record
-                // first does not hide the change from it.
-                let seen = self.seen.take().or_else(|| super::machine_names::kept(home, user).map(|h| h.names));
                 let current = super::machine_names::current(&super::records::Registry(&a.api), user, &a.keys, &a.chain, home);
                 let env = |k: &str| std::env::var(k).unwrap_or_default();
                 let status = super::tailscale::status(&super::tailscale::socket(&env)).ok().filter(super::tailscale::Status::running);
                 let me = a.device.to_string();
                 let named = super::machine_names::Named::kept(home, user, &a.chain, &me, status.as_ref());
-                if let (Some(before), Some(held), Some(m)) = (&seen, &current.held, named.machines.iter().find(|m| m.device == me)) {
-                    super::renames::ring_browser(dir, m, before, &held.names, jiff::Timestamp::now());
+                if let (Some(held), Some(m)) = (&current.held, named.machines.iter().find(|m| m.device == me)) {
+                    super::renames::ring_browser(dir, m, &held.names, jiff::Timestamp::now());
                 }
-                self.seen = current.held.map(|h| h.names).or(seen);
                 self.named = named.view(&me).map(|v| (if v.chosen { v.typed().to_string() } else { v.name.clone() }, super::machine_names::label(&v)));
             }
         }
