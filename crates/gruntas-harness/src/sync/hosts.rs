@@ -163,7 +163,7 @@ mod tests {
     #[test]
     fn alloc_03_each_machine_is_ready_or_says_its_fix() {
         use gruntas_client::presence::{AnnouncedInstance, AnnouncedRepository};
-        let ready = AnnouncedInstance { name: "anthropic".into(), kind: "anthropic".into(), ready: true, state: "ready".into(), fix: None, models: Vec::new(), limit: None };
+        let ready = AnnouncedInstance { name: "anthropic".into(), kind: "anthropic".into(), ready: true, state: "ready".into(), fix: None, models: Vec::new(), limit: None, login: None, windows: Vec::new() };
         let a = Announcement { device: "d".into(), name: "desktop".into(), os: "linux".into(), version: "dev".into(), online_since_ms: 0, instances: vec![ready.clone()], directories: vec!["/w/app".into()], sessions: Vec::new(), capacity: None, repositories: vec![AnnouncedRepository { directory: "/w/app".into(), origin: "github.com/acme/app".into() }], accepting: true, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None, auto_upgrade: None, ..Default::default() };
         let (origin, url) = ("github.com/acme/app", "git@github.com:acme/app.git");
         assert_eq!(fix(&a, origin, url), None, "ready");

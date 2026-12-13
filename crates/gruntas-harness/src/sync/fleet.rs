@@ -177,7 +177,7 @@ impl Fleet for Registry {
         let capacity = Some(announce::capacity(&self.builds, &self.agents)).map(|c| if attended { crate::keyboard::reserved(c) } else { c });
         // What a task can book here now (FL17), as the daemon announces it.
         let bookable_memory = self.home.as_deref().map(|h| crate::sizes::booked(h, &crate::daemon::registry::alive)).zip(capacity).map(|(booked, c)| c.free_memory.saturating_sub(booked));
-        let instance = AnnouncedInstance { name: model.instance.clone(), kind: String::new(), ready: true, state: "ready".into(), fix: None, models: vec![model.model.clone()], limit: None };
+        let instance = AnnouncedInstance { name: model.instance.clone(), kind: String::new(), ready: true, state: "ready".into(), fix: None, models: vec![model.model.clone()], limit: None, login: None, windows: Vec::new() };
         let announcement = Announcement {
             device: self.me(),
             name,

@@ -98,6 +98,8 @@ pub enum Kind {
     Project,
     /// One device's day for one project (projects D21).
     Ledger,
+    /// One delegated task in the backlog (FL19).
+    Backlog,
     #[default]
     #[serde(other)]
     Unknown,

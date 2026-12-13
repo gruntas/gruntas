@@ -195,7 +195,7 @@ mod as08 {
     /// The accounts a machine announces: the desktop has a Codex one.
     fn announced(machine: &str) -> Vec<presence::AnnouncedInstance> {
         match machine {
-            "desktop" => vec![presence::AnnouncedInstance { name: "codex:desk".into(), kind: "codex-app-server".into(), ready: true, state: "ready".into(), fix: None, models: Vec::new(), limit: None }],
+            "desktop" => vec![presence::AnnouncedInstance { name: "codex:desk".into(), kind: "codex-app-server".into(), ready: true, state: "ready".into(), fix: None, models: Vec::new(), limit: None, login: None, windows: Vec::new() }],
             _ => Vec::new(),
         }
     }

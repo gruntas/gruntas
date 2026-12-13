@@ -85,6 +85,8 @@ mod project;
 mod projects;
 #[cfg(all(feature = "harness", unix))]
 mod placed;
+#[cfg(all(feature = "harness", unix))]
+pub(crate) mod backlog;
 #[cfg(feature = "harness")]
 mod providers;
 #[cfg(feature = "sessions")]
@@ -725,6 +727,14 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         // here it is a flag before the harness, or no harness.
         #[cfg(all(feature = "harness", unix))]
         ["run", ..] => Err(fail("missing_argument", "name the harness right after `run`, before any flag: `gruntas run claude --account work`, or `gruntas run codex`")),
+        #[cfg(all(feature = "harness", unix))]
+        ["backlog"] | ["backlog", "list", ..] => backlog::list(ctx),
+        #[cfg(all(feature = "harness", unix))]
+        ["backlog", "show", ..] => backlog::show(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["backlog", "cancel", ..] => backlog::cancel(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["backlog", "run", ..] => backlog::run(ctx, rest(2)),
         #[cfg(feature = "harness")]
         ["worktrees"] | ["worktrees", "list", ..] => worktrees::list(ctx),
         #[cfg(feature = "harness")]

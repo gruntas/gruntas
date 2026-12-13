@@ -3100,6 +3100,58 @@ stdout:
         }
       ],
       "hidden": false
+    },
+    {
+      "name": "backlog",
+      "summary": "Delegated tasks waiting for spare tokens, or running detached",
+      "subcommands": [
+        {
+          "name": "list",
+          "usage": "gruntas backlog list",
+          "summary": "Each task: id, priority, state, age, what it does",
+          "hidden": false
+        },
+        {
+          "name": "show",
+          "usage": "gruntas backlog show <task>",
+          "summary": "One task: its prompt, and where it is or how it ended",
+          "args": [
+            {
+              "name": "task",
+              "summary": "Its id, or the start of it",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "cancel",
+          "usage": "gruntas backlog cancel <task>",
+          "summary": "Remove a waiting task, or stop a running one",
+          "args": [
+            {
+              "name": "task",
+              "summary": "Its id, or the start of it",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "run",
+          "usage": "gruntas backlog run <task>",
+          "summary": "Claim a task and run it here, detached",
+          "args": [
+            {
+              "name": "task",
+              "summary": "Its id, or the start of it",
+              "required": true
+            }
+          ],
+          "hidden": true
+        }
+      ],
+      "hidden": true
     }
   ],
   "global_flags": [
@@ -6482,6 +6534,58 @@ tty:
         }
       ],
       "hidden": false
+    },
+    {
+      "name": "backlog",
+      "summary": "Delegated tasks waiting for spare tokens, or running detached",
+      "subcommands": [
+        {
+          "name": "list",
+          "usage": "gruntas backlog list",
+          "summary": "Each task: id, priority, state, age, what it does",
+          "hidden": false
+        },
+        {
+          "name": "show",
+          "usage": "gruntas backlog show <task>",
+          "summary": "One task: its prompt, and where it is or how it ended",
+          "args": [
+            {
+              "name": "task",
+              "summary": "Its id, or the start of it",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "cancel",
+          "usage": "gruntas backlog cancel <task>",
+          "summary": "Remove a waiting task, or stop a running one",
+          "args": [
+            {
+              "name": "task",
+              "summary": "Its id, or the start of it",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "run",
+          "usage": "gruntas backlog run <task>",
+          "summary": "Claim a task and run it here, detached",
+          "args": [
+            {
+              "name": "task",
+              "summary": "Its id, or the start of it",
+              "required": true
+            }
+          ],
+          "hidden": true
+        }
+      ],
+      "hidden": true
     }
   ],
   "global_flags": [
