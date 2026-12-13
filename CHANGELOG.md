@@ -21,6 +21,25 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **Your machines keep themselves current.** A machine that gruntas's
+  installer, `gruntas machines add` or `gruntas upgrade` set up now
+  downloads each release once it is a day old, checks its signature as
+  `gruntas upgrade` does, and stages it beside the binaries without
+  changing anything you run. The server restarts onto it once it has been
+  idle for 10 minutes between 03:00 and 06:00 local time, so no running
+  turn, held prompt or handover is cut short; a signed security fix, or a
+  machine that missed three nights, takes the first idle moment instead.
+  `gruntas`, `gruntas-mcp` and the Claude Code, Codex and pi plugins move
+  together, the plugins now from the release itself rather than GitHub or
+  npm, for `gruntas upgrade` and `gruntas setup` too. A new version that
+  doesn't start is rolled back on its own and skipped; a second in a row
+  pauses auto-upgrade on that machine until you run `gruntas upgrade`
+  there. `gruntas machines`, `gruntas server status` and `gruntas changes`
+  show each machine's version, what is staged and when it restarts, and
+  why one is paused or blocked. `gruntas config set autoUpgrade asap` takes
+  releases as soon as they are out, `off` turns it off, and
+  `gruntas config set autoUpgradeWindow 23:00-02:00` moves the window. npm
+  installs, source builds, Windows and CI are never upgraded.
 - **Every repo you work in resolves to one project, however you cloned
   it.** `git@github-work:trip1/gruntas` (an ssh Host alias),
   `https://github.com/Trip1/Gruntas.git`,
