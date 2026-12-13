@@ -71,11 +71,16 @@ pub struct BuildsConfig {
     /// placing work, never a gate: nothing waits on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heavy: Option<Vec<String>>,
+    /// The most memory a heavy command gruntas runs may take, on Linux,
+    /// where it is capped in a systemd user scope (FL15): `24G`, `512M`.
+    /// When absent, three quarters of the machine's memory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_memory: Option<String>,
 }
 
 impl BuildsConfig {
     pub fn is_empty(&self) -> bool {
-        self.slots.is_none() && self.heavy.is_none()
+        self.slots.is_none() && self.heavy.is_none() && self.max_memory.is_none()
     }
 
     /// The heavy list the plugin's hooks go by.
@@ -94,6 +99,9 @@ pub struct Builds {
     /// else the cores split between the slots. Empty when there are no
     /// slots.
     pub share: Vec<(String, String)>,
+    /// `BuildsConfig::max_memory`, in bytes (FL15); one that does not read
+    /// is none.
+    pub max_memory: Option<u64>,
 }
 
 /// The machine's cores, as the OS says this process may use them.
@@ -118,7 +126,7 @@ impl Builds {
                 (k.to_string(), v)
             })
             .collect();
-        Builds { pool: Some(crate::slots::Pool::new(crate::slots::runtime_dir(env), POOL, slots)), share }
+        Builds { pool: Some(crate::slots::Pool::new(crate::slots::runtime_dir(env), POOL, slots)), share, max_memory: cfg.max_memory.as_deref().and_then(crate::memcap::parse) }
     }
 }
 

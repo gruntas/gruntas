@@ -588,8 +588,9 @@ fn pressured(c: &Candidate) -> bool {
 }
 
 /// A machine's rank: under memory pressure and near its usage limit, then
-/// free agent slots, free build slots, load per core and free memory.
-type Rank = ((bool, bool), std::cmp::Reverse<u32>, std::cmp::Reverse<u32>, f64, std::cmp::Reverse<u64>);
+/// free agent slots, a person at it (FL14), free build slots, load per core
+/// and free memory.
+type Rank = ((bool, bool), std::cmp::Reverse<u32>, bool, std::cmp::Reverse<u32>, f64, std::cmp::Reverse<u64>);
 
 /// How a machine ranks among the others (D5, D6): lower sorts first.
 fn rank(c: &Candidate, ask: &Ask<'_>) -> Rank {
@@ -597,7 +598,7 @@ fn rank(c: &Candidate, ask: &Ask<'_>) -> Rank {
     let near = (pressured(c), near_limit(c, ask));
     let agents = cap.agent_slots.total.saturating_sub(cap.agent_slots.in_use).saturating_sub(c.placed_recently);
     let builds = cap.build_slots.total.saturating_sub(cap.build_slots.in_use);
-    (near, std::cmp::Reverse(agents), std::cmp::Reverse(builds), cap.load_1m / f64::from(cap.cores.max(1)), std::cmp::Reverse(cap.free_memory))
+    (near, std::cmp::Reverse(agents), c.announcement.attended, std::cmp::Reverse(builds), cap.load_1m / f64::from(cap.cores.max(1)), std::cmp::Reverse(cap.free_memory))
 }
 
 /// `of` sorted best first; machines that rank alike stay in the order given.
@@ -605,7 +606,7 @@ fn ranked(of: &[usize], candidates: &[Candidate], ask: &Ask<'_>) -> Vec<usize> {
     let mut v = of.to_vec();
     v.sort_by(|&a, &b| {
         let (x, y) = (rank(&candidates[a], ask), rank(&candidates[b], ask));
-        x.0.cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)).then(x.3.partial_cmp(&y.3).unwrap_or(std::cmp::Ordering::Equal)).then(x.4.cmp(&y.4))
+        x.0.cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)).then(x.3.cmp(&y.3)).then(x.4.partial_cmp(&y.4).unwrap_or(std::cmp::Ordering::Equal)).then(x.5.cmp(&y.5))
     });
     v
 }
@@ -3517,5 +3518,18 @@ mod tests {
         mac.announcement.os = "macos".into();
         let candidates = [with_features("here", true, &["linux"]), mac, with_features("b", false, &["linux"]), with_features("c", false, &["linux", "docker"])];
         assert_eq!(choose(&candidates, &a).unwrap().picks, [Pick::There(3)]);
+    }
+
+    /// FL14: of two machines otherwise alike, the one nobody is at is
+    /// picked.
+    #[test]
+    fn fl14_the_unattended_of_two_equal_machines_is_picked() {
+        let model = anthropic();
+        let mut here = machine("here", true);
+        cap(&mut here).build_slots.in_use = 4;
+        let mut desk = machine("desk", false);
+        desk.announcement.attended = true;
+        let c = choose(&[here, desk, machine("rack", false)], &ask(&model, None)).unwrap();
+        assert_eq!(c.picks[0], Pick::There(2));
     }
 }

@@ -211,6 +211,18 @@ pub(super) fn trusted(t: &Trust) -> Check {
     }
 }
 
+/// Whether the heavy commands gruntas runs are capped in memory here
+/// (FL15): `why` they are not, else the cap. Never a failure: uncapped is
+/// how they ran before.
+#[cfg(feature = "harness")]
+pub(super) fn memory_cap(why: Option<String>, cap: Option<u64>) -> Check {
+    match (why, cap) {
+        (None, Some(bytes)) => Check::new("memory_cap", Status::Pass, format!("Heavy commands gruntas runs are capped at {} of memory in a systemd user scope", gruntas_harness::memcap::human(bytes)), None),
+        (None, None) => Check::new("memory_cap", Status::Pass, "Heavy commands gruntas runs are capped in a systemd user scope", None),
+        (Some(why), _) => Check::new("memory_cap", Status::Skip, format!("Heavy commands gruntas runs are not memory-capped here: {why}"), None),
+    }
+}
+
 /// D5's rule, the one place it is decided (`recovery::reminder_due` reads a
 /// device list through it, for `gruntas machines` and the overview):
 /// remind while there are fewer than two machines (phones are devices, not

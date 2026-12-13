@@ -125,6 +125,8 @@ pub(super) fn setup(p: &Prepare<'_>) -> Option<String> {
 enum Ended {
     Exited(i32),
     Signal(i32),
+    /// Stopped as a whole at its memory cap (FL15), in bytes.
+    Capped(u64),
     TimedOut,
     /// The turn it was for was interrupted: stopped.
     Interrupted,
@@ -169,13 +171,20 @@ fn run_setup(p: &Prepare<'_>, command: &str, from: &str, timeout: Duration) -> O
     };
     let (ended, mut output, removed) = match ended {
         Some(e) => (e, b"(it was still waiting to start)\n".to_vec(), Vec::new()),
-        None => run_in(plan, command, &wt.path, &env, deadline, &stopped),
+        // With a person at the keyboard, a heavy one yields to them (FL14),
+        // and its memory is capped where Linux lets it be (FL15).
+        None => {
+            let attended = builds.is_some() && crate::keyboard::attended_now();
+            let cap = builds.filter(|_| crate::memcap::unavailable().is_none()).and_then(|b| crate::children::memory_bytes().map(|total| crate::memcap::cap(total, b.max_memory)));
+            run_in(plan, command, &wt.path, &env, deadline, &stopped, Run { lowest: attended, cap })
+        }
     };
     output.splice(0..0, waited.into_bytes());
     let how = match &ended {
         Ended::Exited(0) => None,
         Ended::Exited(code) => Some(format!("exited with code {code}")),
         Ended::Signal(n) => Some(format!("was killed by signal {n}")),
+        Ended::Capped(bytes) => Some(format!("was stopped at its {} memory cap", crate::memcap::human(*bytes))),
         Ended::TimedOut => Some(format!("timed out after {} s and was stopped", timeout.as_secs())),
         Ended::Interrupted => Some("was stopped: the turn was interrupted".to_string()),
         Ended::NotStarted(why) => Some(format!("could not be started: {why}")),
@@ -212,26 +221,48 @@ fn tail(text: &str) -> String {
     format!("…{}", &last[start..])
 }
 
+/// How a command runs (FL14, FL15): at the lowest priority, and in a user
+/// scope capped at this many bytes.
+#[derive(Debug, Clone, Copy, Default)]
+struct Run {
+    lowest: bool,
+    cap: Option<u64>,
+}
+
 /// Runs `command` in `dir` — in `plan`'s sandbox, or as it is when there is
 /// none — until it ends, `deadline` passes or `stopped` says so, with
-/// stdout and stderr on one pipe in the order they were written. How it
-/// ended, the end of its output, and what the sandbox removed after it.
-fn run_in(plan: Option<&crate::sandbox::Plan>, command: &str, dir: &Path, env: &[(String, String)], deadline: Instant, stopped: &dyn Fn() -> bool) -> (Ended, Vec<u8>, Vec<PathBuf>) {
+/// stdout and stderr on one pipe in the order they were written, as `how`
+/// says (`Run`). How it ended, the end of its output, and what the sandbox
+/// removed after it.
+fn run_in(plan: Option<&crate::sandbox::Plan>, command: &str, dir: &Path, env: &[(String, String)], deadline: Instant, stopped: &dyn Fn() -> bool, how: Run) -> (Ended, Vec<u8>, Vec<PathBuf>) {
     let not_started = |e: String| (Ended::NotStarted(e), Vec::new(), Vec::new());
-    let mut cmd = match plan.filter(|p| p.kernel).map(|p| crate::sandbox::bash(p, command, env)) {
-        None => {
-            let mut c = Command::new("bash");
-            c.arg("-c").arg(command).envs(env.iter().cloned());
-            c
-        }
-        Some(Ok((program, args))) => {
-            let mut c = Command::new(program);
-            // bubblewrap's own environment is the allowlist too.
-            c.args(args).env_clear().envs(crate::sandbox::env());
-            c
-        }
+    let (mut argv, sandboxed): (Vec<String>, bool) = match plan.filter(|p| p.kernel).map(|p| crate::sandbox::bash(p, command, env)) {
+        None => (vec!["bash".into(), "-c".into(), command.into()], false),
+        Some(Ok((program, args))) => (std::iter::once(program.display().to_string()).chain(args).collect(), true),
         Some(Err(fix)) => return not_started(fix),
     };
+    // In a capped user scope (FL15): systemd-run finds the user manager by
+    // the runtime directory, which a sandboxed command never sees.
+    let runtime = std::env::var("XDG_RUNTIME_DIR").ok().filter(|r| !r.is_empty());
+    let unit = how.cap.map(|_| format!("gruntas-setup-{}", gruntas_store::new_id()));
+    if let (Some(bytes), Some(unit)) = (how.cap, &unit) {
+        if sandboxed {
+            argv.splice(0..0, ["env".to_string(), "-u".into(), "XDG_RUNTIME_DIR".into()]);
+        }
+        argv = crate::memcap::wrap(&argv, bytes, unit, how.lowest);
+    }
+    let mut cmd = Command::new(&argv[0]);
+    cmd.args(&argv[1..]);
+    if sandboxed {
+        // bubblewrap's own environment is the allowlist too.
+        cmd.env_clear().envs(crate::sandbox::env());
+        if let (Some(r), Some(_)) = (&runtime, how.cap) {
+            cmd.env("XDG_RUNTIME_DIR", r);
+        }
+    } else {
+        cmd.envs(env.iter().cloned());
+    }
+    let lowest = how.lowest;
     let mut unfenced = plan.filter(|p| p.kernel).map(crate::sandbox::Unfenced::before);
     let r = match std::io::pipe().and_then(|(r, w)| Ok((r, w.try_clone()?, w))) {
         Ok((r, w1, w2)) => {
@@ -241,6 +272,9 @@ fn run_in(plan: Option<&crate::sandbox::Plan>, command: &str, dir: &Path, env: &
         Err(e) => return not_started(e.to_string()),
     };
     cmd.current_dir(dir).stdin(std::process::Stdio::null());
+    if lowest {
+        crate::keyboard::lowest(&mut cmd);
+    }
     // No terminal: an install that would ask on `/dev/tty` fails rather
     // than draw over gruntas's. Its session is its group, stopped whole. And
     // nothing gruntas holds open reaches it, as for the bash tool.
@@ -299,6 +333,12 @@ fn run_in(plan: Option<&crate::sandbox::Plan>, command: &str, dir: &Path, env: &
                 // goes with it.
                 crate::readiness::kill_group(&child);
                 crate::group::release(Some(child.id()));
+                // Killed, in a scope its cap stopped (FL15).
+                if let (Ended::Signal(9), Some(bytes), Some(unit)) = (exit(status), how.cap, &unit)
+                    && crate::memcap::was_capped(unit)
+                {
+                    break Ended::Capped(bytes);
+                }
                 break exit(status);
             }
             Ok(None) if Instant::now() >= deadline => {
@@ -635,5 +675,29 @@ mod tests {
         let wide = "é".repeat(10_000);
         let t = tail(&wide);
         assert!(t.len() <= NOTE_BYTES + "…".len() && t.starts_with('…'), "{}", t.len());
+    }
+
+    /// FL15: with a user manager that has the memory controller delegated,
+    /// a heavy command runs in a scope of its own with its cap as
+    /// `memory.max`, and one that allocates past it is stopped as a whole,
+    /// saying so. Where the scope cannot be had, this machine runs it as
+    /// before, which `memcap::unavailable` says.
+    #[test]
+    fn fl15_a_capped_command_runs_in_its_scope_and_is_stopped_at_the_cap() {
+        if let Some(why) = crate::memcap::unavailable() {
+            eprintln!("fl15 skipped: {why}");
+            return;
+        }
+        let dir = std::env::temp_dir();
+        let far = Instant::now() + Duration::from_secs(60);
+        let cap = 64u64 << 20;
+        let how = Run { lowest: false, cap: Some(cap) };
+        let (ended, out, _) = run_in(None, "cat /sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.max; cut -d: -f3 /proc/self/cgroup", &dir, &[], far, &|| false, how);
+        let out = String::from_utf8_lossy(&out);
+        assert!(matches!(ended, Ended::Exited(0)), "{ended:?} {out}");
+        assert!(out.starts_with(&format!("{cap}\n")) && out.contains("gruntas-setup-"), "{out}");
+        let (ended, out, _) = run_in(None, "x=$(head -c 300000000 /dev/zero | tr '\\0' a); echo survived", &dir, &[], far, &|| false, how);
+        assert!(matches!(ended, Ended::Capped(c) if c == cap), "{ended:?} {}", String::from_utf8_lossy(&out));
+        assert!(!String::from_utf8_lossy(&out).contains("survived"));
     }
 }

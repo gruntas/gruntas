@@ -807,7 +807,11 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     let capacity = capacity(builds, agents);
     let (in_use, total) = processor_load(&capacity);
     t.load.record(jiff::Timestamp::now(), in_use, total);
+    // A person at the keyboard keeps their reserve (FL14): offered less.
+    let attended = crate::keyboard::attended(c.socket.parent());
+    let capacity = if attended { crate::keyboard::reserved(capacity) } else { capacity };
     fill(&mut record, &policy, capacity, (o.on_battery)());
+    record.attended = attended;
     // About to sleep (FL10): said until it says it woke, or for `ASLEEP_FOR`
     // at most, should that word be missed.
     t.asleep = t.asleep.filter(|since| since.elapsed().is_ok_and(|d| d < ASLEEP_FOR));

@@ -172,6 +172,7 @@ impl Fleet for Registry {
 
     fn here(&self, model: &ModelRef) -> super::placement::Candidate {
         let (name, os) = self.named();
+        let attended = crate::keyboard::attended_now();
         let instance = AnnouncedInstance { name: model.instance.clone(), kind: String::new(), ready: true, state: "ready".into(), fix: None, models: vec![model.model.clone()], limit: None };
         let announcement = Announcement {
             device: self.me(),
@@ -182,7 +183,8 @@ impl Fleet for Registry {
             instances: vec![instance],
             directories: Vec::new(),
             sessions: Vec::new(),
-            capacity: Some(announce::capacity(&self.builds, &self.agents)),
+            // Less the person's reserve while they are at it (FL14).
+            capacity: Some(announce::capacity(&self.builds, &self.agents)).map(|c| if attended { crate::keyboard::reserved(c) } else { c }),
             repositories: Vec::new(),
             accepting: true,
             not_accepting_reason: None,
@@ -194,6 +196,7 @@ impl Fleet for Registry {
             // What this machine can run (FL12), found as the daemon finds
             // it, for a task's needs (FL13).
             features: crate::features::here(),
+            attended,
             ..Default::default()
         };
         super::placement::Candidate { announcement, online: true, here: true, placed_recently: 0, teammate: None }

@@ -260,7 +260,10 @@ fn doctor_checks_everything_names_the_fix_and_exits_non_zero_exactly_when_a_chec
     // codex here, neither with a config home yet, so it is missing in both,
     // with the commands that add it. A pi wherever /usr/bin has one.
     let ours: Vec<String> = names(&d).into_iter().filter(|n| !n.starts_with("plugin_")).collect();
-    assert_eq!(ours, ["account", "machine", "always_on", "providers", "trust", "recovery_kit", "plan", "store", "pricing", "rollover", "sandbox", "agent_plugins"], "{d}");
+    // Whether heavy commands are memory-capped (FL15): a skip naming why
+    // where they are not, never a failure.
+    assert_eq!(ours, ["account", "machine", "always_on", "providers", "trust", "recovery_kit", "plan", "memory_cap", "store", "pricing", "rollover", "sandbox", "agent_plugins"], "{d}");
+    assert_ne!(check(&d, "memory_cap")["status"], "fail", "{d}");
     let plugins = check(&d, "agent_plugins");
     assert_eq!(plugins["status"], "fail", "{d}");
     let rows = plugins["rows"].as_array().unwrap();
