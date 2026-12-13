@@ -444,22 +444,19 @@ fn end_deliberately(dir: &Path, started: &str, version: &str) -> Result<String, 
 
 /// The version on trial confirmed: kept as the last confirmed version under
 /// dot-prefixed names made by hard link, with their SHA-256, and the
-/// failures in a row back to 0.
+/// failures in a row back to 0. What the earlier confirmed version kept
+/// goes once the record no longer names it.
 fn confirm(dir: &Path, started: &str, version: &str) -> Result<String, String> {
-    state::modify(dir, |s| {
+    let (said, gone) = state::modify(dir, |s| {
         if !s.trial.as_ref().is_some_and(|t| t.started_at == started) {
-            return (Ok(format!("the trial of {version} is no longer this watcher's")), false);
+            return (Ok((format!("the trial of {version} is no longer this watcher's"), Vec::new())), false);
         }
         let files = match keep(dir) {
             Ok(f) => f,
             Err(e) => return (Err(format!("{version} ran its trial through, but could not be kept as the last confirmed version: {e}")), false),
         };
         let old = s.confirmed.take().unwrap_or_default();
-        for k in &old.files {
-            if !files.iter().any(|f| f.path == k.path) {
-                let _ = std::fs::remove_file(dir.join(&k.path));
-            }
-        }
+        let mut gone: Vec<String> = old.files.iter().filter(|k| !files.iter().any(|f| f.path == k.path)).map(|k| k.path.clone()).collect();
         // The plugin bundles kept for the last confirmed version were the
         // earlier version's: kept with this one they would come back with
         // the wrong binaries. This version's are the ones the swap put in
@@ -470,17 +467,28 @@ fn confirm(dir: &Path, started: &str, version: &str) -> Result<String, String> {
         let plugins = live.or_else(|| s.staged.as_ref().filter(|st| st.version == version).and_then(|st| st.plugins.clone()));
         // The earlier version's bundle goes, unless the record names it
         // for something else.
-        if let Some(k) = old.plugins.as_ref() {
+        if let Some(k) = old.plugins.as_ref().filter(|k| place::is_bundle(&k.path)) {
             let named = |p: &str| plugins.iter().chain(s.staged.iter().flat_map(|st| st.plugins.iter())).any(|n| n.path == p) || place::live_plugins(s).is_some_and(|(_, n)| n.path == p);
             if !named(&k.path) {
-                let _ = std::fs::remove_file(dir.join(&k.path));
+                gone.push(k.path.clone());
             }
         }
         s.confirmed = Some(Binaries { version: version.into(), files, plugins, ..Binaries::default() });
         s.failures = 0;
         s.trial = None;
-        (Ok(format!("{version} ran its first 5 minutes: it is the last confirmed version")), true)
-    })?
+        (Ok((format!("{version} ran its first 5 minutes: it is the last confirmed version"), gone)), true)
+    })??;
+    remove(dir, &gone);
+    Ok(said)
+}
+
+/// The files `gone`, beside the binaries, removed: once the record that
+/// named them is written without them, so a record never names a file
+/// already gone.
+fn remove(dir: &Path, gone: &[String]) {
+    for p in gone {
+        let _ = std::fs::remove_file(dir.join(p));
+    }
 }
 
 /// The live binaries kept beside themselves as `.<name>.confirmed`: each a
@@ -534,6 +542,7 @@ enum Rolled {
 /// check out restores nothing and pauses.
 fn roll_back(dir: &Path, started: &str, why: &str, seams: &Seams, home: &Path, env: &dyn Fn(&str) -> String) -> Result<String, String> {
     let now = seams.clock.now();
+    let mut gone = Vec::new();
     let rolled = state::modify(dir, |s| {
         let Some(t) = s.trial.clone().filter(|t| t.started_at == started) else { return (Rolled::Gone, false) };
         s.trial = None;
@@ -552,7 +561,7 @@ fn roll_back(dir: &Path, started: &str, why: &str, seams: &Seams, home: &Path, e
             Some(c) => restore(dir, c).map(|()| c.version.clone()),
         };
         if restored.is_ok() {
-            live_again(dir, s, plugins.as_ref());
+            gone = live_again(s, plugins.as_ref());
         }
         let done = match restored {
             Ok(to) if s.failures >= PAUSE_AFTER => {
@@ -569,6 +578,7 @@ fn roll_back(dir: &Path, started: &str, why: &str, seams: &Seams, home: &Path, e
         };
         (done, true)
     })?;
+    remove(dir, &gone);
     match rolled {
         Rolled::Gone => Ok("the trial is no longer this watcher's".into()),
         Rolled::Deliberate(v) => Ok(format!("{v} exited on purpose during its trial: no failure, and its next start is tried again")),
@@ -588,7 +598,10 @@ fn roll_back(dir: &Path, started: &str, why: &str, seams: &Seams, home: &Path, e
                             eprintln!("auto-upgrade: {line}");
                         }
                     }
-                    Err(e) => eprintln!("auto-upgrade: the last confirmed plugins were not put back: {e}"),
+                    Err(e) => {
+                        eprintln!("auto-upgrade: the last confirmed plugins were not put back: {e}");
+                        not_live(dir, &kept);
+                    }
                 }
             }
             started?;
@@ -599,17 +612,34 @@ fn roll_back(dir: &Path, started: &str, why: &str, seams: &Seams, home: &Path, e
 
 /// After a rollback, the last confirmed version's plugin bundle `plugins`
 /// recorded as the live one again, which the next swap keeps with its
-/// binaries (`place::LIVE_PLUGINS`), and the failed version's let go,
-/// unless the record names it for something else. Left as it was, the
-/// next swap would keep the confirmed binaries without their plugins.
-fn live_again(dir: &Path, s: &mut BinaryState, plugins: Option<&(Kept, String)>) {
+/// binaries (`place::LIVE_PLUGINS`); answers the failed version's bundle
+/// to let go once the record is written, unless the record names it for
+/// something else. Left as it was, the next swap would keep the confirmed
+/// binaries without their plugins.
+fn live_again(s: &mut BinaryState, plugins: Option<&(Kept, String)>) -> Vec<String> {
     let was = place::live_plugins(s);
     place::set_live_plugins(s, plugins.map(|(k, v)| (v.as_str(), k)));
-    let Some((_, k)) = was else { return };
+    let Some((_, k)) = was.filter(|(_, k)| place::is_bundle(&k.path)) else { return Vec::new() };
     let named = [&s.confirmed, &s.staged].into_iter().flatten().filter_map(|b| b.plugins.as_ref()).any(|n| n.path == k.path);
-    if !named {
-        let _ = std::fs::remove_file(dir.join(&k.path));
+    if named {
+        Vec::new()
+    } else {
+        vec![k.path]
     }
+}
+
+/// The last confirmed plugin bundle `kept` could not be put back after a
+/// rollback: no longer recorded as the live one, as it is not, so the next
+/// swap keeps the confirmed binaries without plugins rather than with a
+/// bundle the harnesses never took.
+fn not_live(dir: &Path, kept: &Kept) {
+    let _ = state::modify(dir, |s| {
+        let ours = place::live_plugins(s).is_some_and(|(_, k)| k.path == kept.path);
+        if ours {
+            place::set_live_plugins(s, None);
+        }
+        ((), ours)
+    });
 }
 
 /// Every kept file of `c` checked (`check`), its binaries named for the

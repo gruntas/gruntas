@@ -228,10 +228,13 @@ a day old.
 - **The plugins come from the signed release.** Each harness's gruntas
   plugin is read from a gruntas-managed copy of the release's plugin
   archive, swapped and rolled back with the binaries, never from the GitHub
-  marketplace's main branch or npm's latest.
+  marketplace's main branch or npm's latest. A version the installer or
+  `gruntas machines add` put in place keeps no plugin archive, so a rollback
+  to it puts its binaries back and leaves the plugins as they are, until
+  the machine has upgraded once.
 - **Only the signed release decides.** The security marker in `release.json`
-  is the only thing that lets a release skip the soak or restart outside the
-  window. Tests replace the release source, the verifier and the clock, but
+  is the only thing that lets a release restart outside the window, and,
+  short of the releases list's dates above, skip the soak. Tests replace the release source, the verifier and the clock, but
   only in a build with debug assertions: a release build compiles none of
   that, and no variable or setting redirects or skips any of them there.
 
