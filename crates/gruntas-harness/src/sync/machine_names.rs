@@ -7,6 +7,11 @@
 //! registry, writes changes through it, and builds the roster the resolver
 //! and the collision check run over from the hosts.
 //!
+//! **Rewrapped.** A record whose signer was removed from the device list,
+//! or sealed under an older generation, is written again unchanged by the
+//! next device that refreshes it (`names::rewrap`), so a removal neither
+//! locks the record nor leaves it readable to the device removed.
+//!
 //! **Last good.** A record the registry serves that does not open, verify
 //! or hold to the pin (a rollback, a fork, a broken chain, or none at all
 //! once one was pinned) is refused, and the one kept here is still what
@@ -15,7 +20,7 @@
 
 use crate::sync::hosts::Host;
 use gruntas_client::assistant::RecordStore;
-use gruntas_client::device_chain::Chain;
+use gruntas_client::device_chain::{Chain, Kind};
 use gruntas_client::e2e::{self, DeviceId, SigningKey};
 use gruntas_client::machine_names::{self as names, Applied, Change, ChangedBy, Context, Held, Machine, Names, NamesError};
 use gruntas_client::store::{Pin, Reader, Writer};
@@ -66,50 +71,77 @@ impl Current {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Kept {
+    /// The person it was read for: a file of another is not used.
+    person: String,
     names: Names,
     revision: u64,
     pin_hash: String,
     signer: String,
+    generation: u32,
 }
 
 fn path(home: &Path) -> PathBuf {
     home.join(FILE)
 }
 
-/// The last good record kept in `home`, none when none is (or the file
-/// does not read: the next refresh fetches it again, with no pin).
-pub fn kept(home: &Path) -> Option<Held> {
+/// The last good record kept in `home` for `person`, none when none is
+/// (or the file does not read, or is another person's: the next refresh
+/// fetches it again, with no pin).
+pub fn kept(home: &Path, person: &str) -> Option<Held> {
     let k: Kept = serde_json::from_slice(&std::fs::read(path(home)).ok()?).ok()?;
+    if k.person != person {
+        return None;
+    }
     let hash = e2e::unhex(&k.pin_hash).and_then(|b| <[u8; 32]>::try_from(b).ok())?;
-    Some(Held { names: k.names, revision: k.revision, pin: Pin { version: k.revision, hash }, signer: DeviceId::parse(&k.signer)? })
+    Some(Held { names: k.names, revision: k.revision, pin: Pin { version: k.revision, hash }, signer: DeviceId::parse(&k.signer)?, generation: k.generation })
 }
 
-/// `held` kept in `home` as the last good record, written whole then
-/// renamed into place.
-pub fn keep(home: &Path, held: &Held) -> std::io::Result<()> {
-    let k = Kept { names: held.names.clone(), revision: held.revision, pin_hash: e2e::hex(&held.pin.hash), signer: held.signer.to_string() };
+/// `held` kept in `home` as `person`'s last good record: written whole,
+/// `0600`, through a file of this process's own, synced, then renamed over
+/// it (`status_store`'s cache is kept so too), so a daemon and a command
+/// writing at once never leave half a file and lose the pin.
+pub fn keep(home: &Path, person: &str, held: &Held) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let k = Kept { person: person.to_owned(), names: held.names.clone(), revision: held.revision, pin_hash: e2e::hex(&held.pin.hash), signer: held.signer.to_string(), generation: held.generation };
     std::fs::create_dir_all(home)?;
-    let tmp = path(home).with_extension("tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(&k).expect("the kept names encode"))?;
+    let tmp = path(home).with_extension(format!("{}.tmp", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    let mut f = std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&tmp)?;
+    f.write_all(&serde_json::to_vec_pretty(&k).map_err(std::io::Error::other)?)?;
+    f.sync_all()?;
     std::fs::rename(&tmp, path(home))
 }
 
 /// The record as the registry serves it now, held to the pin of the one
 /// kept, and kept when it is good; else the one kept, with why.
 pub fn refresh(me: &Me<'_>) -> Current {
-    let held = kept(me.home);
+    let held = kept(me.home, me.user);
     let reader = Reader { keys: me.keys, chain: me.chain };
+    // The one kept, signed by a device since removed or sealed under an
+    // older generation: written again by this device first, so the read
+    // below takes it (or another device's rewrap that got there first).
+    if let Some(h) = held.as_ref().filter(|h| names::stale(h, &reader))
+        && let Ok(fresh) = names::rewrap(me.store, h, me.user, &writer(me))
+    {
+        let _ = keep(me.home, me.user, &fresh);
+        return Current { held: Some(fresh), refused: None };
+    }
     match names::read(me.store, me.user, held.as_ref(), &reader) {
         Ok(fresh) => {
             if let Some(f) = fresh.as_ref().filter(|f| held.as_ref().is_none_or(|h| h.revision != f.revision)) {
                 // A record not kept is fetched again next time, held to the
                 // same pin: nothing is lost but the saving.
-                let _ = keep(me.home, f);
+                let _ = keep(me.home, me.user, f);
             }
             Current { held: fresh, refused: None }
         }
         Err(e) => Current { held, refused: Some(e) },
     }
+}
+
+fn writer<'a>(me: &'a Me<'_>) -> Writer<'a> {
+    Writer { device: me.device, signing: me.signing, keys: me.keys, current_generation: me.chain.generation() }
 }
 
 /// `change` to the machine `device`, made by `by`, checked against
@@ -121,24 +153,30 @@ pub fn write(me: &Me<'_>, device: &str, change: &Change, by: ChangedBy, machines
     if let Some(e @ NamesError::Refused(_)) = current.refused {
         return Err(e);
     }
-    let writer = Writer { device: me.device, signing: me.signing, keys: me.keys, current_generation: me.chain.generation() };
+    let writer = writer(me);
     let reader = Reader { keys: me.keys, chain: me.chain };
     let cx = Context { person: me.user, writer: &writer, reader: &reader, machines, by, now: jiff::Timestamp::from_second(now as i64).unwrap_or(jiff::Timestamp::UNIX_EPOCH) };
     let (held, applied) = names::write(me.store, current.held.as_ref(), device, change, &cx)?;
-    let _ = keep(me.home, &held);
+    let _ = keep(me.home, me.user, &held);
     Ok(applied)
 }
 
-/// The roster the resolver and the collision check run over: each host's
-/// device id, chain name and Tailscale default (D7). The live one — the
-/// node this machine's Tailscale finds now — wins over the one the host
-/// last kept, so a Tailscale rename is followed.
-pub fn roster(hosts: &[Host]) -> Vec<Machine> {
-    hosts
+/// The roster the resolver and the collision check run over: every
+/// machine on the device list (browsers, phones and the recovery kit are
+/// not named, D3), by device id and chain name, with its Tailscale default
+/// (D7) where `hosts` knows its node. The live one — the node this
+/// machine's Tailscale finds now — wins over the one the host last kept, so
+/// a Tailscale rename is followed.
+pub fn roster(chain: &Chain, hosts: &[Host]) -> Vec<Machine> {
+    chain
+        .devices()
         .iter()
-        .map(|h| {
-            let dns = h.peer.as_ref().map(|p| p.dns_name.as_str()).filter(|d| !d.is_empty()).or_else(|| h.tailnet.as_ref().map(|t| t.dns_name.as_str()));
-            Machine { device: h.device.clone(), chain_name: h.name.clone(), tailscale: dns.and_then(names::tailscale_default) }
+        .filter(|d| d.kind == Kind::Device)
+        .map(|d| {
+            let device = d.id().to_string();
+            let host = hosts.iter().find(|h| h.device == device);
+            let dns = host.and_then(|h| h.peer.as_ref().map(|p| p.dns_name.as_str()).filter(|d| !d.is_empty()).or_else(|| h.tailnet.as_ref().map(|t| t.dns_name.as_str())));
+            Machine { device, chain_name: d.name.clone(), tailscale: dns.and_then(names::tailscale_default) }
         })
         .collect()
 }
@@ -165,7 +203,8 @@ mod tests {
         assert_eq!(a.after.handle.as_deref(), Some("elvinas-mac"));
         let first = reg.row(RecordKind::MachineNames).unwrap();
         write(&me, &machines[1].device, &Change::AliasAdd { alias: "studio".into() }, ChangedBy::Person { device: machines[0].device.clone() }, &machines).unwrap();
-        assert_eq!(kept(&home).unwrap().revision, 2);
+        assert_eq!(kept(&home, &p.id).unwrap().revision, 2);
+        assert!(kept(&home, "u_other").is_none(), "another person's file is not used");
 
         reg.set_row(RecordKind::MachineNames, Stored { revision: 3, ..first });
         let c = refresh(&me);

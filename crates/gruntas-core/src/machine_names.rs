@@ -162,8 +162,8 @@ pub struct Machine {
 /// Why a name, an alias or a change was refused, each with its own words.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NameRefusal {
-    /// Not 1–64 characters.
-    Length { chars: usize },
+    /// Not 1–64 characters: a name's, or an alias's.
+    Length { what: &'static str, chars: usize },
     /// A control, bidirectional or invisible character.
     Character,
     /// Nothing is left of it as a handle.
@@ -202,7 +202,7 @@ impl NameRefusal {
 impl fmt::Display for NameRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            NameRefusal::Length { chars } => write!(f, "A machine's name is 1–{MAX_NAME} characters; this one is {chars}."),
+            NameRefusal::Length { what, chars } => write!(f, "{what} is 1–{MAX_NAME} characters; this one is {chars}."),
             NameRefusal::Character => f.write_str("A machine's name can't have a control, bidirectional or invisible character."),
             NameRefusal::EmptyHandle { given } => write!(f, "\"{}\" leaves no handle to type: use some letters or digits.", given.escape_debug()),
             NameRefusal::Reserved { handle } => write!(f, "\"{handle}\" is reserved: gruntas uses it for itself (any, any-…, desktop)."),
@@ -263,10 +263,10 @@ pub fn reserved(handle: &str) -> bool {
 
 /// The text rule (D5): 1–`MAX_NAME` characters, no control, bidirectional
 /// or invisible character — the device chain's.
-fn text_rule(s: &str) -> Result<(), NameRefusal> {
+fn text_rule(what: &'static str, s: &str) -> Result<(), NameRefusal> {
     let chars = s.chars().count();
     if chars == 0 || chars > MAX_NAME {
-        return Err(NameRefusal::Length { chars });
+        return Err(NameRefusal::Length { what, chars });
     }
     if s.chars().any(|c| c.is_control() || refused_in_name(c)) {
         return Err(NameRefusal::Character);
@@ -288,14 +288,14 @@ fn usable_handle(given: &str) -> Result<String, NameRefusal> {
 
 /// `name` held to D5 as a display name: its handle, or why not.
 pub fn check_name(name: &str) -> Result<String, NameRefusal> {
-    text_rule(name)?;
+    text_rule("A machine's name", name)?;
     usable_handle(name)
 }
 
 /// `alias` held to the same rule (D4: an alias is a handle): the handle
 /// it is kept as (`Studio` is kept as `studio`), or why not.
 pub fn check_alias(alias: &str) -> Result<String, NameRefusal> {
-    text_rule(alias)?;
+    text_rule("An alias", alias)?;
     usable_handle(alias)
 }
 
@@ -304,7 +304,15 @@ pub fn check_alias(alias: &str) -> Result<String, NameRefusal> {
 /// `primevise-arch`). None when there is none.
 pub fn tailscale_default(dns_name: &str) -> Option<String> {
     let first = dns_name.trim().trim_end_matches('.').split('.').next().unwrap_or("");
-    (!first.is_empty() && text_rule(first).is_ok()).then(|| first.to_owned())
+    (!first.is_empty() && text_rule("A Tailscale name", first).is_ok()).then(|| first.to_owned())
+}
+
+/// Two names are one name, case aside (D6, D8): equal once each is
+/// lowercased, so `ŽALIAS-PC` and `žalias-pc` meet too. A rule of this
+/// record only, never of the device list's validity (which folds ASCII
+/// alone, `device_chain::same_name`).
+pub fn same(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b) || a.to_lowercase() == b.to_lowercase()
 }
 
 /// How a reference matched a machine (D8).
@@ -394,7 +402,7 @@ impl Names {
         let views: Vec<View> = machines.iter().map(|m| self.view(m, now)).collect();
         let mut hits: Vec<(usize, Matched)> = Vec::new();
         for (i, v) in views.iter().enumerate() {
-            if let Some(how) = v.answers_to().into_iter().filter(|(_, n)| n.eq_ignore_ascii_case(wanted)).map(|(how, _)| how).min() {
+            if let Some(how) = v.answers_to().into_iter().filter(|(_, n)| same(n, wanted)).map(|(how, _)| how).min() {
                 hits.push((i, how));
             }
         }
@@ -402,7 +410,14 @@ impl Names {
         match hits.as_slice() {
             [(i, how)] => Ok((&machines[*i], *how)),
             [] => Err(ResolveError::Unknown { reference: wanted.to_owned(), valid: views.iter().map(|v| v.typed().to_owned()).collect() }),
-            many => Err(ResolveError::Ambiguous { reference: wanted.to_owned(), machines: many.iter().map(|(i, _)| views[*i].name.clone()).collect() }),
+            many => {
+                // Each by its shown name, unless two show alike: then by
+                // their chain names, which the device list keeps apart.
+                let shown: Vec<String> = many.iter().map(|(i, _)| views[*i].name.clone()).collect();
+                let alike = shown.iter().enumerate().any(|(i, a)| shown[..i].iter().any(|b| same(a, b)));
+                let machines = if alike { many.iter().map(|(i, _)| views[*i].chain_name.clone()).collect() } else { shown };
+                Err(ResolveError::Ambiguous { reference: wanted.to_owned(), machines })
+            }
         }
     }
 
@@ -417,6 +432,11 @@ impl Names {
         let entry = next.machines.entry(device.to_owned()).or_default();
         let snapshot = Previous { name: entry.name.clone(), aliases: entry.aliases.clone() };
         edit(entry, change, &before)?;
+        if !matches!(change, Change::Undo) && entry.name == snapshot.name && entry.aliases == snapshot.aliases && entry.retired.len() == before.retired.len() {
+            // Nothing changed: nothing written, rung or made undoable, so
+            // the undo of the change before stays.
+            return Ok(Applied { change: change.clone(), after: before.clone(), before, by: by.clone(), unchanged: true });
+        }
         entry.previous = match change {
             Change::Undo => None,
             _ => Some(snapshot),
@@ -427,7 +447,7 @@ impl Names {
         let after = next.view(machine, now);
         next.collisions(&before, &after, machines, now)?;
         *self = next;
-        Ok(Applied { change: change.clone(), before, after, by: by.clone() })
+        Ok(Applied { change: change.clone(), before, after, by: by.clone(), unchanged: false })
     }
 
     /// Retired handles past their time dropped.
@@ -442,8 +462,8 @@ impl Names {
     fn collisions(&self, before: &View, after: &View, machines: &[Machine], now: Timestamp) -> Result<(), NameRefusal> {
         let had: Vec<&str> = before.answers_to().into_iter().map(|(_, n)| n).collect();
         let others: Vec<View> = machines.iter().filter(|m| m.device != after.device).map(|m| self.view(m, now)).collect();
-        for (_, new) in after.answers_to().into_iter().filter(|(_, n)| !had.iter().any(|h| h.eq_ignore_ascii_case(n))) {
-            if let Some(o) = others.iter().find(|o| o.answers_to().iter().any(|(_, n)| n.eq_ignore_ascii_case(new))) {
+        for (_, new) in after.answers_to().into_iter().filter(|(_, n)| !had.iter().any(|h| same(h, n))) {
+            if let Some(o) = others.iter().find(|o| o.answers_to().iter().any(|(_, n)| same(n, new))) {
                 return Err(NameRefusal::Taken { handle: new.to_owned(), machine: o.name.clone() });
             }
         }
@@ -490,8 +510,8 @@ fn edit(entry: &mut Entry, change: &Change, before: &View) -> Result<(), NameRef
         }
         Change::AliasAdd { alias } => {
             let a = check_alias(alias)?;
-            entry.retired.retain(|r| !r.handle.eq_ignore_ascii_case(&a));
-            if !entry.aliases.iter().any(|x| x.eq_ignore_ascii_case(&a)) {
+            entry.retired.retain(|r| !same(&r.handle, &a));
+            if !entry.aliases.iter().any(|x| same(x, &a)) {
                 if entry.aliases.len() >= MAX_ALIASES {
                     return Err(NameRefusal::TooManyAliases { machine: before.name.clone() });
                 }
@@ -501,8 +521,8 @@ fn edit(entry: &mut Entry, change: &Change, before: &View) -> Result<(), NameRef
         Change::AliasRemove { alias } => {
             let a = handle(alias);
             let (aliases, retired) = (entry.aliases.len(), entry.retired.len());
-            entry.aliases.retain(|x| !x.eq_ignore_ascii_case(&a));
-            entry.retired.retain(|r| !r.handle.eq_ignore_ascii_case(&a));
+            entry.aliases.retain(|x| !same(x, &a));
+            entry.retired.retain(|r| !same(&r.handle, &a));
             if (aliases, retired) == (entry.aliases.len(), entry.retired.len()) {
                 return Err(NameRefusal::NotAnAlias { alias: alias.clone(), machine: before.name.clone() });
             }
@@ -515,10 +535,10 @@ fn edit(entry: &mut Entry, change: &Change, before: &View) -> Result<(), NameRef
 /// change took it away (D11); and a retired handle the machine answers to
 /// again dropped from the retired.
 fn retire(entry: &mut Entry, before: &View, after: &View, now: Timestamp) {
-    let kept = |h: &str| after.handle.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(h)) || after.aliases.iter().any(|a| a.eq_ignore_ascii_case(h));
+    let kept = |h: &str| after.handle.as_deref().is_some_and(|n| same(n, h)) || after.aliases.iter().any(|a| same(a, h));
     entry.retired.retain(|r| !kept(&r.handle));
-    let still = |h: &str| kept(h) || after.chain_name.eq_ignore_ascii_case(h) || after.tailscale.as_deref().is_some_and(|t| t.eq_ignore_ascii_case(h));
-    if let Some(old) = before.handle.as_deref().filter(|h| !still(h) && !entry.retired.iter().any(|r| r.handle.eq_ignore_ascii_case(h))) {
+    let still = |h: &str| kept(h) || same(&after.chain_name, h) || after.tailscale.as_deref().is_some_and(|t| same(t, h));
+    if let Some(old) = before.handle.as_deref().filter(|h| !still(h) && !entry.retired.iter().any(|r| same(&r.handle, h))) {
         let until = now.checked_add(jiff::SignedDuration::from_secs(RETIRED_SECONDS)).unwrap_or(now);
         entry.retired.push(Retired { handle: old.to_owned(), until: until.to_string() });
     }
@@ -545,6 +565,9 @@ pub struct Applied {
     pub before: View,
     pub after: View,
     pub by: ChangedBy,
+    /// It changed nothing (an alias the machine already has, a name it
+    /// already shows): nothing is written or rung.
+    pub unchanged: bool,
 }
 
 impl Applied {
@@ -681,6 +704,8 @@ pub struct Held {
     pub revision: u64,
     pub pin: Pin,
     pub signer: DeviceId,
+    /// The user key generation it was sealed under.
+    pub generation: u32,
 }
 
 /// The names record `sealed`, served at `revision`, opened and checked
@@ -706,7 +731,8 @@ pub fn open(sealed: &[u8], revision: u64, person: &str, pin: Option<&Pin>, r: &R
     }
     let names: Names = serde_json::from_str(&signed.body).map_err(|_| Refusal::Unreadable("the names record's body does not decode".into()))?;
     names.check().map_err(Refusal::Unreadable)?;
-    Ok(Held { names, revision, pin: mine, signer })
+    let generation = e2e::person_generation(sealed).map_err(|e| Refusal::Unreadable(e.0))?;
+    Ok(Held { names, revision, pin: mine, signer, generation })
 }
 
 /// The chain and pin rules (the central store's, `store::open`'s): the
@@ -740,6 +766,9 @@ pub enum NamesError {
     Refused(Refusal),
     /// The change itself is refused.
     Name(NameRefusal),
+    /// This device could not seal the record (over the size a person
+    /// record takes, or its keys behind the device list's generation).
+    Unsealed(Refusal),
     /// Another write landed first twice running (R-NAME-3).
     Conflict { stored: u64 },
 }
@@ -750,6 +779,7 @@ impl fmt::Display for NamesError {
             NamesError::Store(s) => write!(f, "the registry did not give the machine names: {}", s.message),
             NamesError::Refused(r) => write!(f, "the machine names the registry serves are refused, and the last good ones kept: {r}"),
             NamesError::Name(n) => n.fmt(f),
+            NamesError::Unsealed(r) => write!(f, "this device could not seal your machine names: {r}"),
             NamesError::Conflict { stored } => write!(f, "another change to your machine names landed while this one was written (now revision {stored}); run it again"),
         }
     }
@@ -803,14 +833,44 @@ pub fn write(store: &dyn RecordStore, held: Option<&Held>, device: &str, change:
 fn attempt(store: &dyn RecordStore, base: Option<&Held>, device: &str, change: &Change, cx: &Context<'_>) -> Result<Result<(Held, Applied), u64>, NamesError> {
     let mut names = base.map(|h| h.names.clone()).unwrap_or_default();
     let applied = names.apply(device, change, &cx.by, cx.now, cx.machines).map_err(NamesError::Name)?;
+    if applied.unchanged
+        && let Some(b) = base
+    {
+        return Ok(Ok((b.clone(), applied)));
+    }
+    Ok(put(store, names, base, cx.person, cx.writer)?.map(|held| (held, applied)))
+}
+
+/// `names` written at the revision after `base`'s, chaining from it: the
+/// record held now, or the stored revision on a conflict.
+fn put(store: &dyn RecordStore, names: Names, base: Option<&Held>, person: &str, by: &Writer<'_>) -> Result<Result<Held, u64>, NamesError> {
     let replaces = base.map_or(0, |h| h.revision);
     let revision = replaces + 1;
-    let sealed = seal(&names, cx.person, revision, base.map(|h| &h.pin), cx.writer).map_err(NamesError::Refused)?;
+    let sealed = seal(&names, person, revision, base.map(|h| &h.pin), by).map_err(NamesError::Unsealed)?;
     match store.put(RecordKind::MachineNames, &sealed, revision, replaces) {
-        Ok(_) => Ok(Ok((Held { names, revision, pin: Pin::of(revision, &sealed), signer: cx.writer.device }, applied))),
+        Ok(_) => Ok(Ok(Held { names, revision, pin: Pin::of(revision, &sealed), signer: by.device, generation: by.keys.newest().generation() })),
         Err(PutError::Conflict { stored }) => Ok(Err(stored)),
         Err(PutError::Refused(s)) => Err(NamesError::Store(s)),
     }
+}
+
+/// Whether `held` needs signing again by a device on `r`'s list: its signer
+/// is no longer on it (removed), or it is sealed under an older generation
+/// than the list's, which a removed device still holds.
+pub fn stale(held: &Held, r: &Reader<'_>) -> bool {
+    let listed = r.chain.devices().iter().any(|d| d.id() == held.signer && d.kind != DeviceKind::Recovery);
+    !listed || held.generation < r.chain.generation()
+}
+
+/// `held`, the names this reader already accepted, written again unchanged
+/// at the next revision, sealed under the current generation and signed by
+/// `by`: what any device on the list does when the record's signer was
+/// removed or the user key rotated (`stale`), as the id key is rewrapped,
+/// so a removed device neither locks the record nor reads it. A conditional
+/// write: when another device got there first, the conflict is reported and
+/// the caller reads its write.
+pub fn rewrap(store: &dyn RecordStore, held: &Held, person: &str, by: &Writer<'_>) -> Result<Held, NamesError> {
+    put(store, held.names.clone(), Some(held), person, by)?.map_err(|stored| NamesError::Conflict { stored })
 }
 
 #[cfg(test)]

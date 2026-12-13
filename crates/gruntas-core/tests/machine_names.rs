@@ -142,6 +142,13 @@ fn mn01_a_rename_retires_its_handle_for_7_days_and_undoes_once() {
     assert_eq!(r.resolve("studio", &ms, now).unwrap().0.device, ms[0].device, "the handle undo replaced is retired too");
     assert_eq!(r.apply(&ms[0].device, &Change::Undo, &by, now, &ms).unwrap_err().code(), "nothing_to_undo", "once");
     assert_eq!(r.apply(&ms[1].device, &Change::Rename { name: "Elvinas Arch".into() }, &by, now, &ms).unwrap_err().to_string(), "\"elvinas-arch\" already names Elvinas' Arch.");
+
+    // A Tailscale rename onto a chosen name: both show as "mac", so the
+    // refusal names them by their chain names.
+    let mut r = Names::default();
+    r.apply(&ms[0].device, &Change::Rename { name: "mac".into() }, &by, now, &ms).unwrap();
+    let ms = vec![ms[0].clone(), Machine { tailscale: Some("MAC".into()), ..ms[1].clone() }];
+    assert_eq!(r.resolve("mac", &ms, now).unwrap_err().to_string(), "\"mac\" names two machines: primevise-arch-machine-1 and mac-mini. Name one by its handle.");
 }
 
 struct World {
@@ -263,4 +270,52 @@ fn mn01_a_conflicting_write_rereads_rechecks_and_retries_once() {
     let busy = Busy(reg.clone(), w.p.device("laptop").id());
     let held3: Held = names::read(&laptop, &w.p.id, None, &r).unwrap().unwrap();
     assert!(matches!(names::write(&busy, Some(&held3), &w.ms[0].device, &Change::Clear, &cl), Err(NamesError::Conflict { stored: 9 })), "a second conflict is reported");
+}
+
+/// A record whose signer is removed from the list is refused, until a
+/// device still on it writes the names it accepted again (`rewrap`), under
+/// the new generation: then every reader takes it, and nothing is lost.
+#[test]
+fn mn01_a_removed_signers_record_is_rewrapped_by_a_listed_device() {
+    use gruntas_core::device_chain::{Change as ChainChange, Kind, Subject};
+    use gruntas_core::user_key::UserKeys;
+    let w = World::new();
+    let reg = MemoryRegistry::new();
+    let (laptop, desk) = (w.p.device("laptop"), w.p.device("desk"));
+    let sealed = w.seal(&w.names("one"), 1, None);
+    reg.as_device(laptop.id()).put(RecordKind::MachineNames, &sealed, 1, 0).unwrap();
+    let held = names::read(&reg.as_device(desk.id()), &w.p.id, None, &w.reader()).unwrap().unwrap();
+    assert!(!names::stale(&held, &w.reader()));
+
+    let gone = Subject { kind: Kind::Device, name: laptop.name.clone(), os: "linux".into(), device: laptop.key.public(), signing: laptop.signing.public() };
+    let (chain, removed) = w.p.chain.batch(w.p.keys.newest(), vec![ChainChange::Remove(gone)], desk.id(), &desk.signing, 1_800_000_000).unwrap();
+    let keys = UserKeys::new(removed.newest, removed.links).unwrap();
+    let after = Reader { keys: &keys, chain: &chain };
+    assert!(names::stale(&held, &after));
+    assert_eq!(names::read(&reg.as_device(desk.id()), &w.p.id, None, &after).unwrap_err().to_string(), NamesError::Refused(Refusal::UnlistedSigner { signer: laptop.id().to_string() }).to_string());
+
+    let by = Writer { device: desk.id(), signing: &desk.signing, keys: &keys, current_generation: chain.generation() };
+    let fresh = names::rewrap(&reg.as_device(desk.id()), &held, &w.p.id, &by).unwrap();
+    assert_eq!((fresh.revision, fresh.generation, fresh.names.clone()), (2, 2, held.names.clone()));
+    assert!(!names::stale(&fresh, &after));
+    let read = names::read(&reg.as_device(desk.id()), &w.p.id, Some(&held), &after).unwrap().unwrap();
+    assert_eq!(read.names, held.names, "every reader takes the rewrap, chained from what it pinned");
+    assert!(matches!(names::rewrap(&reg.as_device(desk.id()), &held, &w.p.id, &by), Err(NamesError::Conflict { stored: 2 })), "a second rewrap of the same revision loses the race");
+}
+
+/// A change that changes nothing writes nothing, and keeps the undo of
+/// the change before.
+#[test]
+fn mn01_a_change_that_changes_nothing_writes_nothing() {
+    let w = World::new();
+    let reg = MemoryRegistry::new();
+    let laptop = reg.as_device(w.p.device("laptop").id());
+    let (wl, r) = (w.writer("laptop"), w.reader());
+    let cx = Context { person: &w.p.id, writer: &wl, reader: &r, machines: &w.ms, by: ChangedBy::Person { device: w.ms[0].device.clone() }, now: "2026-12-12T12:00:00Z".parse().unwrap() };
+    let (h1, _) = names::write(&laptop, None, &w.ms[0].device, &Change::Rename { name: "Laptop One".into() }, &cx).unwrap();
+    let (h2, _) = names::write(&laptop, Some(&h1), &w.ms[0].device, &Change::AliasAdd { alias: "lap".into() }, &cx).unwrap();
+    let (h3, a) = names::write(&laptop, Some(&h2), &w.ms[0].device, &Change::AliasAdd { alias: "LAP".into() }, &cx).unwrap();
+    assert!(a.unchanged);
+    assert_eq!(h3, h2, "nothing written");
+    assert_eq!(h3.names.machines[&w.ms[0].device].previous.as_ref().unwrap().aliases, Vec::<String>::new(), "the undo of the alias add stays");
 }

@@ -254,7 +254,7 @@
       "alias": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
       "expect": {
         "refused": "name_length",
-        "message": "A machine's name is 1–64 characters; this one is 65."
+        "message": "An alias is 1–64 characters; this one is 65."
       }
     }
   ],
