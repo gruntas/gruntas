@@ -178,6 +178,8 @@ pub enum NameRefusal {
     NotAnAlias { alias: String, machine: String },
     /// Nothing to undo.
     NothingToUndo { machine: String },
+    /// No chosen name to clear.
+    NothingToClear { machine: String },
     /// The device is not one of the person's machines.
     UnknownMachine { device: String },
 }
@@ -194,6 +196,7 @@ impl NameRefusal {
             NameRefusal::Taken { .. } => "name_taken",
             NameRefusal::NotAnAlias { .. } => "not_an_alias",
             NameRefusal::NothingToUndo { .. } => "nothing_to_undo",
+            NameRefusal::NothingToClear { .. } => "nothing_to_clear",
             NameRefusal::UnknownMachine { .. } => "unknown_machine",
         }
     }
@@ -210,6 +213,7 @@ impl fmt::Display for NameRefusal {
             NameRefusal::Taken { handle, machine } => write!(f, "\"{handle}\" already names {machine}."),
             NameRefusal::NotAnAlias { alias, machine } => write!(f, "{machine} has no alias \"{alias}\"."),
             NameRefusal::NothingToUndo { machine } => write!(f, "{machine} has no change to undo."),
+            NameRefusal::NothingToClear { machine } => write!(f, "{machine} has no name of yours to clear: it shows its default name."),
             NameRefusal::UnknownMachine { device } => write!(f, "No machine of yours has device id {device}."),
         }
     }
@@ -502,7 +506,11 @@ fn edit(entry: &mut Entry, change: &Change, before: &View) -> Result<(), NameRef
             check_name(name)?;
             entry.name = Some(name.clone());
         }
-        Change::Clear => entry.name = None,
+        Change::Clear => {
+            if entry.name.take().is_none() {
+                return Err(NameRefusal::NothingToClear { machine: before.name.clone() });
+            }
+        }
         Change::Undo => {
             let p = entry.previous.take().ok_or_else(|| NameRefusal::NothingToUndo { machine: before.name.clone() })?;
             entry.name = p.name;
@@ -838,15 +846,16 @@ fn attempt(store: &dyn RecordStore, base: Option<&Held>, device: &str, change: &
     {
         return Ok(Ok((b.clone(), applied)));
     }
-    Ok(put(store, names, base, cx.person, cx.writer)?.map(|held| (held, applied)))
+    let replaces = base.map_or(0, |h| h.revision);
+    Ok(put(store, names, base.map(|h| &h.pin), replaces, cx.person, cx.writer)?.map(|held| (held, applied)))
 }
 
-/// `names` written at the revision after `base`'s, chaining from it: the
-/// record held now, or the stored revision on a conflict.
-fn put(store: &dyn RecordStore, names: Names, base: Option<&Held>, person: &str, by: &Writer<'_>) -> Result<Result<Held, u64>, NamesError> {
-    let replaces = base.map_or(0, |h| h.revision);
+/// `names` written at the revision after `replaces`, chaining from the
+/// sealed revision `previous` pins (none at the first): the record held
+/// now, or the stored revision on a conflict.
+fn put(store: &dyn RecordStore, names: Names, previous: Option<&Pin>, replaces: u64, person: &str, by: &Writer<'_>) -> Result<Result<Held, u64>, NamesError> {
     let revision = replaces + 1;
-    let sealed = seal(&names, person, revision, base.map(|h| &h.pin), by).map_err(NamesError::Unsealed)?;
+    let sealed = seal(&names, person, revision, previous, by).map_err(NamesError::Unsealed)?;
     match store.put(RecordKind::MachineNames, &sealed, revision, replaces) {
         Ok(_) => Ok(Ok(Held { names, revision, pin: Pin::of(revision, &sealed), signer: by.device, generation: by.keys.newest().generation() })),
         Err(PutError::Conflict { stored }) => Ok(Err(stored)),
@@ -868,9 +877,20 @@ pub fn stale(held: &Held, r: &Reader<'_>) -> bool {
 /// removed or the user key rotated (`stale`), as the id key is rewrapped,
 /// so a removed device neither locks the record nor reads it. A conditional
 /// write: when another device got there first, the conflict is reported and
-/// the caller reads its write.
-pub fn rewrap(store: &dyn RecordStore, held: &Held, person: &str, by: &Writer<'_>) -> Result<Held, NamesError> {
-    put(store, held.names.clone(), Some(held), person, by)?.map_err(|stored| NamesError::Conflict { stored })
+/// the caller reads its write — unless the record stored now is refused
+/// only because its signer is not on `r`'s list (a removed device's last
+/// write, which no listed device accepted): then the names held are written
+/// over it, at the revision after it, still chaining from `held`'s pin, so
+/// a reader that pinned `held` takes it and that write is dropped.
+pub fn rewrap(store: &dyn RecordStore, held: &Held, person: &str, by: &Writer<'_>, r: &Reader<'_>) -> Result<Held, NamesError> {
+    let stored = match put(store, held.names.clone(), Some(&held.pin), held.revision, person, by)? {
+        Ok(fresh) => return Ok(fresh),
+        Err(stored) => stored,
+    };
+    match read(store, person, Some(held), r) {
+        Err(NamesError::Refused(Refusal::UnlistedSigner { .. })) => put(store, held.names.clone(), Some(&held.pin), stored, person, by)?.map_err(|stored| NamesError::Conflict { stored }),
+        _ => Err(NamesError::Conflict { stored }),
+    }
 }
 
 #[cfg(test)]

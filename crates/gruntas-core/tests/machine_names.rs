@@ -106,7 +106,7 @@ fn mn01_handles_refusals_and_resolution_hold_to_the_spec() {
 
     let v = vectors();
     let codes: Vec<&str> = v["changes"].as_array().unwrap().iter().filter_map(|c| c["expect"]["refused"].as_str()).collect();
-    for code in ["reserved_handle", "empty_handle", "too_many_aliases", "name_character", "name_length", "name_taken", "not_an_alias", "nothing_to_undo", "unknown_machine"] {
+    for code in ["reserved_handle", "empty_handle", "too_many_aliases", "name_character", "name_length", "name_taken", "not_an_alias", "nothing_to_undo", "nothing_to_clear", "unknown_machine"] {
         assert!(codes.contains(&code), "the vectors refuse a change with {code}");
     }
     let said = |i: usize| v["changes"][i]["expect"]["message"].as_str().unwrap().to_owned();
@@ -295,12 +295,39 @@ fn mn01_a_removed_signers_record_is_rewrapped_by_a_listed_device() {
     assert_eq!(names::read(&reg.as_device(desk.id()), &w.p.id, None, &after).unwrap_err().to_string(), NamesError::Refused(Refusal::UnlistedSigner { signer: laptop.id().to_string() }).to_string());
 
     let by = Writer { device: desk.id(), signing: &desk.signing, keys: &keys, current_generation: chain.generation() };
-    let fresh = names::rewrap(&reg.as_device(desk.id()), &held, &w.p.id, &by).unwrap();
+    let fresh = names::rewrap(&reg.as_device(desk.id()), &held, &w.p.id, &by, &after).unwrap();
     assert_eq!((fresh.revision, fresh.generation, fresh.names.clone()), (2, 2, held.names.clone()));
     assert!(!names::stale(&fresh, &after));
     let read = names::read(&reg.as_device(desk.id()), &w.p.id, Some(&held), &after).unwrap().unwrap();
     assert_eq!(read.names, held.names, "every reader takes the rewrap, chained from what it pinned");
-    assert!(matches!(names::rewrap(&reg.as_device(desk.id()), &held, &w.p.id, &by), Err(NamesError::Conflict { stored: 2 })), "a second rewrap of the same revision loses the race");
+    assert!(matches!(names::rewrap(&reg.as_device(desk.id()), &held, &w.p.id, &by, &after), Err(NamesError::Conflict { stored: 2 })), "a second rewrap of the same revision loses the race");
+}
+
+/// The removed device wrote once more before its removal, and no listed
+/// device read it: the rewrap goes over that write, still chaining from
+/// what the readers pinned, instead of locking every device out.
+#[test]
+fn mn01_a_removed_signers_unread_last_write_is_rewrapped_over() {
+    use gruntas_core::device_chain::{Change as ChainChange, Kind, Subject};
+    use gruntas_core::user_key::UserKeys;
+    let w = World::new();
+    let reg = MemoryRegistry::new();
+    let (laptop, desk) = (w.p.device("laptop"), w.p.device("desk"));
+    let r1 = w.seal(&w.names("one"), 1, None);
+    reg.as_device(laptop.id()).put(RecordKind::MachineNames, &r1, 1, 0).unwrap();
+    let held = names::read(&reg.as_device(desk.id()), &w.p.id, None, &w.reader()).unwrap().unwrap();
+    let r2 = w.seal(&w.names("last"), 2, Some(&held.pin));
+    reg.as_device(laptop.id()).put(RecordKind::MachineNames, &r2, 2, 1).unwrap();
+
+    let gone = Subject { kind: Kind::Device, name: laptop.name.clone(), os: "linux".into(), device: laptop.key.public(), signing: laptop.signing.public() };
+    let (chain, removed) = w.p.chain.batch(w.p.keys.newest(), vec![ChainChange::Remove(gone)], desk.id(), &desk.signing, 1_800_000_000).unwrap();
+    let keys = UserKeys::new(removed.newest, removed.links).unwrap();
+    let after = Reader { keys: &keys, chain: &chain };
+    let by = Writer { device: desk.id(), signing: &desk.signing, keys: &keys, current_generation: chain.generation() };
+    let fresh = names::rewrap(&reg.as_device(desk.id()), &held, &w.p.id, &by, &after).unwrap();
+    assert_eq!((fresh.revision, fresh.names.clone()), (3, held.names.clone()));
+    let read = names::read(&reg.as_device(desk.id()), &w.p.id, Some(&held), &after).unwrap().unwrap();
+    assert_eq!(read.revision, 3, "a reader that pinned revision 1 takes it");
 }
 
 /// A change that changes nothing writes nothing, and keeps the undo of

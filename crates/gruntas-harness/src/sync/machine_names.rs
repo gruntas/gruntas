@@ -119,13 +119,20 @@ pub fn refresh(me: &Me<'_>) -> Current {
     let held = kept(me.home, me.user);
     let reader = Reader { keys: me.keys, chain: me.chain };
     // The one kept, signed by a device since removed or sealed under an
-    // older generation: written again by this device first, so the read
-    // below takes it (or another device's rewrap that got there first).
-    if let Some(h) = held.as_ref().filter(|h| names::stale(h, &reader))
-        && let Ok(fresh) = names::rewrap(me.store, h, me.user, &writer(me))
-    {
-        let _ = keep(me.home, me.user, &fresh);
-        return Current { held: Some(fresh), refused: None };
+    // older generation: written again by this device first (when it is on
+    // the list itself), so the read below takes it, or another device's
+    // rewrap that got there first.
+    let listed = me.chain.devices().iter().any(|d| d.id() == me.device && d.kind == Kind::Device);
+    let mut rewrap_failed = None;
+    if let Some(h) = held.as_ref().filter(|h| listed && names::stale(h, &reader)) {
+        match names::rewrap(me.store, h, me.user, &writer(me), &reader) {
+            Ok(fresh) => {
+                let _ = keep(me.home, me.user, &fresh);
+                return Current { held: Some(fresh), refused: None };
+            }
+            Err(e @ (NamesError::Unsealed(_) | NamesError::Store(_))) => rewrap_failed = Some(e),
+            Err(_) => {}
+        }
     }
     match names::read(me.store, me.user, held.as_ref(), &reader) {
         Ok(fresh) => {
@@ -136,7 +143,9 @@ pub fn refresh(me: &Me<'_>) -> Current {
             }
             Current { held: fresh, refused: None }
         }
-        Err(e) => Current { held, refused: Some(e) },
+        // A rewrap that failed for a reason of this device's says what to
+        // fix better than the refusal it leaves.
+        Err(e) => Current { held, refused: Some(rewrap_failed.unwrap_or(e)) },
     }
 }
 

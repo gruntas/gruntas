@@ -709,6 +709,16 @@
       }
     },
     {
+      "device": "cccccccccccccccccccccccccccccccc",
+      "change": {
+        "op": "clear"
+      },
+      "expect": {
+        "refused": "nothing_to_clear",
+        "message": "mac-mini has no name of yours to clear: it shows its default name."
+      }
+    },
+    {
       "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "change": {
         "op": "rename",
