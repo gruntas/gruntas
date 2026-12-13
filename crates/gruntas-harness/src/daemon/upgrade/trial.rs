@@ -32,6 +32,7 @@
 
 use super::{Options, RunMode};
 use crate::daemon::service;
+use gruntas_api::autoupgrade::place;
 use gruntas_api::autoupgrade::seams::Seams;
 use gruntas_api::autoupgrade::state::{self, Binaries, BinaryState, Failure, Halt, HaltKind, Kept, Trial};
 use jiff::{SignedDuration, Timestamp};
@@ -443,33 +444,51 @@ fn end_deliberately(dir: &Path, started: &str, version: &str) -> Result<String, 
 
 /// The version on trial confirmed: kept as the last confirmed version under
 /// dot-prefixed names made by hard link, with their SHA-256, and the
-/// failures in a row back to 0.
+/// failures in a row back to 0. What the earlier confirmed version kept
+/// goes once the record no longer names it.
 fn confirm(dir: &Path, started: &str, version: &str) -> Result<String, String> {
-    state::modify(dir, |s| {
+    let (said, gone) = state::modify(dir, |s| {
         if !s.trial.as_ref().is_some_and(|t| t.started_at == started) {
-            return (Ok(format!("the trial of {version} is no longer this watcher's")), false);
+            return (Ok((format!("the trial of {version} is no longer this watcher's"), Vec::new())), false);
         }
         let files = match keep(dir) {
             Ok(f) => f,
             Err(e) => return (Err(format!("{version} ran its trial through, but could not be kept as the last confirmed version: {e}")), false),
         };
         let old = s.confirmed.take().unwrap_or_default();
-        for k in &old.files {
-            if !files.iter().any(|f| f.path == k.path) {
-                let _ = std::fs::remove_file(dir.join(&k.path));
-            }
-        }
+        let mut gone: Vec<String> = old.files.iter().filter(|k| !files.iter().any(|f| f.path == k.path)).map(|k| k.path.clone()).collect();
         // The plugin bundles kept for the last confirmed version were the
         // earlier version's: kept with this one they would come back with
-        // the wrong binaries. This version's are the staged ones the swap
-        // put in place (AU08's), when the record still names them; none
-        // otherwise, and a rollback then leaves the plugins as they are.
-        let plugins = s.staged.as_ref().filter(|st| st.version == version).and_then(|st| st.plugins.clone());
+        // the wrong binaries. This version's are the ones the swap put in
+        // place: the live bundle it recorded (`place::LIVE_PLUGINS`), or
+        // the staged one should the record still name it; none otherwise,
+        // and a rollback then leaves the plugins as they are.
+        let live = place::live_plugins(s).filter(|(v, _)| v == version).map(|(_, k)| k);
+        let plugins = live.or_else(|| s.staged.as_ref().filter(|st| st.version == version).and_then(|st| st.plugins.clone()));
+        // The earlier version's bundle goes, unless the record names it
+        // for something else.
+        if let Some(k) = old.plugins.as_ref().filter(|k| place::is_bundle(&k.path)) {
+            let named = |p: &str| plugins.iter().chain(s.staged.iter().flat_map(|st| st.plugins.iter())).any(|n| n.path == p) || place::live_plugins(s).is_some_and(|(_, n)| n.path == p);
+            if !named(&k.path) {
+                gone.push(k.path.clone());
+            }
+        }
         s.confirmed = Some(Binaries { version: version.into(), files, plugins, ..Binaries::default() });
         s.failures = 0;
         s.trial = None;
-        (Ok(format!("{version} ran its first 5 minutes: it is the last confirmed version")), true)
-    })?
+        (Ok((format!("{version} ran its first 5 minutes: it is the last confirmed version"), gone)), true)
+    })??;
+    remove(dir, &gone);
+    Ok(said)
+}
+
+/// The files `gone`, beside the binaries, removed: once the record that
+/// named them is written without them, so a record never names a file
+/// already gone.
+fn remove(dir: &Path, gone: &[String]) {
+    for p in gone {
+        let _ = std::fs::remove_file(dir.join(p));
+    }
 }
 
 /// The live binaries kept beside themselves as `.<name>.confirmed`: each a
@@ -523,6 +542,7 @@ enum Rolled {
 /// check out restores nothing and pauses.
 fn roll_back(dir: &Path, started: &str, why: &str, seams: &Seams, home: &Path, env: &dyn Fn(&str) -> String) -> Result<String, String> {
     let now = seams.clock.now();
+    let mut gone = Vec::new();
     let rolled = state::modify(dir, |s| {
         let Some(t) = s.trial.clone().filter(|t| t.started_at == started) else { return (Rolled::Gone, false) };
         s.trial = None;
@@ -540,6 +560,9 @@ fn roll_back(dir: &Path, started: &str, why: &str, seams: &Seams, home: &Path, e
             None => Err("there is no last confirmed version to go back to".to_string()),
             Some(c) => restore(dir, c).map(|()| c.version.clone()),
         };
+        if restored.is_ok() {
+            gone = live_again(s, plugins.as_ref());
+        }
         let done = match restored {
             Ok(to) if s.failures >= PAUSE_AFTER => {
                 let reason = format!("{} failed its first start ({why}), the second new version in a row to fail: rolled back to {to}, and auto-upgrade is paused here until `gruntas upgrade` runs", t.version);
@@ -555,6 +578,7 @@ fn roll_back(dir: &Path, started: &str, why: &str, seams: &Seams, home: &Path, e
         };
         (done, true)
     })?;
+    remove(dir, &gone);
     match rolled {
         Rolled::Gone => Ok("the trial is no longer this watcher's".into()),
         Rolled::Deliberate(v) => Ok(format!("{v} exited on purpose during its trial: no failure, and its next start is tried again")),
@@ -574,13 +598,48 @@ fn roll_back(dir: &Path, started: &str, why: &str, seams: &Seams, home: &Path, e
                             eprintln!("auto-upgrade: {line}");
                         }
                     }
-                    Err(e) => eprintln!("auto-upgrade: the last confirmed plugins were not put back: {e}"),
+                    Err(e) => {
+                        eprintln!("auto-upgrade: the last confirmed plugins were not put back: {e}");
+                        not_live(dir, &kept);
+                    }
                 }
             }
             started?;
             Ok(format!("started the daemon again ({})", mode_name(mode)))
         }
     }
+}
+
+/// After a rollback, the last confirmed version's plugin bundle `plugins`
+/// recorded as the live one again, which the next swap keeps with its
+/// binaries (`place::LIVE_PLUGINS`); answers the failed version's bundle
+/// to let go once the record is written, unless the record names it for
+/// something else. Left as it was, the next swap would keep the confirmed
+/// binaries without their plugins.
+fn live_again(s: &mut BinaryState, plugins: Option<&(Kept, String)>) -> Vec<String> {
+    let was = place::live_plugins(s);
+    place::set_live_plugins(s, plugins.map(|(k, v)| (v.as_str(), k)));
+    let Some((_, k)) = was.filter(|(_, k)| place::is_bundle(&k.path)) else { return Vec::new() };
+    let named = [&s.confirmed, &s.staged].into_iter().flatten().filter_map(|b| b.plugins.as_ref()).any(|n| n.path == k.path);
+    if named {
+        Vec::new()
+    } else {
+        vec![k.path]
+    }
+}
+
+/// The last confirmed plugin bundle `kept` could not be put back after a
+/// rollback: no longer recorded as the live one, as it is not, so the next
+/// swap keeps the confirmed binaries without plugins rather than with a
+/// bundle the harnesses never took.
+fn not_live(dir: &Path, kept: &Kept) {
+    let _ = state::modify(dir, |s| {
+        let ours = place::live_plugins(s).is_some_and(|(_, k)| k.path == kept.path);
+        if ours {
+            place::set_live_plugins(s, None);
+        }
+        ((), ours)
+    });
 }
 
 /// Every kept file of `c` checked (`check`), its binaries named for the
@@ -813,6 +872,24 @@ mod tests {
         restore(&dir, &kept("gruntas", ".gruntas.confirmed", &sha)).unwrap();
         assert_eq!(std::fs::read(dir.join("gruntas")).unwrap(), b"old");
         assert!(dir.join(".gruntas.confirmed").exists(), "the kept copy stays for the next rollback");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R-AUP-16: confirmed plugins a rollback could not put back are no
+    /// longer recorded as the live ones; a bundle a later swap recorded is
+    /// left alone.
+    #[test]
+    fn r_aup_16_plugins_not_put_back_are_not_live() {
+        let dir = scratch("not-live");
+        let bundle = |path: &str| Kept { name: place::PLUGINS.into(), path: path.into(), sha256: "a".repeat(64), ..Kept::default() };
+        let (ours, later) = (bundle(".gruntas-plugins.staged-1"), bundle(".gruntas-plugins.staged-2"));
+        let live = |k: &Kept| state::modify(&dir, |s| (place::set_live_plugins(s, Some(("2099.1.1", k))), true)).unwrap();
+        live(&ours);
+        not_live(&dir, &ours);
+        assert!(place::live_plugins(&state::read(&dir).unwrap()).is_none());
+        live(&later);
+        not_live(&dir, &ours);
+        assert_eq!(place::live_plugins(&state::read(&dir).unwrap()).map(|(_, k)| k.path), Some(later.path));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

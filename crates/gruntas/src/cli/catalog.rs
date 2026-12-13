@@ -1515,7 +1515,7 @@ pub fn about(name: &str) -> &'static str {
         "setup" => "Sets this machine up, and says where setup stands. Exits 0 when ready,\n3 while it waits on you, 1 if it failed; --json prints the events. Safe to\nrun again: `status` and --dry-run show what it would change, `remove` takes\naway what it installed.",
         "sessions budget" => BUDGET_ABOUT,
         "sessions" => "Lists every agent thread on this machine, newest first.",
-        "upgrade" => "Upgrades gruntas to the latest release.",
+        "upgrade" => "Upgrades gruntas to the latest release, its plugins with it. Where auto-upgrade\npaused after two new versions failed to start, it resumes it, even when\nnothing is newer.",
         "billing" => BILLING_ABOUT,
         #[cfg(all(feature = "harness", unix))]
         "machines" | "hosts" => MACHINES_ABOUT,

@@ -158,20 +158,9 @@ impl Drop for Machine {
     }
 }
 
-/// A plugin bundles' archive as a release carries one: each harness's
-/// bundle in its directory, saying the release's version.
-fn bundle(version: &str) -> Vec<u8> {
-    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
-    for name in ["claude-code/plugin.json", "codex/plugin.json", "pi/package.json"] {
-        let mut h = tar::Header::new_gnu();
-        h.set_size(version.len() as u64);
-        h.set_mode(0o644);
-        h.set_entry_type(tar::EntryType::Regular);
-        h.set_cksum();
-        tar.append_data(&mut h, name, version.as_bytes()).unwrap();
-    }
-    tar.into_inner().unwrap().finish().unwrap()
-}
+// A plugin bundles' archive as a release carries one: each harness's
+// bundle in its directory, saying the release's version.
+use fixture::plugin_bundle as bundle;
 
 /// R-AUP-16, D11: `gruntas setup` on a release build puts its release's
 /// plugin bundles in place and adds each harness's plugin from them; on a

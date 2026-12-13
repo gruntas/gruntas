@@ -85,6 +85,29 @@ impl Releases {
         archive
     }
 
+    /// Release `version`, already published, given its plugin bundles'
+    /// archive (`plugin_bundle`): named in its `release.json` and covered
+    /// with it by its checksums, as the release workflow publishes them.
+    pub fn with_plugins(&self, version: &str) {
+        let at = self.release_dir(version);
+        let bundles = PluginBundles::named(version);
+        std::fs::write(at.join(&bundles.archive), plugin_bundle(version)).unwrap();
+        let mut metadata: SignedMetadata = serde_json::from_slice(&std::fs::read(at.join(METADATA)).unwrap()).unwrap();
+        metadata.plugins = Some(bundles.clone());
+        std::fs::write(at.join(METADATA), serde_json::to_vec(&metadata).unwrap()).unwrap();
+        let sums: String = [archive_name(version), METADATA.into(), bundles.archive].iter().map(|n| format!("{}  {n}\n", sha256(&std::fs::read(at.join(n)).unwrap()))).collect();
+        std::fs::write(at.join(CHECKSUMS), sums).unwrap();
+    }
+
+    /// Release `version` taken off the list, as a release pulled during
+    /// its soak is.
+    pub fn pull(&self, version: &str) {
+        let list_path = self.dir.join(RELEASES_FILE);
+        let mut list: Vec<Value> = serde_json::from_slice(&std::fs::read(&list_path).unwrap()).unwrap();
+        list.retain(|r| r["tag_name"] != format!("v{version}"));
+        std::fs::write(&list_path, serde_json::to_vec(&list).unwrap()).unwrap();
+    }
+
     /// Where release `version`'s files are.
     pub fn release_dir(&self, version: &str) -> PathBuf {
         self.dir.join(format!("v{version}"))
@@ -111,24 +134,42 @@ impl Releases {
 /// A healthy release's archive for `version`, built once for this test
 /// build and kept in the target's scratch directory: a debug build is
 /// hundreds of megabytes, which every test copying, hashing and packing
-/// again would take most of a minute over. Made under a name of its own
-/// and renamed into place, so tests building it at once each find a whole
-/// one.
+/// again would take most of a minute over.
 fn healthy_archive(version: &str) -> PathBuf {
+    let archive = built_dir(version).join(archive_name(version));
+    once(&archive, |tmp| {
+        let mcp = format!("#!/bin/sh\necho {version}\n").into_bytes();
+        write_archive(tmp, &[("gruntas".into(), stamped(version), 0o755), ("gruntas-mcp".into(), mcp, 0o755)]);
+    });
+    archive
+}
+
+/// The scratch directory of what this test build makes for `version`,
+/// named after the build, so a rebuild makes it again.
+pub fn built_dir(version: &str) -> PathBuf {
     let exe = std::fs::metadata(env!("CARGO_BIN_EXE_gruntas")).unwrap();
     let built = exe.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("auto-upgrade-fixtures").join(format!("{}-{built}-{version}", exe.len()));
-    let archive = dir.join(archive_name(version));
-    if archive.exists() {
-        return archive;
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join("auto-upgrade-fixtures").join(format!("{}-{built}-{version}", exe.len()))
+}
+
+/// Makes `path` with `make` (given a name of its own to write) unless it is
+/// there, once for every test process of the build: under a lock they all
+/// take, and never replaced once made. nextest runs each test in a process
+/// of its own, and a test linking the file while another renamed a second
+/// copy over it found it unlinked under its name (NotFound).
+pub fn once(path: &Path, make: impl FnOnce(&Path)) {
+    let dir = path.parent().unwrap();
+    std::fs::create_dir_all(dir).unwrap();
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(".lock")).unwrap();
+    lock.lock().unwrap();
+    if path.exists() {
+        return;
     }
-    std::fs::create_dir_all(&dir).unwrap();
-    let mcp = format!("#!/bin/sh\necho {version}\n").into_bytes();
-    // The thread's too: tests in one process build the same version at once.
-    let tmp = dir.join(format!(".{}.{}.{:?}", archive_name(version), std::process::id(), std::thread::current().id()));
-    write_archive(&tmp, &[("gruntas".into(), stamped(version), 0o755), ("gruntas-mcp".into(), mcp, 0o755)]);
-    std::fs::rename(&tmp, &archive).unwrap();
-    archive
+    // The thread's too: tests in one process may build at once.
+    let me = format!("{}-{:?}", std::process::id(), std::thread::current().id()).replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "");
+    let tmp = dir.join(format!(".{}.{me}", path.file_name().unwrap().display()));
+    make(&tmp);
+    std::fs::rename(&tmp, path).unwrap();
 }
 
 /// The full build's archive for this platform, as the release names it
@@ -169,6 +210,22 @@ fn write_archive(path: &Path, files: &[Entry]) {
         tar.append_data(&mut h, name, &data[..]).unwrap();
     }
     tar.into_inner().unwrap().finish().unwrap();
+}
+
+/// A release's plugin bundles' archive for `version`: each harness's
+/// bundle, its manifest saying the version, which the fake harness CLIs
+/// (tests/fixtures/plugins) take as the copy they installed.
+pub fn plugin_bundle(version: &str) -> Vec<u8> {
+    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+    for name in ["claude-code/plugin.json", "codex/plugin.json", "pi/package.json"] {
+        let mut h = tar::Header::new_gnu();
+        h.set_size(version.len() as u64);
+        h.set_mode(0o644);
+        h.set_entry_type(tar::EntryType::Regular);
+        h.set_cksum();
+        tar.append_data(&mut h, name, version.as_bytes()).unwrap();
+    }
+    tar.into_inner().unwrap().finish().unwrap()
 }
 
 pub fn sha256(data: &[u8]) -> String {

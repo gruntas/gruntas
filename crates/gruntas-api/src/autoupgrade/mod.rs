@@ -35,7 +35,7 @@
 //!   R-AUP-13), the receipt and `adopt` (R-AUP-2), and `resume` (R-AUP-14).
 //!   The daemon's restart and rollback call it as `gruntas upgrade` does.
 //!
-//! Elsewhere, each a stub that does nothing until its ticket fills it:
+//! Elsewhere:
 //!
 //! - `gruntas::cli::upgrade::auto` (crates/gruntas/src/cli/upgrade/auto.rs):
 //!   `seams`, the production seams (`GitHub`, `Sigstore`, the system clock,
@@ -48,21 +48,19 @@
 //!   restart decision the sweep asks every second with `Quiet`;
 //!   `restart` (AU06), the swap and the restart step by `RunMode` once
 //!   the daemon is down, given how it `Ending`ed; `begin_trial` (AU07),
-//!   called by `gruntas host serve` before the socket is bound; and
+//!   called by `gruntas host serve` before the socket is bound;
 //!   `mark_deliberate_exit` (AU07), called on every way out of the serve
-//!   loop. `server::Options::upgrade` carries the daemon's own path,
-//!   captured once at start, its home and its version.
+//!   loop; and `trial` (AU07), the watcher and the rollback.
+//!   `server::Options::upgrade` carries the daemon's own path, captured once
+//!   at start, its home and its version.
 //! - The announcement's `autoUpgrade` (`gruntas_core::presence::AutoUpgrade`,
 //!   R-AUP-17, in `sync::announce::fit`'s shrink order) and a change's
 //!   `upgrade` (`gruntas_core::host_command::UpgradeChange`, R-AUP-18, the
 //!   change's `session` then `MACHINE_SESSION`), both filled by AU09.
 //! - The fixture releases (crates/gruntas/tests/auto_upgrade/fixture.rs: a
 //!   healthy release stamped with another version, a broken one that exits
-//!   at once) and the pending acceptance tests, one module a ticket, in the
-//!   same test binary.
-//!
-//! None of it runs in a shipped build yet: the stubs decide nothing, stage
-//! nothing and start nothing.
+//!   at once) and the acceptance tests, one module a ticket, in the same
+//!   test binary, with all of it together on one machine in `end_to_end`.
 
 pub mod home;
 #[cfg(unix)]

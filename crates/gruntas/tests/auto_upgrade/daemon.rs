@@ -24,6 +24,9 @@ pub struct Machine {
     /// enough for a unix socket's path.
     pub run: PathBuf,
     pub releases: Releases,
+    /// The `PATH` every gruntas here runs with: the system's, unless a test
+    /// puts fake harness CLIs on it.
+    pub path: String,
     /// Daemons this test started, stopped as it ends.
     pub pids: std::cell::RefCell<Vec<u32>>,
     /// Those it started and left to run (`start`), reaped as it ends.
@@ -50,18 +53,11 @@ impl Drop for Machine {
 /// once for this build and kept in the target's scratch directory, for
 /// each machine to link: a debug build is hundreds of megabytes.
 pub fn stamped(version: &str) -> PathBuf {
-    let exe = std::fs::metadata(env!("CARGO_BIN_EXE_gruntas")).unwrap();
-    let built = exe.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("auto-upgrade-fixtures").join(format!("{}-{built}-{version}", exe.len()));
-    let file = dir.join("gruntas");
-    if file.exists() {
-        return file;
-    }
-    std::fs::create_dir_all(&dir).unwrap();
-    let tmp = dir.join(format!(".gruntas.{}", std::process::id()));
-    std::fs::write(&tmp, fixture::stamped(version)).unwrap();
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::rename(&tmp, &file).unwrap();
+    let file = fixture::built_dir(version).join("gruntas");
+    fixture::once(&file, |tmp| {
+        std::fs::write(tmp, fixture::stamped(version)).unwrap();
+        std::fs::set_permissions(tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+    });
     file
 }
 
@@ -87,7 +83,7 @@ pub fn machine(name: &str, installed: &str, receipt: bool, at: &str) -> Machine 
     }
     let releases = Releases::new(&root.join("releases"));
     releases.clock(at);
-    Machine { root, home, bin, run, releases, pids: Default::default(), children: Default::default() }
+    Machine { root, home, bin, run, releases, path: "/usr/bin:/bin".into(), pids: Default::default(), children: Default::default() }
 }
 
 /// Release `version`'s binaries in `bin`: the stamped `gruntas`, linked,
@@ -113,7 +109,7 @@ impl Machine {
         let mut env: Vec<(String, String)> = vec![
             ("HOME".into(), self.home.display().to_string()),
             ("XDG_RUNTIME_DIR".into(), self.run.display().to_string()),
-            ("PATH".into(), "/usr/bin:/bin".into()),
+            ("PATH".into(), self.path.clone()),
             ("TZ".into(), "UTC".into()),
             ("GRUNTAS_TEST_POWER".into(), "ac".into()),
             ("GRUNTAS_RELAY_URL".into(), "ws://127.0.0.1:9".into()),

@@ -886,7 +886,7 @@ mod pj04 {
         let mut machines: Vec<&str> = row.reported.iter().map(|r| r.machine.as_str()).collect();
         machines.sort_unstable();
         assert_eq!(machines, ["alpha", "bravo"], "each machine's figure, as it last reported it");
-        let lines = views::overview_lines(&o, now, false);
+        let lines = views::overview_lines(&o, super::pj06::within_today(now), false);
         assert_eq!(lines[0], "gruntas   github.com/trip1/gruntas   ○ 1   lists 1/3 · 1 blocked   1 decision   just now", "{lines:#?}");
 
         // The page: the strip summed across both, each machine marked as
@@ -897,7 +897,8 @@ mod pj04 {
         assert_eq!(page.activity.days[4].turns, 5, "alpha's 10 December");
         let text = views::page_lines(&page, now, false);
         assert_eq!(text[0], "gruntas  github.com/trip1/gruntas  only you");
-        assert!(text[1].starts_with("Activity   ") && text[1].ends_with("  last 7 days · last active just now"), "{text:#?}");
+        let activity = &views::page_lines(&page, super::pj06::within_today(now), false)[1];
+        assert!(activity.starts_with("Activity   ") && activity.ends_with("  last 7 days · last active just now"), "{text:#?}");
         assert!(text[2] == "           as last reported: alpha just now · bravo just now" || text[2] == "           as last reported: bravo just now · alpha just now", "{text:#?}");
         assert!(text.contains(&"  alpha   ◌ unknown   Shaping the projects spec · as last reported just now".to_string()), "{text:#?}");
         assert!(text.contains(&"  bravo   ○ waiting   Fix the flaky login test · as last reported just now".to_string()), "{text:#?}");
@@ -944,6 +945,15 @@ mod pj06 {
     const T0: u64 = 1_790_000_000;
     pub(super) const ORIGIN: &str = "github.com/trip1/gruntas";
     pub(super) const TODAY: &str = "2026-12-12";
+
+    /// `now`, but no later than the end of `TODAY`: a day's last activity
+    /// is never later than the day it counts (`ledger::strip`), so a line
+    /// saying how long ago that was is read within the fixed day the
+    /// records carry, whatever the date the tests run on.
+    pub(super) fn within_today(now: jiff::Timestamp) -> jiff::Timestamp {
+        let end = TODAY.parse::<jiff::civil::Date>().unwrap().tomorrow().unwrap().to_zoned(jiff::tz::TimeZone::UTC).unwrap().timestamp();
+        now.min(end)
+    }
 
     /// A days source a test sets: today, and this machine's days.
     #[derive(Clone, Default)]
@@ -1090,7 +1100,8 @@ mod pj06 {
         let strip = ledger::strip(&records, &project, TODAY);
         assert_eq!((strip.minutes, strip.turns), ([0, 0, 0, 0, 60, 0, 40], [0, 0, 0, 0, 5, 0, 4]), "summed across machines; bravo's unattributed day apart");
         let now = jiff::Timestamp::now();
-        assert!(strip.line(now).ends_with("  last 7 days · last active just now"), "{}", strip.line(now));
+        let line = strip.line(within_today(now));
+        assert!(line.ends_with("  last 7 days · last active just now"), "{line}");
         let reported = strip.reported_text(|d| p.name(d), now);
         assert!(reported.starts_with("as last reported: ") && reported.contains("alpha just now") && reported.contains("bravo just now"), "{reported}");
         assert_eq!(ledger::strip(&records, &LedgerProject::Unattributed, TODAY).turns[6], 2, "what no project claims is unattributed");

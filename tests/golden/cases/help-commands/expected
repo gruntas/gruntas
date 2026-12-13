@@ -241,7 +241,9 @@ gruntas upgrade — Upgrade gruntas
 Usage
   gruntas upgrade
 
-Upgrades gruntas to the latest release.
+Upgrades gruntas to the latest release, its plugins with it. Where auto-upgrade
+paused after two new versions failed to start, it resumes it, even when
+nothing is newer.
 
 Global flags: --workspace --dev --format --json --quiet --jq — see `help flags`
 exit: 0
