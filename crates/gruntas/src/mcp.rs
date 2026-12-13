@@ -1039,10 +1039,12 @@ mod delegation {
         fn fl04_a_long_wait_ticks_each_slice_and_stops_when_done() {
             let running = || Progress::Running { machine: "mac-mini".into(), child: "c".into(), why: "w".into() };
             // How many slices fit depends on how far each sleep overshoots
-            // (macOS's do, by milliseconds), so this holds to what does not:
-            // a tick after every slice but the last, no slice longer than
-            // `every`, and no end before `most`.
-            let (most, every) = (Duration::from_millis(50), Duration::from_millis(10));
+            // (a busy macOS runner's 10 ms sleep has taken over 50), so this
+            // holds to what does not: a tick after every slice but the last,
+            // no slice longer than `every`, and no end before `most`. `most`
+            // is forty slices, so even a sleep that overshoots by hundreds
+            // of milliseconds leaves room for the first tick.
+            let (most, every) = (Duration::from_millis(400), Duration::from_millis(10));
             let (mut slices, mut ticks) = (Vec::new(), Vec::new());
             let start = Instant::now();
             let p = waiting(most, every, |s| { slices.push(s); std::thread::sleep(s); Ok(running()) }, |waited, _| ticks.push(waited)).unwrap();
