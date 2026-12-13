@@ -132,8 +132,7 @@ mod mn04 {
         fn ask(&self, origin: &Origin, machine: &str, change: Change) -> Result<Outcome, RenameError> {
             let me = self.me();
             let (dir, sessions) = (self.dir(), self.home.join("sessions"));
-            let none = || None;
-            let a = Asking { me: &me, origin, machines: &self.machines, dir: &dir, sessions: &sessions, project: None, shared: &none };
+            let a = Asking { me: &me, origin, machines: &self.machines, dir: &dir, sessions: &sessions };
             renames::change(&a, machine, &change, Timestamp::now())
         }
 

@@ -84,11 +84,10 @@ pub fn tool(name: &str, args: &Value) -> Result<(String, Value), Error> {
 
 /// Who asks, as `cli::origin` classifies this command (R-ONB-30): a
 /// person on a terminal with no agent around; else an agent, in the most
-/// restricted session registered on this process's ancestor line, or the
-/// gruntas-hosted session `GRUNTAS_SESSION` names when it has a start
-/// record here; else an agent with no session (a script, or an agent
-/// whose session can't be told). And that session's project.
-fn origin(ctx: &Ctx, sessions: &std::path::Path) -> (Origin, Option<String>) {
+/// restricted session registered on this process's ancestor line; else an
+/// agent with no session (a script, or an agent whose session can't be
+/// told: `GRUNTAS_SESSION` is the agent's own to set, so never taken).
+fn origin(ctx: &Ctx) -> Origin {
     use super::origin::Origin as Class;
     use gruntas_client::protocol::Attendance;
     let agent = |session_id: Option<String>, attendance: Option<Attendance>| Origin { role: None, kind: OriginKind::Agent, session_id, device: None, attendance, via: None };
@@ -99,18 +98,15 @@ fn origin(ctx: &Ctx, sessions: &std::path::Path) -> (Origin, Option<String>) {
         c => c,
     };
     match class {
-        Class::Person => (Origin { role: None, kind: OriginKind::Person, session_id: None, device: None, attendance: None, via: None }, None),
-        Class::Script => (agent(None, None), None),
+        Class::Person => Origin { role: None, kind: OriginKind::Person, session_id: None, device: None, attendance: None, via: None },
+        Class::Script => agent(None, None),
         Class::AttendedAgent | Class::UnattendedAgent => {
             let registered = crate::mcp::enclosing_sessions(ctx.io.env);
             let unattended = |r: &&gruntas_harness::protocol::Registration| r.attendance == Some(Attendance::Unattended);
-            if let Some(r) = registered.iter().find(unattended).or(registered.first()) {
-                let project = gruntas_harness::daemon::registry::project_of(r).key();
-                return (agent(Some(r.session_id.clone()), r.attendance), project);
+            match registered.iter().find(unattended).or(registered.first()) {
+                Some(r) => agent(Some(r.session_id.clone()), r.attendance),
+                None => agent(None, Some(Attendance::Unattended)),
             }
-            let hosted = Some((ctx.io.env)("GRUNTAS_SESSION")).filter(|s| gruntas_harness::log::valid_id(s) && gruntas_harness::steer::start_of(sessions, s).is_some());
-            let attendance = (class == Class::UnattendedAgent).then_some(Attendance::Unattended);
-            (agent(hosted, attendance), None)
         }
     }
 }
@@ -127,9 +123,8 @@ fn act(ctx: &mut Ctx, reference: &str, change: &Change) -> Result<(String, Value
     let machines = roster(ctx, &k, &api)?;
     let dir = gruntas_harness::daemon::dir(ctx.io.env).map_err(|why| fail("no_daemon_dir", why))?;
     let sessions = gruntas_harness::log::sessions_dir(ctx.io.env)?;
-    let (origin, project) = origin(ctx, &sessions);
-    let shared = || super::synced::store_lists();
-    let asking = Asking { me: &me, origin: &origin, machines: &machines, dir: &dir, sessions: &sessions, project: project.as_deref(), shared: &shared };
+    let origin = origin(ctx);
+    let asking = Asking { me: &me, origin: &origin, machines: &machines, dir: &dir, sessions: &sessions };
     let now = jiff::Timestamp::now();
     let outcome = renames::change(&asking, reference, change, now).map_err(|e| fail(e.code(), e.to_string()))?;
     let text = outcome.message();

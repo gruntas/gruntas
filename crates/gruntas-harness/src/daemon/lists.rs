@@ -41,6 +41,13 @@ pub const FILE: &str = "lists.json";
 /// Held while a change is made (`Store::update`).
 pub const LOCK: &str = "lists.lock";
 
+/// A list the unfinished-lists cap does not count: a session's
+/// permissions list (the Telegram spec, D12) or its rename decisions
+/// (machine names D10).
+fn uncapped(key: &str) -> bool {
+    key.starts_with(permission::LIST_PREFIX) || key.starts_with(crate::sync::renames::LIST_PREFIX)
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Store {
@@ -312,15 +319,12 @@ impl Store {
     }
 
     /// The unfinished lists of `project` the cap counts: not the
-    /// per-session permissions lists (the Telegram spec, D12).
+    /// per-session permissions lists (the Telegram spec, D12), nor a
+    /// session's rename decisions (machine names D10).
     fn unfinished(&self, project: &str) -> usize {
         self.lists
             .iter()
-            .filter(|l| {
-                l.project == project
-                    && !l.state.is_finished()
-                    && !l.key.starts_with(permission::LIST_PREFIX)
-            })
+            .filter(|l| l.project == project && !l.state.is_finished() && !uncapped(&l.key))
             .count()
     }
 
@@ -480,7 +484,7 @@ impl Store {
             .position(|l| l.project == project && l.key == key)
         {
             Some(i) => {
-                if self.lists[i].state.is_finished() && !key.starts_with(permission::LIST_PREFIX) {
+                if self.lists[i].state.is_finished() && !uncapped(&key) {
                     self.room(&project)?;
                 }
                 let l = &mut self.lists[i];
@@ -500,7 +504,7 @@ impl Store {
                 i
             }
             None => {
-                if !key.starts_with(permission::LIST_PREFIX) {
+                if !uncapped(&key) {
                     self.room(&project)?;
                 }
                 let reference = reference.filter(|r| !r.is_empty());

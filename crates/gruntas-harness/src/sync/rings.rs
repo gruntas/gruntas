@@ -566,6 +566,11 @@ fn look(dir: &Path, n: &mut Nonces, o: &mut Outbox, store: Option<&Store>, tasks
         since = page.at.clone();
         for c in page.changes {
             let Some(l) = c.list else { continue };
+            // A rename's list is the decision alone (machine names D10):
+            // its own ring says the change, and its holder asked and went.
+            if l.key.starts_with(super::renames::LIST_PREFIX) && matches!(l.event, ListEvent::ListFinished | ListEvent::HolderGone) {
+                continue;
+            }
             let find = |id: &Option<String>| store.and_then(|s| s.decisions().iter().find(|d| Some(&d.id) == id.as_ref()));
             let list = Item::List { project: l.project.clone(), list: l.key.clone() };
             let event = |class: Class| format!("{}:{}\u{0}{}\u{0}{}", class.as_str(), l.project, l.key, c.at);

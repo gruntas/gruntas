@@ -18,7 +18,8 @@
 //!
 //! Off that, the change is checked against the record now (so the person is
 //! never asked for one that can't be made) and becomes a decision on the
-//! session's own `machine-names/<session>` list, of kind `KIND`, and the
+//! session's own `machine-names/<session>` list (outside any project, so
+//! on this machine alone), of kind `KIND`, and the
 //! call returns at once saying so. The change waits beside the daemon's
 //! lists (`PENDING`, one file per decision), and the daemon that rules on
 //! the answer applies it (`answered`): a person's answer alone, never a
@@ -183,11 +184,6 @@ pub struct Asking<'a> {
     pub dir: &'a Path,
     /// The session logs, the global config beside them.
     pub sessions: &'a Path,
-    /// The asking session's project, as its daemon resolves it; none
-    /// outside a repository.
-    pub project: Option<&'a str>,
-    /// The store's lists, connected only when a decision is opened.
-    pub shared: &'a dyn Fn() -> Option<Shared>,
 }
 
 /// `change` to the machine `reference` names (D8), asked for from `a`:
@@ -284,10 +280,12 @@ fn ask(a: &Asking<'_>, session: &str, what: &str, why: &str, pending: &Pending, 
     crate::daemon::registry::write_private_synced(path.parent().expect("in the directory"), &format!("{id}.json"), &serde_json::to_vec(pending).expect("a pending change encodes")).map_err(failed)?;
     let who = pending.by.to_string();
     let question = format!("{}{} asks to {what}. Allow it?", who[..1].to_uppercase(), &who[1..]);
-    let project = a.project.unwrap_or(gruntas_client::project::NOT_A_REPO).to_string();
+    // Outside any project, so it never leaves this machine (projects D6):
+    // not in a shared project's store, where teammates would read it, and
+    // answered where the change waits.
+    let project = gruntas_client::project::NOT_A_REPO.to_string();
     let key = format!("{LIST_PREFIX}{session}");
-    let shared = (a.shared)();
-    let opened = super::shared_lists::update(a.dir, now, shared.as_ref(), a.project, |s, _| {
+    let opened = super::shared_lists::update(a.dir, now, None, None, |s, _| {
         if s.list(&project, &key).is_none_or(|l| l.state.is_finished()) {
             s.put(&project, &key, Claim { title: "Machine names".into(), reference: None, tasks: Vec::new(), holder: session.into(), started_by: None }, now)?;
         }
