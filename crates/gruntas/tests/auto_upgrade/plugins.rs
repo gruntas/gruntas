@@ -255,7 +255,11 @@ fn a_switch_left_halfway_is_finished() {
         for f in ["marketplace", "installed"].iter().filter(|f| !codex.contains(f)) {
             std::fs::remove_file(m.harnesses.join("codex-state").join(f)).unwrap();
         }
-        let pi = plugins::current(&m.home).join("pi");
+        // The local package as the earlier run installed it, by the path
+        // setup resolves once the bundles are in place (on macOS the
+        // temporary directory is under /var, a link to /private/var). They
+        // are not yet: this run puts them back.
+        let pi = m.root.canonicalize().unwrap().join(plugins::current(&m.home).strip_prefix(&m.root).unwrap()).join("pi");
         std::fs::write(m.harnesses.join("pi-state/packages"), format!("npm:@gruntas/pi\n{}\n", pi.display())).unwrap();
         let said = m.setup(&[]);
         let codex_said = if codex == ["marketplace"] { "Codex         plugin added" } else { "Codex         plugin now from this release" };

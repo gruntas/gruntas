@@ -783,6 +783,27 @@ fn alive(pid: u32) -> bool {
     {
         return !after.starts_with('Z');
     }
+    // macOS has no /proc: the kernel's own record of the process says
+    // whether it is a zombie (a non-zero argument asks for a zombie's
+    // too). One the kernel finds no record of while a signal still
+    // reaches it is a zombie; one whose record cannot be read otherwise
+    // counts as running.
+    #[cfg(target_os = "macos")]
+    {
+        let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        // SAFETY: `info` is `size` bytes for proc_pidinfo to fill, and is
+        // read only when it filled all of them.
+        let filled = unsafe { libc::proc_pidinfo(p, libc::PROC_PIDTBSDINFO, 1, info.as_mut_ptr().cast(), size) };
+        if filled == size {
+            // SAFETY: filled whole above; zeroed before, so every field is
+            // a valid integer either way.
+            return unsafe { info.assume_init() }.pbi_status != libc::SZOMB;
+        }
+        if filled <= 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            return false;
+        }
+    }
     true
 }
 

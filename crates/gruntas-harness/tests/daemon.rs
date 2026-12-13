@@ -1458,7 +1458,7 @@ fn tick_until_done(clock: &gruntas_api::autoupgrade::seams::ManualClock, daemon:
         clock.advance(jiff::SignedDuration::from_mins(11));
         std::thread::sleep(Duration::from_millis(1500));
     }
-    assert!(daemon.is_finished(), "the daemon never restarted");
+    assert!(daemon.is_finished(), "the daemon never restarted (the clock at {})", clock_now(clock));
     daemon.join().unwrap().unwrap()
 }
 
@@ -1514,12 +1514,16 @@ fn r_aup_8_a_running_turn_holds_the_restart_until_ten_quiet_minutes_after_it() {
         let a = home.client().await;
         let (tx, mut rx) = mpsc::channel(1024);
         let exec = a.execute(home_prompt(), tx);
-        // Each second of the turn is twenty minutes on the clock.
+        // Each second of the turn is twenty minutes on the clock, for two
+        // hours at most: far past ten quiet minutes, and the turn still
+        // ends inside the 03:00-06:00 window where the fake harness types
+        // slowly (on macOS each word's pause is a process of its own).
         let tick = async {
-            loop {
+            for _ in 0..6 {
                 tokio::time::sleep(Duration::from_millis(1000)).await;
                 clock.advance(jiff::SignedDuration::from_mins(20));
             }
+            std::future::pending::<()>().await
         };
         let drain = async { while rx.recv().await.is_some() {} };
         tokio::select! {
