@@ -370,6 +370,34 @@ fn fl10_asleep_is_optional_and_an_older_reader_opens_it() {
     assert!(opened(&newer).asleep);
 }
 
+/// FL12: a machine says what it can run as `features`, absent when it says
+/// nothing; a record without it (an older machine's) opens with none; an
+/// older reader opens the new record; and a shared machine's copy for its
+/// teammates carries it, for their tasks' needs (FL13).
+#[test]
+fn fl12_features_are_optional_and_an_older_reader_opens_them() {
+    let w = world();
+    let me = w.laptop.id();
+    let opened = |json: &serde_json::Value| {
+        let sealed = e2e::seal_to_person(&keys(1), 1, Label::Presence, &me.0, &serde_json::to_vec(json).unwrap()).unwrap();
+        presence::open(&sealed, &me, &keys(1), &chain(&w)).unwrap()
+    };
+    let none = serde_json::to_value(record(&me)).unwrap();
+    assert_eq!(none.get("features"), None, "skipped when empty");
+    assert!(opened(&none).features.is_empty());
+    let tags = vec!["macos".to_string(), "arm64".into(), "xcode".into()];
+    let wire = serde_json::to_value(Announcement { features: tags.clone(), ..record(&me) }).unwrap();
+    assert_eq!(wire["features"], serde_json::json!(["macos", "arm64", "xcode"]));
+    assert_eq!(opened(&wire).features, tags);
+    #[derive(serde::Deserialize)]
+    struct Older {
+        device: String,
+    }
+    assert_eq!(serde_json::from_value::<Older>(wire).unwrap().device, me.to_string());
+    let shared = Announcement { features: tags.clone(), teammates: Some(presence::Teammates { owner: "aa".repeat(32), clusters: Vec::new(), shareable: Vec::new(), slots: presence::Slots { in_use: 0, total: 1 }, spend: Vec::new(), people_list_at: 0 }), ..record(&me) };
+    assert_eq!(shared.for_teammates(1).unwrap().features, tags);
+}
+
 /// Slice 02 (R-ALLOC-1, D7): SSH and HTTPS forms of one repository's
 /// origin are the same string, and a local path is none.
 #[test]
