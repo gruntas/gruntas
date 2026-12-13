@@ -29,6 +29,16 @@ breaking changes may affect it without notice.
   machine waiting on its task learns at once instead of after a minute of
   silence. `gruntas machines` shows such a machine as `asleep`, and a task
   is never placed on it.
+- **A delegated task whose machine is lost runs again once, elsewhere.**
+  A machine that goes to sleep, drops off the network or restarts its
+  daemon before the task's result no longer fails the task as if the work
+  were wrong. It has two minutes to come back and keep the task. After
+  that, the same task runs again from the same starting point on another
+  machine (once), and the result says so: `reran on build-box after
+  mac-mini was lost (asleep)`. A task whose own work failed is never
+  rerun. A machine that loses two tasks in a row is skipped for 10
+  minutes. A task pinned to a machine by name or to a cluster fails as
+  before.
 
 ### Changed
 

@@ -81,7 +81,20 @@
 //! else fails the task. Then it fetches it and lands it in the working
 //! tree (`handoff::apply_result`). A failure after the child started is the
 //! caller's, never retried (D11): `Failure`. A machine with no announcement
-//! for `OFFLINE_AFTER` and no stream from the child has gone (R-ALLOC-9).
+//! for `OFFLINE_AFTER` and no stream from the child has gone (R-ALLOC-9);
+//! one that announces it is about to sleep is lost at once (FL10).
+//!
+//! **A lost machine** (FL11) is not the code's failure. Gone or asleep
+//! before the child's result, it has `LOST_GRACE` to come back, streaming or
+//! announcing awake, and keeps the task if it does. Otherwise the child is
+//! stopped (so a result it logs late never lands) and, with no machine pin
+//! by name or cluster, the same job is placed again once, as a waiting task
+//! is, the lost machine left out; the outcome says `reran on c after b was
+//! lost (asleep)`. A second loss fails the task with both reasons. A machine
+//! that loses two tasks in a row, with none ending its own way between, is
+//! passed by for `COOLDOWN`, saying so. A fresh start from the job, never
+//! the lost child's transcript: its work so far stays in its worktree on the
+//! lost machine, which the transcript would describe as done.
 //!
 //! gruntas's own agent places its subagents with the `Placer`, and gruntas-mcp
 //! its `gruntas_delegate` tasks (`Here::Worktree`).
@@ -112,6 +125,11 @@ pub const OFFLINE_AFTER: Duration = Duration::from_secs(60);
 /// How long a task with no machine pin waits for a machine with room
 /// before it runs here anyway, saying so (FL09): it never waits for ever.
 pub const MAX_WAIT: Duration = Duration::from_secs(10 * 60);
+/// How long a lost machine (asleep, or gone) has to come back before its
+/// task runs again elsewhere (FL11).
+pub const LOST_GRACE: Duration = Duration::from_secs(2 * 60);
+/// How long a machine that lost two tasks in a row is passed by (FL11).
+pub const COOLDOWN: Duration = Duration::from_secs(10 * 60);
 /// How many finished tasks a `Placer` keeps to be collected.
 const MAX_KEPT: usize = 64;
 /// Under this much free memory a machine is busy (D5).
@@ -436,6 +454,31 @@ pub fn waiting_why(candidates: &[Candidate], ask: &Ask<'_>) -> String {
     };
     let why: Vec<String> = candidates.iter().filter(|c| within(c)).filter_map(|c| if c.teammate.is_some() { busy_now(c) } else { ruled_out(c, ask).or_else(|| busy_now(c)) }).collect();
     if why.is_empty() { "no machine has room".into() } else { why.join(", ") }
+}
+
+/// What one pass of placing a task chose among: the candidates, the
+/// choice, if any, and why none has room.
+type Pass = (Vec<Candidate>, Option<Choice>, Option<String>);
+
+/// One pass's choice (FL09): waiting (`holding`), among the machines with
+/// room alone, and none when none has, with why each has none; else
+/// `choose_with`'s. The candidates the picks index; `Err` when no machine
+/// could take it even busy.
+fn choose_waiting(all: Vec<Candidate>, ask: &Ask<'_>, team: &Team, holding: bool) -> Result<Pass, String> {
+    if !holding {
+        let c = choose_with(&all, ask, team)?;
+        return Ok((all, Some(c), None));
+    }
+    let why = waiting_why(&all, ask);
+    let mut roomy = all.clone();
+    roomy.retain(|c| c.here || busy_now(c).is_none());
+    match choose_with(&roomy, ask, team) {
+        Ok(c) => Ok((roomy, Some(c), Some(why))),
+        Err(_) => {
+            choose_with(&all, ask, team)?;
+            Ok((all, None, Some(why)))
+        }
+    }
 }
 
 /// Whether `there` has clearly more room than `here`: `ROOMIER_BY` more
@@ -875,6 +918,12 @@ pub mod lines {
     /// Why a teammate's machine was picked with no pin.
     pub const BUSY: &str = "your machines are busy";
 
+    /// Why a machine is passed by after losing two tasks in a row (FL11):
+    /// `mac-mini is cooling down for 9m after losing two tasks in a row`.
+    pub fn cooling(machine: &str, left: std::time::Duration) -> String {
+        format!("{machine} is cooling down for {} after losing two tasks in a row", super::duration(left))
+    }
+
     /// Why a task that waited its most for room runs here anyway (FL09):
     /// `no machine had room in 10m00s (mac-mini is busy (load 9.8 on 10
     /// cores)), so it runs here anyway`.
@@ -1092,6 +1141,9 @@ pub struct Outcome {
     /// none from a machine older than it, or a child run in gruntas's own
     /// process.
     pub peak_memory_bytes: Option<u64>,
+    /// Run again after its first machine was lost (FL11): `reran on
+    /// build-box after mac-mini was lost (asleep)`.
+    pub rerun: Option<String>,
 }
 
 /// Why a task did not run, or did not finish.
@@ -1142,11 +1194,15 @@ pub struct Timing {
     pub poll: Duration,
     /// How long a task waits for room before it runs here anyway (FL09).
     pub max_wait: Duration,
+    /// How long a lost machine has to come back (FL11).
+    pub grace: Duration,
+    /// How long a machine that lost two tasks in a row is passed by (FL11).
+    pub cooldown: Duration,
 }
 
 impl Default for Timing {
     fn default() -> Timing {
-        Timing { recent: RECENT, answer_wait: ANSWER_WAIT, answer_grace: ANSWER_GRACE, offline_after: OFFLINE_AFTER, poll: Duration::from_secs(2), max_wait: MAX_WAIT }
+        Timing { recent: RECENT, answer_wait: ANSWER_WAIT, answer_grace: ANSWER_GRACE, offline_after: OFFLINE_AFTER, poll: Duration::from_secs(2), max_wait: MAX_WAIT, grace: LOST_GRACE, cooldown: COOLDOWN }
     }
 }
 
@@ -1333,6 +1389,8 @@ pub struct Placer {
     turns: Condvar,
     /// The next task's place in the line, and the next booking's number.
     next: std::sync::atomic::AtomicU64,
+    /// Each machine's tasks lost in a row, and when the last was (FL11).
+    losses: Mutex<HashMap<String, (u32, Instant)>>,
 }
 
 /// The tasks waiting for room (FL09). Every `Timing::poll`, or sooner when
@@ -1358,7 +1416,7 @@ impl Placer {
     }
 
     pub fn with(fleet: Box<dyn Fleet>, timing: Timing) -> Arc<Placer> {
-        Arc::new(Placer { fleet, timing, tasks: Mutex::default(), recent: Mutex::default(), line: Mutex::default(), turns: Condvar::new(), next: std::sync::atomic::AtomicU64::new(1) })
+        Arc::new(Placer { fleet, timing, tasks: Mutex::default(), recent: Mutex::default(), line: Mutex::default(), turns: Condvar::new(), next: std::sync::atomic::AtomicU64::new(1), losses: Mutex::default() })
     }
 
     /// `spec` handed over: its `Handle` at once, the placing done on a
@@ -1499,6 +1557,34 @@ impl Placer {
         self.recent.lock().unwrap_or_else(|e| e.into_inner()).retain(|(_, _, m)| *m != n);
     }
 
+    /// A task was lost on `device` (FL11): two in a row cool it down.
+    fn lost_on(&self, device: &str) {
+        let mut l = self.losses.lock().unwrap_or_else(|e| e.into_inner());
+        let e = l.entry(device.to_string()).or_insert((0, Instant::now()));
+        *e = (e.0 + 1, Instant::now());
+    }
+
+    /// A task's child on `device` ended in its own way, lost or not: its
+    /// losses in a row start again.
+    fn kept_on(&self, device: &str) {
+        self.losses.lock().unwrap_or_else(|e| e.into_inner()).remove(device);
+    }
+
+    /// How long `device` is still passed by, having lost two tasks in a row
+    /// (FL11); none when it is not.
+    fn cooling(&self, device: &str) -> Option<Duration> {
+        let mut l = self.losses.lock().unwrap_or_else(|e| e.into_inner());
+        let (n, at) = *l.get(device)?;
+        if n < 2 {
+            return None;
+        }
+        let left = self.timing.cooldown.checked_sub(at.elapsed()).filter(|d| !d.is_zero());
+        if left.is_none() {
+            l.remove(device);
+        }
+        left
+    }
+
     /// Whether any task waits for room (FL09): a new one queues behind it.
     fn anyone_waits(&self) -> bool {
         !self.line.lock().unwrap_or_else(|e| e.into_inner()).looked.is_empty()
@@ -1604,8 +1690,8 @@ impl Placer {
         let t = &self.timing;
         let own = spec.store.is_none();
         let failed = |reason: String| Failure::Failed { machine: "this machine".into(), reason };
-        let interrupted = |job: &Option<(super::handoff::Bundle, JobRef)>| {
-            if let Some((_, job)) = job {
+        let interrupted = |job: &Option<JobRef>| {
+            if let Some(job) = job {
                 f.spend_job(job);
             }
             Err(failed("the task was interrupted".into()))
@@ -1620,18 +1706,25 @@ impl Placer {
             }
         }
         let _leave = Leave(self, place);
-        let began = Instant::now();
+        let mut began = Instant::now();
         let mut in_line = waits && self.anyone_waits();
         if in_line {
             self.looked(place);
         }
         let mut release: Option<Release<'_>> = None;
-        let mut job: Option<(super::handoff::Bundle, JobRef)> = None;
+        // The job as packed, kept to be stored again for a rerun (FL11),
+        // and where it is stored while no child has taken it.
+        let mut packed: Option<super::handoff::Bundle> = None;
+        let mut job: Option<JobRef> = None;
+        // The machine a child of it was lost on, and how (FL11): left out
+        // from then on, its task run again once.
+        let mut lost: Option<(String, &'static str)> = None;
+        let mut excluded: Vec<String> = Vec::new();
         // The machines that turned it down, and when: left out while it
         // waits, for `recent`.
         let mut turned_down: Vec<(String, String, Instant)> = Vec::new();
         let mut waited: Option<String> = None;
-        loop {
+        'pass: loop {
             if in_line && !self.turn(task, place) {
                 return interrupted(&job);
             }
@@ -1640,39 +1733,14 @@ impl Placer {
             }
             let holding = waits && began.elapsed() < t.max_wait;
             let (mut all, team, unread) = self.candidates(&spec, &model, &ask, repository.is_some());
-            if holding {
-                all.retain(|c| c.here || !turned_down.iter().any(|(d, _, at)| *d == c.announcement.device && at.elapsed() < t.recent));
-            }
+            let cooling = self.narrowed(&mut all, &excluded, waits, holding.then_some(&turned_down[..]));
             let unread_too = |mut why: String| {
                 if let Some(e) = &unread {
                     why.push_str(&format!("\nYour other machines could not be read ({e})."));
                 }
                 Failure::NoMachine(why)
             };
-            // Waiting, only machines with room are picked: none, and it
-            // waits.
-            let mut why_none = None;
-            let choice = if holding {
-                let why = waiting_why(&all, &ask);
-                let mut roomy = all.clone();
-                roomy.retain(|c| c.here || busy_now(c).is_none());
-                match choose_with(&roomy, &ask, &team) {
-                    Ok(c) => {
-                        all = roomy;
-                        why_none = Some(why);
-                        Some(c)
-                    }
-                    // None with room: it waits, unless none could take it
-                    // even busy.
-                    Err(_) => {
-                        choose_with(&all, &ask, &team).map_err(as_asked).map_err(unread_too)?;
-                        why_none = Some(why);
-                        None
-                    }
-                }
-            } else {
-                Some(choose_with(&all, &ask, &team).map_err(as_asked).map_err(unread_too)?)
-            };
+            let (all, choice, why_none) = choose_waiting(all, &ask, &team, holding).map_err(as_asked).map_err(unread_too)?;
             let mut picks: Vec<Pick> = choice.as_ref().map_or_else(Vec::new, |c| c.picks.clone());
             let mut why = choice.as_ref().map_or_else(String::new, |c| c.why.clone());
             if holding && busy_now(&all[0]).is_some() {
@@ -1687,6 +1755,9 @@ impl Placer {
             }
             if picks.is_empty() {
                 let mut w = why_none.unwrap_or_else(|| "no machine has room".into());
+                for said in &cooling {
+                    w.push_str(&format!(", {said}"));
+                }
                 for (_, said, at) in &turned_down {
                     if at.elapsed() < t.recent {
                         w.push_str(&format!(", {said}"));
@@ -1717,7 +1788,9 @@ impl Placer {
                         }
                         drop(release.take());
                         let says = refused.last().map_or(why.clone(), |(n, _, m)| format!("{n} would not take it ({m})"));
-                        return self.at_home(task, &spec, here_mode, &model, &here_name, says);
+                        let rerun = lost.as_ref().map(|(m, k)| format!("reran here after {m} was lost ({k})"));
+                        let says = rerun.clone().unwrap_or(says);
+                        return self.at_home(task, &spec, here_mode, &model, &here_name, says).map(|o| o.map(|o| Outcome { rerun, ..o }));
                     }
                     Pick::There(i) => *i,
                 };
@@ -1729,14 +1802,20 @@ impl Placer {
                     if task.is_cancelled() {
                         return interrupted(&job);
                     }
-                    let bundle = f.pack_job(&spec.cwd, &store.session, &spec.prompt).map_err(|e| if e == super::handoff::JOB_TOO_BIG { Failure::TooBig } else { failed(e) })?;
+                    // A rerun stores the job packed for the first child,
+                    // under this store's session: the same state (FL11).
+                    let bundle = match packed.take() {
+                        Some(b) => super::handoff::Bundle { session: store.session.clone(), ..b },
+                        None => f.pack_job(&spec.cwd, &store.session, &spec.prompt).map_err(|e| if e == super::handoff::JOB_TOO_BIG { Failure::TooBig } else { failed(e) })?,
+                    };
                     let put = f.put_job(&store, &bundle).map_err(failed)?;
-                    job = Some((bundle, put));
+                    packed = Some(bundle);
+                    job = Some(put);
                     if task.is_cancelled() {
                         return interrupted(&job);
                     }
                 }
-                let Some((bundle, jobref)) = &job else { unreachable!("packed above") };
+                let (Some(bundle), Some(jobref)) = (&packed, job.clone()) else { unreachable!("packed above") };
                 let name = to.name.clone();
                 let not_after_ms = now_ms() + t.answer_wait.as_millis() as i64;
                 let run = RunTask { origin: origin.clone(), model: model.clone(), job: jobref.clone(), budget: spec.budget, requested_by: f.device(), sending_session: spec.sending_session.clone(), permission_mode: spec.permission_mode, not_after_ms };
@@ -1760,7 +1839,8 @@ impl Placer {
                         turned("late", format!("it started the task after {} s, once placement had moved on ({stopped})", t.answer_wait.as_secs()), true);
                     }
                     Ok(Some(HostAnswer::Started { session_id })) if crate::log::valid_id(&session_id) => {
-                        f.spend_job(jobref);
+                        f.spend_job(&jobref);
+                        job = None;
                         drop(release.take());
                         if let Some((prev, _, m)) = refused.last() {
                             why = format!("{prev} would not take it ({m})");
@@ -1774,7 +1854,23 @@ impl Placer {
                             let _ = f.stop(&session_id);
                             return Err(Failure::Failed { machine: name, reason: "the task was interrupted".into() });
                         }
-                        return self.follow(task, &spec, bundle, &name, &to.device, &session_id).map(|o| Some(Outcome { why, account: model.instance.clone(), ..o }));
+                        let rerun = lost.as_ref().map(|(m, k)| format!("reran on {name} after {m} was lost ({k})"));
+                        let loss = match self.outcome(task, &spec, bundle, &name, &to.device, &session_id)? {
+                            Ok(o) => return Ok(Some(Outcome { why, account: model.instance.clone(), rerun, ..o })),
+                            Err(loss) => loss,
+                        };
+                        if let Some((m, k)) = &lost {
+                            return Err(Failure::Failed { machine: name.clone(), reason: format!("{name} was lost ({loss}) after {m} was lost ({k}), so it is not run a third time") });
+                        }
+                        if !waits {
+                            return Err(if loss == "asleep" { Failure::Asleep { machine: name } } else { Failure::Offline { machine: name } });
+                        }
+                        excluded.push(to.device.clone());
+                        task.set(State::Waiting(format!("{name} was lost ({loss}); running it again elsewhere")));
+                        lost = Some((name, loss));
+                        began = Instant::now();
+                        waited = None;
+                        continue 'pass;
                     }
                     Ok(Some(HostAnswer::Started { session_id })) => turned("bad_answer", format!("it answered with {session_id:?}, which is no session id"), false),
                     Ok(Some(HostAnswer::Refused { code, message })) => turned(&code, message, false),
@@ -1806,6 +1902,50 @@ impl Placer {
             let lines: Vec<String> = refused.iter().map(|(n, _, m)| format!("- {n}: {m}")).collect();
             return Err(Failure::NoMachine(format!("No machine took the task:\n{}", lines.join("\n"))));
         }
+    }
+
+    /// `all` less the machines a task is not placed on now: the ones its
+    /// children were lost on, those cooling down after losing two tasks in
+    /// a row when it waits (FL11), and while it waits those that turned it
+    /// down within `recent` (`turned_down`, FL09). Why each cooling one is.
+    fn narrowed(&self, all: &mut Vec<Candidate>, excluded: &[String], waits: bool, turned_down: Option<&[(String, String, Instant)]>) -> Vec<String> {
+        all.retain(|c| c.here || !excluded.contains(&c.announcement.device));
+        let mut cooling = Vec::new();
+        if waits {
+            all.retain(|c| match self.cooling(&c.announcement.device).filter(|_| !c.here) {
+                Some(left) => {
+                    cooling.push(lines::cooling(&c.announcement.name, left));
+                    false
+                }
+                None => true,
+            });
+        }
+        if let Some(turned_down) = turned_down {
+            all.retain(|c| c.here || !turned_down.iter().any(|(d, _, at)| *d == c.announcement.device && at.elapsed() < self.timing.recent));
+        }
+        cooling
+    }
+
+    /// Follows the started child `child` on `machine` to its end (FL11):
+    /// its outcome; or, its machine lost (asleep, or gone) with no result,
+    /// how, the child stopped so a result it still logs never lands, and
+    /// the loss counted toward a cooldown; or its failure, the code's.
+    fn outcome(&self, task: &Task, spec: &TaskSpec, job: &super::handoff::Bundle, machine: &str, device: &str, child: &str) -> Result<Result<Outcome, &'static str>, Failure> {
+        let loss = match self.follow(task, spec, job, machine, device, child) {
+            Ok(o) => {
+                self.kept_on(device);
+                return Ok(Ok(o));
+            }
+            Err(Failure::Offline { .. }) => "gone",
+            Err(Failure::Asleep { .. }) => "asleep",
+            Err(e) => {
+                self.kept_on(device);
+                return Err(e);
+            }
+        };
+        self.lost_on(device);
+        let _ = self.fleet.stop(child);
+        Ok(Err(loss))
     }
 
     /// Every machine placement weighs for `spec`: this one first, its
@@ -1872,7 +2012,7 @@ impl Placer {
             }
             None => (Vec::new(), None),
         };
-        Ok(Some(Outcome { summary: ran.summary, applied, kept, denied: ran.denied, usage: ran.usage, machine: name.to_string(), why, account: model.instance.clone(), peak_memory_bytes: ran.peak_memory_bytes }))
+        Ok(Some(Outcome { summary: ran.summary, applied, kept, denied: ran.denied, usage: ran.usage, machine: name.to_string(), why, account: model.instance.clone(), peak_memory_bytes: ran.peak_memory_bytes, rerun: None }))
     }
 
     /// Follows the child `child` on `machine` until its one turn is over,
@@ -1886,6 +2026,7 @@ impl Placer {
         let mut ended: Option<Instant> = None;
         let mut seen_events = 0;
         let mut announced: Option<i64> = None;
+        let mut lost: Option<(Instant, Failure)> = None;
         let done = loop {
             std::thread::sleep(t.poll);
             if task.is_cancelled() {
@@ -1923,12 +2064,24 @@ impl Placer {
                 }
                 announced = Some(announced.map_or(at, |before| before.max(at)));
             }
-            if alive.elapsed() >= t.offline_after {
-                return Err(Failure::Offline { machine: machine.to_string() });
+            // Lost: gone quiet for `offline_after`, or said it sleeps (FL10),
+            // which is lost now, not a minute on. It has `grace` to come
+            // back, streaming or announcing awake, before it is (FL11).
+            let asleep = f.asleep(device);
+            if asleep && alive.elapsed() < t.offline_after && lost.is_none() {
+                lost = Some((Instant::now(), Failure::Asleep { machine: machine.to_string() }));
+            } else if !asleep && lost.as_ref().is_some_and(|(_, l)| matches!(l, Failure::Asleep { .. })) {
+                lost = None;
             }
-            // It said it sleeps (FL10): lost now, not a minute on.
-            if f.asleep(device) {
-                return Err(Failure::Asleep { machine: machine.to_string() });
+            if alive.elapsed() >= t.offline_after && lost.is_none() {
+                lost = Some((Instant::now(), Failure::Offline { machine: machine.to_string() }));
+            } else if alive.elapsed() < t.offline_after && lost.as_ref().is_some_and(|(_, l)| matches!(l, Failure::Offline { .. })) {
+                lost = None;
+            }
+            if let Some((at, loss)) = &lost
+                && at.elapsed() >= t.grace
+            {
+                return Err(loss.clone());
             }
         };
         let (applied, kept) = match (&done.transport, &done.key) {
@@ -1944,7 +2097,7 @@ impl Placer {
             }
             _ => (Vec::new(), None),
         };
-        Ok(Outcome { summary: done.summary, applied, kept, denied: done.denied, usage: done.usage, machine: machine.to_string(), why: String::new(), account: String::new(), peak_memory_bytes: done.peak_memory_bytes })
+        Ok(Outcome { summary: done.summary, applied, kept, denied: done.denied, usage: done.usage, machine: machine.to_string(), why: String::new(), account: String::new(), peak_memory_bytes: done.peak_memory_bytes, rerun: None })
     }
 }
 
@@ -2075,6 +2228,11 @@ fn bytes(n: u64) -> String {
 pub fn told(o: &Outcome) -> String {
     let mut text = o.summary.trim_end().to_string();
     text.push_str(&format!("\n\nRan on {}.", o.machine));
+    if let Some(r) = &o.rerun {
+        let mut r = r.clone();
+        r[..1].make_ascii_uppercase();
+        text.push_str(&format!("\n{r}."));
+    }
     if !o.why.is_empty() {
         text.push_str(&format!("\nPlaced there because {}.", o.why));
     }
@@ -2498,6 +2656,10 @@ mod tests {
         now: Mutex<Option<(Candidate, Vec<Candidate>)>>,
         /// The child's machine says it is about to sleep (FL10).
         asleep: std::sync::atomic::AtomicBool,
+        /// Each child's log, by its session, in place of `events` (FL11).
+        logs: Mutex<HashMap<String, Vec<Value>>>,
+        /// The machines that say they are about to sleep, by device (FL11).
+        sleeping: Mutex<Vec<String>>,
     }
 
     impl Fake {
@@ -2570,7 +2732,10 @@ mod tests {
             self.0.sent.lock().unwrap().push((to.name.clone(), task.clone()));
             self.0.answers.lock().unwrap().get_mut(&to.name).and_then(|a| a.pop_front()).ok_or_else(|| "no answer scripted".to_string())
         }
-        fn watch(&self, _: &str) -> Result<Vec<Value>, String> {
+        fn watch(&self, child: &str) -> Result<Vec<Value>, String> {
+            if let Some(log) = self.0.logs.lock().unwrap().get(child) {
+                return Ok(log.clone());
+            }
             Ok(self.0.events.lock().unwrap().clone())
         }
         fn seen(&self, _: &str) -> Option<i64> {
@@ -2580,8 +2745,8 @@ mod tests {
             }
             *self.0.seen.lock().unwrap()
         }
-        fn asleep(&self, _: &str) -> bool {
-            self.0.asleep.load(Ordering::SeqCst)
+        fn asleep(&self, device: &str) -> bool {
+            self.0.asleep.load(Ordering::SeqCst) || self.0.sleeping.lock().unwrap().iter().any(|d| d == device)
         }
         fn read_result(&self, child: &str, _: &str, _: &str) -> Result<super::super::handoff::Bundle, String> {
             Ok(super::super::handoff::Bundle { v: 1, session: child.into(), base: "snap".into(), subdir: String::new(), diff: Vec::new(), untracked: Vec::new(), transcript: None, commits: Vec::new(), prompt: String::new() })
@@ -2616,7 +2781,7 @@ mod tests {
     }
 
     fn quick() -> Timing {
-        Timing { recent: Duration::from_secs(30), answer_wait: Duration::from_secs(1), answer_grace: Duration::from_secs(1), offline_after: Duration::from_millis(150), poll: Duration::from_millis(5), max_wait: Duration::from_secs(30) }
+        Timing { recent: Duration::from_secs(30), answer_wait: Duration::from_secs(1), answer_grace: Duration::from_secs(1), offline_after: Duration::from_millis(150), poll: Duration::from_millis(5), max_wait: Duration::from_secs(30), grace: Duration::from_millis(50), cooldown: Duration::from_secs(30) }
     }
 
     fn spec() -> TaskSpec {
@@ -2807,7 +2972,8 @@ mod tests {
     fn a_machine_that_goes_quiet_fails_the_task_naming_it() {
         let f = fleet(true, &["b"], &[("b", vec![started()])]);
         let p = placer(&f);
-        let h = p.start(spec(), Here::Caller);
+        // Pinned by name: never run again elsewhere (FL11).
+        let h = p.start(TaskSpec { host: Some(HostPin::Machine("b".into())), ..spec() }, Here::Caller);
         let got = p.wait(&h, Duration::from_secs(5)).unwrap_err();
         assert_eq!(got, Failure::Offline { machine: "b".into() });
         assert!(got.to_string().contains("work is in a worktree there"));
@@ -2823,7 +2989,7 @@ mod tests {
         let began = Instant::now();
         *f.seen.lock().unwrap() = Some(1_790_000_000_000);
         let p = Placer::with(Box::new(Shared(f.clone())), t);
-        let h = p.start(spec(), Here::Caller);
+        let h = p.start(TaskSpec { host: Some(HostPin::Machine("b".into())), ..spec() }, Here::Caller);
         assert_eq!(p.wait(&h, Duration::from_secs(5)).unwrap_err(), Failure::Offline { machine: "b".into() });
         assert!(began.elapsed() < Duration::from_millis(1500), "about 1 s, not 2: {:?}", began.elapsed());
     }
@@ -2979,7 +3145,7 @@ mod tests {
     /// FL05: the line's parts, as they read.
     #[test]
     fn fl05_the_done_and_failed_lines() {
-        let out = Outcome { summary: String::new(), applied: Vec::new(), kept: None, denied: Vec::new(), usage: Usage { input_tokens: 182_400, ..Usage::default() }, machine: "mac-mini".into(), why: String::new(), account: "claude:work".into(), peak_memory_bytes: Some(3_328_599_654) };
+        let out = Outcome { summary: String::new(), applied: Vec::new(), kept: None, denied: Vec::new(), usage: Usage { input_tokens: 182_400, ..Usage::default() }, machine: "mac-mini".into(), why: String::new(), account: "claude:work".into(), peak_memory_bytes: Some(3_328_599_654), rerun: None };
         assert_eq!(done_line(&out, Duration::from_secs(401)), "done on mac-mini in 6m41s · 182k tokens (claude:work) · peak 3.1G memory");
         // An older target: no peak, and no account named.
         let old = Outcome { peak_memory_bytes: None, account: String::new(), usage: Usage { output_tokens: 740, ..Usage::default() }, ..out };
@@ -3137,7 +3303,7 @@ mod tests {
     fn fl10_a_child_on_a_machine_going_to_sleep_is_lost_at_once() {
         let f = announcing(fleet(true, &["b"], &[("b", vec![started()])]));
         let p = Placer::with(Box::new(Shared(f.clone())), Timing { offline_after: Duration::from_secs(60), ..quick() });
-        let h = p.start(spec(), Here::Caller);
+        let h = p.start(TaskSpec { host: Some(HostPin::Machine("b".into())), ..spec() }, Here::Caller);
         assert!(matches!(p.placed(&h, Duration::from_secs(5)), Ok(Progress::Running { .. })));
         let said = Instant::now();
         f.asleep.store(true, Ordering::SeqCst);
@@ -3145,5 +3311,94 @@ mod tests {
         assert_eq!(got, Failure::Asleep { machine: "b".into() });
         assert!(said.elapsed() < Duration::from_secs(1), "{:?}", said.elapsed());
         assert_eq!(got.to_string(), "b went to sleep mid-task; its work is in a worktree there.");
+    }
+
+    const SECOND: &str = "0190f3c2-0000-7000-8000-0000000000c2";
+
+    /// `completed_child` as `child`'s own log.
+    fn completed(child: &str) -> Vec<Value> {
+        completed_child().into_iter().map(|mut e| {
+            e["sessionId"] = Value::String(child.into());
+            e
+        }).collect()
+    }
+
+    /// FL11: a child whose machine goes to sleep mid-turn, and stays so past
+    /// the grace, is run again once on another machine, from the same job,
+    /// and the result names both machines. The lost child is stopped, and
+    /// its result, logged late, never lands.
+    #[test]
+    fn fl11_a_child_lost_to_sleep_runs_again_once_elsewhere() {
+        let f = announcing(fleet(true, &["b", "c"], &[("b", vec![started()]), ("c", vec![Some(HostAnswer::Started { session_id: SECOND.into() })])]));
+        f.change(|_, others| cap(&mut others[1]).agent_slots.in_use = 1);
+        f.logs.lock().unwrap().insert(CHILD.into(), Vec::new());
+        let p = placer(&f);
+        let h = p.start(spec(), Here::Caller);
+        let Ok(Progress::Running { machine, .. }) = p.placed(&h, Duration::from_secs(5)) else { panic!("not placed") };
+        assert_eq!(machine, "b");
+        f.logs.lock().unwrap().insert(SECOND.into(), completed(SECOND));
+        f.sleeping.lock().unwrap().push("b-id".into());
+        let Ok(Progress::Done(out)) = p.wait(&h, Duration::from_secs(5)) else { panic!("not done") };
+        assert_eq!((out.machine.as_str(), out.rerun.as_deref()), ("c", Some("reran on c after b was lost (asleep)")));
+        assert!(told(&out).contains("\nReran on c after b was lost (asleep)."), "{}", told(&out));
+        assert_eq!(f.stopped.lock().unwrap().as_slice(), [CHILD], "the lost child is stopped");
+        let sent = f.sent.lock().unwrap();
+        assert_eq!(sent.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["b", "c"]);
+        assert_eq!(f.landed.lock().unwrap().as_slice(), [format!("{SECOND} -> /work/app")], "only the rerun's result lands");
+        // The late first result: nothing reads b's log any more.
+        f.logs.lock().unwrap().insert(CHILD.into(), completed(CHILD));
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(f.landed.lock().unwrap().len(), 1);
+    }
+
+    /// FL11: a machine that wakes within the grace keeps its task: no
+    /// rerun.
+    #[test]
+    fn fl11_a_machine_back_within_the_grace_keeps_the_task() {
+        let f = announcing(fleet(true, &["b", "c"], &[("b", vec![started()]), ("c", vec![started()])]));
+        f.logs.lock().unwrap().insert(CHILD.into(), Vec::new());
+        let p = Placer::with(Box::new(Shared(f.clone())), Timing { grace: Duration::from_secs(5), ..quick() });
+        let h = p.start(spec(), Here::Caller);
+        assert!(matches!(p.placed(&h, Duration::from_secs(5)), Ok(Progress::Running { .. })));
+        f.sleeping.lock().unwrap().push("b-id".into());
+        std::thread::sleep(Duration::from_millis(100));
+        f.sleeping.lock().unwrap().clear();
+        f.logs.lock().unwrap().insert(CHILD.into(), completed(CHILD));
+        let Ok(Progress::Done(out)) = p.wait(&h, Duration::from_secs(5)) else { panic!("not done") };
+        assert_eq!((out.machine.as_str(), out.rerun.as_deref()), ("b", None));
+        assert_eq!(f.sent.lock().unwrap().len(), 1, "never sent again");
+    }
+
+    /// FL11: a code failure, a turn ended in error, is never run again.
+    #[test]
+    fn fl11_a_code_failure_is_not_run_again() {
+        let f = fleet(true, &["b", "c"], &[("b", vec![started()]), ("c", vec![started()])]);
+        *f.events.lock().unwrap() = vec![event(LogBody::TurnCompleted { turn_id: "t".into(), status: TurnStatus::Failed, usage: Usage::default(), duration_ms: 1, reported_cost_usd: None, reported_tokens: None, error: Some(ErrorInfo { code: "x".into(), message: "the tests failed".into(), http_status: None, resets_at_ms: None }), peak_memory_bytes: None })];
+        let p = placer(&f);
+        let h = p.start(spec(), Here::Caller);
+        assert_eq!(p.wait(&h, Duration::from_secs(5)).unwrap_err(), Failure::Failed { machine: "b".into(), reason: "the tests failed".into() });
+        assert_eq!(f.sent.lock().unwrap().len(), 1);
+    }
+
+    /// FL11: a second loss fails the task with both reasons, and two losses
+    /// in a row on one machine cool it down, saying so.
+    #[test]
+    fn fl11_a_second_loss_fails_with_both_and_two_in_a_row_cool_a_machine_down() {
+        let f = fleet(true, &["b", "c"], &[("b", vec![started(), started()]), ("c", vec![Some(HostAnswer::Started { session_id: SECOND.into() })])]);
+        f.change(|_, others| cap(&mut others[1]).agent_slots.in_use = 1);
+        let p = placer(&f);
+        let h = p.start(spec(), Here::Caller);
+        let got = p.wait(&h, Duration::from_secs(5)).unwrap_err();
+        assert_eq!(got, Failure::Failed { machine: "c".into(), reason: "c was lost (gone) after b was lost (gone), so it is not run a third time".into() });
+        assert_eq!(f.stopped.lock().unwrap().as_slice(), [CHILD, SECOND]);
+        // b lost once more: two in a row, and it is passed by.
+        let h = p.start(TaskSpec { host: Some(HostPin::Machine("b".into())), ..spec() }, Here::Caller);
+        assert_eq!(p.wait(&h, Duration::from_secs(5)).unwrap_err(), Failure::Offline { machine: "b".into() });
+        let h = p.start(spec(), Here::Caller);
+        let Ok(Progress::Waiting { why }) = p.placed(&h, Duration::from_millis(100)) else { panic!("not waiting") };
+        assert!(why.contains("b is cooling down for 29s after losing two tasks in a row") || why.contains("b is cooling down for 30s after losing two tasks in a row"), "{why}");
+        assert!(!why.contains("c is cooling"), "one loss is no cooldown: {why}");
+        p.cancel(&h);
+        assert_eq!((LOST_GRACE, COOLDOWN, Timing::default().grace, Timing::default().cooldown), (Duration::from_secs(120), Duration::from_secs(600), Duration::from_secs(120), Duration::from_secs(600)));
     }
 }

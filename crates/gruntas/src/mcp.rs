@@ -998,6 +998,9 @@ mod delegation {
                 if let Some(peak) = o.peak_memory_bytes {
                     data["peak_memory_bytes"] = json!(peak);
                 }
+                if let Some(rerun) = &o.rerun {
+                    data["rerun"] = json!(rerun);
+                }
                 Ok((text, data))
             }
             Progress::Running { machine, why, .. } => Ok((format!("Task {} is still running on {machine} ({why}). Call gruntas_collect again to keep waiting.{notice}", h.id), json!({ "status": "running", "task_id": h.id, "machine": machine, "owner": whose }))),
