@@ -31,6 +31,7 @@ pub mod joins;
 pub mod ledger;
 pub mod list_outbox;
 pub mod lists;
+pub mod machine_names;
 pub mod load;
 pub mod mdns;
 pub mod people;

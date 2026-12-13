@@ -88,6 +88,7 @@ pub mod enrol;
 pub mod host_command;
 pub mod keystore;
 pub mod lists;
+pub mod machine_names;
 pub mod pairing;
 pub mod pairing_code;
 pub mod pairing_payload;
