@@ -607,7 +607,7 @@ pub fn resolve_pin(named: &super::machine_names::Named, pin: HostPin, teammates:
     match named.resolve(reference) {
         Ok(m) => Ok(HostPin::Machine(m.device.clone())),
         Err(e @ gruntas_client::machine_names::ResolveError::Ambiguous { .. }) => Err(e.to_string()),
-        Err(_) if teammates.iter().any(|c| gruntas_client::machine_names::same(&c.announcement.name, reference)) => Ok(pin),
+        Err(_) if teammates.iter().any(|c| c.announcement.name.eq_ignore_ascii_case(reference)) => Ok(pin),
         Err(e) => Err(e.to_string()),
     }
 }
@@ -616,7 +616,15 @@ pub fn resolve_pin(named: &super::machine_names::Named, pin: HostPin, teammates:
 /// machine names; as it is without them.
 fn resolved(f: &dyn Fleet, mut spec: TaskSpec) -> Result<TaskSpec, String> {
     let (Some(pin @ HostPin::Machine(_)), Some(named)) = (spec.host.clone(), f.named()) else { return Ok(spec) };
-    let teammates = if named.resolve(&pin.written()).is_err() { f.team(&spec.cwd).1 } else { Vec::new() };
+    // Only the teammates' machines `choose_with` would pick by name: in
+    // the repository's workspace.
+    let teammates = match named.resolve(&pin.written()) {
+        Ok(_) => Vec::new(),
+        Err(_) => {
+            let (team, theirs) = f.team(&spec.cwd);
+            theirs.into_iter().filter(|c| c.teammate.as_ref().is_some_and(|t| team.workspace.as_deref() == Some(t.workspace.as_str()))).collect()
+        }
+    };
     spec.host = Some(resolve_pin(&named, pin, &teammates)?);
     Ok(spec)
 }
@@ -1401,9 +1409,16 @@ impl Placer {
             Ok(m) => m,
             Err(why) => return fail_here(why),
         };
+        let asked = spec.host.as_ref().map(HostPin::written);
         let spec = match resolved(f, spec) {
             Ok(spec) => spec,
             Err(why) => return Err(Failure::NoMachine(why)),
+        };
+        // A refusal names the machine as it was asked for, never by the
+        // device id its pin was resolved to.
+        let as_asked = |why: String| match (spec.host.as_ref().map(HostPin::written), &asked) {
+            (Some(pin), Some(asked)) if pin != *asked => why.replace(&pin, asked),
+            _ => why,
         };
         let mut here = f.here(&model);
         here.placed_recently = self.recently(&here.announcement.device);
@@ -1458,7 +1473,7 @@ impl Placer {
                 }
             }
         }
-        let choice = choose_with(&all, &ask, &team).map_err(|mut why| {
+        let choice = choose_with(&all, &ask, &team).map_err(as_asked).map_err(|mut why| {
             if let Some(e) = &unread {
                 why.push_str(&format!("\nYour other machines could not be read ({e})."));
             }

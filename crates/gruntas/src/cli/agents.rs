@@ -562,7 +562,12 @@ pub(super) fn ping(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         Ok(Some(d)) => (api, d.id(), None),
         Ok(None) => {
             let (api, (machines, _, _)) = read(ctx, &k, "gruntas ping")?;
-            let (_, s, d) = holder(&machines, target, "no machine or session")?;
+            // Neither a machine nor a session: D8's refusal, listing what
+            // the machines answer to.
+            let (_, s, d) = holder(&machines, target, "no machine or session").map_err(|e| match named.resolve(target) {
+                Err(d8) if e.code() == "no_agent" => fail("no_agent", format!("{} It names no session either.", printable(&d8.to_string()))),
+                _ => e,
+            })?;
             (api, d, Some(s.clone()))
         }
         Err(e) => return Err(e),

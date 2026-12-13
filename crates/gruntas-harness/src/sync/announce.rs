@@ -981,6 +981,11 @@ struct Rings {
     follow_said: Option<String>,
     /// When the person's machine names were last refreshed.
     names_at: Option<Instant>,
+    /// The person, once the registry said who (a client is built afresh
+    /// each refresh, so its own cache does not last), and this machine's
+    /// names as they last read.
+    person: Option<String>,
+    named: Option<(String, String)>,
 }
 
 impl Rings {
@@ -992,18 +997,25 @@ impl Rings {
     /// This machine's name as its rings and chat messages say it (the
     /// machine names spec, R-NAME-4): its handle when the person chose a
     /// name, else its Tailscale default or chain name; and that name with
-    /// the handle beside it. The names refreshed first when due.
+    /// the handle beside it. Read again, the names refreshed from the
+    /// registry and this machine's Tailscale asked, once every
+    /// `NAMES_EVERY` at most; nothing is read in between.
     fn names(&mut self, home: Option<&Path>, a: &Announcer, chain_name: &str) -> (String, String) {
-        let (Some(home), Ok(user)) = (home, a.api.user_id()) else { return (chain_name.to_string(), chain_name.to_string()) };
+        let Some(home) = home else { return (chain_name.to_string(), chain_name.to_string()) };
         if self.names_at.is_none_or(|at| at.elapsed() >= Self::NAMES_EVERY) {
             self.names_at = Some(Instant::now());
-            super::machine_names::current(&super::records::Registry(&a.api), &user, &a.keys, &a.chain, home);
+            if self.person.is_none() {
+                self.person = a.api.user_id().ok();
+            }
+            if let Some(user) = &self.person {
+                super::machine_names::current(&super::records::Registry(&a.api), user, &a.keys, &a.chain, home);
+                let env = |k: &str| std::env::var(k).unwrap_or_default();
+                let status = super::tailscale::status(&super::tailscale::socket(&env)).ok().filter(super::tailscale::Status::running);
+                let me = a.device.to_string();
+                self.named = super::machine_names::Named::kept(home, user, &a.chain, &me, status.as_ref()).view(&me).map(|v| (if v.chosen { v.typed().to_string() } else { v.name.clone() }, super::machine_names::label(&v)));
+            }
         }
-        let me = a.device.to_string();
-        match super::machine_names::Named::kept(home, &user, &a.chain, &me, None).view(&me) {
-            Some(v) => (if v.chosen { v.typed().to_string() } else { v.name.clone() }, super::machine_names::label(&v)),
-            None => (chain_name.to_string(), chain_name.to_string()),
-        }
+        self.named.clone().unwrap_or_else(|| (chain_name.to_string(), chain_name.to_string()))
     }
 
     /// This machine's events looked at and its waiting rings sent, at most

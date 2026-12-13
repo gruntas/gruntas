@@ -214,16 +214,30 @@ pub fn kept_nodes(home: &Path) -> BTreeMap<String, Tailnet> {
 }
 
 /// Each of `hosts`' nodes kept in `home`, over the one kept for it before;
-/// a host with none known now keeps its old one. Best effort.
+/// a host with none known now keeps its old one. Written as `keep` writes
+/// the record — `0600`, through a file of this process's own, synced, then
+/// renamed over it — so two commands at once never leave half a file.
+/// Best effort.
 pub fn keep_nodes(home: &Path, hosts: &[Host]) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
     let mut nodes = kept_nodes(home);
     let before = nodes.clone();
     nodes.extend(hosts.iter().filter_map(|h| Some((h.device.clone(), h.tailnet.clone()?))));
-    if nodes != before && std::fs::create_dir_all(home).is_ok() {
-        let tmp = home.join(NODES_FILE).with_extension("tmp");
-        if std::fs::write(&tmp, serde_json::to_vec_pretty(&nodes).expect("nodes encode")).and_then(|()| std::fs::rename(&tmp, home.join(NODES_FILE))).is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
+    if nodes == before {
+        return;
+    }
+    let tmp = home.join(NODES_FILE).with_extension(format!("{}.tmp", std::process::id()));
+    let write = || -> std::io::Result<()> {
+        std::fs::create_dir_all(home)?;
+        let _ = std::fs::remove_file(&tmp);
+        let mut f = std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&tmp)?;
+        f.write_all(&serde_json::to_vec_pretty(&nodes).map_err(std::io::Error::other)?)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, home.join(NODES_FILE))
+    };
+    if write().is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 

@@ -68,12 +68,16 @@ pub(super) fn remove(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     // A machine by what it answers to (the machine names spec, D8,
     // R-NAME-5); else any device on the list by its name.
     let named = super::synced::keys(ctx).ok().and_then(|k| Some(super::synced::named(ctx, &k, &super::synced::signed(ctx, &k, "`gruntas machines remove`").ok()?)));
-    let resolved = match named.as_ref().map(|n| n.resolve(&wanted)) {
-        Some(Ok(m)) => v.chain.devices().iter().find(|d| d.id().to_string() == m.device),
+    let (resolved, unknown) = match named.as_ref().map(|n| n.resolve(&wanted)) {
+        Some(Ok(m)) => (v.chain.devices().iter().find(|d| d.id().to_string() == m.device), None),
         Some(Err(e @ gruntas_client::machine_names::ResolveError::Ambiguous { .. })) => return Err(fail(e.code(), printable(&e.to_string()))),
-        _ => None,
+        Some(Err(e)) => (None, Some(e)),
+        None => (None, None),
     };
     let target = resolved.or_else(|| v.chain.devices().iter().find(|d| gruntas_client::device_chain::same_name(&d.name, &wanted))).ok_or_else(|| {
+        if let Some(e) = &unknown {
+            return fail("no_such_device", printable(&e.to_string()));
+        }
         let names: Vec<String> = v.chain.devices().iter().filter(|d| d.kind != Kind::Recovery).map(|d| format!("'{}'", printable(&d.name))).collect();
         fail("no_such_device", format!("no device on your list is called '{}' — it has {}", printable(&wanted), names.join(", ")))
     })?;

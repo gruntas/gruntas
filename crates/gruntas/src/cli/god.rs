@@ -14,7 +14,9 @@ pub fn this_machine() -> Option<String> {
         let k = keys(ctx).ok()?;
         let me = k.device.to_string();
         let user = super::sync::keyed_client(ctx, "the god agent").ok().and_then(|c| c.user_id().ok());
-        let shown = gruntas_api::home::dir(ctx.io.env).ok().zip(user).and_then(|(home, user)| gruntas_harness::sync::machine_names::Named::kept(&home, &user, &k.chain, &me, None).shown(&me));
+        use gruntas_harness::sync::tailscale;
+        let status = tailscale::status(&tailscale::socket(ctx.io.env)).ok().filter(|s| s.running());
+        let shown = gruntas_api::home::dir(ctx.io.env).ok().zip(user).and_then(|(home, user)| gruntas_harness::sync::machine_names::Named::kept(&home, &user, &k.chain, &me, status.as_ref()).shown(&me));
         shown.or_else(|| k.chain.devices().iter().find(|d| d.id() == k.device).map(|d| d.name.clone())).map(|n| printable(&n))
     })
 }

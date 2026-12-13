@@ -1148,7 +1148,12 @@ pub(super) fn find_device<'a>(chain: &'a Chain, named: &Named, asked: &str) -> R
     }
     let lower = asked.trim().to_lowercase();
     let by_id = lower.len() >= 8 && lower.chars().all(|c| c.is_ascii_hexdigit());
-    Ok(machines().find(|d| by_id && d.id().to_string().starts_with(&lower)))
+    let found: Vec<_> = machines().filter(|d| by_id && d.id().to_string().starts_with(&lower)).collect();
+    match found[..] {
+        [] => Ok(None),
+        [one] => Ok(Some(one)),
+        _ => Err(fail("ambiguous_host", format!("'{}' starts more than one machine's id — give more of it", super::sync::printable(asked)))),
+    }
 }
 
 /// The person's machine names over their machines (R-NAME-4, R-NAME-5):
