@@ -6,7 +6,7 @@
 // module checks all of it again (`allowed`, `command_of` in
 // crates/gruntas-wasm): this is the frame's own refusal, in front of it.
 
-import type { CommandRequest, ErrorCode, KeyWraps, ListEntry, Request } from "../../../../crates/gruntas-wasm/ts/protocol.ts";
+import type { CommandRequest, ErrorCode, KeyWraps, ListEntry, NamesChange, NamesRecord, Request } from "../../../../crates/gruntas-wasm/ts/protocol.ts";
 
 export type Admitted = { ok: true; request: Request } | { ok: false; id: string | null; code: ErrorCode; message: string };
 
@@ -26,6 +26,9 @@ export const OPS = [
   "confirmation",
   "cancelConfirmation",
   "pairingMessage",
+  "namesOpen",
+  "namesWrite",
+  "namesConflict",
 ] as const satisfies readonly Request["op"][];
 
 /** The largest sealed value the frame carries: far above a board's or a long answer's budget. */
@@ -97,13 +100,15 @@ function hex(v: unknown, what: string): string {
 /**
  * A GET target the key origin signs (D4): the person's device list (a page
  * of it by `after`), a device's wrapped key (the module holds it to this
- * browser's own), and a command's answer and answer record. Never a POST,
- * never pairing, relay tickets, API keys, leases or artifacts.
+ * browser's own), a command's answer and answer record, and the person's
+ * machine names record (MN05). Never a POST, never pairing, relay tickets,
+ * API keys, leases or artifacts.
  */
 export function allowedTarget(target: string): boolean {
   const [path, query, ...rest] = target.split("?");
   if (path === undefined || rest.length > 0) return false;
   const segs = path.split("/");
+  if (segs.length === 6 && query === undefined && segs[0] === "" && segs[1] === "v1" && segs[2] === "users" && userShaped(segs[3]!) && segs[4] === "records" && segs[5] === "machine_names") return true;
   if (segs.length < 5 || segs[0] !== "" || segs[1] !== "v1" || segs[2] !== "users" || !userShaped(segs[3]!) || segs[4] !== "devices") return false;
   const tail = segs.slice(5);
   if (tail.length === 0) return query === undefined || /^after=[0-9]{1,18}$/.test(query);
@@ -153,6 +158,47 @@ function wraps(v: unknown): KeyWraps {
   return { generation: r.generation as number, wrappedKey: hex(r.wrappedKey, "wrappedKey"), links: (r.links as unknown[]).map((l, i) => hex(l, `link ${i}`)) };
 }
 
+/** The longest name or alias the frame carries: the module holds it to D5 (64 characters) and says so in the CLI's words. */
+const MAX_NAME_TEXT = 1024;
+
+/** Text the module refuses in its own words, an empty one too. */
+function nameText(v: unknown, what: string): string {
+  if (typeof v !== "string" || v.length > MAX_NAME_TEXT) bad(`${what} is not a string of at most ${MAX_NAME_TEXT} characters`);
+  return v as string;
+}
+
+function namesRecord(v: unknown): NamesRecord | null {
+  if (v === null) return null;
+  const r = record(v, "record");
+  if (typeof r.revision !== "number" || !Number.isSafeInteger(r.revision) || r.revision < 1) bad("a record's revision is a whole number from 1");
+  return { sealed: sealed(r.sealed), revision: r.revision as number };
+}
+
+/** MagicDNS names by device id. */
+function tailscale(v: unknown): Record<string, string> | undefined {
+  if (v === undefined || v === null) return undefined;
+  const r = record(v, "tailscale");
+  const entries = Object.entries(r);
+  if (entries.length > MAX_ENTRIES) bad("tailscale names too many machines");
+  return Object.fromEntries(entries.map(([d, dns]) => [id(d, "a tailscale device", deviceShaped), string(dns, "a MagicDNS name", 253)]));
+}
+
+function change(v: unknown): NamesChange {
+  const c = record(v, "change");
+  switch (c.op) {
+    case "rename":
+      return { op: "rename", name: nameText(c.name, "name") };
+    case "clear":
+    case "undo":
+      return { op: c.op };
+    case "aliasAdd":
+    case "aliasRemove":
+      return { op: c.op, alias: nameText(c.alias, "alias") };
+    default:
+      return bad("a change is a rename, clear, undo, aliasAdd or aliasRemove");
+  }
+}
+
 /** The dashboard's message, as the worker may see it, or why not. */
 export function admit(data: unknown): Admitted {
   let rid: string | null = null;
@@ -200,6 +246,15 @@ function build(id_: string, op: Request["op"], m: Fields): Request {
       if (m.step === "ended") return { id: id_, op, step: "ended" };
       if (m.step !== "spake" && m.step !== "reply") bad("a pairing message is a spake, a reply or an end");
       return { id: id_, op, step: m.step as "spake" | "reply", message: sealed(m.message) };
+    }
+    case "namesOpen":
+    case "namesConflict": {
+      const ts = tailscale(m.tailscale);
+      return { id: id_, op, userId: id(m.userId, "userId", userShaped), record: namesRecord(m.record), ...(ts ? { tailscale: ts } : {}) };
+    }
+    case "namesWrite": {
+      const ts = tailscale(m.tailscale);
+      return { id: id_, op, userId: id(m.userId, "userId", userShaped), record: namesRecord(m.record), ...(ts ? { tailscale: ts } : {}), device: id(m.device, "device", deviceShaped), change: change(m.change) };
     }
   }
 }

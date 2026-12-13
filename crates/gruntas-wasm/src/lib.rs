@@ -346,7 +346,7 @@ impl BrowserDevice {
     #[allow(clippy::too_many_arguments)]
     pub fn names_open(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, kept: Option<Vec<u8>>, #[wasm_bindgen(js_name = keptRevision)] kept_revision: f64, record: Option<Vec<u8>>, #[wasm_bindgen(js_name = recordRevision)] record_revision: f64, #[wasm_bindgen(unchecked_param_type = "Record<string, string> | undefined")] tailscale: JsValue, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
         let (k, r) = (whole(kept_revision)?, whole(record_revision)?);
-        let tailscale: std::collections::BTreeMap<String, String> = if tailscale.is_undefined() || tailscale.is_null() { Default::default() } else { from(tailscale)? };
+        let tailscale: std::collections::BTreeMap<String, String> = if tailscale.is_undefined() { Default::default() } else { from(tailscale)? };
         out(&self.0.names_open(user_id, kept.as_deref().map(|b| (b, k)), record.as_deref().map(|b| (b, r)), &tailscale, millis(now_ms)?).map_err(js)?)
     }
 

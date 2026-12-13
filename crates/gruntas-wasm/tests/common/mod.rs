@@ -973,7 +973,7 @@ pub fn mn05_a_browser_writes_and_refuses_as_the_shared_vectors_say<A: Api>() {
         assert_eq!(held.signer.to_string(), me);
         let entry = &held.names.machines[device];
         assert_eq!(entry.changed.as_ref().unwrap().by, ChangedBy::Browser { device: me.clone() });
-        assert_eq!((json!(entry.name), json!(entry.aliases)), (expect["after"]["chosen"].as_bool().unwrap().then(|| expect["after"]["name"].clone()).unwrap_or(Value::Null), expect["after"]["aliases"].clone()), "{case}");
+        assert_eq!((json!(entry.name), json!(entry.aliases)), (if expect["after"]["chosen"].as_bool().unwrap() { expect["after"]["name"].clone() } else { Value::Null }, expect["after"]["aliases"].clone()), "{case}");
     }
     assert!(signed >= 5, "the vectors' changes that go through were written");
 }

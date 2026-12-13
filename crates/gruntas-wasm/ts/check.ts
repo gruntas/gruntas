@@ -33,6 +33,11 @@ export function handle(r: Request): string {
       return r.requestId;
     case "pairingMessage":
       return r.step;
+    case "namesOpen":
+    case "namesConflict":
+      return r.userId;
+    case "namesWrite":
+      return r.change.op;
   }
 }
 
@@ -47,6 +52,9 @@ export function show(reply: Reply): string {
       return reply.result.publishedAt;
     case "signRequest":
       return reply.result.headers["X-Krowk-Signature"];
+    case "namesWrite":
+    case "namesConflict":
+      return reply.result.outcome === "signed" ? reply.result.request.target : reply.result.code;
     default:
       return reply.op;
   }

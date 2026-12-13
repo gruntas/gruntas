@@ -19,6 +19,19 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- **The key origin reads and writes the names you give your machines, for
+  the registry app.** Its worker opens the machine names record the
+  registry serves, held to the last good one it kept (a rolled-back, forked
+  or unchained record is refused and the last good one shown), and seals
+  and signs a rename, clear, undo or alias change as made in a browser.
+  The rules are the CLI's own, compiled to WebAssembly, so a browser
+  refuses exactly what `gruntas machines` refuses, in the same words; a
+  write that crosses another is made again once on the newer record, as
+  the CLI does. Settings → Devices builds on it; the registry still never
+  sees the names.
+
 ## [2026.12.19] - 2026-12-13
 
 **Your machines share the work better, and setup just works.** Builds in
