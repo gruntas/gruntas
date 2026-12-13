@@ -854,7 +854,7 @@ fn attempt(store: &dyn RecordStore, base: Option<&Held>, device: &str, change: &
 /// sealed revision `previous` pins (none at the first): the record held
 /// now, or the stored revision on a conflict.
 fn put(store: &dyn RecordStore, names: Names, previous: Option<&Pin>, replaces: u64, person: &str, by: &Writer<'_>) -> Result<Result<Held, u64>, NamesError> {
-    let revision = replaces + 1;
+    let revision = replaces.checked_add(1).ok_or(NamesError::Refused(Refusal::BrokenChain { version: replaces }))?;
     let sealed = seal(&names, person, revision, previous, by).map_err(NamesError::Unsealed)?;
     match store.put(RecordKind::MachineNames, &sealed, revision, replaces) {
         Ok(_) => Ok(Ok(Held { names, revision, pin: Pin::of(revision, &sealed), signer: by.device, generation: by.keys.newest().generation() })),
@@ -879,16 +879,23 @@ pub fn stale(held: &Held, r: &Reader<'_>) -> bool {
 /// write: when another device got there first, the conflict is reported and
 /// the caller reads its write — unless the record stored now is refused
 /// only because its signer is not on `r`'s list (a removed device's last
-/// write, which no listed device accepted): then the names held are written
-/// over it, at the revision after it, still chaining from `held`'s pin, so
-/// a reader that pinned `held` takes it and that write is dropped.
+/// write): then the names held are written over it, at the revision after
+/// it and chaining from the bytes stored, so a reader that pinned `held`
+/// takes it (a jump past its pin) and so does a reader that accepted that
+/// last write (the next revision, chaining from its pin), while a reader
+/// served another write at that revision still refuses it as a broken
+/// chain. The removed device's last change is dropped; the names held,
+/// which this reader accepted, are what stays.
 pub fn rewrap(store: &dyn RecordStore, held: &Held, person: &str, by: &Writer<'_>, r: &Reader<'_>) -> Result<Held, NamesError> {
     let stored = match put(store, held.names.clone(), Some(&held.pin), held.revision, person, by)? {
         Ok(fresh) => return Ok(fresh),
         Err(stored) => stored,
     };
-    match read(store, person, Some(held), r) {
-        Err(NamesError::Refused(Refusal::UnlistedSigner { .. })) => put(store, held.names.clone(), Some(&held.pin), stored, person, by)?.map_err(|stored| NamesError::Conflict { stored }),
+    let Fetched::Record(row) = store.get(RecordKind::MachineNames, held.revision).map_err(NamesError::Store)? else {
+        return Err(NamesError::Conflict { stored });
+    };
+    match open(&row.sealed, row.revision, person, Some(&held.pin), r) {
+        Err(Refusal::UnlistedSigner { .. }) => put(store, held.names.clone(), Some(&Pin::of(row.revision, &row.sealed)), row.revision, person, by)?.map_err(|stored| NamesError::Conflict { stored }),
         _ => Err(NamesError::Conflict { stored }),
     }
 }

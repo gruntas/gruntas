@@ -303,31 +303,69 @@ fn mn01_a_removed_signers_record_is_rewrapped_by_a_listed_device() {
     assert!(matches!(names::rewrap(&reg.as_device(desk.id()), &held, &w.p.id, &by, &after), Err(NamesError::Conflict { stored: 2 })), "a second rewrap of the same revision loses the race");
 }
 
-/// The removed device wrote once more before its removal, and no listed
-/// device read it: the rewrap goes over that write, still chaining from
-/// what the readers pinned, instead of locking every device out.
+/// The removed device wrote once more before its removal: one listed
+/// device read that write and another did not. The rewrap goes over it,
+/// chaining from the bytes stored, so both take it and neither is locked
+/// out, and a reader served another write at that revision refuses it.
 #[test]
-fn mn01_a_removed_signers_unread_last_write_is_rewrapped_over() {
+fn mn01_a_removed_signers_last_write_is_rewrapped_over_for_every_reader() {
     use gruntas_core::device_chain::{Change as ChainChange, Kind, Subject};
     use gruntas_core::user_key::UserKeys;
-    let w = World::new();
+    let p = Person::new("u_1", &["laptop", "desk", "studio"]);
     let reg = MemoryRegistry::new();
-    let (laptop, desk) = (w.p.device("laptop"), w.p.device("desk"));
-    let r1 = w.seal(&w.names("one"), 1, None);
+    let (laptop, desk, studio) = (p.device("laptop"), p.device("desk"), p.device("studio"));
+    let before = Reader { keys: &p.keys, chain: &p.chain };
+    let by_laptop = Writer { device: laptop.id(), signing: &laptop.signing, keys: &p.keys, current_generation: p.chain.generation() };
+    let mut n = Names::default();
+    n.machines.entry(laptop.id().to_string()).or_default().aliases.push("one".into());
+    let r1 = names::seal(&n, &p.id, 1, None, &by_laptop).unwrap();
     reg.as_device(laptop.id()).put(RecordKind::MachineNames, &r1, 1, 0).unwrap();
-    let held = names::read(&reg.as_device(desk.id()), &w.p.id, None, &w.reader()).unwrap().unwrap();
-    let r2 = w.seal(&w.names("last"), 2, Some(&held.pin));
+    let at1 = names::read(&reg.as_device(desk.id()), &p.id, None, &before).unwrap().unwrap();
+    n.machines.get_mut(&laptop.id().to_string()).unwrap().aliases = vec!["last".into()];
+    let r2 = names::seal(&n, &p.id, 2, Some(&at1.pin), &by_laptop).unwrap();
     reg.as_device(laptop.id()).put(RecordKind::MachineNames, &r2, 2, 1).unwrap();
+    let studio_at2 = names::read(&reg.as_device(studio.id()), &p.id, None, &before).unwrap().unwrap();
+    let forked2 = names::seal(&Names::default(), &p.id, 2, Some(&at1.pin), &by_laptop).unwrap();
 
     let gone = Subject { kind: Kind::Device, name: laptop.name.clone(), os: "linux".into(), device: laptop.key.public(), signing: laptop.signing.public() };
-    let (chain, removed) = w.p.chain.batch(w.p.keys.newest(), vec![ChainChange::Remove(gone)], desk.id(), &desk.signing, 1_800_000_000).unwrap();
+    let (chain, removed) = p.chain.batch(p.keys.newest(), vec![ChainChange::Remove(gone)], desk.id(), &desk.signing, 1_800_000_000).unwrap();
     let keys = UserKeys::new(removed.newest, removed.links).unwrap();
     let after = Reader { keys: &keys, chain: &chain };
-    let by = Writer { device: desk.id(), signing: &desk.signing, keys: &keys, current_generation: chain.generation() };
-    let fresh = names::rewrap(&reg.as_device(desk.id()), &held, &w.p.id, &by, &after).unwrap();
-    assert_eq!((fresh.revision, fresh.names.clone()), (3, held.names.clone()));
-    let read = names::read(&reg.as_device(desk.id()), &w.p.id, Some(&held), &after).unwrap().unwrap();
-    assert_eq!(read.revision, 3, "a reader that pinned revision 1 takes it");
+    let by_desk = Writer { device: desk.id(), signing: &desk.signing, keys: &keys, current_generation: chain.generation() };
+    let fresh = names::rewrap(&reg.as_device(desk.id()), &at1, &p.id, &by_desk, &after).unwrap();
+    assert_eq!((fresh.revision, fresh.names.clone()), (3, at1.names.clone()), "the desk's names, over the removed laptop's last write");
+
+    let row = reg.row(RecordKind::MachineNames).unwrap();
+    assert!(names::open(&row.sealed, 3, &p.id, Some(&at1.pin), &after).is_ok(), "a reader that pinned revision 1 takes it");
+    assert!(names::open(&row.sealed, 3, &p.id, Some(&studio_at2.pin), &after).is_ok(), "and so does the one that accepted revision 2");
+    assert_eq!(names::open(&row.sealed, 3, &p.id, Some(&Pin::of(2, &forked2)), &after).unwrap_err().code(), "broken_chain", "one served another revision 2 refuses it");
+}
+
+/// A registry answering a conflict with a stored revision at the top of the
+/// range gets an error, never a wrapped revision.
+#[test]
+fn mn01_a_conflict_at_the_last_revision_is_refused_not_wrapped() {
+    let w = World::new();
+    struct Top(MemoryRegistry);
+    impl RecordStore for Top {
+        fn put(&self, _: RecordKind, _: &[u8], _: u64, _: u64) -> Result<Stored, PutError> {
+            Err(PutError::Conflict { stored: u64::MAX })
+        }
+        fn get(&self, _: RecordKind, _: u64) -> Result<Fetched, StoreRefusal> {
+            Ok(Fetched::Record(self.0.row(RecordKind::MachineNames).unwrap()))
+        }
+    }
+    let reg = MemoryRegistry::new();
+    let laptop = w.p.device("laptop");
+    let sealed = w.seal(&w.names("one"), 1, None);
+    reg.as_device(laptop.id()).put(RecordKind::MachineNames, &sealed, 1, 0).unwrap();
+    let held = names::read(&reg.as_device(laptop.id()), &w.p.id, None, &w.reader()).unwrap().unwrap();
+    let mut stuck = Stored { revision: u64::MAX, ..reg.row(RecordKind::MachineNames).unwrap() };
+    let stranger = Person::new("u_1", &["laptop"]);
+    let d = stranger.device("laptop");
+    stuck.sealed = names::seal(&w.names("x"), &w.p.id, 1, None, &Writer { device: d.id(), signing: &d.signing, keys: &w.p.keys, current_generation: 1 }).unwrap();
+    reg.set_row(RecordKind::MachineNames, stuck);
+    assert!(names::rewrap(&Top(reg), &held, &w.p.id, &w.writer("desk"), &w.reader()).is_err());
 }
 
 /// A change that changes nothing writes nothing, and keeps the undo of
