@@ -473,6 +473,9 @@ pub fn ruled_out(c: &Candidate, ask: &Ask<'_>) -> Option<String> {
     if !c.online {
         return Some(format!("{name} is offline"));
     }
+    if !c.here && a.asleep {
+        return Some(format!("{name} is asleep"));
+    }
     if !c.here {
         let Some(cap) = &a.capacity else {
             return Some(format!("{name} runs a gruntas older than automatic allocation: update gruntas there"));
@@ -1102,6 +1105,9 @@ pub enum Failure {
     TooBig,
     /// The machine went offline mid-task (R-ALLOC-9).
     Offline { machine: String },
+    /// The machine announced it was about to sleep mid-task (FL10): lost at
+    /// once, not after `OFFLINE_AFTER`.
+    Asleep { machine: String },
     /// After the child started: the machine and the reason (D11).
     Failed { machine: String, reason: String },
     /// No task by that id.
@@ -1115,6 +1121,7 @@ impl std::fmt::Display for Failure {
             Failure::MachineLimit => write!(f, "No machine could take it without going over your plan's machine limit. See gruntas billing."),
             Failure::TooBig => write!(f, "{}", super::handoff::JOB_TOO_BIG),
             Failure::Offline { machine } => write!(f, "{machine} went offline mid-task; its work is in a worktree there."),
+            Failure::Asleep { machine } => write!(f, "{machine} went to sleep mid-task; its work is in a worktree there."),
             Failure::Failed { machine, reason } => write!(f, "The task failed on {machine}: {reason}"),
             Failure::Unknown(id) => write!(f, "No task {id} was started here."),
         }
@@ -1221,6 +1228,11 @@ pub trait Fleet: Send + Sync {
     /// When the machine last announced, in ms by the registry's clock;
     /// none when it never has.
     fn seen(&self, device: &str) -> Option<i64>;
+    /// Whether the machine's last announcement says it is about to sleep
+    /// (FL10).
+    fn asleep(&self, _device: &str) -> bool {
+        false
+    }
     /// The result `task.result` named, opened.
     fn read_result(&self, child: &str, transport: &str, key: &str) -> Result<super::handoff::Bundle, String>;
     /// `handoff::apply_result`, into `to`.
@@ -1914,6 +1926,10 @@ impl Placer {
             if alive.elapsed() >= t.offline_after {
                 return Err(Failure::Offline { machine: machine.to_string() });
             }
+            // It said it sleeps (FL10): lost now, not a minute on.
+            if f.asleep(device) {
+                return Err(Failure::Asleep { machine: machine.to_string() });
+            }
         };
         let (applied, kept) = match (&done.transport, &done.key) {
             (Some(transport), Some(key)) => {
@@ -2014,7 +2030,7 @@ pub fn done_line(o: &Outcome, took: Duration) -> String {
 /// for one that never reached a machine.
 pub fn failed_line(f: &Failure, took: Duration) -> String {
     match f {
-        Failure::Failed { machine, .. } | Failure::Offline { machine } => format!("failed on {} after {}", clean(machine), duration(took)),
+        Failure::Failed { machine, .. } | Failure::Offline { machine } | Failure::Asleep { machine } => format!("failed on {} after {}", clean(machine), duration(took)),
         _ => format!("failed after {}", duration(took)),
     }
 }
@@ -2107,6 +2123,7 @@ mod tests {
             assistant_record: 0,
             teammates: None,
             auto_upgrade: None,
+            ..Default::default()
         };
         Candidate { announcement, online: true, here, placed_recently: 0, teammate: None }
     }
@@ -2479,6 +2496,8 @@ mod tests {
         /// What the machines announce from now on, in place of `here` and
         /// `others` (FL09): a fleet that changes while a task waits.
         now: Mutex<Option<(Candidate, Vec<Candidate>)>>,
+        /// The child's machine says it is about to sleep (FL10).
+        asleep: std::sync::atomic::AtomicBool,
     }
 
     impl Fake {
@@ -2560,6 +2579,9 @@ mod tests {
                 return Some(times as i64 * every.as_millis() as i64);
             }
             *self.0.seen.lock().unwrap()
+        }
+        fn asleep(&self, _: &str) -> bool {
+            self.0.asleep.load(Ordering::SeqCst)
         }
         fn read_result(&self, child: &str, _: &str, _: &str) -> Result<super::super::handoff::Bundle, String> {
             Ok(super::super::handoff::Bundle { v: 1, session: child.into(), base: "snap".into(), subdir: String::new(), diff: Vec::new(), untracked: Vec::new(), transcript: None, commits: Vec::new(), prompt: String::new() })
@@ -3095,5 +3117,33 @@ mod tests {
     fn fl09_the_most_a_task_waits_is_ten_minutes() {
         assert_eq!((MAX_WAIT, Timing::default().max_wait), (Duration::from_secs(600), Duration::from_secs(600)));
         assert_eq!(lines::waited(MAX_WAIT, "b is busy (load 9.8 on 8 cores)"), "no machine had room in 10m00s (b is busy (load 9.8 on 8 cores)), so it runs here anyway");
+    }
+
+    /// FL10: a machine that says it is about to sleep is passed by, with
+    /// the reason.
+    #[test]
+    fn fl10_an_asleep_machine_is_ruled_out_saying_so() {
+        let model = anthropic();
+        let mut b = machine("b", false);
+        b.announcement.asleep = true;
+        assert_eq!(ruled_out(&b, &ask(&model, None)).as_deref(), Some("b is asleep"));
+        let Err(why) = choose(&[b], &ask(&model, Some(&HostPin::Machine("b".into())))) else { panic!("picked") };
+        assert!(why.contains("- b is asleep"), "{why}");
+    }
+
+    /// FL10: a child whose machine says it sleeps is lost at once, not
+    /// after the minute a machine gone quiet takes.
+    #[test]
+    fn fl10_a_child_on_a_machine_going_to_sleep_is_lost_at_once() {
+        let f = announcing(fleet(true, &["b"], &[("b", vec![started()])]));
+        let p = Placer::with(Box::new(Shared(f.clone())), Timing { offline_after: Duration::from_secs(60), ..quick() });
+        let h = p.start(spec(), Here::Caller);
+        assert!(matches!(p.placed(&h, Duration::from_secs(5)), Ok(Progress::Running { .. })));
+        let said = Instant::now();
+        f.asleep.store(true, Ordering::SeqCst);
+        let got = p.wait(&h, Duration::from_secs(5)).unwrap_err();
+        assert_eq!(got, Failure::Asleep { machine: "b".into() });
+        assert!(said.elapsed() < Duration::from_secs(1), "{:?}", said.elapsed());
+        assert_eq!(got.to_string(), "b went to sleep mid-task; its work is in a worktree there.");
     }
 }

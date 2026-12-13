@@ -1074,6 +1074,8 @@ fn run_task(c: &Config, o: &Options, host: &str, task: RunTask, tell: &dyn Fn(Ho
         Ok(a) => a,
         Err((refusal, message)) => return tell(refusal.answer(message)),
     };
+    // Kept awake while the child runs (FL10): let go with the slot.
+    let awake = o.awake.then(|| crate::awake::Awake::system().hold());
     let bad = |message: String| tell(RunRefusal::BadJob.answer(message));
     let a = match (o.keys)(false) {
         Ok(a) => a,
@@ -1115,7 +1117,7 @@ fn run_task(c: &Config, o: &Options, host: &str, task: RunTask, tell: &dyn Fn(Ho
         // Over, stopped or never started: nothing runs in it.
         ran.store(false, std::sync::atomic::Ordering::SeqCst);
     }
-    drop((fresh, held, slot));
+    drop((fresh, held, slot, awake));
 }
 
 /// A worktree made for a task, removed when dropped, unless its child's

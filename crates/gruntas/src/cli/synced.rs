@@ -305,7 +305,7 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
                 json!({"device": h.device, "name": v.as_ref().map_or(&h.name, |v| &v.name), "handle": v.as_ref().map(|v| v.typed()), "chosen": v.as_ref().is_some_and(|v| v.chosen), "aliases": v.as_ref().map(|v| &v.aliases[..]).unwrap_or_default(), "chainName": h.name, "tailscale": v.as_ref().and_then(|v| v.tailscale.as_deref()), "os": h.os, "thisMachine": h.this_machine, "hosting": h.hosting, "online": online, "direct": h.direct(), "sessions": h.sessions, "dnsName": dns, "addresses": ips,
                     "announced": a.is_some(), "lastSeen": a.map(|a| &a.updated_at), "version": a.map(|a| &a.announcement.version), "instances": instances, "directories": a.map(|a| &a.announcement.directories[..]).unwrap_or_default(),
                     "capacity": a.and_then(|a| a.announcement.capacity.as_ref()), "repositories": a.map(|a| &a.announcement.repositories[..]).unwrap_or_default(), "accepting": a.is_some_and(|a| a.announcement.accepting),
-                    "notAcceptingReason": a.and_then(|a| a.announcement.not_accepting()).map(|r| r.code()), "here": ready,
+                    "notAcceptingReason": a.and_then(|a| a.announcement.not_accepting()).map(|r| r.code()), "asleep": a.is_some_and(|a| a.announcement.asleep), "here": ready,
                     "teammateSpend": a.and_then(|a| a.announcement.teammates.as_ref()).map(|t| &t.spend[..]).unwrap_or_default(),
                     "owner": "you", "clusters": a.map(|a| cluster_names(&a.announcement)).unwrap_or_default(), "teammateSlots": a.and_then(|a| a.announcement.teammates.as_ref()).map(|t| json!({"inUse": t.slots.in_use, "total": t.slots.total})),
                     "usable": own_reason(h.this_machine, *online, a, ready.as_deref()).is_none(), "reason": own_reason(h.this_machine, *online, a, ready.as_deref()),
@@ -408,6 +408,9 @@ fn own_reason(this_machine: bool, online: bool, a: Option<&gruntas_harness::sync
     if !online {
         return Some("offline: start the server there: gruntas server install".into());
     }
+    if a.announcement.asleep {
+        return Some("asleep".into());
+    }
     if let Some(r) = a.announcement.not_accepting() {
         return Some(format!("not accepting work ({})", r.code()));
     }
@@ -419,6 +422,7 @@ fn own_reason(this_machine: bool, online: bool, a: Option<&gruntas_harness::sync
 /// is not guessed.
 fn capacity_line(a: &gruntas_client::presence::Announcement) -> String {
     let accepting = match a.not_accepting() {
+        _ if a.asleep => "asleep",
         None => "accepting",
         Some(gruntas_client::presence::NotAccepting::OnBattery) => "not accepting: on battery",
         Some(_) => "not accepting",
@@ -1283,7 +1287,7 @@ mod tests {
     fn r_host_3_an_announced_host_is_shown_in_a_few_lines() {
         use gruntas_client::presence::{AnnouncedInstance, Announcement};
         let inst = |name: &str, ready: bool, models: &[&str]| AnnouncedInstance { name: name.into(), kind: "k".into(), ready, state: if ready { "ready" } else { "key_not_set" }.into(), fix: (!ready).then(|| "set OPENAI_API_KEY".into()), models: models.iter().map(|m| m.to_string()).collect(), limit: None };
-        let announcement = Announcement { device: "d".into(), name: "a".into(), os: "linux".into(), version: "0.31.0".into(), online_since_ms: 0, instances: vec![inst("anthropic", true, &["claude-sonnet-4-5", "claude-opus-4-1"]), inst("codex", true, &[]), inst("openai", false, &[])], directories: vec!["/home/ann/code/gruntas".into(), "/Users/ann".into(), "/srv/x".into(), "/root/y".into()], sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None, auto_upgrade: None };
+        let announcement = Announcement { device: "d".into(), name: "a".into(), os: "linux".into(), version: "0.31.0".into(), online_since_ms: 0, instances: vec![inst("anthropic", true, &["claude-sonnet-4-5", "claude-opus-4-1"]), inst("codex", true, &[]), inst("openai", false, &[])], directories: vec!["/home/ann/code/gruntas".into(), "/Users/ann".into(), "/srv/x".into(), "/root/y".into()], sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None, auto_upgrade: None, ..Default::default() };
         let mut a = gruntas_harness::sync::hosts::Announced { online: true, updated_at: "2026-10-25T10:00:00Z".into(), announcement };
         let now: jiff::Timestamp = "2026-10-25T10:12:30Z".parse().unwrap();
         assert_eq!(super::announced_lines(&a, now, &jiff::tz::TimeZone::UTC), ["online · gruntas 0.31.0", "ready: anthropic (claude-sonnet-4-5, …), codex", "not ready: openai — set OPENAI_API_KEY", "directories: ~/code/gruntas, ~, /srv/x, …"]);
@@ -1326,7 +1330,7 @@ mod tests {
     fn r_host_4_sync_new_checks_the_announcement_before_it_sends() {
         use gruntas_client::presence::{AnnouncedInstance, Announcement};
         let inst = |name: &str, ready: bool, models: &[&str]| AnnouncedInstance { name: name.into(), kind: "k".into(), ready, state: if ready { "ready" } else { "keyNotSet" }.into(), fix: (!ready).then(|| format!("set the key of {name}")), models: models.iter().map(|m| m.to_string()).collect(), limit: None };
-        let announcement = Announcement { device: "d".into(), name: "desk".into(), os: "linux".into(), version: "0.31.0".into(), online_since_ms: 0, instances: vec![inst("openai", false, &["gpt-5"]), inst("codex", true, &[]), inst("anthropic", true, &["claude-opus-5-5", "claude-sonnet-5-5"])], directories: vec!["/home/ann/app".into(), "/srv/x".into()], sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None, auto_upgrade: None };
+        let announcement = Announcement { device: "d".into(), name: "desk".into(), os: "linux".into(), version: "0.31.0".into(), online_since_ms: 0, instances: vec![inst("openai", false, &["gpt-5"]), inst("codex", true, &[]), inst("anthropic", true, &["claude-opus-5-5", "claude-sonnet-5-5"])], directories: vec!["/home/ann/app".into(), "/srv/x".into()], sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None, auto_upgrade: None, ..Default::default() };
         let mut a = gruntas_harness::sync::hosts::Announced { online: true, updated_at: "2026-10-25T10:00:00Z".into(), announcement };
         let now: jiff::Timestamp = "2026-10-25T10:12:30Z".parse().unwrap();
         let refused = |a: Option<&gruntas_harness::sync::hosts::Announced>, cwd: &str, model: &str| {

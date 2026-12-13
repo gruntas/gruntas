@@ -49,7 +49,7 @@ pub const PAD: usize = 1024;
 /// What a host says about itself. Every field past the first release's is
 /// `#[serde(default)]`, and unknown fields are ignored, so a newer host's
 /// record still opens on an older device.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Announcement {
     /// This device's id, in hex (`DeviceId`'s display form).
@@ -125,6 +125,13 @@ pub struct Announcement {
     /// off; one this device cannot read reads as none.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub auto_upgrade: Option<AutoUpgrade>,
+    /// It is about to sleep (FL10): its last word before the OS suspends
+    /// it, cleared by its first announcement awake. Placement passes it by,
+    /// and a supervisor following a child on it takes the child as lost at
+    /// once. False from a host older than it, and from one awake; a reader
+    /// older than it ignores it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asleep: bool,
 }
 
 /// A machine's auto-upgrade as it announces it (`Announcement::auto_upgrade`).
@@ -334,6 +341,7 @@ impl Announcement {
             capabilities: Vec::new(),
             teammates: Some(offer),
             auto_upgrade: None,
+            ..Default::default()
         })
     }
 

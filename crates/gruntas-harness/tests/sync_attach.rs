@@ -3310,6 +3310,7 @@ impl World {
             on_battery: Box::new(|| false),
             ledger: None,
             upgrade: None,
+            awake: false,
         }
     }
 
@@ -4486,6 +4487,24 @@ async fn r_host_3_a_daemon_with_no_synced_session_announces_itself() {
     auto.stop(Duration::from_secs(10)).await;
 }
 
+/// FL10: a simulated PrepareForSleep announces A asleep before it returns,
+/// so B reads it at once, with no wait for a refresh; awake again clears it.
+#[tokio::test]
+async fn fl10_a_machine_about_to_sleep_says_so_before_it_returns() {
+    let w = World::new("presence-asleep");
+    let (a, b) = (w.device("presence-sleepy"), w.device("presence-b"));
+    let mut auto = w.auto_with(&a, AutoOpts { announce: true, ..AutoOpts::default() });
+    w.announced_until(&b, &a, Instant::now() + Duration::from_secs(10), |p, got| p.online && !got.asleep).await;
+    assert!(auto.handle.as_ref().unwrap().sleeping(true, Duration::from_secs(5)), "the last word went out");
+    let listed = w.announced(&b).await.unwrap();
+    let got = listed.iter().find(|(p, _)| p.device == a.key.id().to_string()).and_then(|(_, a)| a.as_ref().ok()).unwrap_or_else(|| panic!("{listed:?}"));
+    assert!(got.asleep, "said before it returned: {got:?}");
+    assert!(auto.handle.as_ref().unwrap().sleeping(false, Duration::from_secs(5)));
+    let listed = w.announced(&b).await.unwrap();
+    assert!(listed.iter().find(|(p, _)| p.device == a.key.id().to_string()).is_some_and(|(_, got)| got.as_ref().is_ok_and(|g| !g.asleep)), "awake again: {listed:?}");
+    auto.stop(Duration::from_secs(10)).await;
+}
+
 /// R-HOST-3, R-E2E-1: what the registry holds of A's announcement is
 /// sealed bytes. The stand-in's own view of what it stored — and the hex of
 /// it — holds neither A's name, the model it offers, nor its directory.
@@ -4540,7 +4559,7 @@ async fn r_host_3_a_removed_device_neither_sees_hosts_nor_is_listed() {
     let (a, b) = (w.device("presence-a"), w.device("presence-b"));
     let mut auto = w.auto_with(&a, AutoOpts { announce: true, ..AutoOpts::default() });
     let sealed = {
-        let record = gruntas_client::presence::Announcement { device: b.key.id().to_string(), name: "presence-b".into(), os: "linux".into(), version: "test".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None, auto_upgrade: None };
+        let record = gruntas_client::presence::Announcement { device: b.key.id().to_string(), name: "presence-b".into(), os: "linux".into(), version: "test".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None, auto_upgrade: None, ..Default::default() };
         gruntas_client::presence::seal(&record, &w.keys(), w.chain().generation(), &b.key.id()).unwrap()
     };
     w.as_device(&b).put_presence(&sealed, 30).unwrap();
