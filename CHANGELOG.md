@@ -19,6 +19,17 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.19] - 2026-12-13
+
+**Your machines share the work better, and setup just works.** Builds in
+gruntas's agent take their share of the cores with every common build tool,
+not only cargo, and start only when there is memory for them. Delegated tasks
+spread across machines instead of piling onto one, waiting on one costs fewer
+turns, and each one ends with where it ran and what it used. `gruntas doctor`
+shows where the plugin stands in every Claude Code and Codex home, first run
+and `gruntas upgrade` put it there, and a new session is told how many of your
+machines can take work.
+
 ### Added
 
 - **A new Claude Code or Codex session is told how much of your fleet can
