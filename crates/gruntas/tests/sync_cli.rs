@@ -1916,8 +1916,9 @@ fn alloc_10_with_this_machine_busy_gruntas_mcp_runs_the_task_on_the_other() {
 }
 
 /// Slice 10 (R-ALLOC-9): A stops announcing mid-task, its daemon gone; B's
-/// collect fails within OFFLINE_AFTER and a margin, naming A and where the
-/// work is.
+/// collect fails within OFFLINE_AFTER, the grace a lost machine has to come
+/// back (FL11) and a margin, naming A and where the work is. Pinned to A, it
+/// is never run again elsewhere.
 #[test]
 fn alloc_10_a_target_that_drops_mid_task_fails_naming_it() {
     let w = World::new("dropped");
@@ -1942,7 +1943,7 @@ fn alloc_10_a_target_that_drops_mid_task_fails_naming_it() {
     let dropped = Instant::now();
     let (said, err, _) = mcp.call("gruntas_collect", serde_json::json!({"task_id": id}));
     assert!(err && said.contains("a went offline mid-task; its work is in a worktree there."), "{said}");
-    assert!(dropped.elapsed() < Duration::from_secs(120), "within the offline limit and a margin: {:?}", dropped.elapsed());
+    assert!(dropped.elapsed() < Duration::from_secs(240), "within the offline limit, the grace and a margin: {:?}", dropped.elapsed());
 }
 
 /// A machine with no sync for `gruntas server`'s own commands: its command
