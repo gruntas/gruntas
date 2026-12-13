@@ -91,6 +91,16 @@ const PAGES: usize = 64;
 /// One thread at a time reads and writes both files: the presence
 /// publisher's, the designated daemon's and the command workers'.
 static LOCK: Mutex<()> = Mutex::new(());
+/// And one process: a command outside the daemon queues a ring too (the
+/// machine names spec's, `renames::ring`).
+const FILE_LOCK: &str = "rings.lock";
+
+/// `LOCK`, and `FILE_LOCK` in `dir` while it can be taken: a directory not
+/// made yet has no other process to keep out.
+fn locked(dir: &Path) -> (std::sync::MutexGuard<'static, ()>, Option<std::fs::File>) {
+    let held = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    (held, crate::usage::lock(&dir.join(FILE_LOCK)).ok())
+}
 
 /// A nonce kept: what it rang for.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -246,7 +256,7 @@ fn at(s: &str) -> Option<Timestamp> {
 /// changed: the outbox first, so a ring whose digest is kept is never one
 /// that was not queued.
 fn with<T>(dir: &Path, f: impl FnOnce(&mut Nonces, &mut Outbox) -> T) -> std::io::Result<T> {
-    let _held = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _held = locked(dir);
     let (mut nonces, mut outbox): (Nonces, Outbox) = (load(dir, NONCES)?, load(dir, FILE)?);
     let before = (serde_json::to_vec(&nonces).ok(), serde_json::to_vec(&outbox).ok());
     let out = f(&mut nonces, &mut outbox);
@@ -416,7 +426,7 @@ pub fn flush(dir: &Path, to: &dyn Ringer, name: &str, me: &DeviceId, now: Timest
     // Read before `LOCK`, as `observe` does; unreadable, no ring is closed.
     let store = Store::read(dir, now).ok();
     let (due, shut): (Vec<Waiting>, Vec<String>) = {
-        let _held = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _held = locked(dir);
         let waiting = load::<Outbox>(dir, FILE).map_err(|e| e.to_string())?.waiting;
         let rung = load::<Nonces>(dir, NONCES).map(|n| n.rung).unwrap_or_default();
         let shut: Vec<String> = waiting.iter().filter(|w| closed(store.as_ref(), &rung, w)).map(|w| w.nonce.clone()).collect();
@@ -471,7 +481,7 @@ pub fn flush(dir: &Path, to: &dyn Ringer, name: &str, me: &DeviceId, now: Timest
             }
         }
     }
-    let _held = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _held = locked(dir);
     let mut o: Outbox = load(dir, FILE).map_err(|e| e.to_string())?;
     let before = o.waiting.clone();
     o.waiting.retain(|w| fresh(w) && !gone.contains(&w.nonce));

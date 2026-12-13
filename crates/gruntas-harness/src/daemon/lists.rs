@@ -203,6 +203,11 @@ impl Store {
         if d.group.is_some() && !person {
             return Err(Refusal::NotPermitted { why: "only a person answers a proposal to group repos into one project".into() });
         }
+        // A change to the machine names an agent asked for (the machine
+        // names spec, D10): a person's alone, since a yes renames a machine.
+        if d.kind.as_deref() == Some(crate::sync::renames::KIND) && !person {
+            return Err(Refusal::NotPermitted { why: "only a person allows an agent's change to your machines' names".into() });
+        }
         // A permission prompt (the Telegram spec, D12): a person's, and one
         // of its two options.
         if d.permission.is_some() {

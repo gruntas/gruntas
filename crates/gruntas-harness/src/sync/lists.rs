@@ -170,7 +170,9 @@ pub fn answer_with(dir: &Path, sessions: &Path, user: &str, device: &str, reques
     Ok(done.map(|(d, holder)| {
         // A grouping proposal a person said yes to is the daemon's to apply
         // (projects D17), never the agent's: it comes back closed.
-        if super::suggestions::apply_proposal(dir, &d, now) {
+        // So is a change to the machine names an agent asked for (the
+        // machine names spec, D10).
+        if super::suggestions::apply_proposal(dir, &d, now) || super::renames::answered(dir, sessions, &d, now) {
             return Store::read(dir, now).ok().and_then(|s| s.decision(&d.id).cloned()).unwrap_or(d);
         }
         if let Some(holder) = holder {
