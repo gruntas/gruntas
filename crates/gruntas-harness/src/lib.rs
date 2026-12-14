@@ -94,6 +94,7 @@ pub mod egress;
 pub mod engine;
 pub mod evidence;
 pub mod features;
+#[cfg(unix)]
 pub mod wake;
 pub mod group;
 pub mod handoff;
