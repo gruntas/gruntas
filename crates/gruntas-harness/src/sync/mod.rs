@@ -17,6 +17,7 @@ pub mod chat;
 pub mod commands;
 pub mod designated;
 pub mod direct;
+pub mod exec;
 pub mod feed;
 pub mod fleet;
 pub mod fleet_view;

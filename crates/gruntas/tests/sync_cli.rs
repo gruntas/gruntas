@@ -1971,6 +1971,38 @@ fn alloc_10_with_this_machine_busy_gruntas_mcp_runs_the_task_on_the_other() {
     assert_eq!(std::fs::read_to_string(b.repo.join("lib.rs")).unwrap(), "fn a() {}\nfn uncommitted() {}\n", "B's own change is kept");
 }
 
+/// FL25, the CI case through gruntas-mcp's gruntas_run: B has every build
+/// slot held, so a test command runs on A, from B's exact state (its
+/// uncommitted change included), with no agent; the answer is its exit code
+/// and its output's end, and of what it wrote only the artifact listed comes
+/// back into B's working tree. A command answered with a task_id is
+/// collected with gruntas_collect.
+#[test]
+fn fl25_gruntas_run_runs_a_command_on_the_machine_with_room_and_brings_back_its_artifacts() {
+    let w = World::new("fl25-run");
+    let (_a, b, _serve) = allocating(&w);
+    mid_work(&b);
+    let _ci = all_build_slots(&b);
+    let mut mcp = Mcp::start(&b);
+    let command = "grep -c uncommitted lib.rs; mkdir -p out; echo report > out/junit.xml; echo stray > stray.txt; echo 'test a ... FAILED' >&2; exit 3";
+    let (said, err, done) = mcp.call("gruntas_run", serde_json::json!({"command": command, "artifacts": ["out/*.xml"]}));
+    assert!(!err, "{said}");
+    assert_eq!((done["status"].as_str(), done["machine"].as_str(), done["exit_code"].as_i64()), (Some("done"), Some("a"), Some(3)), "{said}");
+    assert_eq!(done["output"], "1\ntest a ... FAILED", "the snapshot had B's uncommitted change: {said}");
+    assert!(said.starts_with("done on a in ") && said.contains("exit code 3"), "{said}");
+    assert_eq!(done["artifacts"], serde_json::json!(["out/junit.xml"]));
+    assert_eq!(std::fs::read_to_string(b.repo.join("out/junit.xml")).unwrap(), "report\n");
+    assert!(!b.repo.join("stray.txt").exists(), "nothing else it wrote comes back");
+    assert_eq!(std::fs::read_to_string(b.repo.join("lib.rs")).unwrap(), "fn a() {}\nfn uncommitted() {}\n", "B's own change is kept");
+
+    let (said, err, started) = mcp.call("gruntas_run", serde_json::json!({"command": "sleep 2; echo late", "wait_seconds": 0}));
+    assert!(!err && started["status"] != "done", "{said}");
+    let id = started["task_id"].as_str().unwrap().to_string();
+    let (said, err, done) = mcp.call("gruntas_collect", serde_json::json!({"task_id": id}));
+    assert!(!err, "{said}");
+    assert_eq!((done["exit_code"].as_i64(), done["output"].as_str()), (Some(0), Some("late")), "{said}");
+}
+
 /// Slice 10 (R-ALLOC-9): A stops announcing mid-task, its daemon gone; B's
 /// collect fails within OFFLINE_AFTER, the grace a lost machine has to come
 /// back (FL11) and a margin, naming A and where the work is. Pinned to A, it

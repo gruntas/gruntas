@@ -295,6 +295,8 @@ impl Server<'_> {
             #[cfg(all(feature = "harness", unix))]
             "gruntas_collect" => collect(&args, progress_sink(params, notify).as_mut().map(|s| s as &mut dyn FnMut(f64, u64, String))),
             #[cfg(all(feature = "harness", unix))]
+            "gruntas_run" => run(&args, progress_sink(params, notify).as_mut().map(|s| s as &mut dyn FnMut(f64, u64, String))),
+            #[cfg(all(feature = "harness", unix))]
             "gruntas_machines" => machines(),
             #[cfg(all(feature = "harness", unix))]
             "gruntas_backlog" => backlog(&args),
@@ -860,6 +862,19 @@ mod delegation {
     /// The tasks this connection delegated, oldest first, with when.
     static DELEGATED: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
     const DELEGATED_KEPT: usize = 256;
+    /// Which of them are gruntas_run's commands (FL25), whose answer is a
+    /// command's.
+    static RUNS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct RunArgs {
+        command: String,
+        host: String,
+        needs: Vec<String>,
+        artifacts: Vec<String>,
+        wait_seconds: Option<u64>,
+    }
 
     #[derive(Deserialize, Default)]
     #[serde(default)]
@@ -950,16 +965,85 @@ mod delegation {
         let cwd = std::env::current_dir().map_err(|e| fail("no_working_directory", format!("the working directory is not readable: {e}")))?;
         let model = gruntas_client::host_command::ModelChoice { instance: None, model: Some(a.model.trim().to_string()).filter(|m| !m.is_empty()) };
         let description: String = a.task.trim().lines().next().unwrap_or_default().chars().take(80).collect();
-        let spec = gruntas_harness::sync::placement::TaskSpec { description, prompt: a.task, cwd, host, model, budget: Default::default(), permission_mode: None, store: None, sending_session: std::env::var("GRUNTAS_SESSION").ok().filter(|s| gruntas_harness::log::valid_id(s)), strict: false, needs, job: None };
+        let spec = gruntas_harness::sync::placement::TaskSpec { description, prompt: a.task, cwd, host, model, budget: Default::default(), permission_mode: None, store: None, sending_session: std::env::var("GRUNTAS_SESSION").ok().filter(|s| gruntas_harness::log::valid_id(s)), strict: false, needs, job: None, exec: None };
         let h = placer.start(spec, gruntas_harness::sync::placement::Here::Worktree);
-        {
-            let mut started = DELEGATED.lock().unwrap_or_else(|e| e.into_inner());
-            if started.len() >= DELEGATED_KEPT {
-                started.remove(0);
-            }
-            started.push((h.id.clone(), Instant::now()));
-        }
+        started(&h.id);
         Ok((format!("Started task {}. It is being placed on a machine with room; call gruntas_collect with this task_id to wait for it. Its changes land in this working tree when it finishes.", h.id), json!({ "task_id": h.id })))
+    }
+
+    /// `id` kept as delegated from this connection, the oldest let go past
+    /// `DELEGATED_KEPT`.
+    fn started(id: &str) {
+        let mut started = DELEGATED.lock().unwrap_or_else(|e| e.into_inner());
+        if started.len() >= DELEGATED_KEPT {
+            started.remove(0);
+        }
+        started.push((id.to_string(), Instant::now()));
+    }
+
+    /// gruntas_run (FL25): `command` placed as a task is, run with no agent
+    /// and no model against this working tree's state, and waited for as
+    /// gruntas_collect waits: the answer inline when it ends within the
+    /// wait, else its task_id, which gruntas_collect takes.
+    pub fn run(args: &Value, progress: Option<&mut dyn FnMut(f64, u64, String)>) -> Outcome {
+        let a: RunArgs = arguments(args, "gruntas_run takes a command, and optionally host, needs, artifacts and wait_seconds")?;
+        let command = a.command.trim().to_string();
+        if command.is_empty() {
+            return Err(fail("bad_arguments", "gruntas_run needs a command: the shell line to run, such as `cargo test`"));
+        }
+        if command.len() > gruntas_client::host_command::MAX_PROMPT {
+            return Err(fail("bad_arguments", format!("the command is {} bytes, more than a machine takes ({})", command.len(), gruntas_client::host_command::MAX_PROMPT)));
+        }
+        let host = match a.host.trim() {
+            "" => None,
+            h => match HostPin::parse(h).map_err(|e| fail("bad_arguments", format!("invalid host: {e}")))? {
+                HostPin::Cluster { .. } => return Err(fail("bad_arguments", "gruntas_run runs on your own machines: name one, or any, any:macos, any:linux or any:windows")),
+                pin => Some(pin),
+            },
+        };
+        let needs: Vec<String> = a.needs.iter().map(|n| n.trim().to_ascii_lowercase()).filter(|n| !n.is_empty()).collect();
+        if let Some(why) = gruntas_harness::features::unknown(&needs) {
+            return Err(fail("bad_arguments", format!("invalid needs: {why}")));
+        }
+        let artifacts: Vec<String> = a.artifacts.iter().map(|g| g.trim().to_string()).collect();
+        gruntas_harness::sync::exec::check_artifacts(&artifacts).map_err(|why| fail("bad_arguments", format!("invalid artifacts: {why}")))?;
+        let placer = crate::cli::placer().ok_or_else(no_sync)?;
+        let cwd = std::env::current_dir().map_err(|e| fail("no_working_directory", format!("the working directory is not readable: {e}")))?;
+        let description: String = format!("run: {}", command.lines().next().unwrap_or_default()).chars().take(80).collect();
+        let spec = gruntas_harness::sync::placement::TaskSpec { description, prompt: command, cwd, host, model: Default::default(), budget: Default::default(), permission_mode: None, store: None, sending_session: None, strict: false, needs, job: None, exec: Some(placement::Exec { artifacts }) };
+        let h = placer.start(spec, gruntas_harness::sync::placement::Here::Worktree);
+        started(&h.id);
+        {
+            let mut runs = RUNS.lock().unwrap_or_else(|e| e.into_inner());
+            if runs.len() >= DELEGATED_KEPT {
+                runs.remove(0);
+            }
+            runs.push(h.id.clone());
+        }
+        collect(&json!({ "task_id": h.id, "wait_seconds": a.wait_seconds }), progress)
+    }
+
+    /// A finished command's answer (FL25): the result line, how it ended
+    /// and its output's last lines, and the artifacts copied back.
+    fn ran_answer(h: &Handle, o: &placement::Outcome, took: Duration, whose: &str, lead: &str) -> (String, Value) {
+        let clean = |s: &str| s.chars().filter(|c| !c.is_control() || *c == '\n' || *c == '\t').collect::<String>();
+        let summary = clean(&o.summary);
+        let mut text = format!("{}\n{lead}{summary}", placement::ran_line(o, took));
+        if !o.applied.is_empty() {
+            text.push_str(&format!("\n\nCopied back into this working tree: {}", clean(&o.applied.join(", "))));
+        }
+        if let Some(r) = &o.rerun {
+            text.push_str(&format!("\n{}.", clean(r)));
+        }
+        let output = summary.split_once('\n').map_or("", |(_, rest)| rest);
+        let mut data = json!({ "status": "done", "task_id": h.id, "machine": o.machine, "owner": whose, "exit_code": gruntas_harness::sync::exec::exit_code(&summary), "ended": summary.lines().next().unwrap_or_default(), "output": output, "artifacts": o.applied, "wall_seconds": took.as_secs() });
+        if let Some(peak) = o.peak_memory_bytes {
+            data["peak_memory_bytes"] = json!(peak);
+        }
+        if let Some(rerun) = &o.rerun {
+            data["rerun"] = json!(rerun);
+        }
+        (text, data)
     }
 
     /// How long a collect waits: `WAIT` untold, never more than `WAIT_MOST`.
@@ -1053,6 +1137,7 @@ mod delegation {
         let notice = placer.notice(&h).map(|n| format!("\n{}", n.chars().filter(|c| !c.is_control()).collect::<String>())).unwrap_or_default();
         let lead = if picked { format!("No task_id given: waited for task {}, the newest you delegated that had not finished.\n", h.id) } else { String::new() };
         let answer: Outcome = match progress {
+            Progress::Done(o) if RUNS.lock().unwrap_or_else(|e| e.into_inner()).contains(&h.id) => Ok(ran_answer(&h, &o, took(), whose, &lead)),
             Progress::Done(o) => {
                 let took = took();
                 // The line first (FL05), then which task was picked.
@@ -1155,7 +1240,7 @@ mod delegation {
     }
 }
 #[cfg(all(feature = "harness", unix))]
-use delegation::{backlog, clusters, collect, delegate, machines};
+use delegation::{backlog, clusters, collect, delegate, machines, run};
 
 /// How long gruntas_invite waits for the code to be shown.
 #[cfg(all(feature = "harness", unix))]
@@ -1662,8 +1747,19 @@ fn delegation_schemas() -> Vec<Value> {
             }, "additionalProperties": false }
         }),
         json!({
+            "name": "gruntas_run",
+            "description": "Run one shell command — a long test suite or build — on whichever of your machines has room, against a snapshot of this working tree (uncommitted changes and unpushed commits included), in a fresh worktree there, while you keep working. No agent and no model: just the command, under that machine's build slots and memory admission. Use it for long tests and builds when this machine is busy, instead of your own shell tool; for a quick command, run it yourself. It answers inline if the command ends within wait_seconds, with its exit code, the last 100 lines of its output, and one line of where it ran, how long it took and its peak memory; otherwise with a task_id, which gruntas_collect waits for, with progress. Files the command writes stay there, except those under artifacts, which are copied into this working tree. It runs on your own machines with a clone of this repository that they trust, waiting for one with room as gruntas_delegate does.",
+            "inputSchema": { "type": "object", "required": ["command"], "properties": {
+                "command": { "type": "string", "description": "The shell line to run, from this working directory's place in the repository: `cargo test --workspace`, `npm run build`." },
+                "host": { "type": "string", "description": "Run it on this machine, named by its handle, an alias or its chain name (as gruntas_machines lists them), or `any` for whichever has the most room, or `any:macos`, `any:linux` or `any:windows`. Without it gruntas picks: this machine unless it is busy or another has clearly more room." },
+                "needs": { "type": "array", "items": { "type": "string" }, "description": "What the command needs of its machine, as gruntas_delegate's needs: macos, linux, windows, arm64, amd64, xcode, cuda, gpu, docker, browser, android." },
+                "artifacts": { "type": "array", "items": { "type": "string" }, "maxItems": 64, "description": "Globs, relative to this working directory, of files the command writes that should be copied back into this working tree, such as target/nextest/junit.xml or coverage/**. Nothing else it writes comes back." },
+                "wait_seconds": { "type": "integer", "minimum": 0, "maximum": 1500, "description": "How long to wait for it to end before answering with its task_id (default 540, the most 1500: under the 1800 s Claude Code gives a tool call). 0 answers at once with the task_id." }
+            }, "additionalProperties": false }
+        }),
+        json!({
             "name": "gruntas_collect",
-            "description": "Wait for a task started with gruntas_delegate. Returns its summary once it has finished, after one line of where it ran, how long it took, the tokens it spent on which account and, where its machine reports it, its peak memory (the same as structured fields), with the changes applied to this working tree (or kept in a named worktree on a conflict), the approvals a task on another machine was denied, its token usage and the machine it ran on. If it has not finished when the wait is over, it says the task is still running, and you call gruntas_collect again with the same task_id. A task still being placed reads as still running too; one that no machine has room for yet says it is waiting and why (status waiting), and is placed as soon as one has, or runs here after 10 minutes of waiting. When a machine of yours that is asleep would take it, that machine is woken over the network and the task says `waking <machine> (asleep since 03:12)` for up to 3 minutes; if it does not wake, the task waits as before and the machine is not woken again for 30 minutes. A task that failed says why and on which machine. It waits 540 s unless told otherwise and 1500 s at most, under the 1800 s Claude Code gives a tool call, so pass less in wait_seconds if your client gives less; a request with a progressToken is sent progress about every 30 s meanwhile. Without a task_id it waits for the newest task you delegated that has not finished, and names it.",
+            "description": "Wait for a task started with gruntas_delegate, or a command gruntas_run answered with a task_id (its answer is then the command's: exit code, output's last lines, artifacts copied back). Returns its summary once it has finished, after one line of where it ran, how long it took, the tokens it spent on which account and, where its machine reports it, its peak memory (the same as structured fields), with the changes applied to this working tree (or kept in a named worktree on a conflict), the approvals a task on another machine was denied, its token usage and the machine it ran on. If it has not finished when the wait is over, it says the task is still running, and you call gruntas_collect again with the same task_id. A task still being placed reads as still running too; one that no machine has room for yet says it is waiting and why (status waiting), and is placed as soon as one has, or runs here after 10 minutes of waiting. When a machine of yours that is asleep would take it, that machine is woken over the network and the task says `waking <machine> (asleep since 03:12)` for up to 3 minutes; if it does not wake, the task waits as before and the machine is not woken again for 30 minutes. A task that failed says why and on which machine. It waits 540 s unless told otherwise and 1500 s at most, under the 1800 s Claude Code gives a tool call, so pass less in wait_seconds if your client gives less; a request with a progressToken is sent progress about every 30 s meanwhile. Without a task_id it waits for the newest task you delegated that has not finished, and names it.",
             "inputSchema": { "type": "object", "properties": {
                 "task_id": { "type": "string", "description": "The task_id gruntas_delegate returned. Without it, the newest task you delegated that has not finished." },
                 "wait_seconds": { "type": "integer", "minimum": 0, "maximum": 1500, "description": "How long to wait for it, at most (default 540, the most 1500: under the 1800 s Claude Code gives a tool call). Pass less if your client gives a tool call less time. 0 only asks where it is." },
@@ -1861,7 +1957,7 @@ mod tests {
         let listed: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
         let mut names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         names.sort_unstable();
-        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_history", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_collect", "gruntas_backlog", "gruntas_machines", "gruntas_clusters", "gruntas_invite", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve", "gruntas_projects", "gruntas_rename", "gruntas_alias", "gruntas_wake"];
+        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_history", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_run", "gruntas_collect", "gruntas_backlog", "gruntas_machines", "gruntas_clusters", "gruntas_invite", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve", "gruntas_projects", "gruntas_rename", "gruntas_alias", "gruntas_wake"];
         want.sort_unstable();
         assert_eq!(names, want);
     }

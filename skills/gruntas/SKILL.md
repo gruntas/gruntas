@@ -502,6 +502,19 @@ hears how the task goes about every 30 seconds meanwhile. If it says the task is
 still running, call it again. Without a `task_id` it waits for the newest task
 you delegated that has not finished, and names it.
 
+**Run a long test or build where there is room.** When this machine is busy
+and you need a test suite or a build run, call `gruntas_run` with the shell
+line instead of running it with your own shell tool: `{"command": "cargo test
+--workspace"}`. It runs on whichever of your machines has room, against this
+working tree's exact state (uncommitted changes included), in a fresh worktree
+there, with no agent and no model, and answers with the exit code and the last
+100 lines of output. Name the files it writes that you need in `artifacts`
+(`["target/nextest/junit.xml", "coverage/**"]`): those are copied into your
+working tree, and nothing else it writes is. If it outlasts `wait_seconds`
+(540 by default) it answers with a `task_id`; keep working and collect it with
+`gruntas_collect`. For a quick command, or one this machine has room for, use
+your own shell tool: gruntas never intercepts it.
+
 **Work that can wait goes to the backlog.** Pass `priority: "idle"` for a
 task that should run whenever one of the person's accounts has tokens that
 would otherwise go unused before its usage window resets, on a machine nobody
