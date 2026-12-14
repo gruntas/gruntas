@@ -315,6 +315,12 @@ pub struct Extension {
     /// Inside the sealed board only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<Field<String>>,
+    /// What the harness asks the person while the session is
+    /// input-required on its own account (a permission prompt's tool and
+    /// input, `Bash(cargo test)`): the board's reason (W1 R-BRD-2). Cleared
+    /// with that state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_on: Option<Field<String>>,
 }
 
 /// Where a session's turn stands (W1 D3): ended, it waits at its prompt.

@@ -144,11 +144,15 @@ impl Session {
     ) -> Session {
         let g = &t.metadata.gruntas;
         let value = |f: &Option<crate::status::Field<String>>| f.as_ref().map(|f| f.value.clone());
-        let waiting_on = t
+        // What the agent said it is blocked on when it set the state; else
+        // what the harness saw it ask.
+        let reported = t
             .history
             .last()
             .and_then(|m| m.metadata.as_ref())
-            .and_then(|m| m.report.blocked_on.clone());
+            .and_then(|m| m.report.blocked_on.clone())
+            .filter(|_| g.state_source == Some(Provenance::Agent));
+        let waiting_on = reported.or_else(|| value(&g.waiting_on));
         Session {
             id: t.id.clone(),
             project: value(&g.project),
@@ -457,6 +461,8 @@ fn reason(s: &Session, g: Group) -> String {
     let summary = s.summary.as_deref();
     match g {
         Group::NeedsYou => match (s.waiting_on.as_deref(), summary) {
+            // The harness saw a permission prompt; the agent asked.
+            (Some(w), _) if s.state_source == Some(Provenance::Harness) => format!("permission: {w}"),
             (Some(w), _) => format!("asks: {w}"),
             (None, Some(m)) => m.to_string(),
             (None, None) => "waiting for you".into(),

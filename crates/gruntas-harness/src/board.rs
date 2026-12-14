@@ -147,6 +147,67 @@ pub fn discovered(t: &Transcript, harness: &str, machine_name: &str) -> Session 
     }
 }
 
+/// The live sessions holding an agent slot by D8 (W1): Running or Needs
+/// you, of every harness, as the daemon whose directory is `dir` last
+/// wrote them; each with its harness process, when its registration
+/// names one.
+#[cfg(unix)]
+pub fn working_sessions(dir: &Path, now: jiff::Timestamp) -> Vec<(String, Option<u32>)> {
+    use gruntas_client::board::{group_of, Group};
+    let (tasks, registry) = (crate::daemon::tasks::Tasks::read(dir), crate::daemon::registry::Registry::read(dir));
+    tasks
+        .tasks()
+        .filter(|t| {
+            let quiet = t.metadata.gruntas.last_activity.as_ref().and_then(|l| l.value.parse::<jiff::Timestamp>().ok()).map(|at| now.duration_since(at));
+            let s = Session::of_task(t, "", "", quiet, now);
+            matches!(group_of(&s, now), Some(Group::Running | Group::NeedsYou))
+        })
+        .map(|t| (t.id.clone(), registry.get(&t.id).and_then(|r| r.harness_pid)))
+        .collect()
+}
+
+/// How many of `working` hold no agent slot of their own (W1 D8): each
+/// counted once, by its session id. A session a slot names is the slot's;
+/// so is one whose harness process is below the holder of a slot that
+/// names none (`gruntas run`, whose harness is its child), by `parent`.
+pub fn unslotted(working: &[(String, Option<u32>)], holders: &[crate::slots::Holder], parent: &dyn Fn(u32) -> Option<u32>) -> usize {
+    /// How far up a session's processes a holder is looked for.
+    const DEPTH: usize = 16;
+    let named: std::collections::BTreeSet<&str> = holders.iter().filter_map(|h| h.session.as_deref()).collect();
+    let ancestors: Vec<u32> = holders.iter().filter(|h| !h.named).map(|h| h.pid).collect();
+    let under_holder = |pid: u32| {
+        if ancestors.is_empty() {
+            return false;
+        }
+        let mut at = pid;
+        for _ in 0..DEPTH {
+            if ancestors.contains(&at) {
+                return true;
+            }
+            match parent(at) {
+                Some(p) if p > 1 && p != at => at = p,
+                _ => return false,
+            }
+        }
+        false
+    };
+    let ids: std::collections::BTreeSet<&str> = working.iter().filter(|(id, pid)| !named.contains(id.as_str()) && pid.is_none_or(|p| !under_holder(p))).map(|(id, _)| id.as_str()).collect();
+    ids.len()
+}
+
+/// Process `pid`'s parent, as the operating system says.
+pub fn parent_pid(pid: u32) -> Option<u32> {
+    #[cfg(unix)]
+    {
+        crate::hook::process(pid).map(|(ppid, _)| ppid)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

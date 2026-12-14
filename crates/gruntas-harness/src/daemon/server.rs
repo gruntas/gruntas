@@ -328,6 +328,13 @@ pub(super) struct State {
     /// by the sweep (`sweep`) when it changed, at most once a `SWEEP`.
     pub(super) tasks: Tasks,
     tasks_changed: bool,
+    /// When the unwatched sessions were last looked at (`QUIET_EVERY`).
+    quiet_checked: Option<Instant>,
+    /// The sessions whose registration names no harness process, and
+    /// their transcripts, to be looked at off the thread.
+    unwatched: Vec<(String, Option<String>)>,
+    /// A look at them is under way.
+    quiet_running: bool,
     tasks_seq: u64,
     tasks_written: std::sync::Arc<std::sync::Mutex<u64>>,
     /// When each registered session's git context is to be read again.
@@ -363,6 +370,10 @@ const SWEEP: Duration = Duration::from_secs(1);
 
 /// A session's git context is read at most this often (D3).
 const GIT_EVERY: Duration = Duration::from_secs(5);
+
+/// How often the sessions with no harness process to watch are looked at
+/// for their silence (W1 D7): their transcripts are stat'ed then.
+const QUIET_EVERY: Duration = Duration::from_secs(60);
 
 /// How long a moved session's old ending is not taken for its end.
 const MOVE_SETTLE: Duration = Duration::from_secs(30);
@@ -545,6 +556,9 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<(Option<Handover>,
         registry_written: std::sync::Arc::default(),
         tasks,
         tasks_changed,
+        quiet_checked: None,
+        unwatched: Vec::new(),
+        quiet_running: false,
         tasks_seq: 0,
         tasks_written: std::sync::Arc::default(),
         git,
@@ -802,14 +816,42 @@ async fn sweep(state: Shared) {
         }
         let reads = state.borrow_mut().sweep();
         state.borrow_mut().decide_restart();
+        let unwatched = std::mem::take(&mut state.borrow_mut().unwatched);
+        // One look at a time: a stat stuck on a mount holds no more threads.
+        if !unwatched.is_empty() && !std::mem::replace(&mut state.borrow_mut().quiet_running, true) {
+            let state = state.clone();
+            tokio::task::spawn_local(async move {
+                // blocking: run on the blocking pool, just below.
+                let stat = move || -> Vec<(String, Option<jiff::Timestamp>)> {
+                    let written = |p: &str| std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| jiff::Timestamp::try_from(t).ok());
+                    unwatched.into_iter().map(|(id, t)| { let at = t.as_deref().and_then(written); (id, at) }).collect()
+                };
+                let written = tokio::task::spawn_blocking(stat).await;
+                let mut s = state.borrow_mut();
+                s.quiet_running = false;
+                let Ok(written) = written else { return };
+                let at = |id: &str| written.iter().find(|(x, _)| x == id).and_then(|(_, at)| *at);
+                let unwatched = |id: &str| written.iter().any(|(x, _)| x == id);
+                if !s.stopping && s.tasks.quiet_unwatched(unwatched, at, jiff::Timestamp::now()) {
+                    s.tasks_changed = true;
+                }
+            });
+        }
         for (id, cwd) in reads {
             let state = state.clone();
             let registration = state.borrow().registry.get(&id).cloned();
+            // Its title until it has one (W1 D6): the first prompt, from the
+            // head of its transcript.
+            let transcript = registration.as_ref().and_then(|r| r.transcript_path.clone()).filter(|_| state.borrow().tasks.untitled(&id));
             tokio::task::spawn_local(async move {
                 // Its project resolved again beside its git context (projects
                 // D13): the cache reads git only when a file it came from
                 // changed, so a remote set mid-session is seen here.
-                let read = tokio::task::spawn_blocking(move || (super::tasks::git(&cwd), registration.map(|r| super::registry::project_of(&r).key()), gruntas_client::project::package::label(&cwd))).await;
+                let read = tokio::task::spawn_blocking(move || {
+                    let first_prompt = transcript.and_then(|t| crate::transcript_head::read(Path::new(&t))).and_then(|h| h.first_prompt);
+                    (super::tasks::git(&cwd), registration.map(|r| super::registry::project_of(&r).key()), gruntas_client::project::package::label(&cwd), first_prompt)
+                })
+                .await;
                 let mut s = state.borrow_mut();
                 if s.stopping {
                     return;
@@ -817,7 +859,10 @@ async fn sweep(state: Shared) {
                 if let Some(c) = s.git.get_mut(&id) {
                     c.running = false;
                 }
-                let Ok((git, project, package)) = read else { return };
+                let Ok((git, project, package, first_prompt)) = read else { return };
+                if s.tasks.set_title(&id, first_prompt.as_deref()) {
+                    s.tasks_changed = true;
+                }
                 if s.tasks.set_package(&id, package) {
                     s.tasks_changed = true;
                 }
@@ -1953,7 +1998,7 @@ impl State {
             self.tasks_changed = true;
         }
         if let Activity::TurnEnd { session_id } = a {
-            self.tasks_changed |= self.tasks.turn_end(session_id, report_due);
+            self.tasks_changed |= self.tasks.turn_end(session_id, report_due, &now);
         }
         // The registry forgets a report with its session; the Task keeps
         // it, taken before the prune below can drop a session whose harness
@@ -2044,6 +2089,13 @@ impl State {
         let registry = &self.registry;
         if self.tasks.vanished(|id| registry.get(id).is_some(), &now) {
             self.tasks_changed = true;
+        }
+        // A registration with no harness process to watch reads Quiet once
+        // its hooks and its transcript are silent (W1 D7): its transcript
+        // stat'ed off the thread (`quiet`), once a `QUIET_EVERY`.
+        if self.quiet_checked.is_none_or(|at| at.elapsed() >= QUIET_EVERY) {
+            self.quiet_checked = Some(Instant::now());
+            self.unwatched = registry.sessions().filter(|r| r.harness_pid.is_none()).map(|r| (r.session_id.clone(), r.transcript_path.clone())).collect();
         }
         self.stop_finished();
         let registry = &self.registry;

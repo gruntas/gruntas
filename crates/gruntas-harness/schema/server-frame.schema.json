@@ -3152,6 +3152,17 @@
               "type": "null"
             }
           ]
+        },
+        "waitingOn": {
+          "description": "What the harness asks the person while the session is\ninput-required on its own account (a permission prompt's tool and\ninput, `Bash(cargo test)`): the board's reason (W1 R-BRD-2). Cleared\nwith that state.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Field2"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },
