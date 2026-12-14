@@ -52,7 +52,7 @@ impl Agent {
     }
 
     /// The variable that points the agent at a config home.
-    fn var(self) -> &'static str {
+    pub fn var(self) -> &'static str {
         match self {
             Agent::Claude => "CLAUDE_CONFIG_DIR",
             Agent::Codex => "CODEX_HOME",
@@ -60,7 +60,7 @@ impl Agent {
     }
 
     /// The home the agent uses when the variable is not set, under `HOME`.
-    fn default_dir(self) -> &'static str {
+    pub fn default_dir(self) -> &'static str {
         match self {
             Agent::Claude => ".claude",
             Agent::Codex => ".codex",
@@ -335,6 +335,12 @@ fn unquote(s: &str) -> String {
 /// it is on the `PATH`, and each connected account's that exists and whose
 /// binary was found. A home left behind by an agent since removed is none.
 pub(super) fn rows(ctx: &super::Ctx) -> Vec<Row> {
+    homes(ctx).into_iter().map(|(agent, home, accounts)| Row::read(agent, &home, accounts)).collect()
+}
+
+/// The config homes `rows` reads, each with its agent and accounts: where
+/// discovery looks for sessions too (W1 D5).
+pub(super) fn homes(ctx: &super::Ctx) -> Vec<(Agent, PathBuf, Vec<String>)> {
     use gruntas_harness::protocol::WireApi;
     let user_home = ctx.env("HOME");
     let mut homes: Vec<(Agent, PathBuf, Vec<String>)> = Vec::new();
@@ -365,7 +371,7 @@ pub(super) fn rows(ctx: &super::Ctx) -> Vec<Row> {
             }
         }
     }
-    homes.into_iter().map(|(agent, home, accounts)| Row::read(agent, &home, accounts)).collect()
+    homes
 }
 
 /// Doctor's check: one row per agent install, failing when one needs

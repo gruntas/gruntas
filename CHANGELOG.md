@@ -44,6 +44,12 @@ and Quiet. Signed in, your other machines join them.
   agents from its own gruntas daemon, with no account, no sync keys and no
   request to the registry, and says how to see your other machines. If the
   daemon is not running, it says so and how to start it.
+- **Sessions already running when you install gruntas show on the board.**
+  Claude Code and Codex sessions started before gruntas are found from
+  their processes and transcripts, titled with their first prompt, and
+  shown read-only, labelled "started before gruntas · restart it to
+  steer". They stay on this machine's board alone: nothing of them is
+  published.
 - **Setup installs the gruntas plugin without asking**, in every Claude
   Code and Codex config home it finds, one line each, as before.
   `--no-plugins` still installs none, and now says so.

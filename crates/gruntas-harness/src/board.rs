@@ -91,6 +91,21 @@ pub struct Process {
     pub cwd: Option<PathBuf>,
     /// When it started.
     pub started: jiff::Timestamp,
+    /// Its arguments, its program's own first, when they could be read.
+    pub args: Vec<String>,
+}
+
+impl Process {
+    /// Whether it resumes a session it did not start (`claude --resume`,
+    /// `--continue`, `codex resume`): its transcript may have begun before it.
+    pub fn resumes(&self) -> bool {
+        let rest = self.args.iter().skip(1).map(String::as_str);
+        match self.name.as_str() {
+            "claude" => rest.clone().any(|a| matches!(a, "--resume" | "-r" | "--continue" | "-c") || a.starts_with("--resume=")),
+            "codex" => rest.clone().any(|a| a == "resume"),
+            _ => false,
+        }
+    }
 }
 
 /// This user's processes, as the operating system lists them.
@@ -309,6 +324,7 @@ mod tests {
     #[test]
     fn a_fixed_process_table_lists_what_it_was_given() {
         let p = Process {
+            args: Vec::new(),
             pid: 7,
             name: "claude".into(),
             cwd: None,

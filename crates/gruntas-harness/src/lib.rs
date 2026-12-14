@@ -90,6 +90,7 @@ pub mod connect;
 pub mod crossover;
 #[cfg(unix)]
 pub mod daemon;
+pub mod discovery;
 pub mod effort;
 pub mod egress;
 pub mod engine;
