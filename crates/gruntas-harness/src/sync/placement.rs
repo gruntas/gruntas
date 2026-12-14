@@ -2425,7 +2425,8 @@ fn model_of(f: &dyn Fleet, spec: &TaskSpec) -> Result<ModelRef, String> {
     if spec.exec.is_some() {
         return Ok(no_model());
     }
-    f.resolve_model(&spec.model)
+    // An empty instance is a command's mark (`is_exec`): a task never has one.
+    f.resolve_model(&spec.model).and_then(|m| if m.instance.is_empty() { Err("the model names no account to run on — pass `<instance>/<model>` or a model id".into()) } else { Ok(m) })
 }
 
 /// `run` sent to the candidate `to`, and its answer waited for up to `wait`:

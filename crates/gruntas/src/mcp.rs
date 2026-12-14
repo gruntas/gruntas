@@ -1013,7 +1013,13 @@ mod delegation {
         let spec = gruntas_harness::sync::placement::TaskSpec { description, prompt: command, cwd, host, model: Default::default(), budget: Default::default(), permission_mode: None, store: None, sending_session: None, strict: false, needs, job: None, exec: Some(placement::Exec { artifacts }) };
         let h = placer.start(spec, gruntas_harness::sync::placement::Here::Worktree);
         started(&h.id);
-        RUNS.lock().unwrap_or_else(|e| e.into_inner()).push(h.id.clone());
+        {
+            let mut runs = RUNS.lock().unwrap_or_else(|e| e.into_inner());
+            if runs.len() >= DELEGATED_KEPT {
+                runs.remove(0);
+            }
+            runs.push(h.id.clone());
+        }
         collect(&json!({ "task_id": h.id, "wait_seconds": a.wait_seconds }), progress)
     }
 
