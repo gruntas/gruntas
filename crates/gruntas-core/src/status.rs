@@ -61,7 +61,7 @@ pub const MAX_LOAD_SAMPLES: usize = 37;
 
 /// A2A's `TaskState`, as ProtoJSON writes it. A state this build does not
 /// know reads as `Unspecified`, rather than refusing the whole board.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize, JsonSchema)]
 pub enum TaskState {
     #[serde(rename = "TASK_STATE_SUBMITTED")]
     Submitted,
@@ -81,6 +81,7 @@ pub enum TaskState {
     AuthRequired,
     #[serde(rename = "TASK_STATE_UNSPECIFIED")]
     #[serde(other)]
+    #[default]
     Unspecified,
 }
 
@@ -304,6 +305,26 @@ pub struct Extension {
     /// machine's clock (D6).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_activity: Option<Field<String>>,
+    /// Whether the session's turn has ended, so it waits at its prompt,
+    /// and since when (W1 D3): the harness's own, beside the A2A state,
+    /// which it never changes. Absent from a host older than it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<Field<Turn>>,
+    /// The person's first prompt in the session, its first line cut to
+    /// `board::TITLE_CHARS` characters (W1 D6): the board's title for it.
+    /// Inside the sealed board only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<Field<String>>,
+}
+
+/// Where a session's turn stands (W1 D3): ended, it waits at its prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Turn {
+    pub ended: bool,
+    /// When it last ended or started again, RFC 3339, the publishing
+    /// machine's clock.
+    pub since: String,
 }
 
 /// One entry of an ACP plan (agentclientprotocol.com, `PlanEntry`).

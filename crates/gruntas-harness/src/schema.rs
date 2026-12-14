@@ -27,6 +27,9 @@ pub fn files() -> Vec<(&'static str, String)> {
         ("status-task.schema.json", render(schemars::schema_for!(gruntas_client::status::Task))),
         ("status-board.schema.json", render(schemars::schema_for!(gruntas_client::status::Board))),
         ("status-counts.schema.json", render(schemars::schema_for!(gruntas_client::status::Counts))),
+        // The board (W1 R-BRD-7): what `gruntas status --json` gives as
+        // `board`, and the router and the web glance read.
+        ("status-view.schema.json", render(schemars::schema_for!(gruntas_client::board::View))),
         // Lists and decisions: the records the owning daemon keeps, and
         // the host commands and answers that carry them across machines.
         ("list.schema.json", render(schemars::schema_for!(gruntas_client::lists::List))),

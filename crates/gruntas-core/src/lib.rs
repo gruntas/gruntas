@@ -80,6 +80,7 @@
 
 pub mod approval;
 pub mod assistant;
+pub mod board;
 pub mod chat;
 pub mod cluster;
 pub mod device_chain;

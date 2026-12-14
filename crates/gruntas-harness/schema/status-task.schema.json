@@ -401,6 +401,28 @@
               "type": "null"
             }
           ]
+        },
+        "turn": {
+          "description": "Whether the session's turn has ended, so it waits at its prompt,\nand since when (W1 D3): the harness's own, beside the A2A state,\nwhich it never changes. Absent from a host older than it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Field7"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "description": "The person's first prompt in the session, its first line cut to\n`board::TITLE_CHARS` characters (W1 D6): the board's title for it.\nInside the sealed board only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Field2"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },
@@ -567,6 +589,39 @@
       "required": [
         "value",
         "source"
+      ]
+    },
+    "Field7": {
+      "description": "A gruntas field and who said it.",
+      "type": "object",
+      "properties": {
+        "value": {
+          "$ref": "#/$defs/Turn"
+        },
+        "source": {
+          "$ref": "#/$defs/Provenance"
+        }
+      },
+      "required": [
+        "value",
+        "source"
+      ]
+    },
+    "Turn": {
+      "description": "Where a session's turn stands (W1 D3): ended, it waits at its prompt.",
+      "type": "object",
+      "properties": {
+        "ended": {
+          "type": "boolean"
+        },
+        "since": {
+          "description": "When it last ended or started again, RFC 3339, the publishing\nmachine's clock.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ended",
+        "since"
       ]
     }
   }

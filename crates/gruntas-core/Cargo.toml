@@ -88,6 +88,10 @@ hkdf = "0.13"
 hmac = "0.13"
 unicode-security = "0.1.2"
 unicode-normalization = "0.1.25"
+# Display width, for the board's sanitiser (W1 D14): a title is cut to the
+# columns a terminal gives it, a wide character counted as two. Pure, and
+# linked already, by inquire.
+unicode-width = "0.2"
 
 # wasm32-unknown-unknown has no operating system to ask for random numbers:
 # getrandom's `wasm_js` backend asks the browser (`crypto.getRandomValues`),

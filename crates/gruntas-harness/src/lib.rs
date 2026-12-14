@@ -76,6 +76,7 @@ pub mod assistant;
 pub mod attended;
 #[cfg(unix)]
 pub mod awake;
+pub mod board;
 pub mod bridge;
 pub mod budget;
 pub mod builds;
