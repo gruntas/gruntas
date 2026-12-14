@@ -9,7 +9,7 @@
 //!   → (on start)  {"api", "user", "token", "reader", "host"}  (`token` is the browser's key, `reader` the session's)
 //!   ← {"cmd":"add"}      `gruntas devices add` starts: {"code", "machine"}
 //!   ← {"cmd":"telegram", "answers"}  `gruntas telegram` starts, its questions
-//!                        answered by `answers` (`y|y`…): {"code", "session", "machine"}
+//!                        answered by `answers` (`y|y|y`…): {"code", "session", "machine"}
 //!   ← {"cmd":"added"}    waits for either to end: {"ok", "said", "listed": [[name, kind]…], "config"}
 //!   ← {"cmd":"remote", "level"}  the host's `remote` setting from now: {"remote"}
 //!   ← {"cmd":"heard"}    the commands the host took, as it read them: {"heard": […]}
@@ -23,7 +23,7 @@
 //!
 //! The host publishes a presence and a status board, and answers what a
 //! browser device sends it as a host does, under the `remote` setting in
-//! its config (steer until told, or `gruntas telegram`'s second yes): `ping`;
+//! its config (steer until told, or `gruntas telegram`'s last yes): `ping`;
 //! `lists`, with an open decision whose question carries markup, an answer
 //! under a rule still to be overridden, a permission prompt and a failed
 //! list; `decide` (an Allow held to the approval key pinned in its config);

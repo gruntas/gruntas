@@ -399,6 +399,23 @@ struct PersonRecordAnswer {
     record: PersonRecord,
 }
 
+/// The consent to going through Telegram as the registry recorded it: the
+/// wording's version, when (RFC 3339) and the machine that gave it.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct TelegramConsent {
+    #[serde(default, deserialize_with = "nullable")]
+    pub version: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub given_at: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub device: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct TelegramConsentAnswer {
+    telegram_consent: TelegramConsent,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 struct PresencesAnswer {
     #[serde(default, deserialize_with = "nullable")]
@@ -1116,6 +1133,20 @@ impl Client {
         let body = json!({ "ring": ring });
         let path = format!("{}/rings", self.user_path()?);
         self.call::<Value>("POST", &path, Some(body), 1, None).map(|_| ())
+    }
+
+    /// Records the person's consent to going through Telegram (GDPR Article
+    /// 49(1)(a)), given at this machine after the consent text of wording
+    /// `version` was shown: `PUT /v1/users/:user/telegram_consent`, signed
+    /// by this device, as only a machine may give it. The registry answers
+    /// what it recorded (`given_at`, `device`), refuses a version it doesn't
+    /// know (422 `telegram_consent_version`) and a browser device (403).
+    /// Giving it again only records it again, so it is retried.
+    pub fn telegram_consent(&self, version: &str) -> Result<TelegramConsent, Error> {
+        let body = json!({ "telegram_consent": { "version": version } });
+        let path = format!("{}/telegram_consent", self.user_path()?);
+        let (answer, _): (TelegramConsentAnswer, u16) = self.call_as_device("PUT", &path, Some(body), ATTEMPTS, None)?;
+        Ok(answer.telegram_consent)
     }
 
     /// Asks the registry to send `send` to the person's chat (the chat-first
