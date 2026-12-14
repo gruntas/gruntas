@@ -1387,7 +1387,9 @@ mod tests {
         // The delegated task's slot, held by this process as the daemon
         // holds it, and named for its session; the daemon is the ancestor
         // of every session it starts, the other two among them.
-        let slot = agents.try_take().unwrap().unwrap();
+        let slot = agents.try_take_for_session().unwrap().unwrap();
+        // Named as `Following` names it: the harness's own session id, the
+        // one its hooks register under.
         slot.name(Some("delegated"));
         let me = std::process::id();
         let gone = 0x7fff_fff0;

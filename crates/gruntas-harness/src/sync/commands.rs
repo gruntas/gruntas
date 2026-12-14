@@ -979,7 +979,7 @@ pub fn admit(task: &RunTask, here: &Admission<'_>) -> Result<Admitted, (RunRefus
         Some(i) => return Err((RunRefusal::NoModel, i.fix.clone().unwrap_or_else(|| format!("the {} account is not ready on this machine ({})", i.name, i.state)))),
         None => return Err((RunRefusal::NoModel, format!("this machine has no {} account", task.model.instance))),
     }
-    match here.agents.try_take() {
+    match here.agents.try_take_for_session() {
         Ok(Some(slot)) => Ok(Admitted { directory: std::path::PathBuf::from(&repository.directory), model: task.model.clone(), slot }),
         Ok(None) => Err((RunRefusal::NoSlot, format!("all {} of this machine's agent slots are in use", here.agents.size()))),
         Err(e) => Err((RunRefusal::NoSlot, format!("this machine's agent slots could not be read: {e}"))),
@@ -1074,8 +1074,8 @@ fn run_task(c: &Config, o: &Options, host: &str, task: RunTask, tell: &dyn Fn(Ho
         Ok(a) => a,
         Err((refusal, message)) => return tell(refusal.answer(message)),
     };
-    // The slot is the child session's (W1 D8): named once it starts.
-    slot.name(None);
+    // The slot is the child session's (W1 D8), as its harness names it once
+    // it starts (`Following::line`).
     // Kept awake while the child runs (FL10): let go with the slot.
     let awake = o.awake.then(|| crate::awake::Awake::system().hold());
     // What a task of this repository needs here, learned (FL16), booked
@@ -1192,9 +1192,6 @@ impl Following<'_> {
         match l {
             StreamLine::Log(ev) if self.session.is_none() && matches!(ev.body, LogBody::TurnStarted { .. }) => {
                 self.session = Some(ev.session_id.clone());
-                if let Some(slot) = self.slot {
-                    crate::slots::name_at(slot, Some(&ev.session_id));
-                }
                 if let Err(e) = self.record() {
                     return self.stop_child(d, Some(HostAnswer::refused("host_failed", e))).await;
                 }
@@ -1205,6 +1202,11 @@ impl Following<'_> {
             // Its turn over: what it took is kept for tasks of its
             // repository (FL16).
             StreamLine::Log(ev) if self.session.as_deref() == Some(ev.session_id.as_str()) => {
+                // The harness's own session id, which its hooks register
+                // under: the agent slot is that session's (W1 D8).
+                if let (LogBody::BackendSession { vendor_session_id, .. }, Some(slot)) = (&ev.body, self.slot) {
+                    crate::slots::name_at(slot, Some(vendor_session_id));
+                }
                 if let (LogBody::TurnCompleted { status, duration_ms, peak_memory_bytes: Some(peak), .. }, Some(home)) = (&ev.body, self.c.gruntas_home.as_deref()) {
                     let at_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
                     let run = crate::sizes::Run { peak: *peak, cores: 0.0, duration_ms: *duration_ms, status: if *status == crate::protocol::TurnStatus::Completed { 0 } else { 1 }, capped: false, at_ms };

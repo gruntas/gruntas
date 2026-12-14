@@ -217,6 +217,14 @@ impl Tasks {
         // turn under way: an ended one going again, a reminded one still
         // reminded until its next end, unless the session started anew.
         let mut going = false;
+        // Registered again while it waited at its prompt (resumed, or
+        // compacted idle): it waits there still, until its next prompt.
+        if let Activity::Register(r) = a
+            && let Some(e) = self.tasks.get_mut(&r.session_id)
+            && e.turn == Turn::Ended
+        {
+            e.fresh = true;
+        }
         // Any activity but its registration: no longer fresh.
         if !matches!(a, Activity::Register(_))
             && let Some(e) = activity_session(a).and_then(|id| self.tasks.get_mut(id))
@@ -389,7 +397,7 @@ impl Tasks {
             // A turn ended waits on the person: quiet is what it should be,
             // unless it waits on an answer, which a gone process never gives.
             let waiting = matches!(e.task.status.state, TaskState::InputRequired | TaskState::AuthRequired);
-            if !matches!(health, Some(Health::Serving | Health::Unknown)) || (e.turn == Turn::Ended && !waiting) || !unwatched(id) {
+            if !matches!(health, Some(Health::Serving | Health::Unknown)) || ((e.turn == Turn::Ended || e.fresh) && !waiting) || !unwatched(id) {
                 continue;
             }
             let hooked = g.last_activity.as_ref().and_then(|l| l.value.parse().ok());
@@ -1266,6 +1274,24 @@ mod tests {
         assert_eq!(state(&t, "s").0, TaskState::Working);
     }
 
+    /// Review: a session registered again while it waited at its prompt
+    /// (a resume) waits there still; one registered mid-turn (compacted)
+    /// works on.
+    #[test]
+    fn w1_02_a_resumed_session_waits_at_its_prompt() {
+        let mut t = Tasks::default();
+        t.apply(&reg("s"), T0);
+        t.apply(&Activity::Active { session_id: "s".into() }, T0);
+        t.apply(&Activity::TurnEnd { session_id: "s".into() }, T1);
+        t.turn_end("s", false, T1);
+        t.apply(&reg("s"), T2);
+        assert_eq!(turn(&t, "s").map(|x| x.0), Some(true), "resumed, it waits");
+        t.apply(&Activity::Active { session_id: "s".into() }, T2);
+        assert_eq!(turn(&t, "s").map(|x| x.0), Some(false));
+        t.apply(&reg("s"), T2);
+        assert_eq!(turn(&t, "s").map(|x| x.0), Some(false), "compacted mid-turn, it works on");
+    }
+
     /// W1-02: the Stop hook's reminder block is no end; the end after it is.
     #[test]
     fn w1_02_the_report_reminder_leaves_the_turn_going() {
@@ -1404,6 +1430,17 @@ mod tests {
         assert_eq!(group(&t, at(2 * two_hours + 60)), Some(Group::Running));
     }
 
+    /// Review (W1 D3, D7): a session registered and not yet prompted waits
+    /// at its prompt: Ready, not made Quiet after two hours.
+    #[test]
+    fn w1_03_a_fresh_session_without_a_process_stays_ready() {
+        let mut t = Tasks::default();
+        t.apply(&reg("s"), T0);
+        let late = T0.parse::<jiff::Timestamp>().unwrap() + jiff::SignedDuration::from_secs(UNWATCHED_QUIET.as_secs() as i64);
+        assert!(!t.quiet_unwatched(|_| true, |_| None, late));
+        assert_eq!(health(&t, "s"), Health::Serving);
+    }
+
     /// Review (W1 D7): a session waiting on the person's answer, its turn
     /// over, goes quiet too once silent: a gone process never answers.
     #[test]
@@ -1432,6 +1469,7 @@ mod tests {
         let mut t = Tasks::default();
         t.apply(&launched(&id[..8]), T0);
         t.apply(&reg(id), T0);
+        t.apply(&Activity::Active { session_id: id.into() }, T0);
         let late = T0.parse::<jiff::Timestamp>().unwrap() + jiff::SignedDuration::from_secs(UNWATCHED_QUIET.as_secs() as i64);
         assert!(t.quiet_unwatched(|_| true, |_| None, late));
         assert_eq!(t.at_work(), 1, "it still holds a restart");

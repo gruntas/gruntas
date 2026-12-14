@@ -333,6 +333,8 @@ pub(super) struct State {
     /// The sessions whose registration names no harness process, and
     /// their transcripts, to be looked at off the thread.
     unwatched: Vec<(String, Option<String>)>,
+    /// A look at them is under way.
+    quiet_running: bool,
     tasks_seq: u64,
     tasks_written: std::sync::Arc<std::sync::Mutex<u64>>,
     /// When each registered session's git context is to be read again.
@@ -556,6 +558,7 @@ pub async fn serve(opts: Options, factory: Factory) -> Result<(Option<Handover>,
         tasks_changed,
         quiet_checked: None,
         unwatched: Vec::new(),
+        quiet_running: false,
         tasks_seq: 0,
         tasks_written: std::sync::Arc::default(),
         git,
@@ -814,7 +817,8 @@ async fn sweep(state: Shared) {
         let reads = state.borrow_mut().sweep();
         state.borrow_mut().decide_restart();
         let unwatched = std::mem::take(&mut state.borrow_mut().unwatched);
-        if !unwatched.is_empty() {
+        // One look at a time: a stat stuck on a mount holds no more threads.
+        if !unwatched.is_empty() && !std::mem::replace(&mut state.borrow_mut().quiet_running, true) {
             let state = state.clone();
             tokio::task::spawn_local(async move {
                 // blocking: run on the blocking pool, just below.
@@ -822,8 +826,10 @@ async fn sweep(state: Shared) {
                     let written = |p: &str| std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| jiff::Timestamp::try_from(t).ok());
                     unwatched.into_iter().map(|(id, t)| { let at = t.as_deref().and_then(written); (id, at) }).collect()
                 };
-                let Ok(written) = tokio::task::spawn_blocking(stat).await else { return };
+                let written = tokio::task::spawn_blocking(stat).await;
                 let mut s = state.borrow_mut();
+                s.quiet_running = false;
+                let Ok(written) = written else { return };
                 let at = |id: &str| written.iter().find(|(x, _)| x == id).and_then(|(_, at)| *at);
                 let unwatched = |id: &str| written.iter().any(|(x, _)| x == id);
                 if !s.stopping && s.tasks.quiet_unwatched(unwatched, at, jiff::Timestamp::now()) {

@@ -104,7 +104,17 @@ pub struct Holder {
 pub fn name_at(path: &Path, session: Option<&str>) {
     let text = format!("{}\n{}", std::process::id(), session.unwrap_or("-"));
     // The lock is held through another handle; this one only writes.
-    let _ = std::fs::OpenOptions::new().write(true).truncate(true).open(path).and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()));
+    if let Ok(f) = std::fs::OpenOptions::new().write(true).open(path) {
+        write_whole(&f, &text);
+    }
+}
+
+/// `text` as `f`'s whole content, written over what was there before it is
+/// cut to length, so a reader never finds it empty.
+fn write_whole(f: &std::fs::File, text: &str) {
+    use std::io::{Seek, Write};
+    let mut f = f;
+    let _ = f.seek(std::io::SeekFrom::Start(0)).and_then(|_| f.write_all(text.as_bytes())).and_then(|()| f.set_len(text.len() as u64));
 }
 
 impl Pool {
@@ -126,6 +136,17 @@ impl Pool {
     /// The lowest free slot, or none when every one is held. Never blocks,
     /// so an async caller can poll it and still hear an interrupt.
     pub fn try_take(&self) -> Result<Option<Slot>, String> {
+        self.take_as(None)
+    }
+
+    /// `try_take` for a session to come, which the daemon runs (W1 D8): the
+    /// slot says so from the moment it is held, and `Slot::name` names the
+    /// session once known.
+    pub fn try_take_for_session(&self) -> Result<Option<Slot>, String> {
+        self.take_as(Some("-"))
+    }
+
+    fn take_as(&self, named: Option<&str>) -> Result<Option<Slot>, String> {
         // The runtime directory's parents are not gruntas's to hold to its
         // rules, only to make when missing: `%LOCALAPPDATA%\gruntas` before
         // its `run`.
@@ -146,8 +167,11 @@ impl Pool {
                 Ok(()) => {
                     // Who holds it (W1 D8): the sessions it runs are counted
                     // once, by the slot, not again as sessions.
-                    let mut f = f;
-                    let _ = f.set_len(0).and_then(|()| std::io::Write::write_all(&mut f, std::process::id().to_string().as_bytes()));
+                    let text = match named {
+                        Some(n) => format!("{}\n{n}", std::process::id()),
+                        None => std::process::id().to_string(),
+                    };
+                    write_whole(&f, &text);
                     return Ok(Some(Slot { index, path, _held: f }));
                 }
                 Err(std::fs::TryLockError::WouldBlock) => {}
