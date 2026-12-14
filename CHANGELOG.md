@@ -21,6 +21,22 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **Waiting work wakes a sleeping machine that would take it.** When a task
+  handed to `gruntas_delegate` (or the subagent tool, or `--on any`) has no
+  awake machine with room, but a machine of yours that last announced itself
+  asleep has a clone of the repository, the account, what the task needs and
+  room by what it announced, gruntas wakes it over your network and holds the
+  task for it for up to 3 minutes. `gruntas_collect` says `waking build-box
+  (asleep since 03:12)`. Tasks held for one machine count against its
+  announced capacity, so no more are held than fit — three small tasks and a
+  machine with room for two hold two, on one wake — and the rest keep waiting.
+  If the machine announces in time the task runs there; if not it goes back to
+  waiting as it did, and that machine is not woken again for 30 minutes. A
+  task pinned to a machine by name, or to a cluster, wakes nothing, and a
+  machine nothing on its network can wake is not held for. A task that needs
+  what only a sleeping machine has (`needs: ["cuda"]`) now waits for it to
+  wake instead of being refused, as long as that machine announced a way to
+  be woken.
 - **A machine that sleeps can be woken over your network.** `gruntas
   machines wake build-box`, and the `gruntas_wake` tool, send the
   Wake-on-LAN packet from a machine of yours that is awake on the sleeper's

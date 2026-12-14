@@ -4582,6 +4582,23 @@ async fn fl23_a_machine_announces_what_wakes_it_and_sends_the_packet_it_is_asked
     assert!(matches!(answer_of(&w, &b, &a, &id, by).await, HostAnswer::Refused { code, .. } if code == "bad_command"));
     assert_eq!(wire.sent.lock().unwrap().len(), 2, "nothing more was sent");
 
+    // Placement's wake (FL24) goes the same way: B's registry finds A, awake
+    // on the sleeper's subnet, and has it send the packet for the sleeper's
+    // announced address.
+    {
+        use gruntas_harness::sync::placement::{Candidate, Fleet};
+        let announcer = announce::Announcer { api: w.as_device(&b), keys: UserKeys::new(w.user_key(), []).unwrap(), chain: w.chain(), device: b.key.id() };
+        let registry = gruntas_harness::sync::fleet::Registry::new(announcer);
+        let peer = Candidate { announcement: got.clone(), online: true, here: false, placed_recently: 0, teammate: None };
+        let sleeper = gruntas_client::presence::Announcement { device: "ff".repeat(16), name: "build-box".into(), asleep: true, wake: vec![gruntas_client::presence::WakeInterface { mac: "02:00:00:00:00:99".into(), subnets: vec!["192.168.77.0/24".into()], verified: true }], ..Default::default() };
+        let before = wire.sent.lock().unwrap().len();
+        let said = tokio::task::spawn_blocking(move || registry.wake(&sleeper, &[peer])).await.unwrap();
+        assert_eq!(said, Ok("wake-host-a".to_string()));
+        let sent = wire.sent.lock().unwrap();
+        assert_eq!(sent.len(), before + 2);
+        assert!(sent[before].1[6..12] == [0x02, 0, 0, 0, 0, 0x99], "the sleeper's address, not A's");
+    }
+
     // Its last word before it sleeps keeps them.
     assert!(auto.handle.as_ref().unwrap().sleeping(true, Duration::from_secs(5)));
     let listed = w.announced(&b).await.unwrap();
