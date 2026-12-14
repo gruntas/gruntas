@@ -253,7 +253,7 @@ fn the_groups_come_in_order_each_most_recent_first() {
 fn d6_the_title_is_the_first_prompts_first_line_else_project_and_branch() {
     let long = "x".repeat(200);
     let x = Session {
-        title: Some(format!("\n  fix the flaky test  \nand more")),
+        title: Some("\n  fix the flaky test  \nand more".to_string()),
         ..s("a")
     };
     assert_eq!(board::title(&x), "fix the flaky test");
