@@ -601,6 +601,10 @@ pub enum OriginRole {
     /// The assistant (the assistant's D12): the designated machine's
     /// daemon, acting on a basis the person signed.
     Assistant,
+    /// A task another of the person's machines handed this one (`run`,
+    /// automatic allocation): its backend yields to a person at this
+    /// machine's keyboard (FL14).
+    Delegated,
     #[serde(other)]
     Other,
 }

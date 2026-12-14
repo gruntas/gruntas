@@ -1032,6 +1032,11 @@
           "description": "The assistant (the assistant's D12): the designated machine's\ndaemon, acting on a basis the person signed.",
           "type": "string",
           "const": "assistant"
+        },
+        {
+          "description": "A task another of the person's machines handed this one (`run`,\nautomatic allocation): its backend yields to a person at this\nmachine's keyboard (FL14).",
+          "type": "string",
+          "const": "delegated"
         }
       ]
     },

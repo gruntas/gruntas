@@ -98,6 +98,59 @@ breaking changes may affect it without notice.
   commands. Every machine that should run commands needs this release: an
   older one turns them down, naming the update.
 
+## [2026.12.25] - 2026-12-14
+
+**Gruntas in Telegram asks before anything goes through Telegram.**
+`gruntas telegram` now says what Telegram receives and the risks of its
+being outside the EU, and pairs your phone only on a yes, which gruntas
+records. A phone paired before this release gets no rings or chat until you
+run `gruntas telegram` again.
+
+### Changed
+
+- **`gruntas telegram` asks before anything goes through Telegram, and
+  nothing does without your yes.** It first says what going through
+  Telegram means: Telegram Messenger Inc., outside the EEA and with no EU
+  adequacy decision or Standard Contractual Clauses covering it, receives
+  your rings and the chat and keeps them under its own privacy policy. It
+  pairs the phone only on a yes, which the registry records (when, from
+  which machine, and the wording you saw); a no pairs nothing and sends
+  nothing. If the yes can't be recorded, nothing is paired. Unpairing your
+  last phone paired from Telegram (`gruntas machines remove <its name>`)
+  withdraws it.
+- **A phone paired from Telegram before this release receives nothing
+  through Telegram until you say yes in `gruntas telegram`.** No rings and
+  no chat messages reach it, because you haven't said yes to going through
+  Telegram yet: run `gruntas telegram` on one of your machines and say
+  yes; it then pairs the phone again, as before. The yes counts from when
+  it is recorded, before the phone pairs, even if you stop there. The
+  registry refuses to pair a Telegram account until you have said it.
+
+## [2026.12.24] - 2026-12-14
+
+**A Mac says it sleeps before it does, and delegated work yields to you.**
+A Mac about to sleep now tells your other machines first, as Linux already
+did. A task another machine handed yours runs its agent at the lowest
+priority while you're at the keyboard.
+
+### Added
+
+- **A Mac says it is going to sleep before it does.** Like a Linux
+  machine, a Mac about to sleep now announces it first, so a machine
+  waiting on a task there learns at once and runs it again elsewhere,
+  instead of after a minute of silence and two more of grace. gruntas
+  hears it from macOS's own power notifications, as you, with nothing to
+  install.
+
+### Changed
+
+- **A task from another machine yields to you at the keyboard.** While
+  you're using a machine, a delegated task that starts its agent there
+  runs that agent at the lowest CPU and IO priority, like gruntas's own
+  heavy commands already did. A task started while nobody is at the
+  machine keeps its priority (raised niceness can't be lowered again
+  without root).
+
 ## [2026.12.23] - 2026-12-13
 
 **Tokens you'd lose at a reset turn into finished work.** Every machine now

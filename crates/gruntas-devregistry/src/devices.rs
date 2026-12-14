@@ -671,6 +671,13 @@ fn append(s: &mut SyncStore, caller: &Caller, p: Post, signer: Option<String>, i
             p.state = crate::pairings::State::Dead;
         }
     }
+    // The Telegram binding goes with the last Telegram device, or with the
+    // list a start-over leaves behind: the consent to going through
+    // Telegram is withdrawn, its record kept.
+    let telegram_gone = revoke.iter().any(|id| s.people.get(&caller.person).into_iter().flat_map(|p| p.devices.iter()).chain(person.devices.iter()).any(|d| d.id == *id && crate::telegram_consent::is_telegram(d)));
+    if spare || (telegram_gone && !person.devices.iter().any(|d| d.active() && crate::telegram_consent::is_telegram(d))) {
+        crate::telegram_consent::withdraw(s, &caller.person, now);
+    }
     if init {
         let first = signer.expect("seq 0 adds a device");
         s.bindings.insert(caller.key.clone(), first);

@@ -174,6 +174,10 @@ pub struct TurnContext {
     /// from the environment — what would run outside its sandbox, or carry
     /// the owner's logins into it.
     pub foreign: bool,
+    /// A task another of the person's machines handed this one: its
+    /// backend's process starts at the lowest priority while a person is at
+    /// this machine's keyboard (FL14, `keyboard::yields`).
+    pub delegated: bool,
     /// The session's own directory, beside its log: where the images its
     /// prompts carry are kept (`crate::images`).
     pub session_dir: PathBuf,
