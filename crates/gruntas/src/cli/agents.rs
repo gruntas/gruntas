@@ -350,6 +350,10 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     for line in super::board::full(&b.view, colour) {
         let _ = writeln!(out, "{line}");
     }
+    // Sessions whose remote can't be chosen: the fix (projects D4).
+    if b.view.groups.iter().flat_map(|g| &g.rows).any(|r| r.project.as_deref() == Some(gruntas_client::project::UNRESOLVED)) {
+        let _ = writeln!(out, "{}", project_heading(gruntas_client::project::UNRESOLVED));
+    }
     for line in &b.attention {
         let _ = writeln!(out, "{}", gruntas_client::board::sanitise(line, 200));
     }
@@ -372,6 +376,15 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         let _ = writeln!(ctx.io.stdout, "{line}");
     }
     Ok(())
+}
+
+/// The fix for the sessions whose remote can't be chosen (projects D4),
+/// said under the board when it shows any.
+fn project_heading(project: &str) -> String {
+    match project {
+        gruntas_client::project::UNRESOLVED => format!("{} — pick a remote: gruntas project remote <name>", gruntas_client::project::UNRESOLVED),
+        p => printable(p),
+    }
 }
 
 /// The keys every session on `machines` is filed under: what a project
@@ -857,8 +870,11 @@ mod tests {
         let sessions = tree[0]["machines"][0]["sessions"].as_array().unwrap();
         let rows: Vec<(&str, &Value)> = sessions.iter().map(|s| (s["id"].as_str().unwrap(), &s["continuedFrom"])).collect();
         assert_eq!(rows, [("c", &json!(["a", "b"])), ("x", &json!([]))]);
-        let mut out = Vec::new();
-        print_session(&mut out, &sessions[0], 2);
-        assert_eq!(String::from_utf8(out).unwrap(), "    a → b → c  working  SERVING  quiet 0s  wiring the handoff\n");
+        // The board (W1 D2): the chain's newest session alone is a row.
+        let m = &machines[0];
+        let sessions: Vec<gruntas_client::board::Session> = m.board.tasks.iter().map(|t| gruntas_client::board::Session::of_task(t, &m.device, &m.name, quiet(m, t, now), now)).collect();
+        let v = gruntas_client::board::sort(&sessions, gruntas_client::board::Scope { project: None, this_machine_only: false }, now);
+        let ids: Vec<&str> = v.groups.iter().flat_map(|g| &g.rows).map(|r| r.session_id.as_str()).collect();
+        assert_eq!(ids, ["c", "x"]);
     }
 }
