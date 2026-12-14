@@ -35,6 +35,11 @@ and Quiet. Signed in, your other machines join them.
   started them, and one waiting on you puts that session in Needs you. Its
   name, arguments, flags and project default stay; `--json` keeps the tree
   and adds a `board` object.
+- **`gruntas status --watch` is the board, live.** It reads the board again
+  every two seconds; ↑↓ move between rows, Enter opens a row's details
+  (its summary, branch, worktree, machine, session, children, and how to
+  attach), Esc closes them, and `q` quits. It needs a terminal of at least
+  80×20.
 - **`gruntas status` works before you sign in.** It reads this machine's
   agents from its own gruntas daemon, with no account, no sync keys and no
   request to the registry, and says how to see your other machines. If the

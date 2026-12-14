@@ -311,6 +311,46 @@ pub(crate) fn board_header(b: &BoardRead) -> String {
     }
 }
 
+/// `gruntas status --watch` (W1 R-BRD-8): the board, live, at a terminal of
+/// at least `watch::MIN_SIZE`; else one line saying so, before anything is
+/// read. `asked` and `here` name the project as `agents` does; each read
+/// gives the registry 1.5 s, and the first is the first frame.
+fn watch(ctx: &Ctx, asked: Option<&String>, here: Option<&String>) -> Result<(), Error> {
+    let size = ratatui::crossterm::terminal::size().unwrap_or((0, 0));
+    if let Some(why) = super::watch::refusal(ctx.format == Format::Human, ctx.io.tty, ctx.io.stdin_tty, size) {
+        return Err(fail("no_terminal", why));
+    }
+    let deadline = Some(std::time::Duration::from_millis(1500));
+    let first = read_board(ctx, None, deadline)?;
+    let named = match asked.or(here) {
+        Some(p) => Some(super::named(ctx.io.env, super::store_lists().as_ref(), p, first.projects())?),
+        None => None,
+    };
+    let only = named.as_ref().map(|k| k.origins.clone());
+    let shown = named.as_ref().map(|k| k.shown());
+    let mut first = Some(first);
+    let read = || -> super::watch::Read {
+        let mut b = match first.take() {
+            Some(b) => b,
+            None => read_board(ctx, None, deadline).map_err(|e| format!("the board can't be read now: {}", e.fix()))?,
+        };
+        b.view.scope.project.clone_from(&shown);
+        b.only(only.as_deref());
+        let mut header = vec![board_header(&b)];
+        if let Some(p) = &shown {
+            header[0] += &format!(" · showing {p}");
+        }
+        header.extend(b.attention.iter().take(2).cloned());
+        let empty = match (&shown, b.signed_in) {
+            (Some(p), _) => format!("No agents on {p} yet."),
+            (None, false) => super::board::EMPTY_HERE.to_string(),
+            (None, true) => super::board::EMPTY_ANYWHERE.to_string(),
+        };
+        Ok((header, b.view, empty))
+    };
+    super::watch::run(read).map_err(|e| fail("terminal_failed", format!("the live board stopped: {e}")))
+}
+
 /// `gruntas status [project]` (W1 R-BRD-1): the board.
 pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let asked = match args {
@@ -324,6 +364,10 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         None if !ctx.f.all => std::env::current_dir().ok().and_then(|d| super::default_in(&d)),
         _ => None,
     };
+    // The live board refuses or runs before anything is printed.
+    if ctx.f.watch {
+        return watch(ctx, asked.as_ref(), here.as_ref());
+    }
     // The machines that joined, until seen here (R-ONB-32): shown first, so
     // a status that cannot read the store still shows them.
     let home = gruntas_api::home::dir(ctx.io.env).ok();
