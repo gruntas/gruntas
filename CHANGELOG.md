@@ -19,6 +19,13 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.24] - 2026-12-14
+
+**A Mac says it sleeps before it does, and delegated work yields to you.**
+A Mac about to sleep now tells your other machines first, as Linux already
+did. A task another machine handed yours runs its agent at the lowest
+priority while you're at the keyboard.
+
 ### Added
 
 - **A Mac says it is going to sleep before it does.** Like a Linux
