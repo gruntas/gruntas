@@ -624,7 +624,7 @@ impl Engine for CodexEngine {
                 if let (Some(home), Some(own)) = (&self.backend().config_dir, &self.backend().shared_home) {
                     let _ = share(home, own);
                 }
-                let p = Proc::spawn(self.backend(), &ctx.cwd, (bypass, ctx.foreign), fence, &ask, &self.instance.name).await?;
+                let p = Proc::spawn(self.backend(), &ctx.cwd, (bypass, ctx.foreign, crate::keyboard::yields(ctx.delegated)), fence, &ask, &self.instance.name).await?;
                 self.pid.store(p.child.id().unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
                 *slot = Some(p);
             }
@@ -1162,7 +1162,7 @@ fn text_input(input: &[Steer], session_dir: &Path) -> Value {
 }
 
 impl Proc {
-    async fn spawn(b: &Backend, cwd: &Path, (bypass, foreign): (bool, bool), fence: Option<Fence>, ask: &Answers, instance: &str) -> Result<Proc, EngineError> {
+    async fn spawn(b: &Backend, cwd: &Path, (bypass, foreign, lowest): (bool, bool, bool), fence: Option<Fence>, ask: &Answers, instance: &str) -> Result<Proc, EngineError> {
         let mut cmd = tokio::process::Command::new(b.path.as_deref().unwrap_or(Path::new(&b.binary)));
         // Unix only: how Codex runs a hook's command on Windows is not
         // known here, so it is not guessed at.
@@ -1191,6 +1191,10 @@ impl Proc {
         // into an interrupt, not a signal that kills Codex mid-write.
         #[cfg(unix)]
         cmd.process_group(0);
+        // A delegated task's yields to a person at the keyboard (FL14).
+        if lowest {
+            crate::keyboard::lowest(cmd.as_std_mut());
+        }
         let mut child = cmd.spawn().map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 EngineError::new("backend_not_found", format!("{} was not found — install Codex (https://developers.openai.com/codex), or name the binary with `gruntas connect openai --method subscription --binary <path>`", b.binary))

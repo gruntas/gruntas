@@ -680,7 +680,8 @@ impl Host {
                 // What a new session's start record says of how it started: the
                 // sender's word for attendance, and the sending session, if an
                 // agent, as the session that started it.
-                let begin = Begin { attendance, started_by: origin.and_then(|o| o.session_id.filter(|_| o.kind == crate::protocol::OriginKind::Agent)), fenced };
+                let delegated = origin.as_ref().is_some_and(|o| o.role == Some(crate::protocol::OriginRole::Delegated));
+                let begin = Begin { attendance, started_by: origin.and_then(|o| o.session_id.filter(|_| o.kind == crate::protocol::OriginKind::Agent)), fenced, delegated };
                 shared.prompt(session_id.as_deref(), (text, images), model, permission_mode, toolset.as_deref(), effort, rollover, budget.unwrap_or_default(), &begin, out).await.map(Some)
             }
             // A subagent's session is a running turn like any other, so it
@@ -763,6 +764,10 @@ struct Begin {
     started_by: Option<String>,
     /// Kept out of the gruntas home (Launcher D3).
     fenced: bool,
+    /// A task another machine handed this one (`OriginRole::Delegated`):
+    /// its backend yields to a person at the keyboard (FL14). Read for any
+    /// prompt, not only a new session's.
+    delegated: bool,
 }
 
 /// One turn, settled: the log it appends to, what the branch so far says,
@@ -790,6 +795,8 @@ struct TurnPlan {
     fence: Option<crate::launch::Fence>,
     /// A teammate's session (`TurnContext::foreign`).
     foreign: bool,
+    /// A task another machine handed this one (`TurnContext::delegated`).
+    delegated: bool,
     backend_session: Option<String>,
     budget: Budget,
     evidence: Option<Evidence>,
@@ -1480,6 +1487,7 @@ impl Shared {
             env: self.cfg.session.env.clone(),
             fence,
             foreign: teammates,
+            delegated: begin.delegated,
             backend_session,
             budget,
             evidence,
@@ -1586,6 +1594,7 @@ impl Shared {
             env: plan.env.clone(),
             fence: plan.fence.clone(),
             foreign: plan.foreign,
+            delegated: plan.delegated,
             session_dir,
             permission_mode: plan.permission_mode,
             effort: plan.effort,

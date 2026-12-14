@@ -1319,7 +1319,11 @@ async fn follow(c: &Config, a: &Announcer, task: &RunTask, child: &Child, ran: &
     }
     let (tx, mut rx) = tokio::sync::mpsc::channel(256);
     let budget = (!task.budget.is_empty()).then_some(task.budget);
-    let prompt = Command::Prompt { session_id: child.session.clone(), text: child.prompt.clone(), images: Vec::new(), model: Some(child.model.clone()), permission_mode: child.mode, toolset: None, effort: None, rollover: None, budget, attendance: Some(Attendance::Unattended), fenced: false, origin: sent_by(task.sending_session.as_deref()) };
+    // Marked delegated, so its backend yields to a person at this machine's
+    // keyboard (FL14).
+    let origin = sent_by(task.sending_session.as_deref()).unwrap_or_else(|| Box::new(crate::protocol::Origin { role: None, kind: crate::protocol::OriginKind::Agent, session_id: None, device: None, attendance: None, via: None }));
+    let origin = Some(Box::new(crate::protocol::Origin { role: Some(crate::protocol::OriginRole::Delegated), ..*origin }));
+    let prompt = Command::Prompt { session_id: child.session.clone(), text: child.prompt.clone(), images: Vec::new(), model: Some(child.model.clone()), permission_mode: child.mode, toolset: None, effort: None, rollover: None, budget, attendance: Some(Attendance::Unattended), fenced: false, origin };
     ran.store(true, std::sync::atomic::Ordering::SeqCst);
     let run = d.execute(prompt, tx);
     tokio::pin!(run);

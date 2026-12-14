@@ -219,6 +219,10 @@ pub struct Launch {
     /// (`excludedCommands`), which run outside the sandbox, apply; and no
     /// credential is inherited from the environment.
     pub foreign: bool,
+    /// Started at the lowest priority, a delegated task's with a person at
+    /// the keyboard (FL14, `keyboard::yields`). Not a reason to start a new
+    /// process.
+    pub lowest: bool,
 }
 
 /// The `--mcp-config` that injects gruntas's tools: one in-process (`sdk`)
@@ -648,6 +652,7 @@ impl Engine for ClaudeEngine {
                 mcp: ctx.compat.mcp.servers().iter().map(|s| s.name.clone()).collect(),
                 fence: ctx.fence.clone(),
                 foreign: ctx.foreign,
+                lowest: crate::keyboard::yields(ctx.delegated),
             };
             let ask = Answers {
                 session_id: ctx.session_id.clone(),
@@ -1277,6 +1282,9 @@ impl Proc {
         // into an interrupt, not a signal that kills Claude Code mid-write.
         #[cfg(unix)]
         cmd.process_group(0);
+        if launch.lowest {
+            crate::keyboard::lowest(cmd.as_std_mut());
+        }
         let mut child = cmd.spawn().map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 EngineError::new("backend_not_found", format!("{} was not found — install Claude Code (https://claude.com/claude-code), or name the binary with `gruntas connect anthropic --method subscription --binary <path>`", b.binary))
@@ -2194,7 +2202,7 @@ mod tests {
 
     #[test]
     fn r_back_1_the_process_is_launched_with_the_stream_json_protocol_and_gruntas_mcp_server() {
-        let l = Launch { model: "haiku".into(), resume: Some("cc-1".into()), effort: Some("high"), plan: false, disallowed: Vec::new(), mcp: Vec::new(), fence: None, foreign: false };
+        let l = Launch { model: "haiku".into(), resume: Some("cc-1".into()), effort: Some("high"), plan: false, disallowed: Vec::new(), mcp: Vec::new(), fence: None, foreign: false, lowest: false };
         let a = args(&l, &["--add-dir".into(), "/x".into()]);
         let s = a.join(" ");
         assert!(s.starts_with("-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --replay-user-messages --permission-prompt-tool stdio --mcp-config "), "{s}");
