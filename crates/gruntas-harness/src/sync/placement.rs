@@ -1188,6 +1188,10 @@ pub mod lines {
     }
 
     pub fn no_clone(machine: &str, owner: &str, origin: &str, url: &str) -> String {
+        if url.is_empty() {
+            // A repository with no origin (FL22) goes only to your own machines.
+            return format!("{machine} has no clone of this repository, which has no origin {owner} could clone it from");
+        }
         format!("{machine} has no clone of {origin} — {owner} can run: git clone {url}")
     }
 

@@ -1104,6 +1104,12 @@ fn run_task(c: &Config, o: &Options, host: &str, task: RunTask, tell: &dyn Fn(Ho
         // No trusted clone here: one of gruntas's own, the supervisor's
         // trust pinned to it (FL21).
         None => match take_cloned(&o.trusted, dir, host, &task, &bundle, &worktrees) {
+            // A clone that took past the supervisor's wait: it has moved on,
+            // and the clone stays warm for the next task.
+            Ok((_, j)) if now_ms() > task.not_after_ms => {
+                let _ = crate::worktree::discard(&j.applied.worktree);
+                return tell(RunRefusal::BadJob.answer(format!("{host} cloned {} after the time the machine that sent the task gave up waiting, so it was not run", task.origin)));
+            }
             Ok((d, j)) => (d, Some(j)),
             Err(refused) => return tell(refused),
         },
@@ -1252,7 +1258,8 @@ pub fn take_cloned(trusted: &crate::trust::Store, dir: &Path, host: &str, task: 
     if !differs.is_empty() && !super::task_trust::approved(dir, &task.origin, &now) {
         let _ = crate::worktree::discard(&job.applied.worktree);
         let asked = match super::task_trust::ask(dir, host, &task.origin, &differs, &now, jiff::Timestamp::now()) {
-            Ok(id) => format!("decision {id} asks you whether to run it with them here"),
+            Ok((id, true)) => format!("decision {id} asks you whether to run it with them here"),
+            Ok((id, false)) => format!("you said no to running it with them here in decision {id}"),
             Err(e) => format!("the question to you could not be asked: {e}"),
         };
         return Err(RunRefusal::Untrusted.answer(format!("{host} cloned {} for the task, but {} differ from what the machine that sent it trusted, so it was not run; {asked}", task.origin, differs.join(", "))));

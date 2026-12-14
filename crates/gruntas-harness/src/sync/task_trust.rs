@@ -61,9 +61,10 @@ pub fn approved(dir: &Path, origin: &str, print: &Print) -> bool {
 
 /// The person asked whether tasks of `origin` may run on `host` with the
 /// files of `print`, `files` being those that differ from what the
-/// supervisor trusted: the decision's id. The same question asked again is
-/// the decision already asked.
-pub fn ask(dir: &Path, host: &str, origin: &str, files: &[String], print: &Print, now: Timestamp) -> Result<String, String> {
+/// supervisor trusted: the decision's id, and whether it is still open. The
+/// same question asked again is the decision already asked, answered no
+/// once the person said no.
+pub fn ask(dir: &Path, host: &str, origin: &str, files: &[String], print: &Print, now: Timestamp) -> Result<(String, bool), String> {
     let id = gruntas_store::new_id();
     let path = pending_path(dir, &id).ok_or("a decision id that is not one")?;
     let parent = path.parent().expect("in the directory");
@@ -80,14 +81,14 @@ pub fn ask(dir: &Path, host: &str, origin: &str, files: &[String], print: &Print
             s.put(&project, LIST, Claim { title: format!("Trust for delegated tasks on {host}"), reference: None, tasks: Vec::new(), holder: KIND.into(), started_by: None }, now)?;
         }
         let new = NewDecision { key: format!("{KIND}:{}", digest(origin, print)), kind: Some(KIND.into()), question: question.clone(), context: Some(context.clone()), options: vec![YES.into(), NO.into()], ..NewDecision::default() };
-        s.ask(&project, LIST, new, KIND, now, || id.clone()).map(|d| d.id.clone())
+        s.ask(&project, LIST, new, KIND, now, || id.clone()).map(|d| (d.id.clone(), d.state == DecisionState::Open))
     });
     match opened {
-        Ok(Ok(d)) => {
+        Ok(Ok((d, open))) => {
             if d != id {
                 let _ = std::fs::remove_file(&path);
             }
-            Ok(d)
+            Ok((d, open))
         }
         Ok(Err(r)) => {
             let _ = std::fs::remove_file(&path);

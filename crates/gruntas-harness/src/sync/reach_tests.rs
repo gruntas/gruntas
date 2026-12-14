@@ -30,7 +30,7 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git").current_dir(dir).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", "-c", "init.defaultBranch=main", "-c", "protocol.file.allow=always"]).args(args).output().unwrap();
+    let out = gruntas_api::git::command(dir).unwrap().args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", "-c", "init.defaultBranch=main", "-c", "protocol.file.allow=always"]).args(args).output().unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
@@ -152,6 +152,7 @@ fn fl21_a_cloneless_target_clones_once_runs_trusted_and_keeps_its_trust_list() {
     let root = trust::root(&job.applied.cwd);
     assert!(t.trust.trusts(&root), "the worktree is trusted for the task");
     assert!(!t.trust.directories().contains(&root), "never announced or offered");
+    assert_eq!(t.trust.recorded_mcp(&root), Some(None), "its MCP servers held to those granted (none), as a listed repository's are");
     assert_eq!(std::fs::read(&t.list).unwrap(), before, "the trust list is unchanged");
     assert!(t.decisions().is_empty(), "nobody was asked");
     assert_eq!(std::fs::read_to_string(job.applied.cwd.join("src/lib.rs")).unwrap(), "fn a() {}\n");
@@ -369,7 +370,7 @@ fn fl22_a_hostile_relay_can_neither_read_nor_alter_the_history() {
     let altered = fresh("altered.git");
     let e = history::fetch(&offer, &altered, &base, &[]).unwrap_err();
     assert!(e.contains("does not open with the job's key"), "{e}");
-    assert!(git(&altered, &["for-each-ref"]).is_empty() && std::process::Command::new("git").current_dir(&altered).args(["cat-file", "-e", &base]).status().map(|s| !s.success()).unwrap(), "nothing of it landed");
+    assert!(git(&altered, &["for-each-ref"]).is_empty() && gruntas_api::git::command(&altered).unwrap().args(["cat-file", "-e", &base]).status().map(|s| !s.success()).unwrap(), "nothing of it landed");
 
     // Without the key, the supervisor says nothing at all.
     let wrong = HistoryOffer { addresses: serving.offer.addresses.clone(), key: "00".repeat(32) };
