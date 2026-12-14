@@ -1319,10 +1319,7 @@ async fn follow(c: &Config, a: &Announcer, task: &RunTask, child: &Child, ran: &
     }
     let (tx, mut rx) = tokio::sync::mpsc::channel(256);
     let budget = (!task.budget.is_empty()).then_some(task.budget);
-    // Marked delegated, so its backend yields to a person at this machine's
-    // keyboard (FL14).
-    let origin = sent_by(task.sending_session.as_deref()).unwrap_or_else(|| Box::new(crate::protocol::Origin { role: None, kind: crate::protocol::OriginKind::Agent, session_id: None, device: None, attendance: None, via: None }));
-    let origin = Some(Box::new(crate::protocol::Origin { role: Some(crate::protocol::OriginRole::Delegated), ..*origin }));
+    let origin = delegated(sent_by(task.sending_session.as_deref()), child.session.is_some());
     let prompt = Command::Prompt { session_id: child.session.clone(), text: child.prompt.clone(), images: Vec::new(), model: Some(child.model.clone()), permission_mode: child.mode, toolset: None, effort: None, rollover: None, budget, attendance: Some(Attendance::Unattended), fenced: false, origin };
     ran.store(true, std::sync::atomic::Ordering::SeqCst);
     let run = d.execute(prompt, tx);
@@ -1388,6 +1385,21 @@ async fn follow(c: &Config, a: &Announcer, task: &RunTask, child: &Child, ran: &
 /// that started it (its steering parent, D4; not a subagent's parent). An id
 /// that is no session id is dropped, as a command from another device is
 /// not trusted to name what the log then records.
+/// A task's prompt's origin, marked delegated so its backend yields to a
+/// person at this machine's keyboard (FL14): the sending session's, or an
+/// agent's of none for a new session. A prompt to a session made before
+/// it (a teammate's) with no sending session carries none, as before: an
+/// agent's of no session would be judged as steering it (`steer::judge`),
+/// and the host takes a teammate's session as delegated anyway.
+fn delegated(sent: Option<Box<crate::protocol::Origin>>, existing: bool) -> Option<Box<crate::protocol::Origin>> {
+    let o = match sent {
+        Some(o) => *o,
+        None if existing => return None,
+        None => crate::protocol::Origin { role: None, kind: crate::protocol::OriginKind::Agent, session_id: None, device: None, attendance: None, via: None },
+    };
+    Some(Box::new(crate::protocol::Origin { role: Some(crate::protocol::OriginRole::Delegated), ..o }))
+}
+
 fn sent_by(session: Option<&str>) -> Option<Box<crate::protocol::Origin>> {
     session.filter(|s| crate::log::valid_id(s)).map(|s| Box::new(crate::protocol::Origin { role: None, kind: crate::protocol::OriginKind::Agent, session_id: Some(s.to_string()), device: None, attendance: None, via: None }))
 }
@@ -1755,5 +1767,19 @@ mod tests {
     #[test]
     fn r_hand_4_the_moved_line_names_the_session() {
         assert!(format!("{}, working in /w (branch b); hosting it until interrupted", moved_line("s1")).starts_with("gruntas: session s1 moved here"));
+    }
+
+    /// FL14: a task's prompt is marked delegated, keeping how it is judged
+    /// as a steer: the sending session's origin, an agent's of none for a
+    /// new session, and none for a session made before it with no sender.
+    #[test]
+    fn fl14_a_tasks_prompt_is_marked_delegated_and_judged_as_before() {
+        use crate::protocol::{OriginKind, OriginRole};
+        let sender = "01a0ec7b-0000-7000-8000-0000000000d1";
+        let sent = delegated(sent_by(Some(sender)), true).unwrap();
+        assert_eq!((sent.role, sent.kind, sent.session_id.as_deref()), (Some(OriginRole::Delegated), OriginKind::Agent, Some(sender)));
+        let new = delegated(None, false).unwrap();
+        assert_eq!((new.role, new.session_id), (Some(OriginRole::Delegated), None));
+        assert!(delegated(None, true).is_none(), "a teammate's made session, no sender: as before");
     }
 }

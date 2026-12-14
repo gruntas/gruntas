@@ -1487,7 +1487,8 @@ impl Shared {
             env: self.cfg.session.env.clone(),
             fence,
             foreign: teammates,
-            delegated: begin.delegated,
+            // A teammate's session came from another machine too.
+            delegated: begin.delegated || teammates,
             backend_session,
             budget,
             evidence,
