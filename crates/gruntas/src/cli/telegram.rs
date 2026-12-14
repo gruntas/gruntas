@@ -10,6 +10,11 @@
 //!
 //! Around `devices add`'s steps:
 //!
+//! - First, consent to going through Telegram: rings and the chat are
+//!   delivered by Telegram Messenger Inc., outside the EU, with no adequacy
+//!   decision for where it is, so the transfer rests on the person's
+//!   explicit consent (GDPR Article 49(1)(a); gruntas.com/privacy-policy,
+//!   sections 3.5 and 8). A no pairs nothing; unpairing withdraws it.
 //! - Before the code, a Telegram device already on the list is named, with
 //!   when it was paired: a page that asks to pair again without the person
 //!   doing anything may be fake. Its name goes into the pairing, for the
@@ -36,6 +41,14 @@ use std::time::{Duration, Instant};
 /// The shared bot's Mini App link (D2, D3): the release's, never the registry's.
 pub const BOT_LINK: &str = "https://t.me/gruntas_bot?startapp=";
 
+/// What going through Telegram means, said before the person agrees to it
+/// (GDPR Article 49(1)(a): explicit consent, informed of the transfer's
+/// risks). Telegram receives what the bot sends; Gruntas never gives it more.
+pub const CONSENT: &str = "Gruntas in Telegram goes through Telegram. Telegram Messenger Inc. receives what the bot sends you — your rings, and what your machines say in the chat — and keeps it under its own privacy policy, outside the EU, where no EU adequacy decision covers it. What Gruntas keeps: https://gruntas.com/privacy-policy (3.5). Unpair the phone to stop.";
+
+/// The consent question: a no pairs nothing.
+pub const CONSENT_QUESTION: &str = "Send rings and the chat through Telegram on that basis? [y/N]";
+
 /// How long the phone has, after its acknowledgement, to put its approval
 /// key into the pairing: it does so at once.
 const APPROVAL_KEY_WAIT: Duration = Duration::from_secs(30);
@@ -61,6 +74,13 @@ pub(super) fn telegram(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let old: Vec<(String, String)> = before.chain.devices().iter().filter(|d| is_telegram(d)).map(|d| (d.id().to_string(), day(entry_time(&before.entries, d.added)))).collect();
     for d in before.chain.devices().iter().filter(|d| is_telegram(d)) {
         let _ = writeln!(ctx.io.stderr, "'{}' has been paired since {}. A page that asks you to pair again without your doing anything may be fake.", printable(&d.name), day(entry_time(&before.entries, d.added)));
+    }
+
+    // Consent to the transfer, before anything reaches Telegram.
+    let _ = writeln!(ctx.io.stderr, "{CONSENT}");
+    if !matches!(chain::ask_key(ctx, CONSENT_QUESTION, &[]).as_str(), "y" | "yes") {
+        let _ = writeln!(ctx.io.stderr, "Nothing was paired.");
+        return Ok(());
     }
 
     let session = e2e::hex(&e2e::random::<16>());

@@ -141,13 +141,23 @@ mod tg08 {
     }
 
     #[test]
-    fn tg08_telegram_shows_the_qr_and_code_warns_asks_twice_pins_and_offers_the_old_phone_for_removal() {
+    fn tg08_telegram_asks_consent_shows_the_qr_and_code_warns_asks_twice_pins_and_offers_the_old_phone_for_removal() {
         let w = world("pair");
         // Off a terminal, refused, and nothing opened.
         let out = w.gruntas(&["telegram"]).output().unwrap();
         assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("terminal"), "{}", String::from_utf8_lossy(&out.stderr));
 
+        // A no to going through Telegram pairs nothing, and shows no code.
+        let mut no = Pty::spawn(w.gruntas(&["telegram"]), 200, 80);
+        assert!(no.wait_for("Send rings and the chat through Telegram on that basis? [y/N]", WAIT).is_some(), "{:?}", no.text());
+        assert!(no.text().contains("Telegram Messenger Inc.") && no.text().contains("no EU adequacy decision"), "the transfer and its risk said first: {:?}", no.text());
+        no.write(b"\r");
+        assert!(no.wait(WAIT).is_some_and(|s| s.success()), "{:?}", no.text());
+        assert!(no.text().contains("Nothing was paired.") && !no.text().contains("Code: ") && !no.text().contains("startapp="), "{:?}", no.text());
+
         let mut t = Pty::spawn(w.gruntas(&["telegram"]), 200, 80);
+        assert!(t.wait_for("Send rings and the chat through Telegram on that basis? [y/N]", WAIT).is_some(), "{:?}", t.text());
+        t.write(b"y\r");
         assert!(t.wait_for("Code: ", WAIT).is_some(), "{:?}", t.text());
         std::thread::sleep(Duration::from_millis(300));
         let text = t.text();

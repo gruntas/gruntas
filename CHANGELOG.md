@@ -19,6 +19,13 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Changed
+
+- **`gruntas telegram` asks before anything goes through Telegram.** It
+  says first that rings and the chat are delivered by Telegram, outside the
+  EU, under Telegram's own privacy policy, and pairs the phone only on a
+  yes; a no pairs nothing. Unpairing the phone stops it.
+
 ## [2026.12.24] - 2026-12-14
 
 **A Mac says it sleeps before it does, and delegated work yields to you.**
