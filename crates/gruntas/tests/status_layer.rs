@@ -766,16 +766,18 @@ fn sl06_status_shows_the_tree_across_machines() {
 
     let (code, out, err) = run(&p, desk, &["status", "--format", "human"]);
     assert_eq!(code, 0, "{out}{err}");
+    // The board (W1-05): p1 raised to Needs you by its child c1, o1
+    // completed and Ready, s1 canceled and Quiet; desk's own daemon is not
+    // running, said under it.
     let want = "\
-github.com/acme/app
-  laptop  SERVING
-    p1  working  SERVING  quiet 1m  splitting the train
-      c1  input-required  SERVING  quiet 10m  waiting on a permission
-  server  SERVING
-    s1  canceled  NOT_SERVING  quiet 29m  fixing CI
-github.com/acme/site
-  laptop  SERVING
-    o1  completed  SERVING  quiet 1h  shipped
+gruntas · 2 machines · 3 agents
+
+NEEDS YOU 1
+  app           \"github.com/acme/app\"               waiting on a permission           1m    laptop
+READY 1
+  site          \"github.com/acme/site\"              shipped                           1h    laptop
+QUIET 1 this week
+the gruntas daemon is not running here, so this machine's agents can't be read — start it: gruntas server start
 laptop needs updating to show here live
 server needs updating to show here live
 ";
@@ -786,9 +788,18 @@ server needs updating to show here live
     let (code, out, _) = run(&p, desk, &["status", "github.com/acme/site", "--format", "human"]);
     // Machines with only a board (no `state` capability) are said to need
     // updating (central state D22).
-    assert_eq!((code, out.as_str()), (0, "github.com/acme/site\n  laptop  SERVING\n    o1  completed  SERVING  quiet 1h  shipped\nlaptop needs updating to show here live\nserver needs updating to show here live\n"));
+    let site = "\
+gruntas · 2 machines · 1 agent
+
+READY 1
+  site          \"github.com/acme/site\"              shipped                           1h    laptop
+the gruntas daemon is not running here, so this machine's agents can't be read — start it: gruntas server start
+laptop needs updating to show here live
+server needs updating to show here live
+";
+    assert_eq!((code, out.as_str()), (0, site));
     let (_, out, _) = run(&p, desk, &["status", "https://github.com/acme/site.git", "--format", "human"]);
-    assert!(out.starts_with("github.com/acme/site\n"), "a project named as a remote is normalised: {out}");
+    assert_eq!(out, site, "a project named as a remote is normalised");
 
     let (code, out, err) = run(&p, desk, &["status", "--json"]);
     assert_eq!(code, 0, "{err}");
@@ -848,9 +859,11 @@ fn cs03_two_daemons_show_each_others_sessions_from_the_store() {
     let _ = p.homes[a].command(&["host", "stop", "--force"]).output();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
-        let (_, out, err) = run(&p, b, &["status", "--format", "human"]);
-        if out.contains("Last known") {
-            assert!(out.lines().any(|l| l.trim_start().starts_with("a-store-0") && !l.contains(" working ") && l.contains("UNKNOWN")), "{out}");
+        let (_, out, err) = run(&p, b, &["status", "--json"]);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_default();
+        let row = v["data"]["board"]["groups"].as_array().into_iter().flatten().flat_map(|g| g["rows"].as_array().into_iter().flatten()).find(|r| r["sessionId"] == "a-store-0").cloned();
+        if let Some(r) = row.filter(|r| r["machineName"].as_str().is_some_and(|n| n.contains("last known"))) {
+            assert!(r["group"] != "running" && r["group"] != "needs-you", "never working: {r}");
             break;
         }
         assert!(std::time::Instant::now() < deadline, "a's session never showed as last known: {out}{err}");
@@ -906,8 +919,13 @@ fn sl06_ping_answers_for_a_machine_and_a_session_and_not_for_an_unknown_one() {
         assert_eq!(code, 6, "{out}{err}");
         assert!(err.contains("Gone is UNKNOWN: its presence lapsed (last seen ") && err.contains("so it was not pinged"), "{err}");
     }
-    let (_, out, _) = run(&p, b, &["status", "--format", "human"]);
-    assert!(out.contains("  gone  UNKNOWN\n    s1  canceled  NOT_SERVING"), "the tree says so too: {out}");
+    let (_, out, _) = run(&p, b, &["status", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    // Its session, three weeks quiet, is past the board's week (D2); the
+    // tree still lists the machine as UNKNOWN.
+    assert!(!v["data"]["board"]["groups"].as_array().unwrap().iter().flat_map(|g| g["rows"].as_array().unwrap()).any(|r| r["sessionId"] == "s1"), "{v}");
+    let gone = v["data"]["projects"].as_array().unwrap().iter().flat_map(|p| p["machines"].as_array().unwrap()).find(|m| m["name"] == "gone").unwrap();
+    assert_eq!(gone["health"], "UNKNOWN", "the tree says so too: {v}");
     let held: serde_json::Value = serde_json::from_str(&ureq::get(format!("{}/_host_commands", p.api.trim_end_matches("/v1"))).call().unwrap().body_mut().read_to_string().unwrap()).unwrap();
     assert!(!held.to_string().contains(&p.device(c)), "nothing was sent to the lapsed machine: {held}");
 
@@ -1344,23 +1362,16 @@ fn pj05_inside_a_repo_status_and_lists_show_only_that_project_with_the_hint_and_
     let lists = serde_json::json!({"lists": [list("github.com/acme/app", "app-train"), list("github.com/acme/site", "site-train")], "decisions": []});
     std::fs::write(p.homes[desk].dir().join("lists.json"), lists.to_string()).unwrap();
 
-    let app_tree = "\
-github.com/acme/app
-  laptop  SERVING
-    p1  working  SERVING  quiet 1m  splitting the train
-      c1  input-required  SERVING  quiet 10m  waiting on a permission
-  server  SERVING
-    s1  canceled  NOT_SERVING  quiet 29m  fixing CI
-";
-    let site_tree = "\
-github.com/acme/site
-  laptop  SERVING
-    o1  completed  SERVING  quiet 1h  shipped
-";
-    let said = "laptop needs updating to show here live\nserver needs updating to show here live\n";
-    // Inside the repository: its project alone, headed by it and the hint.
+    // The board (W1-05): the app's rows, the site's, and what is said
+    // under them, desk's own daemon not running among it.
+    let app_rows = "NEEDS YOU 1\n  app           \"github.com/acme/app\"               waiting on a permission           1m    laptop\nQUIET 1 this week\n";
+    let site_rows = "READY 1\n  site          \"github.com/acme/site\"              shipped                           1h    laptop\n";
+    let said = "the gruntas daemon is not running here, so this machine's agents can't be read — start it: gruntas server start\nlaptop needs updating to show here live\nserver needs updating to show here live\n";
+    // Inside the repository: its project alone, said on the line after
+    // the header, with how to see every one.
     let (code, out, err) = run_in(&p, desk, &["status", "--format", "human"], &app);
-    assert_eq!((code, out.as_str()), (0, format!("{APP_HEADER}\n{app_tree}{said}").as_str()), "{err}");
+    let want = format!("gruntas · 2 machines · 2 agents\nshowing app (github.com/acme/app) · gruntas status --all for every project\n\n{app_rows}{said}");
+    assert_eq!((code, out.as_str()), (0, want.as_str()), "{err}");
     // In a directory under it too, and its JSON names the project.
     std::fs::create_dir_all(app.join("src")).unwrap();
     let (code, out, err) = run_in(&p, desk, &["status", "--json"], &app.join("src"));
@@ -1368,17 +1379,19 @@ github.com/acme/site
     assert_eq!(code, 0, "{err}");
     assert_eq!(v["data"]["projects"].as_array().unwrap().iter().map(|p| p["project"].as_str().unwrap()).collect::<Vec<_>>(), ["github.com/acme/app"]);
     assert_eq!((v["data"]["defaulted"]["alias"].as_str(), v["data"]["defaulted"]["origin"].as_str(), v["data"]["defaulted"]["hint"].as_str()), (Some("app"), Some("github.com/acme/app"), Some("--all for every project")), "{v}");
-    // --all, and outside any repository: every project, no header.
-    let everything = format!("{app_tree}{site_tree}{said}");
+    assert_eq!(v["data"]["board"]["scope"]["project"], "app (github.com/acme/app)", "{v}");
+    // --all, and outside any repository: every project, no project line.
+    let everything = format!("gruntas · 2 machines · 3 agents\n\nNEEDS YOU 1\n  app           \"github.com/acme/app\"               waiting on a permission           1m    laptop\n{site_rows}QUIET 1 this week\n{said}");
     let (code, out, err) = run_in(&p, desk, &["status", "--all", "--format", "human"], &app);
     assert_eq!((code, out.as_str()), (0, everything.as_str()), "{err}");
     let (code, out, err) = run(&p, desk, &["status", "--format", "human"]);
     assert_eq!((code, out.as_str()), (0, everything.as_str()), "{err}");
     let (_, out, _) = run(&p, desk, &["status", "--json"]);
     assert_eq!(serde_json::from_str::<serde_json::Value>(&out).unwrap()["data"].get("defaulted"), None, "{out}");
-    // Another project named inside the repository is that one's, unheaded.
+    // Another project named inside the repository is that one's, with no
+    // project line.
     let (code, out, err) = run_in(&p, desk, &["status", "site", "--format", "human"], &app);
-    assert_eq!((code, out.as_str()), (0, format!("{site_tree}{said}").as_str()), "{err}");
+    assert_eq!((code, out.as_str()), (0, format!("gruntas · 2 machines · 1 agent\n\n{site_rows}{said}").as_str()), "{err}");
     let (code, _, err) = run_in(&p, desk, &["status", "site", "--all"], &app);
     assert!(code != 0 && err.contains("a project or --all, not both"), "{err}");
 
@@ -1506,4 +1519,148 @@ fn pj05_project_activity_since_1d_prints_that_projects_changes_only_and_gruntas_
     }
     let r = p.homes[B].tool("gruntas_changes", serde_json::json!({ "since": since, "project": "nothing-like-it" }));
     assert!(refused(&r).1.contains("No project \"nothing-like-it\""), "{r}");
+}
+
+// ---- W1-04, W1-05: the board, read from this machine's daemon ----
+
+/// A stand-in registry that only counts the connections made to it: what
+/// a read before sign-in must leave at zero.
+struct Counter {
+    url: String,
+    seen: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Counter {
+    fn start() -> Counter {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", l.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = seen.clone();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                drop(c);
+            }
+        });
+        Counter { url, seen }
+    }
+
+    fn seen(&self) -> usize {
+        self.seen.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl Person {
+    /// Machine `name` with no sync keys and no account: as gruntas is
+    /// before sign-in.
+    fn unsigned(&mut self, name: &str) -> usize {
+        let i = self.machine(name);
+        let h = &mut self.homes[i];
+        let _ = std::fs::remove_dir_all(h.home.join(".gruntas/keys"));
+        for f in std::fs::read_dir(h.home.join(".gruntas")).unwrap().flatten() {
+            if f.file_name() != "config.json" {
+                let _ = if f.path().is_dir() { std::fs::remove_dir_all(f.path()) } else { std::fs::remove_file(f.path()) };
+            }
+        }
+        h.env.retain(|(k, _)| k != "GRUNTAS_TOKEN");
+        h.env.push(("GRUNTAS_DEVICE_NAME".into(), "primevise-arch".into()));
+        i
+    }
+}
+
+/// W1-04 (D4, R-BRD-3), W1-05: before sign-in `gruntas status` reads this
+/// machine's sessions from its daemon, names it by its host name, makes no
+/// request to the registry, and prints the board with the sign-in footer.
+#[test]
+fn w1_04_status_before_sign_in_reads_this_machine_from_its_daemon() {
+    let mut p = Person::new("w104");
+    let here = p.unsigned("here");
+    p.homes[here].serve();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !walk(&p.homes[here].run).iter().any(|f| f.ends_with("host.sock")) {
+        assert!(std::time::Instant::now() < deadline, "the daemon never served: {}", p.homes[here].logs());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    p.homes[here].register("0123abcd-0123-4567-89ab-0123456789ab");
+    let registry = Counter::start();
+    let status = |args: &[&str]| {
+        let o = p.homes[here].command(args).env("GRUNTAS_API_URL", &registry.url).stdin(std::process::Stdio::null()).output().unwrap();
+        (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let v = loop {
+        let (code, out, err) = status(&["status", "--json"]);
+        assert_eq!(code, 0, "{out}{err}");
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        // Its Task, once the daemon has written it (within a second).
+        if v["data"]["board"]["groups"].as_array().unwrap().iter().any(|g| g["group"] == "ready" && g["count"] != 0) {
+            break v;
+        }
+        assert!(std::time::Instant::now() < deadline, "the registered session never showed: {v}\n{}", p.homes[here].logs());
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    let board = &v["data"]["board"];
+    assert_eq!(board["scope"]["thisMachineOnly"], true, "{v}");
+    let row = board["groups"].as_array().unwrap().iter().flat_map(|g| g["rows"].as_array().unwrap()).next().unwrap();
+    assert_eq!((row["sessionId"].as_str(), row["thisMachine"].as_bool(), row["steerable"].as_bool(), row["machineName"].as_str()), (Some("0123abcd-0123-4567-89ab-0123456789ab"), Some(true), Some(true), Some("primevise-arch")), "{v}");
+    // Registered and not yet prompted: it waits at its prompt.
+    assert_eq!(row["group"], "ready", "{v}");
+    let (code, out, err) = status(&["status", "--format", "human"]);
+    assert_eq!(code, 0, "{err}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[0], "gruntas · primevise-arch · this machine only", "{out}");
+    assert_eq!(lines[2], "READY 1", "{out}");
+    assert!(lines[3].contains("turn ended") && lines[3].ends_with("primevise-arch"), "{out}");
+    assert_eq!(lines.last(), Some(&"See your other machines here: gruntas login"), "{out}");
+    // The board's JSON has the schema checked in (R-BRD-7).
+    let _: gruntas_client::board::View = serde_json::from_value(board.clone()).unwrap();
+    assert_eq!(registry.seen(), 0, "no request to the registry before sign-in");
+}
+
+/// W1-04: a daemon that is not running gives an empty board and one line
+/// naming `gruntas server start`, not an error.
+#[test]
+fn w1_04_no_daemon_is_an_empty_board_and_a_line_not_an_error() {
+    let mut p = Person::new("w104b");
+    let here = p.unsigned("here");
+    let registry = Counter::start();
+    let o = p.homes[here].command(&["status", "--format", "human"]).env("GRUNTAS_API_URL", &registry.url).stdin(std::process::Stdio::null()).output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert_eq!(o.status.code(), Some(0), "{out}{}", String::from_utf8_lossy(&o.stderr));
+    let want = "\
+gruntas · primevise-arch · this machine only
+
+No agents on this machine yet. Start Claude Code or Codex and they appear here.
+the gruntas daemon is not running here, so this machine's agents can't be read — start it: gruntas server start
+
+See your other machines here: gruntas login
+";
+    assert_eq!(out, want);
+    assert_eq!(registry.seen(), 0);
+}
+
+/// W1-04 (D4): signed in, this machine's sessions come from its daemon and
+/// the others' from the store, merged; this machine's stored copy is the
+/// daemon's to replace.
+#[test]
+fn w1_04_signed_in_merges_this_machine_from_its_daemon_with_the_store() {
+    let mut p = Person::new("w104c");
+    let (desk, laptop) = (p.machine("desk"), p.machine("laptop"));
+    put_board(&p, laptop, two_machines().remove(0), 60);
+    p.homes[desk].serve();
+    p.board_of(laptop, desk, |_| true);
+    p.homes[desk].register("ffffffff-0123-4567-89ab-0123456789ab");
+    p.board_of(laptop, desk, |b| b.sessions.iter().any(|s| s.starts_with("ffffffff")));
+    let (code, out, err) = run(&p, desk, &["status", "--json"]);
+    assert_eq!(code, 0, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let rows: Vec<&serde_json::Value> = v["data"]["board"]["groups"].as_array().unwrap().iter().flat_map(|g| g["rows"].as_array().unwrap()).collect();
+    let mine: Vec<&&serde_json::Value> = rows.iter().filter(|r| r["sessionId"].as_str().is_some_and(|s| s.starts_with("ffffffff"))).collect();
+    assert_eq!(mine.len(), 1, "once, from the daemon: {v}");
+    assert_eq!((mine[0]["thisMachine"].as_bool(), mine[0]["machineId"].as_str()), (Some(true), Some(p.device(desk).as_str())), "{v}");
+    let p1 = rows.iter().find(|r| r["sessionId"] == "p1").unwrap();
+    assert_eq!((p1["thisMachine"].as_bool(), p1["machineName"].as_str(), p1["group"].as_str()), (Some(false), Some("laptop"), Some("needs-you")), "c1 needs the person: {v}");
+    assert_eq!(v["data"]["board"]["scope"]["thisMachineOnly"], false);
+    let (_, out, _) = run(&p, desk, &["status", "--format", "human"]);
+    assert!(out.starts_with("gruntas · 2 machines · "), "{out}");
 }

@@ -243,7 +243,19 @@ pub(crate) fn read_board(ctx: &Ctx, only: Option<&[String]>, deadline: Option<st
     attention.extend(local.attention);
     let registered: Vec<String> = local.sessions.iter().map(|s| s.id.clone()).chain(machines.iter().flat_map(|m| m.board.sessions.iter().cloned())).collect();
     let discovered = discovery(ctx).discover(&registered, now);
-    let remote: Vec<Session> = machines.iter().flat_map(|m| m.board.tasks.iter().map(move |t| Session::of_task(t, &m.device, &m.name, quiet(m, t, now), now))).collect();
+    // A machine whose presence lapsed is "last known", and nothing of it
+    // reads as alive (D7).
+    let remote: Vec<Session> = machines
+        .iter()
+        .flat_map(|m| {
+            let lapsed = last_known(m, now).map(|d| format!("{} · last known {} ago", m.name, span(d))).or_else(|| (m.health != Health::Serving).then(|| format!("{} · last known", m.name)));
+            m.board.tasks.iter().map(move |t| {
+                let mut s = Session::of_task(t, &m.device, lapsed.as_deref().unwrap_or(&m.name), quiet(m, t, now), now);
+                s.live &= lapsed.is_none();
+                s
+            })
+        })
+        .collect();
     let mut sessions = merge(local.sessions, discovered, remote, this_device.as_deref(), &this_name);
     if let Some(origins) = only {
         sessions.retain(|s| origins.contains(&s.project.clone().unwrap_or_else(|| NO_PROJECT.to_string())));
@@ -306,7 +318,7 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     b.view.scope.project = named.as_ref().map(|k| k.shown());
     super::say_notices(ctx);
     let defaulted = named.as_ref().filter(|_| here.is_some());
-    let (tree, n) = tree(&b.machines, named.as_ref().map(|k| &k.origins[..]), jiff::Timestamp::now());
+    let (tree, _) = tree(&b.machines, named.as_ref().map(|k| &k.origins[..]), jiff::Timestamp::now());
     let unopened_json: Vec<Value> = b.unopened.iter().map(|(d, n, e)| json!({"device": d, "name": n, "error": e})).collect();
     // The assistant's line and the cluster nudge are the person's and the
     // machine's, not a project's: shown unless a project was named.
@@ -317,8 +329,7 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         if let Some(k) = defaulted {
             data["defaulted"] = super::default_json(k);
         }
-        let _ = n;
-        let summary = format!("{} agents", b.view.len());
+        let summary = if b.view.len() == 1 { "1 agent".to_string() } else { format!("{} agents", b.view.len()) };
         return super::sessions::emit_data(ctx, data, summary);
     }
     let colour = ctx.colour;

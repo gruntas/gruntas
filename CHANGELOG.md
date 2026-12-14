@@ -19,6 +19,47 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+**`gruntas status` is the board: every agent, sorted by what needs you,
+before you sign in.** Install gruntas, run `gruntas status`, and see the
+agents on this machine in five groups: Needs you, Failed, Ready, Running
+and Quiet. Signed in, your other machines join them.
+
+### Changed
+
+- **`gruntas status` prints the board instead of the tree.** Each agent is
+  one row, titled with your first prompt in it, with why it is in its
+  group (the question it asks, the permission it wants, "turn ended", the
+  failure), how long ago it was last active, and its machine. Needs you,
+  Failed and Ready show every row; Running shows three a project and
+  "+N more"; Quiet only its count. Subagents fold into the session that
+  started them, and one waiting on you puts that session in Needs you. Its
+  name, arguments, flags and project default stay; `--json` keeps the tree
+  and adds a `board` object.
+- **`gruntas status` works before you sign in.** It reads this machine's
+  agents from its own gruntas daemon, with no account, no sync keys and no
+  request to the registry, and says how to see your other machines. If the
+  daemon is not running, it says so and how to start it.
+- **Setup installs the gruntas plugin without asking**, in every Claude
+  Code and Codex config home it finds, one line each, as before.
+  `--no-plugins` still installs none, and now says so.
+- **Setup's end screen shows the board** in place of "Running now": each
+  group's count, and what needs you, failed or is ready, within its 15
+  lines. Before sign-in it shows this machine's agents instead of nothing.
+- **Agent slots count the sessions actually working.** A machine announces
+  its live sessions that are running or waiting on you, of every harness,
+  as slots in use, beside the tasks gruntas started, each once. Sessions
+  that are ready or quiet hold none, so a machine with many parked
+  sessions still takes delegated work, and one busy with interactive work
+  is no longer offered as empty.
+
+### Fixed
+
+- **An agent waiting at its prompt no longer reads as working forever.**
+  The daemon now publishes whether each session's turn has ended, so an
+  idle session reads Ready, and Quiet after a day.
+- **A session whose process gruntas can't watch goes Quiet** after two
+  hours with no hooks or transcript writes, instead of reading Running.
+
 ## [2026.12.25] - 2026-12-14
 
 **Gruntas in Telegram asks before anything goes through Telegram.**
