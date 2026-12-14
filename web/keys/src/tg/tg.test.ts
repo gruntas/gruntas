@@ -139,7 +139,7 @@ test("a join refused for want of consent to going through Telegram says where to
   const message = "Say yes to going through Telegram first: run `gruntas telegram` on one of your machines (gruntas 2026.12.25 or later).";
   const fetcher = (async () => Response.json({ error: { code: "telegram_consent_required", message } }, { status: 409 })) as typeof fetch;
   const relay = new Relay("https://api.gruntas.com", "f".repeat(32), fetcher, async () => {});
-  await assert.rejects(relay.put("join", "joiner_message", new Uint8Array([1])), (e: unknown) => e instanceof RelayError && e.gone && e.message === message);
+  await assert.rejects(relay.put("join", "joiner_message", new Uint8Array([1])), (e: unknown) => e instanceof RelayError && e.gone && e.message === message.slice(0, -1));
   // Any other 409 stays the registry's refusal, by status.
   const other = new Relay("https://api.gruntas.com", "f".repeat(32), (async () => new Response("{}", { status: 409 })) as typeof fetch, async () => {});
   await assert.rejects(other.put("join", "joiner_message", new Uint8Array([1])), (e: unknown) => e instanceof RelayError && e.gone && e.message === "the registry refused the pairing's join (409)");

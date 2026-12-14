@@ -59,8 +59,9 @@ export class Relay {
     if (r.ok) return;
     // No consent to going through Telegram yet: the registry's own words say
     // where to give it (`gruntas telegram` on a machine).
-    const refusal = r.status === 409 ? await r.json().then((b) => b?.error, () => undefined) : undefined;
-    if (refusal?.code === "telegram_consent_required" && typeof refusal.message === "string") throw new RelayError(true, refusal.message);
+    const refusal: { code?: unknown; message?: unknown } | undefined = r.status === 409 ? await r.json().then((b) => b?.error, () => undefined) : undefined;
+    // Without its full stop: the page says it inside a sentence of its own.
+    if (refusal?.code === "telegram_consent_required" && typeof refusal.message === "string") throw new RelayError(true, refusal.message.replace(/\.$/, ""));
     throw new RelayError(r.status === 404 || r.status === 410 || r.status === 409, `the registry refused the pairing's ${step} (${r.status})`);
   }
 

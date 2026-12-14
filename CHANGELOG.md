@@ -34,10 +34,10 @@ breaking changes may affect it without notice.
 - **A phone paired from Telegram before this release receives nothing
   through Telegram until you say yes in `gruntas telegram`.** No rings and
   no chat messages reach it, because you haven't said yes to going through
-  Telegram yet: run `gruntas telegram` on one of your machines, say yes,
-  and pair the phone again. The yes counts from when it is recorded, before
-  the phone pairs, even if you stop there. The registry refuses to pair a
-  Telegram account until you have said it.
+  Telegram yet: run `gruntas telegram` on one of your machines and say
+  yes; it then pairs the phone again, as before. The yes counts from when
+  it is recorded, before the phone pairs, even if you stop there. The
+  registry refuses to pair a Telegram account until you have said it.
 
 ## [2026.12.24] - 2026-12-14
 

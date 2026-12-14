@@ -229,6 +229,7 @@ mod tg08 {
     #[test]
     fn tg08_a_yes_the_registry_does_not_record_pairs_nothing() {
         let w = world("unrecorded");
+        let before = w.listed();
         assert_eq!(w.http("PUT", "/_telegram_consent/outage", Some(json!({ "gone": true }))).0, 204);
         let mut t = Pty::spawn(w.gruntas(&["telegram"]), 200, 80);
         assert!(t.wait_for("Send rings and the chat through Telegram on that basis? [y/N]", WAIT).is_some(), "{:?}", t.text());
@@ -239,7 +240,7 @@ mod tg08 {
         // No QR, no link, no pairing code ("Code: " here is the failure's own).
         assert!(!text.contains('▀') && !text.contains('▄') && !text.contains("startapp=") && text.matches("Code: ").count() == 1 && text.contains("Code: telegram_consent_unrecorded"), "{text}");
         assert_eq!(w.consents(), Vec::<Value>::new());
-        assert!(w.listed().iter().all(|(_, name, _)| name != "Telegram on iPhone 2"));
+        assert_eq!(w.listed(), before, "the list unchanged");
     }
 
     /// The stand-in mirrors the registry's contract: a Telegram account is

@@ -93,7 +93,7 @@ pub(super) fn telegram(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     }
     // The yes, recorded by the registry before the QR: without it the
     // registry binds no Telegram account and delivers nothing to one.
-    record_consent(&me.sign(&keyed_client(ctx, "`gruntas telegram`")?), &me.device.id().to_string())?;
+    record_consent(&me.sign(&keyed_client(ctx, "`gruntas telegram`")?), me.device.id())?;
 
     let session = e2e::hex(&e2e::random::<16>());
     let link = format!("{BOT_LINK}{session}");
@@ -145,20 +145,20 @@ pub(super) fn telegram(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 /// The person's yes recorded by the registry, as `CONSENT_VERSION`, by
 /// `device` (this machine); any failure says why, and that nothing was
 /// paired. The registry's own code goes in the failure's `cause`.
-fn record_consent(client: &gruntas_api::Client, device: &str) -> Result<(), Error> {
+fn record_consent(client: &gruntas_api::Client, device: e2e::DeviceId) -> Result<(), Error> {
     let (why, cause) = match client.telegram_consent(CONSENT_VERSION) {
-        Ok(c) if c.version == CONSENT_VERSION && !c.given_at.is_empty() && c.device == device => return Ok(()),
+        Ok(c) if c.version == CONSENT_VERSION && !c.given_at.is_empty() && e2e::DeviceId::parse(&c.device) == Some(device) => return Ok(()),
         Ok(c) => (format!("the registry's answer doesn't record it as given by this machine in wording '{CONSENT_VERSION}' (it said '{}', by '{}')", printable(&c.version), printable(&c.device)), String::new()),
         // A registry from before consent was recorded.
         Err(e) if e.status == 404 => ("your registry doesn't record it yet".to_string(), e.code()),
         Err(e) => {
             let text = |k: &str| e.body.get(k).and_then(|m| m.as_str()).filter(|m| !m.is_empty()).map(str::to_string);
+            // Not reached, or no answer (status 0): the client's own fix
+            // names other calls, so only the failure is said.
             let why = match (text("message"), text("detail")) {
+                (_, d) if e.status == 0 => format!("the registry couldn't be reached ({})", d.unwrap_or_else(|| e.code())),
                 (Some(m), _) => m,
                 (None, Some(d)) => format!("the registry answered {}: {d}", e.status),
-                // Not reached, or no answer: the client's own fix names
-                // other calls, so only the failure is said.
-                (None, None) if e.status == 0 => format!("the registry couldn't be reached ({})", e.code()),
                 (None, None) => format!("the registry answered {} ({})", e.status, e.code()),
             };
             (why, e.code())

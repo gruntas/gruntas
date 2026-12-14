@@ -521,7 +521,7 @@ pub fn telegram_step(app: &App, req: &mut Req, session: &str, step: &str) -> Res
         // without their consent to going through Telegram, given and not
         // withdrawn.
         let p = by_session(&mut s.sync, session)?;
-        let (person, over) = (p.person.clone(), p.gone(now) || p.state == State::Dead);
+        let (person, over) = (p.person.clone(), p.gone(now) || p.state == State::Done);
         if field == "joiner_message" && !over && !crate::telegram_consent::active(&s.sync, &person) {
             return Err(crate::telegram_consent::required());
         }
