@@ -917,6 +917,54 @@ pub fn open_transport(blob: &[u8], session: &[u8; 16], key: &[u8; KEY]) -> Resul
     cipher(key).decrypt(&XNonce::from(nonce), Payload { msg: &blob[2 + NONCE..], aad: &aad }).map_err(|_| refused())
 }
 
+/// The format byte of a sealed history frame.
+pub const HISTORY_V1: u8 = 1;
+/// A repository's history sent machine to machine over a direct path
+/// (FL22): each frame of the transfer (`seal_history`).
+pub const LABEL_HISTORY_V1: &[u8] = b"gruntas/history/v1";
+/// The most plaintext one history frame carries.
+pub const MAX_HISTORY_FRAME: usize = 1 << 20;
+
+/// Which way a history frame goes: the target's request, or the
+/// supervisor's answer. Bound as associated data, so a frame never opens
+/// going the other way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    Ask,
+    Answer,
+}
+
+/// Frame `at` (0, 1, 2 … each way) of a history transfer (FL22), sealed
+/// under `key`, a fresh random key for the job that reaches the target only
+/// inside the supervisor's sealed and signed `run`, never the registry:
+/// `version | suite | last | nonce | ciphertext + tag`. The label, the
+/// head, the way and `at` bind as associated data: a frame dropped,
+/// repeated, reordered or moved to the other way does not open, and a
+/// transfer cut short never shows its `last` frame.
+pub fn seal_history(key: &[u8; KEY], way: Way, at: u64, last: bool, plaintext: &[u8]) -> Vec<u8> {
+    let head = [HISTORY_V1, SUITE_XCHACHA20_POLY1305, u8::from(last)];
+    let nonce: [u8; NONCE] = random();
+    let aad = [LABEL_HISTORY_V1, &head, &[u8::from(way == Way::Answer)], &at.to_be_bytes()].concat();
+    let sealed = cipher(key).encrypt(&XNonce::from(nonce), Payload { msg: plaintext, aad: &aad }).expect("a frame is far below XChaCha's limit");
+    [&head[..], &nonce, &sealed].concat()
+}
+
+/// A history frame opened, as `seal_history` sealed it for `way` and `at`:
+/// its plaintext, and whether it is the last.
+pub fn open_history(frame: &[u8], key: &[u8; KEY], way: Way, at: u64) -> Result<(Vec<u8>, bool), Error> {
+    let refused = || err("a frame of the history does not open with the job's key: it was changed on the way, or is not this job's");
+    if frame.len() < 3 + NONCE + TAG || frame[0] != HISTORY_V1 || frame[1] != SUITE_XCHACHA20_POLY1305 || frame[2] > 1 {
+        return Err(match frame.first() {
+            Some(&v) if v > HISTORY_V1 => err(format!("the history is sent in format {v}, newer than this gruntas reads — upgrade gruntas")),
+            _ => refused(),
+        });
+    }
+    let nonce: [u8; NONCE] = frame[3..3 + NONCE].try_into().expect("24 bytes");
+    let aad = [LABEL_HISTORY_V1, &frame[..3], &[u8::from(way == Way::Answer)], &at.to_be_bytes()].concat();
+    let plain = cipher(key).decrypt(&XNonce::from(nonce), Payload { msg: &frame[3 + NONCE..], aad: &aad }).map_err(|_| refused())?;
+    Ok((plain, frame[2] == 1))
+}
+
 /// The format byte of a sealed image object.
 pub const IMAGE_V1: u8 = 1;
 /// `version | suite | key epoch (4, big-endian)`, then the nonce.
@@ -1818,6 +1866,30 @@ impl SigningPublic {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FL22: a history frame opens only with its key, at its place, going
+    /// its way, unchanged; its last frame says so, so a transfer cut short
+    /// is seen.
+    #[test]
+    fn fl22_a_history_frame_opens_only_as_it_was_sealed() {
+        let key: [u8; KEY] = random();
+        let frame = seal_history(&key, Way::Answer, 3, false, b"git's pack");
+        assert_eq!(open_history(&frame, &key, Way::Answer, 3).unwrap(), (b"git's pack".to_vec(), false));
+        assert!(!frame.windows(4).any(|w| w == b"pack"), "sealed");
+        assert!(open_history(&frame, &key, Way::Answer, 4).is_err(), "moved");
+        assert!(open_history(&frame, &key, Way::Ask, 3).is_err(), "the other way");
+        assert!(open_history(&frame, &random(), Way::Answer, 3).is_err(), "another key");
+        for at in 0..frame.len() {
+            let mut bent = frame.clone();
+            bent[at] ^= 1;
+            assert!(open_history(&bent, &key, Way::Answer, 3).is_err(), "byte {at} changed");
+        }
+        let last = seal_history(&key, Way::Answer, 4, true, b"");
+        assert_eq!(open_history(&last, &key, Way::Answer, 4).unwrap(), (Vec::new(), true));
+        let mut newer = last.clone();
+        newer[0] = HISTORY_V1 + 1;
+        assert!(open_history(&newer, &key, Way::Answer, 4).unwrap_err().0.contains("upgrade gruntas"));
+    }
 
     /// R-IMG-9, R-IMG-11: an image object opens only as its own image in its
     /// own session, under any later ring, and its name is the same under

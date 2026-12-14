@@ -585,6 +585,33 @@ pub struct RunTask {
     /// admits the task nor answers `started`, so a task never runs on two
     /// machines because one was slow to answer.
     pub not_after_ms: i64,
+    /// The URL a machine with no clone clones the repository from (FL21):
+    /// the supervisor's origin, with any user or password left out, so the
+    /// target's own git credentials are the ones used. None for a
+    /// repository with no origin, and from a supervisor older than it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clone_url: Option<String>,
+    /// Where the target reads the history the job's base stands on when
+    /// it cannot get it from the origin (FL22): the supervisor's direct
+    /// addresses and the key the transfer is sealed with. None when no
+    /// direct path is offered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<HistoryOffer>,
+}
+
+/// A supervisor's offer of a repository's history over a direct path
+/// between the two machines (FL22), never through the registry: the
+/// target dials one of `addresses` (`host:port`, a tailnet or LAN address)
+/// and says which commits it has; the supervisor answers with a git bundle
+/// of the rest. Both ways are sealed under `key` (`e2e::seal_history`),
+/// fresh for the job, which reaches the target only inside this sealed and
+/// signed command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryOffer {
+    pub addresses: Vec<String>,
+    /// 64 hex digits.
+    pub key: String,
 }
 
 /// What an `exec` carries (FL25). The command line rides in the job, as a
@@ -667,10 +694,13 @@ pub enum RunRefusal {
     /// The job did not open, or did not apply here, or the `run` came past
     /// its `notAfterMs`.
     BadJob,
+    /// A clone gruntas made for the task holds code-running files that are
+    /// not those the supervisor trusted (FL21): the person is asked.
+    Untrusted,
 }
 
 impl RunRefusal {
-    pub const ALL: [RunRefusal; 7] = [RunRefusal::NoClone, RunRefusal::NoModel, RunRefusal::NoSlot, RunRefusal::NotAccepting, RunRefusal::OnBattery, RunRefusal::MachineLimit, RunRefusal::BadJob];
+    pub const ALL: [RunRefusal; 8] = [RunRefusal::NoClone, RunRefusal::NoModel, RunRefusal::NoSlot, RunRefusal::NotAccepting, RunRefusal::OnBattery, RunRefusal::MachineLimit, RunRefusal::BadJob, RunRefusal::Untrusted];
 
     pub fn code(self) -> &'static str {
         match self {
@@ -681,6 +711,7 @@ impl RunRefusal {
             RunRefusal::OnBattery => "on_battery",
             RunRefusal::MachineLimit => "machine_limit",
             RunRefusal::BadJob => "bad_job",
+            RunRefusal::Untrusted => "untrusted",
         }
     }
 

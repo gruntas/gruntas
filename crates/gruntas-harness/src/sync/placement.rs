@@ -619,6 +619,17 @@ fn without_credentials(url: &str) -> String {
     }
 }
 
+/// What a `run` tells a machine with no clone (FL21, FL22): the origin's
+/// URL without its credentials, and the history offered over a direct
+/// path; neither to a teammate's machine (not `own`), to which trust does
+/// not travel.
+fn reach(own: bool, clone_url: &str, serving: Option<&super::history::Serving>) -> (Option<String>, Option<gruntas_client::host_command::HistoryOffer>) {
+    if !own {
+        return (None, None);
+    }
+    ((!clone_url.is_empty()).then(|| without_credentials(clone_url)), serving.map(|h| h.offer.clone()))
+}
+
 /// The model's instance on the machine, when it announces one of that name.
 fn instance<'a>(c: &'a Candidate, ask: &Ask<'_>) -> Option<&'a AnnouncedInstance> {
     c.announcement.instances.iter().find(|i| i.name == ask.model.instance)
@@ -651,7 +662,14 @@ pub fn ruled_out(c: &Candidate, ask: &Ask<'_>) -> Option<String> {
             // A reason from a newer gruntas: no fix this one can name.
             Some(NotAccepting::Other) => return Some(format!("{name} does not take work from your other machines now")),
         }
-        if !a.repositories.iter().any(|r| r.origin == ask.origin) {
+        // One that clones on demand takes a task all the same (FL21): it
+        // ranks after the machines with a warm clone. A command (FL25) runs
+        // only in a clone the person trusted there.
+        let reaches = if is_exec(ask) { a.repositories.iter().any(|r| r.origin == ask.origin) } else { a.has_clone(ask.origin) || a.clones_on_demand };
+        if !reaches {
+            if ask.clone_url.is_empty() {
+                return Some(format!("{name} has no copy of this repository, and its gruntas cannot receive one: update gruntas there"));
+            }
             return Some(format!("{name} has no clone of {}: on {name}, run: git clone {}", ask.origin, without_credentials(ask.clone_url)));
         }
         let taken = cap.agent_slots.in_use.saturating_add(c.placed_recently);
@@ -705,15 +723,22 @@ fn pressured(c: &Candidate) -> bool {
     c.announcement.capacity.and_then(|c| c.memory_pressure).is_some_and(|p| p >= crate::builds::MAX_PRESSURE)
 }
 
-/// A machine's rank: under memory pressure and near its usage limit, then
-/// free agent slots, a person at it (FL14), free build slots, load per core
-/// and free memory.
-type Rank = ((bool, bool), std::cmp::Reverse<u32>, bool, std::cmp::Reverse<u32>, f64, std::cmp::Reverse<u64>);
+/// Whether `c` would clone the repository for the task (FL21): another
+/// machine with no clone of it, which clones on demand.
+pub fn cold(c: &Candidate, ask: &Ask<'_>) -> bool {
+    !c.here && !c.announcement.has_clone(ask.origin)
+}
+
+/// A machine's rank: one that would clone the repository after every one
+/// with a warm clone (FL21), then under memory pressure and near its usage
+/// limit, then free agent slots, a person at it (FL14), free build slots,
+/// load per core and free memory.
+type Rank = ((bool, bool, bool), std::cmp::Reverse<u32>, bool, std::cmp::Reverse<u32>, f64, std::cmp::Reverse<u64>);
 
 /// How a machine ranks among the others (D5, D6): lower sorts first.
 fn rank(c: &Candidate, ask: &Ask<'_>) -> Rank {
     let cap = weighed(c, ask).unwrap_or_default();
-    let near = (pressured(c), near_limit(c, ask));
+    let near = (cold(c, ask), pressured(c), near_limit(c, ask));
     let agents = cap.agent_slots.total.saturating_sub(cap.agent_slots.in_use).saturating_sub(c.placed_recently);
     let builds = cap.build_slots.total.saturating_sub(cap.build_slots.in_use);
     // Bookable memory where it is announced (FL17), else free memory.
@@ -802,7 +827,7 @@ fn choose_in(candidates: &[Candidate], base: &[usize], ask: &Ask<'_>) -> Result<
             if let (Some(h), None) = (here, &why) {
                 let mine = headroom(&candidates[h]);
                 match order.first().map(|&i| (&candidates[i], headroom(&candidates[i]))) {
-                    Some((best, theirs)) if !near_limit(best, ask) && !pressured(best) && roomier(theirs, mine) => {
+                    Some((best, theirs)) if !near_limit(best, ask) && !pressured(best) && !cold(best, ask) && roomier(theirs, mine) => {
                         why = Some(format!("it has more room (headroom {theirs:.2}, here {mine:.2})"));
                     }
                     _ => return Ok(Choice { picks: vec![Pick::Here], why: "this machine has room".into() }),
@@ -1453,7 +1478,15 @@ pub trait Fleet: Send + Sync {
     fn open_store(&self, given: Option<&JobStore>) -> Result<JobStore, String>;
     /// Lets go of a session `open_store` made.
     fn close_store(&self, store: &JobStore);
-    fn pack_job(&self, cwd: &std::path::Path, session: &str, prompt: &str) -> Result<super::handoff::Bundle, String>;
+    /// The job packed from `cwd` (`handoff::pack_job_for`), with the print
+    /// of what this machine trusts there (FL21); `direct`: its history can
+    /// go over a direct path (FL22).
+    fn pack_job(&self, cwd: &std::path::Path, session: &str, prompt: &str, direct: bool) -> Result<super::handoff::Bundle, String>;
+    /// Listens on this machine's direct addresses for a target that reads
+    /// the history of `cwd`'s repository (FL22); none without a direct path.
+    fn serve_history(&self, _cwd: &std::path::Path) -> Option<super::history::Serving> {
+        None
+    }
     /// Seals the job, stores it under `store`, and says where.
     fn put_job(&self, store: &JobStore, job: &super::handoff::Bundle) -> Result<JobRef, String>;
     fn spend_job(&self, job: &JobRef);
@@ -1946,6 +1979,9 @@ impl Placer {
         // and where it is stored while no child has taken it.
         let mut packed: Option<super::handoff::Bundle> = spec.job.clone();
         let mut job: Option<JobRef> = None;
+        // The history offered over a direct path while no child has taken
+        // the job (FL22).
+        let mut serving: Option<super::history::Serving> = None;
         // The machine a child of it was lost on, and how (FL11): left out
         // from then on, its task run again once.
         let mut lost: Option<(String, &'static str)> = None;
@@ -2027,6 +2063,9 @@ impl Placer {
                 let to = &all[i].announcement;
                 let booked = booking.take().unwrap_or_else(|| self.placed_on(&to.device));
                 if job.is_none() {
+                    // The history the target may need, offered over a
+                    // direct path while the task is placed (FL22).
+                    serving = serving.or_else(|| f.serve_history(&spec.cwd));
                     let store = f.open_store(spec.store.as_ref()).map_err(failed)?;
                     release = Some(Release(f, own.then(|| store.clone())));
                     if task.is_cancelled() {
@@ -2036,8 +2075,9 @@ impl Placer {
                     // under this store's session: the same state (FL11).
                     let bundle = match packed.take() {
                         Some(b) => super::handoff::Bundle { session: store.session.clone(), ..b },
-                        None => f.pack_job(&spec.cwd, &store.session, &spec.prompt).map_err(|e| if e == super::handoff::JOB_TOO_BIG { Failure::TooBig } else { failed(e) })?,
+                        None => f.pack_job(&spec.cwd, &store.session, &spec.prompt, serving.is_some()).map_err(|e| if e == super::handoff::JOB_TOO_BIG { Failure::TooBig } else { failed(e) })?,
                     };
+                    serving.iter().for_each(|h| h.set_base(&bundle.base));
                     let put = f.put_job(&store, &bundle).map_err(failed)?;
                     packed = Some(bundle);
                     job = Some(put);
@@ -2048,7 +2088,8 @@ impl Placer {
                 let (Some(bundle), Some(jobref)) = (&packed, job.clone()) else { unreachable!("packed above") };
                 let name = to.name.clone();
                 let not_after_ms = now_ms() + t.answer_wait.as_millis() as i64;
-                let run = RunTask { origin: origin.clone(), model: model.clone(), job: jobref.clone(), budget: spec.budget, requested_by: f.device(), sending_session: spec.sending_session.clone(), permission_mode: spec.permission_mode, not_after_ms };
+                let (clone_url, history) = reach(all[i].teammate.is_none(), &clone_url, serving.as_ref());
+                let run = RunTask { origin: origin.clone(), model: model.clone(), job: jobref.clone(), budget: spec.budget, requested_by: f.device(), sending_session: spec.sending_session.clone(), permission_mode: spec.permission_mode, not_after_ms, clone_url, history };
                 let sent = send(f, &spec, &all[i], &run, t.answer_wait + t.answer_grace);
                 let mut turned = |code: &str, message: String, booked_stays: bool| {
                     if !booked_stays {
@@ -2071,6 +2112,7 @@ impl Placer {
                     Ok(Some(HostAnswer::Started { session_id })) if crate::log::valid_id(&session_id) => {
                         f.spend_job(&jobref);
                         job = None;
+                        serving = None;
                         drop(release.take());
                         if let Some((prev, _, m)) = refused.last() {
                             why = format!("{prev} would not take it ({m})");
@@ -3057,11 +3099,11 @@ mod tests {
         fn close_store(&self, _: &JobStore) {
             self.0.closed.fetch_add(1, Ordering::SeqCst);
         }
-        fn pack_job(&self, _: &std::path::Path, session: &str, prompt: &str) -> Result<super::super::handoff::Bundle, String> {
+        fn pack_job(&self, _: &std::path::Path, session: &str, prompt: &str, _: bool) -> Result<super::super::handoff::Bundle, String> {
             if self.0.too_big {
                 return Err(super::super::handoff::JOB_TOO_BIG.into());
             }
-            Ok(super::super::handoff::Bundle { v: 1, session: session.into(), base: "abc".into(), subdir: String::new(), diff: Vec::new(), untracked: Vec::new(), transcript: None, commits: Vec::new(), prompt: prompt.into() })
+            Ok(super::super::handoff::Bundle { v: 1, session: session.into(), base: "abc".into(), subdir: String::new(), diff: Vec::new(), untracked: Vec::new(), transcript: None, commits: Vec::new(), prompt: prompt.into(), trust: None })
         }
         fn put_job(&self, store: &JobStore, _: &super::super::handoff::Bundle) -> Result<JobRef, String> {
             Ok(JobRef { session: store.session.clone(), transport: "slug".into(), key: "k".repeat(64) })
@@ -3116,7 +3158,7 @@ mod tests {
             self.0.wake_error.lock().unwrap().clone().map_or_else(|| Ok("mac-mini".to_string()), Err)
         }
         fn read_result(&self, child: &str, _: &str, _: &str) -> Result<super::super::handoff::Bundle, String> {
-            Ok(super::super::handoff::Bundle { v: 1, session: child.into(), base: "snap".into(), subdir: String::new(), diff: Vec::new(), untracked: self.0.artifacts.clone(), transcript: None, commits: Vec::new(), prompt: String::new() })
+            Ok(super::super::handoff::Bundle { v: 1, session: child.into(), base: "snap".into(), subdir: String::new(), diff: Vec::new(), untracked: self.0.artifacts.clone(), transcript: None, commits: Vec::new(), prompt: String::new(), trust: None })
         }
         fn land(&self, _: &super::super::handoff::Bundle, result: &super::super::handoff::Bundle, to: &std::path::Path) -> Result<(crate::worktree::Worktree, crate::worktree::apply::Applied), String> {
             self.0.landed.lock().unwrap().push(format!("{} -> {}", result.session, to.display()));
@@ -3526,6 +3568,65 @@ mod tests {
         assert_eq!(f.sent.lock().unwrap().len(), 1);
 
         assert_eq!(p.wait(&Handle { id: "nope".into(), cwd: "/".into() }, Duration::ZERO), Err(Failure::Unknown("nope".into())));
+    }
+
+    /// FL21: a machine with no clone that clones on demand can take a task,
+    /// after every machine with a warm clone (a trusted repository, or one
+    /// gruntas cloned before), and never in place of this machine with room.
+    /// One that does not clone on demand still needs `git clone`.
+    #[test]
+    fn fl21_a_machine_that_clones_on_demand_ranks_after_a_warm_clone() {
+        let model = anthropic();
+        let a = ask(&model, None);
+        let mut far = machine("far", false);
+        far.announcement.repositories.clear();
+        assert!(ruled_out(&far, &a).unwrap().contains("run: git clone https://github.com/acme/app.git"), "an older machine still needs a clone");
+        far.announcement.clones_on_demand = true;
+        assert_eq!(ruled_out(&far, &a), None, "it clones the repository itself");
+        assert!(cold(&far, &a) && !cold(&machine("warm", false), &a));
+        let mut busy = machine("here", true);
+        cap(&mut busy).build_slots.in_use = 4;
+        let mut warm = machine("warm", false);
+        cap(&mut warm).agent_slots.in_use = 6;
+        let c = choose(&[busy.clone(), far.clone(), warm.clone()], &a).unwrap();
+        assert_eq!(c.picks[..2], [Pick::There(2), Pick::There(1)], "the warm clone first, though the cold machine has more room");
+        let mut was = far.clone();
+        was.announcement.cloned = vec![ORIGIN.into()];
+        assert!(!cold(&was, &a), "a clone gruntas made is warm");
+        let c = choose(&[busy, was, warm], &a).unwrap();
+        assert_eq!(c.picks[0], Pick::There(1));
+        let mut here = machine("here", true);
+        cap(&mut here).agent_slots.in_use = 6;
+        assert_eq!(choose(&[here, far.clone()], &a).unwrap().picks, [Pick::Here], "a roomier machine that must clone does not take it from here");
+        // A command (FL25) runs only in a clone the person trusted there.
+        let none = no_model();
+        let e = ask(&none, None);
+        assert!(ruled_out(&far, &e).unwrap().contains("run: git clone"), "a command is not cloned for");
+        far.announcement.cloned = vec![ORIGIN.into()];
+        assert!(ruled_out(&far, &e).is_some(), "nor run in a clone gruntas made");
+    }
+
+    /// FL21: a machine that would not run the task as it cloned it (its
+    /// files differ from what was trusted, or the clone failed) refuses,
+    /// and the task goes to the next pick. The `run` names the origin's URL
+    /// without its credentials, for a machine with no clone to clone it.
+    #[test]
+    fn fl21_a_cloning_machine_that_refuses_passes_the_task_on() {
+        let mut f = Arc::try_unwrap(fleet(true, &["b", "c"], &[("b", vec![refused("untrusted")]), ("c", vec![started()])])).ok().unwrap();
+        for o in &mut f.others {
+            o.announcement.repositories.clear();
+            o.announcement.clones_on_demand = true;
+        }
+        let f = Arc::new(f);
+        *f.events.lock().unwrap() = completed_child();
+        let p = placer(&f);
+        let h = p.start(spec(), Here::Caller);
+        let Ok(Progress::Running { machine, why, .. }) = p.placed(&h, Duration::from_secs(5)) else { panic!("not placed") };
+        assert_eq!(machine, "c");
+        assert!(why.contains("b would not take it (untrusted said so)"), "{why}");
+        let sent = f.sent.lock().unwrap();
+        assert_eq!(sent.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(), ["b", "c"]);
+        assert!(sent.iter().all(|(_, t)| t.clone_url.as_deref() == Some("https://github.com/acme/app.git") && t.history.is_none()), "no direct path in the fake: no offer");
     }
 
     /// `Here::Worktree` with nowhere to run a child says so.

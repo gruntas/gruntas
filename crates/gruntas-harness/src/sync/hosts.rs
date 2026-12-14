@@ -118,7 +118,7 @@ pub const ON_BATTERY: &str = "on battery — it takes work again on mains power"
 /// ready, else the fix, in the order a person meets them: `gruntas machines
 /// accept on` when it is not accepting (`ON_BATTERY` when that is because
 /// it is on battery, R-SRV-9), `run: git clone <clone_url>` when it
-/// has no clone, and the instance's own fix line when no account there is
+/// has no clone and does not clone one itself (FL21), and the instance's own fix line when no account there is
 /// ready. `clone_url` is the origin as this machine's clone has it; the
 /// fix shows it with any user or password left out.
 pub fn fix(a: &Announcement, origin: &str, clone_url: &str) -> Option<String> {
@@ -128,7 +128,8 @@ pub fn fix(a: &Announcement, origin: &str, clone_url: &str) -> Option<String> {
         Some(NotAccepting::OnBattery) => return Some(ON_BATTERY.into()),
         Some(NotAccepting::Other) => return Some("it does not take work from your other machines now".into()),
     }
-    if !a.repositories.iter().any(|r| r.origin == origin) {
+    // One that clones on demand needs no clone of its own (FL21).
+    if !a.has_clone(origin) && !a.clones_on_demand {
         return Some(format!("run: git clone {}", without_credentials(clone_url)));
     }
     if a.instances.iter().any(|i| i.ready) {

@@ -1237,14 +1237,14 @@ mod cl04 {
         // Sent over the link while the desk answers it, as its presence
         // refresh is delivered it.
         let job = JobRef { session: "s".into(), transport: "job-1".into(), key: "00".repeat(32) };
-        let task = RunTask { origin: "github.com/acme/app".into(), model: model.clone(), job, budget: Default::default(), requested_by: d.d.device.id().to_string(), sending_session: None, permission_mode: None, not_after_ms: WAIT };
+        let task = RunTask { origin: "github.com/acme/app".into(), model: model.clone(), job, budget: Default::default(), requested_by: d.d.device.id().to_string(), sending_session: None, permission_mode: None, not_after_ms: WAIT, clone_url: None, history: None };
         // It hosts the task (CL04b), so unpinned placement sends to it too.
         assert!(f.sends_to_teammates());
         // A device list the pinned people list does not root is never
         // sealed to: a registry swapping the desk's key gets nothing.
         let mut forged = machines[*i].clone();
         forged.teammate.as_mut().unwrap().root = [7; 32];
-        let refused = f.send_teammate_run(&forged, &RunTask { origin: String::new(), model: model.clone(), job: JobRef { session: "s".into(), transport: "t".into(), key: "00".repeat(32) }, budget: Default::default(), requested_by: String::new(), sending_session: None, permission_mode: None, not_after_ms: WAIT }, Duration::from_secs(1)).unwrap_err();
+        let refused = f.send_teammate_run(&forged, &RunTask { origin: String::new(), model: model.clone(), job: JobRef { session: "s".into(), transport: "t".into(), key: "00".repeat(32) }, budget: Default::default(), requested_by: String::new(), sending_session: None, permission_mode: None, not_after_ms: WAIT, clone_url: None, history: None }, Duration::from_secs(1)).unwrap_err();
         assert!(refused.contains("as the people list has it"), "{refused}");
         let answer = std::thread::scope(|s| {
             let sent = s.spawn(|| f.send_teammate_run(&machines[*i], &task, Duration::from_secs(20)));
@@ -1854,7 +1854,7 @@ mod cl07 {
 
     fn task(by: &Device, now: &Now) -> RunTask {
         let job = JobRef { session: "s".into(), transport: "job-1".into(), key: "00".repeat(32) };
-        RunTask { origin: ORIGIN.into(), model: model(), job, budget: Default::default(), requested_by: by.device.id().to_string(), sending_session: None, permission_mode: None, not_after_ms: (now.now as i64 + 300) * 1000 }
+        RunTask { origin: ORIGIN.into(), model: model(), job, budget: Default::default(), requested_by: by.device.id().to_string(), sending_session: None, permission_mode: None, not_after_ms: (now.now as i64 + 300) * 1000, clone_url: None, history: None }
     }
 
     fn code(a: &HostAnswer) -> &str {

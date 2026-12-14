@@ -710,6 +710,9 @@ pub struct Pruned {
     pub dirs: Vec<PathBuf>,
     /// Snapshot refs deleted, older than `SNAPSHOT_DAYS`.
     pub snapshots: Vec<String>,
+    /// Clones gruntas made for delegated tasks (FL21) that no worktree
+    /// uses, deleted once unused for `sync::clones::UNUSED_DAYS`.
+    pub clones: Vec<PathBuf>,
     /// What could not be done, one line each.
     pub failures: Vec<String>,
 }
@@ -723,6 +726,9 @@ pub fn prune(root: &Path, now: SystemTime) -> Pruned {
             done.failures.push(format!("{}: {e}", repo.dir.display()));
         }
     }
+    let (clones, failed) = crate::sync::clones::prune(root, now);
+    done.clones = clones;
+    done.failures.extend(failed);
     done
 }
 

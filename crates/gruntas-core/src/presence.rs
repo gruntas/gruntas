@@ -163,6 +163,17 @@ pub struct Announcement {
     /// and for a repository it has run none of.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub task_sizes: std::collections::BTreeMap<String, u64>,
+    /// It takes a task for a repository it has no clone of, by cloning it
+    /// into gruntas's own store (FL21): placement no longer rules it out
+    /// for "no clone", and ranks it after a machine with a warm clone.
+    /// Said only while it accepts work. False from a host older than it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clones_on_demand: bool,
+    /// The normalised origins gruntas's own store holds a clone of (FL21),
+    /// at most `MAX_REPOSITORIES`: a warm clone for placement, and what
+    /// `gruntas machines` shows. Empty from a host older than it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cloned: Vec<String>,
     /// The interfaces a magic packet can wake it by (FL23), each with the
     /// subnets it is on: on Linux those `ethtool` shows Wake-on `g` or
     /// cannot read, elsewhere the primary interface, flagged unverified.
@@ -463,7 +474,17 @@ impl Announcement {
             // leave the owner's own devices (FL23).
             wake: Vec::new(),
             subnets: Vec::new(),
+            // Trust travels only among the person's own machines (FL21): a
+            // teammate's task needs a clone its owner trusted.
+            clones_on_demand: false,
+            cloned: Vec::new(),
         })
+    }
+
+    /// Whether it has a clone of `origin` to start from (FL21): a trusted
+    /// repository of the person's, or one gruntas's store cloned.
+    pub fn has_clone(&self, origin: &str) -> bool {
+        self.repositories.iter().any(|r| r.origin == origin) || self.cloned.iter().any(|o| o == origin)
     }
 
     /// Whether it names the capability `c` (`STATE`).
@@ -687,7 +708,7 @@ impl Announcement {
         if self.wake.len() > MAX_WAKE || self.subnets.len() > MAX_SUBNETS || self.wake.iter().any(|w| w.subnets.len() > MAX_SUBNETS) {
             return Err(format!("the announcement lists more than {MAX_WAKE} interfaces to wake it by, or more than {MAX_SUBNETS} subnets"));
         }
-        if self.repositories.len() > MAX_REPOSITORIES {
+        if self.repositories.len() > MAX_REPOSITORIES || self.cloned.len() > MAX_REPOSITORIES {
             return Err(format!("the announcement lists more than {MAX_REPOSITORIES} repositories"));
         }
         if self.capacity.is_some_and(|c| !c.load_1m.is_finite() || c.load_1m < 0.0) {
@@ -716,7 +737,7 @@ impl Announcement {
         let teammates = self.teammates.iter().flat_map(|t| std::iter::once(t.owner.as_str()).chain(t.shareable.iter().map(String::as_str)).chain(t.clusters.iter().flat_map(|c| [c.workspace.as_str(), c.cluster.as_str()])).chain(t.spend.iter().flat_map(|s| [s.teammate.as_str(), s.name.as_str(), s.instance.as_str()])));
         let upgrade = self.auto_upgrade.iter().flat_map(|u| u.reason.iter().chain(&u.staged)).map(String::as_str);
         let wake = self.wake.iter().flat_map(|w| std::iter::once(w.mac.as_str()).chain(w.subnets.iter().map(String::as_str))).chain(self.subnets.iter().map(String::as_str));
-        top.chain(instances).chain(wake).chain(self.directories.iter().map(String::as_str)).chain(self.sessions.iter().map(String::as_str)).chain(repositories).chain(self.capabilities.iter().map(String::as_str)).chain(teammates).chain(upgrade)
+        top.chain(instances).chain(wake).chain(self.directories.iter().map(String::as_str)).chain(self.sessions.iter().map(String::as_str)).chain(repositories).chain(self.cloned.iter().map(String::as_str)).chain(self.capabilities.iter().map(String::as_str)).chain(teammates).chain(upgrade)
     }
 }
 

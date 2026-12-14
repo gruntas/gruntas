@@ -45,6 +45,11 @@ pub(crate) fn command_id() -> String {
     format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
 }
 
+/// This machine's trust list, in gruntas's home `home` (`crate::trust`).
+pub fn trust_store(home: &Path) -> crate::trust::Store {
+    crate::trust::Store::new(Some(home.join(crate::trust::FILE)), std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from))
+}
+
 /// How often a `run`'s answer is asked for, and how often a send is tried
 /// again when the registry does not answer.
 const ANSWER_EVERY: Duration = Duration::from_millis(500);
@@ -292,7 +297,12 @@ impl Fleet for Registry {
     }
 
     fn repository(&self, cwd: &Path) -> Option<(String, String)> {
-        gruntas_client::project::remote_url(cwd)
+        // A repository with no origin is still one: its history goes to the
+        // target from here (FL22), named by its local project id.
+        gruntas_client::project::remote_url(cwd).or_else(|| match gruntas_client::project::cached(cwd) {
+            gruntas_client::project::Resolution::Local(l) => Some((format!("{}{}", gruntas_client::project::LOCAL_PREFIX, l.id), String::new())),
+            _ => None,
+        })
     }
 
     fn open_store(&self, given: Option<&JobStore>) -> Result<JobStore, String> {
@@ -311,8 +321,20 @@ impl Fleet for Registry {
         let _ = self.announcer.api.release_lease(&store.session, &store.lease_token);
     }
 
-    fn pack_job(&self, cwd: &Path, session: &str, prompt: &str) -> Result<Bundle, String> {
-        handoff::pack_job(cwd, session, prompt)
+    fn pack_job(&self, cwd: &Path, session: &str, prompt: &str, direct: bool) -> Result<Bundle, String> {
+        let mut b = handoff::pack_job_for(cwd, session, prompt, direct)?;
+        // What this machine trusts there travels with the task (FL21).
+        b.trust = self.home.as_ref().and_then(|h| trust_store(h).print_of(&crate::trust::root(cwd)));
+        Ok(b)
+    }
+
+    fn serve_history(&self, cwd: &Path) -> Option<super::history::Serving> {
+        let env = |k: &str| std::env::var(k).unwrap_or_default();
+        let ips = super::history::addresses(&env);
+        if ips.is_empty() {
+            return None;
+        }
+        super::history::serve(&super::history::top(cwd)?, &ips)
     }
 
     fn put_job(&self, store: &JobStore, job: &Bundle) -> Result<JobRef, String> {
