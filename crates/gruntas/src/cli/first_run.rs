@@ -144,13 +144,6 @@ pub(super) fn end_screen(ctx: &Ctx) -> Vec<String> {
         (_, false) => "Working on this machine only. Sign in any time: gruntas login".to_string(),
     });
     top.push(String::new());
-    let now = running_rows(ctx, signed_in);
-    if now.is_empty() {
-        top.push("No agents running yet".to_string());
-    } else {
-        top.push("Running now".to_string());
-        top.extend(now);
-    }
     let mut attention: Vec<String> = attention(ctx).into_iter().take(2).collect();
     // A workspace this person was invited to and hasn't joined, and this
     // machine, private in a workspace of several, once (R-ONB-33, R-ONB-34).
@@ -159,6 +152,10 @@ pub(super) fn end_screen(ctx: &Ctx) -> Vec<String> {
         attention.extend(super::people::invited_lines(ctx));
         attention.extend(super::cluster::nudge_after_setup(ctx));
     }
+    // The compact board across every project (W1 D11), in what the cap
+    // leaves: the lines above, the attention lines and the next commands.
+    let reserved = top.len() + if attention.is_empty() { 0 } else { attention.len() + 1 } + 3;
+    top.extend(board_rows(ctx, MAX.saturating_sub(reserved)));
     if !attention.is_empty() {
         top.push(String::new());
         top.extend(attention);
@@ -171,26 +168,26 @@ pub(super) fn end_screen(ctx: &Ctx) -> Vec<String> {
     top
 }
 
-/// `Running now`'s rows, each part clipped so a row is one line on a narrow
-/// terminal: empty when nothing runs or the registry does not answer.
+/// The compact board (W1 D11), in at most `budget` lines: this machine's
+/// sessions from its daemon, and other machines' once signed in, the
+/// registry given two seconds; before sign-in nothing asks it. Empty, it
+/// says how sessions appear.
 #[cfg(unix)]
-fn running_rows(ctx: &Ctx, signed_in: bool) -> Vec<String> {
-    if !signed_in {
+fn board_rows(ctx: &Ctx, budget: usize) -> Vec<String> {
+    if budget == 0 {
         return Vec::new();
     }
-    super::agents::running(ctx, 5)
-        .unwrap_or_default()
-        .iter()
-        .map(|r| {
-            let summary = if r.summary.is_empty() { String::new() } else { format!("  {}", clip(&r.summary, 40)) };
-            format!("  {}  {}{}  {}  {} ago", clip(&r.project, 32), clip(&r.harness, 12), summary, clip(&r.machine, 20), super::agents::span(r.quiet))
-        })
-        .collect()
+    let Ok(b) = super::agents::read_board(ctx, None, Some(std::time::Duration::from_secs(2))) else { return Vec::new() };
+    if b.view.is_empty() {
+        let empty = if b.signed_in { super::board::EMPTY_ANYWHERE } else { super::board::EMPTY_HERE };
+        return vec![empty.to_string()];
+    }
+    super::board::compact(&b.view, budget, false)
 }
 
-/// Native Windows has no sync, so no other machine's sessions to show.
+/// Native Windows has no daemon to read a board from.
 #[cfg(not(unix))]
-fn running_rows(_: &Ctx, _: bool) -> Vec<String> {
+fn board_rows(_: &Ctx, _: usize) -> Vec<String> {
     Vec::new()
 }
 

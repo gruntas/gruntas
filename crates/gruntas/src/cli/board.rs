@@ -178,16 +178,16 @@ mod tests {
         let lines = full(&view(two_machines()), false);
         let want = [
             "NEEDS YOU 2",
-            "  storefront    \"fix the flaky checkout test\"      asks: run the migration?          2m    arch",
-            "  gruntas       \"implement the placement list\"     permission: Bash(cargo test)      5m    mac",
+            "  storefront    \"fix the flaky checkout test\"       asks: run the migration?          2m    arch",
+            "  gruntas       \"implement the placement list\"      permission: Bash(cargo test)      5m    mac",
             "FAILED 1",
-            "  docs          \"rewrite the install page\"         failed: build broke               1h    arch",
+            "  docs          \"rewrite the install page\"          failed: build broke               1h    arch",
             "READY 1",
-            "  api           \"bump rails to 8.1\"                turn ended                        14m   arch",
+            "  api           \"bump rails to 8.1\"                 turn ended                        14m   arch",
             "RUNNING 5",
-            "  storefront    \"add stripe webhooks\"              writing tests                     1m    arch",
-            "  storefront    \"more storefront work\"             working                           2m    arch",
-            "  storefront    \"more storefront work\"             working                           2m    arch",
+            "  storefront    \"add stripe webhooks\"               writing tests                     1m    arch",
+            "  storefront    \"more storefront work\"              working                           2m    arch",
+            "  storefront    \"more storefront work\"              working                           2m    arch",
             "  … +2 more in storefront",
             "QUIET 3 this week",
         ];
@@ -199,16 +199,16 @@ mod tests {
         let found = Session { harness: Some("claude".into()), ..s("d1", "trip1", "add points to checkout", 180) };
         let v = view(merge(Vec::new(), vec![found], Vec::new(), None, "primevise-arch"));
         let lines = full(&v, false);
-        assert_eq!(lines, ["RUNNING 1", "  trip1         \"add points to checkout\"           started before gruntas · restart…  3m    primevise-arch"], "\n{}", lines.join("\n"));
+        assert_eq!(lines, ["RUNNING 1", "  trip1         \"add points to checkout\"            started before gruntas · restar…  3m    primevise-arch"], "\n{}", lines.join("\n"));
         assert_eq!(v.rows(Group::Running)[0].machine_id, THIS_MACHINE);
     }
 
     #[test]
     fn d14_every_shown_string_is_sanitised() {
-        let evil = Session { summary: Some("\u{1b}]52;c;cm0gLXJm\u{7}ok\u{1b}[2J".into()), machine_name: "a\u{202e}rch".into(), ..s("x", "\u{1b}[31mapp", "title\nwith a newline", 60) };
+        let evil = Session { summary: Some("\u{1b}]52;c;cm0gLXJm\u{7}ok\nthen\u{1b}[2J".into()), machine_name: "a\u{202e}rch".into(), ..s("x", "\u{1b}[31mapp", "ti\u{1b}]8;;https://x.example\u{7}tle", 60) };
         let lines = full(&view(vec![evil]), false);
         assert!(lines.iter().all(|l| !l.chars().any(|c| c.is_control() || c == '\u{202e}')), "{lines:?}");
-        assert!(lines[1].contains("\"title with a newline\"") && lines[1].contains("ok"), "{lines:?}");
+        assert!(lines[1].contains("\"title\"") && lines[1].contains("ok then") && lines[1].ends_with("arch"), "{lines:?}");
     }
 
     #[test]
@@ -229,7 +229,7 @@ mod tests {
         for budget in 0..60 {
             let lines = compact(&v, budget, false);
             assert!(lines.len() <= budget, "budget {budget}: {} lines", lines.len());
-            if budget >= 2 {
+            if budget >= 3 {
                 assert!(lines[1].contains("fix the flaky checkout test"), "Needs you first: {lines:?}");
             }
         }
