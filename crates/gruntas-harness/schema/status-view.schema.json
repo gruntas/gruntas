@@ -155,7 +155,7 @@
           ]
         },
         "children": {
-          "description": "Its subagents and delegated children, depth first.",
+          "description": "Its subagents and delegated children, every level of them, in the\norder the sources gave them.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/Child"

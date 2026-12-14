@@ -192,9 +192,8 @@ impl Session {
 /// The group `s` is in as of `now` on its own, children aside (D2); none
 /// when it is hidden by age.
 pub fn group_of(s: &Session, now: jiff::Timestamp) -> Option<Group> {
-    // No activity known is outside every window: only a live session
-    // shows without one.
-    let within = |most: i64| s.age(now).is_some_and(|a| a.as_secs() <= most);
+    // No activity known is within the windows only while it lives.
+    let within = |most: i64| s.age(now).map_or(s.live, |a| a.as_secs() <= most);
     let waiting = matches!(s.state, TaskState::InputRequired | TaskState::AuthRequired);
     if s.live && waiting {
         return Some(Group::NeedsYou);
@@ -361,19 +360,18 @@ pub fn sort(sessions: &[Session], scope: Scope, now: jiff::Timestamp) -> View {
     }
     let mut groups: BTreeMap<Group, Vec<Row>> =
         Group::ALL.iter().map(|g| (*g, Vec::new())).collect();
-    for s in tops {
-        let kids = children.remove(&s.id).unwrap_or_default();
-        // The child that decides the row: one that needs the person, else,
-        // when the top itself is past every window, its most pressing.
-        let best = kids
-            .iter()
-            .filter_map(|c| Some((group_of(c, now)?, *c)))
-            .min_by_key(|(g, _)| *g);
-        let (group, why) = match (group_of(s, now), best) {
+    for top in tops {
+        let kids = children.remove(&top.id).unwrap_or_default();
+        // A row's activity is its freshest, its children's included: a top
+        // whose subagent works is not silent.
+        let freshest = kids.iter().filter_map(|c| c.last_activity).chain(top.last_activity).max();
+        let s = &Session { last_activity: freshest, ..top.clone() };
+        // Only a child that needs the person raises the row (D2).
+        let needy = kids.iter().find(|c| group_of(c, now) == Some(Group::NeedsYou));
+        let (group, why) = match (group_of(s, now), needy) {
             (Some(Group::NeedsYou), _) => (Group::NeedsYou, reason(s, Group::NeedsYou)),
-            (_, Some((Group::NeedsYou, c))) => (Group::NeedsYou, reason(c, Group::NeedsYou)),
-            (Some(g), _) => (g, reason(s, g)),
-            (None, Some((g, c))) => (g, reason(c, g)),
+            (_, Some(c)) => (Group::NeedsYou, reason(c, Group::NeedsYou)),
+            (Some(g), None) => (g, reason(s, g)),
             (None, None) => continue,
         };
         let kids = kids.iter().map(|c| {
@@ -602,6 +600,9 @@ fn skip_string(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
     }
 }
 
+/// The most characters `cut` looks at for each column it fills.
+const CUT_CHARS_PER_COLUMN: usize = 4;
+
 /// How many columns `text` takes in a terminal.
 pub fn width(text: &str) -> usize {
     unicode_width::UnicodeWidthStr::width(text)
@@ -618,8 +619,10 @@ pub fn cut(text: &str, most: usize) -> String {
     }
     // Measured as the string grows, not character by character: a
     // sequence (an emoji and its variation selector) can be wider whole.
+    // At most `CUT_CHARS_PER_COLUMN` characters a column are looked at, so
+    // a run of zero-width marks in untrusted text costs nothing.
     let mut out = String::new();
-    for c in text.chars() {
+    for c in text.chars().take(most.saturating_mul(CUT_CHARS_PER_COLUMN)) {
         out.push(c);
         if width(&out) > most - 1 {
             out.pop();

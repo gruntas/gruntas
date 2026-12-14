@@ -511,11 +511,34 @@ fn d2_children_are_never_lost_with_their_top() {
     assert_eq!((row.session_id.as_str(), row.reason.as_str()), ("new", "asks: which db?"));
     assert_eq!(v.len(), 1);
 
+    // A top past every window stays on the board while a child works,
+    // its age the child's; only a child that needs the person raises it.
     let stale = Session { state: TaskState::Canceled, live: false, last_activity: ago(WEEK + 60), ..s("top") };
     let worker = Session { parent: Some("top".into()), summary: Some("still at it".into()), ..s("worker") };
-    let v = sort(&[stale, worker], all(), now());
-    let row = &v.rows(Group::Running)[0];
-    assert_eq!((row.session_id.as_str(), row.reason.as_str()), ("top", "still at it"));
+    let v = sort(&[stale.clone(), worker.clone()], all(), now());
+    let row = &v.rows(Group::Quiet)[0];
+    assert_eq!((row.session_id.as_str(), row.age_seconds), ("top", Some(60)));
+    let six_days = Session { last_activity: ago(6 * 24 * 3600), ..stale };
+    let v = sort(&[six_days, worker], all(), now());
+    assert_eq!((v.rows(Group::Quiet).len(), v.rows(Group::Quiet)[0].age_seconds), (1, Some(60)), "the same at six days");
+}
+
+/// Review: a live session whose turn ended shows even with no activity
+/// known.
+#[test]
+fn d2_a_live_ended_turn_with_no_activity_known_is_ready() {
+    let x = Session { turn_ended: true, last_activity: None, ..s("a") };
+    assert_eq!(group_of(&x, now()), Some(Group::Ready));
+}
+
+/// Review: a run of zero-width marks is cut in bounded time.
+#[test]
+fn d14_a_flood_of_combining_marks_is_cut_quickly() {
+    let flood = format!("{}visible text past the cut", "e\u{301}".repeat(500_000));
+    let at = std::time::Instant::now();
+    let cut_to = sanitise(&flood, 40);
+    assert!(at.elapsed() < std::time::Duration::from_secs(2), "{:?}", at.elapsed());
+    assert!(board::width(&cut_to) <= 40);
 }
 
 /// Review: the cut is measured on the whole string, so a sequence wider
