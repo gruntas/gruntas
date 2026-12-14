@@ -1679,23 +1679,6 @@ fn running_task(id: &str, state: gruntas_client::status::TaskState, project: &st
     t
 }
 
-/// `home`, listed and set up, publishing `tasks` as its daemon would.
-fn publishes(b: &Sandbox, api: &str, tasks: Vec<gruntas_client::status::Task>) {
-    let store = b.keystore();
-    let device = store.device_key().unwrap();
-    let signer = gruntas_client::e2e::DeviceSigner::new(device.id(), store.signing_key().unwrap()).shared();
-    let client = gruntas_api::Client::new(api, WAY_A_KEY).signed_by(signer);
-    client.put_presence(b"first", 120).unwrap();
-    let announcer = gruntas_harness::sync::announce::Announcer {
-        api: Arc::new(client),
-        keys: store.user_keys().unwrap().unwrap(),
-        chain: store.device_list().unwrap().unwrap(),
-        device: device.id(),
-    };
-    let board = gruntas_client::status::Board { device: device.id().to_string(), published_at: jiff::Timestamp::now().to_string(), sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks, load_history: Vec::new() };
-    gruntas_harness::sync::boards::publish(&board, &announcer, &gruntas_client::status::statistics_id()).unwrap();
-}
-
 /// A set-up first machine with a model, setup run to its end.
 fn set_up(name: &str, api: &str) -> Sandbox {
     let b = Sandbox::new(name);
