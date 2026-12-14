@@ -1416,7 +1416,7 @@ mod tests {
         let run = Holder { pid: 10, session: None, named: false };
         let host = Holder { pid: 20, session: Some("d".into()), named: true };
         assert_eq!(crate::board::unslotted(&working, &[run], &parent), 2, "a and d are under `gruntas run`'s holder; b counts once");
-        assert_eq!(crate::board::unslotted(&working, &[host.clone()], &parent), 3, "the daemon's slot is d's alone, not its descendants'");
+        assert_eq!(crate::board::unslotted(&working, std::slice::from_ref(&host), &parent), 3, "the daemon's slot is d's alone, not its descendants'");
         let pending = Holder { pid: 20, session: None, named: true };
         assert_eq!(crate::board::unslotted(&working, &[pending], &|_| panic!("no walk without a holder to find")), 4);
     }

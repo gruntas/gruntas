@@ -455,7 +455,7 @@ impl Tasks {
             .filter_map(|(id, l)| {
                 let (session_id, e) = launched_key(&self.tasks, id)?;
                 let s = e.task.status.state;
-                (!s.is_terminal() && s != TaskState::InputRequired).then(|| Worker { id: id.clone(), launch: l.clone(), session_id: session_id.clone(), mid_turn: e.turn != Turn::Ended })
+                (!s.is_terminal() && s != TaskState::InputRequired).then(|| Worker { id: id.clone(), launch: l.clone(), session_id: session_id.clone(), mid_turn: e.turn != Turn::Ended && !e.fresh })
             })
             .collect()
     }

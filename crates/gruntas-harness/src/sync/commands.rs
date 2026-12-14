@@ -1057,6 +1057,16 @@ fn read_job(api: &gruntas_api::Client, job: &host_command::JobRef) -> Result<han
 /// applied in a fresh worktree of the trusted clone, then the child — a
 /// full session in that worktree, the one turn the job's prompt — started
 /// and followed until the turn is over, holding the agent slot throughout.
+/// The session a delegated child's agent slot is named for (W1 D8): its
+/// harness's own id, which the harness's hooks register under, once the
+/// log says it; never gruntas's own session id.
+fn slot_session(body: &LogBody) -> Option<&str> {
+    match body {
+        LogBody::BackendSession { vendor_session_id, .. } => Some(vendor_session_id),
+        _ => None,
+    }
+}
+
 /// `started` is told once the child's bridge holds its lease, so one
 /// refused over the machine limit is `machine_limit` instead, and never
 /// past `notAfterMs`: the child is then stopped and its worktree removed.
@@ -1204,8 +1214,8 @@ impl Following<'_> {
             StreamLine::Log(ev) if self.session.as_deref() == Some(ev.session_id.as_str()) => {
                 // The harness's own session id, which its hooks register
                 // under: the agent slot is that session's (W1 D8).
-                if let (LogBody::BackendSession { vendor_session_id, .. }, Some(slot)) = (&ev.body, self.slot) {
-                    crate::slots::name_at(slot, Some(vendor_session_id));
+                if let (Some(vendor), Some(slot)) = (slot_session(&ev.body), self.slot) {
+                    crate::slots::name_at(slot, Some(vendor));
                 }
                 if let (LogBody::TurnCompleted { status, duration_ms, peak_memory_bytes: Some(peak), .. }, Some(home)) = (&ev.body, self.c.gruntas_home.as_deref()) {
                     let at_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
@@ -1656,6 +1666,28 @@ mod tests {
     use super::*;
     use gruntas_client::host_command::JobRef;
     use gruntas_client::protocol::BudgetLimits;
+
+    /// W1 D8 (review): a delegated child's slot is named for its harness's
+    /// own session id, the one its hooks register under, never for
+    /// gruntas's; and as the slot reads it.
+    #[test]
+    fn w1_03_a_childs_slot_is_named_for_its_harness_session() {
+        let vendor = LogBody::BackendSession { turn_id: "t".into(), backend: "claude-code".into(), vendor_session_id: "v-123".into(), transcript_path: None, billing: None };
+        assert_eq!(slot_session(&vendor), Some("v-123"));
+        let started: LogBody = serde_json::from_value(serde_json::json!({"type": "turn.started", "turn_id": "t", "model": {"instance": "claude", "model": "m"}, "provider": "anthropic", "wire_api": "claude-code", "permission_mode": "default"})).unwrap_or(LogBody::BackendSession { turn_id: String::new(), backend: String::new(), vendor_session_id: String::new(), transcript_path: None, billing: None });
+        assert_eq!(slot_session(&started).filter(|s| !s.is_empty()), None, "gruntas's turn names no slot");
+        let runtime = std::env::temp_dir().join(format!("gruntas-w1-slot-{}", std::process::id()));
+        let pool = crate::slots::Pool::new(runtime.clone(), "agents", 1);
+        let slot = pool.try_take_for_session().unwrap().unwrap();
+        assert_eq!(pool.holders()[0].session, None, "one to come");
+        crate::slots::name_at(slot.path(), slot_session(&vendor));
+        assert_eq!(pool.holders()[0].session.as_deref(), Some("v-123"));
+        // A shorter id after a longer one leaves nothing of the longer.
+        crate::slots::name_at(slot.path(), Some("v"));
+        assert_eq!(pool.holders()[0].session.as_deref(), Some("v"));
+        drop(slot);
+        let _ = std::fs::remove_dir_all(&runtime);
+    }
 
     /// Slice 05 (R-ALLOC-3, R-ALLOC-5, D9, D14): each refusal in its case,
     /// checked in order, and an admitted run holding an agent slot.

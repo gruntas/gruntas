@@ -111,11 +111,18 @@ pub fn name_at(path: &Path, session: Option<&str>) {
 
 /// `text` as `f`'s whole content, written over what was there before it is
 /// cut to length, so a reader never finds it empty.
+/// Each line padded to a fixed width (`RECORD`), so a write always covers
+/// the one before whole: a reader never sees one's bytes after the other's.
 fn write_whole(f: &std::fs::File, text: &str) {
     use std::io::{Seek, Write};
+    let mut lines = text.lines();
+    let record = format!("{:<20}\n{:<RECORD$}", lines.next().unwrap_or_default(), lines.next().unwrap_or_default());
     let mut f = f;
-    let _ = f.seek(std::io::SeekFrom::Start(0)).and_then(|_| f.write_all(text.as_bytes())).and_then(|()| f.set_len(text.len() as u64));
+    let _ = f.seek(std::io::SeekFrom::Start(0)).and_then(|_| f.write_all(record.as_bytes())).and_then(|()| f.set_len(record.len() as u64));
 }
+
+/// The width a slot's second line is padded to: a session id fits.
+const RECORD: usize = 256;
 
 impl Pool {
     /// The pool `name` under the runtime directory `runtime`, of `size`
@@ -220,8 +227,9 @@ impl Pool {
                         let text = std::fs::read_to_string(&path).ok()?;
                         let mut lines = text.lines();
                         let pid = lines.next()?.trim().parse().ok()?;
-                        let named = lines.next().map(str::trim);
-                        Some(Holder { pid, session: named.filter(|s| !s.is_empty() && *s != "-").map(str::to_string), named: named.is_some() })
+                        // A blank second line (a record padded whole) names nothing.
+                        let named = lines.next().map(str::trim).filter(|s| !s.is_empty());
+                        Some(Holder { pid, session: named.filter(|s| *s != "-").map(str::to_string), named: named.is_some() })
                     }
                     _ => None,
                 }
