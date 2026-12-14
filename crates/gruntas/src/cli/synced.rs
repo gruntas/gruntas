@@ -790,6 +790,7 @@ fn made(f: &super::flags::Flags, local: bool) -> Option<Arc<gruntas_harness::syn
     if let (Some(builds), Some(agents)) = (registry.builds.pool.clone(), registry.agents.clone()) {
         fleet = fleet.with_pools(builds, agents);
     }
+    fleet = fleet.with_builds(registry.builds.clone());
     if local {
         fleet = fleet.with_local(super::delegate::run_local()).with_resolver(super::delegate::resolver(registry, f.clone()));
     }

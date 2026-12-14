@@ -5,7 +5,7 @@
 
 use gruntas_core::device_chain::{Action, Chain, Entry, Kind, SignedEntry, Subject};
 use gruntas_core::e2e::{self, hex, DeviceId, DeviceKey, Label, SigningKey};
-use gruntas_core::host_command::{self, HostAnswer, HostCommand, JobRef, RunRefusal, RunTask};
+use gruntas_core::host_command::{self, ExecTask, HostAnswer, HostCommand, JobRef, RunRefusal, RunTask};
 use gruntas_core::protocol::{BudgetLimits, ModelRef, PermissionMode};
 use gruntas_core::recovery::RecoveryKit;
 use gruntas_core::remote::{Lowered, Remote};
@@ -332,6 +332,31 @@ fn r_alloc_3_a_run_is_refused_for_a_bad_job_or_another_devices_name() {
     }
     let Err(HostAnswer::Refused { code, .. }) = open(&seal(&run(&w.tablet.id()))) else { panic!("opened") };
     assert_eq!(code, "bad_command", "a run from the phone naming the tablet");
+}
+
+/// FL25: an `exec` opens on the host as sent, the command line in its job
+/// alone; one naming another device, a job no stored job is named as, or
+/// artifact globs past the bounds is refused; a browser can't send one.
+#[test]
+fn fl25_an_exec_opens_as_sent_and_is_held_to_a_runs_checks() {
+    let w = world();
+    let seal = |c: &HostCommand| host_command::seal_command(c, ID, &w.phone.id(), &w.host.id(), &keys(1), 1).unwrap();
+    let open = |sealed: &[u8]| host_command::open_command(sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &chain(&w), Remote::Full).unwrap();
+    let HostCommand::Run(r) = run(&w.phone.id()) else { unreachable!() };
+    let good = ExecTask { origin: r.origin.clone(), job: r.job.clone(), artifacts: vec!["target/*.xml".into()], requested_by: w.phone.id().to_string(), not_after_ms: r.not_after_ms };
+    assert_eq!(open(&seal(&HostCommand::Exec(good.clone()))), Ok(HostCommand::Exec(good.clone())));
+    let wire = serde_json::to_value(HostCommand::Exec(good.clone())).unwrap();
+    assert_eq!(wire, serde_json::json!({"type": "exec", "origin": r.origin, "job": serde_json::to_value(&r.job).unwrap(), "artifacts": ["target/*.xml"], "requestedBy": w.phone.id().to_string(), "notAfterMs": r.not_after_ms}));
+    let refused = |t: ExecTask| match open(&seal(&HostCommand::Exec(t))) {
+        Err(HostAnswer::Refused { code, .. }) => code,
+        other => panic!("opened: {other:?}"),
+    };
+    assert_eq!(refused(ExecTask { requested_by: w.tablet.id().to_string(), ..good.clone() }), "bad_command");
+    assert_eq!(refused(ExecTask { job: JobRef { key: "zz".repeat(32), ..good.job.clone() }, ..good.clone() }), "bad_job");
+    assert_eq!(refused(ExecTask { artifacts: vec!["a".into(); host_command::MAX_ARTIFACTS + 1], ..good.clone() }), "bad_command");
+    assert_eq!(refused(ExecTask { artifacts: vec!["x\u{1b}[2J".into()], ..good.clone() }), "bad_command");
+    let browser = host_command::admit(wire, &w.phone.id(), Some(host_command::Browser { remote: Remote::Full, machine: "studio" }));
+    assert!(matches!(browser, Err(HostAnswer::Refused { code, .. }) if code == "not_for_browser"));
 }
 
 /// Slice 05 (D13): a `run`'s mode only narrows the host's: the stricter

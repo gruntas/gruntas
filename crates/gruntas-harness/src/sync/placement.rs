@@ -112,7 +112,7 @@
 //! its `gruntas_delegate` tasks (`Here::Worktree`).
 
 use super::announce::Announcer;
-use gruntas_client::host_command::{key_shaped, slug_shaped, HostAnswer, JobRef, ModelChoice, RunTask};
+use gruntas_client::host_command::{key_shaped, slug_shaped, ExecTask, HostAnswer, JobRef, ModelChoice, RunTask};
 use gruntas_client::presence::{AnnouncedInstance, Announcement, Capacity, NotAccepting};
 use gruntas_client::protocol::{BudgetLimits, Item, LimitState, LogBody, LogEvent, ModelRef, PermissionMode, TurnStatus, Usage};
 use serde_json::Value;
@@ -266,6 +266,30 @@ pub struct TaskSpec {
     /// queued): sent as it is rather than packed from `cwd`, which then
     /// only says the repository and where the result lands.
     pub job: Option<super::handoff::Bundle>,
+    /// A single command rather than an agent's turn (FL25, `gruntas_run`):
+    /// `prompt` is its command line. No model, no agent slot and no
+    /// teammate's machine; sent as an `exec`, and only its artifacts come
+    /// back (`super::exec`).
+    pub exec: Option<Exec>,
+}
+
+/// What a command placed as a task (FL25) brings back besides its answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Exec {
+    /// Globs of the files it writes that are copied into the caller's
+    /// working tree, relative to its working directory.
+    pub artifacts: Vec<String>,
+}
+
+/// The model a command is placed with (FL25): none. `ruled_out` asks no
+/// account and no agent slot of a machine for it.
+pub fn no_model() -> ModelRef {
+    ModelRef { instance: String::new(), model: String::new() }
+}
+
+/// Whether `ask` is a command's (FL25), placed with `no_model`.
+fn is_exec(ask: &Ask<'_>) -> bool {
+    ask.model.instance.is_empty()
 }
 
 /// One machine as placement sees it.
@@ -394,6 +418,7 @@ pub struct Ask<'a> {
     pub clone_url: &'a str,
     /// The model, resolved: its instance must be ready on the machine. The
     /// model id is not held to the announced list, which is trimmed first.
+    /// `no_model` for a command (FL25), which needs no account.
     pub model: &'a ModelRef,
     pub host: Option<&'a HostPin>,
     /// What the task needs of its machine (FL13).
@@ -475,7 +500,14 @@ pub fn bookable(c: &Candidate, ask: &Ask<'_>) -> Option<u64> {
 /// Why `c` is busy for a task of `ask` (D5, FL17), in words: `busy` of its
 /// weighed capacity, or its bookable memory under the task's size.
 pub fn busy_for(c: &Candidate, ask: &Ask<'_>) -> Option<String> {
-    if let Some(b) = weighed(c, ask).as_ref().and_then(busy) {
+    // A command takes no agent slot (FL25): only the rest keep it out.
+    let weighed = weighed(c, ask).map(|mut cap| {
+        if is_exec(ask) {
+            cap.agent_slots = Default::default();
+        }
+        cap
+    });
+    if let Some(b) = weighed.as_ref().and_then(busy) {
         return Some(b);
     }
     let (left, need) = (bookable(c, ask)?, task_memory(c, ask));
@@ -623,9 +655,13 @@ pub fn ruled_out(c: &Candidate, ask: &Ask<'_>) -> Option<String> {
             return Some(format!("{name} has no clone of {}: on {name}, run: git clone {}", ask.origin, without_credentials(ask.clone_url)));
         }
         let taken = cap.agent_slots.in_use.saturating_add(c.placed_recently);
-        if cap.agent_slots.total == 0 || taken >= cap.agent_slots.total {
+        if !is_exec(ask) && (cap.agent_slots.total == 0 || taken >= cap.agent_slots.total) {
             return Some(format!("{name} has no free agent slot ({taken} of {} in use)", cap.agent_slots.total));
         }
+    }
+    // A command runs on no account (FL25).
+    if is_exec(ask) {
+        return None;
     }
     match instance(c, ask) {
         Some(i) if i.ready => None,
@@ -1424,6 +1460,10 @@ pub trait Fleet: Send + Sync {
     /// Sends `task` to the machine and waits up to `wait` for its answer:
     /// none when it did not answer. `Err` is why it could not be sent.
     fn send_run(&self, to: &Announcement, task: &RunTask, wait: Duration) -> Result<Option<HostAnswer>, String>;
+    /// Sends a command (FL25) to the machine as `send_run` sends a task.
+    fn send_exec(&self, to: &Announcement, _task: &ExecTask, _wait: Duration) -> Result<Option<HostAnswer>, String> {
+        Err(format!("{} cannot be sent a command from here", to.name))
+    }
     /// The child's log so far, as events.
     fn watch(&self, child: &str) -> Result<Vec<Value>, String>;
     /// When the machine last announced, in ms by the registry's clock;
@@ -1458,6 +1498,11 @@ pub trait Fleet: Send + Sync {
     /// Runs the task as a child in a local worktree (`Here::Worktree`).
     fn run_local(&self, _spec: &TaskSpec, _model: &ModelRef) -> Result<LocalRun, String> {
         Err("this machine has no way to run a child of its own here".into())
+    }
+    /// Runs a command (FL25) here, in a worktree of the caller's state, its
+    /// artifacts copied into the caller's working tree.
+    fn run_exec_local(&self, _spec: &TaskSpec) -> Result<super::exec::Local, String> {
+        Err("this machine has no way to run a command here".into())
     }
     /// A local child's worktree landed in `to`; none when it changed nothing.
     fn land_local(&self, wt: &crate::worktree::Worktree, to: &std::path::Path) -> Result<Option<crate::worktree::apply::Applied>, String> {
@@ -1815,7 +1860,7 @@ impl Placer {
     fn drive(&self, task: &Task, spec: TaskSpec, here_mode: Here) -> Result<Option<Outcome>, Failure> {
         let f = &*self.fleet;
         let fail_here = |why: String| -> Result<Option<Outcome>, Failure> { Err(Failure::Failed { machine: "this machine".into(), reason: why }) };
-        let model = match f.resolve_model(&spec.model) {
+        let model = match model_of(f, &spec) {
             Ok(m) => m,
             Err(why) => return fail_here(why),
         };
@@ -2004,7 +2049,7 @@ impl Placer {
                 let name = to.name.clone();
                 let not_after_ms = now_ms() + t.answer_wait.as_millis() as i64;
                 let run = RunTask { origin: origin.clone(), model: model.clone(), job: jobref.clone(), budget: spec.budget, requested_by: f.device(), sending_session: spec.sending_session.clone(), permission_mode: spec.permission_mode, not_after_ms };
-                let sent = if all[i].teammate.is_some() { f.send_teammate_run(&all[i], &run, t.answer_wait + t.answer_grace) } else { f.send_run(to, &run, t.answer_wait + t.answer_grace) };
+                let sent = send(f, &spec, &all[i], &run, t.answer_wait + t.answer_grace);
                 let mut turned = |code: &str, message: String, booked_stays: bool| {
                     if !booked_stays {
                         self.unbook(booked);
@@ -2236,8 +2281,8 @@ impl Placer {
             }
             // Teammates' machines (the clusters spec): read only when they
             // could be picked — pinned by name or cluster, or with this
-            // machine busy.
-            if spec.host.is_some() || (!room && f.sends_to_teammates()) {
+            // machine busy. Never for a command (FL25).
+            if spec.exec.is_none() && (spec.host.is_some() || (!room && f.sends_to_teammates())) {
                 let (t, theirs) = f.team(&spec.cwd);
                 team = Team { strict: spec.strict, ..t };
                 // The project's cluster narrows only an unpinned task
@@ -2267,6 +2312,10 @@ impl Placer {
         }
         task.set(State::Running { machine: name.to_string(), child: String::new(), why: why.clone() });
         let failed = |reason: String| Failure::Failed { machine: name.to_string(), reason };
+        if spec.exec.is_some() {
+            let ran = f.run_exec_local(spec).map_err(failed)?;
+            return Ok(Some(Outcome { summary: ran.summary, applied: ran.applied, kept: None, denied: Vec::new(), usage: Usage::default(), machine: name.to_string(), why, account: String::new(), peak_memory_bytes: ran.peak_memory_bytes, rerun: None }));
+        }
         let ran = f.run_local(spec, model).map_err(failed)?;
         let (applied, kept) = match &ran.worktree {
             Some(wt) => {
@@ -2353,6 +2402,13 @@ impl Placer {
                 if task.is_cancelled() {
                     return Err(failed("the task was interrupted".into()));
                 }
+                // A command's artifacts, copied in (FL25): nothing else of
+                // its worktree comes back.
+                if spec.exec.is_some() {
+                    let applied = super::exec::copy_back(&result, &spec.cwd).map_err(|e| failed(format!("its artifacts could not be copied back: {e}")))?;
+                    f.spend_job(&JobRef { session: child.to_string(), transport: transport.clone(), key: key.clone() });
+                    return Ok(Outcome { summary: done.summary, applied, kept: None, denied: Vec::new(), usage: done.usage, machine: machine.to_string(), why: String::new(), account: String::new(), peak_memory_bytes: done.peak_memory_bytes, rerun: None });
+                }
                 let (wt, landed) = f.land(job, &result, &spec.cwd).map_err(|e| failed(format!("its result could not be applied: {e}")))?;
                 // Spent only once landed: a failed landing can read it again.
                 f.spend_job(&JobRef { session: child.to_string(), transport: transport.clone(), key: key.clone() });
@@ -2361,6 +2417,25 @@ impl Placer {
             _ => (Vec::new(), None),
         };
         Ok(Outcome { summary: done.summary, applied, kept, denied: done.denied, usage: done.usage, machine: machine.to_string(), why: String::new(), account: String::new(), peak_memory_bytes: done.peak_memory_bytes, rerun: None })
+    }
+}
+
+/// The model a task runs on, resolved (D12); a command's none (FL25).
+fn model_of(f: &dyn Fleet, spec: &TaskSpec) -> Result<ModelRef, String> {
+    if spec.exec.is_some() {
+        return Ok(no_model());
+    }
+    f.resolve_model(&spec.model)
+}
+
+/// `run` sent to the candidate `to`, and its answer waited for up to `wait`:
+/// a teammate's machine through the teammate's way; a command (FL25) as an
+/// `exec`, to the person's own machines alone.
+fn send(f: &dyn Fleet, spec: &TaskSpec, to: &Candidate, run: &RunTask, wait: Duration) -> Result<Option<HostAnswer>, String> {
+    match &spec.exec {
+        Some(e) => f.send_exec(&to.announcement, &ExecTask { origin: run.origin.clone(), job: run.job.clone(), artifacts: e.artifacts.clone(), requested_by: run.requested_by.clone(), not_after_ms: run.not_after_ms }, wait),
+        None if to.teammate.is_some() => f.send_teammate_run(to, run, wait),
+        None => f.send_run(&to.announcement, run, wait),
     }
 }
 
@@ -2436,6 +2511,17 @@ pub fn done_line(o: &Outcome, took: Duration) -> String {
     if !o.account.is_empty() {
         line.push_str(&format!(" ({})", clean(&o.account)));
     }
+    if let Some(peak) = o.peak_memory_bytes {
+        line.push_str(&format!(" · peak {} memory", bytes(peak)));
+    }
+    line
+}
+
+/// A finished command's line (FL25), as `done_line` but with no tokens or
+/// account, which a command spends none of: `done on build-box in 4m12s ·
+/// peak 1.2G memory`.
+pub fn ran_line(o: &Outcome, took: Duration) -> String {
+    let mut line = format!("done on {} in {}", clean(&o.machine), duration(took));
     if let Some(peak) = o.peak_memory_bytes {
         line.push_str(&format!(" · peak {} memory", bytes(peak)));
     }
@@ -2928,6 +3014,10 @@ mod tests {
         /// fails, when it does.
         woken: Mutex<Vec<String>>,
         wake_error: Mutex<Option<String>>,
+        /// Each command sent (FL25), by machine.
+        execs: Mutex<Vec<(String, ExecTask)>>,
+        /// The files a result carries (FL25).
+        artifacts: Vec<super::super::handoff::Untracked>,
     }
 
     impl Fake {
@@ -3000,6 +3090,10 @@ mod tests {
             self.0.sent.lock().unwrap().push((to.name.clone(), task.clone()));
             self.0.answers.lock().unwrap().get_mut(&to.name).and_then(|a| a.pop_front()).ok_or_else(|| "no answer scripted".to_string())
         }
+        fn send_exec(&self, to: &Announcement, task: &ExecTask, _: Duration) -> Result<Option<HostAnswer>, String> {
+            self.0.execs.lock().unwrap().push((to.name.clone(), task.clone()));
+            self.0.answers.lock().unwrap().get_mut(&to.name).and_then(|a| a.pop_front()).ok_or_else(|| "no answer scripted".to_string())
+        }
         fn watch(&self, child: &str) -> Result<Vec<Value>, String> {
             if let Some(log) = self.0.logs.lock().unwrap().get(child) {
                 return Ok(log.clone());
@@ -3021,7 +3115,7 @@ mod tests {
             self.0.wake_error.lock().unwrap().clone().map_or_else(|| Ok("mac-mini".to_string()), Err)
         }
         fn read_result(&self, child: &str, _: &str, _: &str) -> Result<super::super::handoff::Bundle, String> {
-            Ok(super::super::handoff::Bundle { v: 1, session: child.into(), base: "snap".into(), subdir: String::new(), diff: Vec::new(), untracked: Vec::new(), transcript: None, commits: Vec::new(), prompt: String::new() })
+            Ok(super::super::handoff::Bundle { v: 1, session: child.into(), base: "snap".into(), subdir: String::new(), diff: Vec::new(), untracked: self.0.artifacts.clone(), transcript: None, commits: Vec::new(), prompt: String::new() })
         }
         fn land(&self, _: &super::super::handoff::Bundle, result: &super::super::handoff::Bundle, to: &std::path::Path) -> Result<(crate::worktree::Worktree, crate::worktree::apply::Applied), String> {
             self.0.landed.lock().unwrap().push(format!("{} -> {}", result.session, to.display()));
@@ -3057,7 +3151,7 @@ mod tests {
     }
 
     fn spec() -> TaskSpec {
-        TaskSpec { description: "fix it".into(), prompt: "fix the test".into(), cwd: "/work/app".into(), host: None, model: ModelChoice::default(), budget: BudgetLimits::default(), permission_mode: None, store: None, sending_session: None, strict: false, needs: Vec::new(), job: None }
+        TaskSpec { description: "fix it".into(), prompt: "fix the test".into(), cwd: "/work/app".into(), host: None, model: ModelChoice::default(), budget: BudgetLimits::default(), permission_mode: None, store: None, sending_session: None, strict: false, needs: Vec::new(), job: None, exec: None }
     }
 
     /// A fleet of `here` busy (all build slots in use) and the machines
@@ -3181,6 +3275,51 @@ mod tests {
         assert!(run.not_after_ms > 0);
         assert_eq!(run.sending_session.as_deref(), Some(delegating), "the child records who delegated it (D4)");
         assert_eq!((f.spent.load(Ordering::SeqCst), f.closed.load(Ordering::SeqCst)), (2, 1), "the job spent once a child started and the result once read, its own session let go");
+    }
+
+    /// FL25: a command needs no account and no agent slot of its machine,
+    /// and never goes to a teammate's.
+    #[test]
+    fn fl25_a_command_asks_no_account_and_no_agent_slot() {
+        let mut b = machine("b", false);
+        cap(&mut b).agent_slots.in_use = 8;
+        b.announcement.instances.clear();
+        let none = no_model();
+        assert_eq!(ruled_out(&b, &ask(&none, None)), None);
+        assert!(ruled_out(&b, &ask(&anthropic(), None)).is_some(), "a task still needs both");
+        b.announcement.repositories.clear();
+        assert!(ruled_out(&b, &ask(&none, None)).unwrap().contains("no clone"), "a command needs a clone");
+    }
+
+    /// FL25: with here busy, a command goes to the other machine as an
+    /// `exec` carrying its artifacts' globs; its answer comes back as the
+    /// child's text and peak, and the artifacts its result carries are
+    /// written into the caller's working tree, nothing landed beside them.
+    #[test]
+    fn fl25_a_command_runs_elsewhere_and_its_artifacts_come_back() {
+        let top = std::env::temp_dir().join(format!("gruntas-fl25-placed-{}", gruntas_store::new_id()));
+        std::fs::create_dir_all(&top).unwrap();
+        assert!(std::process::Command::new("git").arg("-C").arg(&top).args(["init", "-q"]).output().unwrap().status.success());
+        let mut f = Arc::try_unwrap(fleet(true, &["b"], &[("b", vec![started()])])).ok().unwrap();
+        cap(&mut f.others[0]).agent_slots.in_use = 8;
+        f.artifacts = vec![super::super::handoff::Untracked { path: "target/junit.xml".into(), executable: false, bytes: b"<testsuites/>".to_vec() }];
+        let f = Arc::new(f);
+        let mut log = completed_child();
+        log[0] = event(LogBody::ItemCompleted { turn_id: "t".into(), item_id: "i".into(), item: Item::AssistantText { text: "exit code 1\ntest a ... FAILED".into() } });
+        *f.events.lock().unwrap() = log;
+        let p = placer(&f);
+        let spec = TaskSpec { prompt: "cargo test".into(), cwd: top.clone(), exec: Some(Exec { artifacts: vec!["target/*.xml".into()] }), ..spec() };
+        let h = p.start(spec, Here::Worktree);
+        let Ok(Progress::Done(out)) = p.wait(&h, Duration::from_secs(5)) else { panic!("not done") };
+        assert_eq!((out.machine.as_str(), out.summary.as_str(), out.account.as_str()), ("b", "exit code 1\ntest a ... FAILED", ""));
+        assert_eq!((out.applied.as_slice(), out.peak_memory_bytes), (&["target/junit.xml".to_string()][..], Some(3 << 30)));
+        assert_eq!(std::fs::read(top.join("target/junit.xml")).unwrap(), b"<testsuites/>");
+        assert!(f.landed.lock().unwrap().is_empty(), "nothing of its worktree lands");
+        assert!(f.sent.lock().unwrap().is_empty(), "no run is sent");
+        let execs = f.execs.lock().unwrap();
+        assert_eq!((execs[0].0.as_str(), execs[0].1.origin.as_str(), execs[0].1.artifacts.as_slice()), ("b", ORIGIN, &["target/*.xml".to_string()][..]));
+        assert_eq!(ran_line(&out, Duration::from_secs(252)), "done on b in 4m12s · peak 3.0G memory");
+        let _ = std::fs::remove_dir_all(&top);
     }
 
     /// D11: a refusal moves on to the next candidate once; the one after

@@ -53,6 +53,22 @@ breaking changes may affect it without notice.
   teammate's copy of a machine's announcement leaves them out. A machine
   needs Wake-on-LAN turned on in its firmware to wake, and gruntas has to
   have run on it awake once, on this update, to know its address.
+- **A long test or build runs on whichever machine has room, while your
+  agent keeps working.** `gruntas_run` takes a shell line — `cargo test
+  --workspace`, `npm run build` — and runs it on one of your machines that
+  takes work and trusts the repository, against your working tree's exact
+  state (uncommitted changes and unpushed commits included), in a fresh
+  worktree there. There is no agent and no model: just the command, holding
+  one of that machine's build slots once its memory has room. It is placed
+  as a delegated task is, waiting for a machine with room. The answer is the
+  exit code, the last 100 lines of output and one line of where it ran, how
+  long it took and its peak memory: inline when the command ends within
+  `wait_seconds`, otherwise a `task_id` that `gruntas_collect` waits for.
+  Files the command writes stay there, except those matching `artifacts`
+  globs, which are copied into your working tree. It is a tool your agent
+  chooses to call: gruntas never intercepts or rewrites the agent's own shell
+  commands. Every machine that should run commands needs this release: an
+  older one turns them down, naming the update.
 
 ## [2026.12.23] - 2026-12-13
 

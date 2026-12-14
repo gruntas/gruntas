@@ -322,7 +322,7 @@ fn execute(b: &Backlog<'_>, e: &Entry, instance: Option<&str>) -> Result<Ran, St
         }
         None => (gruntas_client::host_command::ModelChoice { instance: None, model: t.model.clone() }, None),
     };
-    let spec = TaskSpec { description: t.description.clone(), prompt: t.prompt.clone(), cwd: landing.cwd.clone(), host, model, budget: Default::default(), permission_mode: None, store: None, sending_session: None, strict: false, needs: t.needs.clone(), job: Some(bundle) };
+    let spec = TaskSpec { description: t.description.clone(), prompt: t.prompt.clone(), cwd: landing.cwd.clone(), host, model, budget: Default::default(), permission_mode: None, store: None, sending_session: None, strict: false, needs: t.needs.clone(), job: Some(bundle), exec: None };
     let h = placer.start(spec, Here::Worktree);
     let mut stopping = false;
     let outcome = loop {

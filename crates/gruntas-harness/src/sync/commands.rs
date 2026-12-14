@@ -800,6 +800,7 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, se
     }
     let cwd = match command {
         HostCommand::Run(task) => return run_task(c, o, host, task, tell),
+        HostCommand::Exec(task) => return exec_task(c, o, host, task, tell),
         HostCommand::Ping { session } => return tell(HostAnswer::Pong { session: session.map(|s| ping_session(&c.socket, &s)), remote: Some(super::remote::level(&c.sessions).name().into()) }),
         HostCommand::Read { .. } | HostCommand::Changes { .. } | HostCommand::Message { .. } | HostCommand::Interrupt { .. } => return tell(super::god::answer(c, id, command)),
         HostCommand::Lists(query) => return tell(super::lists::lists(c, &query)),
@@ -1124,6 +1125,77 @@ fn run_task(c: &Config, o: &Options, host: &str, task: RunTask, tell: &dyn Fn(Ho
         ran.store(false, std::sync::atomic::Ordering::SeqCst);
     }
     drop((fresh, held, slot, awake, booked));
+}
+
+/// An `exec` (FL25, `super::exec`): admitted as a `run` is, but holding no
+/// agent slot and needing no account; the job applied in a fresh worktree
+/// of the trusted clone, the session its result is logged in registered,
+/// `started` told with it, then the command run to its end and its answer
+/// and artifacts logged. The worktree is removed however it ends: nothing
+/// of it but the artifacts goes back.
+fn exec_task(c: &Config, o: &Options, host: &str, task: gruntas_client::host_command::ExecTask, tell: &dyn Fn(HostAnswer)) {
+    let (accepting, repositories) = match (c.policy)() {
+        Ok(p) => (p.on && p.accepting, repositories(&offered(c, o, &p))),
+        Err(e) => return tell(RunRefusal::NotAccepting.answer(format!("{host} cannot read its sync settings: {e}"))),
+    };
+    if now_ms() > task.not_after_ms {
+        return tell(RunRefusal::BadJob.answer("the command came after the time its sender gave up waiting for an answer, so it was not run — send it again"));
+    }
+    if !accepting {
+        return tell(RunRefusal::NotAccepting.answer("this machine does not take work from your other machines — gruntas server accept on, there, turns that on"));
+    }
+    if (o.on_battery)() {
+        return tell(RunRefusal::OnBattery.answer("this machine is on battery — it takes work again on mains power"));
+    }
+    let Some(repository) = repositories.iter().find(|r| r.origin == task.origin) else {
+        return tell(RunRefusal::NoClone.answer(format!("this machine has no trusted clone of {}", task.origin)));
+    };
+    let bad = |message: String| tell(RunRefusal::BadJob.answer(message));
+    if let Err(why) = super::exec::check_artifacts(&task.artifacts) {
+        return bad(why);
+    }
+    let a = match (o.keys)(false) {
+        Ok(a) => a,
+        Err((code, message)) => return tell(HostAnswer::refused(&code, message)),
+    };
+    let Some(home) = c.gruntas_home.clone() else { return tell(HostAnswer::refused("host_failed", format!("{host} has no gruntas home to keep the command's result under"))) };
+    let signing = match gruntas_client::keystore::Keystore::new(&home).signing_key() {
+        Ok(s) => s,
+        Err(e) => return tell(HostAnswer::refused("host_failed", format!("{host} could not read its signing key: {e}"))),
+    };
+    let bundle = match read_job(&a.api, &task.job) {
+        Ok(b) if b.prompt.trim().is_empty() => return bad("the job carries no command".into()),
+        Ok(b) => b,
+        Err(e) => return bad(e),
+    };
+    let Some(worktrees) = gruntas_api::home::worktrees_root(&gruntas_api::home::process_env) else { return tell(HostAnswer::refused("host_failed", format!("{host} found no home directory to make worktrees under"))) };
+    let directory = std::path::PathBuf::from(&repository.directory);
+    let handoff::JobApplied { applied: handoff::Applied { worktree, held, cwd }, .. } = match handoff::apply_job(&bundle, &directory, &worktrees) {
+        Ok(j) => j,
+        Err(e) => return bad(e),
+    };
+    // Removed however this ends, a panic included.
+    let fresh = Fresh(Some(worktree), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    // Kept awake while it runs (FL10).
+    let _awake = o.awake.then(|| crate::awake::Awake::system().hold());
+    let log = match super::exec::Log::open(&a, &signing, &bundle.prompt, &cwd) {
+        Ok(l) => l,
+        Err(e) => return tell(HostAnswer::refused("host_failed", format!("{host} could not register the command's session: {e}"))),
+    };
+    // Past it, by this clock, the supervisor has moved on: nothing runs.
+    if now_ms() > task.not_after_ms {
+        return;
+    }
+    tell(HostAnswer::Started { session_id: log.id.clone() });
+    let (registry, _) = (o.instances)();
+    let origin = task.origin.clone();
+    let ran = super::exec::run(&bundle.prompt, &cwd, Some(&registry.builds), Some(&home), &origin);
+    let top = fresh.0.as_ref().map(|w| w.path.clone()).unwrap_or_default();
+    let artifacts = super::exec::artifacts(&top, &cwd, &task.artifacts);
+    if let Err(e) = log.finish(&ran, artifacts) {
+        eprintln!("gruntas: a command's result could not be logged: {e}");
+    }
+    drop((fresh, held));
 }
 
 /// A worktree made for a task, removed when dropped, unless its child's

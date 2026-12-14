@@ -109,6 +109,13 @@ pub enum HostCommand {
     /// sealed job. Answered `started` with the child session's id, or
     /// `refused` with a `RunRefusal`'s code.
     Run(RunTask),
+    /// A single command a supervisor hands this host (FL25): run once, with
+    /// no agent and no model, in a fresh worktree of the host's own clone of
+    /// `origin`, from the sealed job, whose prompt is the command line.
+    /// Answered `started` with the session its result is logged in, or
+    /// `refused` with a `RunRefusal`'s code. A host older than it refuses it
+    /// `unknown_command`, so a command line is never run as a prompt.
+    Exec(ExecTask),
     /// An empty request the host answers at once with `pong` (D5, MCP's
     /// `ping`): a liveness check. With `session`, a session registered with
     /// the host's daemon, the answer adds its health and last activity.
@@ -580,6 +587,34 @@ pub struct RunTask {
     pub not_after_ms: i64,
 }
 
+/// What an `exec` carries (FL25). The command line rides in the job, as a
+/// `run`'s prompt does.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecTask {
+    /// The repository, as `presence::normalise_origin` writes it: the host
+    /// runs the command in a worktree of the trusted directory it announced
+    /// with this origin.
+    pub origin: String,
+    /// The sealed job: the caller's state, and the command line as its
+    /// prompt. Read and never spent, as a `run`'s.
+    pub job: JobRef,
+    /// Globs, relative to the command's working directory, of the files it
+    /// writes that go back to the caller (`MAX_ARTIFACTS`, each at most
+    /// `MAX_ARTIFACT_GLOB` bytes). Nothing else does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<String>,
+    /// The supervisor's device, in hex, held to the device it came from.
+    pub requested_by: String,
+    /// As a `run`'s: past it, by the host's clock, the host neither runs the
+    /// command nor answers `started`.
+    pub not_after_ms: i64,
+}
+
+/// The most artifact globs an `exec` carries, and the longest one.
+pub const MAX_ARTIFACTS: usize = 64;
+pub const MAX_ARTIFACT_GLOB: usize = 256;
+
 /// A model as a call may name it (D12): an instance (`claude:work`), a
 /// model id, both (the wire's `ModelRef`), or neither.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -660,7 +695,7 @@ impl RunRefusal {
 }
 
 /// The command types a host runs.
-const KNOWN: [&str; 19] = ["start", "take", "run", "ping", "read", "changes", "message", "interrupt", "lists", "decide", "repoRead", "ledger", "planStep", "ruleAnswer", "assistantRequest", "lower", "ring", "showDecision", "wake"];
+const KNOWN: [&str; 20] = ["start", "take", "run", "exec", "ping", "read", "changes", "message", "interrupt", "lists", "decide", "repoRead", "ledger", "planStep", "ruleAnswer", "assistantRequest", "lower", "ring", "showDecision", "wake"];
 
 /// The assistant's command types: a host before them refuses each
 /// `unknown_command`, said as `NEEDS_UPDATING`.
@@ -833,11 +868,22 @@ pub fn admit(typed: serde_json::Value, from: &DeviceId, browser: Option<Browser<
     {
         return Err(HostAnswer::refused("bad_command", format!("the task says it is from {}, not from {from}, which sent it", requested_by.escape_debug())));
     }
+    if let HostCommand::Exec(ExecTask { requested_by, .. }) = &c
+        && *requested_by != from.to_string()
+    {
+        return Err(HostAnswer::refused("bad_command", format!("the command says it is from {}, not from {from}, which sent it", requested_by.escape_debug())));
+    }
     // Passed on to the registry and to the transport's open.
-    if let HostCommand::Run(RunTask { job, .. }) = &c
+    if let HostCommand::Run(RunTask { job, .. }) | HostCommand::Exec(ExecTask { job, .. }) = &c
         && !(session_id_shaped(&job.session) && slug_shaped(&job.transport) && key_shaped(&job.key))
     {
         return Err(RunRefusal::BadJob.answer("the task's job is not named as a stored job is — send it again from an up-to-date gruntas"));
+    }
+    // Matched against the worktree's paths only, but bounded and printable.
+    if let HostCommand::Exec(ExecTask { artifacts, .. }) = &c
+        && (artifacts.len() > MAX_ARTIFACTS || artifacts.iter().any(|g| g.trim().is_empty() || g.len() > MAX_ARTIFACT_GLOB || g.chars().any(char::is_control)))
+    {
+        return Err(HostAnswer::refused("bad_command", format!("the command's artifacts are not globs this host takes: at most {MAX_ARTIFACTS}, each 1 to {MAX_ARTIFACT_GLOB} printable bytes")));
     }
     // Only ever looked up, but bounded and printable.
     if let HostCommand::Ping { session: Some(s) } = &c
