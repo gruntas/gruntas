@@ -19,6 +19,25 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- **A machine that sleeps can be woken over your network.** `gruntas
+  machines wake build-box`, and the `gruntas_wake` tool, send the
+  Wake-on-LAN packet from a machine of yours that is awake on the sleeper's
+  subnet (this one first, since a packet crosses no router), then wait up to
+  3 minutes for the machine to announce itself and say it is awake, or why it
+  did not wake. With no awake machine on its network it says so, naming the
+  subnet. `gruntas machines` shows a sleeping machine as `asleep (can wake)`
+  or `asleep (no machine on its network can wake it)`. For this each machine
+  now announces the hardware addresses of the interfaces that can wake it and
+  its subnets: on Linux the wired interfaces `ethtool` shows Wake-on `g` for
+  (or can't read without root) and Wi-Fi ones, elsewhere the primary
+  interface, none of them checked. They travel only in the sealed
+  announcement: the registry never holds one, they are never printed, and a
+  teammate's copy of a machine's announcement leaves them out. A machine
+  needs Wake-on-LAN turned on in its firmware to wake, and gruntas has to
+  have run on it awake once, on this update, to know its address.
+
 ## [2026.12.23] - 2026-12-13
 
 **Tokens you'd lose at a reset turn into finished work.** Every machine now

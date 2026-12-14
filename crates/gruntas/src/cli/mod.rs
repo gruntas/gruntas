@@ -41,6 +41,8 @@ mod decide;
 #[cfg(all(feature = "harness", unix))]
 mod rename;
 #[cfg(all(feature = "harness", unix))]
+mod wake;
+#[cfg(all(feature = "harness", unix))]
 mod god;
 #[cfg(all(feature = "harness", unix))]
 mod host;
@@ -217,6 +219,9 @@ pub(crate) use projects::tool as projects_tool;
 /// gruntas-mcp's gruntas_rename and gruntas_alias (the machine names spec, R-NAME-7).
 #[cfg(all(feature = "harness", unix))]
 pub(crate) use rename::tool as rename_tool;
+/// gruntas-mcp's gruntas_wake (FL23).
+#[cfg(all(feature = "harness", unix))]
+pub(crate) use wake::tool as wake_tool;
 
 pub fn run(args: &[String], io: &mut Io) -> i32 {
     // `gruntas run <harness> …`: the words after the harness are the
@@ -665,6 +670,8 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["machines", "rename", ..] => rename::rename(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["machines", "alias", ..] => rename::alias(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["machines", "wake", ..] => wake::wake(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["machines", "remove", ..] => devices::remove(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]

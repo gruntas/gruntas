@@ -1119,6 +1119,10 @@ fn machines_subcommands() -> Vec<Command> {
             args: vec![arg("op", "add or remove", true), arg("machine", "The machine: its handle, an alias, its chain name or its Tailscale name", true), arg("alias", "Another name it answers to, kept as a handle", true)],
             ..cmd("alias", "gruntas machines alias add|remove <machine> <alias>", "Add or remove another name a machine answers to")
         },
+        Command {
+            args: vec![arg("machine", "The machine: its handle, an alias, its chain name or its Tailscale name", true)],
+            ..cmd("wake", "gruntas machines wake <machine>", "Wake a sleeping machine over the LAN")
+        },
         Command { hidden: true, args: vec![arg("state", "on or off", true)], ..cmd("always-on", "gruntas machines always-on on|off", "The same as gruntas server install, or uninstall") },
         Command {
             subcommands: vec![

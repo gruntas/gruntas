@@ -301,6 +301,8 @@ impl Server<'_> {
             #[cfg(all(feature = "harness", unix))]
             "gruntas_rename" | "gruntas_alias" => crate::cli::rename_tool(name, &args),
             #[cfg(all(feature = "harness", unix))]
+            "gruntas_wake" => crate::cli::wake_tool(&args),
+            #[cfg(all(feature = "harness", unix))]
             "gruntas_clusters" => clusters(&args),
             #[cfg(all(feature = "harness", unix))]
             "gruntas_invite" => invite(self.env, &args),
@@ -1596,8 +1598,21 @@ fn tool_schemas() -> Value {
         list.extend(lists::schemas());
         list.extend(projects::schemas());
         list.extend(rename_schemas());
+        list.extend(wake_schemas());
     }
     tools
+}
+
+/// gruntas_wake (FL23): `gruntas machines wake` as this session.
+#[cfg(all(feature = "harness", unix))]
+fn wake_schemas() -> Vec<Value> {
+    vec![json!({
+        "name": "gruntas_wake",
+        "description": "Wake one of the person's machines that sleeps, over their network. gruntas_machines shows such a machine as asleep, and says whether it can be woken. A Wake-on-LAN packet crosses no router, so an awake machine of theirs on the sleeper's network sends it (this one first), and this waits up to 3 minutes for the machine to announce itself, then says it is awake or why it did not wake. Says plainly when no awake machine is on its network. Use it only when the person asks for that machine, or work waits for it; a task delegated with gruntas_delegate wakes a machine on its own when it needs one.",
+        "inputSchema": { "type": "object", "required": ["machine"], "properties": {
+            "machine": { "type": "string", "description": "The machine: its handle, an alias, its chain name or its Tailscale name, as gruntas_machines lists it." }
+        }, "additionalProperties": false }
+    })]
 }
 
 /// gruntas_rename and gruntas_alias (the machine names spec, R-NAME-7,
@@ -1678,7 +1693,7 @@ fn delegation_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "gruntas_machines",
-            "description": "List your machines, and teammates' machines shared with you, as `gruntas machines --json` does: each one's name and handle — a machine is named by its handle, an alias or its chain name, which it also lists (aliases, chainName), with its Tailscale default (tailscale) — its owner (you, or the teammate), the clusters it is in, its teammate slots in use and total, whether it is usable for this repository and the reason when not, whether it is online, its capacity (cores, load, free memory, build and agent slots), the repositories it has, whether it accepts work and why not (notAcceptingReason: accept_off, or on_battery until it is on mains power again), whether it is asleep (asleep), what it can run (features: its OS and processor, and xcode, cuda, gpu, docker, browser or android where it has them), whether it is ready for this repository or what would make it ready, and its auto-upgrade (autoUpgrade: on, asap, off, paused or blocked with the reason, or unsupported with the reason; the release staged and restartDueMs, when the restart onto it is due; null from a machine on a gruntas older than auto-upgrade).",
+            "description": "List your machines, and teammates' machines shared with you, as `gruntas machines --json` does: each one's name and handle — a machine is named by its handle, an alias or its chain name, which it also lists (aliases, chainName), with its Tailscale default (tailscale) — its owner (you, or the teammate), the clusters it is in, its teammate slots in use and total, whether it is usable for this repository and the reason when not, whether it is online, its capacity (cores, load, free memory, build and agent slots), the repositories it has, whether it accepts work and why not (notAcceptingReason: accept_off, or on_battery until it is on mains power again), whether it is asleep (asleep) and, if so, whether another machine on its network can wake it (canWake; gruntas_wake wakes it), what it can run (features: its OS and processor, and xcode, cuda, gpu, docker, browser or android where it has them), whether it is ready for this repository or what would make it ready, and its auto-upgrade (autoUpgrade: on, asap, off, paused or blocked with the reason, or unsupported with the reason; the release staged and restartDueMs, when the restart onto it is due; null from a machine on a gruntas older than auto-upgrade).",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         }),
     ]
@@ -1846,7 +1861,7 @@ mod tests {
         let listed: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
         let mut names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         names.sort_unstable();
-        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_history", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_collect", "gruntas_backlog", "gruntas_machines", "gruntas_clusters", "gruntas_invite", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve", "gruntas_projects", "gruntas_rename", "gruntas_alias"];
+        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_history", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_collect", "gruntas_backlog", "gruntas_machines", "gruntas_clusters", "gruntas_invite", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve", "gruntas_projects", "gruntas_rename", "gruntas_alias", "gruntas_wake"];
         want.sort_unstable();
         assert_eq!(names, want);
     }

@@ -1015,3 +1015,28 @@ fn tc06_a_step_or_an_answer_on_the_chats_word_opens_as_the_assistants() {
     let person = serde_json::json!({"type": "planStep", "step": message, "origin": {"kind": "person", "via": "telegram"}, "basis": chat(812)});
     assert!(refused(person).contains("role assistant"));
 }
+
+/// FL23: a `wake` names a hardware address and a subnet as they are
+/// announced, and nothing else: no address to send to, and none a host
+/// would send a packet toward but its own subnet's broadcast. A browser
+/// device never sends one, and a host older than it says so.
+#[test]
+fn fl23_a_wake_names_an_address_and_a_subnet_and_no_browser_sends_it() {
+    let from = K::device(2, "laptop").id();
+    let wake = |mac: &str, subnet: &str| serde_json::json!({"type": "wake", "mac": mac, "subnet": subnet});
+    let ok = host_command::admit(wake("aa:bb:cc:00:11:22", "192.168.1.0/24"), &from, None).unwrap();
+    assert_eq!(ok, HostCommand::Wake { mac: "aa:bb:cc:00:11:22".into(), subnet: "192.168.1.0/24".into() });
+    for (mac, subnet) in [("nope", "192.168.1.0/24"), ("aa:bb:cc:00:11:22", "192.168.1.7/24"), ("aa:bb:cc:00:11:22", "255.255.255.255/32"), ("aa:bb:cc:00:11:22", "8.8.8.8"), ("ff:ff:ff:ff:ff:ff", "192.168.1.0/24")] {
+        assert!(matches!(host_command::admit(wake(mac, subnet), &from, None), Err(HostAnswer::Refused { code, .. }) if code == "bad_command"), "{mac} {subnet}");
+    }
+    // A field the command does not have is ignored, never an address to send to.
+    let mut extra = wake("aa:bb:cc:00:11:22", "192.168.1.0/24");
+    extra["to"] = serde_json::json!("203.0.113.9");
+    assert_eq!(host_command::admit(extra, &from, None).unwrap(), ok);
+    let at = Some(host_command::Browser { remote: Remote::Full, machine: "studio" });
+    assert!(matches!(host_command::admit(wake("aa:bb:cc:00:11:22", "192.168.1.0/24"), &from, at), Err(HostAnswer::Refused { code, .. }) if code == "not_for_browser"));
+    assert_eq!(Remote::needed("wake"), None);
+    // The answer and the command round-trip as the wire has them.
+    assert_eq!(serde_json::to_value(HostAnswer::Woke { subnet: "192.168.1.0/24".into() }).unwrap(), serde_json::json!({"type": "woke", "subnet": "192.168.1.0/24"}));
+    assert_eq!(serde_json::to_value(&ok).unwrap(), wake("aa:bb:cc:00:11:22", "192.168.1.0/24"));
+}

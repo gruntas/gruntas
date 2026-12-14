@@ -297,6 +297,7 @@ fn auto_sync(ctx: &Ctx, socket: &std::path::Path, sessions: std::path::PathBuf, 
             ledger: Some(prompt::pricer(&env)),
             upgrade,
             awake: true,
+            wire: None,
         }),
     }
 }

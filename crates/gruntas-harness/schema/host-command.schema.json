@@ -339,6 +339,27 @@
       "required": [
         "type"
       ]
+    },
+    {
+      "description": "A magic packet for `mac` sent on this machine's own network (FL23),\nfrom the one of its interfaces on `subnet`: for a machine of the\nperson's that sleeps there, which this one is awake beside, since a\nWake-on-LAN packet crosses no router. Answered `woke`, or refused\n`no_such_subnet` when none of this machine's interfaces is on it.\nThe packet goes only to that subnet's broadcast address, never to\none the command names.",
+      "type": "object",
+      "properties": {
+        "mac": {
+          "type": "string"
+        },
+        "subnet": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "wake"
+        }
+      },
+      "required": [
+        "type",
+        "mac",
+        "subnet"
+      ]
     }
   ],
   "$defs": {

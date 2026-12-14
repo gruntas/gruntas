@@ -161,6 +161,17 @@ pub struct Options {
     /// machine's task, and announces itself asleep before it sleeps
     /// (FL10, `awake`): the daemon's own; a test's leaves the OS alone.
     pub awake: bool,
+    /// The machine's network, as the daemon probes it and sends a magic
+    /// packet through it (FL23, `wake`): none uses the real one, and a
+    /// test's is its own.
+    pub wire: Option<Arc<dyn crate::wake::Wire>>,
+}
+
+impl Options {
+    /// The network this machine announces and sends a wake through (FL23).
+    pub(crate) fn wire(&self) -> Arc<dyn crate::wake::Wire> {
+        self.wire.clone().unwrap_or_else(|| Arc::new(crate::wake::System))
+    }
 }
 
 /// The host's default permission mode for a directory.
@@ -660,6 +671,9 @@ struct Ticks {
     /// start and every `features::EVERY`, so a slow probe never holds up an
     /// announcement.
     features: Arc<Mutex<Vec<String>>>,
+    /// What this machine can be woken by and its subnets (FL23), found as
+    /// its features are, every `wake::EVERY`.
+    lan: Arc<Mutex<crate::wake::Lan>>,
 }
 
 impl Ticks {
@@ -681,7 +695,8 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     // they are sent (D20); its own thread, ending with this one.
     super::feed::spawn(c.clone(), stopping.clone(), live.clone(), commands.clone());
     let found = features(&stopping);
-    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), shareable: Vec::new(), pools: None, spend: Vec::new(), copies: TeamCopies::default(), release: super::release::Releaser::default(), paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), live, asleep: None, features: found };
+    let lan = lan(&stopping, o.wire());
+    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), shareable: Vec::new(), pools: None, spend: Vec::new(), copies: TeamCopies::default(), release: super::release::Releaser::default(), paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), live, asleep: None, features: found, lan };
     let mut last: Option<Announcer> = None;
     // The status board (R-STA-5) is checked every `boards::POLL` between
     // refreshes, and owed with each.
@@ -776,6 +791,23 @@ fn features(stopping: &Arc<std::sync::atomic::AtomicBool>) -> Arc<Mutex<Vec<Stri
     found
 }
 
+/// What this machine can be woken by (FL23): found now on a thread of its
+/// own, and again every `wake::EVERY` until `stopping`.
+fn lan(stopping: &Arc<std::sync::atomic::AtomicBool>, wire: Arc<dyn crate::wake::Wire>) -> Arc<Mutex<crate::wake::Lan>> {
+    let found: Arc<Mutex<crate::wake::Lan>> = Arc::default();
+    let (into, stop) = (found.clone(), stopping.clone());
+    let _ = std::thread::Builder::new().name("gruntas-lan".into()).spawn(move || {
+        while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+            *into.lock().unwrap_or_else(|e| e.into_inner()) = crate::wake::detect(&*wire);
+            let until = Instant::now() + crate::wake::EVERY;
+            while Instant::now() < until && !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+    });
+    found
+}
+
 /// One refresh: the policy and the setup read, the record gathered, sealed
 /// and sent, and the commands its answer carries taken (`commands`).
 fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Ticks, last: &mut Option<Announcer>, commands: &Arc<Commands>) -> Next {
@@ -832,7 +864,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         return Next::After(o.every.min(DAEMON_WAIT));
     };
     let directories = offered(c, o, &policy);
-    let mut record = Announcement { device: a.device.to_string(), name: me.name.clone(), os: me.os.clone(), version: c.version.clone(), online_since_ms: o.online_since_ms, instances: t.instances.clone(), directories, sessions, capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer_of(&c.sessions)), form: form(), not_accepting_reason: None, assistant_record: gruntas_client::assistant::attributed::FORMAT, capabilities: vec![presence::STATE.into()], teammates: None, auto_upgrade: None, ..Default::default() };
+    let mut record = Announcement { device: a.device.to_string(), name: me.name.clone(), os: me.os.clone(), version: c.version.clone(), online_since_ms: o.online_since_ms, instances: t.instances.clone(), directories, sessions, capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer_of(&c.sessions)), form: form(), not_accepting_reason: None, assistant_record: gruntas_client::assistant::attributed::FORMAT, capabilities: vec![presence::STATE.into(), presence::WAKE.into()], teammates: None, auto_upgrade: None, ..Default::default() };
     let (builds, agents) = t.pools.get_or_insert_with(|| pools_of(&Registry::default()));
     let capacity = capacity(builds, agents);
     let (in_use, total) = processor_load(&capacity);
@@ -855,6 +887,10 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     t.asleep = t.asleep.filter(|since| since.elapsed().is_ok_and(|d| d < ASLEEP_FOR));
     record.asleep = t.asleep.is_some();
     record.features = t.features.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    {
+        let lan = t.lan.lock().unwrap_or_else(|e| e.into_inner());
+        (record.wake, record.subnets) = (lan.wake.clone(), lan.subnets.clone());
+    }
     record.auto_upgrade = o.upgrade.as_ref().map(super::upgrades::Source::read);
     record.teammates = c.gruntas_home.as_deref().and_then(|home| teammates_offer(home, &a.chain.root(), &record, &t.shareable));
     if let Some(shared) = record.teammates.as_mut() {

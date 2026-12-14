@@ -1782,6 +1782,38 @@ fn mn04_gruntas_machines_rename_and_alias_say_the_handle() {
     assert!(!err && said == r#"Renamed a to "Build Box" (build-box)."# && data["handle"] == "build-box", "{said} {data}");
 }
 
+/// FL23: `gruntas machines wake` on a machine that is awake says so and
+/// sends nothing, as the command and as gruntas_wake; an unknown machine
+/// gets the machine names' words; no hardware address is printed in `gruntas
+/// machines --json`, and A's announcement carries the wake capability.
+#[test]
+fn fl23_gruntas_machines_wake_says_an_awake_machine_is_awake() {
+    let w = World::new("wake");
+    let (_a, b, _serve) = allocating(&w);
+    let run = |args: &[&str]| {
+        let out = b.command(args).stdin(Stdio::null()).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).trim().to_string(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let (ok, said, err) = run(&["machines", "wake", "a", "--format", "human"]);
+    assert!(ok && said == "a is already awake", "{said} {err}");
+    let (ok, out, err) = run(&["machines", "wake", "a", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_default();
+    assert!(ok && v["data"]["woke"] == true && v["data"]["alreadyAwake"] == true, "{out}{err}");
+    let (ok, _, err) = run(&["machines", "wake", "nowhere"]);
+    assert!(!ok && err.contains("No machine answers to"), "{err}");
+    let (ok, _, err) = run(&["machines", "wake"]);
+    assert!(!ok && err.contains("missing_argument"), "{err}");
+    let row = machines_row(&b, "a", |m| m["online"] == true);
+    assert_eq!((&row["asleep"], &row["canWake"]), (&serde_json::json!(false), &serde_json::Value::Null), "{row}");
+    let (_, listed, _) = run(&["machines", "--json"]);
+    assert!(!listed.contains("wake\":") && !listed.to_lowercase().contains("mac\""), "no hardware address is listed: {listed}");
+    let mut mcp = Mcp::start(&b);
+    let (said, err, data) = mcp.call("gruntas_wake", serde_json::json!({"machine": "a"}));
+    assert!(!err && said == "a is already awake" && data["alreadyAwake"] == true, "{said} {data}");
+    let (said, err, _) = mcp.call("gruntas_wake", serde_json::json!({}));
+    assert!(err && said.contains("takes machine"), "{said}");
+}
+
 /// R-SRV-8, R-SRV-9: A serving on battery is announced not accepting,
 /// `on_battery`; B's `gruntas machines`, its `--json` and gruntas_machines
 /// say so and that it takes work again on mains power, never `accept on`,

@@ -819,3 +819,73 @@ fn fl18_usage_windows_are_optional_bounded_and_read_by_older_devices() {
     let shared = a.for_teammates(1).unwrap();
     assert_eq!((shared.instances[0].login.as_deref(), shared.instances[0].windows.len()), (None, 0), "the owner's accounts stay the owner's");
 }
+
+/// FL23: the interfaces a machine can be woken by and its subnets are
+/// optional, skipped when empty, sealed with the rest (the hardware address
+/// is in neither the clear bytes nor their hex), unreadable ones read as
+/// none, bounded, and never in the copy a teammate gets.
+#[test]
+fn fl23_wake_interfaces_are_optional_sealed_bounded_and_never_for_teammates() {
+    use gruntas_core::presence::WakeInterface;
+    let w = world();
+    let me = w.laptop.id();
+    let mac = "aa:bb:cc:5e:7a:11";
+    let wake = vec![WakeInterface { mac: mac.into(), subnets: vec!["192.168.1.0/24".into()], verified: true }];
+    let a = Announcement { wake: wake.clone(), subnets: vec!["192.168.1.0/24".into()], capabilities: vec![presence::WAKE.into()], ..record(&me) };
+    let wire = serde_json::to_value(&a).unwrap();
+    assert_eq!(serde_json::to_value(record(&me)).unwrap().get("wake"), None, "skipped when empty");
+    assert_eq!(wire["wake"][0]["mac"], mac);
+    assert!(a.can(presence::WAKE));
+
+    let sealed = presence::seal(&a, &keys(1), 1, &me).unwrap();
+    let opened = presence::open(&sealed, &me, &keys(1), &chain(&w)).unwrap();
+    assert_eq!((opened.wake, opened.subnets), (wake, a.subnets.clone()));
+    for needle in [mac.as_bytes().to_vec(), hex(mac.as_bytes()).into_bytes(), b"aabbcc5e7a11".to_vec(), b"192.168.1.0".to_vec()] {
+        assert!(!sealed.windows(needle.len()).any(|w| w == needle.as_slice()), "{} is in the sealed bytes", String::from_utf8_lossy(&needle));
+    }
+
+    // A list this reader cannot read reads as none, rather than refusing the record.
+    let open = |json: &serde_json::Value| {
+        let sealed = e2e::seal_to_person(&keys(1), 1, Label::Presence, &me.0, &serde_json::to_vec(json).unwrap()).unwrap();
+        presence::open(&sealed, &me, &keys(1), &chain(&w)).unwrap()
+    };
+    let mut odd = wire.clone();
+    odd["wake"] = serde_json::json!([{"mac": 7, "something": "newer"}]);
+    odd["subnets"] = serde_json::json!("not a list");
+    let got = open(&odd);
+    assert!(got.wake.is_empty() && got.subnets.is_empty());
+
+    // Bounded, and a control character in an address is refused with the rest.
+    let many = Announcement { wake: (0..=presence::MAX_WAKE).map(|n| WakeInterface { mac: format!("aa:bb:cc:00:00:{n:02x}"), subnets: Vec::new(), verified: false }).collect(), ..record(&me) };
+    assert!(many.check().is_err());
+    let spoofed = Announcement { wake: vec![WakeInterface { mac: "aa:bb:cc:00:00:01\u{202e}".into(), subnets: Vec::new(), verified: false }], ..record(&me) };
+    assert!(spoofed.check().is_err());
+
+    // A teammate's copy carries neither.
+    let shared = Announcement { teammates: Some(presence::Teammates { owner: "aa".into(), clusters: Vec::new(), shareable: Vec::new(), slots: Slots { in_use: 0, total: 1 }, spend: Vec::new(), people_list_at: 0 }), ..a };
+    let copy = shared.for_teammates(T).unwrap();
+    assert!(copy.wake.is_empty() && copy.subnets.is_empty());
+    assert!(!serde_json::to_string(&copy).unwrap().contains(mac));
+}
+
+/// FL23: a hardware address is six hex pairs, unicast and not zero; a
+/// subnet is a network address with a LAN-sized prefix; the magic packet is
+/// six `ff` and sixteen copies of the address.
+#[test]
+fn fl23_addresses_subnets_and_the_magic_packet_read_strictly() {
+    assert_eq!(presence::mac_bytes("AA:bb:cc:00:11:22"), Some([0xaa, 0xbb, 0xcc, 0, 0x11, 0x22]));
+    for bad in ["", "aa:bb:cc:00:11", "aa:bb:cc:00:11:22:33", "aa-bb-cc-00-11-22", "aa:bb:cc:00:11:2", "aa:bb:cc:00:11:zz", "00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff", "01:00:5e:00:00:01", "+a:bb:cc:00:11:22", " a:bb:cc:00:11:22"] {
+        assert_eq!(presence::mac_bytes(bad), None, "{bad:?}");
+    }
+    assert_eq!(presence::mac_text([0xaa, 0xb, 0xcc, 0, 0x11, 0x22]), "aa:0b:cc:00:11:22");
+    assert_eq!(presence::subnet_of("192.168.1.0/24"), Some(("192.168.1.0".parse().unwrap(), 24)));
+    assert_eq!(presence::subnet_of("10.0.0.0/8").map(|s| s.1), Some(8));
+    for bad in ["192.168.1.7/24", "192.168.1.0/31", "192.168.1.0/32", "10.0.0.0/7", "192.168.1.0", "192.168.1.0/", "192.168.1.0/x", "::1/64", "192.168.1.0/024x"] {
+        assert_eq!(presence::subnet_of(bad), None, "{bad:?}");
+    }
+    assert_eq!(presence::broadcast_of("192.168.1.0".parse().unwrap(), 24).to_string(), "192.168.1.255");
+    assert_eq!(presence::broadcast_of("10.8.0.0".parse().unwrap(), 13).to_string(), "10.15.255.255");
+    let packet = presence::magic_packet([1, 2, 3, 4, 5, 6]);
+    assert_eq!(packet[..6], [0xff; 6]);
+    assert!(packet[6..].chunks(6).all(|c| c == [1, 2, 3, 4, 5, 6]) && packet[6..].len() == 96);
+}

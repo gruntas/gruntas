@@ -58,6 +58,7 @@ pub mod teammates;
 pub mod triggers;
 pub mod upgrades;
 pub mod viewer;
+pub mod wake;
 
 use futures_util::{SinkExt, StreamExt};
 use crate::protocol::Origin;
