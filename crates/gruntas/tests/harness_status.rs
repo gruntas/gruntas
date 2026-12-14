@@ -199,6 +199,14 @@ fn providers_list_check_is_the_readiness_check_and_status_is_not() {
     let board = &stdout_json(&status)["data"]["board"];
     assert_eq!(board["scope"]["thisMachineOnly"], true, "status is the board now: {board}");
     assert!(!String::from_utf8_lossy(&status.stderr).contains("In the next release"));
+    // W1-06 (R-BRD-8): the live board refuses off a terminal, and with
+    // --json, in one line naming `gruntas status`.
+    for args in [&["status", "--watch"][..], &["status", "--watch", "--json"]] {
+        let watch = b.gruntas(args, &[]);
+        let err = String::from_utf8_lossy(&watch.stderr);
+        assert!(watch.status.code() != Some(0) && watch.stdout.is_empty(), "{args:?}: {err}");
+        assert!(err.contains("gruntas status --watch needs a terminal at least 80×20; gruntas status prints the board once."), "{args:?}: {err}");
+    }
     assert_eq!(stdout_json(&b.gruntas(&["providers", "--check", "--json"], &[])), stdout_json(&check), "bare providers lists as providers list");
     let elsewhere = b.gruntas(&["mcp", "list", "--check", "--json"], &[]);
     assert!(elsewhere.status.code() != Some(0) && String::from_utf8_lossy(&elsewhere.stderr).contains("only a flag of `gruntas providers list`"), "{}", String::from_utf8_lossy(&elsewhere.stderr));

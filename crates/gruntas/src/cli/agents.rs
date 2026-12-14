@@ -311,6 +311,36 @@ pub(crate) fn board_header(b: &BoardRead) -> String {
     }
 }
 
+/// `gruntas status --watch` (W1 R-BRD-8): the board, live, at a terminal of
+/// at least `watch::MIN_SIZE`; else one line saying so.
+fn watch(ctx: &Ctx, named: Option<&gruntas_client::project::catalog::Known>) -> Result<(), Error> {
+    use super::watch::{MIN_SIZE, REFUSAL};
+    if ctx.format != Format::Human || !ctx.io.tty || !ctx.io.stdin_tty {
+        return Err(fail("no_terminal", REFUSAL));
+    }
+    let (cols, rows) = ratatui::crossterm::terminal::size().unwrap_or((0, 0));
+    if cols < MIN_SIZE.0 || rows < MIN_SIZE.1 {
+        return Err(fail("terminal_too_small", REFUSAL));
+    }
+    let only = named.map(|k| k.origins.clone());
+    let shown = named.map(|k| k.shown());
+    let read = || match read_board(ctx, only.as_deref(), Some(std::time::Duration::from_secs(2))) {
+        Ok(mut b) => {
+            b.view.scope.project.clone_from(&shown);
+            let mut header = board_header(&b);
+            if let Some(p) = &shown {
+                header += &format!(" · showing {p}");
+            }
+            if let Some(a) = b.attention.first() {
+                header += &format!("\n{a}");
+            }
+            (header, b.view)
+        }
+        Err(e) => (format!("the board can't be read: {}", e.fix()), gruntas_client::board::sort(&[], gruntas_client::board::Scope { project: shown.clone(), this_machine_only: true }, jiff::Timestamp::now())),
+    };
+    super::watch::run(read).map_err(|e| fail("terminal_failed", format!("the live board stopped: {e}")))
+}
+
 /// `gruntas status [project]` (W1 R-BRD-1): the board.
 pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let asked = match args {
@@ -344,6 +374,9 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         Some(p) => Some(super::named(ctx.io.env, super::store_lists().as_ref(), p, b.projects())?),
         None => None,
     };
+    if ctx.f.watch {
+        return watch(ctx, named.as_ref());
+    }
     b.view.scope.project = named.as_ref().map(|k| k.shown());
     b.only(named.as_ref().map(|k| &k.origins[..]));
     super::say_notices(ctx);

@@ -97,6 +97,9 @@ pub struct Flags {
     /// `-p --on`: print where it runs and how to follow it, then return.
     #[cfg(feature = "harness")]
     pub detach: bool,
+    /// `gruntas status --watch`: the board, live (W1 D13).
+    #[cfg(feature = "harness")]
+    pub watch: bool,
     /// `enrol --stdio`: way A's enrolment over stdin and stdout.
     #[cfg(feature = "harness")]
     pub stdio: bool,
@@ -516,6 +519,8 @@ impl Flags {
                     "strict" => &mut self.strict,
                     #[cfg(feature = "harness")]
                     "detach" => &mut self.detach,
+                    #[cfg(feature = "harness")]
+                    "watch" => &mut self.watch,
                     #[cfg(feature = "harness")]
                     "stdio" => &mut self.stdio,
                     #[cfg(feature = "harness")]
