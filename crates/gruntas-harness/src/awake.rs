@@ -29,9 +29,8 @@
 //! Elsewhere, or where neither can be had, a sleeping machine is found
 //! gone after a minute, as before.
 
-use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -239,6 +238,8 @@ pub fn watch(sleep: Sleep, stop: Arc<AtomicBool>) {
 /// logind's `PrepareForSleep`, as `gdbus monitor` prints it.
 #[cfg(not(target_os = "macos"))]
 fn linux(sleep: Sleep, stop: Arc<AtomicBool>) {
+    use std::io::{BufRead, BufReader};
+    use std::sync::atomic::Ordering;
     if std::env::consts::OS != "linux" {
         return;
     }
@@ -385,7 +386,7 @@ mod macos {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// FL10: the inhibitor each OS holds, root-free, ending with the
     /// daemon: an idle one on Linux (never `sleep`), `caffeinate -i` on
