@@ -138,6 +138,7 @@ pub mod steer;
 pub mod sync;
 pub mod sse;
 pub mod tooling_guard;
+pub mod transcript_head;
 pub mod toolset;
 pub mod trust;
 // The archive compresses with ruzstd, which links on unix only, where

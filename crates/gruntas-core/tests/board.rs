@@ -303,6 +303,8 @@ fn a_task_reads_as_a_session() {
         since: "2026-12-14T11:00:00Z".into(),
     }));
     g.title = Some(Field::harness("fix it".into()));
+    g.state_source = Some(Provenance::Agent);
+    g.waiting_on = Some(Field::harness("Bash(cargo test)".into()));
     let x = Session::of_task(
         &t,
         "m1",
@@ -315,6 +317,10 @@ fn a_task_reads_as_a_session() {
         (x.title.as_deref(), x.waiting_on.as_deref(), x.last_activity),
         (Some("fix it"), Some("a decision"), ago(120))
     );
+    // Input-required on the harness's own account: what it asks.
+    t.metadata.gruntas.state_source = Some(Provenance::Harness);
+    let y = Session::of_task(&t, "m1", "arch", None, now());
+    assert_eq!(y.waiting_on.as_deref(), Some("Bash(cargo test)"));
 }
 
 #[test]

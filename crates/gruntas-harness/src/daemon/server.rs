@@ -805,11 +805,18 @@ async fn sweep(state: Shared) {
         for (id, cwd) in reads {
             let state = state.clone();
             let registration = state.borrow().registry.get(&id).cloned();
+            // Its title until it has one (W1 D6): the first prompt, from the
+            // head of its transcript.
+            let transcript = registration.as_ref().and_then(|r| r.transcript_path.clone()).filter(|_| state.borrow().tasks.untitled(&id));
             tokio::task::spawn_local(async move {
                 // Its project resolved again beside its git context (projects
                 // D13): the cache reads git only when a file it came from
                 // changed, so a remote set mid-session is seen here.
-                let read = tokio::task::spawn_blocking(move || (super::tasks::git(&cwd), registration.map(|r| super::registry::project_of(&r).key()), gruntas_client::project::package::label(&cwd))).await;
+                let read = tokio::task::spawn_blocking(move || {
+                    let first_prompt = transcript.and_then(|t| crate::transcript_head::read(Path::new(&t))).and_then(|h| h.first_prompt);
+                    (super::tasks::git(&cwd), registration.map(|r| super::registry::project_of(&r).key()), gruntas_client::project::package::label(&cwd), first_prompt)
+                })
+                .await;
                 let mut s = state.borrow_mut();
                 if s.stopping {
                     return;
@@ -817,7 +824,10 @@ async fn sweep(state: Shared) {
                 if let Some(c) = s.git.get_mut(&id) {
                     c.running = false;
                 }
-                let Ok((git, project, package)) = read else { return };
+                let Ok((git, project, package, first_prompt)) = read else { return };
+                if s.tasks.set_title(&id, first_prompt.as_deref()) {
+                    s.tasks_changed = true;
+                }
                 if s.tasks.set_package(&id, package) {
                     s.tasks_changed = true;
                 }
@@ -1953,7 +1963,7 @@ impl State {
             self.tasks_changed = true;
         }
         if let Activity::TurnEnd { session_id } = a {
-            self.tasks_changed |= self.tasks.turn_end(session_id, report_due);
+            self.tasks_changed |= self.tasks.turn_end(session_id, report_due, &now);
         }
         // The registry forgets a report with its session; the Task keeps
         // it, taken before the prune below can drop a session whose harness
@@ -2043,6 +2053,14 @@ impl State {
         }
         let registry = &self.registry;
         if self.tasks.vanished(|id| registry.get(id).is_some(), &now) {
+            self.tasks_changed = true;
+        }
+        // A registration with no harness process to watch reads Quiet once
+        // its hooks and its transcript are silent (W1 D7). Its transcript
+        // is looked at only once its hooks are: a stat, now and then.
+        let unwatched = |id: &str| registry.get(id).is_some_and(|r| r.harness_pid.is_none());
+        let written = |id: &str| registry.get(id).and_then(|r| r.transcript_path.as_deref()).and_then(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok()).and_then(|t| jiff::Timestamp::try_from(t).ok());
+        if self.tasks.quiet_unwatched(unwatched, written, jiff::Timestamp::now()) {
             self.tasks_changed = true;
         }
         self.stop_finished();

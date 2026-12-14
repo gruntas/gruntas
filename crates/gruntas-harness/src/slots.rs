@@ -109,7 +109,13 @@ impl Pool {
             std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
             let f = o.open(&path).map_err(|e| format!("{} could not be opened: {e}", path.display()))?;
             match f.try_lock() {
-                Ok(()) => return Ok(Some(Slot { index, _held: f })),
+                Ok(()) => {
+                    // Who holds it (W1 D8): the sessions it runs are counted
+                    // once, by the slot, not again as sessions.
+                    let mut f = f;
+                    let _ = f.set_len(0).and_then(|()| std::io::Write::write_all(&mut f, std::process::id().to_string().as_bytes()));
+                    return Ok(Some(Slot { index, _held: f }));
+                }
                 Err(std::fs::TryLockError::WouldBlock) => {}
                 Err(std::fs::TryLockError::Error(e)) => return Err(format!("{} could not be locked: {e}", path.display())),
             }
@@ -142,6 +148,23 @@ impl Pool {
         Ok(held)
     }
 
+    /// The processes holding the pool's slots now, as each holder wrote
+    /// its id when it took one: a slot held by a holder that wrote none
+    /// (an older gruntas) is left out.
+    pub fn holders(&self) -> Vec<u32> {
+        let dir = self.dir();
+        (0..self.size)
+            .filter_map(|index| {
+                let path = dir.join(format!("{index}.lock"));
+                let f = std::fs::File::open(&path).ok()?;
+                match f.try_lock_shared() {
+                    Err(std::fs::TryLockError::WouldBlock) => std::fs::read_to_string(&path).ok()?.trim().parse().ok(),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
     /// A slot, waited for as long as it takes: tried every `RETRY` while
     /// the pool is full, `waiting` told once, with how many are in use,
     /// when the first try finds none (and awaited, so it can say so on a
@@ -165,6 +188,17 @@ impl Pool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// W1 D8: a slot names its holder, while it is held.
+    #[test]
+    fn a_held_slot_names_its_holder() {
+        let pool = Pool::new(dir("holders"), "agents", 2);
+        assert!(pool.holders().is_empty());
+        let held = pool.try_take().unwrap().unwrap();
+        assert_eq!(pool.holders(), vec![std::process::id()]);
+        drop(held);
+        assert!(pool.holders().is_empty());
+    }
 
     fn dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("gruntas-slots-{name}-{}", std::process::id()));

@@ -51,6 +51,7 @@ fn full_task() -> Task {
         last_activity: Some(Field::harness("2026-11-23T11:59:30Z".into())),
         turn: None,
         title: None,
+        waiting_on: None,
     };
     t
 }

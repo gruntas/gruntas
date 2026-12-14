@@ -36,6 +36,7 @@
 
 use crate::protocol::{Activity, PluginHarness, Registration};
 use gruntas_client::status::{Field, Health, Message, Provenance, Task, TaskMetadata, TaskState, TaskStatus, MAX_TASKS};
+use gruntas_client::status::Turn as Published;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -217,6 +218,7 @@ impl Tasks {
         {
             let answered = e.turn == Turn::Ended && !matches!(a, Activity::Register(_));
             going = !std::mem::take(&mut e.turn).going();
+            publish_turn(e, now);
             // A turn after an ended one is the person's answer: an agent
             // waiting on them waits no more. A registration (a compaction,
             // a resume) is no answer.
@@ -248,6 +250,7 @@ impl Tasks {
                 let (state, source) = e.last_state();
                 set_state(&mut e.task, state, source, now);
                 registered(&mut e.task, r);
+                publish_turn(e, now);
                 touch(&mut e.task, now);
                 *e != before
             }
@@ -263,9 +266,10 @@ impl Tasks {
                 };
                 set_state(&mut e.task, state, source, now);
             }),
-            Activity::PermissionRequest { session_id, .. } => self.change(session_id, now, |e| {
+            Activity::PermissionRequest { session_id, tool_name, tool_input } => self.change(session_id, now, |e| {
                 if !e.task.status.state.is_terminal() {
                     set_state(&mut e.task, TaskState::InputRequired, Provenance::Harness, now);
+                    e.task.metadata.gruntas.waiting_on = tool_name.as_deref().map(|t| Field::harness(permission(t, tool_input.as_ref())));
                 }
             }),
             // A report (SL03's `gruntas_report`) is the agent's own state:
@@ -326,13 +330,59 @@ impl Tasks {
     /// `reportDue`, the Stop hook blocks it once to remind its agent to
     /// report, so it is no end yet; otherwise, or the next time, it is.
     /// Whether it changed.
-    pub fn turn_end(&mut self, session_id: &str, report_due: bool) -> bool {
+    /// Its published turn (W1 D3) says ended only for the end itself, never
+    /// for the reminder.
+    pub fn turn_end(&mut self, session_id: &str, report_due: bool, now: &str) -> bool {
         let Some(e) = self.tasks.get_mut(session_id) else { return false };
         let turn = match (report_due, e.turn) {
             (true, Turn::Going) => Turn::Reminded,
             _ => Turn::Ended,
         };
-        std::mem::replace(&mut e.turn, turn) != turn
+        let changed = std::mem::replace(&mut e.turn, turn) != turn;
+        publish_turn(e, now) | changed
+    }
+
+    /// A session's title (W1 D6), the first prompt `first_prompt` read
+    /// from its transcript: its first line, cut to `board::TITLE_CHARS`.
+    /// Set once: a later prompt never changes it. Whether it changed.
+    pub fn set_title(&mut self, session_id: &str, first_prompt: Option<&str>) -> bool {
+        let Some(e) = self.tasks.get_mut(session_id) else { return false };
+        let Some(title) = first_prompt.map(gruntas_client::board::first_line).filter(|t| !t.is_empty()) else { return false };
+        if e.task.metadata.gruntas.title.is_some() {
+            return false;
+        }
+        e.task.metadata.gruntas.title = Some(Field::harness(title));
+        true
+    }
+
+    /// Whether `session_id` has a Task with no title yet: its transcript
+    /// is read for one.
+    pub fn untitled(&self, session_id: &str) -> bool {
+        self.tasks.get(session_id).is_some_and(|e| e.task.metadata.gruntas.title.is_none())
+    }
+
+    /// Every serving session whose registration names no harness process
+    /// (`unwatched`), whose turn has not ended, and that neither its hooks
+    /// nor its transcript (`written`, when it was last written) have shown
+    /// active for `UNWATCHED_QUIET`, made `UNKNOWN`: its process may be
+    /// gone, so the board reads it Quiet, not Running (W1 D7). Its next
+    /// activity makes it `SERVING` again. Whether any changed.
+    pub fn quiet_unwatched(&mut self, unwatched: impl Fn(&str) -> bool, written: impl Fn(&str) -> Option<jiff::Timestamp>, now: jiff::Timestamp) -> bool {
+        let mut changed = false;
+        let quiet = |at: Option<jiff::Timestamp>| at.is_none_or(|at| now.duration_since(at).as_secs() >= UNWATCHED_QUIET.as_secs() as i64);
+        for (id, e) in &mut self.tasks {
+            let g = &e.task.metadata.gruntas;
+            let serving = g.health.as_ref().is_some_and(|h| h.value == Health::Serving);
+            if !serving || e.turn == Turn::Ended || !unwatched(id) {
+                continue;
+            }
+            let hooked = g.last_activity.as_ref().and_then(|l| l.value.parse().ok());
+            if quiet(hooked) && quiet(written(id)) {
+                e.task.metadata.gruntas.health = Some(Field::harness(Health::Unknown));
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Whether `session_id`'s turn is over: it waits on a prompt.
@@ -630,6 +680,10 @@ fn blank(session_id: &str, now: &str) -> Task {
 }
 
 fn set_state(t: &mut Task, state: TaskState, source: Provenance, now: &str) {
+    // What a permission prompt asked holds only while it is asked.
+    if state != TaskState::InputRequired || source != Provenance::Harness {
+        t.metadata.gruntas.waiting_on = None;
+    }
     if t.status.state != state || t.metadata.gruntas.state_source != Some(source) {
         t.status.state = state;
         t.status.timestamp = now.to_string();
@@ -637,8 +691,45 @@ fn set_state(t: &mut Task, state: TaskState, source: Provenance, now: &str) {
     }
 }
 
+/// Any activity: its last moved to `now`, and a session made `UNKNOWN`
+/// for its quiet (`quiet_unwatched`) serving again.
 fn touch(t: &mut Task, now: &str) {
     t.metadata.gruntas.last_activity = Some(Field::harness(now.to_string()));
+    if let Some(h) = t.metadata.gruntas.health.as_mut().filter(|h| h.value == Health::Unknown) {
+        h.value = Health::Serving;
+    }
+}
+
+/// How long a session whose registration names no harness process may be
+/// silent, hooks and transcript both, before the board reads it Quiet (W1
+/// D7).
+pub const UNWATCHED_QUIET: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// The published turn (W1 D3) brought in line with where the turn stands:
+/// ended only once it ended, since `now` when that changed. Whether it
+/// changed.
+fn publish_turn(e: &mut Entry, now: &str) -> bool {
+    let ended = e.turn == Turn::Ended;
+    let t = &mut e.task.metadata.gruntas.turn;
+    if t.as_ref().is_some_and(|f| f.value.ended == ended) {
+        return false;
+    }
+    *t = Some(Field::harness(Published { ended, since: now.to_string() }));
+    true
+}
+
+/// The most characters a permission's description keeps.
+const MOST_PERMISSION: usize = 120;
+
+/// A permission prompt as the board says it: the tool and what it would
+/// run, `Bash(cargo test)`, cut to `MOST_PERMISSION` characters.
+fn permission(tool: &str, input: Option<&serde_json::Value>) -> String {
+    let detail = input.and_then(|i| ["command", "file_path", "path", "url", "pattern"].iter().find_map(|k| i[*k].as_str()));
+    let text = match detail {
+        Some(d) => format!("{tool}({})", d.lines().next().unwrap_or_default()),
+        None => tool.to_string(),
+    };
+    cap(&text, MOST_PERMISSION)
 }
 
 /// What the registration says of the session: it is serving, and its
@@ -841,7 +932,7 @@ mod tests {
     /// A turn's end as the daemon takes it: the activity, then its answer.
     fn turn_end(t: &mut Tasks, id: &str, report_due: bool) {
         t.apply(&Activity::TurnEnd { session_id: id.into() }, T1);
-        t.turn_end(id, report_due);
+        t.turn_end(id, report_due, T1);
     }
 
     /// R-RUN-3: a launched session is stopped once its Task is terminal
@@ -1132,5 +1223,158 @@ mod tests {
         t.apply(&reg("already"), T0);
         t.apply(&Activity::Continued { from: "old".into(), to: "already".into() }, T1);
         assert_eq!(t.get("already").unwrap().metadata.gruntas.continued_from, Some(Field::harness("old".into())));
+    }
+
+    fn turn(t: &Tasks, id: &str) -> Option<(bool, String)> {
+        t.get(id).unwrap().metadata.gruntas.turn.as_ref().map(|f| (f.value.ended, f.value.since.clone()))
+    }
+
+    /// W1-02 (D3, R-BRD-4): the published turn is set at the turn's end,
+    /// cleared by the next activity, and a registration starts it going.
+    #[test]
+    fn w1_02_the_turn_is_published_ended_at_its_end_and_cleared_on_the_next_prompt() {
+        let mut t = Tasks::default();
+        t.apply(&reg("s"), T0);
+        assert_eq!(turn(&t, "s"), Some((false, T0.into())));
+        t.apply(&Activity::TurnEnd { session_id: "s".into() }, T1);
+        assert!(t.turn_end("s", false, T1));
+        assert_eq!(turn(&t, "s"), Some((true, T1.into())));
+        assert!(t.apply(&Activity::Active { session_id: "s".into() }, T2));
+        assert_eq!(turn(&t, "s"), Some((false, T2.into())), "the next prompt clears it");
+        // The A2A state is not what moves.
+        assert_eq!(state(&t, "s").0, TaskState::Working);
+    }
+
+    /// W1-02: the Stop hook's reminder block is no end; the end after it is.
+    #[test]
+    fn w1_02_the_report_reminder_leaves_the_turn_going() {
+        let mut t = Tasks::default();
+        t.apply(&reg("s"), T0);
+        t.apply(&Activity::TurnEnd { session_id: "s".into() }, T1);
+        t.turn_end("s", true, T1);
+        assert_eq!(turn(&t, "s").map(|x| x.0), Some(false));
+        t.apply(&Activity::TurnEnd { session_id: "s".into() }, T2);
+        t.turn_end("s", true, T2);
+        assert_eq!(turn(&t, "s").map(|x| x.0), Some(true), "the end after the reminder is the end");
+    }
+
+    /// W1-02 with D2: an agent's own input-required still wins over an
+    /// ended turn on the board.
+    #[test]
+    fn w1_02_an_agent_reported_input_required_still_wins() {
+        use gruntas_client::board::{group_of, Group, Session};
+        let mut t = Tasks::default();
+        t.apply(&reg("s"), T0);
+        t.apply(&report("s", TaskState::InputRequired), T1);
+        t.apply(&Activity::TurnEnd { session_id: "s".into() }, T1);
+        t.turn_end("s", false, T1);
+        let task = t.get("s").unwrap();
+        assert_eq!(task.metadata.gruntas.turn.as_ref().map(|f| f.value.ended), Some(true));
+        let now: jiff::Timestamp = T2.parse().unwrap();
+        assert_eq!(group_of(&Session::of_task(task, "m", "m", Some(jiff::SignedDuration::from_secs(1)), now), now), Some(Group::NeedsYou));
+    }
+
+    /// W1-02 (D6): the title is the transcript's first prompt, its first
+    /// line cut to 80 characters, set once; no prompt gives none.
+    #[test]
+    fn w1_02_the_title_is_the_first_prompt_set_once() {
+        let long = "x".repeat(120);
+        let transcript = format!(
+            "{}\n{}\n",
+            r#"{"type":"user","isMeta":true,"message":{"role":"user","content":"meta"}}"#,
+            serde_json::json!({"type": "user", "message": {"role": "user", "content": format!("{long}\nsecond line")}})
+        );
+        let first = crate::transcript_head::parse(transcript.as_bytes()).first_prompt;
+        let mut t = Tasks::default();
+        t.apply(&reg("s"), T0);
+        assert!(t.untitled("s"));
+        assert!(t.set_title("s", first.as_deref()));
+        let title = t.get("s").unwrap().metadata.gruntas.title.clone().unwrap().value;
+        assert_eq!(title, "x".repeat(gruntas_client::board::TITLE_CHARS));
+        assert!(!t.set_title("s", Some("a later prompt")), "set once");
+        assert!(!t.untitled("s"));
+        let mut u = Tasks::default();
+        u.apply(&reg("u"), T0);
+        let none = crate::transcript_head::parse(br#"{"type":"summary"}"#).first_prompt;
+        assert!(!u.set_title("u", none.as_deref()));
+        assert!(u.get("u").unwrap().metadata.gruntas.title.is_none());
+    }
+
+    /// W1-02: a permission prompt says what it asks, until it is answered.
+    #[test]
+    fn w1_02_a_permission_prompt_says_what_it_asks() {
+        let mut t = Tasks::default();
+        t.apply(&reg("s"), T0);
+        t.apply(&Activity::PermissionRequest { session_id: "s".into(), tool_name: Some("Bash".into()), tool_input: Some(serde_json::json!({"command": "cargo test\nrm -rf /"})) }, T1);
+        assert_eq!(t.get("s").unwrap().metadata.gruntas.waiting_on, Some(Field::harness("Bash(cargo test)".into())));
+        t.apply(&Activity::Active { session_id: "s".into() }, T2);
+        assert_eq!(t.get("s").unwrap().metadata.gruntas.waiting_on, None);
+    }
+
+    /// W1-02 (D6): the title, the turn and what a session waits on travel
+    /// only inside the sealed board: never in the clear-text counts, nor
+    /// in a shared project's status line.
+    #[test]
+    fn w1_02_neither_field_is_in_clear_text() {
+        let mut t = Tasks::default();
+        t.apply(&reg("s"), T0);
+        t.set_title("s", Some("a secret first prompt"));
+        t.apply(&Activity::PermissionRequest { session_id: "s".into(), tool_name: Some("Bash".into()), tool_input: Some(serde_json::json!({"command": "secret-cmd"})) }, T1);
+        let task = t.get("s").unwrap().clone();
+        let board = gruntas_client::status::Board { device: "d".into(), published_at: T1.into(), sessions: vec!["s".into()], tasks: vec![task.clone()], load_history: Vec::new() };
+        let counts = serde_json::to_string(&gruntas_client::status::Counts::of(&board)).unwrap();
+        let shared = serde_json::to_string(&crate::sync::project_share::status_line(&task)).unwrap();
+        for clear in [counts, shared] {
+            assert!(!clear.contains("secret") && !clear.contains("\"turn\"") && !clear.contains("title"), "{clear}");
+        }
+    }
+
+    /// W1-02 (R-BRD-4): twenty turn ends in a second publish one board.
+    #[test]
+    fn w1_02_a_burst_of_turns_sends_one_board() {
+        let mut t = Tasks::default();
+        t.apply(&reg("s"), T0);
+        let mut c = crate::sync::boards::Coalescer::default();
+        let start = std::time::Instant::now();
+        let mut published = 0;
+        for i in 0..20u64 {
+            let now = format!("2026-11-23T12:00:0{}Z", i / 10);
+            t.apply(&Activity::Active { session_id: "s".into() }, &now);
+            t.apply(&Activity::TurnEnd { session_id: "s".into() }, &now);
+            t.turn_end("s", false, &now);
+            let tasks: Vec<Task> = t.tasks().cloned().collect();
+            let at = start + std::time::Duration::from_millis(i * 50);
+            if c.due(&tasks, at) {
+                c.sent(tasks, at);
+                published += 1;
+            }
+        }
+        assert_eq!(published, 1);
+    }
+
+    /// W1-03 (D7): a registration with no harness process goes Quiet after
+    /// two hours of silence, and back to Running on new activity.
+    #[test]
+    fn w1_03_a_registration_without_a_process_goes_quiet_after_two_hours() {
+        use gruntas_client::board::{group_of, Group, Session};
+        let mut t = Tasks::default();
+        t.apply(&reg("s"), T0);
+        let at = |secs: i64| T0.parse::<jiff::Timestamp>().unwrap() + jiff::SignedDuration::from_secs(secs);
+        let group = |t: &Tasks, now: jiff::Timestamp| {
+            let task = t.get("s").unwrap();
+            let last: jiff::Timestamp = task.metadata.gruntas.last_activity.as_ref().unwrap().value.parse().unwrap();
+            group_of(&Session::of_task(task, "m", "m", Some(now.duration_since(last)), now), now)
+        };
+        let two_hours = UNWATCHED_QUIET.as_secs() as i64;
+        assert!(!t.quiet_unwatched(|_| true, |_| None, at(two_hours - 1)));
+        assert!(!t.quiet_unwatched(|_| true, |_| Some(at(two_hours)), at(two_hours)), "its transcript was written");
+        assert!(!t.quiet_unwatched(|_| false, |_| None, at(two_hours)), "a watched process is the prune's");
+        assert_eq!(group(&t, at(two_hours)), Some(Group::Running));
+        assert!(t.quiet_unwatched(|_| true, |_| None, at(two_hours)));
+        assert_eq!(group(&t, at(two_hours)), Some(Group::Quiet));
+        let later = at(two_hours + 60).to_string();
+        t.apply(&Activity::Active { session_id: "s".into() }, &later);
+        assert_eq!(health(&t, "s"), Health::Serving);
+        assert_eq!(group(&t, at(two_hours + 60)), Some(Group::Running));
     }
 }
