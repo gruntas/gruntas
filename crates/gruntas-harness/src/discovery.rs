@@ -8,10 +8,12 @@
 //!   bounded head of each (`transcript_head`), no symlink followed out of a
 //!   home, malformed lines passed over.
 //! - `Matcher`: each process matched to the transcripts in its working
-//!   directory written while it lived, in the last day. Two processes in
-//!   one directory are told apart by start time: a transcript is the
-//!   latest-started process's that had started by its first entry. When
-//!   that still leaves a process more than one, each is a row.
+//!   directory written while it lived, in the last day, by start time: a
+//!   transcript is the latest-started live process's that had started by
+//!   its first entry. A process that resumed a session (`--resume`,
+//!   `codex resume`) and has none that way takes the latest written there
+//!   since it started. When a process still has more than one, each is a
+//!   row.
 //!
 //! Nothing read is executed or expanded, and nothing found is published:
 //! discovered sessions exist only in the board `gruntas status` prints.
@@ -69,10 +71,10 @@ impl Discovery for Matcher {
 /// time against each one's first entry: a transcript is the
 /// latest-started live process's in its directory that had started by
 /// then, and only when it was written since that process started. A
-/// process none is matched to that way (one resumed, whose transcript
-/// began before it) takes the latest written in its directory since it
-/// started that is no other's. A transcript written while no live process
-/// lived is no one's: its session is over.
+/// process that resumed a session (`Process::resumes`) and that none is
+/// matched to that way takes the latest written in its directory since it
+/// started that is no other's. Any other transcript is no one's: its
+/// session is over, even if a new process started there since.
 pub fn matched(procs: &[&Process], transcripts: Vec<Transcript>) -> Vec<Transcript> {
     let written = |t: &Transcript| t.modified.or(t.started);
     let mut taken: Vec<Option<u32>> = transcripts
@@ -85,7 +87,7 @@ pub fn matched(procs: &[&Process], transcripts: Vec<Transcript>) -> Vec<Transcri
         })
         .collect();
     for p in procs {
-        if taken.contains(&Some(p.pid)) {
+        if !p.resumes() || taken.contains(&Some(p.pid)) {
             continue;
         }
         let latest = transcripts
@@ -136,7 +138,8 @@ fn list_processes() -> Vec<Process> {
             let exe = std::fs::read_link(dir.join("exe")).ok();
             let name = exe_name(stat.get(open + 1..close)?, &std::fs::read(dir.join("cmdline")).unwrap_or_default(), exe.as_deref());
             let cwd = std::fs::read_link(dir.join("cwd")).ok();
-            Some(Process { pid, name, cwd, started })
+            let args = std::fs::read(dir.join("cmdline")).unwrap_or_default().split(|b| *b == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
+            Some(Process { pid, name, cwd, started, args })
         })
         .collect()
 }
@@ -182,7 +185,9 @@ fn list_processes() -> Vec<Process> {
                     PathBuf::from(String::from_utf8_lossy(&bytes).into_owned())
                 })
                 .filter(|p| !p.as_os_str().is_empty());
-            Some(Process { pid: u32::try_from(pid).ok()?, name: exe_name(&comm, &macos_args(pid), macos_path(pid).as_deref()), cwd, started })
+            let raw = macos_args(pid);
+            let args = raw.split(|b| *b == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
+            Some(Process { pid: u32::try_from(pid).ok()?, name: exe_name(&comm, &raw, macos_path(pid).as_deref()), cwd, started, args })
         })
         .collect()
 }
@@ -201,12 +206,22 @@ fn macos_path(pid: libc::c_int) -> Option<PathBuf> {
 
 /// Process `pid`'s arguments, NUL-separated as `/proc/<pid>/cmdline` has
 /// them, from `sysctl(KERN_PROCARGS2)`: its argument count, its executable's
-/// path and padding, then the arguments. At most `MOST_ARGS` bytes.
+/// path and padding, then the arguments. The buffer is the kernel's own
+/// most (`KERN_ARGMAX`): it copies arguments and environment whole, or
+/// refuses.
 #[cfg(target_os = "macos")]
 fn macos_args(pid: libc::c_int) -> Vec<u8> {
-    const MOST_ARGS: usize = 64 << 10;
+    static ARGMAX: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let most = *ARGMAX.get_or_init(|| {
+        let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
+        let mut max: libc::c_int = 0;
+        let mut len: libc::size_t = std::mem::size_of::<libc::c_int>();
+        // SAFETY: `mib` names two integers and `max` is valid for `len`.
+        let ok = unsafe { libc::sysctl(mib.as_mut_ptr(), 2, (&raw mut max).cast(), &mut len, std::ptr::null_mut(), 0) } == 0;
+        usize::try_from(max).ok().filter(|m| ok && *m > 0).unwrap_or(1 << 20).min(16 << 20)
+    });
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
-    let mut buf = vec![0u8; MOST_ARGS];
+    let mut buf = vec![0u8; most];
     let mut size: libc::size_t = buf.len();
     // SAFETY: `mib` names three integers, `buf` is valid for `size` bytes,
     // and the call writes at most that many, saying how many in `size`.
@@ -214,7 +229,7 @@ fn macos_args(pid: libc::c_int) -> Vec<u8> {
     if !ok || size < 4 {
         return Vec::new();
     }
-    buf.truncate(size.min(MOST_ARGS));
+    buf.truncate(size.min(most));
     let argc = usize::try_from(i32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]])).unwrap_or(0);
     let rest = &buf[4..];
     // Past the executable's path and the NULs that pad it.
@@ -359,7 +374,7 @@ mod tests {
     }
 
     fn process(pid: u32, name: &str, cwd: &Path, started: jiff::Timestamp) -> Process {
-        Process { pid, name: name.into(), cwd: Some(cwd.to_path_buf()), started }
+        Process { pid, name: name.into(), cwd: Some(cwd.to_path_buf()), started, args: vec![name.into()] }
     }
 
     fn matcher(procs: Vec<Process>, sources: Vec<Source>) -> Matcher {
@@ -420,8 +435,13 @@ mod tests {
         assert_eq!(ids, ["second"], "a finished session never reads as running");
         // A process resumed on an older session: that one, written since.
         let resumed = vec![t("old", t0 - jiff::SignedDuration::from_hours(3), now())];
-        let ids: Vec<String> = matched(&[&two], resumed).into_iter().map(|t| t.session_id).collect();
+        let back = Process { args: vec!["claude".into(), "--resume".into()], ..two.clone() };
+        let ids: Vec<String> = matched(&[&back], resumed.clone()).into_iter().map(|t| t.session_id).collect();
         assert_eq!(ids, ["old"]);
+        // A fresh process, not yet prompted, where a session just ended:
+        // the ended one is not its.
+        let ids: Vec<String> = matched(&[&two], resumed).into_iter().map(|t| t.session_id).collect();
+        assert!(ids.is_empty(), "an ended session never reads as running: {ids:?}");
         let _ = std::fs::remove_dir_all(&d);
     }
 

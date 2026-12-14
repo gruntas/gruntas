@@ -309,8 +309,13 @@ fn discovery(ctx: &Ctx, machine_name: &str) -> Box<dyn gruntas_harness::board::D
     let user = ctx.env("HOME");
     for agent in [Agent::Claude, Agent::Codex] {
         let set = ctx.env(agent.var());
-        let default = if set.is_empty() { std::path::Path::new(&user).join(agent.default_dir()) } else { std::path::PathBuf::from(set) };
-        if !user.is_empty() && default.is_dir() && !homes.iter().any(|(a, h, _)| *a == agent && *h == default) {
+        let default = match (set.is_empty(), user.is_empty()) {
+            (false, _) => std::path::PathBuf::from(set),
+            (true, false) => std::path::Path::new(&user).join(agent.default_dir()),
+            (true, true) => continue,
+        };
+        let default = gruntas_api::home::lexical(&default);
+        if default.is_dir() && !homes.iter().any(|(a, h, _)| *a == agent && *h == default) {
             homes.push((agent, default, Vec::new()));
         }
     }
@@ -335,7 +340,7 @@ fn test_processes(ctx: &Ctx) -> Option<Vec<gruntas_harness::board::Process>> {
             .iter()
             .filter_map(|p| {
                 let ago = jiff::SignedDuration::from_secs(p["startedSecondsAgo"].as_i64().unwrap_or(0));
-                Some(gruntas_harness::board::Process { pid: u32::try_from(p["pid"].as_u64()?).ok()?, name: p["name"].as_str()?.to_string(), cwd: p["cwd"].as_str().map(std::path::PathBuf::from), started: now - ago })
+                Some(gruntas_harness::board::Process { pid: u32::try_from(p["pid"].as_u64()?).ok()?, name: p["name"].as_str()?.to_string(), cwd: p["cwd"].as_str().map(std::path::PathBuf::from), started: now - ago, args: p["args"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default() })
             })
             .collect(),
     )
