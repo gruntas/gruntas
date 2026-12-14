@@ -108,6 +108,19 @@ fn yes(v: Option<bool>) -> &'static str {
     }
 }
 
+/// The clones gruntas made for delegated tasks under `root` (FL21): origin,
+/// path and when a task last used it. None off unix, where no machine takes
+/// delegated tasks.
+fn clones(root: &std::path::Path) -> Vec<(String, PathBuf, Option<SystemTime>)> {
+    #[cfg(unix)]
+    return gruntas_harness::sync::clones::list(root).into_iter().map(|c| (c.origin, c.path, c.used)).collect();
+    #[cfg(not(unix))]
+    {
+        let _ = root;
+        Vec::new()
+    }
+}
+
 pub(super) fn list(ctx: &mut Ctx) -> Result<(), Error> {
     let root = root(ctx)?;
     let all = manage::list(&root);
@@ -115,14 +128,14 @@ pub(super) fn list(ctx: &mut Ctx) -> Result<(), Error> {
     let live = all.iter().filter(|l| l.live).count();
     // The clones gruntas made for delegated tasks (FL21), whose worktrees
     // are among those above.
-    let clones = gruntas_harness::sync::clones::list(&root);
+    let clones = clones(&root);
     let mut summary = format!("{} worktree{} ({live} live)", all.len(), if all.len() == 1 { "" } else { "s" });
     if !clones.is_empty() {
         summary.push_str(&format!(", {} clone{} gruntas made", clones.len(), if clones.len() == 1 { "" } else { "s" }));
     }
     if ctx.format != Format::Human {
         let rows: Vec<Value> = all.iter().map(|l| row(l, now)).collect();
-        let cloned: Vec<Value> = clones.iter().map(|c| json!({ "origin": c.origin, "path": c.path.display().to_string(), "used_ms": c.used.and_then(|u| u.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64) })).collect();
+        let cloned: Vec<Value> = clones.iter().map(|c| json!({ "origin": c.0, "path": c.1.display().to_string(), "used_ms": c.2.and_then(|u| u.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64) })).collect();
         return super::sessions::emit_data(ctx, json!({ "worktrees": rows, "clones": cloned }), summary);
     }
     let out = &mut *ctx.io.stdout;
@@ -130,9 +143,9 @@ pub(super) fn list(ctx: &mut Ctx) -> Result<(), Error> {
         let _ = writeln!(out, "No gruntas worktrees.");
         return Ok(());
     }
-    for c in &clones {
-        let used = c.used.and_then(|u| u.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64);
-        let _ = writeln!(out, "clone  {}  used {} ago  {}", c.origin, age(used, now), c.path.display());
+    for (origin, path, used) in &clones {
+        let used = used.and_then(|u| u.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64);
+        let _ = writeln!(out, "clone  {origin}  used {} ago  {}", age(used, now), path.display());
     }
     if all.is_empty() {
         let _ = writeln!(out, "{summary}");

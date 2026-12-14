@@ -726,9 +726,13 @@ pub fn prune(root: &Path, now: SystemTime) -> Pruned {
             done.failures.push(format!("{}: {e}", repo.dir.display()));
         }
     }
-    let (clones, failed) = crate::sync::clones::prune(root, now);
-    done.clones = clones;
-    done.failures.extend(failed);
+    // Clones for delegated tasks are made on unix alone, where hosts are.
+    #[cfg(unix)]
+    {
+        let (clones, failed) = crate::sync::clones::prune(root, now);
+        done.clones = clones;
+        done.failures.extend(failed);
+    }
     done
 }
 
