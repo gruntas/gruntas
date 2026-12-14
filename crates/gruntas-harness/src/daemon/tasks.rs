@@ -112,6 +112,11 @@ struct Entry {
     /// canceled when it ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     continued_on: Option<String>,
+    /// Registered and nothing done since: it waits at its first prompt,
+    /// which its published turn says (W1 D3), so it reads Ready, not
+    /// Running, and holds no slot.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    fresh: bool,
 }
 
 /// Where a session's turn stands, by its hooks.
@@ -212,6 +217,13 @@ impl Tasks {
         // turn under way: an ended one going again, a reminded one still
         // reminded until its next end, unless the session started anew.
         let mut going = false;
+        // Any activity but its registration: no longer fresh.
+        if !matches!(a, Activity::Register(_))
+            && let Some(e) = activity_session(a).and_then(|id| self.tasks.get_mut(id))
+            && std::mem::take(&mut e.fresh)
+        {
+            going |= publish_turn(e, now);
+        }
         if !matches!(a, Activity::TurnEnd { .. })
             && let Some(e) = activity_session(a).and_then(|id| self.tasks.get_mut(id))
             && (e.turn == Turn::Ended || matches!(a, Activity::Register(_)))
@@ -231,7 +243,7 @@ impl Tasks {
             Activity::Register(r) if r.session_id.len() > MOST_NAME => false,
             Activity::Register(r) => {
                 self.make_room(&r.session_id);
-                let e = self.tasks.entry(r.session_id.clone()).or_insert_with(|| Entry { task: blank(&r.session_id, now), agent_state: None, turn: Turn::Going, capped: false, continued_on: None });
+                let e = self.tasks.entry(r.session_id.clone()).or_insert_with(|| Entry { task: blank(&r.session_id, now), agent_state: None, turn: Turn::Going, capped: false, continued_on: None, fresh: true });
                 let before = e.clone();
                 e.continued_on = None;
                 if let Some(k) = self.continued.keys().find(|k| names(&r.session_id, k)).cloned() {
@@ -362,23 +374,29 @@ impl Tasks {
     }
 
     /// Every serving session whose registration names no harness process
-    /// (`unwatched`), whose turn has not ended, and that neither its hooks
-    /// nor its transcript (`written`, when it was last written) have shown
-    /// active for `UNWATCHED_QUIET`, made `UNKNOWN`: its process may be
-    /// gone, so the board reads it Quiet, not Running (W1 D7). Its next
-    /// activity makes it `SERVING` again. Whether any changed.
+    /// (`unwatched`), whose turn has not ended (or that waits on an answer),
+    /// and that neither its hooks nor its transcript (`written`, when it
+    /// was last written) have shown active for `UNWATCHED_QUIET`, made
+    /// `UNKNOWN`: its process may be gone, so the board reads it Quiet, not
+    /// Running (W1 D7). Its next hook, or its transcript written again,
+    /// makes it `SERVING`. Whether any changed.
     pub fn quiet_unwatched(&mut self, unwatched: impl Fn(&str) -> bool, written: impl Fn(&str) -> Option<jiff::Timestamp>, now: jiff::Timestamp) -> bool {
         let mut changed = false;
         let quiet = |at: Option<jiff::Timestamp>| at.is_none_or(|at| now.duration_since(at).as_secs() >= UNWATCHED_QUIET.as_secs() as i64);
         for (id, e) in &mut self.tasks {
             let g = &e.task.metadata.gruntas;
-            let serving = g.health.as_ref().is_some_and(|h| h.value == Health::Serving);
-            if !serving || e.turn == Turn::Ended || !unwatched(id) {
+            let health = g.health.as_ref().map(|h| h.value);
+            // A turn ended waits on the person: quiet is what it should be,
+            // unless it waits on an answer, which a gone process never gives.
+            let waiting = matches!(e.task.status.state, TaskState::InputRequired | TaskState::AuthRequired);
+            if !matches!(health, Some(Health::Serving | Health::Unknown)) || (e.turn == Turn::Ended && !waiting) || !unwatched(id) {
                 continue;
             }
             let hooked = g.last_activity.as_ref().and_then(|l| l.value.parse().ok());
-            if quiet(hooked) && quiet(written(id)) {
-                e.task.metadata.gruntas.health = Some(Field::harness(Health::Unknown));
+            let silent = quiet(hooked) && quiet(written(id));
+            let now_health = if silent { Health::Unknown } else { Health::Serving };
+            if health != Some(now_health) {
+                e.task.metadata.gruntas.health = Some(Field::harness(now_health));
                 changed = true;
             }
         }
@@ -409,7 +427,8 @@ impl Tasks {
                 return true;
             }
             let moving = under_way.is_some();
-            let serving = e.task.metadata.gruntas.health.as_ref().is_none_or(|h| h.value == Health::Serving);
+            // Quiet for its silence (`quiet_unwatched`) is not gone.
+            let serving = e.task.metadata.gruntas.health.as_ref().is_none_or(|h| h.value != Health::NotServing);
             let done = serving && (e.task.status.state.is_terminal() || e.capped) && e.turn == Turn::Ended;
             if done {
                 due.push((id.clone(), l.clone()));
@@ -441,7 +460,7 @@ impl Tasks {
         self.launched
             .keys()
             .filter_map(|id| launched_entry(&self.tasks, id))
-            .filter(|e| !e.task.status.state.is_terminal() && e.task.metadata.gruntas.health.as_ref().is_none_or(|h| h.value == Health::Serving))
+            .filter(|e| !e.task.status.state.is_terminal() && e.task.metadata.gruntas.health.as_ref().is_none_or(|h| h.value != Health::NotServing))
             .count()
     }
 
@@ -709,7 +728,7 @@ pub const UNWATCHED_QUIET: Duration = Duration::from_secs(2 * 60 * 60);
 /// ended only once it ended, since `now` when that changed. Whether it
 /// changed.
 fn publish_turn(e: &mut Entry, now: &str) -> bool {
-    let ended = e.turn == Turn::Ended;
+    let ended = e.turn == Turn::Ended || e.fresh;
     let t = &mut e.task.metadata.gruntas.turn;
     if t.as_ref().is_some_and(|f| f.value.ended == ended) {
         return false;
@@ -1235,7 +1254,9 @@ mod tests {
     fn w1_02_the_turn_is_published_ended_at_its_end_and_cleared_on_the_next_prompt() {
         let mut t = Tasks::default();
         t.apply(&reg("s"), T0);
-        assert_eq!(turn(&t, "s"), Some((false, T0.into())));
+        assert_eq!(turn(&t, "s"), Some((true, T0.into())), "registered, it waits at its first prompt");
+        t.apply(&Activity::Active { session_id: "s".into() }, T0);
+        assert_eq!(turn(&t, "s"), Some((false, T0.into())), "its first prompt starts its turn");
         t.apply(&Activity::TurnEnd { session_id: "s".into() }, T1);
         assert!(t.turn_end("s", false, T1));
         assert_eq!(turn(&t, "s"), Some((true, T1.into())));
@@ -1359,6 +1380,7 @@ mod tests {
         use gruntas_client::board::{group_of, Group, Session};
         let mut t = Tasks::default();
         t.apply(&reg("s"), T0);
+        t.apply(&Activity::Active { session_id: "s".into() }, T0);
         let at = |secs: i64| T0.parse::<jiff::Timestamp>().unwrap() + jiff::SignedDuration::from_secs(secs);
         let group = |t: &Tasks, now: jiff::Timestamp| {
             let task = t.get("s").unwrap();
@@ -1372,9 +1394,49 @@ mod tests {
         assert_eq!(group(&t, at(two_hours)), Some(Group::Running));
         assert!(t.quiet_unwatched(|_| true, |_| None, at(two_hours)));
         assert_eq!(group(&t, at(two_hours)), Some(Group::Quiet));
-        let later = at(two_hours + 60).to_string();
-        t.apply(&Activity::Active { session_id: "s".into() }, &later);
+        // Its transcript written again: back.
+        assert!(t.quiet_unwatched(|_| true, |_| Some(at(two_hours + 30)), at(two_hours + 30)));
         assert_eq!(health(&t, "s"), Health::Serving);
-        assert_eq!(group(&t, at(two_hours + 60)), Some(Group::Running));
+        assert!(t.quiet_unwatched(|_| true, |_| None, at(2 * two_hours)));
+        let later = at(2 * two_hours + 60).to_string();
+        t.apply(&Activity::Active { session_id: "s".into() }, &later);
+        assert_eq!(health(&t, "s"), Health::Serving, "a hook brings it back");
+        assert_eq!(group(&t, at(2 * two_hours + 60)), Some(Group::Running));
+    }
+
+    /// Review (W1 D7): a session waiting on the person's answer, its turn
+    /// over, goes quiet too once silent: a gone process never answers.
+    #[test]
+    fn w1_03_a_waiting_session_without_a_process_goes_quiet_too() {
+        let mut t = Tasks::default();
+        t.apply(&reg("s"), T0);
+        t.apply(&report("s", TaskState::InputRequired), T0);
+        t.apply(&Activity::TurnEnd { session_id: "s".into() }, T0);
+        t.turn_end("s", false, T0);
+        let late = T0.parse::<jiff::Timestamp>().unwrap() + jiff::SignedDuration::from_secs(UNWATCHED_QUIET.as_secs() as i64);
+        assert!(t.quiet_unwatched(|_| true, |_| None, late));
+        assert_eq!(health(&t, "s"), Health::Unknown);
+        // One merely Ready stays as it is.
+        let mut r = Tasks::default();
+        r.apply(&reg("r"), T0);
+        r.apply(&Activity::TurnEnd { session_id: "r".into() }, T0);
+        r.turn_end("r", false, T0);
+        assert!(!r.quiet_unwatched(|_| true, |_| None, late));
+    }
+
+    /// Review: quiet for its silence is not gone: a launched session is
+    /// still stopped once done, and still holds a restart.
+    #[test]
+    fn w1_03_a_quiet_launched_session_is_still_stopped_and_still_at_work() {
+        let id = "aaaa0001-1111";
+        let mut t = Tasks::default();
+        t.apply(&launched(&id[..8]), T0);
+        t.apply(&reg(id), T0);
+        let late = T0.parse::<jiff::Timestamp>().unwrap() + jiff::SignedDuration::from_secs(UNWATCHED_QUIET.as_secs() as i64);
+        assert!(t.quiet_unwatched(|_| true, |_| None, late));
+        assert_eq!(t.at_work(), 1, "it still holds a restart");
+        t.apply(&report(id, TaskState::Completed), T1);
+        turn_end(&mut t, id, false);
+        assert_eq!(t.to_stop(|_| None).0.len(), 1, "and is stopped once done");
     }
 }

@@ -15,7 +15,8 @@
 //!   `isMeta` and `isSidechain` lines are not the person's.
 //! - Codex rollouts: a `session_meta` line (`payload.id`, `payload.cwd`,
 //!   `payload.timestamp`), then `event_msg` lines, the person's typed as
-//!   `user_message`, and `response_item` messages.
+//!   `user_message`; its `response_item` messages, AGENTS.md among them,
+//!   are not taken.
 //! - pi: `{"type":"message","message":{"role":"user","content":[…]}}`.
 //!
 //! A user message that opens with `<` is the harness's own context (Codex's
@@ -106,9 +107,10 @@ fn prompt(v: &Value) -> Option<String> {
         "user" if v["isMeta"] != true && v["isSidechain"] != true && v["message"]["role"] == "user" => content(&v["message"]["content"]),
         // pi.
         "message" if v["message"]["role"] == "user" => content(&v["message"]["content"]),
-        // Codex: what the person typed, and the message it became.
+        // Codex: what the person typed. Its `response_item` user messages
+        // carry its own context too (AGENTS.md, the environment), so only
+        // the typed one is taken.
         "event_msg" if v["payload"]["type"] == "user_message" => v["payload"]["message"].as_str().map(str::to_string),
-        "response_item" if v["payload"]["type"] == "message" && v["payload"]["role"] == "user" => content(&v["payload"]["content"]),
         _ => None,
     }?;
     Some(text.trim().to_string()).filter(|t| !t.is_empty())
@@ -158,6 +160,8 @@ mod tests {
             r#"{"timestamp":"2026-12-14T09:00:00Z","type":"session_meta","payload":{"id":"0199-codex","timestamp":"2026-12-14T09:00:00Z","cwd":"/repo"}}"#,
             "\n",
             r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>cwd</environment_context>"}]}}"#,
+            "\n",
+            r##"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions for /repo"}]}}"##,
             "\n",
             r#"{"type":"event_msg","payload":{"type":"user_message","message":"bump rails to 8.1"}}"#,
             "\n",

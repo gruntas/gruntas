@@ -652,7 +652,7 @@ fn teammate_run(c: &Config, host: &str, admitted: &gruntas_client::teammate::Adm
     let task = RunTask { origin: run.origin.clone(), model: model.clone(), job: run.job.clone(), budget: run.budget, requested_by: signer.to_string(), sending_session: None, permission_mode: None, not_after_ms: run.not_after_ms };
     let child = Child { cwd, worktree: fresh.0.as_ref().map(|w| w.path.display().to_string()).unwrap_or_default(), snapshot, model, mode, prompt: bundle.prompt, session: Some(session) };
     let kept = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-        Ok(rt) => rt.block_on(follow(c, &a, &task, &child, &ran, tell)),
+        Ok(rt) => rt.block_on(follow(c, &a, &task, &child, &ran, None, tell)),
         Err(_) => {
             tell(HostAnswer::refused("host_failed", format!("{host} has no async runtime for the task — try again")));
             false
@@ -1074,6 +1074,8 @@ fn run_task(c: &Config, o: &Options, host: &str, task: RunTask, tell: &dyn Fn(Ho
         Ok(a) => a,
         Err((refusal, message)) => return tell(refusal.answer(message)),
     };
+    // The slot is the child session's (W1 D8): named once it starts.
+    slot.name(None);
     // Kept awake while the child runs (FL10): let go with the slot.
     let awake = o.awake.then(|| crate::awake::Awake::system().hold());
     // What a task of this repository needs here, learned (FL16), booked
@@ -1106,7 +1108,7 @@ fn run_task(c: &Config, o: &Options, host: &str, task: RunTask, tell: &dyn Fn(Ho
     let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut fresh = Fresh(Some(worktree), ran.clone());
     let kept = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-        Ok(rt) => rt.block_on(follow(c, &a, &task, &child, &ran, tell)),
+        Ok(rt) => rt.block_on(follow(c, &a, &task, &child, &ran, Some(slot.path()), tell)),
         Err(_) => {
             tell(HostAnswer::refused("host_failed", format!("{host} has no async runtime for the task — try again")));
             false
@@ -1154,6 +1156,8 @@ struct Following<'a> {
     a: &'a Announcer,
     task: &'a RunTask,
     child: &'a Child,
+    /// The agent slot it holds, named for its session once it starts.
+    slot: Option<&'a Path>,
     session: Option<String>,
     denied: Vec<String>,
     /// Told when the turn started: the lease asked for, at the registry.
@@ -1188,6 +1192,9 @@ impl Following<'_> {
         match l {
             StreamLine::Log(ev) if self.session.is_none() && matches!(ev.body, LogBody::TurnStarted { .. }) => {
                 self.session = Some(ev.session_id.clone());
+                if let Some(slot) = self.slot {
+                    crate::slots::name_at(slot, Some(&ev.session_id));
+                }
                 if let Err(e) = self.record() {
                     return self.stop_child(d, Some(HostAnswer::refused("host_failed", e))).await;
                 }
@@ -1295,7 +1302,7 @@ fn watch_lease(api: Arc<gruntas_api::Client>, session: String, me: String, stop:
 /// answer told as `lease_known` says, its approvals denied. Answers whether
 /// its worktree is kept: a child stopped before it was told started, or
 /// that never started, leaves nothing.
-async fn follow(c: &Config, a: &Announcer, task: &RunTask, child: &Child, ran: &std::sync::atomic::AtomicBool, tell: &dyn Fn(HostAnswer)) -> bool {
+async fn follow(c: &Config, a: &Announcer, task: &RunTask, child: &Child, ran: &std::sync::atomic::AtomicBool, slot: Option<&Path>, tell: &dyn Fn(HostAnswer)) -> bool {
     let refused = |e: crate::engine::EngineError| HostAnswer::refused(&e.code, e.message);
     // Background, answering approvals as a bridge's client does, so none
     // the turn asks waits for a person: it is denied here.
@@ -1326,7 +1333,7 @@ async fn follow(c: &Config, a: &Announcer, task: &RunTask, child: &Child, ran: &
     tokio::pin!(run);
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let _watch = Watch(stop.clone());
-    let mut f = Following { c, a, task, child, session: None, denied: Vec::new(), lease: None, told: false, stopping: None, stop };
+    let mut f = Following { c, a, task, child, slot, session: None, denied: Vec::new(), lease: None, told: false, stopping: None, stop };
     let (mut ended, mut closed, mut failed) = (false, false, None);
     loop {
         let tick = tokio::time::sleep(LEASE_EVERY);

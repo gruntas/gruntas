@@ -63,6 +63,7 @@ pub struct Pool {
 #[derive(Debug)]
 pub struct Slot {
     index: usize,
+    path: PathBuf,
     _held: std::fs::File,
 }
 
@@ -71,6 +72,39 @@ impl Slot {
     pub fn index(&self) -> usize {
         self.index
     }
+
+    /// Its lock file: where it says whose it is (`name`).
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Says whose it is (W1 D8): a session gruntas runs for it, by its id
+    /// once known (`Some`), or one to come (`None`). Its holder's process
+    /// is then not taken for the session's ancestor: the daemon, which
+    /// holds the slots of the tasks it runs, is every session's it starts.
+    pub fn name(&self, session: Option<&str>) {
+        name_at(&self.path, session);
+    }
+}
+
+/// What a slot's lock file says of it (W1 D8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Holder {
+    /// The process holding it.
+    pub pid: u32,
+    /// The session it runs, when it names one.
+    pub session: Option<String>,
+    /// It names a session, or one to come: its sessions are not found by
+    /// their processes' ancestry.
+    pub named: bool,
+}
+
+/// `Slot::name`, by the slot's lock file: its holder's id, then the
+/// session's, or `-` for one to come.
+pub fn name_at(path: &Path, session: Option<&str>) {
+    let text = format!("{}\n{}", std::process::id(), session.unwrap_or("-"));
+    // The lock is held through another handle; this one only writes.
+    let _ = std::fs::OpenOptions::new().write(true).truncate(true).open(path).and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()));
 }
 
 impl Pool {
@@ -114,7 +148,7 @@ impl Pool {
                     // once, by the slot, not again as sessions.
                     let mut f = f;
                     let _ = f.set_len(0).and_then(|()| std::io::Write::write_all(&mut f, std::process::id().to_string().as_bytes()));
-                    return Ok(Some(Slot { index, _held: f }));
+                    return Ok(Some(Slot { index, path, _held: f }));
                 }
                 Err(std::fs::TryLockError::WouldBlock) => {}
                 Err(std::fs::TryLockError::Error(e)) => return Err(format!("{} could not be locked: {e}", path.display())),
@@ -151,14 +185,20 @@ impl Pool {
     /// The processes holding the pool's slots now, as each holder wrote
     /// its id when it took one: a slot held by a holder that wrote none
     /// (an older gruntas) is left out.
-    pub fn holders(&self) -> Vec<u32> {
+    pub fn holders(&self) -> Vec<Holder> {
         let dir = self.dir();
         (0..self.size)
             .filter_map(|index| {
                 let path = dir.join(format!("{index}.lock"));
                 let f = std::fs::File::open(&path).ok()?;
                 match f.try_lock_shared() {
-                    Err(std::fs::TryLockError::WouldBlock) => std::fs::read_to_string(&path).ok()?.trim().parse().ok(),
+                    Err(std::fs::TryLockError::WouldBlock) => {
+                        let text = std::fs::read_to_string(&path).ok()?;
+                        let mut lines = text.lines();
+                        let pid = lines.next()?.trim().parse().ok()?;
+                        let named = lines.next().map(str::trim);
+                        Some(Holder { pid, session: named.filter(|s| !s.is_empty() && *s != "-").map(str::to_string), named: named.is_some() })
+                    }
                     _ => None,
                 }
             })
@@ -195,7 +235,12 @@ mod tests {
         let pool = Pool::new(dir("holders"), "agents", 2);
         assert!(pool.holders().is_empty());
         let held = pool.try_take().unwrap().unwrap();
-        assert_eq!(pool.holders(), vec![std::process::id()]);
+        let me = std::process::id();
+        assert_eq!(pool.holders(), vec![Holder { pid: me, session: None, named: false }]);
+        held.name(None);
+        assert_eq!(pool.holders(), vec![Holder { pid: me, session: None, named: true }]);
+        held.name(Some("s-1"));
+        assert_eq!(pool.holders(), vec![Holder { pid: me, session: Some("s-1".into()), named: true }]);
         drop(held);
         assert!(pool.holders().is_empty());
     }

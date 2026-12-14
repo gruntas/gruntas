@@ -166,17 +166,22 @@ pub fn working_sessions(dir: &Path, now: jiff::Timestamp) -> Vec<(String, Option
         .collect()
 }
 
-/// How many of `working` hold no agent slot of their own (W1 D8): those
-/// whose harness process is not one of `holders` or below one, by
-/// `parent`. Each counted once, by its session id: a task gruntas
-/// launched, which holds a slot and registers too, is counted by the slot.
-pub fn unslotted(working: &[(String, Option<u32>)], holders: &[u32], parent: &dyn Fn(u32) -> Option<u32>) -> usize {
+/// How many of `working` hold no agent slot of their own (W1 D8): each
+/// counted once, by its session id. A session a slot names is the slot's;
+/// so is one whose harness process is below the holder of a slot that
+/// names none (`gruntas run`, whose harness is its child), by `parent`.
+pub fn unslotted(working: &[(String, Option<u32>)], holders: &[crate::slots::Holder], parent: &dyn Fn(u32) -> Option<u32>) -> usize {
     /// How far up a session's processes a holder is looked for.
     const DEPTH: usize = 16;
+    let named: std::collections::BTreeSet<&str> = holders.iter().filter_map(|h| h.session.as_deref()).collect();
+    let ancestors: Vec<u32> = holders.iter().filter(|h| !h.named).map(|h| h.pid).collect();
     let under_holder = |pid: u32| {
+        if ancestors.is_empty() {
+            return false;
+        }
         let mut at = pid;
         for _ in 0..DEPTH {
-            if holders.contains(&at) {
+            if ancestors.contains(&at) {
                 return true;
             }
             match parent(at) {
@@ -186,7 +191,7 @@ pub fn unslotted(working: &[(String, Option<u32>)], holders: &[u32], parent: &dy
         }
         false
     };
-    let ids: std::collections::BTreeSet<&str> = working.iter().filter(|(_, pid)| pid.is_none_or(|p| !under_holder(p))).map(|(id, _)| id.as_str()).collect();
+    let ids: std::collections::BTreeSet<&str> = working.iter().filter(|(id, pid)| !named.contains(id.as_str()) && pid.is_none_or(|p| !under_holder(p))).map(|(id, _)| id.as_str()).collect();
     ids.len()
 }
 

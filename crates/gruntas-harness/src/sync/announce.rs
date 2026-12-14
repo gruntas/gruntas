@@ -1360,6 +1360,8 @@ mod tests {
             let r = Activity::Register(Registration { session_id: (*id).into(), harness: PluginHarness::Claude, harness_pid: *pid, config_home: None, cwd: None, repository: None, transcript_path: None, attendance: None });
             tasks.apply(&r, &now);
             registry.apply(&r);
+            // Its first prompt: no longer waiting at its start.
+            tasks.apply(&Activity::Active { session_id: (*id).into() }, &now);
             if *ready {
                 tasks.apply(&Activity::TurnEnd { session_id: (*id).into() }, &now);
                 tasks.turn_end(id, false, &now);
@@ -1382,12 +1384,14 @@ mod tests {
     fn w1_03_slots_count_working_sessions_once_each() {
         let d = scratch("count");
         let (builds, agents) = (crate::slots::Pool::new(d.join("run"), "builds", 2), crate::slots::Pool::new(d.join("run"), "agents", 8));
-        // The delegated task's slot, held by this process, which is its
-        // harness's ancestor.
-        let _slot = agents.try_take().unwrap().unwrap();
+        // The delegated task's slot, held by this process as the daemon
+        // holds it, and named for its session; the daemon is the ancestor
+        // of every session it starts, the other two among them.
+        let slot = agents.try_take().unwrap().unwrap();
+        slot.name(Some("delegated"));
         let me = std::process::id();
         let gone = 0x7fff_fff0;
-        daemon_with(&d.join("daemon"), &[("w1", Some(gone), false), ("w2", None, false), ("w3", Some(gone + 1), false), ("ready", Some(gone + 2), true), ("delegated", Some(me), false)]);
+        daemon_with(&d.join("daemon"), &[("w1", Some(gone), false), ("w2", None, false), ("w3", Some(me), false), ("ready", Some(gone + 2), true), ("delegated", Some(me), false)]);
         assert_eq!(capacity(&builds, &agents, Some(&d.join("daemon"))).agent_slots.in_use, 4);
         // A harness exits: the daemon marks it so, and the next read drops it.
         let dir = d.join("daemon");
@@ -1405,8 +1409,14 @@ mod tests {
             20 => Some(10),
             _ => None,
         };
-        let working = vec![("a".to_string(), Some(30)), ("b".to_string(), Some(40)), ("b".to_string(), Some(40)), ("c".to_string(), None)];
-        assert_eq!(crate::board::unslotted(&working, &[10], &parent), 2, "a is under the holder; b counts once");
+        use crate::slots::Holder;
+        let working = vec![("a".to_string(), Some(30)), ("b".to_string(), Some(40)), ("b".to_string(), Some(40)), ("c".to_string(), None), ("d".to_string(), Some(30))];
+        let run = Holder { pid: 10, session: None, named: false };
+        let host = Holder { pid: 20, session: Some("d".into()), named: true };
+        assert_eq!(crate::board::unslotted(&working, &[run], &parent), 2, "a and d are under `gruntas run`'s holder; b counts once");
+        assert_eq!(crate::board::unslotted(&working, &[host.clone()], &parent), 3, "the daemon's slot is d's alone, not its descendants'");
+        let pending = Holder { pid: 20, session: None, named: true };
+        assert_eq!(crate::board::unslotted(&working, &[pending], &|_| panic!("no walk without a holder to find")), 4);
     }
 
     /// W1-03: a machine full of working interactive sessions is not picked
