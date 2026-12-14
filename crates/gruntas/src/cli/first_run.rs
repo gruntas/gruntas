@@ -180,7 +180,10 @@ fn board_rows(ctx: &Ctx, budget: usize) -> Vec<String> {
     let Ok(b) = super::agents::read_board(ctx, None, Some(std::time::Duration::from_secs(2))) else { return Vec::new() };
     // This machine's daemon not running: said, in place of saying there is
     // nothing here (W1-04), within the budget.
-    let said: Vec<String> = b.attention.iter().take(1).map(|a| gruntas_client::board::sanitise(a, 200)).collect();
+    // This machine's own first: the store's can wait for `gruntas status`.
+    let mut said: Vec<&String> = b.attention.iter().collect();
+    said.sort_by_key(|a| !a.starts_with(gruntas_harness::board::NOT_SERVING));
+    let said: Vec<String> = said.into_iter().take(1).map(|a| gruntas_client::board::sanitise(a, 200)).collect();
     if b.view.is_empty() {
         if !said.is_empty() {
             return said;

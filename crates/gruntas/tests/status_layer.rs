@@ -1367,8 +1367,8 @@ fn pj05_inside_a_repo_status_and_lists_show_only_that_project_with_the_hint_and_
     let app_rows = "NEEDS YOU 1\n  app           \"github.com/acme/app\"               waiting on a permission           1m    laptop\nQUIET 1 this week\n";
     let site_rows = "READY 1\n  site          \"github.com/acme/site\"              shipped                           1h    laptop\n";
     let said = "the gruntas daemon is not running here, so this machine's agents can't be read — start it: gruntas server start\nlaptop needs updating to show here live\nserver needs updating to show here live\n";
-    // Inside the repository: its project alone, said on the line after
-    // the header, with how to see every one.
+    // Inside the repository: its project alone, said on the first line,
+    // with how to see every one.
     let (code, out, err) = run_in(&p, desk, &["status", "--format", "human"], &app);
     let want = format!("showing app (github.com/acme/app) · gruntas status --all for every project\ngruntas · 2 machines · 2 agents\n\n{app_rows}{said}");
     assert_eq!((code, out.as_str()), (0, want.as_str()), "{err}");

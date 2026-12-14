@@ -69,8 +69,15 @@ pub(crate) fn row_line(r: &Row) -> String {
 fn row_in(r: &Row, w: Widths) -> String {
     let title = format!("\"{}\"", sanitise(&r.title, w.title - 2));
     let reason = if r.discovered { sanitise(&r.reason, usize::MAX) } else { column(&r.reason, w.reason) };
-    let lapsed = r.last_known_seconds.map(|s| format!(" (last known {} ago)", age(Some(s)))).unwrap_or_default();
-    let line = format!("  {}  {}  {}  {}  {}{lapsed}", column(&project_short(r.project.as_deref()), w.project), column(&title, w.title), reason, column(&age(r.age_seconds), AGE), sanitise(&r.machine_name, w.machine));
+    // The full board says it in words; the end screen within its column.
+    let lapsed = match (r.lapsed, r.last_known_seconds) {
+        (false, _) => String::new(),
+        (true, Some(s)) if w.machine == FULL.machine => format!(" (last known {} ago)", age(Some(s))),
+        (true, None) if w.machine == FULL.machine => " (last known)".to_string(),
+        (true, s) => format!(" (seen {})", s.map_or_else(|| "?".to_string(), |s| age(Some(s)))),
+    };
+    let name = sanitise(&r.machine_name, if w.machine == FULL.machine { w.machine } else { w.machine.saturating_sub(width(&lapsed)).max(1) });
+    let line = format!("  {}  {}  {}  {}  {name}{lapsed}", column(&project_short(r.project.as_deref()), w.project), column(&title, w.title), reason, column(&age(r.age_seconds), AGE));
     line.trim_end().to_string()
 }
 
@@ -231,9 +238,13 @@ mod tests {
     /// from, whatever the length of its name.
     #[test]
     fn d7_a_lapsed_machines_rows_say_last_known() {
-        let gone = Session { live: false, state: TaskState::Completed, machine_name: "primevise-arch-machine-1".into(), machine_last_known: Some(jiff::SignedDuration::from_secs(3 * 3600)), ..s("x", "app", "t", 60) };
-        let lines = full(&view(vec![gone]), false);
+        let gone = Session { live: false, state: TaskState::Completed, machine_name: "primevise-arch-machine-1".into(), machine_lapsed: true, machine_last_known: Some(jiff::SignedDuration::from_secs(3 * 3600)), ..s("x", "app", "t", 60) };
+        let lines = full(&view(vec![gone.clone()]), false);
         assert!(lines[1].ends_with("primevise-arch-machine-1 (last known 3h ago)"), "{lines:?}");
+        let unknown = Session { machine_last_known: None, ..gone.clone() };
+        assert!(full(&view(vec![unknown]), false)[1].ends_with("(last known)"), "no age made up");
+        let lines = compact(&view(vec![gone]), 5, false);
+        assert!(lines[1].ends_with("(seen 3h)") && width(&lines[1]) <= 80, "{lines:?}");
     }
 
     #[test]

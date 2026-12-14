@@ -256,11 +256,14 @@ pub(crate) fn read_board(ctx: &Ctx, only: Option<&[String]>, deadline: Option<st
         .flat_map(|m| {
             // Its head's age when it has one; else its board's.
             let published = m.board.published_at.parse::<jiff::Timestamp>().ok().map(|at| now.duration_since(at).max(jiff::SignedDuration::ZERO));
-            let lapsed = last_known(m, now).or_else(|| (m.health != Health::Serving).then(|| published.unwrap_or_default()));
+            let age = last_known(m, now);
+            let lapsed = age.is_some() || m.health != Health::Serving;
+            let age = age.or(published).filter(|_| lapsed);
             m.board.tasks.iter().map(move |t| {
                 let mut s = Session::of_task(t, &m.device, &m.name, quiet(m, t, now), now);
-                s.live &= lapsed.is_none();
-                s.machine_last_known = lapsed;
+                s.live &= !lapsed;
+                s.machine_lapsed = lapsed;
+                s.machine_last_known = age;
                 s
             })
         })
