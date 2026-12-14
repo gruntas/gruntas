@@ -178,6 +178,7 @@ impl Sandbox {
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(short_run(self));
         let _ = std::fs::remove_dir_all(&self.root);
         let _ = std::fs::remove_dir_all(self.home2.parent().unwrap());
     }
@@ -1693,7 +1694,7 @@ fn set_up(name: &str, api: &str) -> Sandbox {
 /// held open, as a daemon running there would. The listener is the
 /// daemon: dropped, it is gone.
 fn local_daemon(b: &Sandbox, tasks: &[gruntas_client::status::Task]) -> std::os::unix::net::UnixListener {
-    let (home, run) = (b.root.join("home"), b.root.join("run"));
+    let (home, run) = (b.root.join("home"), short_run(b));
     std::fs::create_dir_all(&run).unwrap();
     let env = move |k: &str| match k {
         "HOME" => home.display().to_string(),
@@ -1707,11 +1708,21 @@ fn local_daemon(b: &Sandbox, tasks: &[gruntas_client::status::Task]) -> std::os:
     std::os::unix::net::UnixListener::bind(&socket).unwrap()
 }
 
+/// The sandbox's runtime directory for `local_daemon`, under `/tmp`: a
+/// socket's path must fit `sun_path` (103 bytes), which macOS's temporary
+/// directory, long, would not leave room for.
+fn short_run(b: &Sandbox) -> std::path::PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    b.root.hash(&mut h);
+    std::path::PathBuf::from(format!("/tmp/gfr-{:x}", h.finish()))
+}
+
 /// `b`'s command, with the sandbox's runtime directory: where
 /// `local_daemon` keeps this machine's daemon.
 fn with_daemon(b: &Sandbox, api: &str, args: &[&str]) -> Command {
     let mut c = b.command(api, args);
-    c.env("XDG_RUNTIME_DIR", b.root.join("run"));
+    c.env("XDG_RUNTIME_DIR", short_run(b));
     c
 }
 
