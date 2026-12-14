@@ -19,6 +19,14 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.25] - 2026-12-14
+
+**Gruntas in Telegram asks before anything goes through Telegram.**
+`gruntas telegram` now says what Telegram receives and the risks of its
+being outside the EU, and pairs your phone only on a yes, which gruntas
+records. A phone paired before this release gets no rings or chat until you
+run `gruntas telegram` again.
+
 ### Changed
 
 - **`gruntas telegram` asks before anything goes through Telegram, and
