@@ -314,7 +314,7 @@ pub(crate) fn board_header(b: &BoardRead) -> String {
 /// `gruntas status --watch` (W1 R-BRD-8): the board, live, at a terminal of
 /// at least `watch::MIN_SIZE`; else one line saying so, before anything is
 /// read. `asked` and `here` name the project as `agents` does; each read
-/// gives the registry two seconds.
+/// gives the registry 1.5 s, and the first is the first frame.
 fn watch(ctx: &Ctx, asked: Option<&String>, here: Option<&String>) -> Result<(), Error> {
     let size = ratatui::crossterm::terminal::size().unwrap_or((0, 0));
     if let Some(why) = super::watch::refusal(ctx.format == Format::Human, ctx.io.tty, ctx.io.stdin_tty, size) {
@@ -328,8 +328,12 @@ fn watch(ctx: &Ctx, asked: Option<&String>, here: Option<&String>) -> Result<(),
     };
     let only = named.as_ref().map(|k| k.origins.clone());
     let shown = named.as_ref().map(|k| k.shown());
+    let mut first = Some(first);
     let read = || -> super::watch::Read {
-        let mut b = read_board(ctx, None, deadline).map_err(|e| format!("the board can't be read now: {}", e.fix()))?;
+        let mut b = match first.take() {
+            Some(b) => b,
+            None => read_board(ctx, None, deadline).map_err(|e| format!("the board can't be read now: {}", e.fix()))?,
+        };
         b.view.scope.project.clone_from(&shown);
         b.only(only.as_deref());
         let mut header = vec![board_header(&b)];

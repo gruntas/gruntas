@@ -220,8 +220,9 @@ pub(crate) fn run(mut read: impl FnMut() -> Read) -> std::io::Result<()> {
     let mut read_at = Instant::now();
     w.take(read());
     // Raw mode and the alternate screen; put back on every way out: the
-    // guard as it unwinds or returns, the hook on a panic in a build that
-    // aborts.
+    // guard as it unwinds or returns, and on a panic in a build that aborts
+    // our own hook, tested, beside the one `init` installs: putting the
+    // terminal back twice does no harm.
     let mut terminal = ratatui::init();
     restore_on_panic(ratatui::restore);
     let _restore = Restore(ratatui::restore);
