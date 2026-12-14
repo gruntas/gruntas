@@ -557,7 +557,7 @@ test("the Mini App pairs to a dev host through `gruntas telegram`, unlocks with 
   let s;
   try {
     s = await telegramScenario(info, { asPerson: true });
-    const started = await info.ask("telegram", { answers: "y|y" });
+    const started = await info.ask("telegram", { answers: "y|y|y" });
     assert.match(started.session ?? "", /^[0-9a-f]{32}$/);
     assert.ok(started.code);
     const launch = `tgWebAppStartParam=${started.session}&tgWebAppPlatform=ios&tgWebAppVersion=9.6`;
@@ -692,7 +692,7 @@ async function shot(page, name, fullPage = name.startsWith("settings")) {
 
 /** Paired through `gruntas telegram`, its second yes setting remote full and pinning the phone's approval key. */
 async function pairedPhone(info, s, { scan = false } = {}) {
-  const started = await info.ask("telegram", { answers: "y|y" });
+  const started = await info.ask("telegram", { answers: "y|y|y" });
   if (scan) s.tg.native.qr = `https://t.me/gruntas_bot?startapp=${started.session}`;
   const launch = scan ? IOS : `tgWebAppStartParam=${started.session}&${IOS}`;
   const page = await s.open(launch);
@@ -821,7 +821,7 @@ test("TC07: a decision not marked reversible is answered from Confirm at remote 
     await s.context.route("https://api.gruntas.localhost/v1/users/*/records/approvalKeys", (route) =>
       refuseRecord && route.request().method() === "PUT" ? route.fulfill({ status: 503, headers: { "access-control-allow-origin": keysOrigin }, body: "{}" }) : route.fallback(),
     );
-    const started = await info.ask("telegram", { answers: "y|y" });
+    const started = await info.ask("telegram", { answers: "y|y|y" });
     const pairing = await s.open(`tgWebAppStartParam=${started.session}&${IOS}`);
     await pairing.waitForSelector("#code", { state: "visible" });
     await pairing.fill("#code", started.code);

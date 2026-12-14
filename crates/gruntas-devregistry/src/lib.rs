@@ -46,6 +46,7 @@ mod state;
 mod status;
 mod store;
 mod sync;
+mod telegram_consent;
 pub use sync::{ticket_public_key, TICKET_KID, TICKET_SEED};
 mod uploads;
 mod view;
@@ -353,7 +354,7 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
             sync::signed(a, req, |a, req, by| sync::show_transport(a, req, slug, &site, by))
         }
         ("DELETE", ["v1", "transports", slug]) => sync::signed(a, req, |a, req, by| sync::spend_transport(a, req, slug, by)),
-        (_, ["_settings" | "_presences" | "_host_commands" | "_status_layer" | "_state_store" | "_people_list" | "_pushes" | "_rings" | "_chat" | "_pairing_codes" | "_records", ..]) => stand_in_route(a, req, &m, &segs),
+        (_, ["_settings" | "_presences" | "_host_commands" | "_status_layer" | "_state_store" | "_people_list" | "_pushes" | "_rings" | "_chat" | "_telegram_consent" | "_pairing_codes" | "_records", ..]) => stand_in_route(a, req, &m, &segs),
         (_, ["a", slug]) if get => page::artifact_page(a, req, slug),
         _ => no_such_endpoint(),
     }
@@ -391,6 +392,10 @@ fn stand_in_route(a: &App, req: &mut Req, m: &str, segs: &[&str]) -> Resp {
         (_, ["_chat"]) if get => chat::seen(a),
         ("POST", ["_chat", "updates"]) => chat::hold(a, req),
         ("PUT", ["_chat", "outage"]) => chat::outage(a, req),
+        // The consent to going through Telegram as recorded, and the route
+        // gone as from a registry before it (`telegram_consent.rs`).
+        (_, ["_telegram_consent"]) if get => telegram_consent::seen(a),
+        ("PUT", ["_telegram_consent", "outage"]) => telegram_consent::outage(a, req),
         _ => no_such_endpoint(),
     }
 }
@@ -427,6 +432,9 @@ fn users_route(a: &App, req: &mut Req, m: &str, user: &str, rest: &[&str]) -> Re
         ("POST", ["chat", "sends"]) => chat::send(a, req),
         (_, ["chat", "updates"]) if get => chat::updates(a, req),
         ("DELETE", ["chat", "updates", id]) => chat::ack(a, req, id),
+        // The person's consent to going through Telegram (GDPR Art.
+        // 49(1)(a)), signed by one of their machines (`telegram_consent.rs`).
+        ("PUT", ["telegram_consent"]) => sync::signed(a, req, telegram_consent::put),
         // The person's ring preferences, from the Mini App (D8), signed by
         // one of their devices: a stand-in for the registry train's route.
         ("PUT", ["ring_preferences"]) => sync::signed(a, req, |a, req, _| rings::put_preferences(a, req)),

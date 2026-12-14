@@ -14,7 +14,11 @@
 //!   delivered by Telegram Messenger Inc., outside the EU, with no adequacy
 //!   decision for where it is, so the transfer rests on the person's
 //!   explicit consent (GDPR Article 49(1)(a); gruntas.com/privacy-policy,
-//!   sections 3.5 and 8). A no pairs nothing; unpairing withdraws it.
+//!   sections 3.5 and 8). A no pairs nothing. A yes is recorded by the
+//!   registry (`CONSENT_VERSION`, when, this machine) before the QR, and
+//!   the registry binds no Telegram account and delivers nothing through
+//!   Telegram without it; a yes it couldn't record pairs nothing either.
+//!   Unpairing the phone withdraws it.
 //! - Before the code, a Telegram device already on the list is named, with
 //!   when it was paired: a page that asks to pair again without the person
 //!   doing anything may be fake. Its name goes into the pairing, for the
@@ -43,11 +47,16 @@ pub const BOT_LINK: &str = "https://t.me/gruntas_bot?startapp=";
 
 /// What going through Telegram means, said before the person agrees to it
 /// (GDPR Article 49(1)(a): explicit consent, informed of the transfer's
-/// risks). Telegram receives what the bot sends; Gruntas never gives it more.
-pub const CONSENT: &str = "Gruntas in Telegram goes through Telegram. Telegram Messenger Inc. receives what the bot sends you — your rings, and what your machines say in the chat — and keeps it under its own privacy policy, outside the EU, where no EU adequacy decision covers it. What Gruntas keeps: https://gruntas.com/privacy-policy (3.5). Unpair the phone to stop.";
+/// risks), word for word as `CONSENT_VERSION` names it. Telegram receives
+/// what the bot sends; Gruntas never gives it more.
+pub const CONSENT: &str = "Gruntas in Telegram goes through Telegram. Telegram Messenger Inc. (its group is in the British Virgin Islands and the United Arab Emirates, outside the EEA) receives what the bot sends you: your rings, and what your machines say in the chat, which can include what your agents wrote and other people's data in it. It keeps that as its own, under its own privacy policy. No EU adequacy decision covers it, and Gruntas has no safeguards such as Standard Contractual Clauses with it, so EU data-protection law may not protect that data there: authorities there may reach it, and you may not be able to enforce your rights as you could in the EU. You decide what your machines send there. What Gruntas keeps: https://gruntas.com/privacy-policy (3.5, 8). To withdraw, unpair the phone (`gruntas machines remove <its name>`); what Telegram already holds stays until you delete it in Telegram.";
 
 /// The consent question: a no pairs nothing.
 pub const CONSENT_QUESTION: &str = "Send rings and the chat through Telegram on that basis? [y/N]";
+
+/// The version of `CONSENT`'s wording the registry records a yes to: a
+/// change to the wording is a new version, which the registry must know.
+pub const CONSENT_VERSION: &str = "telegram-transfer/2026-12-14";
 
 /// How long the phone has, after its acknowledgement, to put its approval
 /// key into the pairing: it does so at once.
@@ -82,6 +91,9 @@ pub(super) fn telegram(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         let _ = writeln!(ctx.io.stderr, "Nothing was paired.");
         return Ok(());
     }
+    // The yes, recorded by the registry before the QR: without it the
+    // registry binds no Telegram account and delivers nothing to one.
+    record_consent(&me.sign(&keyed_client(ctx, "`gruntas telegram`")?))?;
 
     let session = e2e::hex(&e2e::random::<16>());
     let link = format!("{BOT_LINK}{session}");
@@ -128,6 +140,23 @@ pub(super) fn telegram(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     }
     let data = json!({ "name": printable(&added.name), "os": printable(&added.os), "remote_full": full, "approval_key": pinned.map(|p| p.fingerprint), "removed": removed });
     super::sessions::emit_data(ctx, data, summary)
+}
+
+/// The person's yes recorded by the registry, as `CONSENT_VERSION`; any
+/// failure says why, and that nothing was paired.
+fn record_consent(client: &gruntas_api::Client) -> Result<(), Error> {
+    let why = match client.telegram_consent(CONSENT_VERSION) {
+        Ok(c) if c.version == CONSENT_VERSION => return Ok(()),
+        Ok(c) => format!("the registry recorded the wording version '{}', not '{CONSENT_VERSION}'", printable(&c.version)),
+        // A registry from before consent was recorded.
+        Err(e) if e.status == 404 => "your registry doesn't record it yet".to_string(),
+        Err(e) => match e.body.get("message").and_then(|m| m.as_str()).filter(|m| !m.is_empty()) {
+            Some(m) => m.to_string(),
+            None if !e.fix().is_empty() => e.fix(),
+            None => e.code(),
+        },
+    };
+    Err(fail("telegram_consent_unrecorded", format!("your yes to going through Telegram wasn't recorded: {}. Nothing was paired.", printable(why.trim_end_matches('.')))))
 }
 
 /// The approval key the phone put into the pairing after its

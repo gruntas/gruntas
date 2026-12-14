@@ -517,6 +517,13 @@ pub fn telegram_step(app: &App, req: &mut Req, session: &str, step: &str) -> Res
         let mut s = app.lock();
         let now = s.now();
         let joiner = format!("telegram:{session}");
+        // The Telegram account is bound to the person at its join: refused
+        // without their consent to going through Telegram, given and not
+        // withdrawn.
+        let person = by_session(&mut s.sync, session)?.person.clone();
+        if field == "joiner_message" && !crate::telegram_consent::active(&s.sync, &person) {
+            return Err(crate::telegram_consent::required());
+        }
         let p = by_session(&mut s.sync, session)?;
         let from_side = field == "joiner_message" || p.joiner_key.as_deref() == Some(joiner.as_str());
         advance(p, now, from_side, field, bytes, &joiner)

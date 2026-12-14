@@ -38,6 +38,8 @@ mod tg08 {
         api: String,
         home: PathBuf,
         old: String,
+        old_signing: SigningKey,
+        people: People,
     }
 
     /// A laptop on the list, and a phone paired from Telegram before.
@@ -53,10 +55,10 @@ mod tg08 {
         let mut people = People::default();
         people.enlist(&ks, "laptop");
         people.publish(&api, TOKEN);
-        let old = DeviceKey::generate();
-        people.enlist_browser("Telegram on iPhone", old.public(), SigningKey::generate().public());
+        let (old, old_signing) = (DeviceKey::generate(), SigningKey::generate());
+        people.enlist_browser("Telegram on iPhone", old.public(), old_signing.public());
         people.publish(&api, TOKEN);
-        World { _registry: registry, addr, api, home, old: old.id().to_string() }
+        World { _registry: registry, addr, api, home, old: old.id().to_string(), old_signing, people }
     }
 
     impl World {
@@ -90,6 +92,18 @@ mod tg08 {
             let status = out[9..12].parse().unwrap();
             let json = out.split_once("\r\n\r\n").and_then(|(_, b)| serde_json::from_str(b).ok()).unwrap_or(Value::Null);
             (status, json)
+        }
+
+        /// The consents to going through Telegram the stand-in recorded.
+        fn consents(&self) -> Vec<Value> {
+            let (status, seen) = self.http("GET", "/_telegram_consent", None);
+            assert_eq!(status, 200, "{seen}");
+            seen["telegram_consents"].as_array().unwrap().clone()
+        }
+
+        /// The laptop's id on the list.
+        fn laptop(&self) -> String {
+            self.people.chain().devices()[0].id().to_string()
         }
 
         fn listed(&self) -> Vec<(String, String, Kind)> {
@@ -140,6 +154,15 @@ mod tg08 {
         (device.id().to_string(), key.fingerprint())
     }
 
+    /// The stand-in holds one consent, given and not withdrawn, in the
+    /// wording's version, by the laptop.
+    fn given_by_the_laptop(w: &World) {
+        let consents = w.consents();
+        assert_eq!(consents.len(), 1, "{consents:?}");
+        assert_eq!((consents[0]["version"].as_str(), consents[0]["device"].as_str(), &consents[0]["withdrawn_at"]), (Some("telegram-transfer/2026-12-14"), Some(w.laptop().as_str()), &Value::Null), "{consents:?}");
+        assert!(consents[0]["given_at"].as_str().is_some_and(|t| t.parse::<jiff::Timestamp>().is_ok()), "{consents:?}");
+    }
+
     #[test]
     fn tg08_telegram_asks_consent_shows_the_qr_and_code_warns_asks_twice_pins_and_offers_the_old_phone_for_removal() {
         let w = world("pair");
@@ -150,15 +173,19 @@ mod tg08 {
         // A no to going through Telegram pairs nothing, and shows no code.
         let mut no = Pty::spawn(w.gruntas(&["telegram"]), 200, 80);
         assert!(no.wait_for("Send rings and the chat through Telegram on that basis? [y/N]", WAIT).is_some(), "{:?}", no.text());
-        assert!(no.text().contains("Telegram Messenger Inc.") && no.text().contains("no EU adequacy decision"), "the transfer and its risk said first: {:?}", no.text());
+        assert!(no.text().contains("Telegram Messenger Inc.") && no.text().contains("No EU adequacy decision covers it"), "the transfer and its risk said first: {:?}", no.text());
         no.write(b"\r");
         assert!(no.wait(WAIT).is_some_and(|s| s.success()), "{:?}", no.text());
         assert!(no.text().contains("Nothing was paired.") && !no.text().contains("Code: ") && !no.text().contains("startapp="), "{:?}", no.text());
+        // Nothing sent: no consent recorded.
+        assert_eq!(w.consents(), Vec::<Value>::new());
 
         let mut t = Pty::spawn(w.gruntas(&["telegram"]), 200, 80);
         assert!(t.wait_for("Send rings and the chat through Telegram on that basis? [y/N]", WAIT).is_some(), "{:?}", t.text());
         t.write(b"y\r");
         assert!(t.wait_for("Code: ", WAIT).is_some(), "{:?}", t.text());
+        // The yes recorded before the QR.
+        given_by_the_laptop(&w);
         std::thread::sleep(Duration::from_millis(300));
         let text = t.text();
         assert!(text.contains("'Telegram on iPhone' has been paired since "), "{text}");
@@ -193,5 +220,76 @@ mod tg08 {
         assert!(!listed.iter().any(|(id, ..)| *id == w.old), "{listed:?}");
         // The session works once: the pairing it routed is over.
         assert_ne!(w.http("POST", &format!("/v1/telegram/pairing/{session}/join"), Some(json!({ "pairing": { "joiner_message": "00" } }))).0, 200);
+        // The old phone removed, the new one paired: the consent stands.
+        given_by_the_laptop(&w);
+    }
+
+    /// A registry that couldn't record the yes: why, nothing paired, no
+    /// code shown, and a failure.
+    #[test]
+    fn tg08_a_yes_the_registry_does_not_record_pairs_nothing() {
+        let w = world("unrecorded");
+        assert_eq!(w.http("PUT", "/_telegram_consent/outage", Some(json!({ "gone": true }))).0, 204);
+        let mut t = Pty::spawn(w.gruntas(&["telegram"]), 200, 80);
+        assert!(t.wait_for("Send rings and the chat through Telegram on that basis? [y/N]", WAIT).is_some(), "{:?}", t.text());
+        t.write(b"y\r");
+        assert!(t.wait(WAIT).is_some_and(|s| !s.success()), "{:?}", t.text());
+        let text = t.text();
+        assert!(text.contains("yes to going through Telegram wasn't recorded: your registry doesn't record it yet. Nothing was paired."), "{text}");
+        // No QR, no link, no pairing code ("Code: " here is the failure's own).
+        assert!(!text.contains('▀') && !text.contains("startapp=") && text.matches("Code: ").count() == 1 && text.contains("Code: telegram_consent_unrecorded"), "{text}");
+        assert_eq!(w.consents(), Vec::<Value>::new());
+        assert!(w.listed().iter().all(|(_, name, _)| name != "Telegram on iPhone 2"));
+    }
+
+    /// The stand-in mirrors the registry's contract: a Telegram account is
+    /// bound only on consent given and not withdrawn (409
+    /// `telegram_consent_required`); consent is given by a machine (a
+    /// browser is 403) in a wording it knows (422); taking the last
+    /// Telegram device off the list withdraws it and keeps the record.
+    #[test]
+    fn tg08_a_telegram_account_is_bound_only_on_consent() {
+        let w = world("bound");
+        let laptop = w.people.client(&w.api, TOKEN, 0);
+        let session = "1f".repeat(16);
+        laptop.open_telegram_pairing(&session, &[]).unwrap();
+        let join = format!("/v1/telegram/pairing/{session}/join");
+        let hello = json!({ "pairing": { "joiner_message": "00" } });
+        let (status, body) = w.http("POST", &join, Some(hello.clone()));
+        assert_eq!((status, body["error"]["code"].as_str()), (409, Some("telegram_consent_required")), "{body}");
+        assert!(body["error"]["message"].as_str().unwrap().contains("run `gruntas telegram` on one of your machines (gruntas 2026.12.25 or later)"), "{body}");
+
+        // A wording it doesn't know, and a browser device: refused, nothing recorded.
+        let e = laptop.telegram_consent("telegram-transfer/2020-01-01").unwrap_err();
+        assert_eq!((e.status, e.code()), (422, "telegram_consent_version".to_string()), "{e:?}");
+        let phone = gruntas_api::Client::new(&w.api, &device_list::key(TOKEN, "phone")).signed_by(e2e::DeviceSigner::new(DeviceId::parse(&w.old).unwrap(), SigningKey::from_secret(&*w.old_signing.secret_bytes()).unwrap()).shared());
+        phone.claim_key_device().unwrap();
+        let e = phone.telegram_consent("telegram-transfer/2026-12-14").unwrap_err();
+        assert_eq!(e.status, 403, "{e:?}");
+        assert_eq!(w.consents(), Vec::<Value>::new());
+
+        // Given by the laptop: recorded, and the account binds.
+        let given = laptop.telegram_consent("telegram-transfer/2026-12-14").unwrap();
+        assert_eq!((given.version.as_str(), given.device.as_str()), ("telegram-transfer/2026-12-14", w.laptop().as_str()), "{given:?}");
+        assert!(given.given_at.parse::<jiff::Timestamp>().is_ok(), "{given:?}");
+        let (status, body) = w.http("POST", &join, Some(hello));
+        assert_ne!(status, 409, "{body}");
+        laptop.end_pairing().unwrap();
+
+        // The only Telegram device taken off the list: withdrawn, kept.
+        let mut rm = Pty::spawn(w.gruntas(&["devices", "remove", "Telegram on iPhone"]), 200, 80);
+        assert!(rm.wait_for("Remove?", WAIT).is_some(), "{:?}", rm.text());
+        rm.write(b"y\r");
+        assert!(rm.wait(WAIT).is_some_and(|s| s.success()), "{:?}", rm.text());
+        let consents = w.consents();
+        assert_eq!(consents.len(), 1, "{consents:?}");
+        assert!(consents[0]["withdrawn_at"].as_str().is_some() && consents[0]["given_at"].as_str().is_some(), "{consents:?}");
+        // A new pairing's join is refused again, until consent is given again.
+        let again = "2e".repeat(16);
+        laptop.open_telegram_pairing(&again, &[]).unwrap();
+        let (status, body) = w.http("POST", &format!("/v1/telegram/pairing/{again}/join"), Some(json!({ "pairing": { "joiner_message": "00" } })));
+        assert_eq!((status, body["error"]["code"].as_str()), (409, Some("telegram_consent_required")), "{body}");
+        laptop.telegram_consent("telegram-transfer/2026-12-14").unwrap();
+        assert_eq!(w.consents()[0]["withdrawn_at"], Value::Null, "given again clears the withdrawal");
     }
 }
