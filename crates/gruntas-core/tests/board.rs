@@ -339,12 +339,7 @@ fn d4_the_daemon_wins_and_remote_rows_cannot_claim_this_machine_or_discovered() 
         machine_id: "M1".into(),
         ..s("mine-in-store")
     };
-    let merged = merge(
-        local,
-        Vec::new(),
-        vec![liar, stale, mine_in_store],
-        Some("m1"),
-    );
+    let merged = merge(local, Vec::new(), vec![liar, stale, mine_in_store], Some("m1"), "arch");
     let ids: Vec<&str> = merged.iter().map(|x| x.id.as_str()).collect();
     assert_eq!(
         ids,
@@ -371,7 +366,7 @@ fn d5_a_discovered_session_is_local_read_only_and_replaced_once_registered() {
             ..s("found")
         },
     ];
-    let merged = merge(vec![s("registered")], found, Vec::new(), None);
+    let merged = merge(vec![s("registered")], found, Vec::new(), None, "arch");
     let found = merged.iter().find(|x| x.id == "found").unwrap();
     assert!(found.discovered && found.this_machine && !found.steerable);
     assert_eq!(merged.iter().filter(|x| x.id == "registered").count(), 1);
@@ -480,4 +475,65 @@ fn r_brd_7_the_view_serialises_with_every_row_field() {
     ] {
         assert!(row.get(k).is_some(), "{k}");
     }
+}
+
+/// Review: a live session whose turn goes on is Running whatever its agent
+/// last reported (D3), however old that report.
+#[test]
+fn d3_a_live_turn_is_running_whatever_was_last_reported() {
+    for state in [TaskState::Rejected, TaskState::Canceled] {
+        let x = Session { state, state_source: Some(Provenance::Agent), ..s("a") };
+        assert_eq!(group_of(&x, now()), Some(Group::Running), "{state:?}");
+    }
+    let old_done = Session { state: TaskState::Completed, state_source: Some(Provenance::Agent), last_activity: ago(RECENT + 3600), ..s("a") };
+    assert_eq!(group_of(&old_done, now()), Some(Group::Running));
+}
+
+/// Review: no activity known is outside every window; only a live
+/// session shows without one.
+#[test]
+fn d2_a_session_with_no_activity_known_shows_only_while_live() {
+    let failed = Session { state: TaskState::Failed, live: false, last_activity: None, ..s("a") };
+    assert_eq!(group_of(&failed, now()), None);
+    let running = Session { last_activity: None, ..s("a") };
+    assert_eq!(group_of(&running, now()), Some(Group::Running));
+}
+
+/// Review: a child of a continued session folds into the continuation,
+/// and a live child keeps a top past its windows on the board.
+#[test]
+fn d2_children_are_never_lost_with_their_top() {
+    let old = Session { state: TaskState::Canceled, live: false, ..s("old") };
+    let new = Session { continued_from: Some("old".into()), ..s("new") };
+    let child = Session { parent: Some("old".into()), state: TaskState::InputRequired, waiting_on: Some("which db?".into()), state_source: Some(Provenance::Agent), ..s("child") };
+    let v = sort(&[old, new, child], all(), now());
+    let row = &v.rows(Group::NeedsYou)[0];
+    assert_eq!((row.session_id.as_str(), row.reason.as_str()), ("new", "asks: which db?"));
+    assert_eq!(v.len(), 1);
+
+    let stale = Session { state: TaskState::Canceled, live: false, last_activity: ago(WEEK + 60), ..s("top") };
+    let worker = Session { parent: Some("top".into()), summary: Some("still at it".into()), ..s("worker") };
+    let v = sort(&[stale, worker], all(), now());
+    let row = &v.rows(Group::Running)[0];
+    assert_eq!((row.session_id.as_str(), row.reason.as_str()), ("top", "still at it"));
+}
+
+/// Review: the cut is measured on the whole string, so a sequence wider
+/// than its characters never overruns.
+#[test]
+fn d14_the_cut_never_overruns_with_variation_selectors() {
+    let smileys = "\u{263a}\u{fe0f}".repeat(12);
+    let cut_to = sanitise(&smileys, 10);
+    assert!(board::width(&cut_to) <= 10, "{} columns", board::width(&cut_to));
+}
+
+/// Review: this machine's rows carry its id and name, before sign-in too.
+#[test]
+fn d4_this_machines_rows_carry_its_id_and_name() {
+    let merged = merge(vec![Session { machine_id: String::new(), ..s("a") }], vec![Session { machine_id: String::new(), ..s("b") }], Vec::new(), None, "primevise-arch");
+    for x in &merged {
+        assert_eq!((x.machine_id.as_str(), x.machine_name.as_str()), (board::THIS_MACHINE, "primevise-arch"));
+    }
+    let signed_in = merge(vec![s("a")], Vec::new(), Vec::new(), Some("abcd"), "arch");
+    assert_eq!(signed_in[0].machine_id, "abcd");
 }

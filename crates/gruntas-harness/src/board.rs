@@ -194,7 +194,7 @@ mod tests {
             "a registered session is not discovered twice"
         );
         let v = sort(
-            &merge(local.sessions, found, Vec::new(), None),
+            &merge(local.sessions, found, Vec::new(), None, "arch"),
             Scope {
                 project: None,
                 this_machine_only: true,

@@ -192,7 +192,9 @@ impl Session {
 /// The group `s` is in as of `now` on its own, children aside (D2); none
 /// when it is hidden by age.
 pub fn group_of(s: &Session, now: jiff::Timestamp) -> Option<Group> {
-    let within = |most: i64| s.age(now).is_none_or(|a| a.as_secs() <= most);
+    // No activity known is outside every window: only a live session
+    // shows without one.
+    let within = |most: i64| s.age(now).is_some_and(|a| a.as_secs() <= most);
     let waiting = matches!(s.state, TaskState::InputRequired | TaskState::AuthRequired);
     if s.live && waiting {
         return Some(Group::NeedsYou);
@@ -203,7 +205,8 @@ pub fn group_of(s: &Session, now: jiff::Timestamp) -> Option<Group> {
     if ((s.live && s.turn_ended) || s.state == TaskState::Completed) && within(RECENT) {
         return Some(Group::Ready);
     }
-    if s.live && !s.turn_ended && !s.state.is_terminal() {
+    // Whatever else the agent last reported (D3).
+    if s.live && !s.turn_ended {
         return Some(Group::Running);
     }
     within(WEEK).then_some(Group::Quiet)
@@ -263,7 +266,8 @@ pub struct Row {
     pub worktree: Option<String>,
     /// The agent's status summary, as data.
     pub summary: Option<String>,
-    /// Its subagents and delegated children, depth first.
+    /// Its subagents and delegated children, every level of them, in the
+    /// order the sources gave them.
     #[serde(default)]
     pub children: Vec<Child>,
 }
@@ -303,10 +307,11 @@ impl View {
 /// most recent activity first.
 pub fn sort(sessions: &[Session], scope: Scope, now: jiff::Timestamp) -> View {
     let by_id: BTreeMap<&str, &Session> = sessions.iter().map(|s| (s.id.as_str(), s)).collect();
-    let continued: BTreeSet<&str> = sessions
+    // A continued session's continuation, by the continued one's id.
+    let continuation: BTreeMap<&str, &str> = sessions
         .iter()
-        .filter_map(|s| s.continued_from.as_deref())
-        .filter(|f| by_id.contains_key(f))
+        .filter_map(|s| Some((s.continued_from.as_deref()?, s.id.as_str())))
+        .filter(|(f, to)| by_id.contains_key(f) && f != to)
         .collect();
     // Each session's top-level session: up its parents while they are on
     // the board. Sessions whose parents name each other in a cycle all
@@ -328,10 +333,26 @@ pub fn sort(sessions: &[Session], scope: Scope, now: jiff::Timestamp) -> View {
         }
         at.id.clone()
     };
+    // The top a child folds into: a continued one's continuation's, as far
+    // as that goes.
+    let shown_top = |s: &Session| -> String {
+        let mut t = top(s);
+        for _ in 0..sessions.len() {
+            match continuation.get(t.as_str()).and_then(|n| by_id.get(n)) {
+                Some(next) => t = top(next),
+                None => break,
+            }
+        }
+        t
+    };
     let mut children: BTreeMap<String, Vec<&Session>> = BTreeMap::new();
     let mut tops: Vec<&Session> = Vec::new();
     for s in sessions {
-        let t = top(s);
+        // A continued session is hidden; its continuation is shown.
+        if continuation.contains_key(s.id.as_str()) {
+            continue;
+        }
+        let t = shown_top(s);
         if t == s.id {
             tops.push(s);
         } else {
@@ -341,17 +362,18 @@ pub fn sort(sessions: &[Session], scope: Scope, now: jiff::Timestamp) -> View {
     let mut groups: BTreeMap<Group, Vec<Row>> =
         Group::ALL.iter().map(|g| (*g, Vec::new())).collect();
     for s in tops {
-        if continued.contains(s.id.as_str()) {
-            continue;
-        }
         let kids = children.remove(&s.id).unwrap_or_default();
-        let needy = kids
+        // The child that decides the row: one that needs the person, else,
+        // when the top itself is past every window, its most pressing.
+        let best = kids
             .iter()
-            .find(|c| group_of(c, now) == Some(Group::NeedsYou));
-        let (group, why) = match (group_of(s, now), needy) {
+            .filter_map(|c| Some((group_of(c, now)?, *c)))
+            .min_by_key(|(g, _)| *g);
+        let (group, why) = match (group_of(s, now), best) {
             (Some(Group::NeedsYou), _) => (Group::NeedsYou, reason(s, Group::NeedsYou)),
-            (_, Some(c)) => (Group::NeedsYou, reason(c, Group::NeedsYou)),
-            (Some(g), None) => (g, reason(s, g)),
+            (_, Some((Group::NeedsYou, c))) => (Group::NeedsYou, reason(c, Group::NeedsYou)),
+            (Some(g), _) => (g, reason(s, g)),
+            (None, Some((g, c))) => (g, reason(c, g)),
             (None, None) => continue,
         };
         let kids = kids.iter().map(|c| {
@@ -460,25 +482,37 @@ fn quiet_word(s: TaskState) -> &'static str {
     }
 }
 
+/// The machine id this machine's rows carry before it is signed in, when
+/// it has no device id yet.
+pub const THIS_MACHINE: &str = "this-machine";
+
 /// The board's sessions from its three sources (D4, D5): this machine's
 /// from its daemon, those discovered here, and other machines' from the
 /// store. The merge alone says which are this machine's, discovered and
 /// steerable, whatever a source set. On overlap the daemon's copy wins:
 /// a stored row of this machine (`this_device`, once signed in) or of a
 /// session the daemon lists is dropped, and a discovered session that has
-/// registered is replaced by its registered row.
+/// registered is replaced by its registered row. This machine's rows are
+/// stamped with its device id (`THIS_MACHINE` before sign-in) and
+/// `this_name`.
 pub fn merge(
     local: Vec<Session>,
     discovered: Vec<Session>,
     remote: Vec<Session>,
     this_device: Option<&str>,
+    this_name: &str,
 ) -> Vec<Session> {
     let local_ids: BTreeSet<String> = local.iter().map(|s| s.id.clone()).collect();
+    let here = |mut s: Session| {
+        s.machine_id = this_device.unwrap_or(THIS_MACHINE).to_string();
+        s.machine_name = this_name.to_string();
+        s
+    };
     let mut out: Vec<Session> = local
         .into_iter()
         .map(|mut s| {
             (s.this_machine, s.discovered, s.steerable) = (true, false, true);
-            s
+            here(s)
         })
         .collect();
     let remote: Vec<Session> = remote
@@ -499,7 +533,7 @@ pub fn merge(
             continue;
         }
         (s.this_machine, s.discovered, s.steerable) = (true, true, false);
-        out.push(s);
+        out.push(here(s));
     }
     out.extend(remote);
     out
@@ -582,15 +616,15 @@ pub fn cut(text: &str, most: usize) -> String {
     if most == 0 {
         return String::new();
     }
+    // Measured as the string grows, not character by character: a
+    // sequence (an emoji and its variation selector) can be wider whole.
     let mut out = String::new();
-    let mut used = 0;
     for c in text.chars() {
-        let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
-        if used + w > most - 1 {
+        out.push(c);
+        if width(&out) > most - 1 {
+            out.pop();
             break;
         }
-        used += w;
-        out.push(c);
     }
     out.push('…');
     out
