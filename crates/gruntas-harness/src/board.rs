@@ -1,0 +1,221 @@
+//! Where the board's rows come from (W1 D4, D5): the two read interfaces
+//! `gruntas status` reads through, beside the sealed store.
+//!
+//! - `LocalRead`: this machine's sessions, from its own daemon, with no
+//!   keys and no account.
+//! - `Discovery`: the Claude Code and Codex sessions already running when
+//!   gruntas was installed, found from their processes and transcripts.
+//!   It takes pluggable `TranscriptReader`s, one per harness, and a
+//!   `Processes` table, so tests give it fakes.
+//!
+//! Discovered sessions exist only in the board this machine prints: never
+//! published to the store, an announcement or anything else (D5).
+//!
+//! The grouping and the merge are `gruntas_client::board`'s.
+
+use gruntas_client::board::Session;
+use std::path::{Path, PathBuf};
+
+/// This machine's sessions as its daemon holds them, and what to tell the
+/// person about the read.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Local {
+    /// This machine's shown name: its hostname before sign-in.
+    pub machine_name: String,
+    pub sessions: Vec<Session>,
+    /// Lines for the person: the daemon is not running, say.
+    pub attention: Vec<String>,
+}
+
+/// This machine's sessions, read from its own daemon (D4): no keys, no
+/// account, no registry request, never staler than the daemon.
+pub trait LocalRead {
+    fn read(&self, now: jiff::Timestamp) -> Local;
+}
+
+/// A `LocalRead` that returns what it was given: for tests, and for slices
+/// that land before the daemon's read.
+#[derive(Debug, Clone, Default)]
+pub struct FixedLocal(pub Local);
+
+impl LocalRead for FixedLocal {
+    fn read(&self, _now: jiff::Timestamp) -> Local {
+        self.0.clone()
+    }
+}
+
+/// A process of this user's, as discovery sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Process {
+    pub pid: u32,
+    /// Its executable's name: `claude`, `codex`.
+    pub name: String,
+    /// Its working directory, when it could be read.
+    pub cwd: Option<PathBuf>,
+    /// When it started.
+    pub started: jiff::Timestamp,
+}
+
+/// This user's processes, as the operating system lists them.
+pub trait Processes {
+    fn list(&self) -> Vec<Process>;
+}
+
+/// A fixed process table: for tests, and for the liveness seam of the
+/// seeded fixture.
+#[derive(Debug, Clone, Default)]
+pub struct FixedProcesses(pub Vec<Process>);
+
+impl Processes for FixedProcesses {
+    fn list(&self) -> Vec<Process> {
+        self.0.clone()
+    }
+}
+
+/// What a transcript says of its session, from a bounded head of it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Transcript {
+    pub session_id: String,
+    /// The directory the session ran in.
+    pub cwd: Option<PathBuf>,
+    /// The person's first prompt, whole: the board takes its first line.
+    pub first_prompt: Option<String>,
+    /// Its first entry's time.
+    pub started: Option<jiff::Timestamp>,
+    /// When the file was last written.
+    pub modified: Option<jiff::Timestamp>,
+    pub path: PathBuf,
+}
+
+/// One harness's transcripts (Claude Code's, Codex's rollouts): where they
+/// are and what one says. A reader follows no symlink out of a home, reads
+/// a bounded head of each file, tolerates malformed lines, and never
+/// executes or expands what it reads (R-BRD-6).
+pub trait TranscriptReader {
+    /// The harness, as a row names it: `claude`, `codex`.
+    fn harness(&self) -> &'static str;
+    /// The process names whose sessions it reads.
+    fn process_names(&self) -> &[&'static str];
+    /// The transcripts under `home` written since `since`.
+    fn recent(&self, home: &Path, since: jiff::Timestamp) -> Vec<PathBuf>;
+    /// What `path` says; none when it says nothing usable.
+    fn read(&self, path: &Path) -> Option<Transcript>;
+}
+
+/// The sessions running here that never registered (D5), as board
+/// sessions with no flags set: the merge marks them discovered.
+pub trait Discovery {
+    /// Every one found, leaving out the ids in `registered`.
+    fn discover(&self, registered: &[String], now: jiff::Timestamp) -> Vec<Session>;
+}
+
+/// A `Discovery` that returns what it was given, less the registered.
+#[derive(Debug, Clone, Default)]
+pub struct FixedDiscovery(pub Vec<Session>);
+
+impl Discovery for FixedDiscovery {
+    fn discover(&self, registered: &[String], _now: jiff::Timestamp) -> Vec<Session> {
+        self.0
+            .iter()
+            .filter(|s| !registered.contains(&s.id))
+            .cloned()
+            .collect()
+    }
+}
+
+/// A discovered session as the board reads it: live, its turn unknown so
+/// not ended, titled with its first prompt.
+pub fn discovered(t: &Transcript, harness: &str, machine_name: &str) -> Session {
+    let project = t
+        .cwd
+        .as_deref()
+        .and_then(|d| gruntas_client::project::cached(d).key());
+    Session {
+        id: t.session_id.clone(),
+        project,
+        title: t
+            .first_prompt
+            .as_deref()
+            .map(gruntas_client::board::first_line)
+            .filter(|s| !s.is_empty()),
+        harness: Some(harness.to_string()),
+        worktree: t.cwd.as_ref().map(|d| d.display().to_string()),
+        live: true,
+        last_activity: t.modified.or(t.started),
+        machine_name: machine_name.to_string(),
+        ..Session::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gruntas_client::board::{Group, Scope, merge, sort};
+
+    fn now() -> jiff::Timestamp {
+        "2026-12-14T12:00:00Z".parse().unwrap()
+    }
+
+    /// The stubs slices test against: a fixed local read and a fixed
+    /// discovery, merged and sorted into a board.
+    #[test]
+    fn the_stubs_feed_the_merge_and_the_board() {
+        let here = Session {
+            id: "a".into(),
+            live: true,
+            last_activity: Some(now()),
+            machine_name: "arch".into(),
+            ..Session::default()
+        };
+        let local = FixedLocal(Local {
+            machine_name: "arch".into(),
+            sessions: vec![here],
+            attention: Vec::new(),
+        })
+        .read(now());
+        let t = Transcript {
+            session_id: "b".into(),
+            first_prompt: Some("add points\nto checkout".into()),
+            modified: Some(now()),
+            ..Transcript::default()
+        };
+        let found = FixedDiscovery(vec![
+            discovered(&t, "claude", "arch"),
+            Session {
+                id: "a".into(),
+                ..Session::default()
+            },
+        ]);
+        let registered: Vec<String> = local.sessions.iter().map(|s| s.id.clone()).collect();
+        let found = found.discover(&registered, now());
+        assert_eq!(
+            found.len(),
+            1,
+            "a registered session is not discovered twice"
+        );
+        let v = sort(
+            &merge(local.sessions, found, Vec::new(), None, "arch"),
+            Scope {
+                project: None,
+                this_machine_only: true,
+            },
+            now(),
+        );
+        let running = v.rows(Group::Running);
+        assert_eq!(running.len(), 2);
+        let b = running.iter().find(|r| r.session_id == "b").unwrap();
+        assert!(b.discovered && !b.steerable);
+        assert_eq!(b.title, "add points");
+    }
+
+    #[test]
+    fn a_fixed_process_table_lists_what_it_was_given() {
+        let p = Process {
+            pid: 7,
+            name: "claude".into(),
+            cwd: None,
+            started: now(),
+        };
+        assert_eq!(FixedProcesses(vec![p.clone()]).list(), vec![p]);
+    }
+}

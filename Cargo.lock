@@ -857,6 +857,7 @@ dependencies = [
  "spake2",
  "unicode-normalization",
  "unicode-security",
+ "unicode-width",
  "wasm-bindgen-test",
  "zeroize",
 ]
