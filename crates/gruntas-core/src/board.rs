@@ -123,6 +123,9 @@ pub struct Session {
     pub machine_id: String,
     /// Its machine's shown name.
     pub machine_name: String,
+    /// How long ago its machine was last heard from, when its presence
+    /// lapsed (D7): its rows read "last known".
+    pub machine_last_known: Option<jiff::SignedDuration>,
     /// Set by `merge`: it is this machine's.
     pub this_machine: bool,
     /// Set by `merge`: found running before gruntas was installed (D5).
@@ -179,6 +182,7 @@ impl Session {
             continued_from: value(&g.continued_from),
             machine_id: machine_id.to_string(),
             machine_name: machine_name.to_string(),
+            machine_last_known: None,
             this_machine: false,
             discovered: false,
             steerable: false,
@@ -261,6 +265,9 @@ pub struct Row {
     pub age_seconds: Option<i64>,
     pub machine_id: String,
     pub machine_name: String,
+    /// How long ago its machine was last heard from, in seconds, when its
+    /// presence lapsed (D7); none while it is live.
+    pub last_known_seconds: Option<i64>,
     pub this_machine: bool,
     pub discovered: bool,
     pub steerable: bool,
@@ -397,6 +404,7 @@ pub fn sort(sessions: &[Session], scope: Scope, now: jiff::Timestamp) -> View {
             age_seconds: s.age(now).map(|a| a.as_secs()),
             machine_id: s.machine_id.clone(),
             machine_name: s.machine_name.clone(),
+            last_known_seconds: s.machine_last_known.map(|d| d.as_secs()),
             this_machine: s.this_machine,
             discovered: s.discovered,
             steerable: s.steerable,

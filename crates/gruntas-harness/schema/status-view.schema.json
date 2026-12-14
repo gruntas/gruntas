@@ -120,6 +120,14 @@
         "machineName": {
           "type": "string"
         },
+        "lastKnownSeconds": {
+          "description": "How long ago its machine was last heard from, in seconds, when its\npresence lapsed (D7); none while it is live.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
         "thisMachine": {
           "type": "boolean"
         },

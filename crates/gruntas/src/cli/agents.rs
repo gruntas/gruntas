@@ -191,6 +191,9 @@ fn project_of(t: &Task) -> String {
 /// beside it (W1 D4).
 pub(crate) struct BoardRead {
     pub(crate) view: gruntas_client::board::View,
+    /// Every session read, before a project narrows the view.
+    pub(crate) sessions: Vec<gruntas_client::board::Session>,
+    pub(crate) now: jiff::Timestamp,
     /// This machine's shown name: its host name before sign-in.
     pub(crate) this_name: String,
     /// Signed in, with sync keys: other machines are read from the store.
@@ -215,8 +218,11 @@ pub(crate) fn read_board(ctx: &Ctx, only: Option<&[String]>, deadline: Option<st
     use gruntas_client::board::{merge, sort, Scope, Session};
     use gruntas_harness::board::LocalRead;
     let now = jiff::Timestamp::now();
+    // Signed in: an account to ask the store with, and this machine's sync
+    // keys to open it. Keys left after `gruntas logout` are not signed in.
     let k = match keys(ctx) {
-        Ok(k) => Some(k),
+        Ok(k) if super::agent::new_client(ctx).is_ok_and(|c| c.authenticated()) => Some(k),
+        Ok(_) => None,
         Err(e) if e.code() == "not_set_up" => None,
         Err(e) => return Err(e),
     };
@@ -248,21 +254,41 @@ pub(crate) fn read_board(ctx: &Ctx, only: Option<&[String]>, deadline: Option<st
     let remote: Vec<Session> = machines
         .iter()
         .flat_map(|m| {
-            let lapsed = last_known(m, now).map(|d| format!("{} · last known {} ago", m.name, span(d))).or_else(|| (m.health != Health::Serving).then(|| format!("{} · last known", m.name)));
+            // Its head's age when it has one; else its board's.
+            let published = m.board.published_at.parse::<jiff::Timestamp>().ok().map(|at| now.duration_since(at).max(jiff::SignedDuration::ZERO));
+            let lapsed = last_known(m, now).or_else(|| (m.health != Health::Serving).then(|| published.unwrap_or_default()));
             m.board.tasks.iter().map(move |t| {
-                let mut s = Session::of_task(t, &m.device, lapsed.as_deref().unwrap_or(&m.name), quiet(m, t, now), now);
+                let mut s = Session::of_task(t, &m.device, &m.name, quiet(m, t, now), now);
                 s.live &= lapsed.is_none();
+                s.machine_last_known = lapsed;
                 s
             })
         })
         .collect();
-    let mut sessions = merge(local.sessions, discovered, remote, this_device.as_deref(), &this_name);
-    if let Some(origins) = only {
-        sessions.retain(|s| origins.contains(&s.project.clone().unwrap_or_else(|| NO_PROJECT.to_string())));
+    let sessions = merge(local.sessions, discovered, remote, this_device.as_deref(), &this_name);
+    let mut b = BoardRead { view: sort(&[], Scope { project: None, this_machine_only: k.is_none() }, now), sessions, now, this_name, signed_in: k.is_some(), machines, unopened, notes, attention };
+    b.only(only);
+    Ok(b)
+}
+
+impl BoardRead {
+    /// The board of the projects `only` names (every origin of one), or of
+    /// every project.
+    pub(crate) fn only(&mut self, only: Option<&[String]>) {
+        let mine = |s: &&gruntas_client::board::Session| only.is_none_or(|o| o.contains(&s.project.clone().unwrap_or_else(|| NO_PROJECT.to_string())));
+        let shown: Vec<gruntas_client::board::Session> = self.sessions.iter().filter(mine).cloned().collect();
+        self.view = gruntas_client::board::sort(&shown, self.view.scope.clone(), self.now);
     }
-    let scope = Scope { project: None, this_machine_only: k.is_none() };
-    let view = sort(&sessions, scope, now);
-    Ok(BoardRead { view, this_name, signed_in: k.is_some(), machines, unopened, notes, attention })
+
+    /// The project keys its sessions are filed under: what a project
+    /// argument is named among (D10).
+    pub(crate) fn projects(&self) -> Vec<String> {
+        let mut v = projects_of(&self.machines);
+        v.extend(self.sessions.iter().filter_map(|s| s.project.clone()));
+        v.sort();
+        v.dedup();
+        v
+    }
 }
 
 /// The sessions running here that never registered (W1 D5).
@@ -308,14 +334,15 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
             gruntas_harness::sync::joins::seen(home, &joined);
         }
     }
-    // The project by D10, its sessions under any of its origins: named
-    // among what this machine knows, the store's keys once read.
+    // The board, then the project by D10 named among its sessions' keys and
+    // the store's, its sessions under any of its origins.
+    let mut b = read_board(ctx, None, None)?;
     let named = match asked.as_ref().or(here.as_ref()) {
-        Some(p) => Some(super::named(ctx.io.env, super::store_lists().as_ref(), p, Vec::new())?),
+        Some(p) => Some(super::named(ctx.io.env, super::store_lists().as_ref(), p, b.projects())?),
         None => None,
     };
-    let mut b = read_board(ctx, named.as_ref().map(|k| &k.origins[..]), None)?;
     b.view.scope.project = named.as_ref().map(|k| k.shown());
+    b.only(named.as_ref().map(|k| &k.origins[..]));
     super::say_notices(ctx);
     let defaulted = named.as_ref().filter(|_| here.is_some());
     let (tree, _) = tree(&b.machines, named.as_ref().map(|k| &k.origins[..]), jiff::Timestamp::now());
@@ -334,10 +361,11 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     }
     let colour = ctx.colour;
     let out = &mut *ctx.io.stdout;
-    let _ = writeln!(out, "{}", board_header(&b));
+    // Inside a repository the board's first line names its project (D1).
     if let Some(k) = defaulted {
         let _ = writeln!(out, "showing {} · gruntas status --all for every project", gruntas_client::board::sanitise(&k.shown(), 80));
     }
+    let _ = writeln!(out, "{}", board_header(&b));
     let _ = writeln!(out);
     if b.view.is_empty() {
         let empty = match (&named, b.signed_in) {

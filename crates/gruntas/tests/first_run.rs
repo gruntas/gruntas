@@ -1727,7 +1727,8 @@ fn journey_end_screen() {
     let mut t = wide(b.command(&api, &[]));
     connects_claude(&mut t);
     signs_in(&r, &t);
-    says(&t, "No agents on any of your machines yet. Start Claude Code or Codex and they appear here.");
+    // No daemon serves in the sandbox: said, not "nothing here" (W1-04).
+    says(&t, "the gruntas daemon is not running here, so this machine's agents can't be read — start it: gruntas server start");
     says(&t, "gruntas run claude");
     says(&t, "gruntas machines add <host>");
     ends(&mut t);
@@ -1748,11 +1749,11 @@ fn journey_end_screen() {
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success() && said.lines().count() <= 15, "{said}");
     assert!(said.contains("Needs you 1 · Ready 1 · Running 1") && said.contains("gruntas run claude"), "{said}");
-    let needs = said.lines().position(|l| l.contains("waiting on a permission")).unwrap_or_else(|| panic!("{said}"));
+    let needs = said.lines().position(|l| l.contains("waiting on a permissi")).unwrap_or_else(|| panic!("{said}"));
     let ready = said.lines().position(|l| l.contains("shipped")).unwrap_or_else(|| panic!("{said}"));
     assert!(needs < ready, "what needs you first: {said}");
     assert!(!said.contains("splitting the train"), "a running session is counted, not listed: {said}");
-    assert!(said.lines().any(|l| l.contains("waiting on a permission") && l.contains("5m") && l.ends_with("first")), "{said}");
+    assert!(said.lines().any(|l| l.contains("waiting on a permissi") && l.contains("5m") && l.ends_with("first")), "{said}");
     // The catalog is `gruntas help`.
     let out = b.command(&api, &["help"]).output().unwrap();
     let catalog = String::from_utf8_lossy(&out.stdout);
@@ -2981,4 +2982,39 @@ fn w1_07_before_sign_in_the_end_screen_is_the_board_with_no_request() {
     let board = said.lines().position(|l| l.starts_with("Needs you 1 · Ready 1")).unwrap_or_else(|| panic!("ends on the board: {said}"));
     assert!(said.lines().nth(board + 1).is_some_and(|l| l.contains("which database?")), "{said}");
     assert_eq!(registry.seen.load(std::sync::atomic::Ordering::SeqCst), 0, "no request before sign-in: {said}");
+}
+
+/// W1-07 (D10, D11, R-BRD-9): a fresh home with sessions already here runs
+/// setup at a terminal with no question; nothing asks the registry before
+/// the sign-in step opens its sign-in; and with the sign-in turned down it
+/// ends on the board showing them.
+#[test]
+fn w1_07_a_fresh_home_sets_up_with_no_question_and_ends_on_the_board() {
+    use gruntas_client::status::TaskState;
+    let tasks = [running_task("n0", TaskState::InputRequired, "github.com/acme/api", "claude", "which database?", 120), running_task("r0", TaskState::Completed, "github.com/acme/app", "codex", "shipped", 60)];
+    // Every request counted: by the sign-in step's line, its own opening
+    // of a sign-in is the only one.
+    let b = Sandbox::new("w107-count");
+    b.without_plugins();
+    b.claude_signed_in();
+    let counted = Counter::start();
+    let _daemon = local_daemon(&b, &tasks);
+    let mut t = wide(with_daemon(&b, &counted.url, &[]));
+    says(&t, "Found on this machine");
+    says(&t, "plugin installed");
+    says(&t, "Could not open a sign-in");
+    assert_eq!(counted.seen.load(std::sync::atomic::Ordering::SeqCst), 1, "the sign-in's own opening, and nothing before it: {:?}", t.text());
+    let _ = t.wait(WAIT);
+    assert!(!t.text().contains("Install or update the gruntas plugin"), "no plugin question: {:?}", t.text());
+    // The sign-in turned down: setup ends on the board.
+    let (r, api) = registry(Default::default());
+    let b = Sandbox::new("w107-fresh");
+    b.without_plugins();
+    b.claude_signed_in();
+    let _daemon = local_daemon(&b, &tasks);
+    let mut t = wide(with_daemon(&b, &api, &[]));
+    decides(&r, &t, "denial");
+    let _ = t.wait(WAIT);
+    let text = t.text();
+    assert!(text.contains("Needs you 1 · Ready 1") && text.contains("which database?"), "ends on the board: {text:?}");
 }

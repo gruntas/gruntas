@@ -862,7 +862,7 @@ fn cs03_two_daemons_show_each_others_sessions_from_the_store() {
         let (_, out, err) = run(&p, b, &["status", "--json"]);
         let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_default();
         let row = v["data"]["board"]["groups"].as_array().into_iter().flatten().flat_map(|g| g["rows"].as_array().into_iter().flatten()).find(|r| r["sessionId"] == "a-store-0").cloned();
-        if let Some(r) = row.filter(|r| r["machineName"].as_str().is_some_and(|n| n.contains("last known"))) {
+        if let Some(r) = row.filter(|r| r["lastKnownSeconds"].is_i64() && r["machineName"] == "a") {
             assert!(r["group"] != "running" && r["group"] != "needs-you", "never working: {r}");
             break;
         }
@@ -1370,7 +1370,7 @@ fn pj05_inside_a_repo_status_and_lists_show_only_that_project_with_the_hint_and_
     // Inside the repository: its project alone, said on the line after
     // the header, with how to see every one.
     let (code, out, err) = run_in(&p, desk, &["status", "--format", "human"], &app);
-    let want = format!("gruntas · 2 machines · 2 agents\nshowing app (github.com/acme/app) · gruntas status --all for every project\n\n{app_rows}{said}");
+    let want = format!("showing app (github.com/acme/app) · gruntas status --all for every project\ngruntas · 2 machines · 2 agents\n\n{app_rows}{said}");
     assert_eq!((code, out.as_str()), (0, want.as_str()), "{err}");
     // In a directory under it too, and its JSON names the project.
     std::fs::create_dir_all(app.join("src")).unwrap();

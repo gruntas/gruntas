@@ -9,11 +9,19 @@ use gruntas_client::board::{cut, sanitise, width, Group, Row, View};
 pub(crate) const RUNNING_PER_PROJECT: usize = 3;
 
 /// The columns of a row: project, title, reason, age, machine.
-const PROJECT: usize = 12;
-const TITLE: usize = 34;
-const REASON: usize = 32;
+#[derive(Clone, Copy)]
+struct Widths {
+    project: usize,
+    title: usize,
+    reason: usize,
+    machine: usize,
+}
+
+/// The full board's columns.
+const FULL: Widths = Widths { project: 12, title: 34, reason: 32, machine: 24 };
+/// The end screen's, so a row fits an 80-column terminal.
+const COMPACT: Widths = Widths { project: 10, title: 22, reason: 22, machine: 12 };
 const AGE: usize = 4;
-const MACHINE: usize = 24;
 
 /// What the board says when it has no rows.
 pub(crate) const EMPTY_HERE: &str = "No agents on this machine yet. Start Claude Code or Codex and they appear here.";
@@ -51,10 +59,18 @@ fn column(text: &str, cols: usize) -> String {
     format!("{s}{}", " ".repeat(pad))
 }
 
-/// One row's line (R-BRD-2): project, title, reason, age and machine.
+/// One row's line (R-BRD-2): project, title, reason, age and machine,
+/// and when its machine's presence lapsed, how long ago it was last heard
+/// from (D7). A discovered row's label is never cut (D5).
 pub(crate) fn row_line(r: &Row) -> String {
-    let title = format!("\"{}\"", sanitise(&r.title, TITLE - 2));
-    let line = format!("  {}  {}  {}  {}  {}", column(&project_short(r.project.as_deref()), PROJECT), column(&title, TITLE), column(&r.reason, REASON), column(&age(r.age_seconds), AGE), sanitise(&r.machine_name, MACHINE));
+    row_in(r, FULL)
+}
+
+fn row_in(r: &Row, w: Widths) -> String {
+    let title = format!("\"{}\"", sanitise(&r.title, w.title - 2));
+    let reason = if r.discovered { sanitise(&r.reason, usize::MAX) } else { column(&r.reason, w.reason) };
+    let lapsed = r.last_known_seconds.map(|s| format!(" (last known {} ago)", age(Some(s)))).unwrap_or_default();
+    let line = format!("  {}  {}  {}  {}  {}{lapsed}", column(&project_short(r.project.as_deref()), w.project), column(&title, w.title), reason, column(&age(r.age_seconds), AGE), sanitise(&r.machine_name, w.machine));
     line.trim_end().to_string()
 }
 
@@ -93,7 +109,7 @@ pub(crate) fn full(v: &View, colour: bool) -> Vec<String> {
                     }
                 }
                 for (p, n) in shown.iter().filter(|(_, n)| *n > RUNNING_PER_PROJECT) {
-                    lines.push(paint(colour, DIM, &format!("  … +{} more in {}", n - RUNNING_PER_PROJECT, sanitise(p, PROJECT))));
+                    lines.push(paint(colour, DIM, &format!("  … +{} more in {}", n - RUNNING_PER_PROJECT, sanitise(p, FULL.project))));
                 }
             }
             _ => lines.extend(g.rows.iter().map(row_line)),
@@ -114,9 +130,9 @@ pub(crate) fn compact(v: &View, budget: usize, colour: bool) -> Vec<String> {
     let rows: Vec<&Row> = [Group::NeedsYou, Group::Failed, Group::Ready].iter().flat_map(|g| v.rows(*g)).collect();
     let room = budget - 1;
     if rows.len() <= room {
-        lines.extend(rows.iter().map(|r| row_line(r)));
+        lines.extend(rows.iter().map(|r| row_in(r, COMPACT)));
     } else if room > 0 {
-        lines.extend(rows.iter().take(room - 1).map(|r| row_line(r)));
+        lines.extend(rows.iter().take(room - 1).map(|r| row_in(r, COMPACT)));
         lines.push(paint(colour, DIM, &format!("  … +{} more: gruntas status", rows.len() - (room - 1))));
     }
     lines
@@ -199,7 +215,7 @@ mod tests {
         let found = Session { harness: Some("claude".into()), ..s("d1", "trip1", "add points to checkout", 180) };
         let v = view(merge(Vec::new(), vec![found], Vec::new(), None, "primevise-arch"));
         let lines = full(&v, false);
-        assert_eq!(lines, ["RUNNING 1", "  trip1         \"add points to checkout\"            started before gruntas · restar…  3m    primevise-arch"], "\n{}", lines.join("\n"));
+        assert_eq!(lines, ["RUNNING 1", "  trip1         \"add points to checkout\"            started before gruntas · restart it to steer  3m    primevise-arch"], "\n{}", lines.join("\n"));
         assert_eq!(v.rows(Group::Running)[0].machine_id, THIS_MACHINE);
     }
 
@@ -209,6 +225,15 @@ mod tests {
         let lines = full(&view(vec![evil]), false);
         assert!(lines.iter().all(|l| !l.chars().any(|c| c.is_control() || c == '\u{202e}')), "{lines:?}");
         assert!(lines[1].contains("\"title\"") && lines[1].contains("ok then") && lines[1].ends_with("arch"), "{lines:?}");
+    }
+
+    /// D7: a lapsed machine's rows say how long ago it was last heard
+    /// from, whatever the length of its name.
+    #[test]
+    fn d7_a_lapsed_machines_rows_say_last_known() {
+        let gone = Session { live: false, state: TaskState::Completed, machine_name: "primevise-arch-machine-1".into(), machine_last_known: Some(jiff::SignedDuration::from_secs(3 * 3600)), ..s("x", "app", "t", 60) };
+        let lines = full(&view(vec![gone]), false);
+        assert!(lines[1].ends_with("primevise-arch-machine-1 (last known 3h ago)"), "{lines:?}");
     }
 
     #[test]
@@ -230,8 +255,12 @@ mod tests {
             let lines = compact(&v, budget, false);
             assert!(lines.len() <= budget, "budget {budget}: {} lines", lines.len());
             if budget >= 3 {
-                assert!(lines[1].contains("fix the flaky checkout test"), "Needs you first: {lines:?}");
+                assert!(lines[1].contains("fix the flaky"), "Needs you first: {lines:?}");
             }
+        }
+        for budget in 0..60 {
+            let lines = compact(&v, budget, false);
+            assert!(lines.iter().all(|l| width(l) <= 80), "every row fits 80 columns: {lines:?}");
         }
         let lines = compact(&v, 5, false);
         assert_eq!(lines[0], "Needs you 2 · Failed 1 · Ready 41 · Running 5 · Quiet 3");

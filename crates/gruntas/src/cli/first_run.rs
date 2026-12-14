@@ -178,11 +178,19 @@ fn board_rows(ctx: &Ctx, budget: usize) -> Vec<String> {
         return Vec::new();
     }
     let Ok(b) = super::agents::read_board(ctx, None, Some(std::time::Duration::from_secs(2))) else { return Vec::new() };
+    // This machine's daemon not running: said, in place of saying there is
+    // nothing here (W1-04), within the budget.
+    let said: Vec<String> = b.attention.iter().take(1).map(|a| gruntas_client::board::sanitise(a, 200)).collect();
     if b.view.is_empty() {
+        if !said.is_empty() {
+            return said;
+        }
         let empty = if b.signed_in { super::board::EMPTY_ANYWHERE } else { super::board::EMPTY_HERE };
         return vec![empty.to_string()];
     }
-    super::board::compact(&b.view, budget, false)
+    let mut lines = super::board::compact(&b.view, budget.saturating_sub(said.len()), false);
+    lines.extend(said);
+    lines
 }
 
 /// Native Windows has no daemon to read a board from.
