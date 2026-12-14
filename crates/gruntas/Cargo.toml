@@ -30,6 +30,11 @@ harness = ["sessions", "dep:gruntas-harness", "dep:gruntas-client", "dep:qrcodeg
 name = "browser_world"
 required-features = ["harness"]
 
+# W1's seeded machine for the intuition test (R-BRD-10).
+[[example]]
+name = "board_fixture"
+required-features = ["harness"]
+
 [dependencies]
 gruntas-api = { path = "../gruntas-api" }
 gruntas-store = { path = "../gruntas-store", optional = true }
