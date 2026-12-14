@@ -23,11 +23,16 @@ sessions = ["dep:gruntas-store", "dep:gruntas-import"]
 # client. Needs the store it projects into, so it implies `sessions`; the
 # agent build links none of it.
 # `gruntas sync`'s end-to-end keys (gruntas-client): sync is a full-build thing.
-harness = ["sessions", "dep:gruntas-harness", "dep:gruntas-client", "dep:qrcodegen"]
+harness = ["sessions", "dep:gruntas-harness", "dep:gruntas-client", "dep:qrcodegen", "dep:ratatui"]
 
 # The other side of the key origin's browser test (web/keys, `make keys-e2e`).
 [[example]]
 name = "browser_world"
+required-features = ["harness"]
+
+# W1's seeded machine for the intuition test (R-BRD-10).
+[[example]]
+name = "board_fixture"
 required-features = ["harness"]
 
 [dependencies]
@@ -40,6 +45,10 @@ gruntas-harness = { path = "../gruntas-harness", optional = true }
 gruntas-client = { path = "../gruntas-client", optional = true }
 # `gruntas telegram`'s QR code on the terminal (the Telegram spec, D6): no dependencies of its own.
 qrcodegen = { version = "1.8", optional = true }
+# `gruntas status --watch`, the live board (W1 D12): on the crossterm that
+# inquire already links, so one copy of it is built. No widgets beyond the
+# list and paragraph it draws.
+ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29"], optional = true }
 serde = { version = "1", features = ["derive"] }
 # preserve_order: a record read back keeps the key order it arrived in.
 # raw_value: the models.dev file is parsed without building what it skips.

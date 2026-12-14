@@ -235,7 +235,13 @@ pub(crate) fn tests_instance(name: &str) -> AnnouncedInstance {
 /// never past the total. Blocking but quick. A pool that cannot be read
 /// counts as full, and memory the OS does not give as none: no room, not
 /// plenty. Load it does not give reads as 0.
-pub fn capacity(builds: &crate::slots::Pool, agents: &crate::slots::Pool) -> presence::Capacity {
+///
+/// The agent slots in use (W1 D8) are the tasks gruntas started, by their
+/// slots, and the live sessions of every harness that are working or wait
+/// on the person, as the daemon whose directory is `daemon` keeps them,
+/// each counted once: a session under a slot's holder is the slot's.
+/// Ready and quiet sessions hold none.
+pub fn capacity(builds: &crate::slots::Pool, agents: &crate::slots::Pool, daemon: Option<&Path>) -> presence::Capacity {
     let running = crate::builds::RUNNING.lock().unwrap_or_else(|e| e.into_inner()).count(Instant::now());
     presence::Capacity {
         cores: u32::try_from(crate::builds::cores()).unwrap_or(u32::MAX).max(1),
@@ -243,8 +249,19 @@ pub fn capacity(builds: &crate::slots::Pool, agents: &crate::slots::Pool) -> pre
         free_memory: crate::builds::available_memory().unwrap_or(0),
         memory_pressure: crate::builds::memory_pressure(),
         build_slots: slots(builds.size(), builds.in_use().ok(), running),
-        agent_slots: slots(agents.size(), agents.in_use().ok(), 0),
+        agent_slots: slots(agents.size(), agents.in_use().ok(), sessions_in_use(agents, daemon)),
     }
+}
+
+/// The live working sessions of the daemon in `daemon` that hold no slot
+/// of `agents` (W1 D8).
+fn sessions_in_use(agents: &crate::slots::Pool, daemon: Option<&Path>) -> usize {
+    let Some(dir) = daemon else { return 0 };
+    let working = crate::board::working_sessions(dir, jiff::Timestamp::now());
+    if working.is_empty() {
+        return 0;
+    }
+    crate::board::unslotted(&working, &agents.holders(), &crate::board::parent_pid)
 }
 
 /// A pool of `size` slots with `held` taken (none: it cannot be read) and
@@ -368,7 +385,20 @@ pub fn teammates_offer(home: &Path, owner: &[u8; 32], record: &Announcement, sha
     let sharing = super::sharing::Sharing::load(home).ok()?;
     let present: Vec<String> = record.instances.iter().map(|i| i.name.clone()).filter(|n| shareable.contains(n)).collect();
     let agent_slots = record.capacity.as_ref().map_or(0, |c| c.agent_slots.total);
-    sharing.teammates(owner, &present, agent_slots, super::teammates::running().in_use())
+    let mut offer = sharing.teammates(owner, &present, agent_slots, super::teammates::running().in_use())?;
+    limit_offer(&mut offer, record.capacity.as_ref());
+    Some(offer)
+}
+
+/// The teammates' slots offered never freer than the machine (W1 D8): the
+/// owner's own working sessions take room from them too.
+fn limit_offer(offer: &mut presence::Teammates, capacity: Option<&presence::Capacity>) {
+    let Some(c) = capacity else { return };
+    let free = c.agent_slots.total.saturating_sub(c.agent_slots.in_use);
+    let s = &mut offer.slots;
+    if s.total.saturating_sub(s.in_use) > free {
+        s.in_use = s.total.saturating_sub(free);
+    }
 }
 
 /// Why this machine takes no task another hands it, None when it takes
@@ -834,7 +864,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     let directories = offered(c, o, &policy);
     let mut record = Announcement { device: a.device.to_string(), name: me.name.clone(), os: me.os.clone(), version: c.version.clone(), online_since_ms: o.online_since_ms, instances: t.instances.clone(), directories, sessions, capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer_of(&c.sessions)), form: form(), not_accepting_reason: None, assistant_record: gruntas_client::assistant::attributed::FORMAT, capabilities: vec![presence::STATE.into()], teammates: None, auto_upgrade: None, ..Default::default() };
     let (builds, agents) = t.pools.get_or_insert_with(|| pools_of(&Registry::default()));
-    let capacity = capacity(builds, agents);
+    let capacity = capacity(builds, agents, c.socket.parent());
     let (in_use, total) = processor_load(&capacity);
     t.load.record(jiff::Timestamp::now(), in_use, total);
     // A person at the keyboard keeps their reserve (FL14): offered less.
@@ -1320,6 +1350,101 @@ mod tests {
         assert_eq!(["Mac mini", "MacBook Pro", "Mac Studio", "iMac", "Something"].map(form_of_mac_name), [Some(Mini), Some(Laptop), Some(Desktop), Some(Desktop), None]);
     }
 
+    /// W1 D8: a machine's sessions in its daemon's directory, registered
+    /// and saved as the daemon keeps them.
+    fn daemon_with(dir: &Path, sessions: &[(&str, Option<u32>, bool)]) {
+        use crate::protocol::{Activity, PluginHarness, Registration};
+        let (mut tasks, mut registry) = (crate::daemon::tasks::Tasks::default(), crate::daemon::registry::Registry::default());
+        let now = crate::daemon::tasks::now();
+        for (id, pid, ready) in sessions {
+            let r = Activity::Register(Registration { session_id: (*id).into(), harness: PluginHarness::Claude, harness_pid: *pid, config_home: None, cwd: None, repository: None, transcript_path: None, attendance: None });
+            tasks.apply(&r, &now);
+            registry.apply(&r);
+            // Its first prompt: no longer waiting at its start.
+            tasks.apply(&Activity::Active { session_id: (*id).into() }, &now);
+            if *ready {
+                tasks.apply(&Activity::TurnEnd { session_id: (*id).into() }, &now);
+                tasks.turn_end(id, false, &now);
+            }
+        }
+        std::fs::create_dir_all(dir).unwrap();
+        tasks.save(dir).unwrap();
+        registry.save(dir).unwrap();
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("gruntas-w1-slots-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    /// W1-03: three live working sessions, one ready, and one task gruntas
+    /// started that registers too count 4 in use; a session gone drops it.
+    #[test]
+    fn w1_03_slots_count_working_sessions_once_each() {
+        let d = scratch("count");
+        let (builds, agents) = (crate::slots::Pool::new(d.join("run"), "builds", 2), crate::slots::Pool::new(d.join("run"), "agents", 8));
+        // The delegated task's slot, held by this process as the daemon
+        // holds it, and named for its session; the daemon is the ancestor
+        // of every session it starts, the other two among them.
+        let slot = agents.try_take_for_session().unwrap().unwrap();
+        // Named as `Following` names it: the harness's own session id, the
+        // one its hooks register under.
+        slot.name(Some("delegated"));
+        let me = std::process::id();
+        let gone = 0x7fff_fff0;
+        daemon_with(&d.join("daemon"), &[("w1", Some(gone), false), ("w2", None, false), ("w3", Some(me), false), ("ready", Some(gone + 2), true), ("delegated", Some(me), false)]);
+        assert_eq!(capacity(&builds, &agents, Some(&d.join("daemon"))).agent_slots.in_use, 4);
+        // A harness exits: the daemon marks it so, and the next read drops it.
+        let dir = d.join("daemon");
+        let mut tasks = crate::daemon::tasks::Tasks::read(&dir);
+        tasks.vanished(|id| id != "w1", &crate::daemon::tasks::now());
+        tasks.save(&dir).unwrap();
+        assert_eq!(capacity(&builds, &agents, Some(&dir)).agent_slots.in_use, 3);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn w1_03_a_session_under_a_slots_holder_is_the_slots() {
+        let parent = |p: u32| match p {
+            30 => Some(20),
+            20 => Some(10),
+            _ => None,
+        };
+        use crate::slots::Holder;
+        let working = vec![("a".to_string(), Some(30)), ("b".to_string(), Some(40)), ("b".to_string(), Some(40)), ("c".to_string(), None), ("d".to_string(), Some(30))];
+        let run = Holder { pid: 10, session: None, named: false };
+        let host = Holder { pid: 20, session: Some("d".into()), named: true };
+        assert_eq!(crate::board::unslotted(&working, &[run], &parent), 2, "a and d are under `gruntas run`'s holder; b counts once");
+        assert_eq!(crate::board::unslotted(&working, std::slice::from_ref(&host), &parent), 3, "the daemon's slot is d's alone, not its descendants'");
+        let pending = Holder { pid: 20, session: None, named: true };
+        assert_eq!(crate::board::unslotted(&working, &[pending], &|_| panic!("no walk without a holder to find")), 4);
+    }
+
+    /// W1-03: a machine full of working interactive sessions is not picked
+    /// for delegated work, one full of ready sessions is; and teammates
+    /// are offered no more room than the machine has.
+    #[test]
+    fn w1_03_working_sessions_fill_a_machine_ready_ones_do_not() {
+        let d = scratch("full");
+        let (builds, agents) = (crate::slots::Pool::new(d.join("run"), "builds", 2), crate::slots::Pool::new(d.join("run"), "agents", 3));
+        let gone = 0x7fff_ff00;
+        daemon_with(&d.join("working"), &[("a", Some(gone), false), ("b", Some(gone + 1), false), ("c", Some(gone + 2), false)]);
+        daemon_with(&d.join("ready"), &[("a", Some(gone), true), ("b", Some(gone + 1), true), ("c", Some(gone + 2), true)]);
+        let full = capacity(&builds, &agents, Some(&d.join("working")));
+        let parked = capacity(&builds, &agents, Some(&d.join("ready")));
+        let busy = |c: &presence::Capacity| super::super::placement::busy(&presence::Capacity { load_1m: 0.0, free_memory: u64::MAX, ..*c });
+        assert_eq!(busy(&full).as_deref(), Some("3 of 3 agent slots in use"));
+        assert_eq!(busy(&parked), None);
+        let mut offer = presence::Teammates { owner: String::new(), clusters: Vec::new(), shareable: Vec::new(), slots: presence::Slots { in_use: 0, total: 2 }, spend: Vec::new(), people_list_at: 0 };
+        limit_offer(&mut offer, Some(&full));
+        assert_eq!(offer.slots, presence::Slots { in_use: 2, total: 2 }, "no room offered on a full machine");
+        let mut offer = presence::Teammates { slots: presence::Slots { in_use: 0, total: 2 }, ..offer };
+        limit_offer(&mut offer, Some(&parked));
+        assert_eq!(offer.slots, presence::Slots { in_use: 0, total: 2 });
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     fn record() -> Announcement {
         Announcement { device: "d".into(), name: "n".into(), os: "linux".into(), version: "1\n".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None, auto_upgrade: None, ..Default::default() }
     }
@@ -1540,7 +1665,7 @@ mod tests {
         let builds = crate::slots::Pool::new(runtime.clone(), "build-slots", 3);
         let agents = crate::slots::Pool::new(runtime.clone(), crate::children::AGENT_SLOTS, 5);
         let held = agents.try_take().unwrap().expect("a slot");
-        let c = capacity(&builds, &agents);
+        let c = capacity(&builds, &agents, None);
         assert!(c.cores >= 1 && c.load_1m >= 0.0 && c.free_memory > 0, "{c:?}");
         assert_eq!((c.build_slots, c.agent_slots), (presence::Slots { in_use: 0, total: 3 }, presence::Slots { in_use: 1, total: 5 }));
         drop(held);

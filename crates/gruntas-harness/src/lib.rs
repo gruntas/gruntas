@@ -76,6 +76,7 @@ pub mod assistant;
 pub mod attended;
 #[cfg(unix)]
 pub mod awake;
+pub mod board;
 pub mod bridge;
 pub mod budget;
 pub mod builds;
@@ -89,6 +90,7 @@ pub mod connect;
 pub mod crossover;
 #[cfg(unix)]
 pub mod daemon;
+pub mod discovery;
 pub mod effort;
 pub mod egress;
 pub mod engine;
@@ -137,6 +139,7 @@ pub mod steer;
 pub mod sync;
 pub mod sse;
 pub mod tooling_guard;
+pub mod transcript_head;
 pub mod toolset;
 pub mod trust;
 // The archive compresses with ruzstd, which links on unix only, where

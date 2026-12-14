@@ -34,7 +34,7 @@ Publish
   push          Upload files, get a link for each
 
 Health
-  status        Every agent on your machines, by project and machine
+  status        Every agent on your machines, sorted by what needs you
   doctor        Check this machine's setup
   upgrade       Upgrade gruntas
   config        Show or set configuration
@@ -134,7 +134,7 @@ Publish
   push                   Upload files, get a link for each
 
 Health
-  status                 Every agent on your machines, by project and machine
+  status                 Every agent on your machines, sorted by what needs you
   doctor                 Check this machine's setup
   upgrade                Upgrade gruntas
   upgrade place          Install the binaries beside this one into <into>

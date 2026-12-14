@@ -694,7 +694,11 @@ fn vendor_attention(ctx: &mut Ctx) {
 /// Whether the steps ran to their end, and how the sign-in ended.
 fn steps(ctx: &mut Ctx, person: bool) -> (bool, SignIn) {
     found_step(ctx);
-    if !ctx.f.no_plugins {
+    if ctx.f.no_plugins {
+        if ctx.format != Format::Json {
+            let _ = writeln!(ctx.io.stdout, "  plugins       none installed: --no-plugins\n");
+        }
+    } else {
         add_plugins(ctx, person);
     }
     if person {
@@ -793,13 +797,13 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> i32 {
 /// Setup's plugin step (D1, R-ONB-6): one line per harness here, or a
 /// `step` event each with `--json` (and Codex's approval as `attention`).
 /// With a person at the terminal, Claude Code's and Codex's plugin is
-/// offered in every config home gruntas knows, one question for them all
-/// (FL08); off one, setup adds it to their default homes, as it was asked to.
+/// installed in every config home gruntas knows, without a question (W1
+/// D10); off one, setup adds it to their default homes, as it was asked to.
 /// Either way from this release's own copy, which `add` puts in place first
 /// (R-AUP-16).
 fn add_plugins(ctx: &mut Ctx, person: bool) {
     let outcomes = plugins::add(ctx, if person { &["pi"] } else { &["claude", "codex", "pi"] });
-    let offered = if person { plugins::offer(ctx, None) } else { Vec::new() };
+    let offered = if person { plugins::install(ctx) } else { Vec::new() };
     for line in &offered {
         let _ = writeln!(ctx.io.stdout, "  {line}");
     }

@@ -334,9 +334,24 @@ pub(super) fn offer(ctx: &mut Ctx, latest: Option<&str>) -> Vec<String> {
     }
 }
 
+/// Setup's plugin step with a person at the terminal (W1 D10): the plugin
+/// installed or updated in every Claude Code and Codex config home gruntas
+/// knows, without asking, one line a home.
+pub(super) fn install(ctx: &mut Ctx) -> Vec<String> {
+    let rows = super::plugin_state::rows(ctx);
+    let origin = Origin::of(ctx);
+    offer_asking(ctx, &origin, &rows, None, Some(&mut |_: &mut Ctx, _: &str| true), false)
+}
+
 type Ask<'a> = &'a mut dyn FnMut(&mut Ctx, &str) -> bool;
 
 fn offer_to(ctx: &mut Ctx, origin: &Origin, rows: &[Row], latest: Option<&str>, ask: Option<Ask>) -> Vec<String> {
+    offer_asking(ctx, origin, rows, latest, ask, true)
+}
+
+/// `offer_to`; `asking` false to act without the question or the homes'
+/// standing before it, as setup does (W1 D10).
+fn offer_asking(ctx: &mut Ctx, origin: &Origin, rows: &[Row], latest: Option<&str>, ask: Option<Ask>, asking: bool) -> Vec<String> {
     let user_home = ctx.env("HOME");
     let env = ctx.io.env;
     let place = |row: &Row| {
@@ -401,8 +416,12 @@ fn offer_to(ctx: &mut Ctx, origin: &Origin, rows: &[Row], latest: Option<&str>, 
         }
         return lines;
     };
-    let _ = writeln!(ctx.io.stderr, "\nThe gruntas plugin");
-    for (row, act) in rows.iter().zip(&acts) {
+    // Setup installs without asking (W1 D10): the homes' standing is
+    // said only where a question follows it.
+    if asking {
+        let _ = writeln!(ctx.io.stderr, "\nThe gruntas plugin");
+    }
+    for (row, act) in rows.iter().zip(&acts).filter(|_| asking) {
         let said = match act {
             Act::Install => "missing",
             Act::Update | Act::Switch => "outdated",
@@ -412,7 +431,7 @@ fn offer_to(ctx: &mut Ctx, origin: &Origin, rows: &[Row], latest: Option<&str>, 
         let _ = writeln!(ctx.io.stderr, "  {}: {said}", place(row));
     }
     let homes = if to_do == 1 { "1 agent home".to_string() } else { format!("{to_do} agent homes") };
-    if !ask(ctx, &format!("Install or update the gruntas plugin in {homes}?")) {
+    if asking && !ask(ctx, &format!("Install or update the gruntas plugin in {homes}?")) {
         for (row, act) in rows.iter().zip(&acts).filter(|(_, a)| matches!(a, Act::Install | Act::Update | Act::Switch)) {
             lines.push(format!("{}: left as it is. Later: {}", place(row), command(row, *act)));
         }

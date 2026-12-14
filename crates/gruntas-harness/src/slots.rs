@@ -63,6 +63,7 @@ pub struct Pool {
 #[derive(Debug)]
 pub struct Slot {
     index: usize,
+    path: PathBuf,
     _held: std::fs::File,
 }
 
@@ -71,7 +72,57 @@ impl Slot {
     pub fn index(&self) -> usize {
         self.index
     }
+
+    /// Its lock file: where it says whose it is (`name`).
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Says whose it is (W1 D8): a session gruntas runs for it, by its id
+    /// once known (`Some`), or one to come (`None`). Its holder's process
+    /// is then not taken for the session's ancestor: the daemon, which
+    /// holds the slots of the tasks it runs, is every session's it starts.
+    pub fn name(&self, session: Option<&str>) {
+        name_at(&self.path, session);
+    }
 }
+
+/// What a slot's lock file says of it (W1 D8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Holder {
+    /// The process holding it.
+    pub pid: u32,
+    /// The session it runs, when it names one.
+    pub session: Option<String>,
+    /// It names a session, or one to come: its sessions are not found by
+    /// their processes' ancestry.
+    pub named: bool,
+}
+
+/// `Slot::name`, by the slot's lock file: its holder's id, then the
+/// session's, or `-` for one to come.
+pub fn name_at(path: &Path, session: Option<&str>) {
+    let text = format!("{}\n{}", std::process::id(), session.unwrap_or("-"));
+    // The lock is held through another handle; this one only writes.
+    if let Ok(f) = std::fs::OpenOptions::new().write(true).open(path) {
+        write_whole(&f, &text);
+    }
+}
+
+/// `text` as `f`'s whole content, written over what was there before it is
+/// cut to length, so a reader never finds it empty.
+/// Each line padded to a fixed width (`RECORD`), so a write always covers
+/// the one before whole: a reader never sees one's bytes after the other's.
+fn write_whole(f: &std::fs::File, text: &str) {
+    use std::io::{Seek, Write};
+    let mut lines = text.lines();
+    let record = format!("{:<20}\n{:<RECORD$}", lines.next().unwrap_or_default(), lines.next().unwrap_or_default());
+    let mut f = f;
+    let _ = f.seek(std::io::SeekFrom::Start(0)).and_then(|_| f.write_all(record.as_bytes())).and_then(|()| f.set_len(record.len() as u64));
+}
+
+/// The width a slot's second line is padded to: a session id fits.
+const RECORD: usize = 256;
 
 impl Pool {
     /// The pool `name` under the runtime directory `runtime`, of `size`
@@ -92,6 +143,17 @@ impl Pool {
     /// The lowest free slot, or none when every one is held. Never blocks,
     /// so an async caller can poll it and still hear an interrupt.
     pub fn try_take(&self) -> Result<Option<Slot>, String> {
+        self.take_as(None)
+    }
+
+    /// `try_take` for a session to come, which the daemon runs (W1 D8): the
+    /// slot says so from the moment it is held, and `Slot::name` names the
+    /// session once known.
+    pub fn try_take_for_session(&self) -> Result<Option<Slot>, String> {
+        self.take_as(Some("-"))
+    }
+
+    fn take_as(&self, named: Option<&str>) -> Result<Option<Slot>, String> {
         // The runtime directory's parents are not gruntas's to hold to its
         // rules, only to make when missing: `%LOCALAPPDATA%\gruntas` before
         // its `run`.
@@ -109,7 +171,16 @@ impl Pool {
             std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
             let f = o.open(&path).map_err(|e| format!("{} could not be opened: {e}", path.display()))?;
             match f.try_lock() {
-                Ok(()) => return Ok(Some(Slot { index, _held: f })),
+                Ok(()) => {
+                    // Who holds it (W1 D8): the sessions it runs are counted
+                    // once, by the slot, not again as sessions.
+                    let text = match named {
+                        Some(n) => format!("{}\n{n}", std::process::id()),
+                        None => std::process::id().to_string(),
+                    };
+                    write_whole(&f, &text);
+                    return Ok(Some(Slot { index, path, _held: f }));
+                }
                 Err(std::fs::TryLockError::WouldBlock) => {}
                 Err(std::fs::TryLockError::Error(e)) => return Err(format!("{} could not be locked: {e}", path.display())),
             }
@@ -142,6 +213,30 @@ impl Pool {
         Ok(held)
     }
 
+    /// The processes holding the pool's slots now, as each holder wrote
+    /// its id when it took one: a slot held by a holder that wrote none
+    /// (an older gruntas) is left out.
+    pub fn holders(&self) -> Vec<Holder> {
+        let dir = self.dir();
+        (0..self.size)
+            .filter_map(|index| {
+                let path = dir.join(format!("{index}.lock"));
+                let f = std::fs::File::open(&path).ok()?;
+                match f.try_lock_shared() {
+                    Err(std::fs::TryLockError::WouldBlock) => {
+                        let text = std::fs::read_to_string(&path).ok()?;
+                        let mut lines = text.lines();
+                        let pid = lines.next()?.trim().parse().ok()?;
+                        // A blank second line (a record padded whole) names nothing.
+                        let named = lines.next().map(str::trim).filter(|s| !s.is_empty());
+                        Some(Holder { pid, session: named.filter(|s| *s != "-").map(str::to_string), named: named.is_some() })
+                    }
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
     /// A slot, waited for as long as it takes: tried every `RETRY` while
     /// the pool is full, `waiting` told once, with how many are in use,
     /// when the first try finds none (and awaited, so it can say so on a
@@ -165,6 +260,22 @@ impl Pool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// W1 D8: a slot names its holder, while it is held.
+    #[test]
+    fn a_held_slot_names_its_holder() {
+        let pool = Pool::new(dir("holders"), "agents", 2);
+        assert!(pool.holders().is_empty());
+        let held = pool.try_take().unwrap().unwrap();
+        let me = std::process::id();
+        assert_eq!(pool.holders(), vec![Holder { pid: me, session: None, named: false }]);
+        held.name(None);
+        assert_eq!(pool.holders(), vec![Holder { pid: me, session: None, named: true }]);
+        held.name(Some("s-1"));
+        assert_eq!(pool.holders(), vec![Holder { pid: me, session: Some("s-1".into()), named: true }]);
+        drop(held);
+        assert!(pool.holders().is_empty());
+    }
 
     fn dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("gruntas-slots-{name}-{}", std::process::id()));

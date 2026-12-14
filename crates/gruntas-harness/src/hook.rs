@@ -389,7 +389,7 @@ pub fn harness_pid() -> Option<u32> {
 
 /// Process `pid`'s parent and name.
 #[cfg(target_os = "linux")]
-fn process(pid: u32) -> Option<(u32, String)> {
+pub(crate) fn process(pid: u32) -> Option<(u32, String)> {
     // `pid (name) state ppid …`; the name may hold anything, `)` too.
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let (open, close) = (stat.find('(')?, stat.rfind(')')?);
@@ -399,7 +399,7 @@ fn process(pid: u32) -> Option<(u32, String)> {
 
 /// Process `pid`'s parent and name.
 #[cfg(not(target_os = "linux"))]
-fn process(pid: u32) -> Option<(u32, String)> {
+pub(crate) fn process(pid: u32) -> Option<(u32, String)> {
     let out = std::process::Command::new("ps").args(["-o", "ppid=", "-o", "comm=", "-p", &pid.to_string()]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
     let line = String::from_utf8_lossy(&out.stdout);
     let (ppid, comm) = line.trim().split_once(char::is_whitespace)?;
