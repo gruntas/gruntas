@@ -400,6 +400,17 @@ impl Fleet for Registry {
         DeviceId::parse(&p.device).and_then(|from| presence::open(&p.sealed, &from, &a.keys, &a.chain).ok()).is_some_and(|a| a.asleep)
     }
 
+    fn wake(&self, target: &Announcement, all: &[super::placement::Candidate]) -> Result<String, String> {
+        let a = &self.announcer;
+        // The person's own machines online now, other than this one, whose
+        // subnets this machine's own come first of (FL23).
+        let peers: Vec<&Announcement> = all.iter().filter(|c| !c.here && c.online && c.teammate.is_none() && c.announcement.device != target.device).map(|c| &c.announcement).collect();
+        let here = crate::wake::subnets(&crate::wake::System);
+        let route = super::wake::route(target, &here, &peers).map_err(|e| e.says(&target.name))?;
+        let reach = super::wake::Reach { api: &a.api, keys: &a.keys, chain: &a.chain, device: &a.device };
+        super::wake::send(&reach, &crate::wake::System, &route).map_err(|(_, message)| message)
+    }
+
     fn read_result(&self, child: &str, transport: &str, key: &str) -> Result<Bundle, String> {
         let key = handoff::key_from_hex(key).ok_or("the result's key is not one gruntas reads")?;
         let sealed = self.announcer.api.read_transport(transport).map_err(|e| format!("{} ({})", e.fix(), e.code()))?;

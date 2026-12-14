@@ -180,6 +180,14 @@ pub enum HostCommand {
     /// that rang. Answered `ring`, or refused `unknown_ring` for a nonce it
     /// does not hold or held for over 7 days.
     Ring(crate::ring::RingQuery),
+    /// A magic packet for `mac` sent on this machine's own network (FL23),
+    /// from the one of its interfaces on `subnet`: for a machine of the
+    /// person's that sleeps there, which this one is awake beside, since a
+    /// Wake-on-LAN packet crosses no router. Answered `woke`, or refused
+    /// `no_such_subnet` when none of this machine's interfaces is on it.
+    /// The packet goes only to that subnet's broadcast address, never to
+    /// one the command names.
+    Wake { mac: String, subnet: String },
 }
 
 /// What a `repoRead` asks (the assistant's D6): one read of the repository
@@ -652,7 +660,7 @@ impl RunRefusal {
 }
 
 /// The command types a host runs.
-const KNOWN: [&str; 18] = ["start", "take", "run", "ping", "read", "changes", "message", "interrupt", "lists", "decide", "repoRead", "ledger", "planStep", "ruleAnswer", "assistantRequest", "lower", "ring", "showDecision"];
+const KNOWN: [&str; 19] = ["start", "take", "run", "ping", "read", "changes", "message", "interrupt", "lists", "decide", "repoRead", "ledger", "planStep", "ruleAnswer", "assistantRequest", "lower", "ring", "showDecision", "wake"];
 
 /// The assistant's command types: a host before them refuses each
 /// `unknown_command`, said as `NEEDS_UPDATING`.
@@ -708,6 +716,9 @@ pub enum HostAnswer {
     Lowered { setting: Lowered, value: String },
     /// The answer to a `ring`: what the nonce names.
     Ring(Box<crate::ring::Rang>),
+    /// A `wake`'s magic packet was sent, on `subnet`. Nothing says the
+    /// machine woke: its own announcement does.
+    Woke { subnet: String },
 }
 
 impl HostAnswer {
@@ -887,6 +898,7 @@ fn god_unfit(c: &HostCommand, browser: bool) -> Option<String> {
             }),
         HostCommand::Take { origin: Some(o), .. } => no_role(o),
         HostCommand::AssistantRequest(a) => agent_origin(&a.origin, browser).or_else(|| (a.text.trim().is_empty() || a.text.len() > MAX_STEER_TEXT).then(|| format!("the request is empty or longer than {MAX_STEER_TEXT} bytes"))),
+        HostCommand::Wake { mac, subnet } => crate::presence::mac_bytes(mac).is_none().then(|| "the wake command names no hardware address this host takes".into()).or_else(|| crate::presence::subnet_of(subnet).is_none().then(|| "the wake command names no subnet this host takes".into())),
         HostCommand::Lower { setting, value } => setting.rank(value).is_none().then(|| format!("{:?} is no {} setting — use {}", value.escape_debug().to_string(), setting.name(), setting.values().join(", "))),
         _ => None,
     }

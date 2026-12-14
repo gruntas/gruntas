@@ -68,7 +68,7 @@ pub fn lan_addresses() -> Vec<IpAddr> {
 
 /// An interface Docker, Podman, libvirt, LXD, Kubernetes' CNIs or a VM
 /// host's tools make for what runs on this machine.
-fn virtual_bridge(name: &str) -> bool {
+pub(crate) fn virtual_bridge(name: &str) -> bool {
     ["docker", "br-", "veth", "virbr", "lxdbr", "lxcbr", "podman", "cni", "flannel", "cali", "vmnet", "vboxnet", "bridge"].iter().any(|p| name.starts_with(p))
 }
 

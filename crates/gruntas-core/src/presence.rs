@@ -39,6 +39,10 @@ pub const MAX_WINDOWS: usize = 4;
 pub const MAX_LOGIN: usize = 64;
 /// The most capabilities one record names.
 pub const MAX_CAPABILITIES: usize = 16;
+/// The most interfaces one record lists to be woken by (`Announcement::wake`).
+pub const MAX_WAKE: usize = 8;
+/// The most subnets one interface, or one record, lists.
+pub const MAX_SUBNETS: usize = 8;
 /// The most teammate spend rows (`Teammates::spend`): the largest bills
 /// are kept when there are more.
 pub const MAX_SPEND: usize = 32;
@@ -159,6 +163,34 @@ pub struct Announcement {
     /// and for a repository it has run none of.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub task_sizes: std::collections::BTreeMap<String, u64>,
+    /// The interfaces a magic packet can wake it by (FL23), each with the
+    /// subnets it is on: on Linux those `ethtool` shows Wake-on `g` or
+    /// cannot read, elsewhere the primary interface, flagged unverified.
+    /// The last announcement before it sleeps keeps them. Sealed like the
+    /// rest of the record, and never copied for teammates. Empty from a
+    /// host older than it, and from one with nothing that can wake it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_list")]
+    pub wake: Vec<WakeInterface>,
+    /// The subnets of its LAN interfaces (FL23), `192.168.1.0/24`: which
+    /// machines share a network with it, so one can send another's magic
+    /// packet. Empty from a host older than it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_list")]
+    pub subnets: Vec<String>,
+}
+
+/// One interface that can wake a sleeping machine (`Announcement::wake`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WakeInterface {
+    /// Its hardware address, `aa:bb:cc:dd:ee:ff`: what a magic packet names.
+    pub mac: String,
+    /// The subnets it is on: the network a packet must be sent from.
+    #[serde(default)]
+    pub subnets: Vec<String>,
+    /// Wake-on-LAN was read as on (`g`) for it. False where it could not be
+    /// read: the person's firmware may still wake it.
+    #[serde(default)]
+    pub verified: bool,
 }
 
 /// A machine's auto-upgrade as it announces it (`Announcement::auto_upgrade`).
@@ -284,6 +316,58 @@ fn is_zero(n: &u32) -> bool {
 /// central store, with a head on each presence refresh (central state D22).
 pub const STATE: &str = "state";
 
+/// A hardware address as six bytes: `aa:bb:cc:dd:ee:ff`, in either case. A
+/// unicast address only: the zero address, a broadcast or a multicast one
+/// (the low bit of its first byte) names no machine.
+pub fn mac_bytes(mac: &str) -> Option<[u8; 6]> {
+    let mut out = [0u8; 6];
+    let mut parts = mac.split(':');
+    for byte in &mut out {
+        let part = parts.next().filter(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))?;
+        *byte = u8::from_str_radix(part, 16).ok()?;
+    }
+    (parts.next().is_none() && out != [0; 6] && out[0] & 1 == 0).then_some(out)
+}
+
+/// A hardware address as an announcement writes it: lower case, colons.
+pub fn mac_text(mac: [u8; 6]) -> String {
+    mac.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":")
+}
+
+/// A subnet as its network address and prefix length: `192.168.1.0/24`.
+/// Written as the network, not a host in it, with a prefix of 8 to 30 bits:
+/// a wider one is no LAN, a narrower one has no broadcast to send to.
+pub fn subnet_of(subnet: &str) -> Option<(std::net::Ipv4Addr, u8)> {
+    let (ip, bits) = subnet.split_once('/')?;
+    let ip: std::net::Ipv4Addr = ip.parse().ok()?;
+    let bits: u8 = bits.parse().ok().filter(|b| (8..=30).contains(b))?;
+    (u32::from(ip) & !prefix_mask(bits) == 0).then_some((ip, bits))
+}
+
+/// `bits` leading ones, as a netmask.
+pub fn prefix_mask(bits: u8) -> u32 {
+    u32::MAX.checked_shl(32 - u32::from(bits)).unwrap_or(0)
+}
+
+/// The directed broadcast address of `subnet` (`subnet_of`'s reading).
+pub fn broadcast_of(network: std::net::Ipv4Addr, bits: u8) -> std::net::Ipv4Addr {
+    std::net::Ipv4Addr::from(u32::from(network) | !prefix_mask(bits))
+}
+
+/// A Wake-on-LAN magic packet for `mac`: six bytes of `0xff`, then the
+/// address sixteen times.
+pub fn magic_packet(mac: [u8; 6]) -> [u8; 102] {
+    let mut packet = [0xff; 102];
+    for n in 0..16 {
+        packet[6 + n * 6..12 + n * 6].copy_from_slice(&mac);
+    }
+    packet
+}
+
+/// A host that answers a `wake` command (FL23): it sends a magic packet on
+/// its own network for a machine of the person's that sleeps there.
+pub const WAKE: &str = "wake";
+
 /// The shape of a machine as it announces it (`Announcement::form`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -375,6 +459,10 @@ impl Announcement {
             attended: self.attended,
             bookable_memory: self.bookable_memory,
             task_sizes: self.task_sizes.clone(),
+            // A teammate never wakes the owner's machines: no addresses
+            // leave the owner's own devices (FL23).
+            wake: Vec::new(),
+            subnets: Vec::new(),
         })
     }
 
@@ -596,6 +684,9 @@ impl Announcement {
                 return Err("the announcement has more teammate slots in use than it has".into());
             }
         }
+        if self.wake.len() > MAX_WAKE || self.subnets.len() > MAX_SUBNETS || self.wake.iter().any(|w| w.subnets.len() > MAX_SUBNETS) {
+            return Err(format!("the announcement lists more than {MAX_WAKE} interfaces to wake it by, or more than {MAX_SUBNETS} subnets"));
+        }
         if self.repositories.len() > MAX_REPOSITORIES {
             return Err(format!("the announcement lists more than {MAX_REPOSITORIES} repositories"));
         }
@@ -624,7 +715,8 @@ impl Announcement {
         let repositories = self.repositories.iter().flat_map(|r| [r.directory.as_str(), r.origin.as_str()]);
         let teammates = self.teammates.iter().flat_map(|t| std::iter::once(t.owner.as_str()).chain(t.shareable.iter().map(String::as_str)).chain(t.clusters.iter().flat_map(|c| [c.workspace.as_str(), c.cluster.as_str()])).chain(t.spend.iter().flat_map(|s| [s.teammate.as_str(), s.name.as_str(), s.instance.as_str()])));
         let upgrade = self.auto_upgrade.iter().flat_map(|u| u.reason.iter().chain(&u.staged)).map(String::as_str);
-        top.chain(instances).chain(self.directories.iter().map(String::as_str)).chain(self.sessions.iter().map(String::as_str)).chain(repositories).chain(self.capabilities.iter().map(String::as_str)).chain(teammates).chain(upgrade)
+        let wake = self.wake.iter().flat_map(|w| std::iter::once(w.mac.as_str()).chain(w.subnets.iter().map(String::as_str))).chain(self.subnets.iter().map(String::as_str));
+        top.chain(instances).chain(wake).chain(self.directories.iter().map(String::as_str)).chain(self.sessions.iter().map(String::as_str)).chain(repositories).chain(self.capabilities.iter().map(String::as_str)).chain(teammates).chain(upgrade)
     }
 }
 

@@ -17,7 +17,8 @@ The tools, over stdio:
   `gruntas_message` and `gruntas_interrupt` to steer one, as each machine's
   `steer` setting allows; `gruntas_delegate`, `gruntas_collect` and
   `gruntas_machines` to hand work to a machine with room, and `gruntas_backlog`
-  for work that waits for spare tokens or outlives the agent; `gruntas_report` and
+  for work that waits for spare tokens or outlives the agent, and `gruntas_wake`
+  to wake a sleeping machine over the LAN; `gruntas_report` and
   `gruntas_session_info` for the agent's own session.
 - **Publishing**, everywhere: `gruntas_push`, `gruntas_list_artifacts`,
   `gruntas_get_artifact`, `gruntas_history`, `gruntas_claim_artifact`, `gruntas_get_run` and

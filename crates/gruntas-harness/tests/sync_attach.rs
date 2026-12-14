@@ -3311,6 +3311,7 @@ impl World {
             ledger: None,
             upgrade: None,
             awake: false,
+            wire: None,
         }
     }
 
@@ -4502,6 +4503,107 @@ async fn fl10_a_machine_about_to_sleep_says_so_before_it_returns() {
     assert!(auto.handle.as_ref().unwrap().sleeping(false, Duration::from_secs(5)));
     let listed = w.announced(&b).await.unwrap();
     assert!(listed.iter().find(|(p, _)| p.device == a.key.id().to_string()).is_some_and(|(_, got)| got.as_ref().is_ok_and(|g| !g.asleep)), "awake again: {listed:?}");
+    auto.stop(Duration::from_secs(10)).await;
+}
+
+/// A machine's network as a test has it: one wired interface, Wake-on `g`,
+/// and the wake packets it is asked to send, captured.
+struct Wired {
+    sent: Mutex<Vec<(std::net::SocketAddrV4, Vec<u8>)>>,
+}
+
+impl gruntas_harness::wake::Net for Wired {
+    fn os(&self) -> &str {
+        "linux"
+    }
+    fn addresses(&self) -> Vec<(String, std::net::Ipv4Addr, u8)> {
+        vec![("eno1".into(), "192.168.77.20".parse().unwrap(), 24)]
+    }
+    fn mac(&self, _: &str) -> Option<String> {
+        Some("aa:bb:cc:5e:7a:11".into())
+    }
+    fn hardware(&self, _: &str) -> Option<bool> {
+        Some(false)
+    }
+    fn ethtool(&self, _: &str) -> Option<String> {
+        Some("Supports Wake-on: pumbg\n\tWake-on: g\n".into())
+    }
+    fn primary(&self) -> Option<String> {
+        None
+    }
+}
+
+impl gruntas_harness::wake::Socket for Wired {
+    fn broadcast(&self, _: std::net::Ipv4Addr, to: std::net::SocketAddrV4, packet: &[u8]) -> std::io::Result<()> {
+        self.sent.lock().unwrap().push((to, packet.to_vec()));
+        Ok(())
+    }
+}
+
+/// FL23: A announces its wake interface and subnets, sealed, with the
+/// capability to send one; B reads them, and the registry holds the hardware
+/// address neither in the clear nor as hex. B asks A to wake a machine on
+/// A's subnet: A sends the magic packet to that subnet's broadcast address,
+/// and one for a subnet A is not on is refused, sending nothing.
+#[tokio::test]
+async fn fl23_a_machine_announces_what_wakes_it_and_sends_the_packet_it_is_asked_to() {
+    let w = World::new("wake-lan");
+    let (a, b) = (w.device("wake-host-a"), w.device("wake-b"));
+    let wire = Arc::new(Wired { sent: Mutex::default() });
+    let mut o = w.announcer(&a, "home", "run");
+    o.wire = Some(wire.clone());
+    let mut auto = w.auto_with(&a, AutoOpts { announce_with: Some(o), ..AutoOpts::default() });
+    let (_, got) = w.announced_until(&b, &a, Instant::now() + Duration::from_secs(10), |p, got| p.online && !got.wake.is_empty()).await;
+    assert_eq!(got.wake, [gruntas_client::presence::WakeInterface { mac: "aa:bb:cc:5e:7a:11".into(), subnets: vec!["192.168.77.0/24".into()], verified: true }]);
+    assert_eq!(got.subnets, ["192.168.77.0/24"]);
+    assert!(got.can(gruntas_client::presence::WAKE), "{:?}", got.capabilities);
+    let held = presences_held(&w).to_lowercase();
+    assert!(!held.contains("aa:bb:cc:5e:7a:11") && !held.contains(&e2e::hex(b"aa:bb:cc:5e:7a:11")) && !held.contains("aabbcc5e7a11"), "the registry holds the hardware address in the clear");
+
+    let by = Instant::now() + Duration::from_secs(20);
+    let id = command_id();
+    send_command(&w, &b, &a, &id, &serde_json::json!({"type": "wake", "mac": "de:ad:be:ef:00:01", "subnet": "192.168.77.0/24"}));
+    assert_eq!(answer_of(&w, &b, &a, &id, by).await, HostAnswer::Woke { subnet: "192.168.77.0/24".into() });
+    {
+        let sent = wire.sent.lock().unwrap();
+        let to: Vec<String> = sent.iter().map(|(to, _)| to.to_string()).collect();
+        assert_eq!(to, ["192.168.77.255:9", "255.255.255.255:9"]);
+        let mac = [0xde, 0xad, 0xbe, 0xef, 0x00, 0x01];
+        let packet = &sent[0].1;
+        assert_eq!((packet.len(), packet[..6].to_vec()), (102, vec![0xff; 6]));
+        assert!(packet[6..].chunks(6).all(|c| c == mac), "16 × the address");
+    }
+
+    let id = command_id();
+    send_command(&w, &b, &a, &id, &serde_json::json!({"type": "wake", "mac": "de:ad:be:ef:00:01", "subnet": "10.0.0.0/8"}));
+    assert!(matches!(answer_of(&w, &b, &a, &id, by).await, HostAnswer::Refused { code, .. } if code == "no_such_subnet"));
+    let id = command_id();
+    send_command(&w, &b, &a, &id, &serde_json::json!({"type": "wake", "mac": "not a mac", "subnet": "192.168.77.0/24"}));
+    assert!(matches!(answer_of(&w, &b, &a, &id, by).await, HostAnswer::Refused { code, .. } if code == "bad_command"));
+    assert_eq!(wire.sent.lock().unwrap().len(), 2, "nothing more was sent");
+
+    // Placement's wake (FL24) goes the same way: B's registry finds A, awake
+    // on the sleeper's subnet, and has it send the packet for the sleeper's
+    // announced address.
+    {
+        use gruntas_harness::sync::placement::{Candidate, Fleet};
+        let announcer = announce::Announcer { api: w.as_device(&b), keys: UserKeys::new(w.user_key(), []).unwrap(), chain: w.chain(), device: b.key.id() };
+        let registry = gruntas_harness::sync::fleet::Registry::new(announcer);
+        let peer = Candidate { announcement: got.clone(), online: true, here: false, placed_recently: 0, teammate: None };
+        let sleeper = gruntas_client::presence::Announcement { device: "ff".repeat(16), name: "build-box".into(), asleep: true, wake: vec![gruntas_client::presence::WakeInterface { mac: "02:00:00:00:00:99".into(), subnets: vec!["192.168.77.0/24".into()], verified: true }], ..Default::default() };
+        let before = wire.sent.lock().unwrap().len();
+        let said = tokio::task::spawn_blocking(move || registry.wake(&sleeper, &[peer])).await.unwrap();
+        assert_eq!(said, Ok("wake-host-a".to_string()));
+        let sent = wire.sent.lock().unwrap();
+        assert_eq!(sent.len(), before + 2);
+        assert!(sent[before].1[6..12] == [0x02, 0, 0, 0, 0, 0x99], "the sleeper's address, not A's");
+    }
+
+    // Its last word before it sleeps keeps them.
+    assert!(auto.handle.as_ref().unwrap().sleeping(true, Duration::from_secs(5)));
+    let listed = w.announced(&b).await.unwrap();
+    let asleep = listed.iter().find(|(p, _)| p.device == a.key.id().to_string()).and_then(|(_, a)| a.as_ref().ok()).unwrap_or_else(|| panic!("{listed:?}"));
+    assert!(asleep.asleep && asleep.wake.len() == 1 && asleep.subnets.len() == 1, "{asleep:?}");
     auto.stop(Duration::from_secs(10)).await;
 }
 

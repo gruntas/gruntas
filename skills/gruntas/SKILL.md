@@ -525,6 +525,15 @@ To run it on one machine, pass `host` the machine by its **handle**, an
 not `"Elvinas' Arch"`. A name two machines answer to is refused naming both; use
 the handle.
 
+**A machine that sleeps can be woken.** `gruntas_machines` shows one as
+`asleep`, with `canWake`: true when an awake machine of the person's on its
+network can send the Wake-on-LAN packet (this one first), false, with
+`cannotWakeBecause`, when none can. `gruntas_wake` with the machine wakes it
+and waits up to 3 minutes for it to announce itself, saying plainly when no
+awake machine is on its network. Use it when the person asks for that machine
+or work needs it; a delegated task that fits no awake machine wakes one on its
+own, so you need not.
+
 ### Ask a decision instead of stopping
 
 Ask when the spec, the ticket and the repository cannot answer the question and
