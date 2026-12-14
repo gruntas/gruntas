@@ -312,31 +312,37 @@ pub(crate) fn board_header(b: &BoardRead) -> String {
 }
 
 /// `gruntas status --watch` (W1 R-BRD-8): the board, live, at a terminal of
-/// at least `watch::MIN_SIZE`; else one line saying so.
-fn watch(ctx: &Ctx, named: Option<&gruntas_client::project::catalog::Known>) -> Result<(), Error> {
-    use super::watch::{MIN_SIZE, REFUSAL};
-    if ctx.format != Format::Human || !ctx.io.tty || !ctx.io.stdin_tty {
-        return Err(fail("no_terminal", REFUSAL));
+/// at least `watch::MIN_SIZE`; else one line saying so, before anything is
+/// read. `asked` and `here` name the project as `agents` does; each read
+/// gives the registry two seconds.
+fn watch(ctx: &Ctx, asked: Option<&String>, here: Option<&String>) -> Result<(), Error> {
+    let size = ratatui::crossterm::terminal::size().unwrap_or((0, 0));
+    if let Some(why) = super::watch::refusal(ctx.format == Format::Human, ctx.io.tty, ctx.io.stdin_tty, size) {
+        return Err(fail("no_terminal", why));
     }
-    let (cols, rows) = ratatui::crossterm::terminal::size().unwrap_or((0, 0));
-    if cols < MIN_SIZE.0 || rows < MIN_SIZE.1 {
-        return Err(fail("terminal_too_small", REFUSAL));
-    }
-    let only = named.map(|k| k.origins.clone());
-    let shown = named.map(|k| k.shown());
-    let read = || match read_board(ctx, only.as_deref(), Some(std::time::Duration::from_secs(2))) {
-        Ok(mut b) => {
-            b.view.scope.project.clone_from(&shown);
-            let mut header = board_header(&b);
-            if let Some(p) = &shown {
-                header += &format!(" · showing {p}");
-            }
-            if let Some(a) = b.attention.first() {
-                header += &format!("\n{a}");
-            }
-            (header, b.view)
+    let deadline = Some(std::time::Duration::from_millis(1500));
+    let first = read_board(ctx, None, deadline)?;
+    let named = match asked.or(here) {
+        Some(p) => Some(super::named(ctx.io.env, super::store_lists().as_ref(), p, first.projects())?),
+        None => None,
+    };
+    let only = named.as_ref().map(|k| k.origins.clone());
+    let shown = named.as_ref().map(|k| k.shown());
+    let read = || -> super::watch::Read {
+        let mut b = read_board(ctx, None, deadline).map_err(|e| format!("the board can't be read now: {}", e.fix()))?;
+        b.view.scope.project.clone_from(&shown);
+        b.only(only.as_deref());
+        let mut header = vec![board_header(&b)];
+        if let Some(p) = &shown {
+            header[0] += &format!(" · showing {p}");
         }
-        Err(e) => (format!("the board can't be read: {}", e.fix()), gruntas_client::board::sort(&[], gruntas_client::board::Scope { project: shown.clone(), this_machine_only: true }, jiff::Timestamp::now())),
+        header.extend(b.attention.iter().take(2).cloned());
+        let empty = match (&shown, b.signed_in) {
+            (Some(p), _) => format!("No agents on {p} yet."),
+            (None, false) => super::board::EMPTY_HERE.to_string(),
+            (None, true) => super::board::EMPTY_ANYWHERE.to_string(),
+        };
+        Ok((header, b.view, empty))
     };
     super::watch::run(read).map_err(|e| fail("terminal_failed", format!("the live board stopped: {e}")))
 }
@@ -354,6 +360,10 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         None if !ctx.f.all => std::env::current_dir().ok().and_then(|d| super::default_in(&d)),
         _ => None,
     };
+    // The live board refuses or runs before anything is printed.
+    if ctx.f.watch {
+        return watch(ctx, asked.as_ref(), here.as_ref());
+    }
     // The machines that joined, until seen here (R-ONB-32): shown first, so
     // a status that cannot read the store still shows them.
     let home = gruntas_api::home::dir(ctx.io.env).ok();
@@ -374,9 +384,6 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         Some(p) => Some(super::named(ctx.io.env, super::store_lists().as_ref(), p, b.projects())?),
         None => None,
     };
-    if ctx.f.watch {
-        return watch(ctx, named.as_ref());
-    }
     b.view.scope.project = named.as_ref().map(|k| k.shown());
     b.only(named.as_ref().map(|k| &k.origins[..]));
     super::say_notices(ctx);
