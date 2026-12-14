@@ -19,6 +19,24 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- **A Mac says it is going to sleep before it does.** Like a Linux
+  machine, a Mac about to sleep now announces it first, so a machine
+  waiting on a task there learns at once and runs it again elsewhere,
+  instead of after a minute of silence and two more of grace. gruntas
+  hears it from macOS's own power notifications, as you, with nothing to
+  install.
+
+### Changed
+
+- **A task from another machine yields to you at the keyboard.** While
+  you're using a machine, a delegated task that starts its agent there
+  runs that agent at the lowest CPU and IO priority, like gruntas's own
+  heavy commands already did. A task started while nobody is at the
+  machine keeps its priority (raised niceness can't be lowered again
+  without root).
+
 ## [2026.12.23] - 2026-12-13
 
 **Tokens you'd lose at a reset turn into finished work.** Every machine now
