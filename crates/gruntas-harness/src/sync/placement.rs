@@ -3863,11 +3863,17 @@ mod tests {
         assert!(why[left].contains("b is busy"), "the third keeps waiting: {}", why[left]);
         assert_eq!(*f.woken.lock().unwrap(), ["sleepy"], "one wake for both");
         wakes_up(&f, "sleepy");
-        for n in &held {
-            let Ok(Progress::Running { machine, .. }) = p.placed(&handles[*n], Duration::from_secs(5)) else { panic!("not placed") };
-            assert_eq!(machine, "sleepy");
+        // Awake, the machine has room for two of the three, and which two
+        // take it is whichever looks first: the held ones, or the one that was
+        // not, so only the count is held to.
+        let looks: Vec<Result<Progress, Failure>> = handles.iter().map(|h| p.placed(h, Duration::from_secs(1))).collect();
+        // (A child that has already finished reads as Done, still placed.)
+        let placed = looks.iter().filter(|l| matches!(l, Ok(Progress::Running { machine, .. }) if machine == "sleepy") || matches!(l, Ok(Progress::Done(_)))).count();
+        assert_eq!(placed, 2, "two run on the machine, the third waits: {looks:?}");
+        assert!(looks.iter().filter(|l| matches!(l, Ok(Progress::Waiting { .. }))).count() == 1, "the third keeps waiting");
+        for h in &handles {
+            p.cancel(h);
         }
-        p.cancel(&handles[left]);
     }
 
     /// FL24: a machine that does not wake in time releases its tasks to wait
