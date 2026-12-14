@@ -28,14 +28,16 @@ breaking changes may affect it without notice.
   your rings and the chat and keeps them under its own privacy policy. It
   pairs the phone only on a yes, which the registry records (when, from
   which machine, and the wording you saw); a no pairs nothing and sends
-  nothing. If the yes can't be recorded, nothing is paired. Unpairing the
-  phone (`gruntas machines remove <its name>`) withdraws it.
+  nothing. If the yes can't be recorded, nothing is paired. Unpairing your
+  last phone paired from Telegram (`gruntas machines remove <its name>`)
+  withdraws it.
 - **A phone paired from Telegram before this release receives nothing
-  through Telegram until it is paired again.** No rings and no chat
-  messages reach it, because you haven't said yes to going through
+  through Telegram until you say yes in `gruntas telegram`.** No rings and
+  no chat messages reach it, because you haven't said yes to going through
   Telegram yet: run `gruntas telegram` on one of your machines, say yes,
-  and pair the phone again. The registry also refuses to pair a Telegram
-  account until you have.
+  and pair the phone again. The yes counts from when it is recorded, before
+  the phone pairs, even if you stop there. The registry refuses to pair a
+  Telegram account until you have said it.
 
 ## [2026.12.24] - 2026-12-14
 

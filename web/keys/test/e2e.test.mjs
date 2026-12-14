@@ -572,7 +572,7 @@ test("the Mini App pairs to a dev host through `gruntas telegram`, unlocks with 
     assert.ok(done.ok, done.said);
     const phone = done.listed.find((d) => d[0] === "Telegram on iPhone");
     assert.deepEqual(phone, ["Telegram on iPhone", "browser"]);
-    // The second yes: remote full, and the approval key the phone published pinned.
+    // The last yes (after consent and adding the phone): remote full, and the approval key the phone published pinned.
     assert.equal(done.config.remote, "full", JSON.stringify(done.config));
     assert.equal(done.config.approvalPins?.length, 1, JSON.stringify(done.config));
     assert.ok(done.said.includes("is pinned"), done.said);
@@ -690,7 +690,7 @@ async function shot(page, name, fullPage = name.startsWith("settings")) {
   await page.screenshot({ path: join(dir, `tc07-${name}.png`), fullPage });
 }
 
-/** Paired through `gruntas telegram`, its second yes setting remote full and pinning the phone's approval key. */
+/** Paired through `gruntas telegram`, its last yes setting remote full and pinning the phone's approval key. */
 async function pairedPhone(info, s, { scan = false } = {}) {
   const started = await info.ask("telegram", { answers: "y|y|y" });
   if (scan) s.tg.native.qr = `https://t.me/gruntas_bot?startapp=${started.session}`;

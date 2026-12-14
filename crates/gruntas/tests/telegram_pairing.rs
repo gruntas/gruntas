@@ -237,7 +237,7 @@ mod tg08 {
         let text = t.text();
         assert!(text.contains("yes to going through Telegram wasn't recorded: your registry doesn't record it yet. Nothing was paired."), "{text}");
         // No QR, no link, no pairing code ("Code: " here is the failure's own).
-        assert!(!text.contains('▀') && !text.contains("startapp=") && text.matches("Code: ").count() == 1 && text.contains("Code: telegram_consent_unrecorded"), "{text}");
+        assert!(!text.contains('▀') && !text.contains('▄') && !text.contains("startapp=") && text.matches("Code: ").count() == 1 && text.contains("Code: telegram_consent_unrecorded"), "{text}");
         assert_eq!(w.consents(), Vec::<Value>::new());
         assert!(w.listed().iter().all(|(_, name, _)| name != "Telegram on iPhone 2"));
     }
@@ -273,7 +273,7 @@ mod tg08 {
         assert_eq!((given.version.as_str(), given.device.as_str()), ("telegram-transfer/2026-12-14", w.laptop().as_str()), "{given:?}");
         assert!(given.given_at.parse::<jiff::Timestamp>().is_ok(), "{given:?}");
         let (status, body) = w.http("POST", &join, Some(hello));
-        assert_ne!(status, 409, "{body}");
+        assert_eq!(status, 200, "{body}");
         laptop.end_pairing().unwrap();
 
         // The only Telegram device taken off the list: withdrawn, kept.

@@ -388,3 +388,30 @@ fn every_sync_endpoint_refuses_a_key_without_an_active_device() {
     assert_eq!(as_removed.show_sync_session(id).unwrap_err().code(), "device_revoked");
     laptop.client(&server, LAPTOP).show_sync_session(id).unwrap();
 }
+
+/// The consent to going through Telegram (GDPR Art. 49(1)(a), 7(1)) is
+/// withdrawn when the device list starts over, and its record kept: what
+/// was given, when, and by which machine. An append that removes no
+/// Telegram device leaves it as it was.
+#[test]
+fn a_start_over_withdraws_the_consent_to_going_through_telegram_and_keeps_its_record() {
+    let server = Server::new();
+    let laptop = Dev::new("laptop");
+    let (chain, key) = init(&server, &laptop);
+    let given = laptop.client(&server, LAPTOP).telegram_consent("telegram-transfer/2026-12-14").unwrap();
+    assert_eq!(given.device, laptop.key.id().to_string());
+    let consents = || common::send("GET", &server.at("/_telegram_consent"), &[], b"").json()["telegram_consents"].clone();
+
+    let desktop = Dev::new("desktop");
+    let (_, add) = chain.batch(&key, vec![Change::Add(desktop.subject())], laptop.key.id(), &laptop.signing, now()).unwrap();
+    laptop.client(&server, LAPTOP).append_device_list(&post(&add, false)).unwrap();
+    assert_eq!(consents()[0]["withdrawn_at"], serde_json::Value::Null, "{}", consents());
+
+    let other = Dev::new("other");
+    let (_, batch) = Chain::start(other.subject(), &other.signing, None, now()).unwrap();
+    other.client(&server, "krowk_sk_owner#other").init_device_list(&post(&batch, true)).unwrap();
+    let after = consents();
+    assert_eq!(after.as_array().map(Vec::len), Some(1), "{after}");
+    assert!(after[0]["withdrawn_at"].as_str().is_some(), "{after}");
+    assert_eq!((after[0]["version"].as_str(), after[0]["device"].as_str(), after[0]["given_at"].as_str()), (Some("telegram-transfer/2026-12-14"), Some(given.device.as_str()), Some(given.given_at.as_str())), "{after}");
+}

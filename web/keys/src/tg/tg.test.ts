@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { Bridge, BridgeError, type BridgeWindow } from "./bridge.ts";
 import { deviceFor, launchParams, nameApart, NOT_A_DEVICE, secretFromToken } from "./launch.ts";
 import { lockWhenHidden, LOCK_AFTER_MS } from "./vault.ts";
-import { Relay } from "./relay.ts";
+import { Relay, RelayError } from "./relay.ts";
 import { info, newSecret, unlockKey } from "./biometry.ts";
 
 function fakeTelegram() {
@@ -133,4 +133,14 @@ test("the relay's URLs carry the session's id alone, never the code", async () =
   assert.deepEqual([...(await relay.await("initiator_message", Date.now() + 1000))], [10, 11]);
   assert.deepEqual(urls, [`https://api.gruntas.com/v1/telegram/pairing/${session}`, `https://api.gruntas.com/v1/telegram/pairing/${session}/join`, `https://api.gruntas.com/v1/telegram/pairing/${session}`]);
   assert.deepEqual(bodies, ['{"pairing":{"joiner_message":"0102"}}']);
+});
+
+test("a join refused for want of consent to going through Telegram says where to give it, and ends the pairing", async () => {
+  const message = "Say yes to going through Telegram first: run `gruntas telegram` on one of your machines (gruntas 2026.12.25 or later).";
+  const fetcher = (async () => Response.json({ error: { code: "telegram_consent_required", message } }, { status: 409 })) as typeof fetch;
+  const relay = new Relay("https://api.gruntas.com", "f".repeat(32), fetcher, async () => {});
+  await assert.rejects(relay.put("join", "joiner_message", new Uint8Array([1])), (e: unknown) => e instanceof RelayError && e.gone && e.message === message);
+  // Any other 409 stays the registry's refusal, by status.
+  const other = new Relay("https://api.gruntas.com", "f".repeat(32), (async () => new Response("{}", { status: 409 })) as typeof fetch, async () => {});
+  await assert.rejects(other.put("join", "joiner_message", new Uint8Array([1])), (e: unknown) => e instanceof RelayError && e.gone && e.message === "the registry refused the pairing's join (409)");
 });

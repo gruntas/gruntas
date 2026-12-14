@@ -56,7 +56,12 @@ export class Relay {
   /** One of B's steps: `join`, `confirmation`, `acknowledgement` or `approval_key`. */
   async put(step: string, field: string, message: Uint8Array): Promise<void> {
     const r = await this.fetcher(this.url(step), { method: "POST", credentials: "omit", headers: { "content-type": "text/plain" }, body: JSON.stringify({ pairing: { [field]: hex(message) } }) });
-    if (!r.ok) throw new RelayError(r.status === 404 || r.status === 410 || r.status === 409, `the registry refused the pairing's ${step} (${r.status})`);
+    if (r.ok) return;
+    // No consent to going through Telegram yet: the registry's own words say
+    // where to give it (`gruntas telegram` on a machine).
+    const refusal = r.status === 409 ? await r.json().then((b) => b?.error, () => undefined) : undefined;
+    if (refusal?.code === "telegram_consent_required" && typeof refusal.message === "string") throw new RelayError(true, refusal.message);
+    throw new RelayError(r.status === 404 || r.status === 410 || r.status === 409, `the registry refused the pairing's ${step} (${r.status})`);
   }
 
   /** Waits for A's `field`, up to `deadline`. */
