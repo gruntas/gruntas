@@ -278,7 +278,7 @@ fn kt03_heavy_commands_move_the_announced_busy_slots_and_decide_nothing() {
     }
     let builds = gruntas_harness::slots::Pool::new(s.0.join("slots"), "build-slots", 2);
     let agents = gruntas_harness::slots::Pool::new(s.0.join("slots"), "agent-slots", 2);
-    let busy = || capacity(&builds, &agents).build_slots;
+    let busy = || capacity(&builds, &agents, None).build_slots;
     // Runs a hook as the harness would: exit 0 and nothing on stdout, so no
     // decision and no `updatedInput`, whatever it is given.
     let hook = |harness: &str, event: &str, payload: &serde_json::Value| {
