@@ -108,19 +108,47 @@ fn yes(v: Option<bool>) -> &'static str {
     }
 }
 
+/// The clones gruntas made for delegated tasks under `root` (FL21): origin,
+/// path and when a task last used it. None off unix, where no machine takes
+/// delegated tasks.
+fn clones(root: &std::path::Path) -> Vec<(String, PathBuf, Option<SystemTime>)> {
+    #[cfg(unix)]
+    return gruntas_harness::sync::clones::list(root).into_iter().map(|c| (c.origin, c.path, c.used)).collect();
+    #[cfg(not(unix))]
+    {
+        let _ = root;
+        Vec::new()
+    }
+}
+
 pub(super) fn list(ctx: &mut Ctx) -> Result<(), Error> {
     let root = root(ctx)?;
     let all = manage::list(&root);
     let now = now_ms();
     let live = all.iter().filter(|l| l.live).count();
-    let summary = format!("{} worktree{} ({live} live)", all.len(), if all.len() == 1 { "" } else { "s" });
+    // The clones gruntas made for delegated tasks (FL21), whose worktrees
+    // are among those above.
+    let clones = clones(&root);
+    let mut summary = format!("{} worktree{} ({live} live)", all.len(), if all.len() == 1 { "" } else { "s" });
+    if !clones.is_empty() {
+        summary.push_str(&format!(", {} clone{} gruntas made", clones.len(), if clones.len() == 1 { "" } else { "s" }));
+    }
     if ctx.format != Format::Human {
         let rows: Vec<Value> = all.iter().map(|l| row(l, now)).collect();
-        return super::sessions::emit_data(ctx, json!({ "worktrees": rows }), summary);
+        let cloned: Vec<Value> = clones.iter().map(|c| json!({ "origin": c.0, "path": c.1.display().to_string(), "used_ms": c.2.and_then(|u| u.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64) })).collect();
+        return super::sessions::emit_data(ctx, json!({ "worktrees": rows, "clones": cloned }), summary);
     }
     let out = &mut *ctx.io.stdout;
-    if all.is_empty() {
+    if all.is_empty() && clones.is_empty() {
         let _ = writeln!(out, "No gruntas worktrees.");
+        return Ok(());
+    }
+    for (origin, path, used) in &clones {
+        let used = used.and_then(|u| u.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64);
+        let _ = writeln!(out, "clone  {origin}  used {} ago  {}", age(used, now), path.display());
+    }
+    if all.is_empty() {
+        let _ = writeln!(out, "{summary}");
         return Ok(());
     }
     let cells: Vec<[String; 8]> = all
@@ -330,19 +358,21 @@ pub(super) fn prune(ctx: &mut Ctx) -> Result<(), Error> {
     let done = manage::prune(&root, SystemTime::now());
     let paths = |p: &[PathBuf]| p.iter().map(|p| p.display().to_string()).collect::<Vec<_>>();
     let summary = format!(
-        "{} stale registration{}, {} {} and {} snapshot{} pruned",
+        "{} stale registration{}, {} {}, {} snapshot{} and {} clone{} pruned",
         done.registrations.len(),
         if done.registrations.len() == 1 { "" } else { "s" },
         done.dirs.len(),
         if done.dirs.len() == 1 { "directory" } else { "directories" },
         done.snapshots.len(),
         if done.snapshots.len() == 1 { "" } else { "s" },
+        done.clones.len(),
+        if done.clones.len() == 1 { "" } else { "s" },
     );
     for f in &done.failures {
         ctx.warn(&format!("could not prune {f}"));
     }
     if ctx.format != Format::Human {
-        let data = json!({ "registrations": paths(&done.registrations), "dirs": paths(&done.dirs), "snapshots": done.snapshots, "failures": done.failures });
+        let data = json!({ "registrations": paths(&done.registrations), "dirs": paths(&done.dirs), "snapshots": done.snapshots, "clones": paths(&done.clones), "failures": done.failures });
         return super::sessions::emit_data(ctx, data, summary);
     }
     let out = &mut *ctx.io.stdout;
@@ -354,6 +384,9 @@ pub(super) fn prune(ctx: &mut Ctx) -> Result<(), Error> {
     }
     for s in &done.snapshots {
         let _ = writeln!(out, "expired  {s}");
+    }
+    for p in &done.clones {
+        let _ = writeln!(out, "deleted  {}", p.display());
     }
     let _ = writeln!(out, "{summary}");
     Ok(())

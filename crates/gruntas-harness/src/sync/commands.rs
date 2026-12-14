@@ -649,7 +649,7 @@ fn teammate_run(c: &Config, host: &str, admitted: &gruntas_client::teammate::Adm
         return tell(HostAnswer::refused("host_failed", format!("{host} could not make the session: {e}")));
     }
     let model = crate::protocol::ModelRef { instance: admitted.instance.clone(), model: run.model.clone() };
-    let task = RunTask { origin: run.origin.clone(), model: model.clone(), job: run.job.clone(), budget: run.budget, requested_by: signer.to_string(), sending_session: None, permission_mode: None, not_after_ms: run.not_after_ms };
+    let task = RunTask { origin: run.origin.clone(), model: model.clone(), job: run.job.clone(), budget: run.budget, requested_by: signer.to_string(), sending_session: None, permission_mode: None, not_after_ms: run.not_after_ms, clone_url: None, history: None };
     let child = Child { cwd, worktree: fresh.0.as_ref().map(|w| w.path.display().to_string()).unwrap_or_default(), snapshot, model, mode, prompt: bundle.prompt, session: Some(session) };
     let kept = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt.block_on(follow(c, &a, &task, &child, &ran, tell)),
@@ -951,13 +951,16 @@ pub struct Admission<'a> {
     pub repositories: &'a [AnnouncedRepository],
     pub instances: &'a [AnnouncedInstance],
     pub agents: &'a crate::slots::Pool,
+    /// It clones a repository it has no trusted clone of (FL21).
+    pub clones: bool,
 }
 
-/// A `run` admitted: the trusted directory it runs in, the model it runs
-/// on, and the agent slot it holds until its turn completes.
+/// A `run` admitted: the trusted directory it runs in (none: a clone
+/// gruntas makes for it, FL21), the model it runs on, and the agent slot it
+/// holds until its turn completes.
 #[derive(Debug)]
 pub struct Admitted {
-    pub directory: std::path::PathBuf,
+    pub directory: Option<std::path::PathBuf>,
     pub model: crate::protocol::ModelRef,
     pub slot: crate::slots::Slot,
 }
@@ -975,16 +978,17 @@ pub fn admit(task: &RunTask, here: &Admission<'_>) -> Result<Admitted, (RunRefus
     if here.on_battery {
         return Err((RunRefusal::OnBattery, "this machine is on battery — it takes work again on mains power".into()));
     }
-    let Some(repository) = here.repositories.iter().find(|r| r.origin == task.origin) else {
+    let repository = here.repositories.iter().find(|r| r.origin == task.origin);
+    if repository.is_none() && !here.clones {
         return Err((RunRefusal::NoClone, format!("this machine has no trusted clone of {}", task.origin)));
-    };
+    }
     match here.instances.iter().find(|i| i.name == task.model.instance) {
         Some(i) if i.ready => {}
         Some(i) => return Err((RunRefusal::NoModel, i.fix.clone().unwrap_or_else(|| format!("the {} account is not ready on this machine ({})", i.name, i.state)))),
         None => return Err((RunRefusal::NoModel, format!("this machine has no {} account", task.model.instance))),
     }
     match here.agents.try_take() {
-        Ok(Some(slot)) => Ok(Admitted { directory: std::path::PathBuf::from(&repository.directory), model: task.model.clone(), slot }),
+        Ok(Some(slot)) => Ok(Admitted { directory: repository.map(|r| std::path::PathBuf::from(&r.directory)), model: task.model.clone(), slot }),
         Ok(None) => Err((RunRefusal::NoSlot, format!("all {} of this machine's agent slots are in use", here.agents.size()))),
         Err(e) => Err((RunRefusal::NoSlot, format!("this machine's agent slots could not be read: {e}"))),
     }
@@ -1073,7 +1077,7 @@ fn run_task(c: &Config, o: &Options, host: &str, task: RunTask, tell: &dyn Fn(Ho
     let (registry, reports) = (o.instances)();
     let Some(agents) = registry.agents.as_ref() else { return tell(RunRefusal::NoSlot.answer(format!("{host} has no agent slots to run a task in"))) };
     let instances = super::announce::instances(&registry, &reports, None);
-    let here = Admission { now_ms: now_ms(), accepting, on_battery: (o.on_battery)(), repositories: &repositories, instances: &instances, agents };
+    let here = Admission { now_ms: now_ms(), accepting, on_battery: (o.on_battery)(), repositories: &repositories, instances: &instances, agents, clones: accepting };
     let Admitted { directory, model, slot } = match admit(&task, &here) {
         Ok(a) => a,
         Err((refusal, message)) => return tell(refusal.answer(message)),
@@ -1088,23 +1092,51 @@ fn run_task(c: &Config, o: &Options, host: &str, task: RunTask, tell: &dyn Fn(Ho
         Ok(a) => a,
         Err((code, message)) => return tell(HostAnswer::refused(&code, message)),
     };
-    let host_mode = match (o.mode_for)(&directory) {
-        Ok(m) => m,
-        Err((code, message)) => return tell(HostAnswer::refused(&code, message)),
-    };
-    let mode = child_mode(host_mode, task.permission_mode);
     let bundle = match read_job(&a.api, &task.job) {
         Ok(b) if b.prompt.trim().is_empty() => return bad("the job carries no prompt".into()),
         Ok(b) => b,
         Err(e) => return bad(e),
     };
     let Some(worktrees) = gruntas_api::home::worktrees_root(&gruntas_api::home::process_env) else { return tell(HostAnswer::refused("host_failed", format!("{host} found no home directory to make worktrees under"))) };
-    let handoff::JobApplied { applied: handoff::Applied { worktree, held, cwd }, snapshot } = match handoff::apply_job(&bundle, &directory, &worktrees) {
-        Ok(j) => j,
-        Err(e) => return bad(e),
+    let dir = c.socket.parent().unwrap_or(Path::new("/"));
+    let (directory, applied) = match directory {
+        Some(d) => (d, None),
+        // No trusted clone here: one of gruntas's own, the supervisor's
+        // trust pinned to it (FL21).
+        None => match take_cloned(&o.trusted, dir, host, &task, &bundle, &worktrees) {
+            // A clone that took past the supervisor's wait: it has moved on,
+            // and the clone stays warm for the next task.
+            Ok((_, j)) if now_ms() > task.not_after_ms => {
+                let _ = crate::worktree::discard(&j.applied.worktree);
+                return tell(RunRefusal::BadJob.answer(format!("{host} cloned {} after the time the machine that sent the task gave up waiting, so it was not run", task.origin)));
+            }
+            Ok((d, j)) => (d, Some(j)),
+            Err(refused) => return tell(refused),
+        },
     };
-    // The worktree is the trusted repository's, which a backend may run in.
-    let _ = o.trusted.trust(&crate::trust::root(&cwd));
+    let host_mode = match (o.mode_for)(&directory) {
+        Ok(m) => m,
+        Err((code, message)) => {
+            if let Some(j) = &applied {
+                let _ = crate::worktree::discard(&j.applied.worktree);
+            }
+            return tell(HostAnswer::refused(&code, message));
+        }
+    };
+    let mode = child_mode(host_mode, task.permission_mode);
+    let applied = match applied {
+        Some(j) => j,
+        None => match handoff::apply_job_with(&bundle, &directory, &worktrees, task.history.as_ref(), false) {
+            Ok(j) => {
+                // The worktree is the trusted repository's, which a backend
+                // may run in.
+                let _ = o.trusted.trust(&crate::trust::root(&j.applied.cwd));
+                j
+            }
+            Err(e) => return bad(e),
+        },
+    };
+    let handoff::JobApplied { applied: handoff::Applied { worktree, held, cwd }, snapshot } = applied;
     let child = Child { cwd, worktree: worktree.path.display().to_string(), snapshot, model, mode, prompt: bundle.prompt, session: None };
     // Removed however this ends, a panic included, unless the child ran.
     let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1196,6 +1228,47 @@ fn exec_task(c: &Config, o: &Options, host: &str, task: gruntas_client::host_com
         eprintln!("gruntas: a command's result could not be logged: {e}");
     }
     drop((fresh, held));
+}
+
+/// A task for a repository this machine has no trusted clone of (FL21):
+/// its job applied in a worktree of the clone gruntas keeps of it
+/// (`super::clones`), made or fetched now, the history read from the
+/// supervisor when it offers it and origin does not have it (FL22). The
+/// worktree is trusted for this task alone (`trust::Store::grant`) when its
+/// code-running files are those the supervisor trusted, or those the person
+/// said yes to (`super::task_trust`); else it is removed, the person asked
+/// once, from `dir` (the daemon's), naming the files, and the task refused
+/// `untrusted` for the supervisor to place it elsewhere. Refused `no_clone`
+/// as it always was when the supervisor sent no print (it does not trust
+/// the repository either), and with git's own reason when no clone can be
+/// made and the supervisor offers no history to make it from.
+pub fn take_cloned(trusted: &crate::trust::Store, dir: &Path, host: &str, task: &RunTask, bundle: &handoff::Bundle, worktrees: &Path) -> Result<(std::path::PathBuf, handoff::JobApplied), HostAnswer> {
+    let Some(print) = bundle.trust.as_ref() else {
+        return Err(RunRefusal::NoClone.answer(format!("{host} has no trusted clone of {}, and the machine that sent the task does not trust it either — run `gruntas trust` in it there", task.origin)));
+    };
+    let made = match task.clone_url.as_deref() {
+        Some(url) => super::clones::ensure(worktrees, &task.origin, Some(url)).or_else(|e| if task.history.is_some() { super::clones::ensure(worktrees, &task.origin, None) } else { Err(e) }),
+        None => super::clones::ensure(worktrees, &task.origin, None),
+    };
+    let repo = made.map_err(|e| RunRefusal::NoClone.answer(format!("{host} has no clone of {} and could not make one: {e}", task.origin)))?;
+    let job = handoff::apply_job_with(bundle, &repo, worktrees, task.history.as_ref(), true).map_err(|e| RunRefusal::BadJob.answer(e))?;
+    let root = crate::trust::root(&job.applied.cwd);
+    let now = crate::trust::print(&root);
+    let differs = print.differs(&now);
+    if !differs.is_empty() && !super::task_trust::approved(dir, &task.origin, &now) {
+        let _ = crate::worktree::discard(&job.applied.worktree);
+        let asked = match super::task_trust::ask(dir, host, &task.origin, &differs, &now, jiff::Timestamp::now()) {
+            Ok((id, true)) => format!("decision {id} asks you whether to run it with them here"),
+            Ok((id, false)) => format!("you said no to running it with them here in decision {id}"),
+            Err(e) => format!("the question to you could not be asked: {e}"),
+        };
+        return Err(RunRefusal::Untrusted.answer(format!("{host} cloned {} for the task, but {} differ from what the machine that sent it trusted, so it was not run; {asked}", task.origin, differs.join(", "))));
+    }
+    if let Err(e) = trusted.grant(&root) {
+        let _ = crate::worktree::discard(&job.applied.worktree);
+        return Err(HostAnswer::refused("host_failed", format!("{host} could not trust the task's worktree: {e}")));
+    }
+    Ok((repo, job))
 }
 
 /// A worktree made for a task, removed when dropped, unless its child's
@@ -1716,7 +1789,7 @@ mod tests {
         let agents = crate::slots::Pool::new(runtime.clone(), crate::children::AGENT_SLOTS, 1);
         let repositories = [AnnouncedRepository { directory: "/home/ann/app".into(), origin: "github.com/acme/app".into() }];
         let instances = [AnnouncedInstance { name: "anthropic".into(), kind: "anthropic".into(), ready: true, state: "ready".into(), fix: None, models: vec!["claude-opus-5-5".into()], limit: None, login: None, windows: Vec::new() }];
-        let here = Admission { now_ms: 1_000, accepting: true, on_battery: false, repositories: &repositories, instances: &instances, agents: &agents };
+        let here = Admission { now_ms: 1_000, accepting: true, on_battery: false, repositories: &repositories, instances: &instances, agents: &agents, clones: false };
         let task = RunTask {
             origin: "github.com/acme/app".into(),
             model: crate::protocol::ModelRef { instance: "anthropic".into(), model: "claude-opus-5-5".into() },
@@ -1725,19 +1798,25 @@ mod tests {
             requested_by: "00".repeat(16),
             permission_mode: None,
             not_after_ms: 31_000, sending_session: None,
+            clone_url: None, history: None,
         };
         let refused = |t: &RunTask, h: &Admission<'_>| admit(t, h).map(|_| ()).unwrap_err().0;
         assert_eq!(refused(&task, &Admission { now_ms: 31_001, ..here }), RunRefusal::BadJob, "past its deadline: the supervisor has moved on");
         assert_eq!(refused(&task, &Admission { accepting: false, ..here }), RunRefusal::NotAccepting);
         assert_eq!(refused(&task, &Admission { accepting: false, on_battery: true, ..here }), RunRefusal::NotAccepting, "accept off says so first");
         assert_eq!(refused(&RunTask { origin: "github.com/acme/other".into(), ..task.clone() }, &here), RunRefusal::NoClone);
+        // FL21: one that clones on demand admits it, to a clone of its own.
+        let other = RunTask { origin: "github.com/acme/other".into(), ..task.clone() };
+        let cold = admit(&other, &Admission { clones: true, ..here }).unwrap();
+        assert_eq!(cold.directory, None, "no trusted clone: gruntas's own, made for it");
+        drop(cold);
         assert_eq!(refused(&RunTask { model: crate::protocol::ModelRef { instance: "codex".into(), model: "gpt-5.5".into() }, ..task.clone() }, &here), RunRefusal::NoModel);
         // R-SRV-8: on battery, refused before its one agent slot is claimed.
         let (refusal, fix) = admit(&task, &Admission { on_battery: true, ..here }).unwrap_err();
         assert_eq!((refusal, refusal.code()), (RunRefusal::OnBattery, "on_battery"));
         assert!(fix.contains("mains power") && !fix.contains("accept on"), "{fix}");
         let admitted = admit(&task, &here).unwrap();
-        assert_eq!(admitted.directory, std::path::PathBuf::from("/home/ann/app"));
+        assert_eq!(admitted.directory, Some(std::path::PathBuf::from("/home/ann/app")), "a trusted clone first, cloning or not");
         assert_eq!(admitted.model.instance, "anthropic");
         assert_eq!(refused(&task, &here), RunRefusal::NoSlot, "its one agent slot is held by the first");
         // On battery with the slot held, a new `run` is refused with

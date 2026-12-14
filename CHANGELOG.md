@@ -21,6 +21,34 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **A machine with no clone of a repository takes its delegated tasks.** A
+  machine that accepts work now clones a repository it doesn't have, the first
+  time a task of it is placed there, into gruntas's own store (never your
+  folders), with your git credentials as your own `git clone` would; later
+  tasks reuse the clone and fetch. A new machine is useful at once, without
+  visiting it to clone each repository. The trust you gave the repository on
+  the machine that delegates travels with the task, pinned to its hooks, MCP
+  servers and agent files: the clone runs the task only when those files are
+  exactly the ones you trusted, and its own trust list is left as it was. Any
+  difference stops the task there and asks you once, from any of your devices,
+  naming the files; the task goes to another machine meanwhile. A repository
+  you haven't trusted is refused as before, and a clone that fails says git's
+  reason. Machines with a warm clone are still picked first. `gruntas machines`
+  lists the clones each machine made (`cloned for tasks:`), `gruntas worktrees`
+  lists them here, and `gruntas worktrees prune` deletes one unused for 30
+  days. `gruntas_run` commands still run only in a clone you trusted.
+- **A repository with no origin, or with more unpushed history than a task
+  carries, goes machine to machine.** When the target can't get the commits a
+  task starts from (there is no origin, it can't reach it, or there are more
+  unpushed commits than the 64 MB a task carries), the delegating machine sends
+  them over a direct path between the two (your tailnet, or the LAN with
+  `GRUNTAS_DIRECT_LAN=1`), never through the relay. The transfer is sealed end
+  to end, so nothing between the machines can read or change it. Only what the
+  target lacks is sent, so a second task sends only the new commits, and a
+  broken transfer is tried once more from the start. With no direct path and a
+  history too big for a task, delegating says why and what to do: `this
+  repository has no origin the target can reach, and 1.2 GB of history can't go
+  through the relay; push it, or connect the machines directly`.
 - **Waiting work wakes a sleeping machine that would take it.** When a task
   handed to `gruntas_delegate` (or the subagent tool, or `--on any`) has no
   awake machine with room, but a machine of yours that last announced itself

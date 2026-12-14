@@ -192,7 +192,9 @@ pub(crate) struct Queued {
 pub(crate) fn queue(ctx: &mut Ctx, q: Queued) -> Result<String, Error> {
     let (origin, clone_url) = gruntas_client::project::remote_url(&q.cwd).ok_or_else(|| fail("no_origin", "this repository has no origin remote another machine could clone, so its task cannot wait in the backlog"))?;
     let task = gruntas_store::new_id();
-    let bundle = handoff::pack_job(&q.cwd, &task, &q.prompt).map_err(|e| fail("job_unpacked", e))?;
+    let mut bundle = handoff::pack_job(&q.cwd, &task, &q.prompt).map_err(|e| fail("job_unpacked", e))?;
+    // What this machine trusts there travels with it (FL21).
+    bundle.trust = gruntas_api::home::get().ok().and_then(|h| gruntas_harness::sync::fleet::trust_store(&h).print_of(&gruntas_harness::trust::root(&q.cwd)));
     let job = bundle.encode();
     if job.len() > MAX_JOB {
         return Err(fail("job_too_big", format!("this task carries {} KiB of uncommitted or unpushed work, more than the backlog keeps ({} KiB): push it, or delegate without priority idle or detach", job.len() / 1024, MAX_JOB / 1024)));

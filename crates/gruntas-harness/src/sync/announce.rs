@@ -368,6 +368,8 @@ pub fn fill(record: &mut Announcement, policy: &super::auto::Policy, capacity: p
     record.not_accepting_reason = acceptance(policy.accepting, on_battery);
     record.accepting = record.not_accepting_reason.is_none();
     record.repositories = repositories(&record.directories);
+    // A machine that takes work clones what it has no clone of (FL21).
+    record.clones_on_demand = record.accepting;
 }
 
 /// What this machine offers teammates (R-CLU-10), from what its owner set
@@ -415,9 +417,10 @@ pub fn repositories(directories: &[String]) -> Vec<presence::AnnouncedRepository
 /// line, and an auto-upgrade reason, has it replaced), the lists cut to
 /// their counts, and then, while the record is still too long, teammate
 /// spend (the smallest bill first), then the auto-upgrade reason, then
-/// models, then directories, then sessions, then repositories go: the
-/// oldest-released model, the directory last on the list, the oldest
-/// session, the repository last on the list; then the auto-upgrade state
+/// models, then directories, then sessions, then the clones gruntas made
+/// (FL21), then repositories go: the oldest-released model, the directory
+/// last on the list, the oldest session, the clone least recently used,
+/// the repository last on the list; then the auto-upgrade state
 /// (R-AUP-17), and the capacity only after all of them (R-ALLOC-1). Pure.
 pub fn fit(a: &mut Announcement) {
     let clean = |s: &str| !s.chars().any(refused_in_name);
@@ -440,6 +443,8 @@ pub fn fit(a: &mut Announcement) {
     a.sessions.drain(..over);
     a.repositories.retain(|r| clean(&r.directory) && clean(&r.origin));
     a.repositories.truncate(MAX_REPOSITORIES);
+    a.cloned.retain(|o| clean(o));
+    a.cloned.truncate(MAX_REPOSITORIES);
     if let Some(u) = &mut a.auto_upgrade {
         u.reason = u.reason.as_ref().map(|r| {
             let r: String = r.chars().map(|c| if refused_in_name(c) { ' ' } else { c }).collect();
@@ -477,7 +482,7 @@ pub fn fit(a: &mut Announcement) {
             a.sessions.remove(0);
             true
         } else {
-            a.repositories.pop().is_some() || a.auto_upgrade.take().is_some() || a.capacity.take().is_some()
+            a.cloned.pop().is_some() || a.repositories.pop().is_some() || a.auto_upgrade.take().is_some() || a.capacity.take().is_some()
         };
         if !dropped {
             break;
@@ -874,6 +879,8 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     let capacity = if attended { crate::keyboard::reserved(capacity) } else { capacity };
     fill(&mut record, &policy, capacity, (o.on_battery)());
     record.attended = attended;
+    // The clones gruntas made for tasks (FL21): warm for the next.
+    record.cloned = gruntas_api::home::worktrees_root(&gruntas_api::home::process_env).map(|r| super::clones::origins(&r, MAX_REPOSITORIES)).unwrap_or_default();
     // What a task can book here, and what one of each repository needs
     // (FL16, FL17).
     if let Some(home) = c.gruntas_home.as_deref() {

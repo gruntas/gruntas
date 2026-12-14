@@ -311,7 +311,7 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
                 json!({"device": h.device, "name": v.as_ref().map_or(&h.name, |v| &v.name), "handle": v.as_ref().map(|v| v.typed()), "chosen": v.as_ref().is_some_and(|v| v.chosen), "aliases": v.as_ref().map(|v| &v.aliases[..]).unwrap_or_default(), "chainName": h.name, "tailscale": v.as_ref().and_then(|v| v.tailscale.as_deref()), "os": h.os, "thisMachine": h.this_machine, "hosting": h.hosting, "online": online, "direct": h.direct(), "sessions": h.sessions, "dnsName": dns, "addresses": ips,
                     "announced": a.is_some(), "lastSeen": a.map(|a| &a.updated_at), "version": a.map(|a| &a.announcement.version), "instances": instances, "directories": a.map(|a| &a.announcement.directories[..]).unwrap_or_default(),
                     "capacity": a.and_then(|a| a.announcement.capacity.as_ref()), "repositories": a.map(|a| &a.announcement.repositories[..]).unwrap_or_default(), "accepting": a.is_some_and(|a| a.announcement.accepting),
-                    "notAcceptingReason": a.and_then(|a| a.announcement.not_accepting()).map(|r| r.code()), "asleep": a.is_some_and(|a| a.announcement.asleep), "canWake": wake.as_ref().map(Result::is_ok), "cannotWakeBecause": wake.as_ref().and_then(|w| w.as_ref().err()).map(|e| e.code()), "attended": a.is_some_and(|a| a.announcement.attended), "bookableMemory": a.and_then(|a| a.announcement.bookable_memory), "learnedSizes": learned.as_ref().filter(|_| h.this_machine), "features": a.map(|a| &a.announcement.features[..]).unwrap_or_default(), "here": ready,
+                    "notAcceptingReason": a.and_then(|a| a.announcement.not_accepting()).map(|r| r.code()), "asleep": a.is_some_and(|a| a.announcement.asleep), "canWake": wake.as_ref().map(Result::is_ok), "cannotWakeBecause": wake.as_ref().and_then(|w| w.as_ref().err()).map(|e| e.code()), "attended": a.is_some_and(|a| a.announcement.attended), "bookableMemory": a.and_then(|a| a.announcement.bookable_memory), "learnedSizes": learned.as_ref().filter(|_| h.this_machine), "features": a.map(|a| &a.announcement.features[..]).unwrap_or_default(), "clonesOnDemand": a.is_some_and(|a| a.announcement.clones_on_demand), "cloned": a.map(|a| &a.announcement.cloned[..]).unwrap_or_default(), "here": ready,
                     "teammateSpend": a.and_then(|a| a.announcement.teammates.as_ref()).map(|t| &t.spend[..]).unwrap_or_default(),
                     "owner": "you", "clusters": a.map(|a| cluster_names(&a.announcement)).unwrap_or_default(), "teammateSlots": a.and_then(|a| a.announcement.teammates.as_ref()).map(|t| json!({"inUse": t.slots.in_use, "total": t.slots.total})),
                     "usable": own_reason(h.this_machine, *online, a, ready.as_deref()).is_none(), "reason": own_reason(h.this_machine, *online, a, ready.as_deref()),
@@ -345,9 +345,8 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
             for line in announced_lines(a, now, &jiff::tz::TimeZone::system()) {
                 let _ = writeln!(ctx.io.stdout, "  {}", super::sync::printable(&line));
             }
-            // What it can run (FL12).
-            if !a.announcement.features.is_empty() {
-                let _ = writeln!(ctx.io.stdout, "  can run: {}", super::sync::printable(&a.announcement.features.join(", ")));
+            for line in reach_lines(&a.announcement) {
+                let _ = writeln!(ctx.io.stdout, "  {}", super::sync::printable(&line));
             }
         }
     }
@@ -400,6 +399,19 @@ fn hosts_named(ctx: &mut Ctx, k: &Keys, api: &Client, hosts: &[gruntas_harness::
         let _ = writeln!(ctx.io.stderr, "gruntas: your machine names could not be refreshed, so the last ones this machine kept are shown: {}", super::sync::printable(&e.to_string()));
     }
     named
+}
+
+/// What a machine can run (FL12), and the clones gruntas made there for
+/// tasks (FL21), a line each when it has any.
+fn reach_lines(a: &gruntas_client::presence::Announcement) -> Vec<String> {
+    let mut out = Vec::new();
+    if !a.features.is_empty() {
+        out.push(format!("can run: {}", a.features.join(", ")));
+    }
+    if !a.cloned.is_empty() {
+        out.push(format!("cloned for tasks: {}", a.cloned.join(", ")));
+    }
+    out
 }
 
 /// The clusters a machine announces, by name (R-CLU-21).
@@ -973,7 +985,7 @@ fn continue_from_log(ctx: &mut Ctx, session: &str, cwd: &std::path::Path, api: &
         })
         .and_then(|i| i.host.map(|h| h.device))
         .unwrap_or_default();
-    let bundle = handoff::Bundle { v: handoff::BUNDLE_V1, session: session.to_string(), base, subdir: String::new(), diff: Vec::new(), untracked: Vec::new(), transcript: None, commits: Vec::new(), prompt: String::new() };
+    let bundle = handoff::Bundle { v: handoff::BUNDLE_V1, session: session.to_string(), base, subdir: String::new(), diff: Vec::new(), untracked: Vec::new(), transcript: None, commits: Vec::new(), prompt: String::new(), trust: None };
     let root = gruntas_api::home::worktrees_root(ctx.io.env).ok_or_else(|| fail("no_home", "gruntas found no home directory to make worktrees under — set HOME or XDG_DATA_HOME"))?;
     let applied = handoff::apply(&bundle, cwd, &root).map_err(|e| fail("handoff_failed", e))?;
     let undo = |e: Error| {

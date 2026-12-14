@@ -407,7 +407,7 @@ pub fn rule_in(h: &Holder<'_>, shared: &Shared, scoped: &[Arc<Shared>], now: jif
                 // apply (projects D17), never the agent's.
                 // So is a change to the machine names an agent asked for
                 // (the machine names spec, D10).
-                if super::suggestions::apply_proposal(h.dir, &d, now) || super::renames::answered(h.dir, h.sessions, &d, now) {
+                if super::suggestions::apply_proposal(h.dir, &d, now) || super::renames::answered(h.dir, h.sessions, &d, now) || super::task_trust::answered(h.dir, &d, now) {
                     applied.push(d.id);
                     continue;
                 }

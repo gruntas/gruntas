@@ -5,7 +5,7 @@
 
 use gruntas_core::device_chain::{Action, Chain, Entry, Kind, SignedEntry, Subject};
 use gruntas_core::e2e::{self, hex, DeviceId, DeviceKey, Label, SigningKey};
-use gruntas_core::host_command::{self, ExecTask, HostAnswer, HostCommand, JobRef, RunRefusal, RunTask};
+use gruntas_core::host_command::{self, ExecTask, HistoryOffer, HostAnswer, HostCommand, JobRef, RunRefusal, RunTask};
 use gruntas_core::protocol::{BudgetLimits, ModelRef, PermissionMode};
 use gruntas_core::recovery::RecoveryKit;
 use gruntas_core::remote::{Lowered, Remote};
@@ -277,6 +277,8 @@ fn run(from: &DeviceId) -> HostCommand {
         sending_session: None,
         permission_mode: Some(PermissionMode::Plan),
         not_after_ms: 1_790_000_030_000,
+        clone_url: Some("https://github.com/someone/secret-project.git".into()),
+        history: Some(HistoryOffer { addresses: vec!["100.64.0.7:41234".into()], key: "cd".repeat(32) }),
     })
 }
 
@@ -289,15 +291,16 @@ fn r_alloc_3_a_run_and_its_answers_open_on_the_other_side() {
     let sealed = host_command::seal_command(&run(&w.phone.id()), ID, &w.phone.id(), &w.host.id(), &keys(1), 1).unwrap();
     assert_eq!(host_command::open_command(&sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &c, Remote::Steer).unwrap(), Ok(run(&w.phone.id())));
     assert!(sealed.len() <= host_command::MAX_SEALED, "a run is far within the 16 KB a command may seal to");
-    for secret in ["secret-project", "claude:work", &"ab".repeat(32)] {
+    for secret in ["secret-project", "claude:work", &"ab".repeat(32), &"cd".repeat(32), "100.64.0.7"] {
         assert!(!sealed.windows(secret.len()).any(|w| w == secret.as_bytes()), "{secret} is in the sealed bytes");
     }
     let me = w.phone.id().to_string();
     let wire = serde_json::to_value(run(&w.phone.id())).unwrap();
-    assert_eq!(wire, serde_json::json!({"type": "run", "origin": "github.com/someone/secret-project", "model": {"instance": "claude:work", "model": "claude-opus-5-5"}, "job": {"session": "0190f3c2-0000-7000-8000-000000000001", "transport": "art_0123456789abcdef", "key": "ab".repeat(32)}, "budget": {"maxUsd": 2.5}, "requestedBy": me, "permissionMode": "plan", "notAfterMs": 1_790_000_030_000i64}));
+    assert_eq!(wire, serde_json::json!({"type": "run", "origin": "github.com/someone/secret-project", "model": {"instance": "claude:work", "model": "claude-opus-5-5"}, "job": {"session": "0190f3c2-0000-7000-8000-000000000001", "transport": "art_0123456789abcdef", "key": "ab".repeat(32)}, "budget": {"maxUsd": 2.5}, "requestedBy": me, "permissionMode": "plan", "notAfterMs": 1_790_000_030_000i64, "cloneUrl": "https://github.com/someone/secret-project.git", "history": {"addresses": ["100.64.0.7:41234"], "key": "cd".repeat(32)}}));
     let bare = serde_json::json!({"type": "run", "origin": "o", "model": {"instance": "anthropic", "model": "m"}, "job": {"session": "0190f3c2-0000-7000-8000-000000000001", "transport": "art_1", "key": "ab".repeat(32)}, "requestedBy": me, "notAfterMs": 1});
     let HostCommand::Run(t) = serde_json::from_value(bare).unwrap() else { panic!("not a run") };
     assert_eq!((t.budget, t.permission_mode), (BudgetLimits::default(), None), "neither budget nor mode is needed");
+    assert_eq!((t.clone_url, t.history), (None, None), "FL21, FL22: a run from an older supervisor names no clone URL and offers no history");
 
     let mut answers = vec![HostAnswer::Started { session_id: "0190f3c2-0000-7000-8000-000000000002".into() }];
     answers.extend(RunRefusal::ALL.map(|r| r.answer("a fix line")));
@@ -311,7 +314,7 @@ fn r_alloc_3_a_run_and_its_answers_open_on_the_other_side() {
 #[test]
 fn r_alloc_3_the_refusal_codes_are_the_specs() {
     let codes: Vec<&str> = RunRefusal::ALL.iter().map(|r| r.code()).collect();
-    assert_eq!(codes, ["no_clone", "no_model", "no_slot", "not_accepting", "on_battery", "machine_limit", "bad_job"]);
+    assert_eq!(codes, ["no_clone", "no_model", "no_slot", "not_accepting", "on_battery", "machine_limit", "bad_job", "untrusted"]);
     for r in RunRefusal::ALL {
         assert_eq!(RunRefusal::of(r.code()), Some(r));
     }

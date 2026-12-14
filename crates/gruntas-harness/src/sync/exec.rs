@@ -357,7 +357,7 @@ pub fn copy_back(result: &Bundle, cwd: &Path) -> Result<Vec<String>, String> {
 
 /// `result`'s artifacts as a result bundle for session `session`.
 pub fn bundle(session: &str, artifacts: Vec<Untracked>) -> Bundle {
-    Bundle { v: BUNDLE_V1, session: session.to_string(), base: String::new(), subdir: String::new(), diff: Vec::new(), untracked: artifacts, transcript: None, commits: Vec::new(), prompt: String::new() }
+    Bundle { v: BUNDLE_V1, trust: None, session: session.to_string(), base: String::new(), subdir: String::new(), diff: Vec::new(), untracked: artifacts, transcript: None, commits: Vec::new(), prompt: String::new() }
 }
 
 /// The repository `dir` is in, normalised, for a learned size's kind
