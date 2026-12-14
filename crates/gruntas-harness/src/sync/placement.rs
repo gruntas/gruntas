@@ -1940,24 +1940,13 @@ impl Placer {
             }
             if picks.is_empty() {
                 let mut w = why_none.unwrap_or_else(|| "no machine has room".into());
-                for said in &cooling {
+                for said in cooling.iter().chain(turned_down.iter().filter(|(_, _, at)| at.elapsed() < t.recent).map(|(_, said, _)| said)) {
                     w.push_str(&format!(", {said}"));
-                }
-                for (_, said, at) in &turned_down {
-                    if at.elapsed() < t.recent {
-                        w.push_str(&format!(", {said}"));
-                    }
                 }
                 // A machine asleep that would take it is woken, and the
                 // task held for it (FL24).
                 if holding {
-                    let (held, notes) = self.waking(place, &all, &ask);
-                    for said in notes {
-                        w.push_str(&format!(", {said}"));
-                    }
-                    if let Some(said) = held {
-                        w = said;
-                    }
+                    w = self.waking_says(place, &all, &ask, w);
                 }
                 task.set(State::Waiting(w.clone()));
                 waited = Some(w);
@@ -2101,6 +2090,20 @@ impl Placer {
             let lines: Vec<String> = refused.iter().map(|(n, _, m)| format!("- {n}: {m}")).collect();
             return Err(Failure::NoMachine(format!("No machine took the task:\n{}", lines.join("\n"))));
         }
+    }
+
+    /// What a task that found no room says it waits for (FL24): `w`, with
+    /// what could not be woken added, or `waking build-box (asleep since
+    /// 03:12)` when it is held for a machine woken for it.
+    fn waking_says(&self, place: u64, all: &[Candidate], ask: &Ask<'_>, mut w: String) -> String {
+        let (held, notes) = self.waking(place, all, ask);
+        if let Some(said) = held {
+            return said;
+        }
+        for said in notes {
+            w.push_str(&format!(", {said}"));
+        }
+        w
     }
 
     /// FL24: a waiting task that fits no awake machine is held for one
