@@ -67,6 +67,7 @@ log "argv $*"
 ARGV="$*"
 log "home ${CODEX_HOME:-<unset>}"
 log "pid $$"
+log "nice $(ps -o nice= -p $$ | tr -d ' ')"
 log "env OPENAI_API_KEY=${OPENAI_API_KEY:-<unset>} ROUTER_KEY=${ROUTER_KEY:-<unset>}"
 # A model provider named with `-c model_provider=…` (a key's account) wants
 # no OpenAI login, as Codex's own custom providers do not.

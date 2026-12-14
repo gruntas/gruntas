@@ -12,17 +12,25 @@
 //! daemon's process, should the daemon go without letting it go. Windows
 //! runs no delegated child (sync is the Unix build's), so it has none.
 //!
-//! **Asleep** (`watch`, Linux). The daemon holds a short `delay` inhibitor
-//! on sleep and follows logind's `PrepareForSleep` (`gdbus monitor` on the
-//! system bus, as the person). Told the machine is about to sleep, it
-//! publishes a last announcement saying `asleep` and only then lets the
-//! delay go; told it woke, it takes the delay again and publishes awake.
-//! Where `gdbus` or `systemd-inhibit` is missing, nothing is said, and a
-//! sleeping machine is found gone after a minute, as before.
+//! **Asleep** (`watch`). Told the machine is about to sleep, the daemon
+//! publishes a last announcement saying `asleep` before it lets the sleep
+//! go on; told it woke, it publishes awake.
+//!
+//! - Linux: it holds a short `delay` inhibitor on sleep and follows
+//!   logind's `PrepareForSleep` (`gdbus monitor` on the system bus, as the
+//!   person), letting the delay go once it has spoken, and taking it again
+//!   on wake. Where `gdbus` or `systemd-inhibit` is missing, nothing is
+//!   said.
+//! - macOS: it registers for the system's power messages
+//!   (`IORegisterForSystemPower`, as the person, on a run loop of its own),
+//!   and acknowledges a coming sleep (`IOAllowPowerChange`) only once it
+//!   has spoken; macOS waits up to 30 s for that.
+//!
+//! Elsewhere, or where neither can be had, a sleeping machine is found
+//! gone after a minute, as before.
 
-use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -169,10 +177,69 @@ impl Sleep {
     }
 }
 
-/// Follows logind's `PrepareForSleep` on a thread of its own, on Linux,
-/// until `stop` (see the module's docs); nothing elsewhere, or where
-/// `gdbus` cannot run.
+/// What one of macOS's system power messages asks of the daemon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerMessage {
+    /// May the machine sleep (idle sleep asking)? Yes: a delegated child's
+    /// own inhibitor is what says no.
+    Allow,
+    /// It will sleep: say asleep, then let it.
+    AsleepThenAllow,
+    /// It woke: say awake.
+    Awake,
+    /// Nothing to say or answer.
+    Ignore,
+}
+
+/// IOKit's `kIOMessageCanSystemSleep`, `kIOMessageSystemWillSleep` and
+/// `kIOMessageSystemHasPoweredOn` (`iokit_common_msg`: `0xE0000000 | n`).
+pub const CAN_SYSTEM_SLEEP: u32 = 0xE000_0270;
+pub const SYSTEM_WILL_SLEEP: u32 = 0xE000_0280;
+pub const SYSTEM_HAS_POWERED_ON: u32 = 0xE000_0300;
+
+/// What `message`, a system power message, asks.
+pub fn power_message(message: u32) -> PowerMessage {
+    match message {
+        CAN_SYSTEM_SLEEP => PowerMessage::Allow,
+        SYSTEM_WILL_SLEEP => PowerMessage::AsleepThenAllow,
+        SYSTEM_HAS_POWERED_ON => PowerMessage::Awake,
+        _ => PowerMessage::Ignore,
+    }
+}
+
+impl Sleep {
+    /// One of macOS's system power messages: a coming sleep is said, and
+    /// only then let go on (`allow`); a wake is said.
+    pub fn on_power(&self, message: u32, allow: impl FnOnce()) {
+        match power_message(message) {
+            PowerMessage::Allow => allow(),
+            PowerMessage::AsleepThenAllow => {
+                (self.say)(true);
+                allow();
+            }
+            PowerMessage::Awake => (self.say)(false),
+            PowerMessage::Ignore => {}
+        }
+    }
+}
+
+/// Follows the OS's word that the machine sleeps or woke, on a thread of
+/// its own, until `stop` (see the module's docs): logind's on Linux, the
+/// system power messages on macOS; nothing elsewhere.
 pub fn watch(sleep: Sleep, stop: Arc<AtomicBool>) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::thread::Builder::new().name("gruntas-sleep".into()).spawn(move || macos::follow(sleep, &stop));
+    }
+    #[cfg(not(target_os = "macos"))]
+    linux(sleep, stop);
+}
+
+/// logind's `PrepareForSleep`, as `gdbus monitor` prints it.
+#[cfg(not(target_os = "macos"))]
+fn linux(sleep: Sleep, stop: Arc<AtomicBool>) {
+    use std::io::{BufRead, BufReader};
+    use std::sync::atomic::Ordering;
     if std::env::consts::OS != "linux" {
         return;
     }
@@ -201,10 +268,125 @@ pub fn watch(sleep: Sleep, stop: Arc<AtomicBool>) {
     });
 }
 
+/// The system power messages, through IOKit and CoreFoundation, linked as
+/// the frameworks every Mac has.
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::Sleep;
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+    type IoConnect = u32;
+    type IoObject = u32;
+    type NotificationPort = *mut c_void;
+    type Callback = extern "C" fn(refcon: *mut c_void, service: IoObject, message: u32, argument: *mut c_void);
+
+    #[link(name = "IOKit", kind = "framework")]
+    unsafe extern "C" {
+        fn IORegisterForSystemPower(refcon: *mut c_void, port: *mut NotificationPort, callback: Callback, notifier: *mut IoObject) -> IoConnect;
+        fn IODeregisterForSystemPower(notifier: *mut IoObject) -> i32;
+        fn IONotificationPortGetRunLoopSource(port: NotificationPort) -> *mut c_void;
+        fn IONotificationPortDestroy(port: NotificationPort);
+        fn IOServiceClose(connect: IoConnect) -> i32;
+        fn IOAllowPowerChange(kernel_port: IoConnect, notification: isize) -> i32;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFRunLoopGetCurrent() -> *mut c_void;
+        fn CFRunLoopAddSource(run_loop: *mut c_void, source: *mut c_void, mode: *const c_void);
+        fn CFRunLoopRunInMode(mode: *const c_void, seconds: f64, return_after_source_handled: u8) -> i32;
+        static kCFRunLoopDefaultMode: *const c_void;
+    }
+
+    /// What the callback is handed: the root port to answer on, and what
+    /// says asleep or awake.
+    struct Ctx {
+        root: AtomicU32,
+        sleep: Sleep,
+    }
+
+    extern "C" fn callback(refcon: *mut c_void, _service: IoObject, message: u32, argument: *mut c_void) {
+        // SAFETY: `refcon` is the `Ctx` `registered` keeps alive until it
+        // has deregistered, after which no message comes.
+        let ctx = unsafe { &*(refcon as *const Ctx) };
+        let root = ctx.root.load(Ordering::SeqCst);
+        ctx.sleep.on_power(message, || {
+            // SAFETY: `root` is the port IORegisterForSystemPower gave,
+            // still open; `argument` is the message's notification id.
+            unsafe { IOAllowPowerChange(root, argument as isize) };
+        });
+    }
+
+    /// Registered for the system power messages, the run loop turned until
+    /// `stop`, then deregistered. Nothing when the registration is refused.
+    pub(super) fn follow(sleep: Sleep, stop: &AtomicBool) {
+        let ctx = Box::new(Ctx { root: AtomicU32::new(0), sleep });
+        let refcon = &*ctx as *const Ctx as *mut c_void;
+        let (mut port, mut notifier): (NotificationPort, IoObject) = (std::ptr::null_mut(), 0);
+        // SAFETY: the out-pointers are this frame's; `refcon` outlives the
+        // registration (dropped after it is undone, below).
+        let root = unsafe { IORegisterForSystemPower(refcon, &mut port, callback, &mut notifier) };
+        if root == 0 || port.is_null() {
+            return;
+        }
+        ctx.root.store(root, Ordering::SeqCst);
+        // SAFETY: the port's source added to this thread's run loop, in the
+        // mode it is then run in; the run loop and its mode are
+        // CoreFoundation's own.
+        unsafe { CFRunLoopAddSource(CFRunLoopGetCurrent(), IONotificationPortGetRunLoopSource(port), kCFRunLoopDefaultMode) };
+        while !stop.load(Ordering::SeqCst) {
+            // SAFETY: runs this thread's run loop for at most a second.
+            // kCFRunLoopRunFinished (1): no source left, so no message
+            // comes; it waits rather than spin.
+            if unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.0, 0) } == 1 {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        }
+        // SAFETY: what the registration made, undone in reverse.
+        unsafe {
+            IODeregisterForSystemPower(&mut notifier);
+            IOServiceClose(root);
+            IONotificationPortDestroy(port);
+        }
+        drop(ctx);
+    }
+
+    /// FL10: this Mac registers for its power messages as the person, and
+    /// lets the registration go when told to stop.
+    #[cfg(test)]
+    #[test]
+    fn fl10_a_mac_registers_for_its_power_messages_and_lets_go() {
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s = said.clone();
+        let sleep = Sleep { say: Box::new(move |a| s.lock().unwrap().push(a)), delay: Box::new(|| None) };
+        let (st, began) = (stop.clone(), std::time::Instant::now());
+        let t = std::thread::spawn(move || follow(sleep, &st));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        stop.store(true, Ordering::SeqCst);
+        t.join().unwrap();
+        assert!(began.elapsed() < std::time::Duration::from_secs(3), "let go within a turn of its run loop: {:?}", began.elapsed());
+        assert!(said.lock().unwrap().is_empty(), "nothing said while awake");
+        // Registered: a port came back (the same call, checked alone).
+        let mut port: NotificationPort = std::ptr::null_mut();
+        let mut notifier: IoObject = 0;
+        extern "C" fn nothing(_: *mut c_void, _: IoObject, _: u32, _: *mut c_void) {}
+        // SAFETY: as in `follow`, undone at once.
+        let root = unsafe { IORegisterForSystemPower(std::ptr::null_mut(), &mut port, nothing, &mut notifier) };
+        assert!(root != 0 && !port.is_null(), "IORegisterForSystemPower refused");
+        unsafe {
+            IODeregisterForSystemPower(&mut notifier);
+            IOServiceClose(root);
+            IONotificationPortDestroy(port);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// FL10: the inhibitor each OS holds, root-free, ending with the
     /// daemon: an idle one on Linux (never `sleep`), `caffeinate -i` on
@@ -256,6 +438,25 @@ mod tests {
         let awake = Awake::with(Box::new(|| None));
         let _h = awake.hold();
         assert!(!awake.held());
+    }
+
+    /// FL10: macOS's system power messages: idle sleep asking is let go on
+    /// at once, a coming sleep is said asleep before it is let go on, a wake
+    /// is said awake, and any other message asks nothing.
+    #[test]
+    fn fl10_a_macs_coming_sleep_is_said_before_it_is_allowed() {
+        assert_eq!((CAN_SYSTEM_SLEEP, SYSTEM_WILL_SLEEP, SYSTEM_HAS_POWERED_ON), (0xE000_0270, 0xE000_0280, 0xE000_0300));
+        let said: Arc<Mutex<Vec<String>>> = Arc::default();
+        let s = said.clone();
+        let sleep = Sleep { say: Box::new(move |asleep| s.lock().unwrap().push(format!("said asleep: {asleep}"))), delay: Box::new(|| None) };
+        let allowed = |m: u32| {
+            let a = said.clone();
+            sleep.on_power(m, move || a.lock().unwrap().push(format!("allowed {m:#x}")));
+        };
+        for m in [CAN_SYSTEM_SLEEP, SYSTEM_WILL_SLEEP, 0xE000_0320, SYSTEM_HAS_POWERED_ON] {
+            allowed(m);
+        }
+        assert_eq!(said.lock().unwrap().as_slice(), ["allowed 0xe0000270", "said asleep: true", "allowed 0xe0000280", "said asleep: false"]);
     }
 
     /// FL10: logind's PrepareForSleep as `gdbus monitor` prints it: asleep

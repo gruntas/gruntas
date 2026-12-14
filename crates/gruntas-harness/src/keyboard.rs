@@ -170,13 +170,30 @@ pub fn attended(daemon: Option<&Path>) -> bool {
     attended_by(idle(), daemon)
 }
 
-/// `attended`, the sessions those of this user's daemon.
+/// `attended`, the sessions those of this user's daemon. A debug build's
+/// tests pin it with `GRUNTAS_TEST_ATTENDED=yes|no`, as `GRUNTAS_TEST_POWER`
+/// pins the power; a release build reads the machine alone.
 pub fn attended_now() -> bool {
+    if cfg!(debug_assertions) {
+        match std::env::var("GRUNTAS_TEST_ATTENDED").as_deref() {
+            Ok("yes") => return true,
+            Ok("no") => return false,
+            _ => {}
+        }
+    }
     #[cfg(unix)]
     let daemon = crate::daemon::dir(&gruntas_api::home::process_env).ok();
     #[cfg(not(unix))]
     let daemon: Option<std::path::PathBuf> = None;
     attended(daemon.as_deref())
+}
+
+/// Whether a backend started for a turn yields to the person (FL14): a
+/// task another machine handed this one, with a person at the keyboard now.
+/// Read as the process starts: a niceness raised can't be lowered again
+/// without privileges, so one started unattended keeps its priority.
+pub fn yields(delegated: bool) -> bool {
+    delegated && attended_now()
 }
 
 /// `cmd` set to start at the lowest CPU and IO priority (see the module's
