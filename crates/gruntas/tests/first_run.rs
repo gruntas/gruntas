@@ -285,9 +285,7 @@ fn a_fresh_home_sets_up_locally_first_and_signs_in_last() {
     let mut t = wide(b.command(&api, &[]));
     says(&t, "Found on this machine");
     says(&t, "0 sessions in 0 projects");
-    // FL08: one question for the plugin in every agent home, yes by default.
-    says(&t, "Install or update the gruntas plugin in 2 agent homes?");
-    types(&mut t, b"\r");
+    // W1 D10: the plugin in every agent home, without a question.
     says(&t, "Claude Code   ~/.claude: plugin installed");
     says(&t, "Codex         ~/.codex: plugin installed");
     says(&t, "type /hooks and trust the gruntas hooks");
@@ -304,6 +302,7 @@ fn a_fresh_home_sets_up_locally_first_and_signs_in_last() {
     let text = t.text();
     assert!(text.find("Found on this machine") < text.find("Server on") && text.find("Connected claude") < text.find("Sign in to see these"), "{text:?}");
     assert!(!t.text().contains("12 words") && !t.text().contains("[s] later"), "setup does not show the kit: {:?}", t.text());
+    assert!(!t.text().contains("Install or update the gruntas plugin"), "no plugin question: {:?}", t.text());
     assert!(b.keystore().device_list().unwrap().is_some_and(|c| c.recovery().is_none()), "no kit was made");
     let state = b.state();
     assert!(state["always_on_asked"] == true && state["server_asked"] == true && state["completed"] == true && state["pending"] == false, "{state}");
@@ -1158,7 +1157,9 @@ fn journey_no_plugins() {
     let (code, said) = setup_off_terminal(&b, &api, &["setup", "--no-plugins"], &[]);
     assert_eq!(code, Some(3), "{said}");
     assert_eq!(installs(&b), [0, 0, 0, 0], "{said}");
-    assert!(!said.contains("plugin"), "{said}");
+    // W1-07: nothing installed, said in one line.
+    let lines: Vec<&str> = said.lines().filter(|l| l.contains("plugin")).collect();
+    assert_eq!(lines, ["  plugins       none installed: --no-plugins"], "{said}");
     // And it is setup's flag alone.
     let (code, said) = setup_off_terminal(&b, &api, &["doctor", "--no-plugins"], &[]);
     assert_ne!(code, Some(0));
@@ -1678,23 +1679,6 @@ fn running_task(id: &str, state: gruntas_client::status::TaskState, project: &st
     t
 }
 
-/// `home`, listed and set up, publishing `tasks` as its daemon would.
-fn publishes(b: &Sandbox, api: &str, tasks: Vec<gruntas_client::status::Task>) {
-    let store = b.keystore();
-    let device = store.device_key().unwrap();
-    let signer = gruntas_client::e2e::DeviceSigner::new(device.id(), store.signing_key().unwrap()).shared();
-    let client = gruntas_api::Client::new(api, WAY_A_KEY).signed_by(signer);
-    client.put_presence(b"first", 120).unwrap();
-    let announcer = gruntas_harness::sync::announce::Announcer {
-        api: Arc::new(client),
-        keys: store.user_keys().unwrap().unwrap(),
-        chain: store.device_list().unwrap().unwrap(),
-        device: device.id(),
-    };
-    let board = gruntas_client::status::Board { device: device.id().to_string(), published_at: jiff::Timestamp::now().to_string(), sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks, load_history: Vec::new() };
-    gruntas_harness::sync::boards::publish(&board, &announcer, &gruntas_client::status::statistics_id()).unwrap();
-}
-
 /// A set-up first machine with a model, setup run to its end.
 fn set_up(name: &str, api: &str) -> Sandbox {
     let b = Sandbox::new(name);
@@ -1704,9 +1688,36 @@ fn set_up(name: &str, api: &str) -> Sandbox {
     b
 }
 
+/// This machine's sessions as its daemon keeps them (W1 D4): `tasks`
+/// written where the sandbox's daemon keeps its status, and its socket
+/// held open, as a daemon running there would. The listener is the
+/// daemon: dropped, it is gone.
+fn local_daemon(b: &Sandbox, tasks: &[gruntas_client::status::Task]) -> std::os::unix::net::UnixListener {
+    let (home, run) = (b.root.join("home"), b.root.join("run"));
+    std::fs::create_dir_all(&run).unwrap();
+    let env = move |k: &str| match k {
+        "HOME" => home.display().to_string(),
+        "XDG_RUNTIME_DIR" => run.display().to_string(),
+        _ => String::new(),
+    };
+    let socket = gruntas_harness::daemon::socket(&env).unwrap();
+    let entries: serde_json::Map<String, serde_json::Value> = tasks.iter().map(|t| (t.id.clone(), serde_json::json!({"task": t}))).collect();
+    std::fs::write(socket.parent().unwrap().join("status.json"), serde_json::json!({"tasks": entries}).to_string()).unwrap();
+    let _ = std::fs::remove_file(&socket);
+    std::os::unix::net::UnixListener::bind(&socket).unwrap()
+}
+
+/// `b`'s command, with the sandbox's runtime directory: where
+/// `local_daemon` keeps this machine's daemon.
+fn with_daemon(b: &Sandbox, api: &str, args: &[&str]) -> Command {
+    let mut c = b.command(api, args);
+    c.env("XDG_RUNTIME_DIR", b.root.join("run"));
+    c
+}
+
 /// Setup's end, and bare `gruntas` after it, is the end screen: at most 15
-/// lines, who is signed in, `Running now` and the two next commands, and no
-/// catalog; `gruntas help` still shows the catalog.
+/// lines, who is signed in, the compact board (W1 D11) and the two next
+/// commands, and no catalog; `gruntas help` still shows the catalog.
 #[test]
 fn journey_end_screen() {
     use gruntas_client::status::TaskState;
@@ -1714,58 +1725,60 @@ fn journey_end_screen() {
     // A fresh home signs in, and setup ends on the screen: nothing running.
     let b = Sandbox::new("end-screen");
     let mut t = wide(b.command(&api, &[]));
-    types(&mut t, b"n\r");
     connects_claude(&mut t);
     signs_in(&r, &t);
-    says(&t, "No agents running yet");
+    // No daemon serves in the sandbox: said, not "nothing here" (W1-04).
+    says(&t, "the gruntas daemon is not running here, so this machine's agents can't be read — start it: gruntas server start");
     says(&t, "gruntas run claude");
     says(&t, "gruntas machines add <host>");
     ends(&mut t);
     let text = t.text();
     assert!(text.contains("Signed in · this machine is first") && !text.contains("Running now"), "{text:?}");
 
-    // Later, with sessions running: bare `gruntas`, at a terminal and piped.
+    // Later, with sessions here: bare `gruntas`, at a terminal and piped.
     let b = set_up("end-screen-running", &api);
-    publishes(&b, &api, vec![
+    let _daemon = local_daemon(&b, &[
         running_task("s1", TaskState::Working, "github.com/acme/app", "claude", "splitting the train", 90),
         running_task("s2", TaskState::InputRequired, "github.com/acme/site", "codex", "waiting on a permission", 300),
         running_task("s3", TaskState::Completed, "github.com/acme/old", "claude", "shipped", 10),
     ]);
-    let mut t = wide(b.command(&api, &[]));
+    let mut t = wide(with_daemon(&b, &api, &[]));
     says(&t, "gruntas machines add <host>");
     ends(&mut t);
-    let out = b.command(&api, &[]).output().unwrap();
+    let out = with_daemon(&b, &api, &[]).output().unwrap();
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success() && said.lines().count() <= 15, "{said}");
-    assert!(said.contains("Running now") && said.contains("splitting the train") && said.contains("gruntas run claude"), "{said}");
-    assert!(!said.contains("shipped"), "a finished session is not running: {said}");
-    assert!(said.contains("1m ago") || said.contains("2m ago"), "{said}");
+    assert!(said.contains("Needs you 1 · Ready 1 · Running 1") && said.contains("gruntas run claude"), "{said}");
+    let needs = said.lines().position(|l| l.contains("waiting on a permissi")).unwrap_or_else(|| panic!("{said}"));
+    let ready = said.lines().position(|l| l.contains("shipped")).unwrap_or_else(|| panic!("{said}"));
+    assert!(needs < ready, "what needs you first: {said}");
+    assert!(!said.contains("splitting the train"), "a running session is counted, not listed: {said}");
+    assert!(said.lines().any(|l| l.contains("waiting on a permissi") && l.contains("5m") && l.ends_with("first")), "{said}");
     // The catalog is `gruntas help`.
     let out = b.command(&api, &["help"]).output().unwrap();
     let catalog = String::from_utf8_lossy(&out.stdout);
-    assert!(catalog.lines().count() > 15 && !catalog.contains("Running now"), "{catalog}");
+    assert!(catalog.lines().count() > 15 && !catalog.contains("Needs you 1"), "{catalog}");
 }
 
-/// The end screen's rows name each session's project, every project shown
-/// before one shows twice, at most five rows; the people's machines' sessions
-/// all appear wherever they run (R-ONB-35).
+/// W1-07 (D11, R-ONB-16): with many sessions the end screen still keeps
+/// to 15 lines, what needs the person first and how many more after.
 #[test]
-fn end_screen_projects() {
+fn end_screen_never_passes_fifteen_lines() {
     use gruntas_client::status::TaskState;
     let (_r, api) = registry(Default::default());
-    let b = set_up("end-projects", &api);
-    let mut tasks: Vec<_> = (0..4).map(|i| running_task(&format!("a{i}"), TaskState::Working, "github.com/acme/app", "claude", &format!("app work {i}"), 10 + i)).collect();
-    tasks.push(running_task("b0", TaskState::Working, "github.com/acme/site", "codex", "site work", 600));
-    tasks.push(running_task("c0", TaskState::Working, "gitlab.com/acme/api", "claude", "api work", 900));
-    publishes(&b, &api, tasks);
-    let out = b.command(&api, &[]).output().unwrap();
+    let b = set_up("end-many", &api);
+    let mut tasks: Vec<_> = (0..30).map(|i| running_task(&format!("r{i}"), TaskState::Completed, "github.com/acme/app", "claude", &format!("done {i}"), 60 + i)).collect();
+    tasks.extend((0..20).map(|i| running_task(&format!("w{i}"), TaskState::Working, "github.com/acme/site", "codex", "site work", 10 + i)));
+    tasks.push(running_task("n0", TaskState::InputRequired, "gitlab.com/acme/api", "claude", "which database?", 900));
+    let _daemon = local_daemon(&b, &tasks);
+    let out = with_daemon(&b, &api, &[]).output().unwrap();
     let said = String::from_utf8_lossy(&out.stdout);
-    assert!(said.lines().count() <= 15, "{said}");
-    for project in ["github.com/acme/app", "github.com/acme/site", "gitlab.com/acme/api"] {
-        assert!(said.contains(project), "{project} is shown: {said}");
-    }
-    assert_eq!(said.lines().filter(|l| l.contains("work ")).count(), 5, "up to five sessions: {said}");
-    assert!(said.contains("first"), "each row names its machine: {said}");
+    assert!(out.status.success() && said.lines().count() <= 15, "{said}");
+    assert!(said.contains("Needs you 1 · Ready 30 · Running 20"), "{said}");
+    let lines: Vec<&str> = said.lines().collect();
+    let first_row = lines.iter().position(|l| l.contains("which database?")).unwrap_or_else(|| panic!("{said}"));
+    assert!(lines[first_row - 1].starts_with("Needs you 1"), "{said}");
+    assert!(said.contains("more: gruntas status") && said.contains("gruntas machines add <host>"), "{said}");
 }
 
 // ---------------------------------------------------------------------------
@@ -2926,4 +2939,82 @@ fn journey_budgets() {
         assert_eq!(code, Some(0), "{joined}");
         assert_eq!(budget(&log), (0, 1, 0), "{}", std::fs::read_to_string(&log).unwrap_or_default());
     }
+}
+
+/// A stand-in registry that only counts the connections made to it.
+struct Counter {
+    url: String,
+    seen: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Counter {
+    fn start() -> Counter {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", l.local_addr().unwrap());
+        let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = seen.clone();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                drop(c);
+            }
+        });
+        Counter { url, seen }
+    }
+}
+
+/// W1-07 (D11, R-BRD-9): before sign-in, set up to work on this machine,
+/// bare `gruntas` ends on the board of the sessions here, read from this
+/// machine's daemon with no request to the registry. (Setup at a terminal
+/// asks no plugin question: `a_fresh_home_sets_up_locally_first_and_signs_in_last`.)
+#[test]
+fn w1_07_before_sign_in_the_end_screen_is_the_board_with_no_request() {
+    use gruntas_client::status::TaskState;
+    let b = Sandbox::new("w107");
+    b.begun("{\"always_on_asked\": true, \"server_asked\": true, \"completed\": true, \"local\": true}\n");
+    b.claude_signed_in();
+    let registry = Counter::start();
+    let _daemon = local_daemon(&b, &[running_task("n0", TaskState::InputRequired, "github.com/acme/api", "claude", "which database?", 120), running_task("r0", TaskState::Completed, "github.com/acme/app", "codex", "shipped", 60)]);
+    let out = with_daemon(&b, &registry.url, &[]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && said.lines().count() <= 15, "{said}");
+    assert!(said.starts_with("Working on this machine only. Sign in any time: gruntas login"), "{said}");
+    let board = said.lines().position(|l| l.starts_with("Needs you 1 · Ready 1")).unwrap_or_else(|| panic!("ends on the board: {said}"));
+    assert!(said.lines().nth(board + 1).is_some_and(|l| l.contains("which database?")), "{said}");
+    assert_eq!(registry.seen.load(std::sync::atomic::Ordering::SeqCst), 0, "no request before sign-in: {said}");
+}
+
+/// W1-07 (D10, D11, R-BRD-9): a fresh home with sessions already here runs
+/// setup at a terminal with no question; nothing asks the registry before
+/// the sign-in step opens its sign-in; and with the sign-in turned down it
+/// ends on the board showing them.
+#[test]
+fn w1_07_a_fresh_home_sets_up_with_no_question_and_ends_on_the_board() {
+    use gruntas_client::status::TaskState;
+    let tasks = [running_task("n0", TaskState::InputRequired, "github.com/acme/api", "claude", "which database?", 120), running_task("r0", TaskState::Completed, "github.com/acme/app", "codex", "shipped", 60)];
+    // Every request counted: by the sign-in step's line, its own opening
+    // of a sign-in is the only one.
+    let b = Sandbox::new("w107-count");
+    b.without_plugins();
+    b.claude_signed_in();
+    let counted = Counter::start();
+    let _daemon = local_daemon(&b, &tasks);
+    let mut t = wide(with_daemon(&b, &counted.url, &[]));
+    says(&t, "Found on this machine");
+    says(&t, "plugin installed");
+    says(&t, "Could not open a sign-in");
+    assert_eq!(counted.seen.load(std::sync::atomic::Ordering::SeqCst), 1, "the sign-in's own opening, and nothing before it: {:?}", t.text());
+    let _ = t.wait(WAIT);
+    assert!(!t.text().contains("Install or update the gruntas plugin"), "no plugin question: {:?}", t.text());
+    // The sign-in turned down: setup ends on the board.
+    let (r, api) = registry(Default::default());
+    let b = Sandbox::new("w107-fresh");
+    b.without_plugins();
+    b.claude_signed_in();
+    let _daemon = local_daemon(&b, &tasks);
+    let mut t = wide(with_daemon(&b, &api, &[]));
+    decides(&r, &t, "denial");
+    let _ = t.wait(WAIT);
+    let text = t.text();
+    assert!(text.contains("Needs you 1 · Ready 1") && text.contains("which database?"), "ends on the board: {text:?}");
 }

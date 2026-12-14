@@ -44,6 +44,43 @@ impl LocalRead for FixedLocal {
     }
 }
 
+/// This machine's sessions from its own daemon (W1-04, D4): the Tasks it
+/// keeps beside its socket, read with no keys and no account, never
+/// staler than the daemon. A daemon that does not answer on `socket`
+/// gives none, and a line saying how to start it.
+#[cfg(unix)]
+#[derive(Debug, Clone)]
+pub struct DaemonRead {
+    pub socket: PathBuf,
+    /// This machine's shown name: its hostname before sign-in.
+    pub machine_name: String,
+}
+
+/// What the board says when this machine's daemon is not running.
+pub const NOT_SERVING: &str = "the gruntas daemon is not running here, so this machine's agents can't be read — start it: gruntas server start";
+
+#[cfg(unix)]
+impl LocalRead for DaemonRead {
+    fn read(&self, now: jiff::Timestamp) -> Local {
+        let mut local = Local { machine_name: self.machine_name.clone(), sessions: Vec::new(), attention: Vec::new() };
+        if std::os::unix::net::UnixStream::connect(&self.socket).is_err() {
+            local.attention.push(NOT_SERVING.to_string());
+            return local;
+        }
+        let Some(dir) = self.socket.parent() else { return local };
+        local.sessions = crate::sync::boards::tasks(dir)
+            .iter()
+            .map(|t| {
+                // The daemon's clock is this machine's: its age is now less
+                // its last activity.
+                let quiet = t.metadata.gruntas.last_activity.as_ref().and_then(|l| l.value.parse::<jiff::Timestamp>().ok()).map(|at| now.duration_since(at).max(jiff::SignedDuration::ZERO));
+                Session::of_task(t, gruntas_client::board::THIS_MACHINE, &self.machine_name, quiet, now)
+            })
+            .collect();
+        local
+    }
+}
+
 /// A process of this user's, as discovery sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Process {

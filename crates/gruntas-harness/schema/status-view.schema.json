@@ -120,6 +120,19 @@
         "machineName": {
           "type": "string"
         },
+        "lapsed": {
+          "description": "Its machine's presence lapsed (D7): it reads \"last known\".",
+          "type": "boolean",
+          "default": false
+        },
+        "lastKnownSeconds": {
+          "description": "How long ago its machine was last heard from, in seconds, when it\nlapsed and that is known; none while it is live.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
         "thisMachine": {
           "type": "boolean"
         },
