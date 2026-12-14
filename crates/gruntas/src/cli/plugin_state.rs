@@ -52,7 +52,7 @@ impl Agent {
     }
 
     /// The variable that points the agent at a config home.
-    fn var(self) -> &'static str {
+    pub fn var(self) -> &'static str {
         match self {
             Agent::Claude => "CLAUDE_CONFIG_DIR",
             Agent::Codex => "CODEX_HOME",
@@ -60,7 +60,7 @@ impl Agent {
     }
 
     /// The home the agent uses when the variable is not set, under `HOME`.
-    fn default_dir(self) -> &'static str {
+    pub fn default_dir(self) -> &'static str {
         match self {
             Agent::Claude => ".claude",
             Agent::Codex => ".codex",

@@ -26,7 +26,7 @@ fn main() {
     let f = board_fixture::build(&root);
     let _daemon = f.hold();
     println!("The seeded machine is up. In another terminal:\n");
-    let env: Vec<String> = f.env().into_iter().map(|(k, v)| format!("{k}={v}")).collect();
+    let env: Vec<String> = f.env().into_iter().map(|(k, v)| format!("{k}='{}'", v.replace('\'', "'\\''"))).collect();
     println!("  env -i {} target/debug/gruntas status --all\n", env.join(" "));
     println!("Ctrl-C ends it.");
     loop {

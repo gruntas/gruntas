@@ -65,20 +65,40 @@ impl Discovery for Matcher {
     }
 }
 
-/// The transcripts of `transcripts` that `procs` wrote: in a process's
-/// directory, written since it started, each the latest-started such
-/// process's that had started by its first entry.
+/// The transcripts of `transcripts` that `procs` wrote, matched by start
+/// time against each one's first entry: a transcript is the
+/// latest-started live process's in its directory that had started by
+/// then, and only when it was written since that process started. A
+/// process none is matched to that way (one resumed, whose transcript
+/// began before it) takes the latest written in its directory since it
+/// started that is no other's. A transcript written while no live process
+/// lived is no one's: its session is over.
 pub fn matched(procs: &[&Process], transcripts: Vec<Transcript>) -> Vec<Transcript> {
-    transcripts
-        .into_iter()
-        .filter(|t| {
-            let Some(cwd) = t.cwd.as_deref() else { return false };
-            let here: Vec<&&Process> = procs.iter().filter(|p| p.cwd.as_deref() == Some(cwd)).collect();
-            // Written while one of them lived.
-            let written = t.modified.or(t.started);
-            here.iter().any(|p| written.is_none_or(|w| w + SLACK >= p.started))
+    let written = |t: &Transcript| t.modified.or(t.started);
+    let mut taken: Vec<Option<u32>> = transcripts
+        .iter()
+        .map(|t| {
+            let cwd = t.cwd.as_deref()?;
+            let first = t.started.or(t.modified)?;
+            let p = procs.iter().filter(|p| p.cwd.as_deref() == Some(cwd) && p.started <= first + SLACK).max_by_key(|p| p.started)?;
+            written(t).is_some_and(|w| w + SLACK >= p.started).then_some(p.pid)
         })
-        .collect()
+        .collect();
+    for p in procs {
+        if taken.contains(&Some(p.pid)) {
+            continue;
+        }
+        let latest = transcripts
+            .iter()
+            .enumerate()
+            .filter(|(i, t)| taken[*i].is_none() && t.cwd.as_deref() == p.cwd.as_deref() && written(t).is_some_and(|w| w + SLACK >= p.started))
+            .max_by_key(|(_, t)| written(t))
+            .map(|(i, _)| i);
+        if let Some(i) = latest {
+            taken[i] = Some(p.pid);
+        }
+    }
+    transcripts.into_iter().zip(taken).filter_map(|(t, p)| p.map(|_| t)).collect()
 }
 
 /// This user's processes, as the operating system lists them: their
@@ -113,7 +133,8 @@ fn list_processes() -> Vec<Process> {
             // `starttime`, the 22nd field: the 20th after the name's `)`.
             let start: u64 = stat.get(close + 1..)?.split_whitespace().nth(19)?.parse().ok()?;
             let started = jiff::Timestamp::from_second(i64::try_from(boot + start / ticks).ok()?).ok()?;
-            let name = exe_name(stat.get(open + 1..close)?, &std::fs::read(dir.join("cmdline")).unwrap_or_default());
+            let exe = std::fs::read_link(dir.join("exe")).ok();
+            let name = exe_name(stat.get(open + 1..close)?, &std::fs::read(dir.join("cmdline")).unwrap_or_default(), exe.as_deref());
             let cwd = std::fs::read_link(dir.join("cwd")).ok();
             Some(Process { pid, name, cwd, started })
         })
@@ -161,9 +182,50 @@ fn list_processes() -> Vec<Process> {
                     PathBuf::from(String::from_utf8_lossy(&bytes).into_owned())
                 })
                 .filter(|p| !p.as_os_str().is_empty());
-            Some(Process { pid: u32::try_from(pid).ok()?, name: exe_name(&comm, &[]), cwd, started })
+            Some(Process { pid: u32::try_from(pid).ok()?, name: exe_name(&comm, &macos_args(pid), macos_path(pid).as_deref()), cwd, started })
         })
         .collect()
+}
+
+/// Process `pid`'s executable's path, as `proc_pidpath` gives it.
+#[cfg(target_os = "macos")]
+fn macos_path(pid: libc::c_int) -> Option<PathBuf> {
+    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let len = u32::try_from(buf.len()).ok()?;
+    // SAFETY: the buffer is valid for `len` bytes; the call writes at most
+    // that many and returns how many.
+    let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), len) };
+    buf.truncate(usize::try_from(n).ok().filter(|n| *n > 0)?);
+    Some(PathBuf::from(String::from_utf8_lossy(&buf).into_owned()))
+}
+
+/// Process `pid`'s arguments, NUL-separated as `/proc/<pid>/cmdline` has
+/// them, from `sysctl(KERN_PROCARGS2)`: its argument count, its executable's
+/// path and padding, then the arguments. At most `MOST_ARGS` bytes.
+#[cfg(target_os = "macos")]
+fn macos_args(pid: libc::c_int) -> Vec<u8> {
+    const MOST_ARGS: usize = 64 << 10;
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut buf = vec![0u8; MOST_ARGS];
+    let mut size: libc::size_t = buf.len();
+    // SAFETY: `mib` names three integers, `buf` is valid for `size` bytes,
+    // and the call writes at most that many, saying how many in `size`.
+    let ok = unsafe { libc::sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr().cast(), &mut size, std::ptr::null_mut(), 0) } == 0;
+    if !ok || size < 4 {
+        return Vec::new();
+    }
+    buf.truncate(size.min(MOST_ARGS));
+    let argc = usize::try_from(i32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]])).unwrap_or(0);
+    let rest = &buf[4..];
+    // Past the executable's path and the NULs that pad it.
+    let Some(end) = rest.iter().position(|b| *b == 0) else { return Vec::new() };
+    let Some(start) = rest[end..].iter().position(|b| *b != 0).map(|i| end + i) else { return Vec::new() };
+    let mut out = Vec::new();
+    for arg in rest[start..].split(|b| *b == 0).take(argc) {
+        out.extend_from_slice(arg);
+        out.push(0);
+    }
+    out
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -173,8 +235,12 @@ fn list_processes() -> Vec<Process> {
 
 /// A process's executable's name: `claude`, `codex`. Its own name, unless
 /// it is the interpreter an npm-installed harness runs under, whose first
-/// argument names the script.
-pub fn exe_name(comm: &str, cmdline: &[u8]) -> String {
+/// argument names the script, or Claude Code's native build, whose file is
+/// named by its version under `…/claude/versions/`.
+pub fn exe_name(comm: &str, cmdline: &[u8], exe: Option<&Path>) -> String {
+    if exe.is_some_and(|e| e.to_string_lossy().contains("/claude/versions/")) {
+        return "claude".into();
+    }
     let args: Vec<&[u8]> = cmdline.split(|b| *b == 0).filter(|a| !a.is_empty()).collect();
     let base = |a: &[u8]| String::from_utf8_lossy(a).rsplit('/').next().unwrap_or_default().to_string();
     match comm {
@@ -187,9 +253,14 @@ pub fn exe_name(comm: &str, cmdline: &[u8]) -> String {
 /// `since`, at most `MOST_FILES`: no symlink followed, nothing outside
 /// `home` (R-BRD-6).
 fn files(home: &Path, dir: &Path, depth: usize, ext: &str, since: jiff::Timestamp) -> Vec<PathBuf> {
-    let Ok(root) = std::fs::canonicalize(home) else { return Vec::new() };
+    // The starting directory must be inside the home, itself no symlink
+    // out of it; below it, no symlink is followed at all.
+    let (Ok(root), Ok(start)) = (std::fs::canonicalize(home), std::fs::canonicalize(dir)) else { return Vec::new() };
+    if !start.starts_with(&root) || std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Vec::new();
+    }
     let mut out = Vec::new();
-    let mut todo = vec![(dir.to_path_buf(), depth)];
+    let mut todo = vec![(start, depth)];
     while let Some((d, left)) = todo.pop() {
         let Ok(entries) = std::fs::read_dir(&d) else { continue };
         for e in entries.flatten() {
@@ -198,7 +269,7 @@ fn files(home: &Path, dir: &Path, depth: usize, ext: &str, since: jiff::Timestam
             }
             let p = e.path();
             let Ok(m) = std::fs::symlink_metadata(&p) else { continue };
-            if m.file_type().is_symlink() || !std::fs::canonicalize(&p).is_ok_and(|c| c.starts_with(&root)) {
+            if m.file_type().is_symlink() {
                 continue;
             }
             if m.is_dir() && left > 0 {
@@ -211,12 +282,14 @@ fn files(home: &Path, dir: &Path, depth: usize, ext: &str, since: jiff::Timestam
     out
 }
 
-/// What a transcript at `path` says, its file's write time with it.
-fn transcript(path: &Path) -> Option<Transcript> {
+/// What a transcript at `path` says, its file's write time with it, and
+/// whether it named its session itself (else its file's name stands in).
+fn transcript(path: &Path) -> Option<(Transcript, bool)> {
     let modified = std::fs::symlink_metadata(path).ok()?.modified().ok().and_then(|t| jiff::Timestamp::try_from(t).ok());
     let head = crate::transcript_head::read(path)?;
+    let named = head.session_id.is_some();
     let session_id = head.session_id.or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()))?;
-    Some(Transcript { session_id, cwd: head.cwd.map(PathBuf::from), first_prompt: head.first_prompt, started: head.started, modified, path: path.to_path_buf() })
+    Some((Transcript { session_id, cwd: head.cwd.map(PathBuf::from), first_prompt: head.first_prompt, started: head.started, modified, path: path.to_path_buf() }, named))
 }
 
 /// Claude Code's transcripts: `<home>/projects/<dir>/<session>.jsonl`.
@@ -232,11 +305,13 @@ impl TranscriptReader for Claude {
     }
 
     fn recent(&self, home: &Path, since: jiff::Timestamp) -> Vec<PathBuf> {
-        files(home, &home.join("projects"), 1, "jsonl", since)
+        // A subagent's transcript (`agent-….jsonl`) carries its parent's
+        // session id: the parent's own is the session.
+        files(home, &home.join("projects"), 1, "jsonl", since).into_iter().filter(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("agent-"))).collect()
     }
 
     fn read(&self, path: &Path) -> Option<Transcript> {
-        transcript(path)
+        transcript(path).map(|(t, _)| t)
     }
 }
 
@@ -259,8 +334,7 @@ impl TranscriptReader for Codex {
     fn read(&self, path: &Path) -> Option<Transcript> {
         // A rollout names its session in its `session_meta` line; one
         // without it (malformed, or not a rollout) is nothing.
-        let t = transcript(path)?;
-        crate::transcript_head::read(path)?.session_id.map(|_| t)
+        transcript(path).filter(|(_, named)| *named).map(|(t, _)| t)
     }
 }
 
@@ -338,6 +412,16 @@ mod tests {
         // started, is not its.
         let ids: Vec<String> = matched(&[&two], ts).into_iter().map(|t| t.session_id).collect();
         assert_eq!(ids, ["second"]);
+        // The first process gone, its transcript last written after the
+        // second started: its session is over, and is not the second's,
+        // which has its own.
+        let late = vec![t("first", t0 + jiff::SignedDuration::from_secs(2), t0 + jiff::SignedDuration::from_mins(90)), t("second", t0 + jiff::SignedDuration::from_mins(61), now())];
+        let ids: Vec<String> = matched(&[&two], late).into_iter().map(|t| t.session_id).collect();
+        assert_eq!(ids, ["second"], "a finished session never reads as running");
+        // A process resumed on an older session: that one, written since.
+        let resumed = vec![t("old", t0 - jiff::SignedDuration::from_hours(3), now())];
+        let ids: Vec<String> = matched(&[&two], resumed).into_iter().map(|t| t.session_id).collect();
+        assert_eq!(ids, ["old"]);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -394,11 +478,13 @@ mod tests {
 
     #[test]
     fn an_npm_installed_harness_is_named_by_its_script() {
-        assert_eq!(exe_name("node", b"node\0/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js\0-p\0"), "claude");
-        assert_eq!(exe_name("node", b"node\0/home/u/.npm/bin/codex\0"), "codex");
-        assert_eq!(exe_name("node", b"node\0server.js\0"), "node");
-        assert_eq!(exe_name("claude", b"claude\0--resume\0"), "claude");
-        assert_eq!(exe_name("2.1.40", b"/home/u/.local/share/claude/versions/2.1.40\0"), "2.1.40");
+        assert_eq!(exe_name("node", b"node\0/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js\0-p\0", None), "claude");
+        assert_eq!(exe_name("node", b"node\0/home/u/.npm/bin/codex\0", None), "codex");
+        assert_eq!(exe_name("node", b"node\0server.js\0", None), "node");
+        assert_eq!(exe_name("claude", b"claude\0--resume\0", None), "claude");
+        // Claude Code's native build, started by its full path (an IDE).
+        assert_eq!(exe_name("2.1.40", b"/home/u/.local/share/claude/versions/2.1.40\0", Some(Path::new("/home/u/.local/share/claude/versions/2.1.40"))), "claude");
+        assert_eq!(exe_name("2.1.40", b"", None), "2.1.40");
     }
 
     /// The process table lists this test's own process, with its directory.

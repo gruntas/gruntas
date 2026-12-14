@@ -303,7 +303,17 @@ impl BoardRead {
 fn discovery(ctx: &Ctx, machine_name: &str) -> Box<dyn gruntas_harness::board::Discovery> {
     use super::plugin_state::Agent;
     use gruntas_harness::discovery::{Claude, Codex, Matcher, Source, System};
-    let homes = super::plugin_state::homes(ctx);
+    // Every home gruntas knows, and each harness's default one where it is
+    // a directory, on the PATH or not: an IDE starts one by its full path.
+    let mut homes = super::plugin_state::homes(ctx);
+    let user = ctx.env("HOME");
+    for agent in [Agent::Claude, Agent::Codex] {
+        let set = ctx.env(agent.var());
+        let default = if set.is_empty() { std::path::Path::new(&user).join(agent.default_dir()) } else { std::path::PathBuf::from(set) };
+        if !user.is_empty() && default.is_dir() && !homes.iter().any(|(a, h, _)| *a == agent && *h == default) {
+            homes.push((agent, default, Vec::new()));
+        }
+    }
     let of = |a: Agent| homes.iter().filter(|(x, ..)| *x == a).map(|(_, h, _)| h.clone()).collect::<Vec<_>>();
     let processes: Box<dyn gruntas_harness::board::Processes> = match test_processes(ctx) {
         Some(p) => Box::new(gruntas_harness::board::FixedProcesses(p)),

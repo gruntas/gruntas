@@ -2,7 +2,7 @@
 //! status --all` and setup's end screen put exactly the two sessions that
 //! need the person in the first group, show no quiet or ended session as
 //! running, label the discovered rows, and ask the registry nothing.
-#![cfg(unix)]
+#![cfg(all(feature = "harness", unix))]
 
 #[path = "common/board_fixture.rs"]
 mod board_fixture;
@@ -80,6 +80,8 @@ fn w1_10_what_needs_you_on_a_seeded_machine_before_sign_in() {
     assert!(screen.lines().nth(first + 1).is_some_and(|l| l.contains("asks: run the migrati")), "{screen}");
     assert!(screen.lines().nth(first + 2).is_some_and(|l| l.contains("permission: Bash(carg")), "{screen}");
 
+    // A connection not yet accepted is counted once it is: given time.
+    std::thread::sleep(std::time::Duration::from_millis(300));
     assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 0, "no request to the registry");
     let _ = std::fs::remove_dir_all(&root);
 }
