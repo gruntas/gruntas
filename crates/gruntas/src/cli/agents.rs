@@ -248,7 +248,7 @@ pub(crate) fn read_board(ctx: &Ctx, only: Option<&[String]>, deadline: Option<st
     };
     attention.extend(local.attention);
     let registered: Vec<String> = local.sessions.iter().map(|s| s.id.clone()).chain(machines.iter().flat_map(|m| m.board.sessions.iter().cloned())).collect();
-    let discovered = discovery(ctx).discover(&registered, now);
+    let discovered = discovery(ctx, &this_name).discover(&registered, now);
     // A machine whose presence lapsed is "last known", and nothing of it
     // reads as alive (D7).
     let remote: Vec<Session> = machines
@@ -294,9 +294,41 @@ impl BoardRead {
     }
 }
 
-/// The sessions running here that never registered (W1 D5).
-fn discovery(_ctx: &Ctx) -> Box<dyn gruntas_harness::board::Discovery> {
-    Box::new(gruntas_harness::board::FixedDiscovery(Vec::new()))
+/// The sessions running here that never registered (W1 D5): this user's
+/// `claude` and `codex` processes, matched to the transcripts under every
+/// Claude Code and Codex config home gruntas knows. A debug build takes its
+/// process table from `GRUNTAS_TEST_PROCESSES` (a JSON list of `{pid,
+/// name, cwd, startedSecondsAgo}`) when set: the seeded fixture's liveness
+/// seam (R-BRD-10).
+fn discovery(ctx: &Ctx, machine_name: &str) -> Box<dyn gruntas_harness::board::Discovery> {
+    use super::plugin_state::Agent;
+    use gruntas_harness::discovery::{Claude, Codex, Matcher, Source, System};
+    let homes = super::plugin_state::homes(ctx);
+    let of = |a: Agent| homes.iter().filter(|(x, ..)| *x == a).map(|(_, h, _)| h.clone()).collect::<Vec<_>>();
+    let processes: Box<dyn gruntas_harness::board::Processes> = match test_processes(ctx) {
+        Some(p) => Box::new(gruntas_harness::board::FixedProcesses(p)),
+        None => Box::new(System),
+    };
+    Box::new(Matcher { processes, sources: vec![Source { reader: Box::new(Claude), homes: of(Agent::Claude) }, Source { reader: Box::new(Codex), homes: of(Agent::Codex) }], machine_name: machine_name.to_string() })
+}
+
+/// The process table `GRUNTAS_TEST_PROCESSES` names, in a debug build only.
+fn test_processes(ctx: &Ctx) -> Option<Vec<gruntas_harness::board::Process>> {
+    let path = ctx.env("GRUNTAS_TEST_PROCESSES");
+    if !cfg!(debug_assertions) || path.is_empty() {
+        return None;
+    }
+    let listed: Vec<Value> = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+    let now = jiff::Timestamp::now();
+    Some(
+        listed
+            .iter()
+            .filter_map(|p| {
+                let ago = jiff::SignedDuration::from_secs(p["startedSecondsAgo"].as_i64().unwrap_or(0));
+                Some(gruntas_harness::board::Process { pid: u32::try_from(p["pid"].as_u64()?).ok()?, name: p["name"].as_str()?.to_string(), cwd: p["cwd"].as_str().map(std::path::PathBuf::from), started: now - ago })
+            })
+            .collect(),
+    )
 }
 
 /// The board's first line (R-BRD-3): this machine alone before sign-in,
