@@ -15,7 +15,7 @@
 use gruntas_harness::host::{Host, HostConfig};
 use gruntas_harness::instances::{InstanceKind, InstancesConfig, Registry};
 use gruntas_harness::log;
-use gruntas_harness::protocol::{Billing, ChildState, Command, ContextRecord, Item, LiveEvent, LogBody, LogEvent, ModelRef, Origin, OriginKind, OriginRole, PermissionMode, RanBy, RunResult, StreamLine, TurnStatus, Usage, WireApi};
+use gruntas_harness::protocol::{Billing, ChildState, Command, ContextRecord, Item, LiveEvent, LogBody, LogEvent, ModelRef, PermissionMode, RanBy, RunResult, StreamLine, TurnStatus, Usage, WireApi};
 use gruntas_harness::trust;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -372,9 +372,12 @@ fn r_back_5_a_new_host_resumes_the_codex_thread_the_log_names() {
 /// FL14: a task another machine handed this one (its prompt's origin role
 /// `delegated`) starts its Codex at the lowest priority while a person is at
 /// the keyboard; with nobody there, or a prompt of this machine's own, at
-/// the daemon's.
+/// the daemon's. Linux's niceness, as `ps` reports it: on macOS the lowest
+/// priority is the background policy, which `ps` does not show as a nice.
+#[cfg(target_os = "linux")]
 #[test]
 fn fl14_a_delegated_turn_yields_to_a_person_at_the_keyboard() {
+    use gruntas_harness::protocol::{Origin, OriginKind, OriginRole};
     let h = Home::new("yields");
     let home = h.signed_in("codex-team", "chatgpt team@example.com");
     let delegated = |p: Command| match p {
