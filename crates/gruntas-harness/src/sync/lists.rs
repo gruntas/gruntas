@@ -72,7 +72,7 @@ pub(crate) fn decide(c: &Config, host: &str, from: &DeviceId, request: DecideReq
     if let Some(h) = held.decision(&request.decision).and_then(|d| super::teammates::hosted(&c.sessions, &d.opened_by)) {
         return super::teammates::not_the_owners(&request.decision, &h);
     }
-    let user = match (o.keys)(false).map_err(|(_, why)| why).and_then(|a| a.api.user_id().map_err(|e| e.fix())) {
+    let user = match (o.keys)(false).map_err(|r| r.message).and_then(|a| a.api.user_id().map_err(|e| e.fix())) {
         Ok(user) => user,
         Err(why) => return failed(format!("this machine could not say whose answer it is: {why}")),
     };
@@ -88,7 +88,7 @@ pub(crate) fn decide(c: &Config, host: &str, from: &DeviceId, request: DecideReq
             };
             match (o.keys)(false) {
                 Ok(a) => Some(StepUp { machine: host.to_string(), epoch: record.epoch, chain: a.chain, from: *from }),
-                Err((_, why)) => return failed(format!("this machine could not read your device list: {why}")),
+                Err(r) => return failed(format!("this machine could not read your device list: {}", r.message)),
             }
         }
     };

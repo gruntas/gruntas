@@ -4700,7 +4700,7 @@ async fn r_host_3_a_removed_device_stops_announcing() {
     let n = asked.clone();
     o.keys = Box::new(move |_| {
         n.fetch_add(1, Ordering::SeqCst);
-        Err(("device_removed".into(), "this device was removed from your device list".into()))
+        Err(gruntas_harness::sync::announce::Refusal::new("device_removed", "this device was removed from your device list"))
     });
     let mut auto = w.auto_with(&a, AutoOpts { announce_with: Some(o), ..AutoOpts::default() });
     let deadline = Instant::now() + Duration::from_secs(5);

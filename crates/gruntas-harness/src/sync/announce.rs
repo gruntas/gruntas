@@ -109,7 +109,31 @@ pub struct Announcer {
 }
 
 /// Builds an `Announcer`, the list brought up to date first when asked.
-pub type Keys = Box<dyn Fn(bool) -> Result<Announcer, (String, String)> + Send + Sync>;
+pub type Keys = Box<dyn Fn(bool) -> Result<Announcer, Refusal> + Send + Sync>;
+
+/// Why an announcement, or what it needs, was refused: its code, its words,
+/// and whether the registry was busy or down (`gruntas_api::Error::
+/// retryable`: a 429 or 5xx, whatever code its body gives), which
+/// `server.json` keeps (`LastError::retryable`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub code: String,
+    pub message: String,
+    pub retryable: bool,
+}
+
+impl Refusal {
+    /// A refusal of gruntas's own, which no retry mends by itself.
+    pub fn new(code: &str, message: impl Into<String>) -> Refusal {
+        Refusal { code: code.to_string(), message: message.into(), retryable: false }
+    }
+}
+
+impl From<&gruntas_api::Error> for Refusal {
+    fn from(e: &gruntas_api::Error) -> Refusal {
+        Refusal { code: e.code(), message: words(e), retryable: e.retryable() }
+    }
+}
 
 /// What the publisher needs from its owner.
 pub struct Options {
@@ -907,7 +931,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         // fault, not the person's choice — recorded as why it is unseen.
         Err(Some(e)) => {
             take_down(t, last);
-            return refused(c, o, t, CONFIG_INVALID, &e);
+            return refused(c, o, t, &Refusal::new(CONFIG_INVALID, e));
         }
     };
     let fresh = t.fresh_at.is_none_or(|at| at.elapsed() >= FRESH_EVERY);
@@ -918,7 +942,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     }
     let a = match (o.keys)(fresh) {
         Ok(a) => a,
-        Err((code, message)) => return refused(c, o, t, &code, &message),
+        Err(r) => return refused(c, o, t, &r),
     };
     if fresh || t.instances.is_empty() {
         let (registry, reports) = (o.instances)();
@@ -931,7 +955,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         t.spend = c.gruntas_home.as_deref().and_then(|home| crate::spend::read(home).ok()).map(|turns| crate::spend::totals(&turns)).unwrap_or_default();
     }
     let Some(me) = a.chain.devices().iter().find(|d| d.id() == a.device) else {
-        return refused(c, o, t, "device_revoked", "this machine was removed from your machines");
+        return refused(c, o, t, &Refusal::new("device_revoked", "this machine was removed from your machines"));
     };
     let Some(sessions) = daemon_sessions(c, rt, &mut t.daemon) else {
         // A daemon that has gone is not announced; one starting is soon.
@@ -980,7 +1004,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         *last = Some(a);
         return Next::After(Duration::ZERO);
     }
-    let sent = presence::seal(&record, &a.keys, a.chain.generation(), &a.device).map_err(|e| ("announcement_unsealed".to_string(), e)).and_then(|sealed| a.api.put_presence(&sealed, o.ttl).map_err(|e| (e.code(), words(&e))));
+    let sent = presence::seal(&record, &a.keys, a.chain.generation(), &a.device).map_err(|e| Refusal::new("announcement_unsealed", e)).and_then(|sealed| a.api.put_presence(&sealed, o.ttl).map_err(|e| Refusal::from(&e)));
     if let Ok(put) = &sent
         && !put.commands.is_empty()
     {
@@ -1032,7 +1056,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
             t.said.clear();
             Next::After(t.responsive.every(o.every, Instant::now()))
         }
-        Err((code, message)) => refused(c, o, t, &code, &message),
+        Err(r) => refused(c, o, t, &r),
     }
 }
 
@@ -1420,7 +1444,8 @@ pub fn words(e: &gruntas_api::Error) -> String {
 const CONFIG_INVALID: &str = "config_invalid";
 
 /// A refusal: said once per code, and what comes next for it.
-fn refused(c: &Config, o: &Options, t: &mut Ticks, code: &str, message: &str) -> Next {
+fn refused(c: &Config, o: &Options, t: &mut Ticks, r: &Refusal) -> Next {
+    let (code, message) = (r.code.as_str(), r.message.as_str());
     let next = match code {
         "sync_requires_paid_plan" => {
             t.paused = Some(Instant::now() + c.paid_pause);
@@ -1435,7 +1460,12 @@ fn refused(c: &Config, o: &Options, t: &mut Ticks, code: &str, message: &str) ->
         c if REVOKED.contains(&c) => Next::Over(true),
         _ => Next::After(o.every),
     };
-    note_state(t, code, |s| s.refused(code, message, jiff::Timestamp::now().as_millisecond()));
+    note_state(t, code, |s| {
+        s.refused(code, message, jiff::Timestamp::now().as_millisecond());
+        if let Some(e) = s.last_error.as_mut() {
+            e.retryable = r.retryable;
+        }
+    });
     if t.said.insert(code.to_string()) {
         let then = match next {
             Next::Over(_) => "it stops announcing until the host daemon starts again".to_string(),
@@ -1451,6 +1481,29 @@ fn refused(c: &Config, o: &Options, t: &mut Ticks, code: &str, message: &str) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R-ONB2-8, D16: a refusal says the registry was busy or down by its
+    /// HTTP status (or its own `retryable`), whatever code its body names,
+    /// and `server.json` keeps it, so a trial is not failed for it; one of
+    /// gruntas's own, or a 4xx, is not.
+    #[test]
+    fn r_onb2_8_a_refusal_says_whether_the_registry_was_busy_or_down() {
+        let error = |status: u16, code: &str| gruntas_api::Error { status, body: [("error".to_string(), serde_json::json!(code))].into_iter().collect() };
+        for (status, code, retryable) in [(500, "internal_server_error", true), (429, "rate_limited", true), (503, "http_503", true), (400, "invalid_presence", false), (401, "unauthorized", false)] {
+            let r = Refusal::from(&error(status, code));
+            assert_eq!((r.code.as_str(), r.retryable), (code, retryable));
+        }
+        assert!(!Refusal::new(NOT_SET_UP_FOR_TEST, "x").retryable);
+        let mut s = crate::daemon::state::ServerState::default();
+        s.refused("internal_server_error", "the registry failed", 1);
+        s.last_error.as_mut().unwrap().retryable = true;
+        let json = serde_json::to_value(&s).unwrap();
+        assert_eq!(json["lastError"]["retryable"], true);
+        s.refused("invalid_presence", "no", 2);
+        assert!(serde_json::to_value(&s).unwrap()["lastError"].get("retryable").is_none(), "written only when true");
+    }
+
+    const NOT_SET_UP_FOR_TEST: &str = crate::daemon::state::NOT_SET_UP;
 
     #[test]
     fn the_os_names_a_form_or_none() {

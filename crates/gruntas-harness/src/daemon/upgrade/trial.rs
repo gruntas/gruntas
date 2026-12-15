@@ -446,7 +446,7 @@ pub fn watch(dir: &Path, started: &str, start: bool, seams: &Seams, env: &dyn Fn
 /// it for want of an announcement, by the home's `server.json` (`state`):
 /// none when it announced itself since it started; when this machine never
 /// announced (it does not sync, or never has); and when its last refusal
-/// is no release's doing (`state::not_the_releases`).
+/// is no release's doing (`state::LastError::not_the_releases`).
 pub fn unannounced(state: Option<&crate::daemon::state::ServerState>, pid: u32, version: &str) -> Option<&'static str> {
     const SILENT: &str = "it did not announce itself to your other machines within its first 5 minutes";
     let s = state?;
@@ -458,7 +458,7 @@ pub fn unannounced(state: Option<&crate::daemon::state::ServerState>, pid: u32, 
     if s.last_announce_ms.zip(s.started_ms).is_some_and(|(at, since)| at >= since) {
         return None;
     }
-    if s.last_error.as_ref().is_some_and(|e| crate::daemon::state::not_the_releases(&e.code)) {
+    if s.last_error.as_ref().is_some_and(crate::daemon::state::LastError::not_the_releases) {
         return None;
     }
     Some(SILENT)
@@ -1007,9 +1007,18 @@ mod tests {
         refused.started(7, v, false, 1_000);
         refused.refused("invalid_presence", "the registry could not read the announcement", 1_500);
         assert!(unannounced(Some(&refused), 7, v).is_some(), "a refusal of what the new version sent");
-        for code in [SYNC_OFF, "network_unreachable", "unauthorized", "http_503", "http_429"] {
+        for code in [SYNC_OFF, "network_unreachable", "unauthorized"] {
             refused.refused(code, "…", 1_600);
             assert_eq!(unannounced(Some(&refused), 7, v), None, "{code} is no release's doing");
+        }
+        // The registry busy or down, by its HTTP status whatever its code:
+        // the hosted one says 500 as `internal_server_error`, 429 as
+        // `rate_limited`.
+        for code in ["internal_server_error", "rate_limited", "http_503"] {
+            refused.refused(code, "…", 1_700);
+            assert!(unannounced(Some(&refused), 7, v).is_some(), "{code}, not marked retryable, is the release's");
+            refused.last_error.as_mut().unwrap().retryable = true;
+            assert_eq!(unannounced(Some(&refused), 7, v), None, "{code}, retryable, is no release's doing");
         }
     }
 
