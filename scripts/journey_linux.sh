@@ -585,7 +585,9 @@ fi
 if b_systemctl cat gruntas-host.service >/dev/null 2>&1; then
   b_systemctl stop gruntas-host.service || true
   from=$(date +%s)
-  agent_b "--format human" >"$WORK/b-bare.txt" 2>&1 || true
+  # Bare: no flag at all. `--format human` is the short greeting, which
+  # returns before any command's restart-on-use.
+  agent_b "" >"$WORK/b-bare.txt" 2>&1 || true
   back=""
   while [ "$(since "$from")" -lt 15 ]; do
     if b_systemctl is-active --quiet gruntas-host.service ||
