@@ -32,8 +32,10 @@ breaking changes may affect it without notice.
   and prints how. CI and the GitHub Action start nothing. No unattended
   install runs `sudo`.
 - **A server that crashed comes back on its own.** Any gruntas command
-  starts it again, at most 3 times in 10 minutes. One you stopped with
-  `gruntas server stop`, or declined, stays off until you start it.
+  starts it again, at most 3 times in 10 minutes. So does one the service
+  manager stopped (`systemctl --user stop`, `launchctl bootout`). One you
+  stopped with `gruntas server stop`, or declined, stays off until you start
+  it.
 - `gruntas server start` loads a service the service manager had dropped,
   rather than failing to start it.
 
