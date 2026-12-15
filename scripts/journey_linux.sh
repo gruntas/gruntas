@@ -35,8 +35,9 @@
 #   2. B serves, announced, on the new version (2099.1.2) within 30 s more;
 #   3. B's name is clean (no raw host name);
 #   4. a rename of B onto the staged former name `studio` succeeds;
-#   5. with B's announcer cut off from the registry, `gruntas doctor` fails
-#      on it; gruntas_doctor {fix:true} then has B announced within 30 s;
+#   5. with B's announcer killed (its server process stopped), `gruntas
+#      doctor` fails on it; it stays unseen 30 s with no fix (the control);
+#      gruntas_doctor {fix:true} then has B seen again within 30 s;
 #   6. after `systemctl --user stop`, bare `gruntas` has the server back
 #      within 15 s;
 #   7. the server survives B's logout (linger);
@@ -44,7 +45,8 @@
 #      and the widest line, of the log and of way A's screen, is ≤72.
 #
 # It changes the machine it runs on: it creates two users, renames the host,
-# starts sshd, adds a firewall rule for a while. So it runs only in CI or
+# starts sshd, and deletes the two users at the end (off CI it refuses
+# users that already exist). So it runs only in CI or
 # with JOURNEY_I_MEAN_IT=1, in a throwaway VM with systemd, sudo, sshd,
 # bubblewrap and python3:
 #
@@ -78,7 +80,7 @@ if [ "${CI:-}" != true ] && [ "${JOURNEY_I_MEAN_IT:-}" != 1 ]; then
   echo "journey_linux.sh creates users, renames this host and starts sshd: run it in CI or a throwaway VM, with JOURNEY_I_MEAN_IT=1" >&2
   exit 2
 fi
-for tool in sudo systemctl loginctl script python3 iptables ssh-keygen; do
+for tool in sudo systemctl loginctl script python3 ssh-keygen; do
   command -v "$tool" >/dev/null || { echo "journey_linux.sh needs $tool" >&2; exit 2; }
 done
 sudo -n true || { echo "journey_linux.sh needs password-free sudo" >&2; exit 2; }
@@ -113,6 +115,16 @@ fi
 # ---------------------------------------------------------------------------
 # The machine: host name, user namespaces for bubblewrap, sshd.
 # ---------------------------------------------------------------------------
+# Off CI the users must be new: the run overwrites their ssh keys and
+# deletes them, homes and all, at the end.
+if [ "${CI:-}" != true ]; then
+  for u in "$A_USER" "$B_USER"; do
+    if id "$u" >/dev/null 2>&1; then
+      echo "journey_linux.sh: user $u already exists here; it would be overwritten and deleted — run it where it doesn't" >&2
+      exit 2
+    fi
+  done
+fi
 OLD_HOST=$(hostname)
 cleanup() {
   set +e
@@ -120,8 +132,11 @@ cleanup() {
   [ -n "${REGISTRY_PID:-}" ] && kill "$REGISTRY_PID" 2>/dev/null
   [ -n "${CLOCK_PID:-}" ] && kill "$CLOCK_PID" 2>/dev/null
   [ -f "$WORK/etc-environment" ] && sudo cp "$WORK/etc-environment" /etc/environment
-  sudo iptables -D OUTPUT -p tcp --dport "$PORT" -m cgroup --path "${CUT_PATH:-none}" -j REJECT --reject-with tcp-reset 2>/dev/null
+  [ -n "${STOPPED_PID:-}" ] && sudo kill -CONT "$STOPPED_PID" 2>/dev/null
+  sudo rm -f /etc/ssh/sshd_config.d/50-gruntas-journey.conf
+  [ -f "$WORK/etc-hosts" ] && sudo cp "$WORK/etc-hosts" /etc/hosts
   if [ "${CI:-}" != true ]; then
+    sudo systemctl restart "${SSHD:-ssh}" 2>/dev/null
     for u in "$B_USER" "$A_USER"; do
       sudo loginctl disable-linger "$u" 2>/dev/null
       sudo loginctl terminate-user "$u" 2>/dev/null
@@ -139,6 +154,7 @@ say "setting up the machine"
 # manager. Put back at the end.
 sudo cp /etc/environment "$WORK/etc-environment"
 echo 'PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin"' | sudo tee /etc/environment >/dev/null
+sudo cp /etc/hosts "$WORK/etc-hosts"
 grep -q "$B_HOST" /etc/hosts || echo "127.0.1.1 $B_HOST" | sudo tee -a /etc/hosts >/dev/null
 sudo hostnamectl set-hostname "$B_HOST"
 sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || true
@@ -311,7 +327,7 @@ on_b() {
 }
 # agent_b <args…>: gruntas on B, from an agent's shell there: sandboxed.
 agent_b() {
-  on_b "CLAUDECODE=1 $SANDBOX \$HOME/.local/bin/gruntas $*"
+  on_b "CLAUDECODE=1 timeout 60 $SANDBOX \$HOME/.local/bin/gruntas $*"
 }
 b_systemctl() {
   sudo -u "$B_USER" env XDG_RUNTIME_DIR="/run/user/$B_UID" systemctl --user "$@"
@@ -325,25 +341,22 @@ on_b "$SANDBOX env" >"$WORK/b-sandbox-env.txt" 2>&1 || true
 # twice so `studio` is a former name of one of the person's machines.
 # ---------------------------------------------------------------------------
 say "A: signing in"
-as_a GRUNTAS_DEVICE_NAME=owner-desktop GRUNTAS_TEST_SETUP_WAIT_SECS=2 gruntas setup --no-plugins --format human >"$WORK/a-setup-1.txt" 2>&1 || true
+# A's own setup is before the journey: its sign-in link is not one the
+# journey puts the person through, so its events go to a log of their own.
+A_BEFORE="GRUNTAS_TEST_JOURNEY_LOG=$SRV/log/before-a.log"
+as_a "$A_BEFORE" GRUNTAS_DEVICE_NAME=owner-desktop GRUNTAS_TEST_SETUP_WAIT_SECS=2 gruntas setup --no-plugins --format human >"$WORK/a-setup-1.txt" 2>&1 || true
 code=$(grep -o 'authorizations/new?code=[A-Z0-9-]*' "$WORK/a-setup-1.txt" | head -1 | cut -d= -f2)
 [ -n "$code" ] || { cat "$WORK/a-setup-1.txt"; echo "A's setup showed no sign-in" >&2; exit 1; }
 curl -fs -X POST "http://127.0.0.1:$PORT/_approve/cli/authorizations/$code/approval" -o /dev/null
-as_a GRUNTAS_DEVICE_NAME=owner-desktop GRUNTAS_TEST_SETUP_WAIT_SECS=2 gruntas setup --no-plugins --format human >"$WORK/a-setup-2.txt" 2>&1 \
+as_a "$A_BEFORE" GRUNTAS_DEVICE_NAME=owner-desktop GRUNTAS_TEST_SETUP_WAIT_SECS=2 gruntas setup --no-plugins --format human >"$WORK/a-setup-2.txt" 2>&1 \
   || { cat "$WORK/a-setup-2.txt"; echo "A's setup did not finish" >&2; exit 1; }
-as_a gruntas server install --format human >"$WORK/a-server.txt" 2>&1 || true
+as_a "$A_BEFORE" gruntas server install --format human >"$WORK/a-server.txt" 2>&1 || true
 for _ in $(seq 150); do
   as_a gruntas server status --json 2>/dev/null | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin)["data"]["running"] else 1)' && break
   sleep 0.2
 done
-# The cut assertion 5 makes on B's server, tried on A's: a firewall rule on
-# a user service's own cgroup is one this kernel takes.
-a_pid=$(sudo -u "$A_USER" env XDG_RUNTIME_DIR="/run/user/$A_UID" systemctl --user show -p MainPID --value gruntas-host.service)
-a_cgroup=$(sed -n 's/^0:://p' "/proc/$a_pid/cgroup")
-sudo iptables -I OUTPUT -p tcp --dport "$PORT" -m cgroup --path "$a_cgroup" -j REJECT --reject-with tcp-reset
-sudo iptables -D OUTPUT -p tcp --dport "$PORT" -m cgroup --path "$a_cgroup" -j REJECT --reject-with tcp-reset
-as_person_a "gruntas machines rename owner-desktop studio" >"$WORK/a-rename.txt" 2>&1
-as_person_a "gruntas machines rename studio laptop" >>"$WORK/a-rename.txt" 2>&1
+as_person_a "$A_BEFORE gruntas machines rename owner-desktop studio" >"$WORK/a-rename.txt" 2>&1
+as_person_a "$A_BEFORE gruntas machines rename studio laptop" >>"$WORK/a-rename.txt" 2>&1
 say "A: joined as laptop, formerly studio"
 
 # ---------------------------------------------------------------------------
@@ -367,7 +380,7 @@ while :; do
   read -r id cmd <"$AG/in" || continue
   [ "\$id" = quit ] && exit 0
   CLAUDECODE=1 $SANDBOX bash -c "\$(printf %s "\$cmd" | base64 -d)" >"$AG/out.\$id" 2>&1
-  echo \$? >"$AG/code.\$id"
+  echo \$? >"$AG/code.\$id.tmp" && mv "$AG/code.\$id.tmp" "$AG/code.\$id"
 done
 EOF
 as_a TERM=dumb script -qefc "$OPT/libexec/claude" /dev/null >"$WORK/harness.log" 2>&1 &
@@ -378,11 +391,20 @@ for _ in $(seq 100); do [ -f "$AG/ready" ] && break; sleep 0.1; done
 # agent_a <command line>: the agent on A runs it; prints its output, returns
 # its exit code. Each call's id is the clock's, not a counter: a call in a
 # command substitution runs in a subshell, which would not count.
+# Bounded: a dead harness, or a command running past 120 s, is exit 124.
 agent_a() {
-  local id
+  local id line
   id=$(date +%s%N)
-  printf '%s %s\n' "$id" "$(printf %s "$1" | base64 -w0)" >"$AG/in"
-  until [ -f "$AG/code.$id" ]; do sleep 0.1; done
+  line="$id $(printf %s "$1" | base64 -w0)"
+  if [ ! -d "/proc/$HARNESS_PID" ] || ! timeout 10 bash -c 'printf "%s\n" "$1" >"$2"' _ "$line" "$AG/in"; then
+    echo "journey: the agent's harness is gone" >&2
+    return 124
+  fi
+  local until=$(($(date +%s) + 120))
+  until [ -f "$AG/code.$id" ]; do
+    [ "$(date +%s)" -lt "$until" ] || { echo "journey: the agent's command ran past 120 s: $1" >&2; return 124; }
+    sleep 0.1
+  done
   cat "$AG/out.$id"
   return "$(cat "$AG/code.$id")"
 }
@@ -436,20 +458,20 @@ JOIN_CODE=$?
 set -e
 say "machines add exited $JOIN_CODE after $(since "$JOIN_START")s"
 sed 's/^/    | /' "$WORK/way-a.txt"
-BOARD_FROM=$(date +%s)
+JOIN_TOOK=$(since "$JOIN_START")
 
-# 1. B is on A's board within 90 s.
+# 1. B is on A's board within 90 s of the join's start, the join included.
 entry=""
-while [ "$(since "$BOARD_FROM")" -lt 90 ]; do
+while [ "$(since "$JOIN_START")" -lt 90 ]; do
   entry=$(b_on_board) && [ "$(field "$entry" online)" = True ] && break
   entry=""
   sleep 2
 done
 if [ -n "$entry" ]; then
-  check board A02 pass "B is on A's board within 90 s" "online after $(since "$BOARD_FROM") s"
+  check board A02 pass "B is on A's board within 90 s" "online $(since "$JOIN_START") s after the join began (the join took $JOIN_TOOK s)"
 else
   last=$(agent_a "gruntas machines --json" 2>/dev/null | python3 -c 'import json,sys; print(", ".join("%s (%s)" % (m.get("handle") or m.get("name"), "online" if m.get("online") else "offline") for m in json.load(sys.stdin).get("machines", [])))' 2>/dev/null || true)
-  check board A02 fail "B is on A's board within 90 s" "not online after 90 s (machines add exit $JOIN_CODE); A's board lists: ${last:-nothing}"
+  check board A02 fail "B is on A's board within 90 s" "not online 90 s after the join began (machines add exit $JOIN_CODE after $JOIN_TOOK s); A's board lists: ${last:-nothing}"
 fi
 
 # 2. B serves, announced, on the new version, within 30 s more.
@@ -526,16 +548,27 @@ by_hand() {
 }
 by_hand
 
-# 5. The announcer cut off: doctor fails on it, and gruntas_doctor
-# {fix:true} has B announced again within 30 s. The cut is a firewall rule
-# on the server's own cgroup, so the CLI still reaches the registry.
+# 5. The announcer killed: B's server process stopped (SIGSTOP). It holds
+# its socket and its record says it answers, but it announces nothing, and
+# it records no refusal (a network cut would, and doctor --fix rightly
+# leaves those alone: no restart changes them). Nothing but a restart cures
+# it, so B coming back is the fix's doing. Doctor must fail on it; then a
+# control: B stays off A's board for 30 s more with no fix; then
+# gruntas_doctor {fix:true}, and B must be back, seen after the call, within
+# 30 s. The stop is lifted afterwards whatever happened.
+# B's lastSeen on A's board, as epoch seconds, or nothing.
+last_seen() { python3 -c '
+import datetime, json, sys
+v = json.loads(sys.argv[1]).get("lastSeen")
+print(int(datetime.datetime.fromisoformat(v.rstrip("Z").split(".")[0] + "+00:00").timestamp()) if v else "")' "$1" 2>/dev/null || true; }
+b_offline() { local e; e=$(b_on_board || true); [ -z "$e" ] || [ "$(field "$e" online)" != True ]; }
 pid=$(b_systemctl show -p MainPID --value gruntas-host.service 2>/dev/null || echo 0)
-if [ "${pid:-0}" != 0 ] && [ -r "/proc/$pid/cgroup" ]; then
-  CUT_PATH=$(sed -n 's/^0:://p' "/proc/$pid/cgroup")
-  sudo iptables -I OUTPUT -p tcp --dport "$PORT" -m cgroup --path "$CUT_PATH" -j REJECT --reject-with tcp-reset
+if [ "${pid:-0}" != 0 ]; then
+  STOPPED_PID=$pid
+  sudo kill -STOP "$pid"
   from=$(date +%s)
   failed=""
-  while [ "$(since "$from")" -lt 60 ]; do
+  while [ "$(since "$from")" -lt 75 ]; do
     set +e
     said=$(agent_b doctor --json 2>&1)
     rc=$?
@@ -543,14 +576,20 @@ if [ "${pid:-0}" != 0 ] && [ -r "/proc/$pid/cgroup" ]; then
     if [ $rc != 0 ] && grep -q -e not_announced -e 'Not visible' <<<"$said"; then failed=1; break; fi
     sleep 3
   done
-  printf '%s\n' "$said" >"$WORK/b-doctor-cut.json"
+  printf '%s\n' "$said" >"$WORK/b-doctor-killed.json"
   if [ -n "$failed" ]; then
-    check doctor_fails A03 pass "doctor fails while the announcer is cut off" "after $(since "$from") s"
+    check doctor_fails A03 pass "doctor fails with the announcer killed" "after $(since "$from") s"
   else
-    check doctor_fails A03 fail "doctor fails while the announcer is cut off" "60 s in, doctor exit $rc and no not_announced: $(printf %s "$said" | tr '\n' ' ' | cut -c1-200)"
+    check doctor_fails A03 fail "doctor fails with the announcer killed" "75 s in, doctor exit $rc and no not_announced: $(printf %s "$said" | tr '\n' ' ' | cut -c1-200)"
   fi
-  sudo iptables -D OUTPUT -p tcp --dport "$PORT" -m cgroup --path "$CUT_PATH" -j REJECT --reject-with tcp-reset
-  CUT_PATH=""
+  # The control: no fix, and B stays off A's board for 30 s.
+  healed=""
+  control=$(date +%s)
+  while [ "$(since "$control")" -lt 30 ]; do
+    b_offline || { healed=1; break; }
+    sleep 5
+  done
+  b_offline || healed=1
   called=$(date +%s)
   reply=$(printf '%s\n' \
     '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"journey","version":"1"}}}' \
@@ -562,22 +601,28 @@ if [ "${pid:-0}" != 0 ] && [ -r "/proc/$pid/cgroup" ]; then
 try: r=json.loads(sys.stdin.read()); print("yes" if "result" in r and not r["result"].get("isError") else "no")
 except Exception: print("no")')
   back=""
+  seen=""
   while [ "$(since "$called")" -lt 30 ]; do
     entry=$(b_on_board || true)
     if [ -n "$entry" ] && [ "$(field "$entry" online)" = True ]; then
-      # Announced since the call: A's board saw B after it.
-      back=1
-      break
+      seen=$(last_seen "$entry")
+      if [ -n "$seen" ] && [ "$seen" -ge "$called" ]; then back=1; break; fi
     fi
     sleep 2
   done
-  if [ "$tool_ok" = yes ] && [ -n "$back" ]; then
-    check doctor_fix A05 pass "gruntas_doctor {fix:true} has B announced within 30 s" "after $(since "$called") s"
+  took=$(since "$called")
+  sudo kill -CONT "$pid" 2>/dev/null || true
+  STOPPED_PID=""
+  if [ -n "$healed" ]; then
+    check doctor_fix A05 fail "gruntas_doctor {fix:true} has B announced within 30 s" "harness: the control failed, B came back on A's board with no fix, so a pass would prove nothing"
+  elif [ "$tool_ok" = yes ] && [ -n "$back" ]; then
+    check doctor_fix A05 pass "gruntas_doctor {fix:true} has B announced within 30 s" "offline 30 s with no fix; seen $((seen - called)) s after the call, back after $took s"
   else
-    check doctor_fix A05 fail "gruntas_doctor {fix:true} has B announced within 30 s" "tool: $(printf %s "$reply" | cut -c1-160); B back on A's board: ${back:-no}"
+    check doctor_fix A05 fail "gruntas_doctor {fix:true} has B announced within 30 s" "tool: $(printf %s "$reply" | cut -c1-160); B seen since the call: ${back:-no} (lastSeen ${seen:-none}, called $called)"
   fi
+  by_hand
 else
-  check doctor_fails A03 fail "doctor fails while the announcer is cut off" "B's server is not running under systemd (MainPID ${pid:-none}), so there is no announcer to cut"
+  check doctor_fails A03 fail "doctor fails with the announcer killed" "B's server is not running under systemd (MainPID ${pid:-none}), so there is no announcer to kill"
   check doctor_fix A05 fail "gruntas_doctor {fix:true} has B announced within 30 s" "B's server is not running under systemd"
 fi
 
@@ -590,8 +635,8 @@ if b_systemctl cat gruntas-host.service >/dev/null 2>&1; then
   agent_b "" >"$WORK/b-bare.txt" 2>&1 || true
   back=""
   while [ "$(since "$from")" -lt 15 ]; do
-    if b_systemctl is-active --quiet gruntas-host.service ||
-      grep -q '"running": *true' <<<"$(agent_b server status --json 2>/dev/null)"; then
+    # systemd's word only: a gruntas command here could restart it itself.
+    if b_systemctl is-active --quiet gruntas-host.service; then
       back=1
       break
     fi
@@ -613,23 +658,37 @@ sudo -u "$A_USER" -H ssh -T -o BatchMode=yes "$B_USER@localhost" 'sleep 300' </d
 HELD=$!
 sleep 2
 before=$(b_systemctl show -p MainPID --value gruntas-host.service 2>/dev/null || echo 0)
-for s in $(loginctl list-sessions --no-legend 2>/dev/null | awk -v u="$B_USER" '$3 == u {print $1}'); do
-  sudo loginctl terminate-session "$s" || true
+ended=0
+for s in $(loginctl show-user "$B_USER" -p Sessions --value 2>/dev/null); do
+  sudo loginctl terminate-session "$s" && ended=$((ended + 1))
 done
 kill "$HELD" 2>/dev/null || true
 sleep 3
+left=$(loginctl show-user "$B_USER" -p Sessions --value 2>/dev/null || true)
 after=$(b_systemctl show -p MainPID --value gruntas-host.service 2>/dev/null || echo 0)
-if [ "${before:-0}" != 0 ] && [ "$before" = "$after" ] && b_systemctl is-active --quiet gruntas-host.service; then
-  check logout A02 pass "the server survives a logout" "pid $after still serving"
+if [ "$ended" = 0 ] || [ -n "$left" ]; then
+  check logout A02 fail "the server survives a logout" "no logout happened: $ended session(s) ended, still open: ${left:-none}"
+elif [ "${before:-0}" != 0 ] && [ "$before" = "$after" ] && b_systemctl is-active --quiet gruntas-host.service; then
+  check logout A02 pass "the server survives a logout" "$ended session(s) ended; pid $after still serving"
 else
   check logout A02 fail "the server survives a logout" "server pid before the logout ${before:-none}, after ${after:-none}"
 fi
 
-# 8. The journey log: 0 pastes, widest line ≤72.
-cat "$SRV"/log/journey-*.log >"$WORK/journey.log" 2>/dev/null || true
+# 8. The journey log: 0 pastes, widest line ≤72. Each user's log is 0600,
+# so read as root; both must be there, and B's must hold its setup's
+# service-manager commands, or the seam never reached B and 0 says nothing.
+logs_ok=""
+if sudo test -s "$SRV/log/journey-a.log" && sudo test -s "$SRV/log/journey-b.log" &&
+  sudo grep -q -P '^command\t' "$SRV/log/journey-b.log"; then
+  logs_ok=1
+fi
+# shellcheck disable=SC2024 # read as root, written as this script's user
+sudo cat "$SRV/log/journey-a.log" "$SRV/log/journey-b.log" >"$WORK/journey.log" 2>/dev/null || true
 pastes=$(grep -c -P '^(code|link)\t' "$WORK/journey.log" || true)
 widest=$(cat "$WORK/journey.log" "$WORK/way-a.txt" | python3 -c 'import sys; print(max((len(l.rstrip("\n")) for l in sys.stdin), default=0))')
-if [ "$pastes" = 0 ] && [ "$widest" -le 72 ]; then
+if [ -z "$logs_ok" ]; then
+  check journey A02 fail "the journey log has 0 pastes and a widest line ≤72" "no journey log to read: A's and B's must both be there, B's with its setup's commands"
+elif [ "$pastes" = 0 ] && [ "$widest" -le 72 ]; then
   check journey A02 pass "the journey log has 0 pastes and a widest line ≤72" "$widest columns"
 else
   check journey A02 fail "the journey log has 0 pastes and a widest line ≤72" "$pastes paste(s); widest line $widest columns"
@@ -647,7 +706,7 @@ fi
 agent_a "gruntas machines --json" >"$WORK/a-machines.json" 2>&1 || true
 sudo cp -r "$SRV/log" "$WORK/journey-logs" 2>/dev/null || true
 sudo chown -R "$(id -u)" "$WORK" 2>/dev/null || true
-printf 'quit x\n' >"$AG/in" || true
+timeout 5 bash -c 'printf "quit x\n" >"$1"' _ "$AG/in" || true
 
 failed=$(awk -F'\t' '$3 == "fail"' "$RESULTS" | wc -l)
 {
