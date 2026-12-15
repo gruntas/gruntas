@@ -118,9 +118,10 @@ pub struct Quiet {
     pub turns: usize,
     /// Clients connected that are not background ones.
     pub clients: usize,
-    /// Of `clients`, those that have only asked how the daemon is (`gruntas
-    /// server status`, `doctor`): they hold the restart as any client does,
-    /// but are no work done for the fresh restart (`Quiet::worked`).
+    /// Of `clients`, those that have only asked how the daemon is or set
+    /// how it runs (`gruntas server status`, `doctor`, `server start`):
+    /// they hold the restart as any client does, but are no work done for
+    /// the fresh restart (`Quiet::worked`).
     pub lookers: usize,
     /// Backends busy with work of their own between turns (`Host::background`).
     pub busy_backends: usize,
@@ -222,6 +223,12 @@ enum Fresh {
 }
 
 impl Tracker {
+    /// Work done since the daemon started, seen between sweeps (a client
+    /// that asked for more than how it is): the fresh restart is off.
+    pub fn worked(&mut self) {
+        self.worked = true;
+    }
+
     /// What upgrade-idle counts, seen at a sweep that does not decide (an
     /// on-demand daemon's): the quiet starts again, and work is remembered.
     pub fn reset(&mut self, quiet: Quiet) {

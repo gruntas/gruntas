@@ -473,9 +473,10 @@ struct Client {
     /// closed its side after asking is answered before it is let go.
     pending: Rc<std::cell::Cell<u32>>,
     settled: Rc<Notify>,
-    /// It asked for more than how the daemon is (`status`): a turn, a
-    /// session, a list, a stop. One that only looked is no work done for
-    /// the fresh restart (`upgrade::Quiet::lookers`).
+    /// It asked for more than how the daemon is (`status`) or how it runs
+    /// (`stay`, `stop`, a handover, a reload): a turn, a session, a list.
+    /// One that only looked is no work done for the fresh restart
+    /// (`upgrade::Quiet::lookers`).
     used: bool,
 }
 
@@ -1073,12 +1074,22 @@ async fn connection(stream: UnixStream, state: Shared) {
 }
 
 /// Client `id` marked as using the daemon when `frame` asks for more than
-/// how it is (`Client::used`).
+/// how it is or how it runs (`Client::used`), and, one not a background one, remembered
+/// as work for the fresh restart (`upgrade::Tracker::worked`) even should
+/// it be gone before the next sweep.
 fn note_use(state: &Shared, id: u64, frame: &ClientFrame) {
-    if !matches!(frame, ClientFrame::Status { .. } | ClientFrame::McpStatus { .. })
-        && let Some(c) = state.borrow_mut().clients.get_mut(&id)
-    {
+    // How it is, and how it runs: setting a machine up (`server start`,
+    // `install`, `stop`, `gruntas connect`'s reload) is no work.
+    if matches!(frame, ClientFrame::Status { .. } | ClientFrame::McpStatus { .. } | ClientFrame::Stay { .. } | ClientFrame::Stop { .. } | ClientFrame::Handover { .. } | ClientFrame::Reload { .. }) {
+        return;
+    }
+    let mut s = state.borrow_mut();
+    if let Some(c) = s.clients.get_mut(&id) {
         c.used = true;
+        // However briefly it stays: work done since the daemon started.
+        if !c.background {
+            s.upgrade.worked();
+        }
     }
 }
 

@@ -399,8 +399,14 @@ pub fn watch(dir: &Path, started: &str, start: bool, seams: &Seams, env: &dyn Fn
         children.retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_)) | Err(_)));
         let s = state::read(dir)?;
         let Some(t) = s.trial.filter(|t| w.is(t)) else { return Ok(format!("the trial of {} is no longer this watcher's", trial.version)) };
-        if t.deliberate_exit.is_some() && seen.is_none_or(|pid| !alive(pid)) {
-            return end_deliberately(dir, w);
+        // On its way out on purpose: never confirmed or rolled back from
+        // here, as a restart may already have swapped another release in
+        // (a machine's first version, replaced inside its trial).
+        if t.deliberate_exit.is_some() {
+            if seen.is_none_or(|pid| !alive(pid)) {
+                return end_deliberately(dir, w);
+            }
+            continue;
         }
         // The daemon said which it is since: that one is the one watched.
         if let (Some(d), Some(pid)) = (t.daemon, seen)

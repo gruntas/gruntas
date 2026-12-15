@@ -217,8 +217,8 @@ says how to drive any command. **Error JSON's `fix` values changed:** read
   of waiting for the night.** Once your other machines can see it, and
   before it has done any work, it restarts onto a release it staged, at
   any hour. The version it joined on is kept, so a new version that fails
-  its first start rolls back to it. Your other machines keep seeing a
-  machine through any auto-upgrade restart, this one included.
+  its first start rolls back to it. While a machine restarts onto a new
+  release, your other machines no longer see it as not running.
 - **The server's service restarts it after any exit you didn't ask for**,
   a clean one included (systemd's `Restart=always`, launchd's `KeepAlive`).
   `gruntas server stop` now also tells the service manager, so your stop

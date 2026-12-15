@@ -1624,7 +1624,7 @@ fn r_aup_8_a_fresh_daemon_takes_a_staged_release_unless_it_has_done_work() {
     let clock = manual_clock("2099-02-01T14:00:00Z");
     let opts = upgrading(&home, clock.clone(), None);
     announced_here(&opts);
-    let bin = opts.exe.parent().unwrap().to_path_buf();
+    let (bin, opts_home) = (opts.exe.parent().unwrap().to_path_buf(), opts.clone());
     let d = home.serve_to_end("test", None, None, Hooks { upgrade: Some(opts), ..Hooks::default() });
     let turn_rt = rt();
     let status = turn_rt.block_on(async {
@@ -1646,6 +1646,8 @@ fn r_aup_8_a_fresh_daemon_takes_a_staged_release_unless_it_has_done_work() {
     });
     assert_eq!(status, TurnStatus::Completed, "the turn ran to its end");
     drop(turn_rt);
+    // Announced just now, so only the work holds it.
+    announced_here(&opts_home);
     tick_fresh(&clock, &d, 10);
     assert!(!d.is_finished(), "a daemon that has done work waits for the window");
     rt().block_on(async { home.client().await.stop(true).await.unwrap() });
