@@ -1724,7 +1724,7 @@ fn doctor(env: &dyn Fn(&str) -> String, args: &Value) -> Outcome {
     {
         let _ = writeln!(f, "{} gruntas_doctor fix={fix} (session {})", jiff::Timestamp::now(), session.as_deref().unwrap_or("none"));
     }
-    let beside = std::env::current_exe().ok().map(|e| e.with_file_name("gruntas")).filter(|p| p.is_file());
+    let beside = gruntas_harness::daemon::own_exe().ok().map(|e| e.with_file_name("gruntas")).filter(|p| p.is_file());
     let bin = beside
         .or_else(|| env("PATH").split(':').filter(|d| !d.is_empty()).map(|d| Path::new(d).join("gruntas")).find(|p| p.is_file()))
         .ok_or_else(|| fail("no_gruntas", "the gruntas command is neither beside gruntas-mcp nor on the PATH: install gruntas, then call this again"))?;
