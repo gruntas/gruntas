@@ -257,16 +257,32 @@ fn a_confirmation_naming_another_machine_aborts() {
     assert_eq!(listed(&p).len(), before);
 }
 
-/// R-ONB-13: a request under a name that reads like a listed device's is
+/// R-ONB-13: a request under a name a notifier could read as an option is
 /// shown nowhere and opens nothing. (The registry refuses invisible and
 /// control characters itself; `pairing_code::fits` holds them off too.)
+/// A name that reads like a listed device's is no refusal since
+/// Onboarding A's D4: it is shown, and the new machine is signed on with
+/// a suffix.
 #[test]
 fn a_request_that_cannot_be_shown_opens_nothing() {
     let p = person();
     let host = p.introductions(0);
-    Client::new(&p.url, &Machine::new("b").key).request_pairing("Desktop", "Linux").unwrap();
+    Client::new(&p.url, &Machine::new("b").key).request_pairing("-desk", "Linux").unwrap();
     host.deliver(&p.requests(0));
     let failed = stage(&host, OfferStage::Failed);
     assert!(failed.code.is_empty() && failed.name.is_empty() && failed.note.contains("nothing was opened"), "{failed:?}");
     assert!(Client::new(&p.url, &Machine::new("b").key).find_open_pairing().is_err(), "no pairing opened");
+}
+
+/// Onboarding A's D4: a request under a name that reads like a listed
+/// device's is shown and opens a pairing; the new machine is signed on
+/// with a suffix (`first_run`'s `r_onb2_7_a_name_clash_gets_a_suffix…`).
+#[test]
+fn a_request_under_a_listed_name_is_shown() {
+    let p = person();
+    let host = p.introductions(0);
+    Client::new(&p.url, &Machine::new("b").key).request_pairing("Desktop", "Linux").unwrap();
+    host.deliver(&p.requests(0));
+    let shown = stage(&host, OfferStage::Waiting);
+    assert_eq!(shown.name, "Desktop", "{shown:?}");
 }

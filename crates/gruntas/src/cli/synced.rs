@@ -274,8 +274,8 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
         .map(|(h, online)| {
             let (origin, url) = here.as_ref().filter(|_| !h.this_machine)?;
             Some(match &h.announced {
-                None => "no announcement yet: run gruntas server install there".to_string(),
-                Some(_) if !online => "offline: start the server there: gruntas server install".to_string(),
+                None => "not running: run gruntas there".to_string(),
+                Some(_) if !online => "not running: run gruntas there".to_string(),
                 Some(a) => gruntas_harness::sync::hosts::fix(&a.announcement, origin, url).unwrap_or_else(|| "ready".into()),
             })
         })
@@ -448,9 +448,9 @@ fn own_reason(this_machine: bool, online: bool, a: Option<&gruntas_harness::sync
     if this_machine {
         return None;
     }
-    let Some(a) = a else { return Some("no announcement yet: run gruntas server install there".into()) };
+    let Some(a) = a else { return Some("not running: run gruntas there".into()) };
     if !online {
-        return Some("offline: start the server there: gruntas server install".into());
+        return Some("not running: run gruntas there".into());
     }
     if a.announcement.asleep {
         return Some("asleep".into());

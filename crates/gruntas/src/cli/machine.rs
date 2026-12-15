@@ -16,7 +16,16 @@ pub(super) fn name(ctx: &Ctx) -> String {
     #[cfg(not(feature = "harness"))]
     let given = String::new();
     let chosen = if given.is_empty() { ctx.env("GRUNTAS_DEVICE_NAME") } else { given };
-    let name = if chosen.trim().is_empty() { proposed(&host_name(), &os_user(ctx), mac_model().as_deref()) } else { chosen };
+    let name = if chosen.trim().is_empty() {
+        let host = host_name();
+        // The model only matters to a generic name: `sysctl` runs for none
+        // other.
+        let model = if generic(&bare(&host)) { mac_model() } else { None };
+        let user = [ctx.env("USER"), ctx.env("LOGNAME")].into_iter().find(|u| !u.trim().is_empty()).unwrap_or_default();
+        proposed(&host, &user, model.as_deref())
+    } else {
+        chosen
+    };
     printable(&name)
 }
 
@@ -30,21 +39,16 @@ const GENERIC_NAMES: [&str; 4] = ["localhost", "ubuntu", "debian", "raspberrypi"
 const GENERIC_USERS: [&str; 5] = ["root", "ubuntu", "runner", "admin", "user"];
 
 /// The name a joining machine proposes (D4), from its host name, its OS
-/// user and, on macOS, its model id (`hw.model`; `Some("")` when it can't
+/// user (`$USER`, else `$LOGNAME`; none is `gruntas`) and, on macOS, its model id (`hw.model`; `Some("")` when it can't
 /// be read, none elsewhere). `.local` and `.localdomain` come off and it is
 /// lowercased; a generic host name becomes `<user>-<form>`, the form from
 /// the model id (`mbp`, `mba`, `imac`, `mini`, else `mac`) or `linux` off
 /// macOS, and a generic or empty user is `gruntas`. The raw host name is
 /// never what it shows. Pure: the clash suffix is the signer's.
 pub(super) fn proposed(host: &str, user: &str, mac_model: Option<&str>) -> String {
-    let lower = host.trim().to_lowercase();
-    let bare = match lower.rsplit_once('.') {
-        Some((head, "local" | "localdomain")) => head,
-        _ => &lower,
-    };
-    let generic = bare.is_empty() || GENERIC_NAMES.contains(&bare) || GENERIC_PREFIXES.iter().any(|p| bare.starts_with(p));
-    if !generic {
-        return bare.to_string();
+    let bare = bare(host);
+    if !generic(&bare) {
+        return bare;
     }
     // As a handle: ASCII letters and digits, the rest `-` (the lean build
     // has no `machine_names::handle`).
@@ -62,23 +66,18 @@ pub(super) fn proposed(host: &str, user: &str, mac_model: Option<&str>) -> Strin
     format!("{user}-{form}")
 }
 
-/// The OS user this runs as: `$USER`, else the password database's.
-fn os_user(ctx: &Ctx) -> String {
-    let user = ctx.env("USER");
-    if !user.trim().is_empty() {
-        return user;
+/// `host` lowercased, `.local` or `.localdomain` off.
+fn bare(host: &str) -> String {
+    let lower = host.trim().to_lowercase();
+    match lower.rsplit_once('.') {
+        Some((head, "local" | "localdomain")) => head.to_string(),
+        _ => lower,
     }
-    #[cfg(unix)]
-    {
-        // SAFETY: getpwuid returns a pointer into static storage or null;
-        // its name is a NUL-terminated string while nothing else calls it.
-        let pw = unsafe { libc::getpwuid(libc::getuid()) };
-        if !pw.is_null() {
-            let name = unsafe { std::ffi::CStr::from_ptr((*pw).pw_name) };
-            return name.to_string_lossy().into_owned();
-        }
-    }
-    String::new()
+}
+
+/// Whether a bare host name is on D4's closed generic list.
+fn generic(bare: &str) -> bool {
+    bare.is_empty() || GENERIC_NAMES.contains(&bare) || GENERIC_PREFIXES.iter().any(|p| bare.starts_with(p))
 }
 
 /// This Mac's model id (`MacBookPro18,1`): `Some("")` on a Mac that won't
