@@ -109,7 +109,7 @@ fn seen_by_server(registry: &Registry, own: Vec<Report>, accounts: &[gruntas_har
             let Some(a) = accounts.iter().find(|a| a.name == r.instance && a.home == home) else { return r.clone() };
             if a.ready != r.readiness.is_ready() && a.state != "unknown" {
                 // Claude Code keeps its login in the Keychain on a Mac.
-                let closed = a.ready && keychain && r.kind.starts_with("claude");
+                let closed = a.ready && keychain && r.kind.starts_with("claude") && r.readiness == readiness::Readiness::NotSignedIn;
                 notes.push((closed, match a.ready {
                     true if closed => "this shell can't read the Keychain · the server can".into(),
                     true => format!("this shell doesn't see {} as ready · the server does", r.instance),
@@ -119,9 +119,13 @@ fn seen_by_server(registry: &Registry, own: Vec<Report>, accounts: &[gruntas_har
             readiness::read_elsewhere(r, inst, &a.state, credentials)
         })
         .collect();
+    // Where the server could not tell, or has not read one yet, this shell's
+    // reading stands for it.
+    let untold = |r: &Report| accounts.iter().find(|a| a.name == r.instance).is_none_or(|a| a.state == "unknown");
+    let ready = accounts.iter().any(|a| a.ready) || own.iter().any(|r| r.readiness.is_ready() && untold(r));
     // One line: the Keychain's, before any other difference.
     notes.sort_by_key(|(closed, _)| !closed);
-    Seen { reports, ready: accounts.iter().any(|a| a.ready), by: "server", note: notes.into_iter().next().map(|(_, n)| n) }
+    Seen { reports, ready, by: "server", note: notes.into_iter().next().map(|(_, n)| n) }
 }
 
 /// The person just changed an account: what the server last read of them no
@@ -313,6 +317,9 @@ mod tests {
         // Not over ssh, or not Claude Code's: only what each sees.
         let s = seen(both(), &[server("claude", "ready")], false);
         assert_eq!(s.note.as_deref(), Some("this shell doesn't see claude as ready · the server does"));
+        // Over ssh, with no `claude` on this shell's PATH: not the Keychain.
+        let s = seen(vec![own("claude", Readiness::NotInstalled)], &[server("claude", "ready")], true);
+        assert_eq!(s.note.as_deref(), Some("this shell doesn't see claude as ready · the server does"));
         let s = seen(vec![own("claude", ready())], &[server("claude", "not_signed_in")], true);
         assert_eq!((s.ready, s.note.as_deref()), (false, Some("this shell sees claude as ready · the server doesn't")));
         assert!(s.reports[0].fix.as_deref().is_some_and(|f| f.contains("gruntas connect")), "{:?}", s.reports[0]);
@@ -326,5 +333,7 @@ mod tests {
             let s = seen(vec![own("claude", ready())], &[a], true);
             assert_eq!((&s.reports[0], s.note), (&own("claude", ready()), None));
         }
+        // A check that failed there is no "no account here".
+        assert!(seen(vec![own("claude", ready())], &[server("claude", "unknown")], true).ready);
     }
 }

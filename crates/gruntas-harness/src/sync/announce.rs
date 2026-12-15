@@ -714,8 +714,9 @@ struct Ticks {
     said: HashSet<String>,
     /// When the list was last read fresh.
     fresh_at: Option<Instant>,
-    /// When the last read of the instances began.
-    accounts_at: Option<(Instant, i64)>,
+    /// When the last read of the instances began, and the person's last
+    /// change to them it knew of (`accountsChangedMs`).
+    accounts_at: Option<(i64, Option<i64>)>,
     instances: Vec<AnnouncedInstance>,
     /// The instances that may be shared now (`sharing::shareable`), read
     /// with them: a mark on one that has since become a subscription
@@ -1418,22 +1419,24 @@ fn note_state(t: &mut Ticks, what: &str, f: impl FnOnce(&mut crate::daemon::stat
 /// with the registry down, the commands still ask the server.
 fn read_accounts(c: &Config, o: &Options, t: &mut Ticks) {
     let changed = t.state.as_deref().and_then(crate::daemon::state::read).and_then(|s| s.accounts_changed_ms);
-    let changed = t.accounts_at.is_some_and(|(_, began)| changed.is_some_and(|at| at >= began));
-    if !changed && !t.instances.is_empty() && t.accounts_at.is_some_and(|(at, _)| at.elapsed() < FRESH_EVERY) {
+    let began = jiff::Timestamp::now().as_millisecond();
+    let again = t.accounts_at.is_some_and(|(_, knew)| knew != changed);
+    // By the wall clock, as `accounts_seen` is: a read before a sleep is old.
+    let fresh = t.accounts_at.is_some_and(|(at, _)| (0..FRESH_EVERY.as_millis() as i64).contains(&(began - at)));
+    if !again && fresh && !t.instances.is_empty() {
         return;
     }
-    if changed {
+    if again {
         // A "signed in" believed for a minute may be of the login that changed.
         t.instances.iter().for_each(|i| crate::readiness::forget(&i.name));
     }
-    let began = jiff::Timestamp::now().as_millisecond();
-    t.accounts_at = Some((Instant::now(), began));
+    t.accounts_at = Some((began, changed));
     let (registry, reports) = (o.instances)();
     t.instances = instances(&registry, &reports, (o.catalog)().as_deref());
     if let Some(home) = &t.state {
         let of = |name: &str| registry.instances.get(name)?.backend.as_ref()?.home.as_ref().map(|h| h.display().to_string());
         let accounts = t.instances.iter().map(|i| crate::daemon::state::Account { name: i.name.clone(), ready: i.ready, state: i.state.clone(), home: of(&i.name) }).collect();
-        crate::daemon::state::note(home, |s| s.accounts_read(accounts, began));
+        crate::daemon::state::note(home, |s| s.accounts_read(accounts, began, changed));
     }
     if let Some(home) = c.gruntas_home.as_deref() {
         with_usage(&mut t.instances, &crate::usage::Usage::in_home(home).read(), jiff::Timestamp::now().as_millisecond());

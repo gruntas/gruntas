@@ -3821,8 +3821,8 @@ fn a14_a_login_only_the_server_can_read_is_ready() {
     let started = with_daemon(&b, &api, &["server", "start"]).stdin(std::process::Stdio::null()).output().unwrap();
     assert!(started.status.success(), "{}", said(&started));
     let until = Instant::now() + Duration::from_secs(30);
-    while !b.server_state().is_some_and(|s| s.answering && !s.accounts.is_empty()) {
-        assert!(Instant::now() < until, "the server wrote no accounts: {:?}", b.server_state());
+    while !b.server_state().is_some_and(|s| s.answering && s.accounts.iter().any(|a| a.name == "claude" && a.ready)) {
+        assert!(Instant::now() < until, "the server did not see it ready: {:?}", b.server_state());
         std::thread::sleep(Duration::from_millis(250));
     }
     let seen = b.server_state().unwrap().accounts;

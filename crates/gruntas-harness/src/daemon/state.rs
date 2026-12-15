@@ -101,8 +101,8 @@ pub struct ServerState {
     pub accounts: Vec<Account>,
     /// When it read them, in milliseconds since the Unix epoch.
     pub accounts_read_ms: Option<i64>,
-    /// When the person last changed an account with gruntas: a read begun
-    /// before it is not kept. Written only once there is one.
+    /// When the person last changed an account with gruntas: a read that
+    /// did not know of it is not kept. Written only once there is one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accounts_changed_ms: Option<i64>,
     /// Why the last announcement failed; cleared by the next that works.
@@ -217,9 +217,11 @@ impl ServerState {
         }
     }
 
-    /// The daemon read its accounts, from `began_ms` on.
-    pub fn accounts_read(&mut self, accounts: Vec<Account>, began_ms: i64) {
-        if self.accounts_changed_ms.is_some_and(|at| at >= began_ms) {
+    /// The daemon read its accounts, from `began_ms` on, knowing of the
+    /// person's change `changed_ms`: not kept when there was another since.
+    /// Told apart by value, not order, as the clock may step.
+    pub fn accounts_read(&mut self, accounts: Vec<Account>, began_ms: i64, changed_ms: Option<i64>) {
+        if self.accounts_changed_ms != changed_ms {
             return;
         }
         self.accounts = accounts;
@@ -359,7 +361,7 @@ mod tests {
         s.started(4242, "2026.12.27", true, 1_000);
         s.refused("unauthorized", "the registry refused this key", 2_000);
         s.accounts_changed(2_400);
-        s.accounts_read(vec![Account { name: "claude".into(), ready: true, state: "ready".into(), home: Some("/u/.claude".into()) }], 2_500);
+        s.accounts_read(vec![Account { name: "claude".into(), ready: true, state: "ready".into(), home: Some("/u/.claude".into()) }], 2_500, Some(2_400));
         s.off = Some(Off::Declined);
         s.restarts = vec![3_000];
         s.manager_stopped = true;
@@ -449,7 +451,7 @@ mod tests {
         let mut s = ServerState::default();
         s.started(7, "v", true, 1_000);
         assert_eq!(s.accounts_seen(7, 1_000), None, "none read yet");
-        s.accounts_read(claude(), 2_000);
+        s.accounts_read(claude(), 2_000, None);
         assert_eq!(s.accounts_seen(7, 2_000), Some(&claude()[..]));
         assert_eq!(s.accounts_seen(8, 2_000), None, "another daemon's");
         assert_eq!(s.accounts_seen(7, 2_000 + ACCOUNTS_FRESH_MS), None, "it stopped reading");
@@ -458,13 +460,13 @@ mod tests {
         assert!(s.accounts_seen(7, 2_000).is_some());
         s.started(9, "v", true, 3_000);
         assert_eq!((s.accounts.len(), s.accounts_read_ms), (0, None));
-        s.accounts_read(claude(), 4_000);
+        s.accounts_read(claude(), 4_000, None);
         // The person changed one: gone, and a read under way then is not kept.
         s.accounts_changed(5_000);
         assert_eq!(s.accounts_seen(9, 5_000), None);
-        s.accounts_read(claude(), 4_900);
+        s.accounts_read(claude(), 4_900, None);
         assert_eq!(s.accounts_seen(9, 5_100), None);
-        s.accounts_read(claude(), 5_100);
+        s.accounts_read(claude(), 5_100, Some(5_000));
         assert!(s.accounts_seen(9, 5_100).is_some());
     }
 
