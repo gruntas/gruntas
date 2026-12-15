@@ -2,11 +2,14 @@ $ gruntas status --detail
 12 sessions · 2 machines
 
 Needs you 2
-  ? 2m    storefront  asks: run the migration? · "fix the flaky c…  arch
-  ? 5m    gruntas     permission: Bash(cargo test) · "implement t…  mac
+  ? 2m    storefront  asks: run the migration?                      arch
+                      "fix the flaky checkout test"
+  ? 5m    gruntas     permission: Bash(cargo test)                  mac
+                      "implement the placement list"
 
 Failed 1
-  ✗ 1h    docs        failed: build broke · "rewrite the install …  arch
+  ✗ 1h    docs        failed: build broke                           arch
+                      "rewrite the install page"
 
 Ready 1
   ✓ 14m   api         "bump rails to 8.1" · turn ended              arch

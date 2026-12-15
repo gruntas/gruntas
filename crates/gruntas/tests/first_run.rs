@@ -1571,8 +1571,9 @@ fn teammate_join_line() {
         "→ Local workspace: ask {} for the code their gruntas is showing, then: gruntas workspace join",
         named(&key.email)
     );
+    // Wrapped within the line: read as words.
+    assert!(flat(&said(&screen)).contains(flat(&line).as_str()), "{}", said(&screen));
     let line = line.as_str();
-    assert!(said(&screen).contains(line), "{}", said(&screen));
 
     // A code is never an argument.
     let refused = run(&mate, MATE, &["workspace", "join", "K7Q2-M9XD"])

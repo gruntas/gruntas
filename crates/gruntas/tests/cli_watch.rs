@@ -22,7 +22,8 @@ fn r_cli_9_watch_redraws_the_screen_and_reads_no_keys() {
     let status = t.wait(Duration::from_secs(20)).expect("ends after its frames");
     assert!(status.success(), "{:?}", t.text());
     let text = t.text();
-    assert!(text.matches("\x1b[H\x1b[2J").count() >= 2, "redrawn: {text:?}");
+    // Two reads, each drawn at least once: a second read happened.
+    assert!(text.matches("\x1b[H\x1b[2J").count() >= 3, "redrawn: {text:?}");
     assert!(text.contains("sessions · 1 machine") || text.contains("session · 1 machine"), "{text:?}");
     let _ = std::fs::remove_dir_all(&home);
 }

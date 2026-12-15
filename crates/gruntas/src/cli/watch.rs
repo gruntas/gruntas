@@ -29,8 +29,10 @@ pub(crate) fn footer(age: Duration, colour: bool) -> String {
 /// first kept, the rest cut to fit with `+ N more`), what failed last
 /// read, and the footer, each line ended.
 pub(crate) fn frame(lines: &[String], failed: Option<&str>, age: Duration, rows: usize, colour: bool) -> String {
-    let below: Vec<String> = failed.map(|f| format!("! {}", gruntas_client::board::sanitise(f, 70))).into_iter().collect();
-    let room = rows.saturating_sub(2 + below.len()).max(1);
+    let below: Vec<String> = failed.map(|f| crate::output::ui::wrap(&gruntas_client::board::sanitise(f, 400), 72, "! ", "  ")).unwrap_or_default();
+    // Lines, a blank, the footer, and the row the cursor ends on: never a
+    // scroll, so line 1 stays.
+    let room = rows.saturating_sub(3 + below.len()).max(1);
     let mut shown: Vec<String> = lines.to_vec();
     if shown.len() > room {
         shown.truncate(room.saturating_sub(1));
@@ -91,6 +93,20 @@ mod tests {
         assert_eq!(REFUSAL.lines().count(), 1);
     }
 
+    /// A failed read keeps the last screen, says why under it, and a read
+    /// that works again takes it away.
+    #[test]
+    fn r_cli_9_a_failed_read_keeps_the_screen() {
+        let mut out = Vec::new();
+        let mut reads = vec![Ok(vec!["4 sessions".to_string()]), Err("the board can't be read now".to_string()), Ok(vec!["3 sessions".to_string()])].into_iter();
+        run(&mut out, || reads.next().unwrap(), || 40, false, Some(3)).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let frames: Vec<&str> = text.split("\x1b[H\x1b[2J").filter(|f| !f.is_empty()).collect();
+        assert!(frames.iter().any(|f| f.contains("4 sessions") && f.contains("can't be read") && f.contains("Updated 2s ago")), "the last screen kept, its age growing: {frames:?}");
+        let last = frames.last().unwrap();
+        assert!(last.contains("3 sessions") && !last.contains("can't be read"), "{last:?}");
+    }
+
     /// R-CLI-9: frames of the screen and the dim footer, and no key read
     /// between them; the last ends its line.
     #[test]
@@ -117,7 +133,7 @@ mod tests {
         let lines: Vec<String> = (0..30).map(|i| format!("line {i}")).collect();
         let f = frame(&lines, Some("the board can't be read now"), Duration::from_secs(7), 10, false);
         let rows: Vec<&str> = f.trim_start_matches("\x1b[H\x1b[2J").split("\r\n").collect();
-        assert!(rows.len() <= 11, "{rows:?}");
+        assert!(f.matches("\r\n").count() < 10, "no scroll: {rows:?}");
         assert_eq!(rows[0], "line 0", "the header stays");
         assert!(rows.iter().any(|r| r.starts_with("  + ") && r.ends_with("gruntas status --detail")), "{rows:?}");
         assert_eq!(rows.iter().filter(|r| r.contains("can't be read")).count(), 1);

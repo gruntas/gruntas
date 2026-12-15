@@ -461,7 +461,7 @@ pub(crate) fn screen_lines(view: &gruntas_client::board::View, machines: usize, 
         lines.push(crate::output::paint(colour, crate::output::DIM, "Only this machine. See your others: gruntas login"));
     }
     let left_out = view.groups.iter().any(|g| matches!(g.group, gruntas_client::board::Group::NeedsYou | gruntas_client::board::Group::Ready | gruntas_client::board::Group::Failed) && g.count > super::board::STATUS_ROWS)
-        || view.groups.iter().any(|g| g.group == gruntas_client::board::Group::Running && g.count > 0);
+        || view.groups.iter().any(|g| matches!(g.group, gruntas_client::board::Group::Running | gruntas_client::board::Group::Quiet) && g.count > 0);
     // One next action: being unseen says its own fix, above.
     if not_visible.is_none() && !detail && left_out {
         lines.push(String::new());

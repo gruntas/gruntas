@@ -284,7 +284,7 @@ pub fn wrap(text: &str, width: usize, first: &str, hang: &str) -> Vec<String> {
     let mut fresh = true;
     for word in text.split(' ').filter(|w| !w.is_empty()) {
         let last = lines.last_mut().expect("one line at least");
-        if !fresh && last.chars().count() + 1 + word.chars().count() > width {
+        if !fresh && visible(last) + 1 + visible(word) > width {
             lines.push(format!("{hang}{word}"));
         } else {
             if !fresh {
@@ -295,6 +295,21 @@ pub fn wrap(text: &str, width: usize, first: &str, hang: &str) -> Vec<String> {
         fresh = false;
     }
     lines
+}
+
+/// How many columns `s` takes on screen: its characters, less colour codes.
+pub fn visible(s: &str) -> usize {
+    let mut n = 0;
+    let mut esc = false;
+    for c in s.chars() {
+        match (esc, c) {
+            (false, '\x1b') => esc = true,
+            (true, 'm') => esc = false,
+            (true, _) => {}
+            (false, _) => n += 1,
+        }
+    }
+    n
 }
 
 /// A screen, for a person.

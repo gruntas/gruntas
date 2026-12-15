@@ -158,27 +158,32 @@ pub(super) fn end_screen(ctx: &Ctx) -> Vec<String> {
     let groups = super::help::group_lines(&super::catalog::catalog(super::VERSION), colour);
     let lead = unseen.map(|why| super::health::not_visible_lead(&gruntas_client::board::sanitise(&why, 200))).unwrap_or_default();
     let complete = board.as_ref().is_some_and(|b| b.3.is_none());
-    [lead.clone(), if lead.is_empty() { vec![] } else { vec![String::new()] }, bare_lines(&name, signed_in, &warnings, board.as_ref().map(|(_, v, m, _)| (v, *m)), complete, &groups, colour)].concat()
+    bare_lines(&lead, &name, signed_in, &warnings, board.as_ref().map(|(_, v, m, _)| (v, *m)), complete, &groups, colour)
 }
 
-/// Bare `gruntas` from what was read (D8): pure, so its three states are
-/// goldens.
 /// The most lines bare `gruntas` shows (R-ONB-16): the top rows give way
 /// first, then the groups, never what the person must know.
 const BARE_LINES: usize = 15;
 
+/// Bare `gruntas` from what was read (D8): pure, so its three states are
+/// goldens.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn bare_lines(name: &str, signed_in: bool, warnings: &[String], board: Option<(&gruntas_client::board::View, usize)>, complete: bool, groups: &[String], colour: bool) -> Vec<String> {
+pub(crate) fn bare_lines(lead: &[String], name: &str, signed_in: bool, warnings: &[String], board: Option<(&gruntas_client::board::View, usize)>, complete: bool, groups: &[String], colour: bool) -> Vec<String> {
     use crate::output::ui::{facts, wrap, Glyph};
     let who = if signed_in { "signed in" } else { "this machine only" };
-    let mut head = vec![facts(colour, &[clip(name, 40), who.to_string()]), String::new()];
-    // A line that brings its own next action keeps it; the rest are `!`,
-    // wrapped within the line.
+    // D15's lead first, counted in the cap like the rest.
+    let mut head: Vec<String> = lead.to_vec();
+    if !head.is_empty() {
+        head.push(String::new());
+    }
+    head.extend([facts(colour, &[clip(name, 40), who.to_string()]), String::new()]);
+    // A line that brings its own next action keeps its arrow; the rest are
+    // `!`; either wrapped within the line.
     let warn = |s: &String| -> Vec<String> {
-        if s.starts_with('→') {
-            return vec![s.clone()];
+        match s.strip_prefix("→ ") {
+            Some(rest) => wrap(&gruntas_client::board::sanitise(rest, 400), 72, "→ ", "  "),
+            None => wrap(&gruntas_client::board::sanitise(s, 400), 72, &format!("  {} ", Glyph::Warn.paint(colour)), "    "),
         }
-        wrap(&gruntas_client::board::sanitise(s, 400), 72, &format!("  {} ", Glyph::Warn.paint(colour)), "    ")
     };
     // Native Windows has no board to read (`board` is unix's).
     #[cfg(unix)]
@@ -195,13 +200,15 @@ pub(crate) fn bare_lines(name: &str, signed_in: bool, warnings: &[String], board
         foot.push(crate::output::paint(colour, crate::output::DIM, "Only this machine. See your others: gruntas login"));
     }
     foot.push(crate::output::paint(colour, crate::output::DIM, &format!("gruntas help <command> {} gruntas help --all", crate::output::ui::dot(false))));
-    // Over the cap, the top rows give way, then the groups.
+    // Over the cap, the top rows give way, then the groups (and a blank).
     if head.len() + foot.len() > BARE_LINES {
         foot.retain(|l| !groups.contains(l));
+        foot.dedup();
     }
     let room = BARE_LINES.saturating_sub(head.len() + foot.len() + 1);
     #[cfg(unix)]
-    let top = board.map(|(view, _)| super::board::top_rows(view, room.saturating_sub(1).min(2), colour)).unwrap_or_default();
+    // Rows only where one fits with its `+ N more`; none, no pointer alone.
+    let top = board.filter(|_| room >= 2).map(|(view, _)| super::board::top_rows(view, room.saturating_sub(1).min(2), colour)).unwrap_or_default();
     #[cfg(not(unix))]
     let top: Vec<String> = {
         let _ = (board, room);
@@ -235,7 +242,9 @@ fn board(ctx: &Ctx) -> Option<(String, gruntas_client::board::View, usize, Optio
     // This machine's own trouble first: the store's can wait for `gruntas status`.
     let mut said: Vec<&String> = b.attention.iter().collect();
     said.sort_by_key(|a| !a.starts_with(gruntas_harness::board::NOT_SERVING));
-    let first = said.first().map(|a| gruntas_client::board::sanitise(a, 200));
+    // A machine whose board does not open here is unread too.
+    let unread = b.unopened.iter().map(|(_, name, _)| format!("{}'s sessions can't be read here", gruntas_client::board::sanitise(name, 40))).next();
+    let first = said.first().map(|a| gruntas_client::board::sanitise(a, 200)).or(unread);
     Some((b.this_name, b.view, b.machines.len().max(1), first))
 }
 

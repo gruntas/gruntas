@@ -63,8 +63,8 @@ fn said_of(r: &Row, detail: bool) -> String {
         ("", _) => title,
         (reason, "") => sanitise(reason, 60),
         (reason, _) if matches!(r.group, Group::NeedsYou | Group::Failed) && !detail => sanitise(reason, 60),
-        // What needs the person first, then what it is about.
-        (reason, _) if matches!(r.group, Group::NeedsYou | Group::Failed) => format!("{} · {title}", sanitise(reason, 40)),
+        // What needs the person on the row; what it is about under it.
+        (reason, _) if matches!(r.group, Group::NeedsYou | Group::Failed) => sanitise(reason, 60),
         (reason, _) => format!("{title} · {}", sanitise(reason, 40)),
     }
 }
@@ -72,12 +72,7 @@ fn said_of(r: &Row, detail: bool) -> String {
 /// How a machine is named in a row: its name, and when its presence
 /// lapsed, how long ago it was last heard from (W1 D7).
 fn machine_of(r: &Row) -> String {
-    let name = sanitise(&r.machine_name, 24);
-    match (r.lapsed, r.last_known_seconds) {
-        (false, _) => name,
-        (true, Some(s)) => format!("{name} (last known {} ago)", age(Some(s))),
-        (true, None) => format!("{name} (last known)"),
-    }
+    sanitise(&r.machine_name, 24)
 }
 
 /// The machine column's width for `rows`: the longest name shown, up to 24.
@@ -95,9 +90,10 @@ pub(crate) fn status_row(r: &Row, machine: usize, detail: bool, colour: bool) ->
     let room = 72usize.saturating_sub(width(&strip(&head)));
     let said = if r.discovered { format!("\"{}\"", sanitise(&r.title, 40)) } else { said_of(r, detail) };
     // A lapsed machine says so on the row even with no machine column.
-    let said = match (machine, r.lapsed, r.last_known_seconds) {
-        (0, true, Some(secs)) => format!("last known {} ago · {said}", age(Some(secs))),
-        (0, true, None) => format!("last known · {said}"),
+    // A lapsed machine's row says when it was last heard from (W1 D7).
+    let said = match (r.lapsed, r.last_known_seconds) {
+        (true, Some(secs)) => format!("last known {} ago · {said}", age(Some(secs))),
+        (true, None) => format!("last known · {said}"),
         _ => said,
     };
     let mut line = if machine > 0 {
@@ -108,6 +104,10 @@ pub(crate) fn status_row(r: &Row, machine: usize, detail: bool, colour: bool) ->
     };
     line = line.trim_end().to_string();
     let mut lines = vec![line];
+    let indent = " ".repeat(width(&strip(&head)));
+    if detail && !r.discovered && matches!(r.group, Group::NeedsYou | Group::Failed) && !r.title.trim().is_empty() && !r.reason.trim().is_empty() {
+        lines.push(format!("{indent}\"{}\"", sanitise(&r.title, 72usize.saturating_sub(indent.len() + 2))));
+    }
     if r.discovered {
         lines.push(format!("{}{}", " ".repeat(width(&strip(&head))), sanitise(&r.reason, usize::MAX)));
     }
@@ -322,8 +322,9 @@ mod tests {
         }
         let plain = status_groups(&v, false, false).join("\n");
         assert!(plain.contains("last known 3h ago"), "{plain}");
-        let detail = status_groups(&v, true, false).join("\n");
-        assert!(detail.contains("primevise-mac (last known 3h ago)"), "{detail}");
+        let detail = status_groups(&v, true, false);
+        assert!(detail.iter().any(|l| l.contains("last known 3h ago") && l.trim_end().ends_with("primevise-mac")), "{detail:?}");
+        fits(&detail);
         let two = view(vec![Session { machine_name: "primevise-arch".into(), ..s("a", "app", "one", 60) }, Session { machine_name: "primevise-mac".into(), ..s("b", "app", "two", 60) }]);
         let detail = status_groups(&two, true, false).join("\n");
         assert!(detail.contains("primevise-arch") && detail.contains("primevise-mac"), "{detail}");
@@ -345,7 +346,8 @@ mod tests {
         let v = view(two_machines());
         let groups = super::super::help::group_lines(&super::super::catalog::catalog("dev"), false);
         let warnings = vec!["the gruntas daemon is not running here, so this machine's agents can't be read, start it: gruntas server start".to_string(), "Your recovery kit is not saved".to_string()];
-        let lines = super::super::first_run::bare_lines("primevise-arch", false, &warnings, Some((&v, 2)), false, &groups, false);
+        let lead = vec!["Not visible to your other machines yet".to_string(), "Why: the registry refused this machine's key".to_string(), "Run this to fix it:".to_string(), "  gruntas doctor --fix".to_string()];
+        let lines = super::super::first_run::bare_lines(&lead, "primevise-arch", false, &warnings, Some((&v, 2)), false, &groups, false);
         assert!(lines.len() <= 15, "{} lines:\n{}", lines.len(), lines.join("\n"));
         assert!(lines.iter().any(|l| l.contains("recovery kit")) && lines.iter().any(|l| l.contains("gruntas login")), "{lines:?}");
         assert!(!lines.iter().any(|l| l.contains("Nothing needs you")));
@@ -391,7 +393,7 @@ mod tests {
         golden("list-status", &status(false));
         golden("list-status-detail", &[vec!["$ gruntas status --detail".to_string()], super::super::agents::screen_lines(&v, 2, None, &[], true, None, true, false)].concat());
         let groups = super::super::help::group_lines(&super::super::catalog::catalog("dev"), false);
-        let bare = |view: Option<(&View, usize)>| [vec!["$ gruntas".to_string()], super::super::first_run::bare_lines("primevise-arch", true, &[], view, true, &groups, false)].concat();
+        let bare = |view: Option<(&View, usize)>| [vec!["$ gruntas".to_string()], super::super::first_run::bare_lines(&[], "primevise-arch", true, &[], view, true, &groups, false)].concat();
         golden("help-bare-needs-you", &bare(Some((&v, 3))));
         let calm = view(vec![s("w1", "storefront", "add stripe webhooks", 60)]);
         golden("help-bare-nothing-needs-you", &bare(Some((&calm, 3))));
