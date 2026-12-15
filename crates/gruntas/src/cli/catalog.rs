@@ -1973,7 +1973,7 @@ pub const OLDER: &[(&str, &str)] = &[
 pub fn examples(path: &str) -> &'static [&'static str] {
     match path {
         "run" => &["gruntas run claude", "gruntas run claude --account claude:work", "gruntas run codex --unattended \"fix the flaky test\""],
-        "status" => &["gruntas status", "gruntas status --all", "gruntas status --watch"],
+        "status" => &["gruntas status", "gruntas status --detail", "gruntas status --watch"],
         "sessions" => &["gruntas sessions", "gruntas sessions show <id>", "gruntas sessions --json"],
         "projects" => &["gruntas projects", "gruntas project gruntas"],
         "machines" => &["gruntas machines", "gruntas machines add user@host", "gruntas machines remove studio"],
