@@ -2,7 +2,8 @@
 //! questions it may ask, notes on using it well, its errors and its exit
 //! codes. The catalog carries them (`apply`), so `gruntas help <command>
 //! --json` and `gruntas <command> --agents` say the same thing; the twelve
-//! commands of the default help have them all.
+//! commands of the default help have them all. `network_unreachable` is
+//! retryable when the call stalled, which a brief cannot know ahead.
 
 use super::catalog::{Catalog, Command};
 use crate::output::problem::Question;
@@ -35,9 +36,6 @@ pub fn exit_meaning(code: i32) -> &'static str {
     }
 }
 
-/// The questions, notes and errors of `path` (`machines add`), where it has
-/// them: the twelve default commands' are required (R-CLI-6), the rest's
-/// are as written.
 /// A command's questions, notes, errors as `(code, retryable)`, and the
 /// exit codes it says itself where they are its own (setup's).
 type Extra = (Vec<Question>, &'static [&'static str], &'static [(&'static str, bool)], &'static [(i32, &'static str)]);
@@ -50,7 +48,7 @@ fn extra(path: &str) -> Option<Extra> {
         "run" => (
             vec![],
             &[
-                "Runs on the default account unless --account names another.",
+                "Runs on the default account unless --account names another. pi runs on the account it used last.",
                 "--unattended TASK starts a background session on the task and returns at once.",
                 "Words after the harness go to it: ask for this brief as gruntas run --agents, before the harness.",
             ],
@@ -70,9 +68,10 @@ fn extra(path: &str) -> Option<Extra> {
         "sessions" => (
             vec![],
             &["Lists this machine's sessions, and once sync is set up, your other machines' synced ones.", "gruntas sessions show <id> reads one session back, turn by turn."],
-            &[("no_session", false), ("store_unavailable", false)],
+            &[("bad_flag", false), ("unknown_project", false), ("store_unavailable", false)],
             &[],
         ),
+        "sessions show" => (vec![], &["Takes a full id, an id prefix of 8 or more, or a foreign session id."], &[("no_session", false), ("ambiguous_session", false)], &[]),
         "projects" => (vec![], &["One row per project across your machines. gruntas project <name> opens one."], &[("unexpected_argument", false), ("no_daemon_dir", false)], &[]),
         "machines" | "machines list" => (
             vec![],
@@ -81,7 +80,7 @@ fn extra(path: &str) -> Option<Extra> {
             &[],
         ),
         "machines add" => (
-            vec![Question::yes_no("approve", "Approve this machine?").person_only()],
+            vec![],
             &[
                 "With a host it installs over ssh, from a person's terminal or an attended agent session.",
                 "With no host it shows a code for the new machine, and needs a person at a terminal.",
@@ -102,14 +101,14 @@ fn extra(path: &str) -> Option<Extra> {
                 "--check exits 0 when this machine serves, 4 when it serves with something in the way, 6 when it does not.",
                 "gruntas doctor --fix repairs a server that stopped or runs an older gruntas.",
             ],
-            &[("server_limited", false), ("server_down", false), ("service_failed", false)],
+            &[("server_limited", false), ("server_down", false)],
             &[],
         ),
         "setup" => (
             vec![],
             &[
                 "Run it once per machine. Off a terminal it prints a link for the person to approve, and waits up to 90 seconds for it, except on an agent's first run, which returns at once.",
-                "gruntas setup status says where setup stands, without changing anything.",
+                "gruntas setup status says where setup stands, changing nothing: it exits 0 when the plugins and server are current, else 1.",
             ],
             &[("bad_pairing_code", false), ("bad_flag", false)],
             &[(0, "ready"), (3, "waiting on a person"), (1, "failed")],
@@ -131,7 +130,7 @@ fn extra(path: &str) -> Option<Extra> {
                 "A subscription login runs the vendor's own login, which needs a person.",
                 "An API key is piped in with --key-stdin, never given as an argument.",
             ],
-            &[("bad_argument", false), ("bad_answer", false), ("removed_provider", false), ("bad_flag", false)],
+            &[("bad_argument", false), ("unexpected_argument", false), ("never_shared", false), ("instance_exists", false), ("removed_provider", false), ("bad_flag", false)],
             &[],
         ),
         "push" => (
@@ -141,7 +140,7 @@ fn extra(path: &str) -> Option<Extra> {
                 "--private needs a key. With none, an upload is anonymous and lasts 24 hours.",
                 "--revises <head> adds a revision to an artifact's chain. gruntas history gives the head.",
             ],
-            &[("private_needs_key", false), ("network_unreachable", false), ("storage_unreachable", false), ("bad_flag", false)],
+            &[("private_needs_key", false), ("network_unreachable", false), ("storage_unreachable", true), ("bad_flag", false)],
             &[],
         ),
         "doctor" => (

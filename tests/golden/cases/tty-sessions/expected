@@ -85,7 +85,7 @@ exit: 0
 
 $ @tty gruntas sessions
 tty:
-\e[31m✗\e[0m Nothing was selected and nothing was changed
+\e[31m✗\e[0m The terminal could not be read: The input device is not a TTY
 exit: 1
 
 $ @tty gruntas sessions show <uuid_1>

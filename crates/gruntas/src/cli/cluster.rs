@@ -350,14 +350,15 @@ fn accounts(ctx: &mut Ctx, registry: &Registry, sharing: &Sharing, machine: &str
     let candidates: Vec<&Resolved> = registry.instances.values().filter(|i| sharing::shareable(i).is_ok()).collect();
     match candidates.as_slice() {
         [] => Err(fail("no_shareable_account", format!("{machine} has only a subscription login, which is never shared — add an API key: gruntas connect"))),
+        // With --yes, or nobody at the terminal, nothing follows to confirm
+        // the account: it is named, even when it is the only one.
+        _ if !super::chain::attended(ctx) || ctx.f.yes => Err(fail("missing_argument", "name the account teammates' tasks use: --account <name>, an API-key or gateway account (repeatable)")),
         [one] => Ok(BTreeSet::from([one.name.clone()])),
-        _ if !super::chain::attended(ctx) => Err(fail("missing_argument", "name the account teammates' tasks use: --account <name>, an API-key or gateway account (repeatable)")),
         many => {
-            let options: Vec<(String, String)> = many.iter().enumerate().map(|(i, inst)| ((i + 1).to_string(), format!("{} ({})", inst.name, what(inst)))).collect();
-            let shown: Vec<(&str, &str)> = options.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-            let picked = super::chain::ask_key(ctx, "Which account do teammates' tasks use?", &shown);
-            let i: usize = picked.parse().ok().filter(|i| (1..=many.len()).contains(i)).ok_or_else(|| fail("selection_cancelled", "not answered, so nothing was shared"))?;
-            Ok(BTreeSet::from([many[i - 1].name.clone()]))
+            let choices: Vec<String> = many.iter().map(|inst| format!("{}  {}", inst.name, what(inst))).collect();
+            let q = crate::output::problem::Question::select("account", "Which account do teammates' tasks use?", choices).flag("--account");
+            let i = super::input::select(ctx, &q, None)?;
+            Ok(BTreeSet::from([many[i].name.clone()]))
         }
     }
 }
@@ -407,9 +408,9 @@ pub(super) fn join(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if super::chain::attended(ctx) && !ctx.f.yes {
         let offered: Vec<view::Account> = instances.iter().filter_map(|n| registry.instances.get(n)).map(|i| view::Account { name: i.name.clone(), what: what(i) }).collect();
         let never: Vec<view::Account> = registry.instances.values().filter(|i| sharing::shareable(i).is_err()).map(|i| view::Account { name: i.name.clone(), what: sharing::login_word(i.kind).into() }).collect();
-        let question = format!("{}Share it? [y/N]", view::join_prompt(&machine, &label, &offered, &never, slots, agent_slots));
-        if !matches!(super::chain::ask_key(ctx, &question, &[]).as_str(), "y" | "yes") {
-            return Err(fail("selection_cancelled", format!("{machine} stays as it was")));
+        let question = format!("{}Share it?", view::join_prompt(&machine, &label, &offered, &never, slots, agent_slots));
+        if !super::input::person_yes(ctx, "share", &question)? {
+            return Err(crate::output::errors::cancelled());
         }
     }
     for n in &instances {

@@ -54,7 +54,7 @@ jiff = { version = "0.2", default-features = false, features = ["std", "tz-syste
 jaq-core = "3"
 jaq-std = "3"
 jaq-json = "2"
-# The two pickers (workspace, session) a person at a terminal may be asked.
+# The three inputs (CLI language D3), at a terminal.
 inquire = { version = "0.9", default-features = false, features = ["crossterm"] }
 # The crossterm inquire links, named: the inputs drain what was typed ahead
 # from its queue (cli/input.rs), and the terminal's size is read with it.

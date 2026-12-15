@@ -335,7 +335,7 @@ stdout:
     },
     {
       "error": "storage_unreachable",
-      "retryable": false,
+      "retryable": true,
       "exit": 6
     },
     {
@@ -644,7 +644,22 @@ stdout:
           "usage": "Show full thinking parts instead of one line each"
         }
       ],
-      "hidden": false
+      "hidden": false,
+      "notes": [
+        "Takes a full id, an id prefix of 8 or more, or a foreign session id."
+      ],
+      "errors": [
+        {
+          "error": "no_session",
+          "retryable": false,
+          "exit": 2
+        },
+        {
+          "error": "ambiguous_session",
+          "retryable": false,
+          "exit": 1
+        }
+      ]
     },
     {
       "name": "import",
@@ -735,9 +750,14 @@ stdout:
   ],
   "errors": [
     {
-      "error": "no_session",
+      "error": "bad_flag",
       "retryable": false,
-      "exit": 2
+      "exit": 1
+    },
+    {
+      "error": "unknown_project",
+      "retryable": false,
+      "exit": 1
     },
     {
       "error": "store_unavailable",

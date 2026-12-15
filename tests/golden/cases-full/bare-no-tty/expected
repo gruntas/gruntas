@@ -175,7 +175,7 @@ stdout:
         },
         {
           "error": "storage_unreachable",
-          "retryable": false,
+          "retryable": true,
           "exit": 6
         },
         {
@@ -883,7 +883,7 @@ stdout:
       "hidden": true,
       "notes": [
         "Run it once per machine. Off a terminal it prints a link for the person to approve, and waits up to 90 seconds for it, except on an agent's first run, which returns at once.",
-        "gruntas setup status says where setup stands, without changing anything."
+        "gruntas setup status says where setup stands, changing nothing: it exits 0 when the plugins and server are current, else 1."
       ],
       "errors": [
         {
@@ -896,6 +896,20 @@ stdout:
           "retryable": false,
           "exit": 1
         }
+      ],
+      "exits": [
+        [
+          0,
+          "ready"
+        ],
+        [
+          3,
+          "waiting on a person"
+        ],
+        [
+          1,
+          "failed"
+        ]
       ]
     },
     {
@@ -974,7 +988,22 @@ stdout:
               "usage": "Show full thinking parts instead of one line each"
             }
           ],
-          "hidden": false
+          "hidden": false,
+          "notes": [
+            "Takes a full id, an id prefix of 8 or more, or a foreign session id."
+          ],
+          "errors": [
+            {
+              "error": "no_session",
+              "retryable": false,
+              "exit": 2
+            },
+            {
+              "error": "ambiguous_session",
+              "retryable": false,
+              "exit": 1
+            }
+          ]
         },
         {
           "name": "import",
@@ -1212,9 +1241,14 @@ stdout:
       ],
       "errors": [
         {
-          "error": "no_session",
+          "error": "bad_flag",
           "retryable": false,
-          "exit": 2
+          "exit": 1
+        },
+        {
+          "error": "unknown_project",
+          "retryable": false,
+          "exit": 1
         },
         {
           "error": "store_unavailable",
@@ -1325,7 +1359,7 @@ stdout:
           "name": "method",
           "type": "string",
           "default": "",
-          "usage": "subscription (Claude or ChatGPT, signed in by Claude Code's or Codex's own login), device (the same with a code typed into any browser: ChatGPT) or api-key (a Claude Code or Codex account on the key). Required without a terminal when the vendor has more than one"
+          "usage": "How it signs in: subscription, device or api-key. subscription (Claude or ChatGPT, signed in by Claude Code's or Codex's own login), device (the same with a code typed into any browser: ChatGPT) or api-key (a Claude Code or Codex account on the key). Required without a terminal when the vendor has more than one"
         },
         {
           "name": "name",
@@ -1355,13 +1389,13 @@ stdout:
           "name": "key-stdin",
           "type": "bool",
           "default": "false",
-          "usage": "An API key: store the key piped to stdin in gruntas's provider credentials file (0600). Never a --key argument, which the shell's history would keep"
+          "usage": "Read the API key from stdin. It stores the key piped to stdin in gruntas's provider credentials file (0600). Never a --key argument, which the shell's history would keep"
         },
         {
           "name": "key-ref",
           "type": "string",
           "default": "",
-          "usage": "An API key: store a reference instead, '$VAR' (read from that variable) or '!command' (its output, e.g. '!pass show anthropic', run once per gruntas process). At a terminal, pasting at the prompt does either"
+          "usage": "Store a reference to the API key, not the key. It is '$VAR' (read from that variable) or '!command' (its output, e.g. '!pass show anthropic', run once per gruntas process). At a terminal, pasting at the prompt does either"
         },
         {
           "name": "base-url",
@@ -1373,13 +1407,13 @@ stdout:
           "name": "binary",
           "type": "string",
           "default": "",
-          "usage": "A subscription: the claude or codex binary to run; the one on PATH when absent"
+          "usage": "The claude or codex binary a subscription runs. The one on PATH when absent"
         },
         {
           "name": "config-dir",
           "type": "string",
           "default": "",
-          "usage": "A subscription: the CLAUDE_CONFIG_DIR or CODEX_HOME the account signs in and keeps its sessions in; a new one in ~/.gruntas/accounts/ for a named account"
+          "usage": "Where a subscription signs in: the CLAUDE_CONFIG_DIR or CODEX_HOME the account signs in and keeps its sessions in; a new one in ~/.gruntas/accounts/ for a named account"
         }
       ],
       "hidden": false,
@@ -1434,7 +1468,17 @@ stdout:
           "exit": 1
         },
         {
-          "error": "bad_answer",
+          "error": "unexpected_argument",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "never_shared",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "instance_exists",
           "retryable": false,
           "exit": 1
         },
@@ -1631,11 +1675,6 @@ stdout:
               "error": "server_down",
               "retryable": false,
               "exit": 6
-            },
-            {
-              "error": "service_failed",
-              "retryable": false,
-              "exit": 1
             }
           ]
         },
@@ -1756,11 +1795,6 @@ stdout:
           "error": "server_down",
           "retryable": false,
           "exit": 6
-        },
-        {
-          "error": "service_failed",
-          "retryable": false,
-          "exit": 1
         }
       ]
     },
@@ -1942,15 +1976,6 @@ stdout:
             }
           ],
           "hidden": false,
-          "questions": [
-            {
-              "id": "approve",
-              "kind": "boolean",
-              "message": "Approve this machine?",
-              "safe_to_default": false,
-              "answered_by": "person"
-            }
-          ],
           "notes": [
             "With a host it installs over ssh, from a person's terminal or an attended agent session.",
             "With no host it shows a code for the new machine, and needs a person at a terminal.",
@@ -2717,7 +2742,7 @@ stdout:
       ],
       "hidden": true,
       "notes": [
-        "Runs on the default account unless --account names another.",
+        "Runs on the default account unless --account names another. pi runs on the account it used last.",
         "--unattended TASK starts a background session on the task and returns at once.",
         "Words after the harness go to it: ask for this brief as gruntas run --agents, before the harness."
       ],
@@ -3267,7 +3292,7 @@ stdout:
         {
           "name": "list",
           "usage": "gruntas devices list",
-          "summary": "The devices on your device list, this one marked",
+          "summary": "The signed list of your machines and clients",
           "hidden": false
         },
         {
@@ -3988,7 +4013,7 @@ tty:
         },
         {
           "error": "storage_unreachable",
-          "retryable": false,
+          "retryable": true,
           "exit": 6
         },
         {
@@ -4696,7 +4721,7 @@ tty:
       "hidden": true,
       "notes": [
         "Run it once per machine. Off a terminal it prints a link for the person to approve, and waits up to 90 seconds for it, except on an agent's first run, which returns at once.",
-        "gruntas setup status says where setup stands, without changing anything."
+        "gruntas setup status says where setup stands, changing nothing: it exits 0 when the plugins and server are current, else 1."
       ],
       "errors": [
         {
@@ -4709,6 +4734,20 @@ tty:
           "retryable": false,
           "exit": 1
         }
+      ],
+      "exits": [
+        [
+          0,
+          "ready"
+        ],
+        [
+          3,
+          "waiting on a person"
+        ],
+        [
+          1,
+          "failed"
+        ]
       ]
     },
     {
@@ -4787,7 +4826,22 @@ tty:
               "usage": "Show full thinking parts instead of one line each"
             }
           ],
-          "hidden": false
+          "hidden": false,
+          "notes": [
+            "Takes a full id, an id prefix of 8 or more, or a foreign session id."
+          ],
+          "errors": [
+            {
+              "error": "no_session",
+              "retryable": false,
+              "exit": 2
+            },
+            {
+              "error": "ambiguous_session",
+              "retryable": false,
+              "exit": 1
+            }
+          ]
         },
         {
           "name": "import",
@@ -5025,9 +5079,14 @@ tty:
       ],
       "errors": [
         {
-          "error": "no_session",
+          "error": "bad_flag",
           "retryable": false,
-          "exit": 2
+          "exit": 1
+        },
+        {
+          "error": "unknown_project",
+          "retryable": false,
+          "exit": 1
         },
         {
           "error": "store_unavailable",
@@ -5138,7 +5197,7 @@ tty:
           "name": "method",
           "type": "string",
           "default": "",
-          "usage": "subscription (Claude or ChatGPT, signed in by Claude Code's or Codex's own login), device (the same with a code typed into any browser: ChatGPT) or api-key (a Claude Code or Codex account on the key). Required without a terminal when the vendor has more than one"
+          "usage": "How it signs in: subscription, device or api-key. subscription (Claude or ChatGPT, signed in by Claude Code's or Codex's own login), device (the same with a code typed into any browser: ChatGPT) or api-key (a Claude Code or Codex account on the key). Required without a terminal when the vendor has more than one"
         },
         {
           "name": "name",
@@ -5168,13 +5227,13 @@ tty:
           "name": "key-stdin",
           "type": "bool",
           "default": "false",
-          "usage": "An API key: store the key piped to stdin in gruntas's provider credentials file (0600). Never a --key argument, which the shell's history would keep"
+          "usage": "Read the API key from stdin. It stores the key piped to stdin in gruntas's provider credentials file (0600). Never a --key argument, which the shell's history would keep"
         },
         {
           "name": "key-ref",
           "type": "string",
           "default": "",
-          "usage": "An API key: store a reference instead, '$VAR' (read from that variable) or '!command' (its output, e.g. '!pass show anthropic', run once per gruntas process). At a terminal, pasting at the prompt does either"
+          "usage": "Store a reference to the API key, not the key. It is '$VAR' (read from that variable) or '!command' (its output, e.g. '!pass show anthropic', run once per gruntas process). At a terminal, pasting at the prompt does either"
         },
         {
           "name": "base-url",
@@ -5186,13 +5245,13 @@ tty:
           "name": "binary",
           "type": "string",
           "default": "",
-          "usage": "A subscription: the claude or codex binary to run; the one on PATH when absent"
+          "usage": "The claude or codex binary a subscription runs. The one on PATH when absent"
         },
         {
           "name": "config-dir",
           "type": "string",
           "default": "",
-          "usage": "A subscription: the CLAUDE_CONFIG_DIR or CODEX_HOME the account signs in and keeps its sessions in; a new one in ~/.gruntas/accounts/ for a named account"
+          "usage": "Where a subscription signs in: the CLAUDE_CONFIG_DIR or CODEX_HOME the account signs in and keeps its sessions in; a new one in ~/.gruntas/accounts/ for a named account"
         }
       ],
       "hidden": false,
@@ -5247,7 +5306,17 @@ tty:
           "exit": 1
         },
         {
-          "error": "bad_answer",
+          "error": "unexpected_argument",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "never_shared",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "instance_exists",
           "retryable": false,
           "exit": 1
         },
@@ -5444,11 +5513,6 @@ tty:
               "error": "server_down",
               "retryable": false,
               "exit": 6
-            },
-            {
-              "error": "service_failed",
-              "retryable": false,
-              "exit": 1
             }
           ]
         },
@@ -5569,11 +5633,6 @@ tty:
           "error": "server_down",
           "retryable": false,
           "exit": 6
-        },
-        {
-          "error": "service_failed",
-          "retryable": false,
-          "exit": 1
         }
       ]
     },
@@ -5755,15 +5814,6 @@ tty:
             }
           ],
           "hidden": false,
-          "questions": [
-            {
-              "id": "approve",
-              "kind": "boolean",
-              "message": "Approve this machine?",
-              "safe_to_default": false,
-              "answered_by": "person"
-            }
-          ],
           "notes": [
             "With a host it installs over ssh, from a person's terminal or an attended agent session.",
             "With no host it shows a code for the new machine, and needs a person at a terminal.",
@@ -6530,7 +6580,7 @@ tty:
       ],
       "hidden": true,
       "notes": [
-        "Runs on the default account unless --account names another.",
+        "Runs on the default account unless --account names another. pi runs on the account it used last.",
         "--unattended TASK starts a background session on the task and returns at once.",
         "Words after the harness go to it: ask for this brief as gruntas run --agents, before the harness."
       ],
@@ -7080,7 +7130,7 @@ tty:
         {
           "name": "list",
           "usage": "gruntas devices list",
-          "summary": "The devices on your device list, this one marked",
+          "summary": "The signed list of your machines and clients",
           "hidden": false
         },
         {

@@ -47,7 +47,7 @@ pub struct Command {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<super::briefs::ErrorDoc>,
     /// Exit codes the command says itself, where they are its own.
-    #[serde(skip)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub exits: Vec<(i32, &'static str)>,
 }
 
@@ -346,10 +346,9 @@ when piped) carries the same.
 
 Managing them:
 
-  gruntas machines add               a code for a machine that can't sign in;
-                                     valid 10 minutes and once, and this machine
-                                     asks you to confirm the new one by name
-                                     before anything is added
+  gruntas machines add               a code for a machine that can't sign in,
+                                     valid 10 minutes and once; the code typed
+                                     on the new machine is the yes
   gruntas machines remove NAME       take one off and rotate your key
   gruntas machines rename M NAME     show it by a name of yours, and say the
                                      handle it answers to; --clear M or
@@ -973,7 +972,7 @@ fn run_command() -> Command {
 fn devices_command() -> Command {
     Command {
         subcommands: vec![
-            cmd("list", "gruntas devices list", "The devices on your device list, this one marked"),
+            cmd("list", "gruntas devices list", "The signed list of your machines and clients"),
             cmd("add", "gruntas devices add", "Show a code that adds a new machine to your devices"),
             cmd("remove", "gruntas devices remove NAME", "Take a device off your list and rotate your key"),
         ],
@@ -1346,16 +1345,16 @@ fn connect_commands() -> Vec<Command> {
                 false,
             )],
             flags: vec![
-                flag("method", STRING, "subscription (Claude or ChatGPT, signed in by Claude Code's or Codex's own login), device (the same with a code typed into any browser: ChatGPT) or api-key (a Claude Code or Codex account on the key). Required without a terminal when the vendor has more than one"),
+                flag("method", STRING, "How it signs in: subscription, device or api-key. subscription (Claude or ChatGPT, signed in by Claude Code's or Codex's own login), device (the same with a code typed into any browser: ChatGPT) or api-key (a Claude Code or Codex account on the key). Required without a terminal when the vendor has more than one"),
                 flag("name", STRING, "Name a second account <provider>:<name>, claude:work, anthropic:work; the default-named one (claude, anthropic) when absent"),
                 flag("default", BOOL, "Make it the default model even when config.json names one already; the first connection is the default by itself"),
                 flag("shareable", BOOL, "Let teammates' tasks on a cluster this machine is in use it: API-key and gateway accounts only; a subscription is never shared"),
                 flag("api-key-env", STRING, "The environment variable holding the key: gruntas stores its name, never the key. Default: the conventional one, or <PROVIDER>_<NAME>_API_KEY for a named account"),
-                flag("key-stdin", BOOL, "An API key: store the key piped to stdin in gruntas's provider credentials file (0600). Never a --key argument, which the shell's history would keep"),
-                flag("key-ref", STRING, "An API key: store a reference instead, '$VAR' (read from that variable) or '!command' (its output, e.g. '!pass show anthropic', run once per gruntas process). At a terminal, pasting at the prompt does either"),
+                flag("key-stdin", BOOL, "Read the API key from stdin. It stores the key piped to stdin in gruntas's provider credentials file (0600). Never a --key argument, which the shell's history would keep"),
+                flag("key-ref", STRING, "Store a reference to the API key, not the key. It is '$VAR' (read from that variable) or '!command' (its output, e.g. '!pass show anthropic', run once per gruntas process). At a terminal, pasting at the prompt does either"),
                 flag("base-url", STRING, "Where the API is, for a gateway, a router or a local server: asked for openai-compatible"),
-                flag("binary", STRING, "A subscription: the claude or codex binary to run; the one on PATH when absent"),
-                flag("config-dir", STRING, "A subscription: the CLAUDE_CONFIG_DIR or CODEX_HOME the account signs in and keeps its sessions in; a new one in ~/.gruntas/accounts/ for a named account"),
+                flag("binary", STRING, "The claude or codex binary a subscription runs. The one on PATH when absent"),
+                flag("config-dir", STRING, "Where a subscription signs in: the CLAUDE_CONFIG_DIR or CODEX_HOME the account signs in and keeps its sessions in; a new one in ~/.gruntas/accounts/ for a named account"),
             ],
             ..cmd(
                 "connect",
@@ -1963,9 +1962,7 @@ pub const OLDER: &[(&str, &str)] = &[
     ("hosts", "machines"),
     ("host", "server"),
     ("auth", "login"),
-    ("enrol", "machines add"),
     ("machines accept", "server accept"),
-    ("machines always-on", "server install"),
     ("uploads", "artifacts"),
 ];
 

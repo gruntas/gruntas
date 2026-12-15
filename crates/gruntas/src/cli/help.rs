@@ -99,6 +99,10 @@ pub fn help(c: &Catalog, all: bool, colour: bool) -> String {
 /// remove`), else the new name. A subcommand the new name lacks keeps its
 /// own summary: it is not an older name.
 fn older(c: &Catalog, name: &str) -> Option<String> {
+    // `devices list` prints the signed list, browsers too: its own command.
+    if name == "devices list" {
+        return None;
+    }
     let (old, now) = catalog::OLDER.iter().find(|(old, _)| *old == name || name.starts_with(&format!("{old} ")))?;
     let rest = name[old.len()..].trim();
     if rest.is_empty() {
@@ -571,7 +575,8 @@ mod tests {
             assert_eq!(listed, built, "{}", leaf.name);
         }
         if cfg!(all(feature = "harness", unix)) {
-            assert!(page.lines().any(|l| l.trim_start().starts_with("devices list") && l.contains("older name for gruntas machines")), "{page}");
+            assert!(page.lines().any(|l| l.trim_start().starts_with("devices remove") && l.contains("older name for gruntas machines remove")), "{page}");
+            assert!(page.lines().any(|l| l.trim_start().starts_with("devices list") && !l.contains("older name")), "{page}");
         }
     }
 
