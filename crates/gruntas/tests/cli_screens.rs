@@ -40,6 +40,8 @@ fn run(name: &str, args: &[&str]) -> String {
         .env("GRUNTAS_HOME", home.join(".gruntas"))
         .env("NO_COLOR", "1")
         .env("GRUNTAS_REGISTRY_URL", "http://127.0.0.1:9")
+        // Not in this checkout: no repository's project leaks into a screen.
+        .current_dir(&home)
         .output()
         .unwrap();
     let _ = std::fs::remove_dir_all(&home);
@@ -81,6 +83,7 @@ fn r_cli_13_every_screen_passes_the_lint() {
 /// words first, spelling after.
 #[test]
 fn r_cli_12_an_unknown_command_is_one_line_and_one_suggestion() {
+    let machines = cfg!(all(feature = "harness", unix));
     for (name, args) in [
         ("error-unknown-pairing", &["pairing"][..]),
         ("error-unknown-device", &["device"][..]),
@@ -88,6 +91,10 @@ fn r_cli_12_an_unknown_command_is_one_line_and_one_suggestion() {
         ("error-unknown-typo", &["pussh"][..]),
         ("error-unknown-nonsense", &["zzzqqq"][..]),
     ] {
+        // Old words map to `machines add` only where the build has it.
+        if !machines && matches!(name, "error-unknown-pairing" | "error-unknown-device") {
+            continue;
+        }
         let text = run(name, args);
         assert!(text.lines().nth(1).is_some_and(|l| l.starts_with("✗ No command called ")), "{text}");
         assert_eq!(text.matches('→').count(), 1, "{text}");
@@ -100,13 +107,10 @@ fn r_cli_12_an_unknown_command_is_one_line_and_one_suggestion() {
 /// the lint in `output::errors`'s own test.
 #[test]
 fn r_cli_2_the_common_errors_as_goldens() {
-    let mut cases = vec![
-        ("error-unknown-flag", &["push", "--nope"][..]),
-        ("error-session-needed", &["sessions", "show"][..]),
-        ("error-no-session", &["sessions", "show", "abc123"][..]),
-        ("error-not-signed-in", &["whoami"][..]),
-        ("error-not-signed-in-billing", &["billing"][..]),
-    ];
+    let mut cases = vec![("error-unknown-flag", &["push", "--nope"][..]), ("error-not-signed-in", &["whoami"][..]), ("error-not-signed-in-billing", &["billing"][..])];
+    if cfg!(feature = "sessions") {
+        cases.extend([("error-session-needed", &["sessions", "show"][..]), ("error-no-session", &["sessions", "show", "abc123"][..])]);
+    }
     if cfg!(all(feature = "harness", unix)) {
         cases.extend([
             ("error-unknown-subcommand", &["machines", "frob"][..]),

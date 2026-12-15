@@ -74,7 +74,15 @@ pub fn session_needed(verb: &str) -> Error {
 /// No project answers to `arg`; `close` names the ones it is near.
 pub fn no_project(arg: &str, close: &[String]) -> Error {
     let p = Problem::new("unknown_project", format!("No project called {arg}"));
-    let p = if close.is_empty() { p } else { p.why(format!("Did you mean {}?", close.join(" or "))) };
+    // As many close matches as fit on the line.
+    let mut named: Vec<&str> = Vec::new();
+    for c in close {
+        if named.iter().map(|n| n.len() + 4).sum::<usize>() + c.len() > 50 {
+            break;
+        }
+        named.push(c);
+    }
+    let p = if named.is_empty() { p } else { p.why(format!("Did you mean {}?", named.join(" or "))) };
     p.fix("See every project", "gruntas projects").into()
 }
 
