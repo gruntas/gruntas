@@ -146,7 +146,7 @@ pub(super) fn share(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         super::chain::need_person(ctx, "`gruntas project share` lets everyone in your workspace see this project's lists, decisions and who is working on what", false)?;
         let question = format!("Share {} with {}? Everyone in {} will see its lists, decisions and who is working on what — never transcripts.", t.alias, h.workspace_name, h.workspace_name);
         if !super::input::confirm(ctx, &crate::output::problem::Question::yes_no("share", question).default("y").person_only(), None)? {
-            return Err(fail("selection_cancelled", "nothing was shared"));
+            return Err(crate::output::errors::cancelled());
         }
     }
     let siblings: Vec<String> = grouped.iter().chain(&suggested).cloned().collect();

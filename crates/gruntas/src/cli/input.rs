@@ -61,11 +61,11 @@ fn answered(ctx: &Ctx, q: &Question, given: Option<String>) -> Result<Option<Str
         if let Some(a) = test_answer(ctx) {
             return Ok(Some(a));
         }
-        // `chain::need_person` has let the person through: at a terminal,
-        // or with the kit's words piped in and the questions asked at the
-        // terminal itself, which inquire reads (/dev/tty). Nothing to draw
-        // on is still no person.
-        if !ctx.io.err_tty {
+        // A person at a terminal; or, where `chain::need_person` let them
+        // through with the kit's words piped in, the questions asked at the
+        // terminal itself, which inquire reads (/dev/tty).
+        let piped_words = ctx.io.err_tty && PIPED_WORDS.load(std::sync::atomic::Ordering::SeqCst);
+        if !(ctx.io.stdin_tty && ctx.io.err_tty || piped_words) {
             return Err(fail("confirmation_required", format!("{} needs a person at a terminal, so run it in one", q.message.trim_end_matches('?'))));
         }
         return Ok(None);
@@ -122,19 +122,32 @@ fn left(e: inquire::InquireError) -> Error {
     }
 }
 
-/// What was typed before a yes/no was asked is not its answer: an Enter
-/// pressed while waiting would otherwise take it.
-fn discard_typed_ahead(ctx: &Ctx) {
-    #[cfg(unix)]
-    if ctx.io.stdin_tty {
-        // SAFETY: tcflush only discards the terminal's pending input on fd 0.
-        unsafe {
-            libc::tcflush(0, libc::TCIFLUSH);
-        }
+/// What was typed before a question was asked is not its answer: an Enter
+/// pressed while waiting would otherwise take it. Discarded from crossterm's
+/// own queue, which inquire reads and which may hold keys read ahead, and
+/// from the terminal's.
+fn discard_typed_ahead() {
+    use std::io::IsTerminal as _;
+    if !std::io::stdin().is_terminal() {
+        return;
     }
-    #[cfg(not(unix))]
-    let _ = ctx;
+    if crossterm::terminal::enable_raw_mode().is_ok() {
+        while crossterm::event::poll(std::time::Duration::ZERO).unwrap_or(false) {
+            let _ = crossterm::event::read();
+        }
+        let _ = crossterm::terminal::disable_raw_mode();
+    }
+    #[cfg(unix)]
+    // SAFETY: tcflush only discards the terminal's pending input on fd 0.
+    unsafe {
+        libc::tcflush(0, libc::TCIFLUSH);
+    }
 }
+
+/// Set by `chain::need_person` when it lets a person through with the
+/// kit's words piped in: the questions that follow are asked at the
+/// terminal itself.
+pub(crate) static PIPED_WORDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Text (D3): `? Name this machine [elvinas-mbp]:`, Enter alone takes the
 /// default. A secret question is not echoed. `given` is the flag's value.
@@ -149,6 +162,7 @@ pub(crate) fn text(ctx: &mut Ctx, q: &Question, given: Option<String>) -> Result
 /// The text prompt itself, at a terminal.
 fn ask_text(colour: bool, q: &Question) -> Result<String, Error> {
     style(colour);
+    discard_typed_ahead();
     let message = match &q.default {
         Some(d) if !q.secret => format!("{} [{d}]:", q.message.trim_end_matches(':')),
         _ => format!("{}:", q.message.trim_end_matches(':')),
@@ -169,13 +183,24 @@ pub(crate) fn person_yes(ctx: &mut Ctx, id: &str, message: &str) -> Result<bool,
     confirm(ctx, &Question::yes_no(id, message.trim_end_matches(" [y/N]")).default("n").person_only(), None)
 }
 
-/// Read as a yes or a no: `y`, `yes`, `n`, `no`, any case.
-fn yes_no(s: &str) -> Option<bool> {
+/// Read as a yes or a no: `y`, `yes`, `n`, `no`, any case. Typed at the
+/// keyboard, or for a question only a person answers, nothing else is.
+fn typed_yes_no(s: &str) -> Option<bool> {
     match s.trim().to_ascii_lowercase().as_str() {
-        "y" | "yes" | "true" | "1" => Some(true),
-        "n" | "no" | "false" | "0" => Some(false),
+        "y" | "yes" => Some(true),
+        "n" | "no" => Some(false),
         _ => None,
     }
+}
+
+/// As `typed_yes_no`, and the values a variable or a flag may carry:
+/// `true`, `1`, `false`, `0`.
+fn yes_no(s: &str) -> Option<bool> {
+    typed_yes_no(s).or_else(|| match s.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
+        _ => None,
+    })
 }
 
 /// Yes/no (D3): `? Start the gruntas server here? [y/N]`. With a default
@@ -185,19 +210,20 @@ pub(crate) fn confirm(ctx: &mut Ctx, q: &Question, given: Option<bool>) -> Resul
     super::journey::record(super::journey::Event::Question(&q.message));
     let default = q.default.as_deref().and_then(yes_no);
     if let Some(a) = answered(ctx, q, given.map(|b| if b { "y".into() } else { "n".into() }))? {
-        return match (yes_no(&a), default) {
+        let read = if q.answered_by == AnsweredBy::Person { typed_yes_no(&a) } else { yes_no(&a) };
+        return match (read, default) {
             (Some(b), _) => Ok(b),
             (None, Some(d)) if a.trim().is_empty() => Ok(d),
             _ => Err(fail("bad_answer", format!("{a:?} is not a yes or a no"))),
         };
     }
-    discard_typed_ahead(ctx);
     ask_yes_no(colour(ctx), &q.message, default)
 }
 
 /// The yes/no prompt itself, at a terminal.
 fn ask_yes_no(colour: bool, message: &str, default: Option<bool>) -> Result<bool, Error> {
     style(colour);
+    discard_typed_ahead();
     let hint = match default {
         Some(true) => "[Y/n]",
         Some(false) => "[y/N]",
@@ -205,20 +231,20 @@ fn ask_yes_no(colour: bool, message: &str, default: Option<bool>) -> Result<bool
     };
     let validator = move |s: &str| -> Result<inquire::validator::Validation, inquire::CustomUserError> {
         use inquire::validator::Validation;
-        Ok(match (yes_no(s), default, s.trim().is_empty()) {
+        Ok(match (typed_yes_no(s), default, s.trim().is_empty()) {
             (Some(_), ..) | (None, Some(_), true) => Validation::Valid,
             (None, None, true) => Validation::Invalid("No default: type y or n".into()),
             _ => Validation::Invalid("Type y or n".into()),
         })
     };
     let asked = format!("{message} {hint}");
-    let typed = inquire::Text::new(&asked).with_validator(validator).with_formatter(&|s| match yes_no(s) {
+    let typed = inquire::Text::new(&asked).with_validator(validator).with_formatter(&|s| match typed_yes_no(s) {
         Some(true) => "yes".into(),
         Some(false) => "no".into(),
         None => String::new(),
     });
     let typed = typed.prompt().map_err(left)?;
-    Ok(yes_no(&typed).or(default).unwrap_or(false))
+    Ok(typed_yes_no(&typed).or(default).unwrap_or(false))
 }
 
 /// Pick one (D3): arrows move, typing filters, Enter picks; a single
@@ -244,6 +270,7 @@ pub(crate) fn select(ctx: &mut Ctx, q: &Question, given: Option<String>) -> Resu
 /// The pick-one prompt itself, at a terminal.
 fn ask_select(colour: bool, q: &Question) -> Result<usize, Error> {
     style(colour);
+    discard_typed_ahead();
     let start = q.default.as_ref().and_then(|d| q.choices.iter().position(|c| c == d)).unwrap_or(0);
     let picked = inquire::Select::new(&q.message, q.choices.clone()).with_help_message(PICK_HELP).with_starting_cursor(start).raw_prompt().map_err(left)?;
     Ok(picked.index)
@@ -310,7 +337,7 @@ pub(crate) fn legacy_key(ctx: &mut Ctx, title: &str, options: &[(&str, &str)]) -
     if let Some(a) = test_answer(ctx) {
         return a;
     }
-    discard_typed_ahead(ctx);
+    discard_typed_ahead();
     let keys: Vec<String> = options.iter().map(|(k, what)| format!("[{k}] {what}")).collect();
     let _ = if keys.is_empty() { write!(ctx.io.stderr, "\n{title} ") } else { write!(ctx.io.stderr, "\n{title}\n  {} ", keys.join("   ")) };
     let _ = ctx.io.stderr.flush();
@@ -375,6 +402,10 @@ fn read_one_key() -> Option<String> {
 #[cfg(debug_assertions)]
 pub(crate) fn try_one(ctx: &mut Ctx, kind: &str, given: Option<String>) -> Result<(), Error> {
     let flag = given.as_deref().map(|g| g == "yes");
+    // Time for the suite to type ahead of the question, for certain.
+    if let Ok(ms) = ctx.env("GRUNTAS_TEST_INPUT_DELAY_MS").parse::<u64>() {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
     let answer = match kind {
         "text" => text(ctx, &Question::text("name", "Name this machine").default("elvinas-mbp").flag("--name").env("GRUNTAS_TEST_NAME"), given)?,
         "secret" => text(ctx, &Question::text("token", "Token").secret().flag("--token"), given)?,
@@ -400,6 +431,10 @@ mod tests {
     fn r_cli_3_yes_and_no_are_read_in_any_case() {
         for (s, b) in [("y", Some(true)), ("YES", Some(true)), (" n ", Some(false)), ("No", Some(false)), ("", None), ("maybe", None)] {
             assert_eq!(yes_no(s), b, "{s:?}");
+            assert_eq!(typed_yes_no(s), b, "{s:?}");
         }
+        // A variable may say 1 or true; a person types y or yes.
+        assert_eq!((yes_no("1"), yes_no("true")), (Some(true), Some(true)));
+        assert_eq!((typed_yes_no("1"), typed_yes_no("true")), (None, None));
     }
 }

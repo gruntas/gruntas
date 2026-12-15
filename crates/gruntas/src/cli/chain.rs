@@ -54,7 +54,11 @@ pub(super) fn attended(ctx: &Ctx) -> bool {
 /// that follow read the terminal itself. Debug builds let the test suite
 /// answer.
 pub(super) fn need_person(ctx: &Ctx, what: &str, piped_words: bool) -> Result<(), Error> {
-    if attended(ctx) || (ctx.io.err_tty && piped_words) {
+    if attended(ctx) {
+        return Ok(());
+    }
+    if ctx.io.err_tty && piped_words {
+        super::input::PIPED_WORDS.store(true, std::sync::atomic::Ordering::SeqCst);
         return Ok(());
     }
     Err(fail("confirmation_required", format!("{what}, so it needs a person at a terminal — run it in one")))

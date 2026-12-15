@@ -103,7 +103,9 @@ pub(super) fn telegram(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let _ = writeln!(ctx.io.stderr, "Added. '{}' ({}) is one of your devices.", printable(&added.name), printable(&added.os));
 
     // The last yes: everything on this machine, approvals included.
-    let full = super::input::person_yes(ctx, "full", "Let this phone do everything on this machine, approvals included?")?;
+    // The phone is on the list from here: Esc is a no, and the rest goes
+    // on; Ctrl-C stops, saying so.
+    let full = after_pairing(super::input::person_yes(ctx, "full", "Let this phone do everything on this machine, approvals included?"), &added.name)?;
     let mut pinned = None;
     if full {
         let pin = approval_pin(&added);
@@ -126,7 +128,7 @@ pub(super) fn telegram(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         let v = chain::verified(ctx, &keyed_client(ctx, "`gruntas telegram`")?, &me)?;
         let Some(d) = v.chain.devices().iter().find(|d| d.id().to_string() == *id) else { continue };
         let q = crate::output::problem::Question::yes_no("remove", format!("Remove '{}' (paired {since})?", printable(&d.name))).default("y").person_only();
-        if super::input::confirm(ctx, &q, None)? {
+        if after_pairing(super::input::confirm(ctx, &q, None), &added.name)? {
             let name = d.name.clone();
             super::devices::carry_out(ctx, &me, &v, &[d])?;
             removed.push(name);
@@ -219,6 +221,20 @@ pub(super) fn qr(text: &str) -> String {
     }
     out.pop();
     out
+}
+
+
+/// An answer asked once the phone is on the list: Esc is a no, so the
+/// pairing goes on; Ctrl-C stops it, saying the phone was added.
+fn after_pairing(answer: Result<bool, Error>, phone: &str) -> Result<bool, Error> {
+    match answer {
+        Err(e) if e.code() == "selection_cancelled" => Ok(false),
+        Err(e) if e.code() == "input_interrupted" => Err(crate::output::problem::Problem::new("input_interrupted", format!("Stopped after adding {}", printable(phone)))
+            .why("The phone is on your list, and older ones are kept")
+            .fix_elsewhere("To take it off", format!("gruntas machines remove {}", printable(phone)))
+            .into()),
+        other => other,
+    }
 }
 
 #[cfg(test)]

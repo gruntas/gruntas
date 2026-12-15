@@ -1658,7 +1658,7 @@ pub fn rebuild(ctx: &mut Ctx) -> Result<(), Error> {
     }
     // Asked before the lock, so a question left on screen holds off no import.
     if prompt && !super::input::here::yes_no(&format!("Delete {store_path} and re-import every transcript?"), None)? {
-        return Err(fail("selection_cancelled", "nothing was deleted"));
+        return Err(crate::output::errors::cancelled());
     }
     let _lock = lock_store(&store_path)?;
     // Exactly the database and its WAL sidecars: import.lock is held right

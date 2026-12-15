@@ -124,7 +124,7 @@ pub(super) fn accept(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let _ = writeln!(ctx.io.stderr, "{}", rule_lines(&rule).trim_end());
     let _ = writeln!(ctx.io.stderr, "Gruntas will answer such decisions with {:?} in your name, when they are marked reversible.", clean(&rule.answer));
     if !super::input::person_yes(ctx, "accept", "Accept this rule?")? {
-        return Err(fail("selection_cancelled", "not accepted, so nothing was changed"));
+        return Err(crate::output::errors::cancelled());
     }
     let mut taken = None;
     held.write(|rec| {
@@ -158,7 +158,7 @@ pub(super) fn delete(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     };
     let _ = writeln!(ctx.io.stderr, "{}", rule_lines(&rule).trim_end());
     if !super::input::person_yes(ctx, "delete", "Delete this rule?")? {
-        return Err(fail("selection_cancelled", "not confirmed, so nothing was changed"));
+        return Err(crate::output::errors::cancelled());
     }
     held.write(|rec| rec.rules.retain(|r| r.id != rule.id))?;
     let summary = format!("Rule {} deleted: Gruntas no longer answers by it", rule.id);

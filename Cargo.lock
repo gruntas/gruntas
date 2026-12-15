@@ -852,6 +852,7 @@ name = "gruntas"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
+ "crossterm",
  "flate2",
  "gruntas-api",
  "gruntas-client",

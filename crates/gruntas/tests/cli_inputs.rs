@@ -84,7 +84,9 @@ fn r_cli_3_yes_no_with_a_default_and_with_none() {
 
 #[test]
 fn r_cli_3_typed_ahead_input_does_not_answer_a_yes_no() {
-    let mut t = pty::Pty::spawn(gruntas(&["destructive"]), 100, 30);
+    let mut c = gruntas(&["destructive"]);
+    c.env("GRUNTAS_TEST_INPUT_DELAY_MS", "800");
+    let mut t = pty::Pty::spawn(c, 100, 30);
     // Typed before the question: discarded, not its answer.
     t.write(b"y\r");
     assert!(t.wait_for("[y/n]", WAIT).is_some(), "{:?}", t.text());
@@ -93,6 +95,24 @@ fn r_cli_3_typed_ahead_input_does_not_answer_a_yes_no() {
     t.write(b"n\r");
     assert_eq!(ends(&mut t), Some(0));
     assert!(t.text().contains("answer: false"), "{:?}", t.text());
+}
+
+/// Every input drains what was typed ahead, crossterm's queue as well as
+/// the terminal's: a text answer typed early does not answer it.
+#[test]
+fn r_cli_3_typed_ahead_input_does_not_answer_a_text_or_a_pick() {
+    for (kind, prompt, ahead, answer, want) in [("text", "? Name this machine", &b"x\r"[..], &b"studio\r"[..], "answer: studio"), ("pick", "Type to filter", &b"\x1b[B\r"[..], &b"\r"[..], "answer: claude:herder")] {
+        let mut c = gruntas(&[kind]);
+        c.env("GRUNTAS_TEST_INPUT_DELAY_MS", "800");
+        let mut t = pty::Pty::spawn(c, 100, 30);
+        t.write(ahead);
+        assert!(t.wait_for(prompt, WAIT).is_some(), "{:?}", t.text());
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(t.alive(), "{kind} answered by what was typed ahead: {:?}", t.text());
+        t.write(answer);
+        assert_eq!(ends(&mut t), Some(0));
+        assert!(t.text().contains(want), "{kind}: {:?}", t.text());
+    }
 }
 
 #[test]

@@ -176,7 +176,7 @@ fn confirm_start_over(ctx: &mut Ctx, carries: bool) -> Result<(), Error> {
     let _ = writeln!(ctx.io.stderr, "Starting over replaces your device list. Every other device on it stops syncing until it is paired again. {sessions}");
     match ask(ctx, "Start over with a new device list?")? {
         true => Ok(()),
-        false => Err(fail("selection_cancelled", "not confirmed, so nothing was changed")),
+        false => Err(crate::output::errors::cancelled()),
     }
 }
 
@@ -336,7 +336,7 @@ pub(super) fn discard_old(ctx: &mut Ctx) -> Result<(), Error> {
     let left = reseal::still_left(ctx, &client, &me, &old, &keys, &v.chain)?;
     let _ = writeln!(ctx.io.stderr, "{left} session(s) in this workspace open only with the old keys, and are lost with them; sessions in your other workspaces are not counted here.");
     if !ask(ctx, "Discard the old keys?")? {
-        return Err(fail("selection_cancelled", "not confirmed, so the old keys are kept"));
+        return Err(crate::output::errors::cancelled());
     }
     std::fs::remove_dir_all(reseal::aside_dir(&home)).map_err(|e| fail("sync_setup_failed", format!("the old keys could not be removed: {e}")))?;
     say(ctx, json!({ "discarded": true, "left": left }), format!("the old keys are gone; {left} session(s) here could only be opened with them"))

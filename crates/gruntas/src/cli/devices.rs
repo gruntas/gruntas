@@ -121,7 +121,7 @@ pub(super) fn finish(ctx: &mut Ctx, me: &super::chain::Me, v: &super::chain::Ver
     }
     let q = crate::output::problem::Question::yes_no("remove", "Remove?").person_only();
     if !super::input::confirm(ctx, &q, None)? {
-        return Err(fail("selection_cancelled", "not confirmed, so nothing was removed"));
+        return Err(crate::output::errors::cancelled());
     }
     carry_out(ctx, me, v, targets)
 }
