@@ -506,6 +506,19 @@ mod tests {
         assert_eq!(not_visible_line(None, 4, |_| true), None);
     }
 
+    /// R-ONB2-4, D15: doctor fails on `not_announced`, with its one fix,
+    /// and so exits non-zero.
+    #[test]
+    #[ignore = "A03 R-ONB2-4: doctor fails on not_announced"]
+    fn r_onb2_4_doctor_fails_on_not_announced() {
+        let here = registered_machine("desk", 2, true);
+        let why = "Not visible to your other machines yet: the registry refused this machine's key";
+        let unseen = Served::Record { state: "limited", reachable: false, blockers: vec![("not_announced", why.into(), Some("gruntas doctor --fix".into()))] };
+        let c = server(&here, &unseen);
+        assert_eq!((c.status, c.fix.as_deref()), (Status::Fail, Some("gruntas doctor --fix")));
+        assert!(c.message.starts_with(NOT_VISIBLE), "{}", c.message);
+    }
+
     #[test]
     fn r_srv_12_the_server_line_fails_with_the_first_blockers_fix() {
         let here = registered_machine("desk", 2, true);

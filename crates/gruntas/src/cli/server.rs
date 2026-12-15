@@ -1084,6 +1084,31 @@ mod tests {
         assert_eq!(codes(&Inputs { daemon: None, ..serving() }), ["not_running"]);
     }
 
+    /// R-ONB2-4, D15: on a joined machine its other machines don't see,
+    /// `server status` leads with D15's line, then why, then the one fix
+    /// alone on its line, and passes D18's lint.
+    #[test]
+    #[ignore = "A03 R-ONB2-4: server status leads with \"Not visible to your other machines yet\""]
+    fn r_onb2_4_server_status_leads_with_d15s_line() {
+        let never = Inputs { daemon: Some(daemon("2026.12.2", None)), ..serving() };
+        let lines = never.lines();
+        assert_eq!(lines[0], super::super::health::NOT_VISIBLE, "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains(server_state::NOT_YET)), "{lines:?}");
+        assert!(lines.iter().any(|l| l.trim() == "gruntas doctor --fix"), "{lines:?}");
+        assert_eq!(crate::output::screen::lint(&lines.join("\n")), []);
+    }
+
+    /// R-ONB2-8, D16: a daemon of another version is fixed by a restart,
+    /// never by `gruntas server stop`.
+    #[test]
+    #[ignore = "A07 R-ONB2-8: the stale-daemon fix is a restart"]
+    fn r_onb2_8_the_stale_daemon_fix_is_a_restart() {
+        let stale = Inputs { daemon: Some(daemon("2026.11.1", Some(4_000))), ..serving() };
+        let fix = stale.blockers().into_iter().find(|b| b.code == "stale_daemon").and_then(|b| b.fix).unwrap();
+        assert!(!fix.contains("server stop"), "{fix}");
+        assert!(fix.contains("restart") || fix == "gruntas doctor --fix", "{fix}");
+    }
+
     /// D15: a loaded launchd agent starts at login, never at boot; the
     /// record says so in `startsAt`, with `loaded` and the person's `off`.
     #[test]
