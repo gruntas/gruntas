@@ -640,12 +640,46 @@ fn outdated(text: &str, exe: &std::path::Path) -> bool {
 #[cfg(all(feature = "harness", unix))]
 fn kept(text: &str, exe: &std::path::Path) -> Option<(std::path::PathBuf, String)> {
     let named = gruntas_harness::daemon::service::named_exe(text)?;
-    if named == exe || !named.is_file() {
+    // Only a gruntas is asked its version: a wrapper script may ignore
+    // `--version` and start a server, or never end.
+    if named == exe || !named.is_file() || named.file_name().is_none_or(|n| n != "gruntas") {
         return None;
     }
-    let said = std::process::Command::new(&named).arg("--version").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok().filter(|o| o.status.success())?;
-    let version = String::from_utf8_lossy(&said.stdout).trim().to_string();
+    let version = version_of(&named, KEPT_WITHIN)?;
     (!version.is_empty() && !gruntas_harness::daemon::older(&version, super::VERSION)).then_some((named, version))
+}
+
+/// How long `kept` waits for a binary's `--version`.
+#[cfg(all(feature = "harness", unix))]
+const KEPT_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// What `bin --version` prints, if it succeeds within `limit`; killed past it.
+#[cfg(all(feature = "harness", unix))]
+fn version_of(bin: &std::path::Path, limit: std::time::Duration) -> Option<String> {
+    use std::io::Read;
+    let mut child = std::process::Command::new(bin).arg("--version").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+    let mut out = child.stdout.take()?;
+    // Read on a thread: a child of its own may hold the pipe past its exit.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = out.read_to_string(&mut s);
+        let _ = tx.send(s);
+    });
+    let deadline = std::time::Instant::now() + limit;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let said = rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).ok()?;
+    status.success().then(|| said.trim().to_string())
 }
 
 /// D6's repairs, of this machine's server only: restarted (which re-arms
@@ -790,6 +824,33 @@ fn fix(ctx: &mut Ctx) -> Repairs {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    /// R-ONB2-6: `kept` asks only a binary named gruntas its version, and
+    /// gives up on one that does not answer within its deadline.
+    #[cfg(all(feature = "harness", unix))]
+    #[test]
+    fn r_onb2_6_kept_asks_only_gruntas_and_not_for_long() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().display().to_string() + &format!("/gruntas-onb2-6-kept-{}", std::process::id());
+        let script = |name: &str, body: &str| {
+            let p = std::path::PathBuf::from(format!("{dir}/{name}"));
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        let unit = |p: &Path| format!("ExecStart={} server run\n", p.display());
+        let me = Path::new("/elsewhere/gruntas");
+        let newer = script("newer/gruntas", "echo 2099.1.0");
+        assert_eq!(kept(&unit(&newer), me), Some((newer.clone(), "2099.1.0".to_string())));
+        let wrapper = script("run-gruntas", "echo 2099.1.0");
+        assert_eq!(kept(&unit(&wrapper), me), None, "a wrapper is never run");
+        let hangs = script("hangs/gruntas", "sleep 30");
+        let t = std::time::Instant::now();
+        assert_eq!(version_of(&hangs, std::time::Duration::from_millis(300)), None);
+        assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// `gruntas run` passes the block doctor asks a settings file for, so a
     /// launched session is kept out of the home exactly as one doctor passes.
