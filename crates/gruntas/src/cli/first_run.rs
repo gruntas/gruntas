@@ -180,9 +180,13 @@ pub(crate) fn bare_lines(name: &str, signed_in: bool, warnings: &[String], board
         }
         wrap(&gruntas_client::board::sanitise(s, 400), 72, &format!("  {} ", Glyph::Warn.paint(colour)), "    ")
     };
+    // Native Windows has no board to read (`board` is unix's).
+    #[cfg(unix)]
     if let Some((view, machines)) = board {
         head.extend(super::board::needs_line(view, machines, complete, colour));
     }
+    #[cfg(not(unix))]
+    let _ = complete;
     head.extend(warnings.iter().flat_map(warn));
     let mut foot = vec![String::new()];
     foot.extend(groups.iter().cloned());
@@ -196,7 +200,13 @@ pub(crate) fn bare_lines(name: &str, signed_in: bool, warnings: &[String], board
         foot.retain(|l| !groups.contains(l));
     }
     let room = BARE_LINES.saturating_sub(head.len() + foot.len() + 1);
+    #[cfg(unix)]
     let top = board.map(|(view, _)| super::board::top_rows(view, room.saturating_sub(1).min(2), colour)).unwrap_or_default();
+    #[cfg(not(unix))]
+    let top: Vec<String> = {
+        let _ = (board, room);
+        Vec::new()
+    };
     let mut lines = head;
     if !top.is_empty() && top.len() <= room {
         lines.push(String::new());
