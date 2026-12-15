@@ -172,8 +172,8 @@ fn renewal(ctx: &mut Ctx, w: &World, record: &AssistantRecord, d: &Designation) 
     let since = d.lease_start.parse::<jiff::Timestamp>().map_or_else(|_| clean(&d.lease_start), |t| t.strftime("%Y-%m-%d").to_string());
     let lapsed = designation::lease_lapses(d).is_none_or(|t| t <= jiff::Timestamp::now());
     let lease = if lapsed { format!("its lease ended {}", lease_end(d)) } else { format!("its lease ending {}", lease_end(d)) };
-    let question = format!("The assistant has been on since {since} on {}, {lease}. Keep it on for 30 more days? [y/N]", w.name(&d.device));
-    if !matches!(crate::cli::chain::ask_key(ctx, &question, &[]).as_str(), "y" | "yes") {
+    let question = format!("The assistant has been on since {since} on {}, {lease}. Keep it on for 30 more days?", w.name(&d.device));
+    if !crate::cli::input::person_yes(ctx, "renew", &question)? {
         let when = if lapsed { "Its lease ended" } else { "The assistant stops when its lease ends," };
         let _ = writeln!(ctx.io.stderr, "Not renewed. {when} {}. `gruntas brief` or `gruntas assistant on` there asks again.", lease_end(d));
         return Ok(());

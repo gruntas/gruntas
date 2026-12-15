@@ -800,7 +800,9 @@ fn as12_gruntas_ok_shows_the_stored_steps_cleaned_and_refuses_off_a_terminal() {
     for line in lines {
         assert!(said.contains(line), "{line:?} in {said}");
     }
-    let shown = &said[..said.find("Run these steps?").unwrap()];
+    // The plan as printed, up to the question, which the input draws.
+    let end = said.find("prompt: Write the release notes.").unwrap() + "prompt: Write the release notes.".len();
+    let shown = &said[..end];
     for c in ['\u{202e}', '\u{202c}', '\x1b', '\u{200b}'] {
         assert!(!shown.contains(c), "{c:?} printed: {shown:?}");
     }

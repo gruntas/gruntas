@@ -1068,11 +1068,8 @@ pub(super) fn pick_session(rows: &[SessionRow], now: i64, archived: &BTreeSet<St
             label
         })
         .collect();
-    let picked = inquire::Select::new("Pick a session", labels.clone())
-        .raw_prompt()
-        .map_err(|_| fail("selection_cancelled", "nothing was selected and nothing was changed"))?;
-    let _ = labels;
-    Ok(rows[picked.index].id.clone())
+    let picked = super::input::here::select(&crate::output::problem::Question::select("session", "Pick a session", labels))?;
+    Ok(rows[picked].id.clone())
 }
 
 // ---- show -------------------------------------------------------------------
@@ -1660,11 +1657,8 @@ pub fn rebuild(ctx: &mut Ctx) -> Result<(), Error> {
         ));
     }
     // Asked before the lock, so a question left on screen holds off no import.
-    if prompt {
-        let ok = inquire::Confirm::new(&format!("Delete {store_path} and re-import every transcript?")).with_default(false).prompt();
-        if !matches!(ok, Ok(true)) {
-            return Err(fail("selection_cancelled", "nothing was deleted"));
-        }
+    if prompt && !super::input::here::yes_no(&format!("Delete {store_path} and re-import every transcript?"), None)? {
+        return Err(crate::output::errors::cancelled());
     }
     let _lock = lock_store(&store_path)?;
     // Exactly the database and its WAL sidecars: import.lock is held right
