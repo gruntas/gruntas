@@ -600,15 +600,17 @@ fn login_shell_path(shell: &str) -> Option<String> {
 }
 
 /// Setup's server step (D2, R-ONB-9): climbs `service::climb`'s ladder,
-/// asking nothing, and says which rung held.
-pub(super) fn keep_on(ctx: &mut Ctx) -> service::Reached {
+/// asking nothing, and says which rung held. The service's rung holds once
+/// its server answers (`server_on::bring_up`, R-ONB2-2). `sudo` is tried
+/// only with a `person` at the terminal: no unattended install runs it.
+pub(super) fn keep_on(ctx: &mut Ctx, person: bool) -> service::Reached {
     let user = user_name(ctx);
     let systemd = service::Platform::here() == service::Platform::Systemd;
     let mut up = false;
     service::climb(&user, |rung| match rung {
         service::Rung::Linger => {
-            up = match set_service(ctx, true) {
-                Ok(_) => true,
+            up = match super::server_on::bring_up(ctx) {
+                Ok(()) => true,
                 Err(e) => {
                     ctx.warn(&format!("the server's service did not start: {}", e.fix()));
                     false
@@ -619,10 +621,16 @@ pub(super) fn keep_on(ctx: &mut Ctx) -> service::Reached {
         }
         service::Rung::SudoLinger => {
             let c = service::sudo_linger(&user);
-            up && systemd && ran(&c) && lingers(&user) == Some(true)
+            person && up && systemd && ran(&c) && lingers(&user) == Some(true)
         }
         service::Rung::Detached => detach(ctx, up),
     })
+}
+
+/// Whether the person's crontab has the `@reboot` line setup adds (the
+/// ladder's last rung).
+pub(super) fn detached_on() -> bool {
+    std::process::Command::new("crontab").arg("-l").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().is_ok_and(|o| o.status.success() && service::cron_without(&String::from_utf8_lossy(&o.stdout)).is_some())
 }
 
 /// `setup remove`: the `@reboot` line setup added, and the detached server it
@@ -724,7 +732,7 @@ pub(super) fn lingers(user: &str) -> Option<bool> {
 }
 
 /// Whether a service manager's command succeeds.
-fn ran(c: &[String]) -> bool {
+pub(super) fn ran(c: &[String]) -> bool {
     std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
 }
 

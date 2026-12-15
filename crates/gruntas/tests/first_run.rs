@@ -56,18 +56,35 @@ impl Sandbox {
         std::fs::write(&notifier, format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\n", root.join("notifications.log").display())).unwrap();
         std::fs::set_permissions(&notifier, std::fs::Permissions::from_mode(0o755)).unwrap();
         // It says the unit is enabled, or running, only once it was told
-        // to be; and a `loginctl` that only logs, whose user has no linger.
+        // to be, and a start runs the service file's `server run` as the
+        // service manager would, its pid kept in `daemons.pids` for `Drop`;
+        // and a `loginctl` that only logs, whose user has no linger.
         let log = root.join("systemctl.log");
-        let systemctl = format!("#!/bin/sh\necho \"$@\" >> {0}\ncase \"$2\" in\n  is-enabled) grep -q -- '--user enable ' {0} ;;\n  is-active) grep -q -- '--user enable --now ' {0} ;;\nesac\n", log.display());
+        let (pids, daemon_log) = (root.join("daemons.pids"), root.join("daemons.log"));
+        // The tools it calls are found wherever the test's PATH leaves them.
+        let serve = format!(
+            "PATH=\"$PATH:/usr/bin:/bin\"\nsetsid=$(command -v setsid)\nserve() {{\n  cmd=$(sed -n 's/^ExecStart=//p' \"$unit\" 2>/dev/null)\n  [ -n \"$cmd\" ] || return 0\n  vars=$(sed -n 's/^Environment=//p' \"$unit\" | tr '\\n' ' ')\n  ( eval \"export $vars\"; eval \"set -- $cmd\"; exec \"$setsid\" \"$@\" </dev/null >>{0} 2>&1 ) &\n  echo $! >> {1}\n}}\nunserve() {{\n  [ -f {1} ] && kill $(cat {1}) 2>/dev/null\n  : > {1}\n}}\n",
+            daemon_log.display(),
+            pids.display()
+        );
+        let systemctl = format!("#!/bin/sh\necho \"$@\" >> {0}\nunit=\"$HOME/.config/systemd/user/gruntas-host.service\"\n{serve}case \"$2\" in\n  is-enabled) grep -q -- '--user enable ' {0} ;;\n  is-active) grep -q -e '--user enable --now ' -e '--user start ' -e '--user restart ' {0} ;;\n  start|restart) serve ;;\n  enable) if [ \"$3\" = --now ]; then serve; fi ;;\n  stop) unserve ;;\n  disable) if [ \"$3\" = --now ]; then unserve; fi ;;\nesac\n", log.display());
         let loginctl = format!("#!/bin/sh\necho \"$@\" >> {}\n[ \"$1\" = show-user ] && echo Linger=no\nexit 0\n", root.join("loginctl.log").display());
         // No password-free sudo and no crontab, so the ladder stops at its
         // last line; neither the real sudo nor the real crontab is reached.
-        let refuses = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> ".to_string() + &root.join("refused.log").display().to_string() + "\necho 'cannot' >&2\nexit 1\n";
-        // macOS's server step is launchd's: a `launchctl` that only logs, and
-        // says the agent is loaded once it was bootstrapped. Without it the
-        // real one would boot out the person's own server agent.
-        let launchctl = format!("#!/bin/sh\necho \"$@\" >> {0}\n[ \"$1\" = print ] && {{ grep -q '^bootstrap ' {0}; exit $?; }}\nexit 0\n", root.join("launchctl.log").display());
-        for (name, text) in [("systemctl", systemctl), ("loginctl", loginctl), ("launchctl", launchctl), ("sudo", refuses.clone()), ("crontab", refuses)] {
+        // Each logs what it was asked to refused.log, and sudo to sudo.log too.
+        let refuses = |also: &str| format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}{also}\necho 'cannot' >&2\nexit 1\n", root.join("refused.log").display());
+        let sudo = refuses(&format!("\nprintf '%s\\n' \"$*\" >> {}", root.join("sudo.log").display()));
+        // macOS's server step is launchd's: a `launchctl` that logs, says the
+        // agent is loaded once it was bootstrapped, and then runs its
+        // `server run`. Without it the real one would boot out the person's
+        // own server agent.
+        let launchctl = format!(
+            "#!/bin/sh\necho \"$@\" >> {0}\nunit=\"$HOME/Library/LaunchAgents/com.gruntas.host.plist\"\n{serve}case \"$1\" in\n  print) grep -q '^bootstrap ' {0} ;;\n  bootstrap|kickstart) [ -f \"$unit\" ] && ( exe=$(awk '/<key>ProgramArguments/{{on=1;next}} on&&/<string>/{{sub(/.*<string>/,\"\");sub(/<\\/string>.*/,\"\");print;exit}}' \"$unit\"); GRUNTAS_HOST_IDLE=0 GRUNTAS_HOST_SERVICE=1 exec \"$setsid\" \"$exe\" server run </dev/null >>{1} 2>&1 ) &\n    echo $! >> {2} ;;\n  bootout) unserve ;;\nesac\n",
+            root.join("launchctl.log").display(),
+            daemon_log.display(),
+            pids.display()
+        );
+        for (name, text) in [("systemctl", systemctl), ("loginctl", loginctl), ("launchctl", launchctl), ("sudo", sudo), ("crontab", refuses(""))] {
             let stub = root.join("bin").join(name);
             std::fs::write(&stub, text).unwrap();
             std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -109,6 +126,10 @@ impl Sandbox {
             // The fake's login waits for a line on the terminal, as the
             // real one waits on a person.
             .env("FAKE_CLAUDE_LOGIN", "ask")
+            // Neither root nor a container, wherever the suite runs (D2's
+            // edge cases ask before starting the server).
+            .env("GRUNTAS_TEST_ROOT", "0")
+            .env("GRUNTAS_TEST_CONTAINER", "0")
             .current_dir(self.root.join("repo"));
         c
     }
@@ -160,6 +181,14 @@ impl Sandbox {
         serde_json::from_str(&std::fs::read_to_string(self.root.join("home/.gruntas/first-run.json")).unwrap_or_else(|_| "{}".into())).unwrap()
     }
 
+    /// The person declined the server here (`server.declined`): setup
+    /// starts none, for a test whose subject is not the server, or which
+    /// holds the socket itself (`local_daemon`).
+    fn declines_server(&self) {
+        std::fs::create_dir_all(self.root.join("home/.gruntas")).unwrap();
+        std::fs::write(self.root.join("home/.gruntas/config.json"), "{\"server\": {\"declined\": true}}\n").unwrap();
+    }
+
     /// Setup begun under an earlier flow: `first-run.json` as it left it.
     fn begun(&self, state: &str) {
         std::fs::create_dir_all(self.root.join("home/.gruntas")).unwrap();
@@ -178,6 +207,11 @@ impl Sandbox {
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
+        // The servers the fake service managers started, in either home.
+        let pids: Vec<String> = std::fs::read_to_string(self.root.join("daemons.pids")).unwrap_or_default().split_whitespace().map(String::from).collect();
+        if !pids.is_empty() {
+            let _ = Command::new("kill").args(&pids).stderr(std::process::Stdio::null()).status();
+        }
         let _ = std::fs::remove_dir_all(short_run(self));
         let _ = std::fs::remove_dir_all(&self.root);
         let _ = std::fs::remove_dir_all(self.home2.parent().unwrap());
@@ -251,9 +285,9 @@ fn ends(t: &mut pty::Pty) {
 /// What the server step says here: Linux's stand-in has no linger, so it
 /// stops at logout; launchd's agent stays on.
 #[cfg(target_os = "linux")]
-const SERVER_ON: &str = "Server on, but it stops when you log out. Keep it on: sudo loginctl enable-linger ";
+const SERVER_ON: &str = "✓ Running in the background, until you log out. Keep it on:";
 #[cfg(target_os = "macos")]
-const SERVER_ON: &str = "✓ Server on. It stays on after you log out.";
+const SERVER_ON: &str = "✓ Running in the background. It stays on after you log out.";
 
 /// The service file the server step installs in `home`.
 fn service_file(home: &Path) -> std::path::PathBuf {
@@ -301,7 +335,7 @@ fn a_fresh_home_sets_up_locally_first_and_signs_in_last() {
     says(&t, "gruntas machines add <host>");
     ends(&mut t);
     let text = t.text();
-    assert!(text.find("Found on this machine") < text.find("Server on") && text.find("Connected claude") < text.find("Sign in to see these"), "{text:?}");
+    assert!(text.find("Found on this machine") < text.find("Running in the background") && text.find("Connected claude") < text.find("Sign in to see these"), "{text:?}");
     assert!(!t.text().contains("12 words") && !t.text().contains("[s] later"), "setup does not show the kit: {:?}", t.text());
     assert!(!t.text().contains("Install or update the gruntas plugin"), "no plugin question: {:?}", t.text());
     assert!(b.keystore().device_list().unwrap().is_some_and(|c| c.recovery().is_none()), "no kit was made");
@@ -341,7 +375,7 @@ fn kit_after_first_publish() {
     let b = Sandbox::new("later");
     let mut t = wide(b.command(&api, &[]));
     // No question (D2): the ladder runs, and says what it reached.
-    says(&t, "Server on, but it stops when you log out.");
+    says(&t, "✓ Running in the background, until you log out. Keep it on:");
     connects_claude(&mut t);
     signs_in(&r, &t);
     says(&t, "gruntas machines add <host>");
@@ -684,7 +718,7 @@ fn setup_with_no_account_waits_on_a_person_with_exit_3() {
     assert_eq!(out.status.code(), Some(3), "{}", String::from_utf8_lossy(&out.stderr));
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(said.contains("→ Sign in to see these from every machine:"), "{said}");
-    assert!(said.contains("Agent: show the person the → line exactly as printed. When they say it's done, run: gruntas setup"), "{said}");
+    assert!(said.contains("Agent: show the person the → line as printed, then run: gruntas setup"), "{said}");
     let json = b.without_terminal(&api, &["setup", "--json"]).output().unwrap();
     assert_eq!(json.status.code(), Some(3));
     assert!(String::from_utf8_lossy(&json.stdout).contains("\"state\":\"needs_sign_in\""));
@@ -726,6 +760,7 @@ fn the_journey_log_counts_a_first_run() {
     let (r, api) = registry(Default::default());
     let b = Sandbox::new("journey-log");
     b.begun("{\"always_on_asked\": true}\n");
+    b.declines_server();
     b.claude_signed_in();
     let mut c = b.command(&api, &[]);
     let log = b.journey_log(&mut c);
@@ -1147,7 +1182,8 @@ fn journey_plugins_every_harness() {
     let (_, said) = setup_off_terminal(&b, &api, &["setup", "--json"], &[]);
     let events: Vec<serde_json::Value> = said.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let steps: Vec<_> = events.iter().filter(|e| e["event"] == "step").map(|e| (e["item"].as_str().unwrap().to_string(), e["result"].as_str().unwrap().to_string())).collect();
-    assert_eq!(steps, [("plugin:claude".into(), "unchanged".into()), ("plugin:codex".into(), "unchanged".into()), ("plugin:pi".into(), "unchanged".into())], "{said}");
+    // And the server's (D2), started by the first run.
+    assert_eq!(steps, [("plugin:claude".into(), "unchanged".into()), ("plugin:codex".into(), "unchanged".into()), ("plugin:pi".into(), "unchanged".into()), ("server".into(), "unchanged".into())], "{said}");
 }
 
 /// D1: `--no-plugins` skips the step: no harness is asked to install.
@@ -1291,8 +1327,8 @@ fn headless_vendor_not_signed_in_is_attention() {
     b.begun("{\"local\": true}\n");
     let (code, said) = setup_off_terminal(&b, &api, &["setup"], &[]);
     assert_eq!(code, Some(0), "{said}");
-    assert!(said.contains("→ Claude Code isn't signed in here. Once, in a terminal on this machine: claude"), "{said}");
-    assert!(said.contains("→ Codex isn't signed in here. Once, in a terminal on this machine: codex"), "{said}");
+    assert!(said.contains("  Claude Code not signed in · once, in a terminal here: claude\n"), "{said}");
+    assert!(said.contains("  Codex       not signed in · once, in a terminal here: codex\n"), "{said}");
     let (_, said) = setup_off_terminal(&b, &api, &["setup", "--json"], &[]);
     assert!(said.contains("\"event\":\"attention\"") && said.contains("login:claude"), "{said}");
 }
@@ -1715,7 +1751,9 @@ fn short_run(b: &Sandbox) -> std::path::PathBuf {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     b.root.hash(&mut h);
-    std::path::PathBuf::from(format!("/tmp/gfr-{:x}", h.finish()))
+    let run = std::path::PathBuf::from(format!("/tmp/gfr-{:x}", h.finish()));
+    std::fs::create_dir_all(&run).unwrap();
+    run
 }
 
 /// `b`'s command, with the sandbox's runtime directory: where
@@ -1734,7 +1772,9 @@ fn journey_end_screen() {
     use gruntas_client::status::TaskState;
     let (r, api) = registry(Default::default());
     // A fresh home signs in, and setup ends on the screen: nothing running.
+    // The server declined, so none serves.
     let b = Sandbox::new("end-screen");
+    b.declines_server();
     let mut t = wide(b.command(&api, &[]));
     connects_claude(&mut t);
     signs_in(&r, &t);
@@ -2516,7 +2556,7 @@ fn journey_found_first() {
         assert!(shown.contains(line), "{line}: {shown}");
     }
     assert!(shown.lines().any(|l| l.contains("Claude Code") && l.ends_with(" signed in") && !l.contains("not")), "{shown}");
-    assert!(shown.lines().any(|l| l.contains("Codex") && l.ends_with("not signed in")), "{shown}");
+    assert!(shown.lines().any(|l| l.contains("Codex") && l.contains("not signed in")), "{shown}");
     assert!(shown.contains("0 sessions in 0 projects"), "{shown}");
     assert!(!shown.contains('@'), "no email: {shown}");
     drop(held);
@@ -2542,7 +2582,7 @@ fn journey_no_tty_print_and_return() {
     assert_eq!(code, Some(3), "{out}{err}");
     assert!(took < Duration::from_secs(10), "returned at once: {took:?}");
     let code = page_code(&out);
-    assert!(out.contains(&format!("  → Sign in to see these from every machine:\n    {}     (the page shows {code})\n\n  Agent: show the person the → line exactly as printed. When they say it's done, run: gruntas setup\n", link_of(&out))), "{out}");
+    assert!(out.contains(&format!("  → Sign in to see these from every machine:\n    {}     (the page shows {code})\n  Agent: show the person the → line as printed, then run: gruntas setup\n", link_of(&out))), "{out}");
     let pending = b.pending().expect("the sign-in is kept");
     let slug = pending["slug"].as_str().unwrap();
     assert!(!slug.is_empty() && !out.contains(slug) && !err.contains(slug), "the slug is never printed");
@@ -3008,6 +3048,7 @@ fn w1_07_a_fresh_home_sets_up_with_no_question_and_ends_on_the_board() {
     let b = Sandbox::new("w107-count");
     b.without_plugins();
     b.claude_signed_in();
+    b.declines_server();
     let counted = Counter::start();
     let _daemon = local_daemon(&b, &tasks);
     let mut t = wide(with_daemon(&b, &counted.url, &[]));
@@ -3022,6 +3063,7 @@ fn w1_07_a_fresh_home_sets_up_with_no_question_and_ends_on_the_board() {
     let b = Sandbox::new("w107-fresh");
     b.without_plugins();
     b.claude_signed_in();
+    b.declines_server();
     let _daemon = local_daemon(&b, &tasks);
     let mut t = wide(with_daemon(&b, &api, &[]));
     decides(&r, &t, "denial");
@@ -3034,13 +3076,13 @@ fn w1_07_a_fresh_home_sets_up_with_no_question_and_ends_on_the_board() {
 // Onboarding A, "always visible" (A01's pending tests for A02–A06): each is
 // ignored with its ticket and requirement, and sketches its claim against
 // the seams here, so the ticket's work is to make it pass. The seams: the
-// fake service manager (`Sandbox::new`'s `systemctl`, `launchctl` and
-// `loginctl`, which only log, and `sudo` and `crontab`, which refuse and log
-// to refused.log), the stand-in registry, way A's fake ssh and second home,
-// `local_daemon`, and the server's own record, `server.json`
-// (`gruntas_harness::daemon::state`). A test that needs the server to
-// answer needs the fake service manager to start it: `server run` from the
-// service file, which A02 adds to the stubs.
+// fake service manager (`Sandbox::new`'s `systemctl` and `launchctl`, which
+// log, and run the service file's `server run` when told to start it;
+// `loginctl`, which only logs; and `sudo` and `crontab`, which refuse and
+// log to refused.log, sudo to sudo.log too), the stand-in registry, way A's
+// fake ssh and second home, `local_daemon`, and the server's own record,
+// `server.json` (`gruntas_harness::daemon::state`). `GRUNTAS_TEST_ROOT` and
+// `GRUNTAS_TEST_CONTAINER` stand in for root and a container.
 // ---------------------------------------------------------------------------
 
 use gruntas_harness::daemon::state::{self as server_state, Off, ServerState};
@@ -3063,9 +3105,9 @@ impl Sandbox {
         ["systemctl.log", "launchctl.log"].iter().map(|f| std::fs::read_to_string(self.root.join(f)).unwrap_or_default()).collect()
     }
 
-    /// What was asked of `sudo` and `crontab`, which refuse.
+    /// What was asked of `sudo`, which refuses.
     fn sudo_log(&self) -> String {
-        std::fs::read_to_string(self.root.join("refused.log")).unwrap_or_default()
+        std::fs::read_to_string(self.root.join("sudo.log")).unwrap_or_default()
     }
 }
 
@@ -3074,10 +3116,12 @@ fn told_to_start(log: &str) -> bool {
     log.lines().any(|l| l.contains("enable --now") || l.contains("--user start") || l.contains("--user restart") || l.starts_with("bootstrap") || l.starts_with("kickstart"))
 }
 
-/// `gruntas server status --json` in `home`: the record.
+/// `gruntas server status --json` in `home`: the record, read in the
+/// runtime directory its server runs in (way A's for `home2`).
 fn server_record(b: &Sandbox, api: &str, home: &Path) -> serde_json::Value {
+    let run = if home == b.home2 { b.root.join("run") } else { short_run(b) };
     let mut c = b.command(api, &["server", "status", "--json"]);
-    c.env("HOME", home).env("XDG_RUNTIME_DIR", short_run(b)).stdin(std::process::Stdio::null());
+    c.env("HOME", home).env("XDG_RUNTIME_DIR", run).stdin(std::process::Stdio::null());
     let out = c.output().unwrap();
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", said(&out)));
     if v.get("data").is_some() { v["data"].clone() } else { v }
@@ -3098,21 +3142,23 @@ fn answers_within_30s(b: &Sandbox, api: &str, home: &Path) -> bool {
 /// R-ONB2-1, D2: on the person's own machines every install path starts the
 /// server unasked, and setup ends with it answering and the service loaded.
 #[test]
-#[ignore = "A02 R-ONB2-1: every install path ends answering"]
 fn r_onb2_1_every_install_path_ends_answering() {
     let (r, api) = registry(Default::default());
     let home = |b: &Sandbox| b.root.join("home");
     // At a terminal.
     let b = Sandbox::new("a02-terminal");
     b.claude_signed_in();
-    let mut t = wide(b.command(&api, &[]));
+    let mut t = wide(with_daemon(&b, &api, &[]));
+    says(&t, "✓ Running in the background");
     signs_in(&r, &t);
     ends(&mut t);
     assert!(told_to_start(&b.service_log()) && answers_within_30s(&b, &api, &home(&b)), "{}", b.service_log());
     // Unattended (`ssh box 'curl … | bash'`), and an agent's install.
     for (name, marker) in [("a02-ssh", ("SSH_CONNECTION", "10.0.0.2 4000 10.0.0.1 22")), ("a02-agent", ("CLAUDECODE", "1"))] {
         let b = Sandbox::new(name);
-        let (_, said) = setup_off_terminal(&b, &api, &["setup", "--format", "human"], &[marker]);
+        let run = short_run(&b);
+        let (_, said) = setup_off_terminal(&b, &api, &["setup", "--format", "human"], &[marker, ("XDG_RUNTIME_DIR", run.to_str().unwrap())]);
+        assert!(said.contains("✓ Running in the background"), "{name}: {said}");
         assert!(answers_within_30s(&b, &api, &home(&b)), "{name}: {said}");
         assert_eq!(b.server_state().and_then(|s| s.loaded), Some(true), "{name}");
     }
@@ -3121,6 +3167,7 @@ fn r_onb2_1_every_install_path_ends_answering() {
     listed_first(&b, &api);
     let out = add_over_ssh(&b, &api, "studio").output().unwrap();
     assert!(out.status.success(), "{}", said(&out));
+    assert!(said(&out).contains("studio: ✓ Running in the background"), "{}", said(&out));
     assert!(answers_within_30s(&b, &api, &b.home2), "{}", said(&out));
 }
 
@@ -3128,10 +3175,10 @@ fn r_onb2_1_every_install_path_ends_answering() {
 /// question at a terminal, and unattended start nothing, print the one line,
 /// and record the decline.
 #[test]
-#[ignore = "A02 R-ONB2-1: root and a container ask at a terminal, start nothing unattended"]
 fn r_onb2_1_root_and_a_container_ask_at_a_terminal_and_start_nothing_unattended() {
-    let (_r, api) = registry(Default::default());
-    // A02 names the seams that stand in for root and a container here.
+    let (r, api) = registry(Default::default());
+    // `GRUNTAS_TEST_ROOT` and `GRUNTAS_TEST_CONTAINER` stand in for root
+    // and a container (`server_on::edge`).
     for (name, edge) in [("a02-root", ("GRUNTAS_TEST_ROOT", "1")), ("a02-container", ("GRUNTAS_TEST_CONTAINER", "1"))] {
         let b = Sandbox::new(name);
         b.claude_signed_in();
@@ -3140,7 +3187,9 @@ fn r_onb2_1_root_and_a_container_ask_at_a_terminal_and_start_nothing_unattended(
         let mut t = wide(c);
         says(&t, "Start the gruntas server here? [y/N]");
         types(&mut t, b"\n");
+        signs_in(&r, &t);
         ends(&mut t);
+        assert!(!t.text().contains("Running in the background"), "{name}: {:?}", t.text());
         assert!(!told_to_start(&b.service_log()), "{name}: {}", b.service_log());
         assert_eq!(b.server_state().and_then(|s| s.off), Some(Off::Declined), "{name}");
 
@@ -3156,7 +3205,6 @@ fn r_onb2_1_root_and_a_container_ask_at_a_terminal_and_start_nothing_unattended(
 /// R-ONB2-1, D2: installs with CI set and the GitHub Action start nothing.
 /// (The lean build has no server at all: `lint-lean` and lean-deps hold it.)
 #[test]
-#[ignore = "A02 R-ONB2-1: CI and the GitHub Action start nothing"]
 fn r_onb2_1_ci_starts_nothing() {
     let (_r, api) = registry(Default::default());
     for (name, env) in [("a02-ci", ("CI", "true")), ("a02-action", ("GITHUB_ACTIONS", "true"))] {
@@ -3171,7 +3219,6 @@ fn r_onb2_1_ci_starts_nothing() {
 /// R-ONB2-1, D2: no unattended path runs sudo (the linger step is dropped
 /// off a terminal); `sudo` here refuses and logs what it was asked.
 #[test]
-#[ignore = "A02 R-ONB2-1: no unattended path runs sudo"]
 fn r_onb2_1_no_unattended_path_runs_sudo() {
     let (_r, api) = registry(Default::default());
     for marker in [("CLAUDECODE", "1"), ("SSH_CONNECTION", "10.0.0.2 4000 10.0.0.1 22")] {
@@ -3185,20 +3232,90 @@ fn r_onb2_1_no_unattended_path_runs_sudo() {
     assert_eq!(b.sudo_log(), "");
 }
 
+/// R-ONB2-1, D2: a container whose person answers y, with neither systemd
+/// nor cron, gets a server that runs until stopped; the next setup, off a
+/// terminal, finds it running, and neither asks nor declines it.
+#[test]
+fn r_onb2_1_a_container_that_answers_y_with_no_service_manager_runs() {
+    let (r, api) = registry(Default::default());
+    let b = Sandbox::new("a02-container-yes");
+    b.claude_signed_in();
+    // No `systemctl` and no `crontab`: only the sandbox's bin is on the
+    // PATH, with the few tools the fakes call.
+    for bin in ["systemctl", "crontab"] {
+        std::fs::remove_file(b.root.join("bin").join(bin)).unwrap();
+    }
+    for tool in ["sh", "mkdir", "cat", "rm", "dirname", "date", "env", "pwd"] {
+        let from = ["/usr/bin", "/bin"].iter().map(|d| Path::new(d).join(tool)).find(|p| p.exists()).unwrap_or_else(|| panic!("no {tool}"));
+        let _ = std::os::unix::fs::symlink(from, b.root.join("bin").join(tool));
+    }
+    let (path, run, home) = (b.root.join("bin"), short_run(&b), b.root.join("home"));
+    let mut c = with_daemon(&b, &api, &[]);
+    c.env("PATH", &path).env("GRUNTAS_TEST_CONTAINER", "1");
+    let mut t = wide(c);
+    says(&t, "Start the gruntas server here? [y/N]");
+    types(&mut t, b"y\n");
+    says(&t, "✓ Running in the background");
+    signs_in(&r, &t);
+    ends(&mut t);
+    assert!(answers_within_30s(&b, &api, &home), "{:?}", t.text());
+    let env = [("GRUNTAS_TEST_CONTAINER", "1"), ("CLAUDECODE", "1"), ("PATH", path.to_str().unwrap()), ("XDG_RUNTIME_DIR", run.to_str().unwrap())];
+    let (_, again) = setup_off_terminal(&b, &api, &["setup", "--format", "human"], &env);
+    assert!(again.contains("✓ Running in the background") && !again.contains("not started"), "{again}");
+    assert_eq!(b.server_state().and_then(|s| s.off), None, "never declined: {again}");
+    assert!(!std::fs::read_to_string(home.join(".gruntas/config.json")).unwrap_or_default().contains("declined"), "{again}");
+    let mut stop = with_daemon(&b, &api, &["server", "stop", "--force"]);
+    stop.env("PATH", &path).stdin(std::process::Stdio::null());
+    let stopped = stop.output().unwrap();
+    assert!(stopped.status.success(), "{}", said(&stopped));
+}
+
+/// R-ONB2-1, D2: on a machine that is no edge case, a server started with
+/// `gruntas server start` and no service is not the end of setup: the next
+/// setup, off a terminal, installs the service, so it starts at login too.
+#[test]
+fn r_onb2_1_a_started_server_on_an_ordinary_machine_gets_the_service() {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("a02-started-then-setup");
+    let started = with_daemon(&b, &api, &["server", "start"]).stdin(std::process::Stdio::null()).output().unwrap();
+    assert!(started.status.success(), "{}", said(&started));
+    assert!(!service_file(&b.root.join("home")).exists());
+    let run = short_run(&b);
+    let (_, again) = setup_off_terminal(&b, &api, &["setup", "--format", "human"], &[("CLAUDECODE", "1"), ("XDG_RUNTIME_DIR", run.to_str().unwrap())]);
+    assert!(service_file(&b.root.join("home")).exists() && told_to_start(&b.service_log()), "{again}\n{}", b.service_log());
+    assert!(answers_within_30s(&b, &api, &b.root.join("home")), "{again}");
+    assert_eq!(b.server_state().and_then(|s| s.loaded), Some(true), "{again}");
+}
+
+/// R-ONB2-2, D3: setup off a terminal (an agent's, an upgrade's) leaves
+/// the person's `gruntas server stop` alone, and says how to start it.
+#[test]
+fn r_onb2_2_unattended_setup_leaves_the_persons_stop_alone() {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("a02-stop-holds");
+    b.set_server_state(|s| s.off = Some(Off::Stopped));
+    let (_, said) = setup_off_terminal(&b, &api, &["setup", "--format", "human"], &[("CLAUDECODE", "1")]);
+    assert!(!told_to_start(&b.service_log()), "{}", b.service_log());
+    assert_eq!(b.server_state().and_then(|s| s.off), Some(Off::Stopped), "{said}");
+    assert!(said.lines().any(|l| l.trim() == "gruntas server start"), "{said}");
+}
+
 /// R-ONB2-2, D3: a bootstrap that fails is tried again until the server
 /// answers, within 30 s; "installed" is loaded and answering.
 #[test]
-#[ignore = "A02 R-ONB2-2: a failed bootstrap retries, then succeeds"]
 fn r_onb2_2_a_failed_bootstrap_retries_then_succeeds() {
     use std::os::unix::fs::PermissionsExt;
     let (_r, api) = registry(Default::default());
     let b = Sandbox::new("a02-retry");
-    // The service manager refuses its first start, then does as told.
-    let (log, once) = (b.root.join("systemctl.log"), b.root.join("refused-once"));
-    let stub = format!("#!/bin/sh\necho \"$@\" >> {0}\nif [ \"$2\" = enable ] && [ ! -e {1} ]; then : > {1}; exit 1; fi\ncase \"$2\" in\n  is-enabled|is-active) grep -q -- '--user enable --now ' {0} ;;\nesac\n", log.display(), once.display());
+    // The service manager refuses its first start, then does as told: the
+    // sandbox's own, which runs the server.
+    let (log, once, real) = (b.root.join("systemctl.log"), b.root.join("refused-once"), b.root.join("bin/systemctl.real"));
+    std::fs::rename(b.root.join("bin/systemctl"), &real).unwrap();
+    let stub = format!("#!/bin/sh\nif [ \"$2\" = enable ] && [ ! -e {1} ]; then echo \"$@\" >> {0}; : > {1}; exit 1; fi\nexec {2} \"$@\"\n", log.display(), once.display(), real.display());
     std::fs::write(b.root.join("bin/systemctl"), stub).unwrap();
     std::fs::set_permissions(b.root.join("bin/systemctl"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let (code, said) = setup_off_terminal(&b, &api, &["setup", "--format", "human"], &[("CLAUDECODE", "1")]);
+    let run = short_run(&b);
+    let (code, said) = setup_off_terminal(&b, &api, &["setup", "--format", "human"], &[("CLAUDECODE", "1"), ("XDG_RUNTIME_DIR", run.to_str().unwrap())]);
     assert!(once.exists(), "the first start was refused");
     assert!(b.service_log().matches("enable --now").count() >= 2, "{}", b.service_log());
     assert!(answers_within_30s(&b, &api, &b.root.join("home")), "{code:?} {said}");
@@ -3207,7 +3324,6 @@ fn r_onb2_2_a_failed_bootstrap_retries_then_succeeds() {
 /// R-ONB2-2: `server start` on a service file the service manager has not
 /// loaded registers it again, rather than kickstarting nothing.
 #[test]
-#[ignore = "A02 R-ONB2-2: server start on an unloaded service loads it"]
 fn r_onb2_2_server_start_on_an_unloaded_service_loads_it() {
     let (_r, api) = registry(Default::default());
     let b = Sandbox::new("a02-unloaded");
@@ -3221,7 +3337,6 @@ fn r_onb2_2_server_start_on_an_unloaded_service_loads_it() {
 
 /// R-ONB2-2, D3: the person's own stop holds: no other command restarts it.
 #[test]
-#[ignore = "A02 R-ONB2-2: after the person's server stop, other commands don't restart it"]
 fn r_onb2_2_after_the_persons_stop_no_command_restarts_it() {
     let (_r, api) = registry(Default::default());
     let b = set_up("a02-stopped", &api);
@@ -3229,7 +3344,7 @@ fn r_onb2_2_after_the_persons_stop_no_command_restarts_it() {
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, "[Service]\n").unwrap();
     b.set_server_state(|s| {
-        s.started(999_999, "2026.12.27", true, 0);
+        s.started(i32::MAX as u32, "2026.12.27", true, 0);
         s.ended();
         s.off = Some(Off::Stopped);
     });
@@ -3242,14 +3357,13 @@ fn r_onb2_2_after_the_persons_stop_no_command_restarts_it() {
 /// R-ONB2-2, D3: a server that died unasked (`server.json` says it answers,
 /// and no such process is) is started again by the next command.
 #[test]
-#[ignore = "A02 R-ONB2-2: after a crash, the next command restarts the server"]
 fn r_onb2_2_after_a_crash_the_next_command_restarts_it() {
     let (_r, api) = registry(Default::default());
     let b = set_up("a02-crashed", &api);
     let file = service_file(&b.root.join("home"));
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, "[Service]\n").unwrap();
-    b.set_server_state(|s| s.started(999_999, "2026.12.27", true, 0));
+    b.set_server_state(|s| s.started(i32::MAX as u32, "2026.12.27", true, 0));
     assert!(b.server_state().unwrap().crashed(|_| false));
     with_daemon(&b, &api, &["status"]).stdin(std::process::Stdio::null()).output().unwrap();
     assert!(told_to_start(&b.service_log()), "{}", b.service_log());
@@ -3259,7 +3373,6 @@ fn r_onb2_2_after_a_crash_the_next_command_restarts_it() {
 /// R-ONB2-2, D3: one that keeps crashing is restarted at most 3 times in 10
 /// minutes (`server.json`'s `restarts`).
 #[test]
-#[ignore = "A02 R-ONB2-2: a crash loop backs off"]
 fn r_onb2_2_a_crash_loop_backs_off() {
     let (_r, api) = registry(Default::default());
     let b = set_up("a02-crash-loop", &api);
@@ -3268,7 +3381,7 @@ fn r_onb2_2_a_crash_loop_backs_off() {
     std::fs::write(&file, "[Service]\n").unwrap();
     let now = unix_now() as i64 * 1000;
     b.set_server_state(|s| {
-        s.started(999_999, "2026.12.27", true, now - 60_000);
+        s.started(i32::MAX as u32, "2026.12.27", true, now - 60_000);
         s.restarts = vec![now - 9 * 60_000, now - 5 * 60_000, now - 60_000];
     });
     with_daemon(&b, &api, &["status"]).stdin(std::process::Stdio::null()).output().unwrap();

@@ -55,6 +55,8 @@ mod accept;
 #[cfg(all(feature = "harness", unix))]
 mod server;
 #[cfg(all(feature = "harness", unix))]
+mod server_on;
+#[cfg(all(feature = "harness", unix))]
 mod power;
 mod machine;
 #[cfg(feature = "harness")]
@@ -350,6 +352,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     }
 
     let mut ctx = Ctx { io, f, format, colour, filter };
+    restart_on_use(&ctx, &positionals);
     // `gruntas setup` answers with its own exit code (0 ready, 3 waiting on a
     // person, 1 failed), which no failure maps to.
     #[cfg(feature = "harness")]
@@ -407,6 +410,15 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             report(ctx.io, &e, format, quiet, err_colour, filter.as_ref().map(|f| (f, err_tty)))
         }
     }
+}
+
+/// D3: a server that died unasked is started again by any command
+/// (`server_on::on_use`); the build with no server has none to start.
+fn restart_on_use(ctx: &Ctx, words: &[String]) {
+    #[cfg(all(feature = "harness", unix))]
+    server_on::on_use(ctx, words);
+    #[cfg(not(all(feature = "harness", unix)))]
+    let _ = (ctx, words);
 }
 
 /// The words as the router reads them: an older name for a command put back
@@ -1187,7 +1199,7 @@ pub(crate) fn interactive(ctx: &Ctx) -> bool {
     ctx.io.tty && ctx.format == Format::Human && !ctx.f.quiet && !in_ci(ctx)
 }
 
-fn in_ci(ctx: &Ctx) -> bool {
+pub(super) fn in_ci(ctx: &Ctx) -> bool {
     gruntas_api::truthy(&ctx.env("CI")) || !ctx.env("GITHUB_ACTIONS").is_empty()
 }
 

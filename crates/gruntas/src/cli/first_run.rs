@@ -328,33 +328,35 @@ pub(super) fn add_a_machine(ctx: &mut Ctx, client: Client, state: &mut State) {
     }
 }
 
-/// The server question, asked once (D4): marked once answered, not before,
-/// so Ctrl-C at the question leaves it to be asked next time.
-pub(super) fn server_step(ctx: &mut Ctx) {
-    let mut state = load(ctx);
-    if !state.always_on_asked {
-        server(ctx);
-        state.always_on_asked = true;
-        state.server_asked = true;
-        save(ctx, &state);
-    }
-}
-
-/// The server step (D2, R-ONB-9): no question. The server is installed and
-/// started, and has to survive logout: `host::keep_on` climbs the ladder and
-/// the line says which rung held. A machine whose person already answered
-/// — the server installed, or declined — keeps that answer.
+/// The server step (D2, D3, R-ONB2-1): on every setup, at a terminal or
+/// not, so a server left off is started by the next setup. With a person,
+/// the question is marked asked once settled (started, answering, declined
+/// or exempt). Its lines are said on stdout, or as a `step` event with
+/// `--json`.
 #[cfg(unix)]
-fn server(ctx: &mut Ctx) {
-    use gruntas_harness::daemon::service;
-    if super::server::declined() || service::path(service::Platform::here(), ctx.io.env).is_ok_and(|p| p.is_file()) {
+pub(super) fn server_step(ctx: &mut Ctx, person: bool) {
+    let (outcome, lines) = super::server_on::setup_lines(ctx, person);
+    if person && outcome != super::server_on::Outcome::Failed {
+        let mut state = load(ctx);
+        if !(state.always_on_asked && state.server_asked) {
+            state.always_on_asked = true;
+            state.server_asked = true;
+            save(ctx, &state);
+        }
+    }
+    if lines.is_empty() {
         return;
     }
-    let reached = super::host::keep_on(ctx);
-    super::plugins::note_installed(ctx, "server", true);
-    let _ = writeln!(ctx.io.stderr, "{}", reached.line());
+    if ctx.format == crate::output::Format::Json {
+        super::setup::server_event(ctx, outcome, &lines);
+    } else {
+        for line in &lines {
+            let _ = writeln!(ctx.io.stdout, "  {line}");
+        }
+        let _ = ctx.io.stdout.flush();
+    }
 }
 
-/// No service to run the server in on this platform: nothing to ask.
+/// No service to run the server in on this platform: nothing to do.
 #[cfg(not(unix))]
-fn server(_: &mut Ctx) {}
+pub(super) fn server_step(_: &mut Ctx, _: bool) {}

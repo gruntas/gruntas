@@ -357,6 +357,17 @@ pub fn start(platform: Platform, uid: u32) -> Vec<String> {
     }
 }
 
+/// The commands that register the service with its manager again and start
+/// it (R-ONB2-2): for a service file the manager has not loaded, which
+/// `start` cannot start. systemd reads the unit again and enables it;
+/// launchd bootstraps the agent, which starts it (`RunAtLoad`).
+pub fn register(platform: Platform, file: &Path, uid: u32) -> Vec<Vec<String>> {
+    match platform {
+        Platform::Systemd => vec![words(&["systemctl", "--user", "daemon-reload"]), words(&["systemctl", "--user", "enable", "--now", UNIT])],
+        Platform::Launchd => vec![words(&["launchctl", "bootstrap", &format!("gui/{uid}"), &file.display().to_string()])],
+    }
+}
+
 /// The command that succeeds only once the service is up: `enable` asks
 /// it before saying so, since `systemctl enable --now` succeeds for a unit
 /// that fails a moment later.
@@ -399,12 +410,16 @@ pub fn climb(user: &str, mut holds: impl FnMut(Rung) -> bool) -> Reached {
 }
 
 impl Reached {
-    /// The line setup prints: what is true, and for the short case the
-    /// command that fixes it.
-    pub fn line(&self) -> String {
+    /// The lines setup prints once the server answers (D3: ✓ only once
+    /// true): what is true, and for the short case, with a person at the
+    /// terminal, the command that fixes it, alone on its own line (D18).
+    /// Off a terminal the fix is not printed: it needs sudo, which no
+    /// unattended install runs (D2).
+    pub fn lines(&self, person: bool) -> Vec<String> {
         match self {
-            Reached::Stays(_) => "✓ Server on. It stays on after you log out.".into(),
-            Reached::UntilLogout { fix } => format!("Server on, but it stops when you log out. Keep it on: {fix}"),
+            Reached::Stays(_) => vec!["✓ Running in the background. It stays on after you log out.".into()],
+            Reached::UntilLogout { fix } if person => vec!["✓ Running in the background, until you log out. Keep it on:".into(), format!("  {fix}")],
+            Reached::UntilLogout { .. } => vec!["✓ Running in the background, until you log out".into()],
         }
     }
 }
@@ -571,6 +586,10 @@ mod tests {
         assert_eq!(uninstall(Platform::Systemd, &file, 501), [["systemctl", "--user", "disable", "--now", "gruntas-host.service"]]);
         assert_eq!(active(Platform::Launchd, 501), ["launchctl", "print", "gui/501/com.gruntas.host"]);
         assert_eq!(start(Platform::Launchd, 501), ["launchctl", "kickstart", "gui/501/com.gruntas.host"]);
+        // R-ONB2-2: one not loaded is registered again, which `kickstart` cannot do.
+        let plist = Path::new("/Users/ada/Library/LaunchAgents/com.gruntas.host.plist");
+        assert_eq!(register(Platform::Launchd, plist, 501), [words(&["launchctl", "bootstrap", "gui/501", "/Users/ada/Library/LaunchAgents/com.gruntas.host.plist"])]);
+        assert_eq!(register(Platform::Systemd, plist, 501), [words(&["systemctl", "--user", "daemon-reload"]), words(&["systemctl", "--user", "enable", "--now", UNIT])]);
         assert_eq!(active(Platform::Systemd, 501), ["systemctl", "--user", "is-active", "gruntas-host.service"]);
         assert_eq!(enabled(Platform::Systemd, 501), ["systemctl", "--user", "is-enabled", "gruntas-host.service"]);
     }
@@ -698,16 +717,18 @@ mod tests {
             });
             (r, tried.borrow().clone())
         };
-        let on = "✓ Server on. It stays on after you log out.";
+        let on = vec!["✓ Running in the background. It stays on after you log out.".to_string()];
         let (r, t) = run(&[Rung::Linger, Rung::SudoLinger, Rung::Detached]);
-        assert_eq!((r.line().as_str(), t), (on, vec![Rung::Linger]));
+        assert_eq!((r.lines(true), t), (on.clone(), vec![Rung::Linger]));
         let (r, t) = run(&[Rung::SudoLinger, Rung::Detached]);
         assert_eq!((r.clone(), t), (Reached::Stays(Rung::SudoLinger), vec![Rung::Linger, Rung::SudoLinger]));
-        assert_eq!(r.line(), on);
+        assert_eq!(r.lines(false), on);
         let (r, t) = run(&[Rung::Detached]);
-        assert_eq!((r.line().as_str(), t), (on, vec![Rung::Linger, Rung::SudoLinger, Rung::Detached]));
+        assert_eq!((r.lines(true), t), (on, vec![Rung::Linger, Rung::SudoLinger, Rung::Detached]));
         let (r, _) = run(&[]);
-        assert_eq!(r.line(), "Server on, but it stops when you log out. Keep it on: sudo loginctl enable-linger ada");
+        assert_eq!(r.lines(true), ["✓ Running in the background, until you log out. Keep it on:", "  sudo loginctl enable-linger ada"]);
+        // Off a terminal, no sudo is suggested (D2).
+        assert_eq!(r.lines(false), ["✓ Running in the background, until you log out"]);
         // Rung commands: never a password prompt; one crontab line, once.
         assert_eq!(sudo_linger("ada"), ["sudo", "-n", "loginctl", "enable-linger", "ada"]);
         let line = cron_line(Path::new("/home/ada/.local/bin/gruntas"), &env).unwrap();

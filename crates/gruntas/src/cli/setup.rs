@@ -298,7 +298,12 @@ fn harnesses(ctx: &Ctx) -> Vec<String> {
 /// then where it stands. Run with no sign-in step: a machine way A added
 /// holds its key already.
 pub(super) fn lines(ctx: &Ctx) -> Vec<String> {
-    let mut lines: Vec<String> = harnesses(ctx).into_iter().map(|h| format!("✓ {h} found")).collect();
+    let mut found = harnesses(ctx);
+    let mut lines = Vec::new();
+    if let Some(last) = found.pop() {
+        let all = if found.is_empty() { last } else { format!("{} and {last}", found.join(", ")) };
+        lines.push(format!("✓ {all} found"));
+    }
     lines.push(say(state(ctx)).0.to_string());
     lines
 }
@@ -344,8 +349,11 @@ fn counted(ctx: &Ctx) -> Option<(u32, u32)> {
     conn.query_row("SELECT COUNT(*), COUNT(DISTINCT worktree_id) FROM session WHERE deleted_at IS NULL AND parent_id IS NULL", [], |r| Ok((r.get(0)?, r.get(1)?))).ok()
 }
 
-/// The found step: shown first, or its `--json` event.
-fn found_step(ctx: &mut Ctx) {
+/// The found step: shown first, or its `--json` event. Off a terminal, a
+/// harness not signed in says the person's one step for it on its own line
+/// (D8, R-ONB-11), and no blank line follows: the screen keeps to D18's 12
+/// lines.
+fn found_step(ctx: &mut Ctx, person: bool) {
     let f = found(ctx);
     if ctx.format == Format::Json {
         let e = Event::Found {
@@ -359,15 +367,12 @@ fn found_step(ctx: &mut Ctx) {
     }
     let mut lines = vec!["Found on this machine".to_string()];
     for (h, signed_in) in &f.harnesses {
-        lines.push(format!(
-            "  {:<12}{}",
-            harness_name(h),
-            if *signed_in {
-                "signed in"
-            } else {
-                "not signed in"
-            }
-        ));
+        let state = match (*signed_in, person || h == "pi") {
+            (true, _) => "signed in".to_string(),
+            (false, true) => "not signed in".to_string(),
+            (false, false) => format!("not signed in · once, in a terminal here: {h}"),
+        };
+        lines.push(format!("  {:<12}{state}", harness_name(h)));
     }
     let plural = |n: u32, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     lines.push(format!(
@@ -375,7 +380,7 @@ fn found_step(ctx: &mut Ctx) {
         plural(f.sessions, "session", "sessions"),
         plural(f.projects, "project", "projects")
     ));
-    let _ = writeln!(ctx.io.stdout, "{}\n", lines.join("\n"));
+    let _ = writeln!(ctx.io.stdout, "{}{}", lines.join("\n"), if person { "\n" } else { "" });
     // Shown before anything calls the registry, and seen before it does.
     let _ = ctx.io.stdout.flush();
 }
@@ -654,7 +659,7 @@ fn show(ctx: &mut Ctx, auth: &CliAuthorization, person: bool, expired: bool) {
             "    Waiting… (Ctrl-C to stop)\n"
         });
     } else {
-        text.push_str("\n  Agent: show the person the → line exactly as printed. When they say it's done, run: gruntas setup\n");
+        text.push_str("  Agent: show the person the → line as printed, then run: gruntas setup\n");
     }
     let _ = write!(ctx.io.stdout, "{text}");
     let _ = ctx.io.stdout.flush();
@@ -673,19 +678,36 @@ pub(super) fn lone_vendor(ctx: &Ctx) -> Option<&'static str> {
 
 /// Off a terminal, a vendor that is not signed in is something for the
 /// person to do once, in a terminal here — said, never blocking (D8,
-/// R-ONB-11). Nothing of its login is read or copied.
+/// R-ONB-11): with `--json` as an `attention` event; in words, the found
+/// step's line said it. Nothing of its login is read or copied.
 fn vendor_attention(ctx: &mut Ctx) {
+    if ctx.format != Format::Json {
+        return;
+    }
     for (h, signed_in) in found(ctx).harnesses.into_iter().filter(|(h, _)| h != "pi") {
         if signed_in {
             continue;
         }
         let say = format!("{} isn't signed in here. Once, in a terminal on this machine: {h}", harness_name(&h));
-        if ctx.format == Format::Json {
-            emit(ctx, &Event::Attention { v: 1, item: format!("login:{h}"), human: Human { say } });
-        } else {
-            let _ = writeln!(ctx.io.stdout, "  → {say}");
-        }
+        emit(ctx, &Event::Attention { v: 1, item: format!("login:{h}"), human: Human { say } });
     }
+}
+
+/// The server step's `--json` (D2): a `step` for `server`, created once it
+/// answers now, unchanged when it answered already, failed with its lines
+/// as the fix; or, for a server not started here, an `attention` saying how.
+#[cfg(unix)]
+pub(super) fn server_event(ctx: &mut Ctx, outcome: super::server_on::Outcome, lines: &[String]) {
+    use super::server_on::Outcome;
+    let said = lines.iter().map(|l| l.trim()).collect::<Vec<_>>().join(" ");
+    let step = |result, fix| Event::Step { v: 1, item: "server".into(), result, fix };
+    let e = match outcome {
+        Outcome::Started => step(StepResult::Created, None),
+        Outcome::Running => step(StepResult::Unchanged, None),
+        Outcome::Failed => step(StepResult::Failed, Some(said)),
+        Outcome::NotStarted => Event::Attention { v: 1, item: "server".into(), human: Human { say: said } },
+    };
+    emit(ctx, &e);
 }
 
 /// The steps, in order (R-ONB-20): found, plugins, server and model
@@ -693,7 +715,7 @@ fn vendor_attention(ctx: &mut Ctx) {
 /// and what follows it. A model cancelled at the terminal stops here, said.
 /// Whether the steps ran to their end, and how the sign-in ended.
 fn steps(ctx: &mut Ctx, person: bool) -> (bool, SignIn) {
-    found_step(ctx);
+    found_step(ctx, person);
     if ctx.f.no_plugins {
         if ctx.format != Format::Json {
             let _ = writeln!(ctx.io.stdout, "  plugins       none installed: --no-plugins\n");
@@ -701,8 +723,8 @@ fn steps(ctx: &mut Ctx, person: bool) -> (bool, SignIn) {
     } else {
         add_plugins(ctx, person);
     }
+    first_run::server_step(ctx, person);
     if person {
-        first_run::server_step(ctx);
         if !first_run::model_step(ctx) {
             return (false, SignIn::Done);
         }
@@ -821,7 +843,8 @@ fn add_plugins(ctx: &mut Ctx, person: bool) {
             let _ = writeln!(ctx.io.stdout, "  {:<13} {}", h.name, o.line);
         }
     }
-    if ctx.format != Format::Json && !(outcomes.is_empty() && offered.is_empty()) {
+    // Off a terminal no blank line follows: the screen keeps to D18's 12 lines.
+    if person && ctx.format != Format::Json && !(outcomes.is_empty() && offered.is_empty()) {
         let _ = writeln!(ctx.io.stdout);
         let _ = ctx.io.stdout.flush();
     }

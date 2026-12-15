@@ -12,14 +12,7 @@ use gruntas::output::screen::{lint, Breach};
 use std::path::{Path, PathBuf};
 
 /// `(transcript, rule, ticket)`: a breach the lint found the day it landed.
-const OWED: &[(&str, &str, &str)] = &[
-    ("budget-copy-prompt", "width", "A02"),
-    ("budget-copy-prompt", "lines", "A02"),
-    ("budget-ssh", "width", "A02"),
-    ("budget-ssh", "lines", "A02"),
-    ("budget-way-a", "width", "A02"),
-    ("budget-way-a", "lines", "A02"),
-];
+const OWED: &[(&str, &str, &str)] = &[];
 
 fn transcripts() -> Vec<PathBuf> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/journeys");
