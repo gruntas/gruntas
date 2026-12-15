@@ -259,12 +259,14 @@ fi
 
 # 6. The service manager's own stop, then bare gruntas has it back within 15 s.
 if srv_installed; then
-  srv_stop || true
+  stopped=1
+  srv_stop || stopped=""
   # Stopped, or a server that never went down would pass for one brought back.
   for _ in $(seq 50); do srv_active || break; sleep 0.2; done
-  stopped=1
   if srv_active; then stopped=""; fi
   from=$(date +%s)
+  # What the server left for restart-on-use to read, for a failure's reader.
+  on_b 'cat $HOME/.gruntas/server.json' >"$WORK/b-server-stopped.json" 2>&1 || true
   # Bare: no flag at all. `--format human` is the short greeting, which
   # returns before any command's restart-on-use.
   agent_b "" >"$WORK/b-bare.txt" 2>&1 || true

@@ -244,7 +244,16 @@ fi
 srv_pid() { launchctl print "$B_DOMAIN/$SERVICE" 2>/dev/null | awk '$1 == "pid" && $2 == "=" { p = $3 } END { print p + 0 }' || true; }
 srv_active() { [ "$(srv_pid)" != 0 ]; }
 srv_installed() { [ -f "$PLIST" ]; }
-srv_stop() { launchctl bootout "$B_DOMAIN/$SERVICE"; }
+# bootout returns, the service gone from launchd, while the server still ends
+# its work; `systemctl stop` waits for that, so this does.
+srv_stop() {
+  local pid
+  pid=$(srv_pid)
+  launchctl bootout "$B_DOMAIN/$SERVICE" || true
+  for _ in $(seq 100); do ps -p "$pid" >/dev/null || return 0; sleep 0.1; done
+  echo "journey: the server (pid $pid) still runs 10 s after bootout" >&2
+  return 1
+}
 srv_diagnostics() {
   launchctl print "$B_DOMAIN/$SERVICE" || true
   cat "$PLIST" || true
