@@ -139,6 +139,7 @@ jobs:
             !/tmp/gruntas-journey/release-*
             !/tmp/gruntas-journey/gruntas
             !/tmp/gruntas-journey/agent/in
+            !/tmp/gruntas-journey/rc.*
           if-no-files-found: ignore
 
   required:

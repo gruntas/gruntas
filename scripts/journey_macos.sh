@@ -85,10 +85,14 @@ GRUNTAS_TEST_UPGRADE_RELEASES=$SRV/releases
 GRUNTAS_TEST_UPGRADE_VERIFIER=accept
 GRUNTAS_TEST_UPGRADE_CLOCK=$SRV/releases/clock"
 
+# The shell files a hosted runner's user has, which put its toolchains' PATH
+# and variables in every ssh session: set aside, as a new Mac has none.
+B_RC=".bashrc .bash_profile .profile .zshenv"
 cleanup() {
   set +e
   for p in "${HARNESS_PID:-}" "${A_SERVER_PID:-}"; do [ -n "$p" ] && sudo kill "$p" 2>/dev/null; done
   for p in "${REGISTRY_PID:-}" "${CLOCK_PID:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done
+  for f in $B_RC; do [ -f "$WORK/rc$f" ] && mv "$WORK/rc$f" "$B_HOME/$f"; done
   for kv in $B_ENV; do launchctl unsetenv "${kv%%=*}"; done
 }
 trap cleanup EXIT
@@ -98,6 +102,7 @@ trap cleanup EXIT
 # ---------------------------------------------------------------------------
 say "setting up the machine"
 grep -q "$B_HOST" /etc/hosts || echo "127.0.0.1 $B_HOST" | sudo tee -a /etc/hosts >/dev/null
+for f in $B_RC; do if [ -f "$B_HOME/$f" ]; then mv "$B_HOME/$f" "$WORK/rc$f"; fi; done
 sudo scutil --set HostName "$B_HOST"
 for _ in $(seq 50); do [ "$(hostname)" = "$B_HOST" ] && break; sleep 0.1; done
 [ "$(hostname)" = "$B_HOST" ] || { echo "the host is still called $(hostname)" >&2; exit 1; }
