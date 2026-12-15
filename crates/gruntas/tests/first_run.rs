@@ -3449,9 +3449,11 @@ fn r_onb2_5_a_silent_machine_is_listed_on_the_other_within_30s() {
     listed_first(&b, &api);
     let out = add_over_ssh(&b, &api, "studio").output().unwrap();
     assert!(out.status.success(), "{}", said(&out));
-    // Studio's server stopped: it never announces.
-    let mut stop = b.second_home(&api, &["server", "stop"]);
-    stop.stdin(std::process::Stdio::null()).output().unwrap();
+    // Studio's server, which way A started (A02) under way A's runtime
+    // directory, stopped: it announces no more.
+    let mut stop = b.second_home(&api, &["server", "stop", "--force", "--json"]);
+    let stopped = stop.env("XDG_RUNTIME_DIR", b.root.join("run")).stdin(std::process::Stdio::null()).output().unwrap();
+    assert!(stopped.status.success() && !String::from_utf8_lossy(&stopped.stdout).contains("no host daemon was running"), "{}", said(&stopped));
     let until = Instant::now() + Duration::from_secs(30);
     let listed = loop {
         let out = with_daemon(&b, &api, &["machines", "--format", "human"]).output().unwrap();
