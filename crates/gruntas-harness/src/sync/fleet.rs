@@ -9,7 +9,7 @@ use super::handoff::{self, Bundle};
 use super::placement::{Fleet, JobStore, LocalRun, TaskSpec};
 use gruntas_client::device_chain::Kind;
 use gruntas_client::e2e::{self, DeviceId, SessionKey, SessionKeys, SigningKey};
-use gruntas_client::host_command::{self, HostAnswer, HostCommand, JobRef, ModelChoice, RunTask};
+use gruntas_client::host_command::{self, ExecTask, HostAnswer, HostCommand, JobRef, ModelChoice, RunTask};
 use gruntas_client::presence::{self, AnnouncedInstance, Announcement};
 use gruntas_client::protocol::ModelRef;
 use gruntas_client::session_record::{self, Signer};
@@ -45,6 +45,11 @@ pub(crate) fn command_id() -> String {
     format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
 }
 
+/// This machine's trust list, in gruntas's home `home` (`crate::trust`).
+pub fn trust_store(home: &Path) -> crate::trust::Store {
+    crate::trust::Store::new(Some(home.join(crate::trust::FILE)), std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from))
+}
+
 /// How often a `run`'s answer is asked for, and how often a send is tried
 /// again when the registry does not answer.
 const ANSWER_EVERY: Duration = Duration::from_millis(500);
@@ -53,6 +58,9 @@ const SEND_RETRIES: u32 = 3;
 pub struct Registry {
     announcer: Announcer,
     builds: crate::slots::Pool,
+    /// The build slots, cores and memory cap a command placed here runs
+    /// under (FL25).
+    commands: crate::builds::Builds,
     agents: crate::slots::Pool,
     worktrees: Option<PathBuf>,
     resolve: Resolver,
@@ -76,6 +84,7 @@ impl Registry {
         let env = |k: &str| std::env::var(k).unwrap_or_default();
         let registry = crate::instances::Registry::resolve(&crate::instances::InstancesConfig::default(), &env);
         let builds = registry.builds.pool.clone().unwrap_or_else(|| crate::slots::Pool::new(crate::slots::runtime_dir(&env), crate::builds::POOL, 1));
+        let commands = registry.builds.clone();
         let agents = registry.agents.clone().unwrap_or_else(|| crate::slots::Pool::new(crate::slots::runtime_dir(&env), crate::children::AGENT_SLOTS, 1));
         let resolve: Resolver = Box::new(move |c| match (&c.instance, &c.model) {
             (Some(i), Some(m)) => Ok(ModelRef { instance: i.clone(), model: m.clone() }),
@@ -86,7 +95,7 @@ impl Registry {
             }
             (None, None) => Err("no model was named, and none is chosen for a task from here".to_string()),
         });
-        Registry { announcer, builds, agents, worktrees: gruntas_api::home::worktrees_root(&env), resolve, local: None, stop: None, signing: None, home: gruntas_api::home::dir(&gruntas_api::home::process_env).ok(), keys: Mutex::default() }
+        Registry { announcer, builds, commands, agents, worktrees: gruntas_api::home::worktrees_root(&env), resolve, local: None, stop: None, signing: None, home: gruntas_api::home::dir(&gruntas_api::home::process_env).ok(), keys: Mutex::default() }
     }
 
     /// The pools this machine's capacity is read from, when the caller's
@@ -94,6 +103,13 @@ impl Registry {
     pub fn with_pools(mut self, builds: crate::slots::Pool, agents: crate::slots::Pool) -> Registry {
         self.builds = builds;
         self.agents = agents;
+        self
+    }
+
+    /// The build slots a command placed here runs under (FL25), when the
+    /// caller's config sizes them.
+    pub fn with_builds(mut self, builds: crate::builds::Builds) -> Registry {
+        self.commands = builds;
         self
     }
 
@@ -158,6 +174,40 @@ impl Registry {
         let keys = store::open_session_key(&s, child, &self.announcer.keys, &self.announcer.chain, Signer::EverHeld)?;
         self.keys.lock().unwrap_or_else(|e| e.into_inner()).insert(child.to_string(), keys.clone());
         Ok(keys)
+    }
+
+    /// `command` sent to the machine, and its answer waited for up to
+    /// `wait`: none when it did not answer.
+    fn send(&self, to: &Announcement, command: &HostCommand, wait: Duration) -> Result<Option<HostAnswer>, String> {
+        let a = &self.announcer;
+        let target = DeviceId::parse(&to.device).ok_or_else(|| format!("{} announces no device id this gruntas reads", to.name))?;
+        let id = command_id();
+        let sealed = host_command::seal_command(command, &id, &a.device, &target, &a.keys, a.chain.generation())?;
+        let mut tries = 0;
+        loop {
+            match a.api.send_host_command(&target.to_string(), &id, &sealed) {
+                Ok(_) => break,
+                Err(e) if e.status == 0 && tries < SEND_RETRIES => {
+                    tries += 1;
+                    std::thread::sleep(ANSWER_EVERY * tries);
+                }
+                Err(e) => return Err(format!("it could not be reached ({}): {}", e.code(), e.fix())),
+            }
+        }
+        let deadline = Instant::now() + wait;
+        loop {
+            match a.api.host_command(&target.to_string(), &id) {
+                Ok(s) if s.answered => {
+                    let sealed = s.answer.ok_or_else(|| format!("{} answered with nothing this gruntas reads", to.name))?;
+                    return host_command::open_answer(&sealed, &id, &target, &a.device, &a.keys, &a.chain).map(Some);
+                }
+                _ => {}
+            }
+            if Instant::now() >= deadline {
+                return Ok(None);
+            }
+            std::thread::sleep(ANSWER_EVERY);
+        }
     }
 }
 
@@ -248,7 +298,12 @@ impl Fleet for Registry {
     }
 
     fn repository(&self, cwd: &Path) -> Option<(String, String)> {
-        gruntas_client::project::remote_url(cwd)
+        // A repository with no origin is still one: its history goes to the
+        // target from here (FL22), named by its local project id.
+        gruntas_client::project::remote_url(cwd).or_else(|| match gruntas_client::project::cached(cwd) {
+            gruntas_client::project::Resolution::Local(l) => Some((format!("{}{}", gruntas_client::project::LOCAL_PREFIX, l.id), String::new())),
+            _ => None,
+        })
     }
 
     fn open_store(&self, given: Option<&JobStore>) -> Result<JobStore, String> {
@@ -257,27 +312,30 @@ impl Fleet for Registry {
         }
         let a = &self.announcer;
         let signing = self.signing.as_ref().ok_or("this machine has no signing key to register the job's session with")?;
-        let id = gruntas_store::new_id();
-        let raw = crate::daemon::ws::uuid(&id);
-        let keys = SessionKeys::from(SessionKey::generate());
-        let sealed_key = e2e::seal_session_keys(&keys, &raw, &a.keys, a.chain.generation()).map_err(|e| e.to_string())?;
-        // Signed as a bridge signs a session it makes: the registry makes
-        // none without its record, and a reader opens none without it.
-        let signature = session_record::sign(&raw, &sealed_key, session_record::SEAL_USER, a.keys.newest(), signing).map_err(|e| e.to_string())?;
-        let index = store::Index { title: "task".into(), ..store::Index::default() };
-        let sealed_index = e2e::hex(&e2e::seal_session_index(keys.current(), &raw, &serde_json::to_vec(&index).map_err(|e| e.to_string())?));
-        a.api.put_sync_session(&id, &e2e::hex(&sealed_key), Some((&e2e::hex(&signature), &self.me())), Some(&sealed_index), None).map_err(|e| format!("the job could not be registered ({}): {}", e.code(), e.fix()))?;
+        let made = register(a, signing, "task").map_err(|e| format!("the job could not be registered: {e}"))?;
         let env = |k: &str| std::env::var(k).unwrap_or_default();
-        let lease = a.api.acquire_lease(&id, &self.me(), JOB_LEASE, gruntas_api::relay_env(&a.api.base_url, &env)).map_err(|e| format!("the job could not be stored ({}): {}", e.code(), e.fix()))?;
-        Ok(JobStore { session: id, lease_token: lease.token })
+        let lease = a.api.acquire_lease(&made.id, &self.me(), JOB_LEASE, gruntas_api::relay_env(&a.api.base_url, &env)).map_err(|e| format!("the job could not be stored ({}): {}", e.code(), e.fix()))?;
+        Ok(JobStore { session: made.id, lease_token: lease.token })
     }
 
     fn close_store(&self, store: &JobStore) {
         let _ = self.announcer.api.release_lease(&store.session, &store.lease_token);
     }
 
-    fn pack_job(&self, cwd: &Path, session: &str, prompt: &str) -> Result<Bundle, String> {
-        handoff::pack_job(cwd, session, prompt)
+    fn pack_job(&self, cwd: &Path, session: &str, prompt: &str, direct: bool) -> Result<Bundle, String> {
+        let mut b = handoff::pack_job_for(cwd, session, prompt, direct)?;
+        // What this machine trusts there travels with the task (FL21).
+        b.trust = self.home.as_ref().and_then(|h| trust_store(h).print_of(&crate::trust::root(cwd)));
+        Ok(b)
+    }
+
+    fn serve_history(&self, cwd: &Path) -> Option<super::history::Serving> {
+        let env = |k: &str| std::env::var(k).unwrap_or_default();
+        let ips = super::history::addresses(&env);
+        if ips.is_empty() {
+            return None;
+        }
+        super::history::serve(&super::history::top(cwd)?, &ips)
     }
 
     fn put_job(&self, store: &JobStore, job: &Bundle) -> Result<JobRef, String> {
@@ -292,35 +350,11 @@ impl Fleet for Registry {
     }
 
     fn send_run(&self, to: &Announcement, task: &RunTask, wait: Duration) -> Result<Option<HostAnswer>, String> {
-        let a = &self.announcer;
-        let target = DeviceId::parse(&to.device).ok_or_else(|| format!("{} announces no device id this gruntas reads", to.name))?;
-        let id = command_id();
-        let sealed = host_command::seal_command(&HostCommand::Run(task.clone()), &id, &a.device, &target, &a.keys, a.chain.generation())?;
-        let mut tries = 0;
-        loop {
-            match a.api.send_host_command(&target.to_string(), &id, &sealed) {
-                Ok(_) => break,
-                Err(e) if e.status == 0 && tries < SEND_RETRIES => {
-                    tries += 1;
-                    std::thread::sleep(ANSWER_EVERY * tries);
-                }
-                Err(e) => return Err(format!("it could not be reached ({}): {}", e.code(), e.fix())),
-            }
-        }
-        let deadline = Instant::now() + wait;
-        loop {
-            match a.api.host_command(&target.to_string(), &id) {
-                Ok(s) if s.answered => {
-                    let sealed = s.answer.ok_or_else(|| format!("{} answered with nothing this gruntas reads", to.name))?;
-                    return host_command::open_answer(&sealed, &id, &target, &a.device, &a.keys, &a.chain).map(Some);
-                }
-                _ => {}
-            }
-            if Instant::now() >= deadline {
-                return Ok(None);
-            }
-            std::thread::sleep(ANSWER_EVERY);
-        }
+        self.send(to, &HostCommand::Run(task.clone()), wait)
+    }
+
+    fn send_exec(&self, to: &Announcement, task: &ExecTask, wait: Duration) -> Result<Option<HostAnswer>, String> {
+        self.send(to, &HostCommand::Exec(task.clone()), wait)
     }
 
     /// A teammate's machine hosts the task it admits, as the teammate's
@@ -401,6 +435,17 @@ impl Fleet for Registry {
         DeviceId::parse(&p.device).and_then(|from| presence::open(&p.sealed, &from, &a.keys, &a.chain).ok()).is_some_and(|a| a.asleep)
     }
 
+    fn wake(&self, target: &Announcement, all: &[super::placement::Candidate]) -> Result<String, String> {
+        let a = &self.announcer;
+        // The person's own machines online now, other than this one, whose
+        // subnets this machine's own come first of (FL23).
+        let peers: Vec<&Announcement> = all.iter().filter(|c| !c.here && c.online && c.teammate.is_none() && c.announcement.device != target.device).map(|c| &c.announcement).collect();
+        let here = crate::wake::subnets(&crate::wake::System);
+        let route = super::wake::route(target, &here, &peers).map_err(|e| e.says(&target.name))?;
+        let reach = super::wake::Reach { api: &a.api, keys: &a.keys, chain: &a.chain, device: &a.device };
+        super::wake::send(&reach, &crate::wake::System, &route).map_err(|(_, message)| message)
+    }
+
     fn read_result(&self, child: &str, transport: &str, key: &str) -> Result<Bundle, String> {
         let key = handoff::key_from_hex(key).ok_or("the result's key is not one gruntas reads")?;
         let sealed = self.announcer.api.read_transport(transport).map_err(|e| format!("{} ({})", e.fix(), e.code()))?;
@@ -426,4 +471,36 @@ impl Fleet for Registry {
             None => Err("this machine has no way to run a child of its own here".into()),
         }
     }
+
+    fn run_exec_local(&self, spec: &TaskSpec) -> Result<super::exec::Local, String> {
+        let root = self.worktrees.as_deref().ok_or("gruntas found no home directory to make worktrees under: set HOME or XDG_DATA_HOME")?;
+        let artifacts = spec.exec.as_ref().map(|e| e.artifacts.clone()).unwrap_or_default();
+        super::exec::local(&spec.cwd, &spec.prompt, &artifacts, root, Some(&self.commands), self.home.as_deref())
+    }
+}
+
+/// A synced session this device registered, its key wrapped under the
+/// person's user key: a job's (`open_store`) or a command's (FL25).
+pub(crate) struct Registered {
+    pub id: String,
+    pub keys: SessionKeys,
+    /// The wrapped key, in hex, as `put_sync_session` takes it.
+    pub wrapped: String,
+    pub index: store::Index,
+}
+
+/// A new synced session titled `title`, registered with its record signed
+/// by this device as a bridge signs a session it makes: the registry makes
+/// none without its record, and a reader opens none without it.
+pub(crate) fn register(a: &Announcer, signing: &SigningKey, title: &str) -> Result<Registered, String> {
+    let id = gruntas_store::new_id();
+    let raw = crate::daemon::ws::uuid(&id);
+    let keys = SessionKeys::from(SessionKey::generate());
+    let sealed_key = e2e::seal_session_keys(&keys, &raw, &a.keys, a.chain.generation()).map_err(|e| e.to_string())?;
+    let signature = session_record::sign(&raw, &sealed_key, session_record::SEAL_USER, a.keys.newest(), signing).map_err(|e| e.to_string())?;
+    let index = store::Index { title: title.into(), ..store::Index::default() };
+    let sealed_index = e2e::hex(&e2e::seal_session_index(keys.current(), &raw, &serde_json::to_vec(&index).map_err(|e| e.to_string())?));
+    let wrapped = e2e::hex(&sealed_key);
+    a.api.put_sync_session(&id, &wrapped, Some((&e2e::hex(&signature), &a.device.to_string())), Some(&sealed_index), None).map_err(|e| format!("{}: {}", e.code(), e.fix()))?;
+    Ok(Registered { id, keys, wrapped, index })
 }

@@ -267,6 +267,23 @@
       "required": [
         "type"
       ]
+    },
+    {
+      "description": "A `wake`'s magic packet was sent, on `subnet`. Nothing says the\nmachine woke: its own announcement does.",
+      "type": "object",
+      "properties": {
+        "subnet": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "woke"
+        }
+      },
+      "required": [
+        "type",
+        "subnet"
+      ]
     }
   ],
   "$defs": {

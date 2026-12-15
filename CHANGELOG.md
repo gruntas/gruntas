@@ -19,6 +19,85 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- **A machine with no clone of a repository takes its delegated tasks.** A
+  machine that accepts work now clones a repository it doesn't have, the first
+  time a task of it is placed there, into gruntas's own store (never your
+  folders), with your git credentials as your own `git clone` would; later
+  tasks reuse the clone and fetch. A new machine is useful at once, without
+  visiting it to clone each repository. The trust you gave the repository on
+  the machine that delegates travels with the task, pinned to its hooks, MCP
+  servers and agent files: the clone runs the task only when those files are
+  exactly the ones you trusted, and its own trust list is left as it was. Any
+  difference stops the task there and asks you once, from any of your devices,
+  naming the files; the task goes to another machine meanwhile. A repository
+  you haven't trusted is refused as before, and a clone that fails says git's
+  reason. Machines with a warm clone are still picked first. `gruntas machines`
+  lists the clones each machine made (`cloned for tasks:`), `gruntas worktrees`
+  lists them here, and `gruntas worktrees prune` deletes one unused for 30
+  days. `gruntas_run` commands still run only in a clone you trusted.
+- **A repository with no origin, or with more unpushed history than a task
+  carries, goes machine to machine.** When the target can't get the commits a
+  task starts from (there is no origin, it can't reach it, or there are more
+  unpushed commits than the 64 MB a task carries), the delegating machine sends
+  them over a direct path between the two (your tailnet, or the LAN with
+  `GRUNTAS_DIRECT_LAN=1`), never through the relay. The transfer is sealed end
+  to end, so nothing between the machines can read or change it. Only what the
+  target lacks is sent, so a second task sends only the new commits, and a
+  broken transfer is tried once more from the start. With no direct path and a
+  history too big for a task, delegating says why and what to do: `this
+  repository has no origin the target can reach, and 1.2 GB of history can't go
+  through the relay; push it, or connect the machines directly`.
+- **Waiting work wakes a sleeping machine that would take it.** When a task
+  handed to `gruntas_delegate` (or the subagent tool, or `--on any`) has no
+  awake machine with room, but a machine of yours that last announced itself
+  asleep has a clone of the repository, the account, what the task needs and
+  room by what it announced, gruntas wakes it over your network and holds the
+  task for it for up to 3 minutes. `gruntas_collect` says `waking build-box
+  (asleep since 03:12)`. Tasks held for one machine count against its
+  announced capacity, so no more are held than fit — three small tasks and a
+  machine with room for two hold two, on one wake — and the rest keep waiting.
+  If the machine announces in time the task runs there; if not it goes back to
+  waiting as it did, and that machine is not woken again for 30 minutes. A
+  task pinned to a machine by name, or to a cluster, wakes nothing, and a
+  machine nothing on its network can wake is not held for. A task that needs
+  what only a sleeping machine has (`needs: ["cuda"]`) now waits for it to
+  wake instead of being refused, as long as that machine announced a way to
+  be woken.
+- **A machine that sleeps can be woken over your network.** `gruntas
+  machines wake build-box`, and the `gruntas_wake` tool, send the
+  Wake-on-LAN packet from a machine of yours that is awake on the sleeper's
+  subnet (this one first, since a packet crosses no router), then wait up to
+  3 minutes for the machine to announce itself and say it is awake, or why it
+  did not wake. With no awake machine on its network it says so, naming the
+  subnet. `gruntas machines` shows a sleeping machine as `asleep (can wake)`
+  or `asleep (no machine on its network can wake it)`. For this each machine
+  now announces the hardware addresses of the interfaces that can wake it and
+  its subnets: on Linux the wired interfaces `ethtool` shows Wake-on `g` for
+  (or can't read without root) and Wi-Fi ones, elsewhere the primary
+  interface, none of them checked. They travel only in the sealed
+  announcement: the registry never holds one, they are never printed, and a
+  teammate's copy of a machine's announcement leaves them out. A machine
+  needs Wake-on-LAN turned on in its firmware to wake, and gruntas has to
+  have run on it awake once, on this update, to know its address.
+- **A long test or build runs on whichever machine has room, while your
+  agent keeps working.** `gruntas_run` takes a shell line — `cargo test
+  --workspace`, `npm run build` — and runs it on one of your machines that
+  takes work and trusts the repository, against your working tree's exact
+  state (uncommitted changes and unpushed commits included), in a fresh
+  worktree there. There is no agent and no model: just the command, holding
+  one of that machine's build slots once its memory has room. It is placed
+  as a delegated task is, waiting for a machine with room. The answer is the
+  exit code, the last 100 lines of output and one line of where it ran, how
+  long it took and its peak memory: inline when the command ends within
+  `wait_seconds`, otherwise a `task_id` that `gruntas_collect` waits for.
+  Files the command writes stay there, except those matching `artifacts`
+  globs, which are copied into your working tree. It is a tool your agent
+  chooses to call: gruntas never intercepts or rewrites the agent's own shell
+  commands. Every machine that should run commands needs this release: an
+  older one turns them down, naming the update.
+
 ## [2026.12.26] - 2026-12-15
 
 **`gruntas status` is the board: every agent, sorted by what needs you,

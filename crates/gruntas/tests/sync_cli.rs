@@ -1782,6 +1782,38 @@ fn mn04_gruntas_machines_rename_and_alias_say_the_handle() {
     assert!(!err && said == r#"Renamed a to "Build Box" (build-box)."# && data["handle"] == "build-box", "{said} {data}");
 }
 
+/// FL23: `gruntas machines wake` on a machine that is awake says so and
+/// sends nothing, as the command and as gruntas_wake; an unknown machine
+/// gets the machine names' words; no hardware address is printed in `gruntas
+/// machines --json`, and A's announcement carries the wake capability.
+#[test]
+fn fl23_gruntas_machines_wake_says_an_awake_machine_is_awake() {
+    let w = World::new("wake");
+    let (_a, b, _serve) = allocating(&w);
+    let run = |args: &[&str]| {
+        let out = b.command(args).stdin(Stdio::null()).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).trim().to_string(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let (ok, said, err) = run(&["machines", "wake", "a", "--format", "human"]);
+    assert!(ok && said == "a is already awake", "{said} {err}");
+    let (ok, out, err) = run(&["machines", "wake", "a", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_default();
+    assert!(ok && v["data"]["woke"] == true && v["data"]["alreadyAwake"] == true, "{out}{err}");
+    let (ok, _, err) = run(&["machines", "wake", "nowhere"]);
+    assert!(!ok && err.contains("No machine answers to"), "{err}");
+    let (ok, _, err) = run(&["machines", "wake"]);
+    assert!(!ok && err.contains("missing_argument"), "{err}");
+    let row = machines_row(&b, "a", |m| m["online"] == true);
+    assert_eq!((&row["asleep"], &row["canWake"]), (&serde_json::json!(false), &serde_json::Value::Null), "{row}");
+    let (_, listed, _) = run(&["machines", "--json"]);
+    assert!(!listed.contains("wake\":") && !listed.to_lowercase().contains("mac\""), "no hardware address is listed: {listed}");
+    let mut mcp = Mcp::start(&b);
+    let (said, err, data) = mcp.call("gruntas_wake", serde_json::json!({"machine": "a"}));
+    assert!(!err && said == "a is already awake" && data["alreadyAwake"] == true, "{said} {data}");
+    let (said, err, _) = mcp.call("gruntas_wake", serde_json::json!({}));
+    assert!(err && said.contains("takes machine"), "{said}");
+}
+
 /// R-SRV-8, R-SRV-9: A serving on battery is announced not accepting,
 /// `on_battery`; B's `gruntas machines`, its `--json` and gruntas_machines
 /// say so and that it takes work again on mains power, never `accept on`,
@@ -1937,6 +1969,38 @@ fn alloc_10_with_this_machine_busy_gruntas_mcp_runs_the_task_on_the_other() {
     assert!(said.contains("build slots in use"), "why A: {said}");
     assert_eq!(std::fs::read_to_string(b.repo.join("delegated.txt")).unwrap(), "");
     assert_eq!(std::fs::read_to_string(b.repo.join("lib.rs")).unwrap(), "fn a() {}\nfn uncommitted() {}\n", "B's own change is kept");
+}
+
+/// FL25, the CI case through gruntas-mcp's gruntas_run: B has every build
+/// slot held, so a test command runs on A, from B's exact state (its
+/// uncommitted change included), with no agent; the answer is its exit code
+/// and its output's end, and of what it wrote only the artifact listed comes
+/// back into B's working tree. A command answered with a task_id is
+/// collected with gruntas_collect.
+#[test]
+fn fl25_gruntas_run_runs_a_command_on_the_machine_with_room_and_brings_back_its_artifacts() {
+    let w = World::new("fl25-run");
+    let (_a, b, _serve) = allocating(&w);
+    mid_work(&b);
+    let _ci = all_build_slots(&b);
+    let mut mcp = Mcp::start(&b);
+    let command = "grep -c uncommitted lib.rs; mkdir -p out; echo report > out/junit.xml; echo stray > stray.txt; echo 'test a ... FAILED' >&2; exit 3";
+    let (said, err, done) = mcp.call("gruntas_run", serde_json::json!({"command": command, "artifacts": ["out/*.xml"]}));
+    assert!(!err, "{said}");
+    assert_eq!((done["status"].as_str(), done["machine"].as_str(), done["exit_code"].as_i64()), (Some("done"), Some("a"), Some(3)), "{said}");
+    assert_eq!(done["output"], "1\ntest a ... FAILED", "the snapshot had B's uncommitted change: {said}");
+    assert!(said.starts_with("done on a in ") && said.contains("exit code 3"), "{said}");
+    assert_eq!(done["artifacts"], serde_json::json!(["out/junit.xml"]));
+    assert_eq!(std::fs::read_to_string(b.repo.join("out/junit.xml")).unwrap(), "report\n");
+    assert!(!b.repo.join("stray.txt").exists(), "nothing else it wrote comes back");
+    assert_eq!(std::fs::read_to_string(b.repo.join("lib.rs")).unwrap(), "fn a() {}\nfn uncommitted() {}\n", "B's own change is kept");
+
+    let (said, err, started) = mcp.call("gruntas_run", serde_json::json!({"command": "sleep 2; echo late", "wait_seconds": 0}));
+    assert!(!err && started["status"] != "done", "{said}");
+    let id = started["task_id"].as_str().unwrap().to_string();
+    let (said, err, done) = mcp.call("gruntas_collect", serde_json::json!({"task_id": id}));
+    assert!(!err, "{said}");
+    assert_eq!((done["exit_code"].as_i64(), done["output"].as_str()), (Some(0), Some("late")), "{said}");
 }
 
 /// Slice 10 (R-ALLOC-9): A stops announcing mid-task, its daemon gone; B's

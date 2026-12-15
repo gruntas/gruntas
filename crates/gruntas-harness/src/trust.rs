@@ -30,6 +30,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub const FILE: &str = "trusted.json";
+/// Beside `FILE`: the worktrees trusted for one delegated task each (FL21).
+pub const GRANTS: &str = "task-trusted.json";
 
 /// Asked before a backend is spawned in a repository, with the
 /// repository's root: `Ok` to go ahead, or the refusal to report. The
@@ -299,6 +301,39 @@ fn fingerprints(root: &Path) -> Prints {
     out
 }
 
+/// What a repository's code-running files are (FL21): each fingerprinted
+/// file's digest by path from the root (`FINGERPRINTED`), and the digest of
+/// the MCP servers its `.mcp.json` names. The same as a trust record keeps,
+/// so a supervisor's trust can travel with a delegated task, pinned to it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Print {
+    pub files: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<String>,
+}
+
+/// The print of the repository at `root`, read now.
+pub fn print(root: &Path) -> Print {
+    Print { files: fingerprints(root).into_iter().map(|(p, (d, _))| (p, d)).collect(), mcp: crate::mcp::project_digest(root) }
+}
+
+impl Print {
+    /// The files `now` has that are not as they are in `self`: added,
+    /// changed or removed, by path from the root, `.mcp.json` for its
+    /// servers, in order; nothing in a name a terminal would act on kept. A
+    /// print a limit cut short always differs. Empty when they match.
+    pub fn differs(&self, now: &Print) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        if self.mcp != now.mcp {
+            out.push(".mcp.json".into());
+        }
+        let paths: std::collections::BTreeSet<&String> = self.files.keys().chain(now.files.keys()).collect();
+        out.extend(paths.into_iter().filter(|p| self.files.get(*p) != now.files.get(*p)).map(|p| p.chars().map(|c| if c.is_control() { '?' } else { c }).collect()));
+        out
+    }
+}
+
 /// Why `root` may not be remembered as trusted, if it may not: it is `/`,
 /// or the home directory.
 pub fn unrecordable(root: &Path, home: Option<&Path>) -> Option<String> {
@@ -336,14 +371,71 @@ impl Store {
         }
     }
 
-    /// Whether `root` itself was trusted — not a directory above it. A file
-    /// that cannot be read trusts nothing, and neither does an entry for
-    /// the home directory or `/`, however it got there.
+    /// Whether `root` itself was trusted — not a directory above it — on the
+    /// list, or for one delegated task (`grant`). A file that cannot be
+    /// read trusts nothing, and neither does an entry for the home
+    /// directory or `/`, however it got there.
     pub fn trusts(&self, root: &Path) -> bool {
+        self.listed_trusts(root) || self.granted(root)
+    }
+
+    fn listed_trusts(&self, root: &Path) -> bool {
         let Ok(listed) = self.read() else { return false };
         unrecordable(root, self.home.as_deref()).is_none()
             && listed.directories.iter().any(|d| Path::new(d) == root)
             && self.changes_in(&listed, root).is_empty()
+    }
+
+    /// The print of `root` when the list trusts it (FL21): what a
+    /// supervisor sends with a task delegated from it. None when it is not
+    /// trusted, or is trusted only for a task.
+    pub fn print_of(&self, root: &Path) -> Option<Print> {
+        self.listed_trusts(root).then(|| print(root))
+    }
+
+    /// Where the trust given to single tasks is kept (FL21): beside the
+    /// list, never in it, so the list stays the person's own.
+    fn grants_path(&self) -> Option<PathBuf> {
+        self.path.as_ref().map(|p| p.with_file_name(GRANTS))
+    }
+
+    fn read_grants(&self) -> Listed {
+        self.grants_path().and_then(|p| std::fs::read(p).ok()).and_then(|raw| serde_json::from_slice(&raw).ok()).unwrap_or_default()
+    }
+
+    fn granted(&self, root: &Path) -> bool {
+        let listed = self.read_grants();
+        unrecordable(root, self.home.as_deref()).is_none() && listed.directories.iter().any(|d| Path::new(d) == root) && listed.files.contains_key(&root.display().to_string()) && self.changes_in(&listed, root).is_empty()
+    }
+
+    /// Trusts `root`, a worktree gruntas made for one delegated task, for
+    /// that task alone (FL21): pinned to its files as they are now, as the
+    /// list pins a repository, and kept apart from the list, which it never
+    /// changes. Never announced or offered; gone with its worktree (each
+    /// write drops the grants whose directory is gone).
+    pub fn grant(&self, root: &Path) -> Result<(), String> {
+        if let Some(why) = self.refuses(root) {
+            return Err(format!("{} is not trusted for the task: {why}", root.display()));
+        }
+        let path = self.grants_path().ok_or("there is no home directory to keep the task's trust in")?;
+        // Tasks run on threads of their own: one read-and-write at a time.
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut listed = self.read_grants();
+        listed.directories.retain(|d| Path::new(d).exists());
+        listed.files.retain(|d, _| Path::new(d).exists());
+        listed.mcp.retain(|d, _| Path::new(d).exists());
+        let key = root.display().to_string();
+        let Print { files, mcp } = print(root);
+        listed.files.insert(key.clone(), files);
+        match mcp {
+            Some(d) => listed.mcp.insert(key.clone(), d),
+            None => listed.mcp.remove(&key),
+        };
+        if !listed.directories.contains(&key) {
+            listed.directories.push(key);
+        }
+        write_listed(&path, &listed)
     }
 
     /// The listed repositories `trusts` still holds for, in the list's
@@ -410,9 +502,11 @@ impl Store {
     /// listed at all (trusted, if at all, by `--trust` or for this run), else
     /// the digest its `.mcp.json` servers were trusted with, if any.
     pub fn recorded_mcp(&self, root: &Path) -> Option<Option<String>> {
-        let listed = self.read().ok()?;
         let key = root.display().to_string();
-        listed.directories.contains(&key).then(|| listed.mcp.get(&key).cloned())
+        let held = |listed: Listed| listed.directories.contains(&key).then(|| listed.mcp.get(&key).cloned());
+        // A worktree trusted for one task (FL21) is held to its servers as
+        // they were granted, as a listed repository is.
+        self.read().ok().and_then(held).or_else(|| held(self.read_grants()))
     }
 
     /// Why `root` cannot be remembered, if it cannot.
@@ -490,17 +584,22 @@ impl Store {
 
     fn write(&self, listed: &Listed) -> Result<(), String> {
         let path = self.path.as_ref().ok_or("there is no home directory to remember it in — set HOME, or GRUNTAS_HOME to an absolute path")?;
-        let dir = path.parent().ok_or_else(|| format!("{} has no directory", path.display()))?;
-        crate::log::private_dir(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-        let tmp = path.with_extension("json.tmp");
-        let mut o = std::fs::OpenOptions::new();
-        o.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-        let body = serde_json::to_vec_pretty(listed).expect("the list serializes");
-        std::io::Write::write_all(&mut o.open(&tmp).map_err(|e| format!("write {}: {e}", tmp.display()))?, &body).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, path).map_err(|e| format!("replace {}: {e}", path.display()))
+        write_listed(path, listed)
     }
+}
+
+/// `listed` written to `path`, `0600`, replaced by rename.
+fn write_listed(path: &Path, listed: &Listed) -> Result<(), String> {
+    let dir = path.parent().ok_or_else(|| format!("{} has no directory", path.display()))?;
+    crate::log::private_dir(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let tmp = path.with_extension("json.tmp");
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    let body = serde_json::to_vec_pretty(listed).expect("the list serializes");
+    std::io::Write::write_all(&mut o.open(&tmp).map_err(|e| format!("write {}: {e}", tmp.display()))?, &body).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("replace {}: {e}", path.display()))
 }
 
 #[cfg(test)]

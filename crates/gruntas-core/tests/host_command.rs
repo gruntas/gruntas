@@ -5,7 +5,7 @@
 
 use gruntas_core::device_chain::{Action, Chain, Entry, Kind, SignedEntry, Subject};
 use gruntas_core::e2e::{self, hex, DeviceId, DeviceKey, Label, SigningKey};
-use gruntas_core::host_command::{self, HostAnswer, HostCommand, JobRef, RunRefusal, RunTask};
+use gruntas_core::host_command::{self, ExecTask, HistoryOffer, HostAnswer, HostCommand, JobRef, RunRefusal, RunTask};
 use gruntas_core::protocol::{BudgetLimits, ModelRef, PermissionMode};
 use gruntas_core::recovery::RecoveryKit;
 use gruntas_core::remote::{Lowered, Remote};
@@ -277,6 +277,8 @@ fn run(from: &DeviceId) -> HostCommand {
         sending_session: None,
         permission_mode: Some(PermissionMode::Plan),
         not_after_ms: 1_790_000_030_000,
+        clone_url: Some("https://github.com/someone/secret-project.git".into()),
+        history: Some(HistoryOffer { addresses: vec!["100.64.0.7:41234".into()], key: "cd".repeat(32) }),
     })
 }
 
@@ -289,15 +291,16 @@ fn r_alloc_3_a_run_and_its_answers_open_on_the_other_side() {
     let sealed = host_command::seal_command(&run(&w.phone.id()), ID, &w.phone.id(), &w.host.id(), &keys(1), 1).unwrap();
     assert_eq!(host_command::open_command(&sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &c, Remote::Steer).unwrap(), Ok(run(&w.phone.id())));
     assert!(sealed.len() <= host_command::MAX_SEALED, "a run is far within the 16 KB a command may seal to");
-    for secret in ["secret-project", "claude:work", &"ab".repeat(32)] {
+    for secret in ["secret-project", "claude:work", &"ab".repeat(32), &"cd".repeat(32), "100.64.0.7"] {
         assert!(!sealed.windows(secret.len()).any(|w| w == secret.as_bytes()), "{secret} is in the sealed bytes");
     }
     let me = w.phone.id().to_string();
     let wire = serde_json::to_value(run(&w.phone.id())).unwrap();
-    assert_eq!(wire, serde_json::json!({"type": "run", "origin": "github.com/someone/secret-project", "model": {"instance": "claude:work", "model": "claude-opus-5-5"}, "job": {"session": "0190f3c2-0000-7000-8000-000000000001", "transport": "art_0123456789abcdef", "key": "ab".repeat(32)}, "budget": {"maxUsd": 2.5}, "requestedBy": me, "permissionMode": "plan", "notAfterMs": 1_790_000_030_000i64}));
+    assert_eq!(wire, serde_json::json!({"type": "run", "origin": "github.com/someone/secret-project", "model": {"instance": "claude:work", "model": "claude-opus-5-5"}, "job": {"session": "0190f3c2-0000-7000-8000-000000000001", "transport": "art_0123456789abcdef", "key": "ab".repeat(32)}, "budget": {"maxUsd": 2.5}, "requestedBy": me, "permissionMode": "plan", "notAfterMs": 1_790_000_030_000i64, "cloneUrl": "https://github.com/someone/secret-project.git", "history": {"addresses": ["100.64.0.7:41234"], "key": "cd".repeat(32)}}));
     let bare = serde_json::json!({"type": "run", "origin": "o", "model": {"instance": "anthropic", "model": "m"}, "job": {"session": "0190f3c2-0000-7000-8000-000000000001", "transport": "art_1", "key": "ab".repeat(32)}, "requestedBy": me, "notAfterMs": 1});
     let HostCommand::Run(t) = serde_json::from_value(bare).unwrap() else { panic!("not a run") };
     assert_eq!((t.budget, t.permission_mode), (BudgetLimits::default(), None), "neither budget nor mode is needed");
+    assert_eq!((t.clone_url, t.history), (None, None), "FL21, FL22: a run from an older supervisor names no clone URL and offers no history");
 
     let mut answers = vec![HostAnswer::Started { session_id: "0190f3c2-0000-7000-8000-000000000002".into() }];
     answers.extend(RunRefusal::ALL.map(|r| r.answer("a fix line")));
@@ -311,7 +314,7 @@ fn r_alloc_3_a_run_and_its_answers_open_on_the_other_side() {
 #[test]
 fn r_alloc_3_the_refusal_codes_are_the_specs() {
     let codes: Vec<&str> = RunRefusal::ALL.iter().map(|r| r.code()).collect();
-    assert_eq!(codes, ["no_clone", "no_model", "no_slot", "not_accepting", "on_battery", "machine_limit", "bad_job"]);
+    assert_eq!(codes, ["no_clone", "no_model", "no_slot", "not_accepting", "on_battery", "machine_limit", "bad_job", "untrusted"]);
     for r in RunRefusal::ALL {
         assert_eq!(RunRefusal::of(r.code()), Some(r));
     }
@@ -332,6 +335,31 @@ fn r_alloc_3_a_run_is_refused_for_a_bad_job_or_another_devices_name() {
     }
     let Err(HostAnswer::Refused { code, .. }) = open(&seal(&run(&w.tablet.id()))) else { panic!("opened") };
     assert_eq!(code, "bad_command", "a run from the phone naming the tablet");
+}
+
+/// FL25: an `exec` opens on the host as sent, the command line in its job
+/// alone; one naming another device, a job no stored job is named as, or
+/// artifact globs past the bounds is refused; a browser can't send one.
+#[test]
+fn fl25_an_exec_opens_as_sent_and_is_held_to_a_runs_checks() {
+    let w = world();
+    let seal = |c: &HostCommand| host_command::seal_command(c, ID, &w.phone.id(), &w.host.id(), &keys(1), 1).unwrap();
+    let open = |sealed: &[u8]| host_command::open_command(sealed, ID, &w.phone.id(), &w.host.id(), &keys(1), &chain(&w), Remote::Full).unwrap();
+    let HostCommand::Run(r) = run(&w.phone.id()) else { unreachable!() };
+    let good = ExecTask { origin: r.origin.clone(), job: r.job.clone(), artifacts: vec!["target/*.xml".into()], requested_by: w.phone.id().to_string(), not_after_ms: r.not_after_ms };
+    assert_eq!(open(&seal(&HostCommand::Exec(good.clone()))), Ok(HostCommand::Exec(good.clone())));
+    let wire = serde_json::to_value(HostCommand::Exec(good.clone())).unwrap();
+    assert_eq!(wire, serde_json::json!({"type": "exec", "origin": r.origin, "job": serde_json::to_value(&r.job).unwrap(), "artifacts": ["target/*.xml"], "requestedBy": w.phone.id().to_string(), "notAfterMs": r.not_after_ms}));
+    let refused = |t: ExecTask| match open(&seal(&HostCommand::Exec(t))) {
+        Err(HostAnswer::Refused { code, .. }) => code,
+        other => panic!("opened: {other:?}"),
+    };
+    assert_eq!(refused(ExecTask { requested_by: w.tablet.id().to_string(), ..good.clone() }), "bad_command");
+    assert_eq!(refused(ExecTask { job: JobRef { key: "zz".repeat(32), ..good.job.clone() }, ..good.clone() }), "bad_job");
+    assert_eq!(refused(ExecTask { artifacts: vec!["a".into(); host_command::MAX_ARTIFACTS + 1], ..good.clone() }), "bad_command");
+    assert_eq!(refused(ExecTask { artifacts: vec!["x\u{1b}[2J".into()], ..good.clone() }), "bad_command");
+    let browser = host_command::admit(wire, &w.phone.id(), Some(host_command::Browser { remote: Remote::Full, machine: "studio" }));
+    assert!(matches!(browser, Err(HostAnswer::Refused { code, .. }) if code == "not_for_browser"));
 }
 
 /// Slice 05 (D13): a `run`'s mode only narrows the host's: the stricter
@@ -1014,4 +1042,29 @@ fn tc06_a_step_or_an_answer_on_the_chats_word_opens_as_the_assistants() {
     // The person's own origin is the target's to give, never the command's.
     let person = serde_json::json!({"type": "planStep", "step": message, "origin": {"kind": "person", "via": "telegram"}, "basis": chat(812)});
     assert!(refused(person).contains("role assistant"));
+}
+
+/// FL23: a `wake` names a hardware address and a subnet as they are
+/// announced, and nothing else: no address to send to, and none a host
+/// would send a packet toward but its own subnet's broadcast. A browser
+/// device never sends one, and a host older than it says so.
+#[test]
+fn fl23_a_wake_names_an_address_and_a_subnet_and_no_browser_sends_it() {
+    let from = K::device(2, "laptop").id();
+    let wake = |mac: &str, subnet: &str| serde_json::json!({"type": "wake", "mac": mac, "subnet": subnet});
+    let ok = host_command::admit(wake("aa:bb:cc:00:11:22", "192.168.1.0/24"), &from, None).unwrap();
+    assert_eq!(ok, HostCommand::Wake { mac: "aa:bb:cc:00:11:22".into(), subnet: "192.168.1.0/24".into() });
+    for (mac, subnet) in [("nope", "192.168.1.0/24"), ("aa:bb:cc:00:11:22", "192.168.1.7/24"), ("aa:bb:cc:00:11:22", "255.255.255.255/32"), ("aa:bb:cc:00:11:22", "8.8.8.8"), ("ff:ff:ff:ff:ff:ff", "192.168.1.0/24")] {
+        assert!(matches!(host_command::admit(wake(mac, subnet), &from, None), Err(HostAnswer::Refused { code, .. }) if code == "bad_command"), "{mac} {subnet}");
+    }
+    // A field the command does not have is ignored, never an address to send to.
+    let mut extra = wake("aa:bb:cc:00:11:22", "192.168.1.0/24");
+    extra["to"] = serde_json::json!("203.0.113.9");
+    assert_eq!(host_command::admit(extra, &from, None).unwrap(), ok);
+    let at = Some(host_command::Browser { remote: Remote::Full, machine: "studio" });
+    assert!(matches!(host_command::admit(wake("aa:bb:cc:00:11:22", "192.168.1.0/24"), &from, at), Err(HostAnswer::Refused { code, .. }) if code == "not_for_browser"));
+    assert_eq!(Remote::needed("wake"), None);
+    // The answer and the command round-trip as the wire has them.
+    assert_eq!(serde_json::to_value(HostAnswer::Woke { subnet: "192.168.1.0/24".into() }).unwrap(), serde_json::json!({"type": "woke", "subnet": "192.168.1.0/24"}));
+    assert_eq!(serde_json::to_value(&ok).unwrap(), wake("aa:bb:cc:00:11:22", "192.168.1.0/24"));
 }

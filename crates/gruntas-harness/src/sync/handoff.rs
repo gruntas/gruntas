@@ -86,6 +86,12 @@ pub struct Bundle {
     /// result's bundle.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub prompt: String,
+    /// A job's, from a supervisor that trusts its repository (FL21): the
+    /// print of the code-running files it trusted (`trust::Print`). A
+    /// machine that cloned the repository for the task runs it only when
+    /// its worktree's print is the same. None: not trusted there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust: Option<crate::trust::Print>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -245,7 +251,7 @@ pub fn pack(cwd: &Path, session: &str, since_ms: i64, transcript: Option<(&str, 
         }
         _ => None,
     };
-    Ok(Bundle { v: BUNDLE_V1, session: session.to_string(), base, subdir, diff, untracked, transcript, commits: Vec::new(), prompt: String::new() })
+    Ok(Bundle { v: BUNDLE_V1, session: session.to_string(), base, subdir, diff, untracked, transcript, commits: Vec::new(), prompt: String::new(), trust: None })
 }
 
 /// The supervisor's half of a job (R-ALLOC-4): the bundle of `cwd`'s
@@ -261,11 +267,25 @@ pub fn pack(cwd: &Path, session: &str, since_ms: i64, transcript: Option<(&str, 
 /// with `JOB_TOO_BIG` past `MAX_JOB`, `pack`'s own bound on untracked files
 /// included.
 pub fn pack_job(cwd: &Path, session: &str, prompt: &str) -> Result<Bundle, String> {
+    pack_job_for(cwd, session, prompt, false)
+}
+
+/// `pack_job`, knowing whether the history can go over a direct path
+/// (FL22, `direct`): then a repository with no remote (whose unpushed
+/// commits are its whole history), and unpushed commits more than the job
+/// holds, leave `commits` empty, for the target to read the history from
+/// the supervisor (`super::history`). Without one, a history too big fails
+/// with `history::too_big`'s words. A repository with no remote is not held
+/// to the fence on its commits: no clone a person trusted receives them,
+/// only a clone gruntas made for the task, which runs nothing unless its
+/// code-running files are those the supervisor trusted (FL21).
+pub fn pack_job_for(cwd: &Path, session: &str, prompt: &str, direct: bool) -> Result<Bundle, String> {
     let top = PathBuf::from(git_text(cwd, &["rev-parse", "--show-toplevel"]).map_err(|e| format!("{} is not in a git repository, so its work cannot move ({e})", cwd.display()))?);
     let base = git_text(&top, &["rev-parse", "--verify", "HEAD^{commit}"]).map_err(|_| "the repository has no commit yet to move from".to_string())?;
     let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     let subdir = canon(cwd).strip_prefix(canon(&top)).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
-    if commits_touch_fence(&top, &base)? {
+    let remote = !git_text(&top, &["for-each-ref", "--count=1", "--format=x", "refs/remotes/"])?.is_empty();
+    if remote && commits_touch_fence(&top, &base)? {
         return Err(JOB_FENCED.to_string());
     }
     // The uncommitted changes, less those in a fenced directory and in
@@ -293,11 +313,21 @@ pub fn pack_job(cwd: &Path, session: &str, prompt: &str) -> Result<Bundle, Strin
     // Commits no remote has: none when every one is on a remote, which `git
     // bundle` would refuse to make an empty bundle of.
     let unpushed = git_text(&top, &["rev-list", "--count", "HEAD", "--not", "--remotes"])?;
-    let commits = if unpushed == "0" { Vec::new() } else { git_run(&top, &["bundle", "create", "-", "HEAD", "--not", "--remotes"], None)? };
-    if commits.len() as u64 > left {
-        return Err(JOB_TOO_BIG.to_string());
-    }
-    Ok(Bundle { v: BUNDLE_V1, session: session.to_string(), base, subdir, diff, untracked, transcript: None, commits, prompt: prompt.to_string() })
+    // What the commits would come to, read before any bundle is made of a
+    // history that cannot go in the job anyway.
+    let over = |bytes: u64| if direct { Ok(Vec::new()) } else { Err(super::history::too_big(bytes, remote)) };
+    let estimate = || git_text(&top, &["rev-list", "--objects", "--disk-usage", "HEAD", "--not", "--remotes"]).ok().and_then(|n| n.parse::<u64>().ok());
+    // None to carry; or the whole history of a repository with no remote,
+    // which goes directly when it can.
+    let commits = if unpushed == "0" || (direct && !remote) {
+        Vec::new()
+    } else if let Some(bytes) = estimate().filter(|b| *b > left) {
+        over(bytes)?
+    } else {
+        let commits = git_run(&top, &["bundle", "create", "-", "HEAD", "--not", "--remotes"], None)?;
+        if commits.len() as u64 > left { over(commits.len() as u64)? } else { commits }
+    };
+    Ok(Bundle { v: BUNDLE_V1, session: session.to_string(), base, subdir, diff, untracked, transcript: None, commits, prompt: prompt.to_string(), trust: None })
 }
 
 /// A job applied on the target: where, and the snapshot commit of its
@@ -330,7 +360,16 @@ pub const JOB_REFS: &str = "refs/krowk/jobs/";
 /// worktree's files, whatever the person's git config and the worktree's
 /// index say.
 pub fn apply_job(b: &Bundle, repo: &Path, worktrees: &Path) -> Result<JobApplied, String> {
-    take_job(b, repo)?;
+    apply_job_with(b, repo, worktrees, None, false)
+}
+
+/// `apply_job`, the base read last, when neither the job's commits nor
+/// origin have it, from the supervisor's `history` offer (FL22). `pinned`:
+/// `repo` is a clone gruntas made for tasks (`super::clones`), whose worktree
+/// runs nothing unless its code-running files are those the supervisor
+/// trusted (FL21): its commits are not held to the fence.
+pub fn apply_job_with(b: &Bundle, repo: &Path, worktrees: &Path, history: Option<&gruntas_client::host_command::HistoryOffer>, pinned: bool) -> Result<JobApplied, String> {
+    take_job(b, repo, history, pinned)?;
     job_state(b, repo, worktrees)
 }
 
@@ -344,7 +383,7 @@ pub fn apply_job(b: &Bundle, repo: &Path, worktrees: &Path) -> Result<JobApplied
 /// its bundle. A base those two do not make whole — one whose history holds
 /// a commit only the clone has, whoever knows its id — is refused.
 pub fn apply_job_apart(b: &Bundle, repo: &Path, worktrees: &Path) -> Result<JobApplied, String> {
-    take_job(b, repo)?;
+    take_job(b, repo, None, false)?;
     // Where the base's history meets what a remote has: the base itself
     // when a remote has it, else the boundary of its unpushed commits.
     let walk = git_text(repo, &["rev-list", "--boundary", &b.base, "--not", "--remotes=origin"])?;
@@ -366,8 +405,8 @@ pub fn apply_job_apart(b: &Bundle, repo: &Path, worktrees: &Path) -> Result<JobA
 
 /// The first half of `apply_job`: the job checked, and its base read into
 /// the clone at `repo` from its commits, else origin.
-fn take_job(b: &Bundle, repo: &Path) -> Result<(), String> {
-    git_text(repo, &["rev-parse", "--show-toplevel"]).map_err(|_| format!("{} is not in a git repository", repo.display()))?;
+fn take_job(b: &Bundle, repo: &Path, history: Option<&gruntas_client::host_command::HistoryOffer>, pinned: bool) -> Result<(), String> {
+    git_text(repo, &["rev-parse", "--git-dir"]).map_err(|_| format!("{} is not in a git repository", repo.display()))?;
     // Everything here came from another machine: a full commit id, nothing
     // git could read as an option or a name, and nothing pack_job leaves out.
     if !matches!(b.base.len(), 40 | 64) || !b.base.bytes().all(|c| c.is_ascii_hexdigit()) {
@@ -416,10 +455,21 @@ fn take_job(b: &Bundle, repo: &Path) -> Result<(), String> {
         fetch_origin();
         unbundle();
     }
-    if !has() {
-        return Err(format!("this clone does not have commit {} the job starts from, and neither the job's commits nor `git fetch origin` brought it — push it, or run the task on the machine that has it", b.base));
+    let mut direct = None;
+    if !has()
+        && let Some(offer) = history
+    {
+        direct = super::history::fetch(offer, repo, &b.base, &super::clones::haves(repo, super::history::MAX_HAVES)).err();
+        unbundle();
     }
-    if commits_touch_fence(repo, &b.base)? {
+    if !has() {
+        let tried = match (history, direct) {
+            (Some(_), Some(why)) => format!("neither the job's commits, `git fetch origin` nor the supervisor brought it ({why})"),
+            _ => "neither the job's commits nor `git fetch origin` brought it".into(),
+        };
+        return Err(format!("this clone does not have commit {} the job starts from, and {tried} — push it, or run the task on the machine that has it", b.base));
+    }
+    if !pinned && commits_touch_fence(repo, &b.base)? {
         let _ = git_run(repo, &["update-ref", "-d", &job_ref], None);
         return Err("the job's commits change a directory or submodule gruntas never hands to another machine".to_string());
     }
@@ -578,7 +628,7 @@ fn pack_result_within(worktree: &Path, snapshot: &str, session: &str, cap: u64) 
     };
     let diff = pack();
     let _ = std::fs::remove_file(&index);
-    Ok(Bundle { v: BUNDLE_V1, session: session.to_string(), base: snapshot.to_string(), subdir: String::new(), diff: diff?, untracked: Vec::new(), transcript: None, commits: Vec::new(), prompt: String::new() })
+    Ok(Bundle { v: BUNDLE_V1, session: session.to_string(), base: snapshot.to_string(), subdir: String::new(), diff: diff?, untracked: Vec::new(), transcript: None, commits: Vec::new(), prompt: String::new(), trust: None })
 }
 
 /// `c`'s stdout, read no further than `cap` bytes: git is stopped there and
@@ -875,7 +925,7 @@ mod tests {
     /// another session's.
     #[test]
     fn r_hand_1_a_bundle_round_trips_and_names_its_session() {
-        let b = Bundle { v: BUNDLE_V1, session: "s".into(), base: "abc".into(), subdir: "".into(), diff: vec![0, 1, 255], untracked: vec![Untracked { path: "a".into(), executable: true, bytes: b"x".to_vec() }], transcript: None, commits: Vec::new(), prompt: String::new() };
+        let b = Bundle { v: BUNDLE_V1, session: "s".into(), base: "abc".into(), subdir: "".into(), diff: vec![0, 1, 255], untracked: vec![Untracked { path: "a".into(), executable: true, bytes: b"x".to_vec() }], transcript: None, commits: Vec::new(), prompt: String::new(), trust: None };
         assert_eq!(Bundle::decode(&b.encode(), "s").unwrap(), b);
         assert!(Bundle::decode(&b.encode(), "t").is_err());
         let text = String::from_utf8(b.encode()).unwrap();
@@ -889,7 +939,7 @@ mod tests {
     /// reads as one with neither.
     #[test]
     fn r_alloc_4_a_job_round_trips_with_its_commits_and_prompt() {
-        let job = Bundle { v: BUNDLE_V1, session: "s".into(), base: "abc".into(), subdir: "sub".into(), diff: Vec::new(), untracked: Vec::new(), transcript: None, commits: b"# v2 git bundle\n\0\xff".to_vec(), prompt: "x".repeat(64 * 1024) };
+        let job = Bundle { v: BUNDLE_V1, session: "s".into(), base: "abc".into(), subdir: "sub".into(), diff: Vec::new(), untracked: Vec::new(), transcript: None, commits: b"# v2 git bundle\n\0\xff".to_vec(), prompt: "x".repeat(64 * 1024), trust: None };
         assert_eq!(Bundle::decode(&job.encode(), "s").unwrap(), job);
         let old = Bundle::decode(br#"{"v":1,"session":"s","base":"abc","subdir":"","diff":"","untracked":[]}"#, "s").unwrap();
         assert!(old.commits.is_empty() && old.prompt.is_empty());

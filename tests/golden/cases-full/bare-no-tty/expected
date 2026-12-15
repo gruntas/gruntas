@@ -1799,6 +1799,19 @@ stdout:
           "hidden": false
         },
         {
+          "name": "wake",
+          "usage": "gruntas machines wake <machine>",
+          "summary": "Wake a sleeping machine over the LAN",
+          "args": [
+            {
+              "name": "machine",
+              "summary": "The machine: its handle, an alias, its chain name or its Tailscale name",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
           "name": "always-on",
           "usage": "gruntas machines always-on on|off",
           "summary": "The same as gruntas server install, or uninstall",
@@ -5233,6 +5246,19 @@ tty:
             {
               "name": "alias",
               "summary": "Another name it answers to, kept as a handle",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "wake",
+          "usage": "gruntas machines wake <machine>",
+          "summary": "Wake a sleeping machine over the LAN",
+          "args": [
+            {
+              "name": "machine",
+              "summary": "The machine: its handle, an alias, its chain name or its Tailscale name",
               "required": true
             }
           ],

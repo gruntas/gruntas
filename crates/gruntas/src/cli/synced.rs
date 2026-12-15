@@ -280,6 +280,8 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
             })
         })
         .collect();
+    // Whether each asleep machine can be woken, and if not why (FL23).
+    let wakes = wake_states(&hosts, &k.device.to_string());
     // Teammates' shared machines in this checkout's workspace (the
     // clusters spec, R-CLU-21), as placement would weigh them for this
     // repository: usable, or the reason and its fix.
@@ -299,7 +301,8 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
             .iter()
             .zip(online.iter().zip(&ready))
             .zip(&views)
-            .map(|((h, (online, ready)), v)| {
+            .zip(&wakes)
+            .map(|(((h, (online, ready)), v), wake)| {
                 let (dns, ips) = h.tailnet.as_ref().map_or((String::new(), Vec::new()), |t| (t.dns_name.clone(), t.ips.clone()));
                 let a = h.announced.as_ref();
                 let instances: Vec<_> = a.map(|a| &a.announcement.instances[..]).unwrap_or_default().iter().map(|i| json!({"name": i.name, "kind": i.kind, "ready": i.ready, "state": i.state, "fix": i.fix, "models": i.models, "limit": i.limit, "windows": i.windows})).collect();
@@ -308,7 +311,7 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
                 json!({"device": h.device, "name": v.as_ref().map_or(&h.name, |v| &v.name), "handle": v.as_ref().map(|v| v.typed()), "chosen": v.as_ref().is_some_and(|v| v.chosen), "aliases": v.as_ref().map(|v| &v.aliases[..]).unwrap_or_default(), "chainName": h.name, "tailscale": v.as_ref().and_then(|v| v.tailscale.as_deref()), "os": h.os, "thisMachine": h.this_machine, "hosting": h.hosting, "online": online, "direct": h.direct(), "sessions": h.sessions, "dnsName": dns, "addresses": ips,
                     "announced": a.is_some(), "lastSeen": a.map(|a| &a.updated_at), "version": a.map(|a| &a.announcement.version), "instances": instances, "directories": a.map(|a| &a.announcement.directories[..]).unwrap_or_default(),
                     "capacity": a.and_then(|a| a.announcement.capacity.as_ref()), "repositories": a.map(|a| &a.announcement.repositories[..]).unwrap_or_default(), "accepting": a.is_some_and(|a| a.announcement.accepting),
-                    "notAcceptingReason": a.and_then(|a| a.announcement.not_accepting()).map(|r| r.code()), "asleep": a.is_some_and(|a| a.announcement.asleep), "attended": a.is_some_and(|a| a.announcement.attended), "bookableMemory": a.and_then(|a| a.announcement.bookable_memory), "learnedSizes": learned.as_ref().filter(|_| h.this_machine), "features": a.map(|a| &a.announcement.features[..]).unwrap_or_default(), "here": ready,
+                    "notAcceptingReason": a.and_then(|a| a.announcement.not_accepting()).map(|r| r.code()), "asleep": a.is_some_and(|a| a.announcement.asleep), "canWake": wake.as_ref().map(Result::is_ok), "cannotWakeBecause": wake.as_ref().and_then(|w| w.as_ref().err()).map(|e| e.code()), "attended": a.is_some_and(|a| a.announcement.attended), "bookableMemory": a.and_then(|a| a.announcement.bookable_memory), "learnedSizes": learned.as_ref().filter(|_| h.this_machine), "features": a.map(|a| &a.announcement.features[..]).unwrap_or_default(), "clonesOnDemand": a.is_some_and(|a| a.announcement.clones_on_demand), "cloned": a.map(|a| &a.announcement.cloned[..]).unwrap_or_default(), "here": ready,
                     "teammateSpend": a.and_then(|a| a.announcement.teammates.as_ref()).map(|t| &t.spend[..]).unwrap_or_default(),
                     "owner": "you", "clusters": a.map(|a| cluster_names(&a.announcement)).unwrap_or_default(), "teammateSlots": a.and_then(|a| a.announcement.teammates.as_ref()).map(|t| json!({"inUse": t.slots.in_use, "total": t.slots.total})),
                     "usable": own_reason(h.this_machine, *online, a, ready.as_deref()).is_none(), "reason": own_reason(h.this_machine, *online, a, ready.as_deref()),
@@ -336,15 +339,14 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
         };
         let n = if h.sessions == 1 { "1 session".to_string() } else { format!("{} sessions", h.sessions) };
         let a = h.announced.as_ref();
-        let _ = writeln!(ctx.io.stdout, "{}  {}  {}", super::sync::printable(&shown(i)), if *online { "online" } else { "offline" }, a.map_or_else(|| "no announcement yet".to_string(), |a| capacity_line(&a.announcement)));
+        let _ = writeln!(ctx.io.stdout, "{}  {}  {}", super::sync::printable(&shown(i)), if *online { "online" } else { "offline" }, a.map_or_else(|| "no announcement yet".to_string(), |a| capacity_line(&a.announcement, wakes[i].as_ref())));
         let _ = writeln!(ctx.io.stdout, "  {}  {reach}  {n}", if h.hosting { "hosting" } else { "not hosting" });
         if let Some(a) = a {
             for line in announced_lines(a, now, &jiff::tz::TimeZone::system()) {
                 let _ = writeln!(ctx.io.stdout, "  {}", super::sync::printable(&line));
             }
-            // What it can run (FL12).
-            if !a.announcement.features.is_empty() {
-                let _ = writeln!(ctx.io.stdout, "  can run: {}", super::sync::printable(&a.announcement.features.join(", ")));
+            for line in reach_lines(&a.announcement) {
+                let _ = writeln!(ctx.io.stdout, "  {}", super::sync::printable(&line));
             }
         }
     }
@@ -399,6 +401,19 @@ fn hosts_named(ctx: &mut Ctx, k: &Keys, api: &Client, hosts: &[gruntas_harness::
     named
 }
 
+/// What a machine can run (FL12), and the clones gruntas made there for
+/// tasks (FL21), a line each when it has any.
+fn reach_lines(a: &gruntas_client::presence::Announcement) -> Vec<String> {
+    let mut out = Vec::new();
+    if !a.features.is_empty() {
+        out.push(format!("can run: {}", a.features.join(", ")));
+    }
+    if !a.cloned.is_empty() {
+        out.push(format!("cloned for tasks: {}", a.cloned.join(", ")));
+    }
+    out
+}
+
 /// The clusters a machine announces, by name (R-CLU-21).
 fn cluster_names(a: &gruntas_client::presence::Announcement) -> Vec<String> {
     a.teammates.as_ref().map_or_else(Vec::new, |t| t.clusters.iter().map(|c| c.cluster.clone()).collect())
@@ -424,12 +439,37 @@ fn own_reason(this_machine: bool, online: bool, a: Option<&gruntas_harness::sync
     ready.filter(|r| *r != "ready").map(str::to_string)
 }
 
+/// Whether each host that is asleep can be woken, and if not why: none for
+/// one that is awake (FL23).
+fn wake_states(hosts: &[gruntas_harness::sync::hosts::Host], me: &str) -> Vec<Option<Result<(), gruntas_harness::sync::wake::Unwakeable>>> {
+    let announcements: Vec<(&gruntas_client::presence::Announcement, bool)> = hosts.iter().filter_map(|h| h.announced.as_ref()).map(|a| (&a.announcement, a.online)).collect();
+    fn asleep(h: &gruntas_harness::sync::hosts::Host) -> Option<&gruntas_harness::sync::hosts::Announced> {
+        h.announced.as_ref().filter(|a| a.announcement.asleep)
+    }
+    let here = if hosts.iter().any(|h| asleep(h).is_some()) { gruntas_harness::wake::subnets(&gruntas_harness::wake::System) } else { Vec::new() };
+    hosts.iter().map(|h| asleep(h).map(|a| wakeable(&a.announcement, &here, &announcements, me))).collect()
+}
+
+/// Whether `a`, asleep, can be woken from `all`, the machines' announcements
+/// and whether each is online, `me` (this machine's device) among them
+/// (FL23): this machine's own subnets are `here`.
+fn wakeable(a: &gruntas_client::presence::Announcement, here: &[String], all: &[(&gruntas_client::presence::Announcement, bool)], me: &str) -> Result<(), gruntas_harness::sync::wake::Unwakeable> {
+    let peers: Vec<&gruntas_client::presence::Announcement> = all.iter().filter(|(p, online)| *online && p.device != a.device && p.device != me).map(|(p, _)| *p).collect();
+    gruntas_harness::sync::wake::route(a, here, &peers).map(|_| ())
+}
+
 /// A machine's capacity, accepting or not, on one line: load per core, free
 /// memory, build and agent slots in use of total. What it did not announce
 /// is not guessed.
-fn capacity_line(a: &gruntas_client::presence::Announcement) -> String {
+fn capacity_line(a: &gruntas_client::presence::Announcement, wake: Option<&Result<(), gruntas_harness::sync::wake::Unwakeable>>) -> String {
+    let asleep = match wake {
+        Some(Ok(())) => "asleep (can wake)".to_string(),
+        Some(Err(gruntas_harness::sync::wake::Unwakeable::NoPeer(_))) => "asleep (no machine on its network can wake it)".to_string(),
+        Some(Err(e)) => format!("asleep ({})", e.shown()),
+        None => "asleep".to_string(),
+    };
     let accepting = match a.not_accepting() {
-        _ if a.asleep => "asleep",
+        _ if a.asleep => asleep.as_str(),
         None => "accepting",
         Some(gruntas_client::presence::NotAccepting::OnBattery) => "not accepting: on battery",
         Some(_) => "not accepting",
@@ -762,6 +802,7 @@ fn made(f: &super::flags::Flags, local: bool) -> Option<Arc<gruntas_harness::syn
     if let (Some(builds), Some(agents)) = (registry.builds.pool.clone(), registry.agents.clone()) {
         fleet = fleet.with_pools(builds, agents);
     }
+    fleet = fleet.with_builds(registry.builds.clone());
     if local {
         fleet = fleet.with_local(super::delegate::run_local()).with_resolver(super::delegate::resolver(registry, f.clone()));
     }
@@ -944,7 +985,7 @@ fn continue_from_log(ctx: &mut Ctx, session: &str, cwd: &std::path::Path, api: &
         })
         .and_then(|i| i.host.map(|h| h.device))
         .unwrap_or_default();
-    let bundle = handoff::Bundle { v: handoff::BUNDLE_V1, session: session.to_string(), base, subdir: String::new(), diff: Vec::new(), untracked: Vec::new(), transcript: None, commits: Vec::new(), prompt: String::new() };
+    let bundle = handoff::Bundle { v: handoff::BUNDLE_V1, session: session.to_string(), base, subdir: String::new(), diff: Vec::new(), untracked: Vec::new(), transcript: None, commits: Vec::new(), prompt: String::new(), trust: None };
     let root = gruntas_api::home::worktrees_root(ctx.io.env).ok_or_else(|| fail("no_home", "gruntas found no home directory to make worktrees under — set HOME or XDG_DATA_HOME"))?;
     let applied = handoff::apply(&bundle, cwd, &root).map_err(|e| fail("handoff_failed", e))?;
     let undo = |e: Error| {
@@ -1108,7 +1149,7 @@ pub(super) fn new_session(ctx: &mut Ctx, args: &[String], form: &str) -> Result<
         HostAnswer::Started { session_id } if gruntas_harness::log::valid_id(&session_id) => session_id,
         HostAnswer::Started { session_id } => return Err(fail("bad_answer", format!("{name} started a session under {session_id:?}, which is not a session id"))),
         HostAnswer::Taken { .. } => return Err(fail("bad_answer", format!("{name} answered the start as a move"))),
-        HostAnswer::Pong { .. } | HostAnswer::Recorded | HostAnswer::Page(_) | HostAnswer::Changes(_) | HostAnswer::Delivered { .. } | HostAnswer::Lists(_) | HostAnswer::Decided(_) | HostAnswer::Repository(_) | HostAnswer::Ledger(_) | HostAnswer::Reply(_) | HostAnswer::Lowered { .. } | HostAnswer::Ring(_) | HostAnswer::Shown { .. } => return Err(fail("bad_answer", format!("{name} answered the start as another command"))),
+        HostAnswer::Pong { .. } | HostAnswer::Recorded | HostAnswer::Page(_) | HostAnswer::Changes(_) | HostAnswer::Delivered { .. } | HostAnswer::Lists(_) | HostAnswer::Decided(_) | HostAnswer::Repository(_) | HostAnswer::Ledger(_) | HostAnswer::Reply(_) | HostAnswer::Lowered { .. } | HostAnswer::Ring(_) | HostAnswer::Shown { .. } | HostAnswer::Woke { .. } => return Err(fail("bad_answer", format!("{name} answered the start as another command"))),
         // The host's words, sealed under a key every device of the person's
         // holds: said as text, under a code only of its own shape.
         HostAnswer::Refused { code, message } => return Err(fail(refusal_code(&code), super::sync::printable(&message))),
@@ -1142,7 +1183,7 @@ fn refusal_code(code: &str) -> &str {
 /// chain name or its Tailscale default — or by 8 or more hex characters
 /// its device id starts with. The recovery kit is no machine. None
 /// answering is D8's refusal, listing what they answer to.
-fn find_host<'a>(chain: &'a Chain, named: &Named, asked: &str) -> Result<&'a gruntas_client::device_chain::Device, Error> {
+pub(super) fn find_host<'a>(chain: &'a Chain, named: &Named, asked: &str) -> Result<&'a gruntas_client::device_chain::Device, Error> {
     find_device(chain, named, asked)?.ok_or_else(|| match named.resolve(asked) {
         Err(e) => fail("no_host", super::sync::printable(&e.to_string())),
         Ok(_) => fail("no_host", format!("no machine named '{}' — gruntas machines lists yours", super::sync::printable(asked))),
@@ -1287,6 +1328,31 @@ pub(super) fn resume(ctx: &mut Ctx) -> Option<Result<(), Error>> {
 #[cfg(test)]
 mod tests {
     use super::relay_for;
+
+    /// FL23: an asleep machine is shown `asleep (can wake)` when this
+    /// machine, or another that is online and awake, is on its subnet and
+    /// can send the packet, and says so when none is.
+    #[test]
+    fn fl23_an_asleep_machine_says_whether_it_can_be_woken() {
+        use super::{capacity_line, wakeable};
+        use gruntas_client::presence::{Announcement, WakeInterface, WAKE};
+        let sleeper = Announcement { device: "ss".into(), name: "build-box".into(), asleep: true, wake: vec![WakeInterface { mac: "aa:bb:cc:00:00:01".into(), subnets: vec!["192.168.1.0/24".into()], verified: true }], subnets: vec!["192.168.1.0/24".into()], ..Default::default() };
+        let peer = Announcement { device: "pp".into(), name: "mac-mini".into(), subnets: vec!["192.168.1.0/24".into()], capabilities: vec![WAKE.into()], ..Default::default() };
+        let line = |a: &Announcement, w: &Result<(), gruntas_harness::sync::wake::Unwakeable>| capacity_line(a, Some(w));
+        let all = [(&sleeper, false), (&peer, true)];
+        let from_peer = wakeable(&sleeper, &[], &all, "me");
+        assert!(line(&sleeper, &from_peer).contains("asleep (can wake)"), "{}", line(&sleeper, &from_peer));
+        assert_eq!(wakeable(&sleeper, &["192.168.1.0/24".into()], &[(&sleeper, false)], "me"), Ok(()), "this machine first");
+        let offline = [(&sleeper, false), (&peer, false)];
+        let none = wakeable(&sleeper, &["10.0.0.0/8".into()], &offline, "me");
+        assert!(line(&sleeper, &none).contains("asleep (no machine on its network can wake it)"), "{}", line(&sleeper, &none));
+        let nothing = wakeable(&Announcement { wake: Vec::new(), ..sleeper.clone() }, &[], &all, "me");
+        assert!(line(&sleeper, &nothing).contains("asleep (no way to wake it announced)"));
+        assert!(capacity_line(&sleeper, None).contains("asleep") && !capacity_line(&sleeper, None).contains("wake"));
+        // This machine is never its own peer: it is the `here` of the plan.
+        let me = Announcement { device: "me".into(), subnets: vec!["192.168.1.0/24".into()], capabilities: vec![WAKE.into()], ..Default::default() };
+        assert!(wakeable(&sleeper, &[], &[(&sleeper, false), (&me, true)], "me").is_err());
+    }
 
     /// R-HOST-3: `gruntas machines` shows an announced host's state, its ready
     /// instances with their first model, the others with their fix, and its

@@ -120,9 +120,10 @@ pub(super) fn setup(p: &Prepare<'_>) -> Option<String> {
     (!notes.is_empty()).then(|| notes.join("\n\n"))
 }
 
-/// How a setup command ended.
+/// How a setup command ended, or a command placed as a task (FL25,
+/// `sync::exec`).
 #[derive(Debug, PartialEq)]
-enum Ended {
+pub(crate) enum Ended {
     Exited(i32),
     Signal(i32),
     /// Stopped as a whole at its memory cap (FL15), in bytes.
@@ -245,12 +246,12 @@ fn tail(text: &str) -> String {
 /// How a command runs (FL14, FL15): at the lowest priority, and in a user
 /// scope capped at this many bytes.
 #[derive(Debug, Clone, Copy, Default)]
-struct Run {
-    lowest: bool,
-    cap: Option<u64>,
+pub(crate) struct Run {
+    pub lowest: bool,
+    pub cap: Option<u64>,
     /// Its process tree's peak memory and CPU time sampled as it runs
     /// (FL16).
-    measure: bool,
+    pub measure: bool,
 }
 
 /// Runs `command` in `dir` — in `plan`'s sandbox, or as it is when there is
@@ -258,7 +259,7 @@ struct Run {
 /// stdout and stderr on one pipe in the order they were written, as `how`
 /// says (`Run`). How it ended, the end of its output, and what the sandbox
 /// removed after it.
-fn run_in(plan: Option<&crate::sandbox::Plan>, command: &str, dir: &Path, env: &[(String, String)], deadline: Instant, stopped: &dyn Fn() -> bool, how: Run) -> (Ended, Vec<u8>, Vec<PathBuf>, Option<Measured>) {
+pub(crate) fn run_in(plan: Option<&crate::sandbox::Plan>, command: &str, dir: &Path, env: &[(String, String)], deadline: Instant, stopped: &dyn Fn() -> bool, how: Run) -> (Ended, Vec<u8>, Vec<PathBuf>, Option<Measured>) {
     let not_started = |e: String| (Ended::NotStarted(e), Vec::new(), Vec::new(), None);
     let (mut argv, sandboxed): (Vec<String>, bool) = match plan.filter(|p| p.kernel).map(|p| crate::sandbox::bash(p, command, env)) {
         None => (vec!["bash".into(), "-c".into(), command.into()], false),
@@ -398,7 +399,7 @@ fn run_in(plan: Option<&crate::sandbox::Plan>, command: &str, dir: &Path, env: &
 }
 
 /// A run's process tree's peak memory, and its CPU time where known.
-type Measured = (u64, Option<Duration>);
+pub(crate) type Measured = (u64, Option<Duration>);
 
 /// How often a measured run's process tree is sampled.
 const SAMPLE_EVERY: Duration = Duration::from_millis(250);

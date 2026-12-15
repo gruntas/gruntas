@@ -86,6 +86,20 @@
       ]
     },
     {
+      "description": "A single command a supervisor hands this host (FL25): run once, with\nno agent and no model, in a fresh worktree of the host's own clone of\n`origin`, from the sealed job, whose prompt is the command line.\nAnswered `started` with the session its result is logged in, or\n`refused` with a `RunRefusal`'s code. A host older than it refuses it\n`unknown_command`, so a command line is never run as a prompt.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "exec"
+        }
+      },
+      "$ref": "#/$defs/ExecTask",
+      "required": [
+        "type"
+      ]
+    },
+    {
       "description": "An empty request the host answers at once with `pong` (D5, MCP's\n`ping`): a liveness check. With `session`, a session registered with\nthe host's daemon, the answer adds its health and last activity.",
       "type": "object",
       "properties": {
@@ -339,6 +353,27 @@
       "required": [
         "type"
       ]
+    },
+    {
+      "description": "A magic packet for `mac` sent on this machine's own network (FL23),\nfrom the one of its interfaces on `subnet`: for a machine of the\nperson's that sleeps there, which this one is awake beside, since a\nWake-on-LAN packet crosses no router. Answered `woke`, or refused\n`no_such_subnet` when none of this machine's interfaces is on it.\nThe packet goes only to that subnet's broadcast address, never to\none the command names.",
+      "type": "object",
+      "properties": {
+        "mac": {
+          "type": "string"
+        },
+        "subnet": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "wake"
+        }
+      },
+      "required": [
+        "type",
+        "mac",
+        "subnet"
+      ]
     }
   ],
   "$defs": {
@@ -508,6 +543,26 @@
         "unhinged"
       ]
     },
+    "HistoryOffer": {
+      "description": "A supervisor's offer of a repository's history over a direct path\nbetween the two machines (FL22), never through the registry: the\ntarget dials one of `addresses` (`host:port`, a tailnet or LAN address)\nand says which commits it has; the supervisor answers with a git bundle\nof the rest. Both ways are sealed under `key` (`e2e::seal_history`),\nfresh for the job, which reaches the target only inside this sealed and\nsigned command.",
+      "type": "object",
+      "properties": {
+        "addresses": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "key": {
+          "description": "64 hex digits.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "addresses",
+        "key"
+      ]
+    },
     "RunTask": {
       "description": "What a `run` carries. The prompt rides in the job, not here, so a task\nof any length fits the registry's 16 KB for a command.",
       "type": "object",
@@ -555,11 +610,65 @@
           "description": "When the supervisor stops waiting for the answer and moves on (D11),\nin milliseconds since the Unix epoch: `placement::ANSWER_WAIT` after\nit sent the command. Past it, by the host's clock, the host neither\nadmits the task nor answers `started`, so a task never runs on two\nmachines because one was slow to answer.",
           "type": "integer",
           "format": "int64"
+        },
+        "cloneUrl": {
+          "description": "The URL a machine with no clone clones the repository from (FL21):\nthe supervisor's origin, with any user or password left out, so the\ntarget's own git credentials are the ones used. None for a\nrepository with no origin, and from a supervisor older than it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "history": {
+          "description": "Where the target reads the history the job's base stands on when\nit cannot get it from the origin (FL22): the supervisor's direct\naddresses and the key the transfer is sealed with. None when no\ndirect path is offered.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HistoryOffer"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
         "origin",
         "model",
+        "job",
+        "requestedBy",
+        "notAfterMs"
+      ]
+    },
+    "ExecTask": {
+      "description": "What an `exec` carries (FL25). The command line rides in the job, as a\n`run`'s prompt does.",
+      "type": "object",
+      "properties": {
+        "origin": {
+          "description": "The repository, as `presence::normalise_origin` writes it: the host\nruns the command in a worktree of the trusted directory it announced\nwith this origin.",
+          "type": "string"
+        },
+        "job": {
+          "description": "The sealed job: the caller's state, and the command line as its\nprompt. Read and never spent, as a `run`'s.",
+          "$ref": "#/$defs/JobRef"
+        },
+        "artifacts": {
+          "description": "Globs, relative to the command's working directory, of the files it\nwrites that go back to the caller (`MAX_ARTIFACTS`, each at most\n`MAX_ARTIFACT_GLOB` bytes). Nothing else does.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "requestedBy": {
+          "description": "The supervisor's device, in hex, held to the device it came from.",
+          "type": "string"
+        },
+        "notAfterMs": {
+          "description": "As a `run`'s: past it, by the host's clock, the host neither runs the\ncommand nor answers `started`.",
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "origin",
         "job",
         "requestedBy",
         "notAfterMs"

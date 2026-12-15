@@ -105,6 +105,7 @@ Work
   machines remove        Take a machine off your list and rotate your key
   machines rename        Show a machine by a name of yours, and say its handle
   machines alias         Add or remove another name a machine answers to
+  machines wake          Wake a sleeping machine over the LAN
   machines always-on     The same as gruntas server install, or uninstall
   machines recovery      Your recovery kit: see it, make a new one, test it
   server status          Whether this machine serves, and what is in the way

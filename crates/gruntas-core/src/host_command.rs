@@ -109,6 +109,13 @@ pub enum HostCommand {
     /// sealed job. Answered `started` with the child session's id, or
     /// `refused` with a `RunRefusal`'s code.
     Run(RunTask),
+    /// A single command a supervisor hands this host (FL25): run once, with
+    /// no agent and no model, in a fresh worktree of the host's own clone of
+    /// `origin`, from the sealed job, whose prompt is the command line.
+    /// Answered `started` with the session its result is logged in, or
+    /// `refused` with a `RunRefusal`'s code. A host older than it refuses it
+    /// `unknown_command`, so a command line is never run as a prompt.
+    Exec(ExecTask),
     /// An empty request the host answers at once with `pong` (D5, MCP's
     /// `ping`): a liveness check. With `session`, a session registered with
     /// the host's daemon, the answer adds its health and last activity.
@@ -180,6 +187,14 @@ pub enum HostCommand {
     /// that rang. Answered `ring`, or refused `unknown_ring` for a nonce it
     /// does not hold or held for over 7 days.
     Ring(crate::ring::RingQuery),
+    /// A magic packet for `mac` sent on this machine's own network (FL23),
+    /// from the one of its interfaces on `subnet`: for a machine of the
+    /// person's that sleeps there, which this one is awake beside, since a
+    /// Wake-on-LAN packet crosses no router. Answered `woke`, or refused
+    /// `no_such_subnet` when none of this machine's interfaces is on it.
+    /// The packet goes only to that subnet's broadcast address, never to
+    /// one the command names.
+    Wake { mac: String, subnet: String },
 }
 
 /// What a `repoRead` asks (the assistant's D6): one read of the repository
@@ -570,7 +585,62 @@ pub struct RunTask {
     /// admits the task nor answers `started`, so a task never runs on two
     /// machines because one was slow to answer.
     pub not_after_ms: i64,
+    /// The URL a machine with no clone clones the repository from (FL21):
+    /// the supervisor's origin, with any user or password left out, so the
+    /// target's own git credentials are the ones used. None for a
+    /// repository with no origin, and from a supervisor older than it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clone_url: Option<String>,
+    /// Where the target reads the history the job's base stands on when
+    /// it cannot get it from the origin (FL22): the supervisor's direct
+    /// addresses and the key the transfer is sealed with. None when no
+    /// direct path is offered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<HistoryOffer>,
 }
+
+/// A supervisor's offer of a repository's history over a direct path
+/// between the two machines (FL22), never through the registry: the
+/// target dials one of `addresses` (`host:port`, a tailnet or LAN address)
+/// and says which commits it has; the supervisor answers with a git bundle
+/// of the rest. Both ways are sealed under `key` (`e2e::seal_history`),
+/// fresh for the job, which reaches the target only inside this sealed and
+/// signed command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryOffer {
+    pub addresses: Vec<String>,
+    /// 64 hex digits.
+    pub key: String,
+}
+
+/// What an `exec` carries (FL25). The command line rides in the job, as a
+/// `run`'s prompt does.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecTask {
+    /// The repository, as `presence::normalise_origin` writes it: the host
+    /// runs the command in a worktree of the trusted directory it announced
+    /// with this origin.
+    pub origin: String,
+    /// The sealed job: the caller's state, and the command line as its
+    /// prompt. Read and never spent, as a `run`'s.
+    pub job: JobRef,
+    /// Globs, relative to the command's working directory, of the files it
+    /// writes that go back to the caller (`MAX_ARTIFACTS`, each at most
+    /// `MAX_ARTIFACT_GLOB` bytes). Nothing else does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<String>,
+    /// The supervisor's device, in hex, held to the device it came from.
+    pub requested_by: String,
+    /// As a `run`'s: past it, by the host's clock, the host neither runs the
+    /// command nor answers `started`.
+    pub not_after_ms: i64,
+}
+
+/// The most artifact globs an `exec` carries, and the longest one.
+pub const MAX_ARTIFACTS: usize = 64;
+pub const MAX_ARTIFACT_GLOB: usize = 256;
 
 /// A model as a call may name it (D12): an instance (`claude:work`), a
 /// model id, both (the wire's `ModelRef`), or neither.
@@ -624,10 +694,13 @@ pub enum RunRefusal {
     /// The job did not open, or did not apply here, or the `run` came past
     /// its `notAfterMs`.
     BadJob,
+    /// A clone gruntas made for the task holds code-running files that are
+    /// not those the supervisor trusted (FL21): the person is asked.
+    Untrusted,
 }
 
 impl RunRefusal {
-    pub const ALL: [RunRefusal; 7] = [RunRefusal::NoClone, RunRefusal::NoModel, RunRefusal::NoSlot, RunRefusal::NotAccepting, RunRefusal::OnBattery, RunRefusal::MachineLimit, RunRefusal::BadJob];
+    pub const ALL: [RunRefusal; 8] = [RunRefusal::NoClone, RunRefusal::NoModel, RunRefusal::NoSlot, RunRefusal::NotAccepting, RunRefusal::OnBattery, RunRefusal::MachineLimit, RunRefusal::BadJob, RunRefusal::Untrusted];
 
     pub fn code(self) -> &'static str {
         match self {
@@ -638,6 +711,7 @@ impl RunRefusal {
             RunRefusal::OnBattery => "on_battery",
             RunRefusal::MachineLimit => "machine_limit",
             RunRefusal::BadJob => "bad_job",
+            RunRefusal::Untrusted => "untrusted",
         }
     }
 
@@ -652,7 +726,7 @@ impl RunRefusal {
 }
 
 /// The command types a host runs.
-const KNOWN: [&str; 18] = ["start", "take", "run", "ping", "read", "changes", "message", "interrupt", "lists", "decide", "repoRead", "ledger", "planStep", "ruleAnswer", "assistantRequest", "lower", "ring", "showDecision"];
+const KNOWN: [&str; 20] = ["start", "take", "run", "exec", "ping", "read", "changes", "message", "interrupt", "lists", "decide", "repoRead", "ledger", "planStep", "ruleAnswer", "assistantRequest", "lower", "ring", "showDecision", "wake"];
 
 /// The assistant's command types: a host before them refuses each
 /// `unknown_command`, said as `NEEDS_UPDATING`.
@@ -708,6 +782,9 @@ pub enum HostAnswer {
     Lowered { setting: Lowered, value: String },
     /// The answer to a `ring`: what the nonce names.
     Ring(Box<crate::ring::Rang>),
+    /// A `wake`'s magic packet was sent, on `subnet`. Nothing says the
+    /// machine woke: its own announcement does.
+    Woke { subnet: String },
 }
 
 impl HostAnswer {
@@ -822,11 +899,22 @@ pub fn admit(typed: serde_json::Value, from: &DeviceId, browser: Option<Browser<
     {
         return Err(HostAnswer::refused("bad_command", format!("the task says it is from {}, not from {from}, which sent it", requested_by.escape_debug())));
     }
+    if let HostCommand::Exec(ExecTask { requested_by, .. }) = &c
+        && *requested_by != from.to_string()
+    {
+        return Err(HostAnswer::refused("bad_command", format!("the command says it is from {}, not from {from}, which sent it", requested_by.escape_debug())));
+    }
     // Passed on to the registry and to the transport's open.
-    if let HostCommand::Run(RunTask { job, .. }) = &c
+    if let HostCommand::Run(RunTask { job, .. }) | HostCommand::Exec(ExecTask { job, .. }) = &c
         && !(session_id_shaped(&job.session) && slug_shaped(&job.transport) && key_shaped(&job.key))
     {
         return Err(RunRefusal::BadJob.answer("the task's job is not named as a stored job is — send it again from an up-to-date gruntas"));
+    }
+    // Matched against the worktree's paths only, but bounded and printable.
+    if let HostCommand::Exec(ExecTask { artifacts, .. }) = &c
+        && (artifacts.len() > MAX_ARTIFACTS || artifacts.iter().any(|g| g.trim().is_empty() || g.len() > MAX_ARTIFACT_GLOB || g.chars().any(char::is_control)))
+    {
+        return Err(HostAnswer::refused("bad_command", format!("the command's artifacts are not globs this host takes: at most {MAX_ARTIFACTS}, each 1 to {MAX_ARTIFACT_GLOB} printable bytes")));
     }
     // Only ever looked up, but bounded and printable.
     if let HostCommand::Ping { session: Some(s) } = &c
@@ -887,6 +975,7 @@ fn god_unfit(c: &HostCommand, browser: bool) -> Option<String> {
             }),
         HostCommand::Take { origin: Some(o), .. } => no_role(o),
         HostCommand::AssistantRequest(a) => agent_origin(&a.origin, browser).or_else(|| (a.text.trim().is_empty() || a.text.len() > MAX_STEER_TEXT).then(|| format!("the request is empty or longer than {MAX_STEER_TEXT} bytes"))),
+        HostCommand::Wake { mac, subnet } => crate::presence::mac_bytes(mac).is_none().then(|| "the wake command names no hardware address this host takes".into()).or_else(|| crate::presence::subnet_of(subnet).is_none().then(|| "the wake command names no subnet this host takes".into())),
         HostCommand::Lower { setting, value } => setting.rank(value).is_none().then(|| format!("{:?} is no {} setting — use {}", value.escape_debug().to_string(), setting.name(), setting.values().join(", "))),
         _ => None,
     }
