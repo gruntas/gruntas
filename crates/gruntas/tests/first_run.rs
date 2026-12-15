@@ -3489,7 +3489,6 @@ fn r_onb2_5_browsers_and_phones_are_not_listed() {
 /// service and a silent announcer, from the running binary's own path, and
 /// says what it fixed.
 #[test]
-#[ignore = "A05 R-ONB2-6: doctor --fix repairs a stopped server, an unloaded service and a silent announcer"]
 fn r_onb2_6_doctor_fix_repairs_each_failing_server_check() {
     let (_r, api) = registry(Default::default());
     let b = set_up("a05-fix", &api);
@@ -3502,17 +3501,49 @@ fn r_onb2_6_doctor_fix_repairs_each_failing_server_check() {
     let out = with_daemon(&b, &api, &["doctor", "--fix", "--json"]).stdin(std::process::Stdio::null()).output().unwrap();
     let log = b.service_log();
     assert!(log.lines().any(|l| l.contains("enable")) && told_to_start(&log), "{log}\n{}", said(&out));
-    assert!(std::fs::read_to_string(&file).unwrap().contains(env!("CARGO_BIN_EXE_gruntas")), "registered from the running binary's own path");
+    // The binary as the system names it, through any symlink of the target directory.
+    let exe = std::fs::canonicalize(env!("CARGO_BIN_EXE_gruntas")).unwrap();
+    assert!(std::fs::read_to_string(&file).unwrap().contains(&exe.display().to_string()), "registered from the running binary's own path: {}", said(&out));
     assert!(String::from_utf8_lossy(&out.stdout).contains("fixed"), "{}", said(&out));
+
+    // Silent: the server it started answers, and has not announced itself
+    // since a start past the grace. Restarted, which re-arms announcing.
+    let before = b.server_state().and_then(|s| s.pid).expect("the repaired server wrote its record");
+    b.set_server_state(|s| {
+        s.started_ms = Some(s.started_ms.unwrap_or_default() - 10 * 60_000);
+        s.announced = false;
+        s.last_announce_ms = None;
+        s.last_error = None;
+    });
+    let out = with_daemon(&b, &api, &["doctor", "--fix", "--json"]).stdin(std::process::Stdio::null()).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("re-arms its announcing"), "{}", said(&out));
+    assert_ne!(b.server_state().and_then(|s| s.pid), Some(before), "a new server: {}", said(&out));
+}
+
+/// R-ONB2-6: a doctor that cannot write gruntas's home, as in Claude Code's
+/// sandbox, repairs nothing and sends the person to a terminal.
+#[test]
+fn r_onb2_6_a_doctor_that_cannot_fix_says_run_in_a_terminal() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_r, api) = registry(Default::default());
+    let b = set_up("a05-sandboxed", &api);
+    let home = b.root.join("home/.gruntas");
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let plain = with_daemon(&b, &api, &["doctor", "--format", "human"]).stdin(std::process::Stdio::null()).output().unwrap();
+    let fix = with_daemon(&b, &api, &["doctor", "--fix"]).stdin(std::process::Stdio::null()).output().unwrap();
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for out in [plain, fix] {
+        assert!(String::from_utf8_lossy(&out.stdout).contains("Run in a terminal: gruntas doctor --fix"), "{}", said(&out));
+    }
+    assert!(!told_to_start(&b.service_log()), "{}", b.service_log());
 }
 
 /// R-ONB2-6, D6: the person's off is left alone, and so is a server that
 /// runs turns.
 #[test]
-#[ignore = "A05 R-ONB2-6: doctor --fix leaves a person's off, and a server with running turns, alone"]
 fn r_onb2_6_doctor_fix_leaves_the_persons_off_and_running_turns_alone() {
-    let (_r, api) = registry(Default::default());
     for off in [Off::Stopped, Off::Declined] {
+        let (_r, api) = registry(Default::default());
         let b = set_up("a05-off", &api);
         b.set_server_state(|s| s.off = Some(off));
         with_daemon(&b, &api, &["doctor", "--fix"]).stdin(std::process::Stdio::null()).output().unwrap();
@@ -3521,6 +3552,7 @@ fn r_onb2_6_doctor_fix_leaves_the_persons_off_and_running_turns_alone() {
     }
     // A server running a turn (the daemon here stands in, its task working).
     use gruntas_client::status::TaskState;
+    let (_r, api) = registry(Default::default());
     let b = set_up("a05-turns", &api);
     let _daemon = local_daemon(&b, &[running_task("t0", TaskState::Working, "github.com/acme/api", "claude", "building", 5)]);
     b.set_server_state(|s| s.started(std::process::id(), "2026.12.27", true, 0));

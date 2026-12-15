@@ -317,7 +317,7 @@ pub(super) fn on_use(ctx: &Ctx, words: &[String]) {
 
 /// A server started outside a service, with no idle exit, as `gruntas
 /// server start` starts one where none is installed.
-fn stay(ctx: &Ctx) -> Result<(), Error> {
+pub(super) fn stay(ctx: &Ctx) -> Result<(), Error> {
     let spawn = super::host::spawner(ctx)?;
     daemon::stay(ctx.io.env, super::VERSION, &spawn).map(|_| ()).map_err(|e| fail(&e.code, e.message))
 }

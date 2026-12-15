@@ -21,6 +21,18 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **`gruntas doctor --fix` repairs this machine's server, and agents can
+  call it.** It restarts a server that stopped, runs an older gruntas or
+  has gone silent to your other machines (which re-arms its announcing),
+  registers the service with launchd or systemd again from the gruntas
+  you ran, and rewrites a service an earlier release installed so it
+  restarts after any exit you didn't ask for. It then checks again and
+  says what it fixed. It never starts a server you stopped or declined,
+  never restarts one running turns, and never joins, approves, signs or
+  renames anything. Agents get the same as the MCP tool `gruntas_doctor`
+  (`fix: true`), which works from inside Claude Code's sandbox; each call
+  is logged in the server's log with its session. A sandboxed `gruntas
+  doctor` that can't repair says "Run in a terminal: gruntas doctor --fix".
 - **The server starts on every install, and says ✓ only once it answers.**
   An agent's install, `ssh box 'curl … | bash'` and `gruntas machines add
   <host>` now start the server on the new machine, as a terminal's setup

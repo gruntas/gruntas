@@ -11,6 +11,9 @@ use serde_json::{json, Map, Value};
 
 
 pub(crate) fn doctor(ctx: &mut Ctx) -> Result<(), gruntas_api::Error> {
+    // D6: the repairs come first, so the checks below say how it is after.
+    #[cfg(all(feature = "harness", unix))]
+    let repaired = repaired(ctx);
     let resolved = resolve_workspace(ctx);
     let ws = resolved.as_ref().map(|(w, _)| w.clone()).unwrap_or_default();
     let client = Client::new(&gruntas_api::base_url_for(ctx.f.dev, ctx.io.env), &creds::read_token(ctx.io.env, &ws));
@@ -53,6 +56,17 @@ pub(crate) fn doctor(ctx: &mut Ctx) -> Result<(), gruntas_api::Error> {
     let checks = all_checks(ctx, &report, signed_in, &verified, accounts_ready);
     let failing = checks.iter().filter(|c| c["status"] == "fail").count();
     report.insert("checks".into(), Value::Array(checks));
+    #[cfg(all(feature = "harness", unix))]
+    match repaired {
+        Some(Ok(r)) => {
+            report.insert("fixed".into(), json!(r.fixed));
+            report.insert("left".into(), json!(r.left));
+        }
+        Some(Err(())) => {
+            report.insert("repair".into(), json!(IN_A_TERMINAL));
+        }
+        None => {}
+    }
 
     if ctx.format != Format::Human {
         ctx.emit(&crate::output::encode(&report))?;
@@ -217,6 +231,22 @@ fn human(report: &Map<String, Value>, colour: bool) -> String {
             None if text("fix").is_empty() => lines.push(format!("{mark} {}", text("message"))),
             None => lines.push(format!("{mark} {} — {}", text("message"), text("fix"))),
         }
+    }
+    // `doctor --fix`: what it repaired, and what it left and why.
+    if let Some(fixed) = report.get("fixed").and_then(Value::as_array) {
+        let left: Vec<&str> = report.get("left").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+        lines.push(String::new());
+        if fixed.is_empty() && left.is_empty() {
+            lines.push("Nothing to fix: the server needs no repair".into());
+        }
+        for f in fixed.iter().filter_map(Value::as_str) {
+            lines.push(format!("{} Fixed: {f}", paint(colour, crate::output::GREEN, "✓")));
+        }
+        lines.extend(left.iter().map(|l| l.to_string()));
+    }
+    if let Some(repair) = report.get("repair").and_then(Value::as_str) {
+        lines.push(String::new());
+        lines.push(repair.to_string());
     }
     if let Some(Value::Object(context)) = report.get("context").filter(|c| c.as_object().is_some_and(|m| !m.is_empty())) {
         let said: Vec<String> = context.iter().map(|(k, v)| format!("{k}={}", v.as_str().map_or_else(|| v.to_string(), str::to_string))).collect();
@@ -515,6 +545,183 @@ fn config_summary() -> String {
         parts.push(format!("repo {}", existing(repo)));
     }
     parts.join(", ")
+}
+
+/// What a sandboxed doctor says, which cannot reach the server's files.
+#[cfg(all(feature = "harness", unix))]
+const IN_A_TERMINAL: &str = "Run in a terminal: gruntas doctor --fix";
+
+/// What `doctor --fix` did (D6): each repair, and what it left and why.
+#[cfg(all(feature = "harness", unix))]
+#[derive(Debug, Default)]
+struct Repairs {
+    fixed: Vec<String>,
+    left: Vec<String>,
+}
+
+/// `--fix`'s repairs, logged; with none asked, none. Err: gruntas's home
+/// cannot be written here (Claude Code's sandbox, say), so no repair can
+/// be, asked or not, and the person is sent to a terminal.
+#[cfg(all(feature = "harness", unix))]
+fn repaired(ctx: &mut Ctx) -> Option<Result<Repairs, ()>> {
+    let Ok(home) = gruntas_api::home::dir(ctx.io.env) else { return None };
+    // A file of this process's own, made and taken away again.
+    let probe = home.join(format!(".doctor-{}", std::process::id()));
+    let writable = std::fs::OpenOptions::new().create_new(true).write(true).open(&probe).is_ok();
+    let _ = std::fs::remove_file(&probe);
+    if !writable {
+        // A sandbox may hide the home, which then reads as no directory.
+        let absent = matches!(std::fs::metadata(&home), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        return (!absent).then_some(Err(()));
+    }
+    if !ctx.f.fix {
+        return None;
+    }
+    let r = fix(ctx);
+    let session = ["GRUNTAS_SESSION", "CLAUDE_CODE_SESSION_ID"].iter().map(|k| ctx.env(k)).find(|s| !s.trim().is_empty()).unwrap_or_else(|| "none".into());
+    let said = |v: &[String]| if v.is_empty() { "nothing".to_string() } else { v.join("; ") };
+    log(ctx, &format!("gruntas doctor --fix (session {session}): fixed {}; left {}", said(&r.fixed), said(&r.left)));
+    Some(Ok(r))
+}
+
+/// One line in the server's log, `host.log`, stamped, beside the daemon's.
+#[cfg(all(feature = "harness", unix))]
+pub(crate) fn log(ctx: &Ctx, line: &str) {
+    use std::io::Write;
+    if let Ok(path) = super::host::log_path(ctx)
+        && let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path)
+    {
+        let _ = writeln!(f, "{} {line}", jiff::Timestamp::now());
+    }
+}
+
+/// Whether a turn runs in the server now: its own answer, else, while its
+/// process lives, the sessions it keeps (`status.json`), which a server
+/// too busy to answer still has.
+#[cfg(all(feature = "harness", unix))]
+fn turns_run(ctx: &Ctx, running: Option<&gruntas_harness::protocol::HostStatus>, state: Option<&gruntas_harness::daemon::state::ServerState>) -> bool {
+    use gruntas_harness::daemon;
+    if let Some(d) = running {
+        return d.sessions.iter().any(|s| s.running);
+    }
+    let lives = state.is_some_and(|s| s.answering && s.pid.is_some_and(daemon::registry::alive));
+    lives && daemon::dir(ctx.io.env).is_ok_and(|dir| daemon::tasks::Tasks::read(&dir).tasks().any(|t| t.status.state == gruntas_client::status::TaskState::Working))
+}
+
+/// Why the answering server `pid` is unseen by the person's other machines
+/// where a restart, which re-arms its announcing, may change it: none when
+/// it is seen, or when the refusal is one no restart changes (sync off, no
+/// plan, a network or registry down: `not_the_releases`), which is said.
+#[cfg(all(feature = "harness", unix))]
+fn silent(state: Option<&gruntas_harness::daemon::state::ServerState>, pid: u32) -> Result<bool, String> {
+    use gruntas_harness::daemon::state::Unseen;
+    let Some(unseen) = state.filter(|s| s.pid == Some(pid)).and_then(|s| s.unseen(jiff::Timestamp::now().as_millisecond())) else { return Ok(false) };
+    match unseen {
+        Unseen::Refused(e) if e.not_the_releases() => Err(format!("{}: {} — a restart would not change that", super::health::NOT_VISIBLE, e.message)),
+        _ => Ok(true),
+    }
+}
+
+/// Whether the service file is one an earlier release wrote, or another
+/// binary's: one that restarts only after a failure (`on-failure`,
+/// `SuccessfulExit`), or that names no `exe`.
+#[cfg(all(feature = "harness", unix))]
+fn outdated(text: &str, exe: &std::path::Path) -> bool {
+    text.contains("Restart=on-failure") || text.contains("SuccessfulExit") || !text.contains(&exe.display().to_string())
+}
+
+/// D6's repairs, of this machine's server only: restarted (which re-arms
+/// its announcing), registered again with its service manager from this
+/// binary's own path, its service file rewritten when an earlier release
+/// wrote it. Never one the person stopped or declined, never one running
+/// turns. Below this line nothing else is called: the test that guards it
+/// reads the rest of this file.
+#[cfg(all(feature = "harness", unix))]
+fn fix(ctx: &mut Ctx) -> Repairs {
+    use gruntas_harness::daemon::{self, service, state as server_state};
+    let mut r = Repairs::default();
+    let state = gruntas_api::home::dir(ctx.io.env).ok().and_then(|h| server_state::read(&h));
+    if super::server::declined() || state.as_ref().is_some_and(|s| s.off.is_some()) {
+        r.left.push("The server is off, as you left it. To start it: gruntas server start".into());
+        return r;
+    }
+    let running = daemon::status(ctx.io.env, super::VERSION).ok().flatten();
+    if turns_run(ctx, running.as_ref(), state.as_ref()) {
+        r.left.push("The server is running turns, so it was left as it is. Run this again once they finish".into());
+        return r;
+    }
+    let stale = running.as_ref().filter(|d| d.gruntas_version != super::VERSION).map(|d| d.gruntas_version.clone());
+    let silent = match running.as_ref().map(|d| silent(state.as_ref(), d.pid)) {
+        Some(Err(why)) => {
+            r.left.push(why);
+            false
+        }
+        Some(Ok(s)) => s,
+        None => false,
+    };
+    let platform = service::Platform::here();
+    let file = service::path(platform, ctx.io.env).ok().filter(|f| f.is_file());
+    let Some(file) = file else {
+        // No service: a server started to stay (an edge case's yes, or the
+        // `@reboot` line's), started again the same way.
+        let crashed = state.as_ref().is_some_and(|s| s.crashed(daemon::registry::alive));
+        let on_demand = running.as_ref().is_some_and(|d| d.mode.as_deref() == Some("on_demand"));
+        if running.is_none() && !crashed {
+            r.left.push("The server is not installed. To install it: gruntas server install".into());
+            return r;
+        }
+        if stale.is_some() || silent {
+            if let Err(e) = daemon::stop(ctx.io.env, super::VERSION, true) {
+                r.left.push(format!("The server was not restarted: {}", e.message));
+                return r;
+            }
+            // One started on demand is started again by the next command.
+            if on_demand {
+                r.fixed.push("stopped the server, and the next gruntas command starts it again".into());
+                return r;
+            }
+        } else if running.is_some() {
+            return r;
+        }
+        match super::server_on::stay(ctx) {
+            Ok(()) => r.fixed.push(if running.is_some() { "restarted the server, which re-arms its announcing".into() } else { "started the server again".into() }),
+            Err(e) => r.left.push(format!("The server did not start: {}", e.fix())),
+        }
+        return r;
+    };
+    let exe = daemon::own_exe().unwrap_or_default();
+    let old = std::fs::read_to_string(&file).is_ok_and(|t| outdated(&t, &exe));
+    let unloaded = !super::server_on::loaded();
+    if running.is_some() && stale.is_none() && !silent && !old && !unloaded {
+        return r;
+    }
+    // Stopped for its manager to start it again, on this release, with a
+    // new announcer; a forced stop still refuses a turn that began since.
+    if running.is_some()
+        && (stale.is_some() || silent)
+        && let Err(e) = daemon::stop(ctx.io.env, super::VERSION, true)
+    {
+        r.left.push(format!("The server was not restarted: {}", e.message));
+        return r;
+    }
+    match super::server_on::bring_up(ctx) {
+        Ok(()) => {
+            if old {
+                r.fixed.push(format!("rewrote the service from {}, so it restarts after any exit you didn't ask for", exe.display()));
+            }
+            if unloaded {
+                r.fixed.push(format!("registered the service again with {}", if platform == service::Platform::Launchd { "launchd" } else { "systemd" }));
+            }
+            match (&stale, silent, running.is_some()) {
+                (Some(v), ..) => r.fixed.push(format!("restarted the server, from gruntas {v} on {}", super::VERSION)),
+                (None, true, _) => r.fixed.push("restarted the server, which re-arms its announcing".into()),
+                (None, false, false) => r.fixed.push("started the server again".into()),
+                _ => {}
+            }
+        }
+        Err(e) => r.left.push(format!("The server did not come back: {}", e.fix())),
+    }
+    r
 }
 
 #[cfg(test)]
