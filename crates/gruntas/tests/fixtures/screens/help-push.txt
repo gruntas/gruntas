@@ -15,11 +15,11 @@ Arguments and flags
   --link <string>          Link this work is about
   --link-title <string>    What to call the --link before it, instead o…
   --link-rel <string>      What the --link before it is
-  + 7 more: gruntas help push --all
-
-Examples
-  gruntas push shot.png
-  gruntas push shot.png --private
-  gruntas push a.png --revises art_...
+  --reference <string>     Related identifier that is not a URL, e.g
+  --session <string>       Override the detected agent session ID
+  --title <string>         Title for the work this push belongs to, rec…
+  --repo <string>          Override the detected repository
+  --commit <string>        Override the detected commit
+  + 2 more: gruntas help push --all
 
 For agents: gruntas push --agents

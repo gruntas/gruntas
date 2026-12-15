@@ -1269,7 +1269,7 @@ fn r_ease_10_the_old_forms_stay_but_are_hidden() {
     let help = |args: &[&str]| String::from_utf8_lossy(&b.command(args).stdin(Stdio::null()).output().unwrap().stdout).into_owned();
     let (sessions, sync, all) = (help(&["help", "sessions"]), help(&["help", "sync"]), help(&["help", "--all"]));
     let has = |text: &str, usage: &str| text.lines().any(|l| l.trim_start().starts_with(usage));
-    assert!(has(&sessions, "attach <id>") && has(&sessions, "take <id>") && has(&sessions, "new --on"), "{sessions}");
+    assert!(has(&sessions, "attach ") && has(&sessions, "take ") && has(&sessions, "new "), "{sessions}");
     assert!(!sessions.contains("gruntas sessions sync") && !has(&sessions, "sync [--no-network]"), "{sessions}");
     assert!(!has(&sync, "sessions") && !has(&sync, "attach") && !has(&sync, "take") && !has(&sync, "new") && has(&sync, "status"), "{sync}");
     for old in ["sync sessions", "sync attach", "sync take", "sync new", "sessions sync"] {
@@ -1279,7 +1279,7 @@ fn r_ease_10_the_old_forms_stay_but_are_hidden() {
     for args in [&["sync", "sessions"][..], &["sync", "attach", "x"], &["sync", "take", "x"], &["sync", "new", "--host", "a", "--cwd", "/x", "hi"], &["sessions", "attach", "x"], &["sessions", "take", "x"], &["sessions", "new", "--on", "a", "--cwd", "/x", "hi"]] {
         let out = b.command(args).stdin(Stdio::null()).output().unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
-        assert!(!err.contains("unknown command") && !err.contains("unknown flag"), "{args:?}: {err}");
+        assert!(!err.contains("No command called") && !err.contains("No flag called"), "{args:?}: {err}");
     }
 }
 

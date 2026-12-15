@@ -38,7 +38,10 @@ pub fn exit_meaning(code: i32) -> &'static str {
 /// The questions, notes and errors of `path` (`machines add`), where it has
 /// them: the twelve default commands' are required (R-CLI-6), the rest's
 /// are as written.
-fn extra(path: &str) -> Option<(Vec<Question>, &'static [&'static str], &'static [(&'static str, bool)])> {
+/// A command's questions, notes, and errors as `(code, retryable)`.
+type Extra = (Vec<Question>, &'static [&'static str], &'static [(&'static str, bool)]);
+
+fn extra(path: &str) -> Option<Extra> {
     Some(match path {
         "run" => (
             vec![Question::select("account", "Which account should this run on?", Vec::<String>::new()).flag("--account")],

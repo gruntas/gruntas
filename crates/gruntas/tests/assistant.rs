@@ -1393,9 +1393,9 @@ fn as15_codex_runs_gruntas_or_the_limitation_is_documented() {
     assert!(module.contains("export const ASK_COMMAND = 'gruntas:gruntas'") && module.contains("'gruntas', 'assistant', 'ask', '--format', 'human', '--', words"), "the mod answers /gruntas");
     #[cfg(all(feature = "harness", unix))]
     {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_gruntas")).args(["help", "assistant"]).env("GRUNTAS_NO_UPDATE_CHECK", "1").output().unwrap();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_gruntas")).args(["help", "assistant", "--all"]).env("GRUNTAS_NO_UPDATE_CHECK", "1").output().unwrap();
         let help = String::from_utf8_lossy(&out.stdout).split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(help.contains("Codex has no `/gruntas`: its plugins carry no slash commands, so ask from Claude Code"), "{help}");
+        assert!(help.contains("Codex has no /gruntas: its plugins carry no slash commands, so ask from Claude Code"), "{help}");
         assert!(help.contains("ask <words…> Ask Gruntas, as /gruntas <words> in Claude Code does"), "{help}");
     }
 }

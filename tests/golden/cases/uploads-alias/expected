@@ -72,23 +72,18 @@ exit: 1
 
 $ gruntas help uploads --format human
 stdout:
-gruntas artifacts — Create, list, show, attach, delete or claim artifacts
+gruntas artifacts
+Create, list, show, attach, delete or claim artifacts
 
-An artifact is a file published to a link. `gruntas push` and `gruntas claim`
-are the short forms of `create` and `claim`; `uploads` is an older name.
+Commands
+  create  Upload files: the long form of gruntas push
+  list    List artifacts, newest first, of a run or the workspace
+  show    Read one artifact back
+  attach  Put an artifact under a run afterwards
+  delete  Take an artifact down: immediate, cannot be undone
+  claim   The long form of gruntas claim
 
-Commands (gruntas artifacts …)
-  create <file...> [flags]    Upload files: the long form of `gruntas push`
-  list [flags]                List artifacts, newest first, of a run or the
-                              workspace
-  show <artifact>             Read one artifact back
-  attach <art> --run <run>    Put an artifact under a run afterwards
-  delete <art> [token]        Take an artifact down — immediate, cannot be
-                              undone
-  claim <art> <token> [--run]
-                              The long form of `gruntas claim`
-
-Global flags: --workspace --dev --format --json --quiet --jq — see `help flags`
+For agents: gruntas artifacts --agents
 exit: 0
 
 $ gruntas uplods list

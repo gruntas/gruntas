@@ -364,14 +364,18 @@ pub fn command_help(cmd: &Command, colour: bool) -> String {
         head.extend(wrapped(cmd.usage, 72, "  ", "      "));
     }
     let examples = catalog::examples(&cmd.name);
-    let mut foot = Vec::new();
-    if !examples.is_empty() {
+    let agents = format!("For agents: {}", bold(colour, &format!("gruntas {} --agents", cmd.name)));
+    let foot_of = |n: usize| {
+        let mut foot = Vec::new();
+        if n > 0 {
+            foot.push(String::new());
+            foot.push("Examples".to_string());
+            foot.extend(examples.iter().take(n).map(|e| format!("  {e}")));
+        }
         foot.push(String::new());
-        foot.push("Examples".to_string());
-        foot.extend(examples.iter().take(3).map(|e| format!("  {e}")));
-    }
-    foot.push(String::new());
-    foot.push(format!("For agents: {}", bold(colour, &format!("gruntas {} --agents", cmd.name))));
+        foot.push(agents.clone());
+        foot
+    };
     // What is listed: subcommands for a group, else arguments then flags.
     let mut listed: Vec<(String, String)> = Vec::new();
     let title;
@@ -383,6 +387,12 @@ pub fn command_help(cmd: &Command, colour: bool) -> String {
         listed.extend(cmd.args.iter().map(|a| (arg_label(a), a.summary.to_string())));
         listed.extend(cmd.flags.iter().map(|f| (flag_label(f), first_clause(&f.usage))));
     }
+    // Examples give way, one at a time, before a command or flag does.
+    let mut shown_examples = examples.len().min(3);
+    while shown_examples > 0 && listed.len() > PAGE_LINES.saturating_sub(head.len() + foot_of(shown_examples).len() + 2) {
+        shown_examples -= 1;
+    }
+    let foot = foot_of(shown_examples);
     let room = PAGE_LINES.saturating_sub(head.len() + foot.len() + 2);
     let mut body = Vec::new();
     if !listed.is_empty() {
@@ -438,7 +448,8 @@ fn clip(line: &str, n: usize) -> String {
 pub fn command_long(cmd: &Command, globals: &[Flag], colour: bool) -> String {
     // The title and the `about` are held under 80 columns by the tests below;
     // only a usage runs long enough to need wrapping.
-    let mut out = format!("{}\n", bold(colour, &format!("gruntas {} {} {}", cmd.name, crate::output::ui::dot(colour), cmd.summary)));
+    let title = format!("gruntas {} {} {}", cmd.name, crate::output::ui::dot(colour), cmd.summary);
+    let mut out = if title.chars().count() <= COLUMNS { format!("{}\n", bold(colour, &title)) } else { format!("{}\n{}\n", bold(colour, &format!("gruntas {}", cmd.name)), cmd.summary) };
     if !cmd.usage.is_empty() {
         heading(&mut out, "Usage", colour);
         wrap(&mut out, "  ", 6, cmd.usage);
