@@ -1111,16 +1111,16 @@ fn machines_subcommands() -> Vec<Command> {
         Command { args: vec![arg("host", "Add the machine at this ssh host (an alias or user@host), over your ssh, with no code", false)], ..cmd("add", "gruntas machines add [<host>]", "Add a machine over ssh, or show a code that adds one") },
         Command { args: vec![arg("name", "The machine's name, as `gruntas machines` lists it", true)], ..cmd("remove", "gruntas machines remove NAME", "Take a machine off your list and rotate your key") },
         Command {
-            args: vec![arg("machine", "The machine: its handle, an alias, its chain name or its Tailscale name", true), arg("name", "The name to show it by: free text, up to 64 characters", false)],
-            flags: vec![flag("clear", BOOL, "Drop its chosen name: it shows its Tailscale or chain name again"), flag("undo", BOOL, "Restore the names before the last change, once")],
+            args: vec![arg("machine", "The machine: its handle, an alias, the name it joined with or its Tailscale name", true), arg("name", "The name to show it by: free text, up to 64 characters", false)],
+            flags: vec![flag("clear", BOOL, "Drop its chosen name: it shows its Tailscale name or the name it joined with again"), flag("undo", BOOL, "Restore the names before the last change, once")],
             ..cmd("rename", "gruntas machines rename <machine> <name> | --clear <machine> | --undo <machine>", "Show a machine by a name of yours, and say its handle")
         },
         Command {
-            args: vec![arg("op", "add or remove", true), arg("machine", "The machine: its handle, an alias, its chain name or its Tailscale name", true), arg("alias", "Another name it answers to, kept as a handle", true)],
+            args: vec![arg("op", "add or remove", true), arg("machine", "The machine: its handle, an alias, the name it joined with or its Tailscale name", true), arg("alias", "Another name it answers to, kept as a handle", true)],
             ..cmd("alias", "gruntas machines alias add|remove <machine> <alias>", "Add or remove another name a machine answers to")
         },
         Command {
-            args: vec![arg("machine", "The machine: its handle, an alias, its chain name or its Tailscale name", true)],
+            args: vec![arg("machine", "The machine: its handle, an alias, the name it joined with or its Tailscale name", true)],
             ..cmd("wake", "gruntas machines wake <machine>", "Wake a sleeping machine over the LAN")
         },
         Command { hidden: true, args: vec![arg("state", "on or off", true)], ..cmd("always-on", "gruntas machines always-on on|off", "The same as gruntas server install, or uninstall") },

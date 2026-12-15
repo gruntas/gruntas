@@ -23,7 +23,7 @@ function world(refused: string | null = null) {
     },
     namesWrite(...args: unknown[]) {
       calls.push(["namesWrite", ...args.slice(0, 3)]);
-      return { outcome: "refused", code: "name_taken", message: "\"studio\" already names MacBook-Pro.local." };
+      return { outcome: "refused", code: "name_taken", message: "\"studio\" is already an alias of MacBook-Pro.local." };
     },
     namesRetry(...args: unknown[]) {
       calls.push(["namesRetry", args[0]]);
@@ -76,7 +76,7 @@ test("MN05: a refused record leaves the last good one kept", async () => {
 test("MN05: a write and a conflict's retry are made on the record just opened, in one turn of the keys", async () => {
   const w = world();
   const out = await namesWrite(w.keys, w.kept, { userId: USER, record: null, device: HOST, change: { op: "aliasAdd", alias: "Studio" } });
-  assert.deepEqual(out, { outcome: "refused", code: "name_taken", message: "\"studio\" already names MacBook-Pro.local." });
+  assert.deepEqual(out, { outcome: "refused", code: "name_taken", message: "\"studio\" is already an alias of MacBook-Pro.local." });
   assert.deepEqual(w.calls.map((c) => c[0]), ["namesOpen", "namesWrite"]);
   assert.deepEqual(w.calls[1], ["namesWrite", USER, HOST, { op: "aliasAdd", alias: "Studio" }]);
   assert.equal(w.turns(), 1);

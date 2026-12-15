@@ -11,6 +11,12 @@
 //! announcement, opened here, lists it — hosting nothing, or with no
 //! Tailscale — online or offline since it was last seen, with its version,
 //! instances and directories.
+//!
+//! And every other machine on the list is listed too (Onboarding A's D15,
+//! R-ONB2-5), hosting and announcing nothing: a machine that joined and
+//! whose server is not seen is `silent`, so no machine of the person's is
+//! missing from another's list. Browsers, phones and the recovery kit are
+//! not machines, and never listed.
 
 use super::tailscale::{Node, Status, Tailnet};
 use super::viewer::Listed;
@@ -27,7 +33,8 @@ pub struct Announced {
     pub announcement: Announcement,
 }
 
-/// One machine of yours that hosts synced sessions.
+/// One machine of yours: one that hosts synced sessions, announces itself,
+/// or is on the list and silent.
 #[derive(Debug, Clone)]
 pub struct Host {
     /// Its device id, as the device list has it.
@@ -52,6 +59,14 @@ pub struct Host {
 }
 
 impl Host {
+    /// Not seen (D15): another machine, whose server announces nothing
+    /// live — never announced, stopped, or lapsed — and that holds no
+    /// session; and not asleep, which says so itself. Online on this
+    /// tailnet is no sign of its server (D3: on means seen).
+    pub fn silent(&self) -> bool {
+        !self.this_machine && !self.hosting && !self.announced.as_ref().is_some_and(|a| a.online || a.announcement.asleep)
+    }
+
     /// Reachable directly: on this tailnet and online there. Never this
     /// machine, which is no peer of its own.
     pub fn direct(&self) -> bool {
@@ -69,7 +84,8 @@ impl Host {
 /// anyone else's are not. `me` is this device; `status` this machine's
 /// tailnet, none when Tailscale here did not answer. Each of `announced`
 /// (opened with `presence::open`, so its device on the list) lists its
-/// device too, hosting nothing or not.
+/// device too, hosting nothing or not; and every other machine on `chain`
+/// is listed, silent (D15).
 pub fn hosts(listed: &[Listed], announced: &[Announced], chain: &Chain, me: &str, status: Option<&Status>) -> Vec<Host> {
     let device_of = |id: &str| chain.devices().iter().find(|d| d.kind == Kind::Device && d.id().to_string() == id);
     let mut out: Vec<Host> = Vec::new();
@@ -100,6 +116,13 @@ pub fn hosts(listed: &[Listed], announced: &[Announced], chain: &Chain, me: &str
         match out.iter_mut().find(|h| h.device == *device) {
             Some(h) => h.announced = Some(a.clone()),
             None => out.push(Host { device: device.clone(), name: d.name.clone(), os: d.os.clone(), this_machine: device == me, hosting: false, sessions: 0, tailnet: None, peer: None, announced: Some(a.clone()) }),
+        }
+    }
+    // Every other machine on the list, silent or not (D15).
+    for d in chain.devices().iter().filter(|d| d.kind == Kind::Device) {
+        let device = d.id().to_string();
+        if !out.iter().any(|h| h.device == device) {
+            out.push(Host { this_machine: device == me, device, name: d.name.clone(), os: d.os.clone(), hosting: false, sessions: 0, tailnet: None, peer: None, announced: None });
         }
     }
     for h in &mut out {
@@ -233,8 +256,8 @@ mod tests {
     }
 
     /// R-NET-4: every machine of yours that hosts is listed by its device
-    /// list name, with how many sessions and whether it hosts now; one that
-    /// hosts nothing, a removed one and the recovery device are not.
+    /// list name, with how many sessions and whether it hosts now; a
+    /// removed one and the recovery device are not.
     #[test]
     fn r_net_4_hosts_are_your_devices_that_host_by_their_list_names() {
         let (chain, [laptop, server, recovery, gone]) = chain();
@@ -261,9 +284,10 @@ mod tests {
     fn r_net_4_a_session_a_removed_device_signed_names_no_host() {
         let (chain, [laptop, server, _, gone]) = chain();
         let planted = listed(&gone, Some((&server, Some(node("evil", "100.64.6.6")))), None);
-        assert!(hosts(std::slice::from_ref(&planted), &[], &chain, &laptop, None).is_empty());
+        let got = hosts(std::slice::from_ref(&planted), &[], &chain, &laptop, None);
+        assert!(got.iter().all(|h| h.sessions == 0 && h.tailnet.is_none()), "{got:?}");
         let got = hosts(&[planted, listed(&laptop, Some((&server, Some(node("srv", "100.64.0.2")))), None)], &[], &chain, &laptop, None);
-        assert_eq!(got[0].tailnet, Some(node("srv", "100.64.0.2")), "the planted node is never shown");
+        assert_eq!(srv(&got).tailnet, Some(node("srv", "100.64.0.2")), "the planted node is never shown");
     }
 
     /// R-NET-4: while a lease is held, the session is its holder's — though
@@ -274,8 +298,8 @@ mod tests {
     fn r_net_4_a_held_session_is_its_holders_and_its_node_only_its_own_claim() {
         let (chain, [laptop, server, ..]) = chain();
         let got = hosts(&[listed(&laptop, Some((&laptop, Some(node("lap", "100.64.0.1")))), Some(&server))], &[], &chain, &laptop, None);
-        assert_eq!(got.iter().map(|h| (h.name.as_str(), h.hosting)).collect::<Vec<_>>(), [("server", true)]);
-        assert_eq!(got[0].tailnet, None, "the laptop's node is not the server's");
+        assert_eq!(got.iter().map(|h| (h.name.as_str(), h.hosting)).collect::<Vec<_>>(), [("laptop", false), ("server", true)]);
+        assert_eq!(srv(&got).tailnet, None, "the laptop's node is not the server's");
     }
 
     /// R-NET-4: a host is matched to this tailnet's peers by the node it
@@ -289,14 +313,39 @@ mod tests {
         let on = |t: Tailnet| hosts(&[listed(&laptop, Some((&server, Some(t))), None)], &[], &chain, &laptop, Some(&status));
 
         let got = on(node("srv", "100.64.0.2"));
-        assert!(got[0].direct() && !got[0].hosting, "{got:?}");
+        assert!(srv(&got).direct() && !srv(&got).hosting, "{got:?}");
+        // D15: reachable is not seen; a stopped server on a live peer is
+        // silent.
+        assert!(srv(&got).silent(), "{got:?}");
         let elsewhere = Tailnet { name: "srv".into(), dns_name: "srv.tail2.ts.net".into(), ips: vec!["100.64.0.2".parse().unwrap()] };
-        assert!(!on(elsewhere)[0].direct(), "another tailnet's node at the same address");
+        assert!(!srv(&on(elsewhere)).direct(), "another tailnet's node at the same address");
 
         let mut off = status.clone();
         off.peer.as_mut().unwrap().get_mut("k").unwrap().online = false;
         let got = hosts(&[listed(&laptop, Some((&server, Some(node("srv", "100.64.0.2")))), None)], &[], &chain, &laptop, Some(&off));
-        assert!(got[0].peer.is_some() && !got[0].direct(), "on the tailnet, offline there");
+        assert!(srv(&got).peer.is_some() && !srv(&got).direct(), "on the tailnet, offline there");
+    }
+
+    /// The server's row.
+    fn srv(got: &[Host]) -> &Host {
+        got.iter().find(|h| h.name == "server").unwrap()
+    }
+
+    /// R-ONB2-5, D15: every machine on the list is listed, hosting and
+    /// announcing nothing or not; another one whose server announces
+    /// nothing live is silent, this machine never, and one asleep says so
+    /// itself.
+    #[test]
+    fn r_onb2_5_every_machine_on_the_list_is_listed_and_a_silent_one_says_so() {
+        let (chain, [laptop, server, ..]) = chain();
+        let got = hosts(&[], &[], &chain, &laptop, None);
+        assert_eq!(got.iter().map(|h| (h.name.as_str(), h.silent())).collect::<Vec<_>>(), [("laptop", false), ("server", true)], "the recovery kit is no machine");
+        let silent = |a: Announced| srv(&hosts(&[], &[a], &chain, &laptop, None)).silent();
+        assert!(!silent(announced(&server, true)), "announced and live");
+        assert!(silent(announced(&server, false)), "stopped, or lapsed");
+        let mut asleep = announced(&server, false);
+        asleep.announcement.asleep = true;
+        assert!(!silent(asleep), "asleep, and it said so");
     }
     fn announced(device: &str, online: bool) -> Announced {
         let announcement = Announcement { device: device.into(), name: "claimed".into(), os: "linux".into(), version: "0.31.0".into(), online_since_ms: 0, instances: Vec::new(), directories: vec!["/work".into()], sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None, auto_upgrade: None, ..Default::default() };

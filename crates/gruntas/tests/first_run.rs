@@ -120,6 +120,8 @@ impl Sandbox {
             .env("GRUNTAS_API_URL", api)
             .env("SSH_CONNECTION", "x 1 y 2")
             .env("GRUNTAS_DEVICE_NAME", "first")
+            // No test reads the tailnet of the machine it runs on.
+            .env("GRUNTAS_TAILSCALE_SOCKET", self.root.join("no-tailscale.sock"))
             // Off a terminal, setup waits on a sign-in for a second, not 90.
             .env("GRUNTAS_TEST_SETUP_WAIT_SECS", "1")
             .env("FAKE_CLAUDE_LOG", self.root.join("fake.log"))
@@ -3441,16 +3443,17 @@ fn r_onb2_4_d15s_line_leads_gruntas_status() {
 /// person's other machines within 30 s, as `not running · on <name>, run:
 /// gruntas`, and `--json` marks it silent.
 #[test]
-#[ignore = "A04 R-ONB2-5: a stopped server shows on the other machine within 30 s, --json marks it silent"]
 fn r_onb2_5_a_silent_machine_is_listed_on_the_other_within_30s() {
     let (_r, api) = registry(Default::default());
     let b = Sandbox::new("a04-silent");
     listed_first(&b, &api);
     let out = add_over_ssh(&b, &api, "studio").output().unwrap();
     assert!(out.status.success(), "{}", said(&out));
-    // Studio's server stopped: it never announces.
-    let mut stop = b.second_home(&api, &["server", "stop"]);
-    stop.stdin(std::process::Stdio::null()).output().unwrap();
+    // Studio's server, which way A started (A02) under way A's runtime
+    // directory, stopped: it announces no more.
+    let mut stop = b.second_home(&api, &["server", "stop", "--force", "--json"]);
+    let stopped = stop.env("XDG_RUNTIME_DIR", b.root.join("run")).stdin(std::process::Stdio::null()).output().unwrap();
+    assert!(stopped.status.success() && !String::from_utf8_lossy(&stopped.stdout).contains("no host daemon was running"), "{}", said(&stopped));
     let until = Instant::now() + Duration::from_secs(30);
     let listed = loop {
         let out = with_daemon(&b, &api, &["machines", "--format", "human"]).output().unwrap();
@@ -3472,7 +3475,6 @@ fn r_onb2_5_a_silent_machine_is_listed_on_the_other_within_30s() {
 /// list here holds a recovery kit (`listed_first`); A04 adds a browser key
 /// to it as the key origin would (`device_chain::Kind::Browser`).
 #[test]
-#[ignore = "A04 R-ONB2-5: browsers and phones are not listed as machines"]
 fn r_onb2_5_browsers_and_phones_are_not_listed() {
     let (_r, api) = registry(Default::default());
     let b = set_up("a04-browsers", &api);
@@ -3528,10 +3530,10 @@ fn r_onb2_6_doctor_fix_leaves_the_persons_off_and_running_turns_alone() {
     assert!(!b.service_log().lines().any(|l| l.contains("restart") || l.contains("stop")), "{}", b.service_log());
 }
 
-/// R-ONB2-7, D5: a joining machine's name that another of the person's
-/// machines holds gets `-2`, on way A and by a code (the link is list B's).
+/// R-ONB2-7, D4: a joining machine's name that another of the person's
+/// machines holds gets `-2`, on way A and by a code (the link is list B's),
+/// and the new machine says the name it joined as.
 #[test]
-#[ignore = "A06 R-ONB2-7: a clash gets -2 on every join path"]
 fn r_onb2_7_a_name_clash_gets_a_suffix_on_every_join_path() {
     // Way A: `first` is listed; the new machine proposes `first` too.
     let (_r, api) = registry(Default::default());
@@ -3542,38 +3544,58 @@ fn r_onb2_7_a_name_clash_gets_a_suffix_on_every_join_path() {
     let out = c.output().unwrap();
     assert!(out.status.success(), "{}", said(&out));
     assert!(served_names(&api).iter().any(|(n, _)| n == "first-2"), "{:?}", served_names(&api));
-    // A code: the laptop is `laptop`, and so is the new machine.
+    // A code: the laptop is `laptop`, and so is the new machine, which the
+    // laptop's server signs on (the same seam as `way_b_one_code`).
     let laptop = laptop("a06-code");
     let b = signed_in_owing("a06-code", &laptop.api);
-    let mut first = b.under_a_harness(&laptop.api, &["setup", "--format", "human"]);
-    first.env("GRUNTAS_DEVICE_NAME", "laptop").env("GRUNTAS_TEST_SETUP_WAIT_SECS", "2");
-    first.output().unwrap();
-    let (_, shown) = laptop.code(None, &mut Vec::new());
-    let mut join = b.under_a_harness(&laptop.api, &["setup", "--code-stdin", "--format", "human"]);
+    let mut first = b.without_terminal(&laptop.api, &["setup", "--format", "human"]);
+    first.env("GRUNTAS_DEVICE_NAME", "laptop");
+    let out = first.output().unwrap();
+    assert_eq!(out.status.code(), Some(3), "{}", said(&out));
+    let (_, code) = laptop.code(None, &mut Vec::new());
+    let mut join = b.command(&laptop.api, &["setup", "--code-stdin", "--format", "human"]);
     join.env("GRUNTAS_DEVICE_NAME", "laptop").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let mut child = join.spawn().unwrap();
-    child.stdin.take().unwrap().write_all(format!("{shown}\n").as_bytes()).unwrap();
+    child.stdin.take().unwrap().write_all(format!("{code}\n").as_bytes()).unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success(), "{}", said(&out));
-    assert!(served_names(&laptop.api).iter().any(|(n, _)| n == "laptop-2"), "{:?}", served_names(&laptop.api));
+    assert!(said(&out).contains("Joined as 'laptop-2'"), "{}", said(&out));
+    assert!(laptop.listed().iter().any(|n| n == "laptop-2"), "{:?}", laptop.listed());
 }
 
-/// R-ONB2-7, D5: renaming a machine onto one of the person's own machines'
-/// former names takes it; a clash with another's alias is refused naming
-/// the holder and why.
+/// R-ONB2-7, D5: a rename onto one's own machine's former name succeeds,
+/// and onto another of the person's machines' former name takes it, which
+/// that machine then stops answering to; a clash with another's alias is
+/// refused naming the holder and why.
 #[test]
-#[ignore = "A06 R-ONB2-7: a rename onto one's own former name succeeds; an alias clash names the holder"]
 fn r_onb2_7_a_rename_takes_ones_own_former_name_and_a_refusal_names_the_holder() {
     let (_r, api) = registry(Default::default());
-    let b = set_up("a06-rename", &api);
-    let run = |args: &[&str]| with_daemon(&b, &api, args).stdin(std::process::Stdio::null()).output().unwrap();
-    assert!(run(&["machines", "rename", "first", "desk"]).status.success());
-    let back = run(&["machines", "rename", "desk", "first"]);
-    assert!(back.status.success(), "{}", said(&back));
+    let b = Sandbox::new("a06-rename");
+    listed_first(&b, &api);
+    let added = add_over_ssh(&b, &api, "studio").output().unwrap();
+    assert!(added.status.success(), "{}", said(&added));
+    let _daemon = local_daemon(&b, &[]);
+    // The person at a terminal, as the debug build lets the suite stand in.
+    let run = |args: &[&str]| with_daemon(&b, &api, args).env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1").stdin(std::process::Stdio::null()).output().unwrap();
+    let ok = |args: &[&str]| {
+        let out = run(args);
+        assert!(out.status.success(), "{args:?}: {}", said(&out));
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    // One's own former name, back (the name a machine joined with always
+    // answers, so a former name is a chosen one).
+    ok(&["machines", "rename", "first", "desk"]);
+    ok(&["machines", "rename", "desk", "lap"]);
+    ok(&["machines", "rename", "lap", "desk"]);
+    // Another machine's former name: studio takes `lap`, which the first
+    // machine (now `desk`) no longer answers to.
+    ok(&["machines", "rename", "studio", "lap"]);
+    let took: serde_json::Value = serde_json::from_str(&ok(&["machines", "alias", "add", "lap", "build", "--json"])).unwrap();
+    let took = took.get("data").unwrap_or(&took);
+    assert_eq!(took["chainName"], "studio", "{took}");
     // An alias another machine holds: refused, naming it and why.
-    assert!(run(&["machines", "alias", "add", "first", "build"]).status.success());
-    let refused = run(&["machines", "rename", "first", "build"]);
+    let refused = run(&["machines", "rename", "desk", "build", "--format", "human"]);
     let text = said(&refused);
-    assert!(!refused.status.success() && text.contains("first") && text.contains("alias"), "{text}");
+    assert!(!refused.status.success() && text.contains("\"build\" is already an alias of lap."), "{text}");
     assert!(!text.contains("sudo") && !text.contains("chain"), "{text}");
 }

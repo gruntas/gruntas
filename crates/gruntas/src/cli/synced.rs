@@ -274,8 +274,8 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
         .map(|(h, online)| {
             let (origin, url) = here.as_ref().filter(|_| !h.this_machine)?;
             Some(match &h.announced {
-                None => "no announcement yet: run gruntas server install there".to_string(),
-                Some(_) if !online => "offline: start the server there: gruntas server install".to_string(),
+                None => "not running: run gruntas there".to_string(),
+                Some(_) if !online => "not running: run gruntas there".to_string(),
                 Some(a) => gruntas_harness::sync::hosts::fix(&a.announcement, origin, url).unwrap_or_else(|| "ready".into()),
             })
         })
@@ -318,6 +318,10 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
                     "autoUpgrade": a.and_then(|a| a.announcement.auto_upgrade.as_ref())})
             })
             .collect();
+        // D15: joined, and its server not seen (the macro is at its depth).
+        for (row, h) in rows.iter_mut().zip(&hosts) {
+            row["silent"] = json!(h.silent());
+        }
         rows.extend(teammates.iter().map(|(c, reason)| {
             let a = &c.announcement;
             let instances: Vec<_> = a.instances.iter().map(|i| json!({"name": i.name, "kind": i.kind, "ready": i.ready, "state": i.state, "models": i.models})).collect();
@@ -329,25 +333,11 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
     }
     let now = jiff::Timestamp::now();
     for (i, (h, online)) in hosts.iter().zip(&online).enumerate() {
-        let reach = match (&h.tailnet, &h.peer) {
-            _ if h.this_machine => "this machine",
-            _ if status.is_none() => "Tailscale is not running here",
-            (_, Some(p)) if p.online => "reachable directly",
-            (_, Some(_)) => "offline on the tailnet",
-            (Some(_), None) => "not on this tailnet",
-            (None, None) => "no tailnet address known",
-        };
-        let n = if h.sessions == 1 { "1 session".to_string() } else { format!("{} sessions", h.sessions) };
-        let a = h.announced.as_ref();
-        let _ = writeln!(ctx.io.stdout, "{}  {}  {}", super::sync::printable(&shown(i)), if *online { "online" } else { "offline" }, a.map_or_else(|| "no announcement yet".to_string(), |a| capacity_line(&a.announcement, wakes[i].as_ref())));
-        let _ = writeln!(ctx.io.stdout, "  {}  {reach}  {n}", if h.hosting { "hosting" } else { "not hosting" });
-        if let Some(a) = a {
-            for line in announced_lines(a, now, &jiff::tz::TimeZone::system()) {
-                let _ = writeln!(ctx.io.stdout, "  {}", super::sync::printable(&line));
-            }
-            for line in reach_lines(&a.announcement) {
-                let _ = writeln!(ctx.io.stdout, "  {}", super::sync::printable(&line));
-            }
+        // D15: a machine that joined and isn't seen, and the one fix, run
+        // there.
+        let lines = if h.silent() { vec![super::sync::printable(&silent_line(&shown(i), views[i].as_ref().map_or(&h.name, |v| &v.name)))] } else { host_lines(h, &shown(i), *online, wakes[i].as_ref(), status.is_some(), now) };
+        for line in lines {
+            let _ = writeln!(ctx.io.stdout, "{line}");
         }
     }
     if let Some((origin, _)) = &here {
@@ -384,6 +374,38 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
     // waits on a person.
     super::pairing::show_offer(ctx);
     Ok(())
+}
+
+/// A host's lines in `gruntas machines`, shown as `shown`: online or not
+/// and its capacity, whether it hosts and how it is reached, and what it
+/// announced.
+fn host_lines(h: &gruntas_harness::sync::hosts::Host, shown: &str, online: bool, wake: Option<&Result<(), gruntas_harness::sync::wake::Unwakeable>>, tailscale: bool, now: jiff::Timestamp) -> Vec<String> {
+    let reach = match (&h.tailnet, &h.peer) {
+        _ if h.this_machine => "this machine",
+        _ if !tailscale => "Tailscale is not running here",
+        (_, Some(p)) if p.online => "reachable directly",
+        (_, Some(_)) => "offline on the tailnet",
+        (Some(_), None) => "not on this tailnet",
+        (None, None) => "no tailnet address known",
+    };
+    let n = if h.sessions == 1 { "1 session".to_string() } else { format!("{} sessions", h.sessions) };
+    let a = h.announced.as_ref();
+    let mut out = vec![
+        format!("{}  {}  {}", super::sync::printable(shown), if online { "online" } else { "offline" }, a.map_or_else(|| "no announcement yet".to_string(), |a| capacity_line(&a.announcement, wake))),
+        format!("  {}  {reach}  {n}", if h.hosting { "hosting" } else { "not hosting" }),
+    ];
+    if let Some(a) = a {
+        let lines = announced_lines(a, now, &jiff::tz::TimeZone::system()).into_iter().chain(reach_lines(&a.announcement));
+        out.extend(lines.map(|line| format!("  {}", super::sync::printable(&line))));
+    }
+    out
+}
+
+/// A machine that joined and isn't seen, as every other machine lists it
+/// (Onboarding A's D15): `shown` as it is listed, `name` as the person
+/// finds it to run the fix there.
+pub(super) fn silent_line(shown: &str, name: &str) -> String {
+    format!("{shown}  not running · on {name}, run: gruntas")
 }
 
 /// The names `gruntas machines` shows `hosts` by (R-NAME-4, R-NAME-6):
@@ -426,9 +448,9 @@ fn own_reason(this_machine: bool, online: bool, a: Option<&gruntas_harness::sync
     if this_machine {
         return None;
     }
-    let Some(a) = a else { return Some("no announcement yet: run gruntas server install there".into()) };
+    let Some(a) = a else { return Some("not running: run gruntas there".into()) };
     if !online {
-        return Some("offline: start the server there: gruntas server install".into());
+        return Some("not running: run gruntas there".into());
     }
     if a.announcement.asleep {
         return Some("asleep".into());

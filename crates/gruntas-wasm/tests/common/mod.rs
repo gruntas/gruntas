@@ -1053,7 +1053,7 @@ pub fn mn05_the_record_is_held_to_its_pin_and_a_conflict_is_made_again_once<A: A
     let (n3, r3) = machine(&n2, Change::AliasAdd { alias: "studio-2".into() }, &second, 3, Some(&r2));
     b.names_open(USER, Some((&r2, 2)), Some((&r3, 3)), none.clone(), NOW).unwrap();
     let out = b.names_retry(USER, NOW).unwrap();
-    assert_eq!((out["outcome"].as_str(), out["code"].as_str(), out["message"].as_str()), (Some("refused"), Some("name_taken"), Some("\"studio-2\" already names laptop.")));
+    assert_eq!((out["outcome"].as_str(), out["code"].as_str(), out["message"].as_str()), (Some("refused"), Some("name_taken"), Some("\"studio-2\" is already an alias of laptop.")));
     assert!(b.names_retry(USER, NOW).is_err(), "a refused change is done: nothing waits to be made again");
     // A change refused because the record is (a rollback) does not wait
     // either: a later conflict does not make it on a good record.
