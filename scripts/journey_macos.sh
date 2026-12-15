@@ -258,6 +258,15 @@ srv_diagnostics() {
   launchctl print "$B_DOMAIN/$SERVICE" || true
   cat "$PLIST" || true
   launchctl getenv GRUNTAS_API_URL || true
+  if ! srv_active && srv_installed; then
+    # Still down: whether launchd takes it from the agent's sandbox, and
+    # from outside it.
+    echo "bootstrap from the sandbox:"
+    on_b "$SANDBOX launchctl bootstrap $B_DOMAIN $PLIST" && echo taken || echo "refused ($?)"
+    launchctl bootout "$B_DOMAIN/$SERVICE" 2>/dev/null || true
+    echo "bootstrap from outside it:"
+    on_b "launchctl bootstrap $B_DOMAIN $PLIST" && echo taken || echo "refused ($?)"
+  fi
 }
 
 # The announcer's thread, found by its name in the server's task and
