@@ -386,7 +386,7 @@ pub(super) fn next(ctx: &mut Ctx) -> Result<(), Error> {
     let registry = Registry::resolve(&super::prompt::load_instances()?, ctx.io.env);
     let from = Some(ctx.f.from.trim()).filter(|f| !f.is_empty()).map(String::from);
     if let Some(f) = &from {
-        launch::account(&registry, Harness::Claude, f).map_err(|e| super::launcher::no_account(&registry, Harness::Claude, f, e))?;
+        launch::account(&registry, Harness::Claude, f).map_err(|e| no_account(&registry, Harness::Claude, f, e))?;
     }
     let tried: Vec<String> = ctx.f.tried.split(',').map(str::trim).filter(|t| !t.is_empty()).map(String::from).collect();
     let data = super::status::usage(ctx, &registry)?;
@@ -474,3 +474,21 @@ pub(super) fn remove(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     }
     Ok(())
 }
+
+/// `name` is not one of `harness`'s accounts: when nothing is called that,
+/// the four-part error (D2) with the accounts there are and the command
+/// that connects it; else `launch::account`'s own refusal.
+pub(super) fn no_account(registry: &gruntas_harness::instances::Registry, harness: gruntas_harness::launch::Harness, name: &str, said: String) -> Error {
+    if registry.instances.contains_key(&registry.current(name)) {
+        return fail("no_account", said);
+    }
+    let here: Vec<String> = registry.instances.iter().filter(|(_, i)| i.kind == harness.kind() && i.backend.is_some()).map(|(n, _)| n.clone()).collect();
+    let (vendor, method) = gruntas_harness::instances::kind_connect(harness.kind()).unwrap_or_default();
+    let connect = match name.split_once(':') {
+        Some((_, rest)) => format!("gruntas connect {vendor} --method {method} --name {rest}"),
+        None => format!("gruntas connect {vendor} --method {method} --name {name}"),
+    };
+    crate::output::errors::no_account(name, &here, &connect)
+}
+
+

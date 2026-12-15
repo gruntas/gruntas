@@ -115,7 +115,7 @@ fn launch_from(ctx: &mut Ctx, words: &[String]) -> Result<i32, Error> {
         None if asked.passthrough => return Err(bad("--passthrough runs one account: name it, not auto".into())),
         None => pick_auto(ctx, &registry, harness)?,
     };
-    let instance = launch::account(&registry, harness, &name).map_err(|e| no_account(&registry, harness, &name, e))?;
+    let instance = launch::account(&registry, harness, &name).map_err(|e| super::providers::no_account(&registry, harness, &name, e))?;
     if asked.passthrough && !version_only(&asked.rest) {
         signed_in(ctx, instance)?;
     }
@@ -331,22 +331,6 @@ fn pi_refused(asked: &Asked) -> Option<&'static str> {
     None
 }
 
-/// `name` is not one of `harness`'s accounts: when nothing is called that,
-/// the four-part error (D2) with the accounts there are and the command
-/// that connects it; else `launch::account`'s own refusal.
-pub(super) fn no_account(registry: &Registry, harness: Harness, name: &str, said: String) -> Error {
-    if registry.instances.contains_key(&registry.current(name)) {
-        return fail("no_account", said);
-    }
-    let here: Vec<String> = registry.instances.iter().filter(|(_, i)| i.kind == harness.kind() && i.backend.is_some()).map(|(n, _)| n.clone()).collect();
-    let (vendor, method) = gruntas_harness::instances::kind_connect(harness.kind()).unwrap_or_default();
-    let connect = match name.split_once(':') {
-        Some((_, rest)) => format!("gruntas connect {vendor} --method {method} --name {rest}"),
-        None => format!("gruntas connect {vendor} --method {method} --name {name}"),
-    };
-    output::errors::no_account(name, &here, &connect)
-}
-
 /// The Claude Code account `--account` names for pi (`work`, `claude:work`,
 /// or `auto` for rollover's pick, as `run claude` takes them), refused for a
 /// Codex account, which pi's turns cannot run on, and for one gruntas does
@@ -363,7 +347,7 @@ fn pi_account<'r>(ctx: &mut Ctx, registry: &'r Registry, value: &str) -> Result<
         Some(name) => name,
         None => pick_auto(ctx, registry, Harness::Claude)?,
     };
-    launch::account(registry, Harness::Claude, &name).map_err(|e| if codex { not_claude() } else { no_account(registry, Harness::Claude, &name, e) })
+    launch::account(registry, Harness::Claude, &name).map_err(|e| if codex { not_claude() } else { super::providers::no_account(registry, Harness::Claude, &name, e) })
 }
 
 /// Whether pi finds the installer's gruntas skill on its own
@@ -396,7 +380,7 @@ pub(super) fn continue_in(ctx: &mut Ctx, step: &gruntas_harness::ladder::Step, f
     let registry = Registry::resolve(&super::prompt::load_instances()?, ctx.io.env);
     let kind = registry.instances.get(&registry.current(&step.to.instance)).map(|i| i.kind);
     let harness = [Harness::Claude, Harness::Codex].into_iter().find(|h| Some(h.kind()) == kind).ok_or_else(|| fail("no_account", format!("{} is not a Claude Code or Codex account", step.to.instance)))?;
-    let instance = launch::account(&registry, harness, &step.to.instance).map_err(|e| no_account(&registry, harness, &step.to.instance, e))?;
+    let instance = launch::account(&registry, harness, &step.to.instance).map_err(|e| super::providers::no_account(&registry, harness, &step.to.instance, e))?;
     let socket = gruntas_harness::daemon::socket(ctx.io.env).map_err(|e| fail("no_daemon", e))?;
     let dir = socket.parent().unwrap_or(std::path::Path::new("/"));
     let task = Tasks::read(dir).get(from).cloned().ok_or_else(|| fail("no_session", format!("the gruntas daemon has no status for session {from}, which a continuation starts from")))?;
@@ -530,7 +514,7 @@ fn attended(ctx: &mut Ctx, req: &launch::Request, mut plan: Plan, mut model: Str
         // The accounts as they are now: the daemon picked from those.
         let registry = Registry::resolve(&super::prompt::load_instances()?, ctx.io.env);
         let Ok(to) = launch::account(&registry, plan.harness, &next.account) else { return other_harness(ctx, &next, code.code) };
-        let from = launch::account(&registry, plan.harness, &account).map_err(|e| no_account(&registry, plan.harness, &account, e))?;
+        let from = launch::account(&registry, plan.harness, &account).map_err(|e| super::providers::no_account(&registry, plan.harness, &account, e))?;
         // Claude Code's transcript: where the registration said, else under
         // the home the session ran in. None there, or one with nothing said
         // in it (a slash command the mod answered writes one), and the
