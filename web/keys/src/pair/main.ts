@@ -16,7 +16,7 @@
 import type { PairingPageEvent, Reply } from "gruntas-protocol";
 import { createPasskey } from "../passkey/passkey";
 import { connectWorker } from "../frame/worker.ts";
-import { CHECK_MS, WATCH_MS, cannotPair, deviceName, fromFragment, normalizeCode } from "./pair.ts";
+import { cannotPair, watch, deviceName, fromFragment, normalizeCode } from "./pair.ts";
 import { BROWSER_KEY, remember } from "../assistant/person.ts";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -48,8 +48,8 @@ let port: ReturnType<typeof connectWorker> | null = null;
 const waiting = new Map<string, (r: Reply) => void>();
 let n = 0;
 let cancelled = false;
-/** The `pairCheck`s while no code is waiting, and when they give up. */
-let watching: ReturnType<typeof setInterval> | undefined;
+/** Stops the `pairCheck`s while no code is waiting; undefined when none run. */
+let watching: (() => void) | undefined;
 
 function ask(request: Record<string, unknown>): Promise<Reply> {
   const id = String(++n);
@@ -84,16 +84,17 @@ function noCode(): void {
   form.hidden = true;
   idle();
   stopWatching();
-  const until = Date.now() + WATCH_MS;
-  watching = setInterval(() => {
-    if (Date.now() < until) return void ask({ op: "pairCheck" });
-    stopWatching();
-    command("Still no code. Run this on one of your machines, then open this page again from Settings → Devices: ", "gruntas devices add");
-  }, CHECK_MS);
+  watching = watch(
+    () => void ask({ op: "pairCheck" }),
+    () => {
+      watching = undefined;
+      command("Still no code. Run this on one of your machines, then open this page again from Settings → Devices: ", "gruntas devices add");
+    },
+  );
 }
 
 function stopWatching(): void {
-  clearInterval(watching);
+  watching?.();
   watching = undefined;
 }
 

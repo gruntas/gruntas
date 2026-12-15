@@ -339,7 +339,9 @@ export type PairingOutgoing =
    * D24: is a pairing open? Asked every 3 s, for up to 10 minutes, once the
    * page has said "No code is waiting". The dashboard looks (the registry's
    * `GET /v1/users/:id/pairing`) and, when one is open and no browser has
-   * joined it, answers `pairingMessage` `open` with its machine.
+   * joined it, answers `pairingMessage` `open` with its machine. So the
+   * dashboard goes on relaying the frame's `check`s after it has sent
+   * `ended`.
    */
   | { step: "check" };
 

@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { browserName, cannotPair, deviceName, fromFragment, normalizeCode } from "./pair.ts";
+import { CHECK_MS, WATCH_MS, browserName, cannotPair, deviceName, fromFragment, normalizeCode, watch } from "./pair.ts";
 
 const chromeLinux = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 const chromeMac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
@@ -37,4 +37,24 @@ test("a browser without SharedWorker or PRF is told it can't pair", async () => 
 
 test("a typed code loses its spaces and its case", () => {
   assert.equal(normalizeCode(" abcd-efgh "), "ABCD-EFGH");
+});
+
+test("D24: while no code is waiting, it checks every 3 s for 10 minutes, then gives up once; stopped, it checks no more", () => {
+  assert.deepEqual([CHECK_MS, WATCH_MS], [3000, 600_000]);
+  let now = 0;
+  let tick: (() => void) | null = null;
+  const clock = { now: () => now, every: (f: () => void, ms: number) => (assert.equal(ms, CHECK_MS), (tick = f), 1), stop: () => void (tick = null) };
+  let checks = 0;
+  let gaveUp = 0;
+  watch(() => void checks++, () => void gaveUp++, clock);
+  while (tick) {
+    now += CHECK_MS;
+    (tick as () => void)();
+  }
+  assert.equal(checks, WATCH_MS / CHECK_MS - 1);
+  assert.equal(gaveUp, 1);
+
+  const stop = watch(() => void checks++, () => void gaveUp++, clock);
+  stop();
+  assert.equal(tick, null);
 });
