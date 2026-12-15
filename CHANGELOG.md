@@ -127,6 +127,10 @@ breaking changes may affect it without notice.
 
 ### Fixed
 
+- **On a Mac, an agent in a sandbox can add a machine.** gruntas found the
+  agent's session by running `ps`, which macOS's sandbox refuses to run, so
+  an agent you were working with read as unattended and `gruntas machines
+  add` asked for a person. It now asks the kernel directly.
 - **A machine set up after its server started now announces itself without
   a restart.** Setup starts the server before you sign in, and until now its
   announcer gave up for good when it found no keys, so a new machine stayed
