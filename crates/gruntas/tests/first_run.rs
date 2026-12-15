@@ -3232,6 +3232,57 @@ fn r_onb2_1_no_unattended_path_runs_sudo() {
     assert_eq!(b.sudo_log(), "");
 }
 
+/// R-ONB2-1, D2: a container whose person answers y, with neither systemd
+/// nor cron, gets a server that runs until stopped; the next setup, off a
+/// terminal, finds it running, and neither asks nor declines it.
+#[test]
+fn r_onb2_1_a_container_that_answers_y_with_no_service_manager_runs() {
+    let (r, api) = registry(Default::default());
+    let b = Sandbox::new("a02-container-yes");
+    b.claude_signed_in();
+    // No `systemctl` and no `crontab`: only the sandbox's bin is on the
+    // PATH, with the few tools the fakes call.
+    for bin in ["systemctl", "crontab"] {
+        std::fs::remove_file(b.root.join("bin").join(bin)).unwrap();
+    }
+    for tool in ["sh", "mkdir", "cat", "rm", "dirname", "date", "env", "pwd"] {
+        let from = ["/usr/bin", "/bin"].iter().map(|d| Path::new(d).join(tool)).find(|p| p.exists()).unwrap_or_else(|| panic!("no {tool}"));
+        let _ = std::os::unix::fs::symlink(from, b.root.join("bin").join(tool));
+    }
+    let (path, run, home) = (b.root.join("bin"), short_run(&b), b.root.join("home"));
+    let mut c = with_daemon(&b, &api, &[]);
+    c.env("PATH", &path).env("GRUNTAS_TEST_CONTAINER", "1");
+    let mut t = wide(c);
+    says(&t, "Start the gruntas server here? [y/N]");
+    types(&mut t, b"y\n");
+    says(&t, "✓ Running in the background");
+    signs_in(&r, &t);
+    ends(&mut t);
+    assert!(answers_within_30s(&b, &api, &home), "{:?}", t.text());
+    let env = [("GRUNTAS_TEST_CONTAINER", "1"), ("CLAUDECODE", "1"), ("PATH", path.to_str().unwrap()), ("XDG_RUNTIME_DIR", run.to_str().unwrap())];
+    let (_, again) = setup_off_terminal(&b, &api, &["setup", "--format", "human"], &env);
+    assert!(again.contains("✓ Running in the background") && !again.contains("not started"), "{again}");
+    assert_eq!(b.server_state().and_then(|s| s.off), None, "never declined: {again}");
+    assert!(!std::fs::read_to_string(home.join(".gruntas/config.json")).unwrap_or_default().contains("declined"), "{again}");
+    let mut stop = with_daemon(&b, &api, &["server", "stop", "--force"]);
+    stop.env("PATH", &path).stdin(std::process::Stdio::null());
+    let stopped = stop.output().unwrap();
+    assert!(stopped.status.success(), "{}", said(&stopped));
+}
+
+/// R-ONB2-2, D3: setup off a terminal (an agent's, an upgrade's) leaves
+/// the person's `gruntas server stop` alone, and says how to start it.
+#[test]
+fn r_onb2_2_unattended_setup_leaves_the_persons_stop_alone() {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("a02-stop-holds");
+    b.set_server_state(|s| s.off = Some(Off::Stopped));
+    let (_, said) = setup_off_terminal(&b, &api, &["setup", "--format", "human"], &[("CLAUDECODE", "1")]);
+    assert!(!told_to_start(&b.service_log()), "{}", b.service_log());
+    assert_eq!(b.server_state().and_then(|s| s.off), Some(Off::Stopped), "{said}");
+    assert!(said.lines().any(|l| l.trim() == "gruntas server start"), "{said}");
+}
+
 /// R-ONB2-2, D3: a bootstrap that fails is tried again until the server
 /// answers, within 30 s; "installed" is loaded and answering.
 #[test]

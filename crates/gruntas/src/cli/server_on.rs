@@ -78,11 +78,14 @@ pub(super) fn edge(ctx: &Ctx) -> Option<Edge> {
     if seam("GRUNTAS_TEST_CONTAINER").unwrap_or_else(|| in_container(ctx)) {
         return Some(Edge::Container);
     }
-    // macOS always has launchd; Linux has a systemd user unit, or cron.
-    if cfg!(target_os = "linux") && !on_path(ctx, "systemctl") && !on_path(ctx, "crontab") {
-        return Some(Edge::NoServiceManager);
-    }
-    None
+    no_manager(ctx).then_some(Edge::NoServiceManager)
+}
+
+/// Whether nothing here can keep the server on: macOS always has launchd;
+/// Linux has a systemd user unit, or cron. Asked apart from `edge`, which
+/// names root or a container first, and a container seldom has either.
+fn no_manager(ctx: &Ctx) -> bool {
+    cfg!(target_os = "linux") && !on_path(ctx, "systemctl") && !on_path(ctx, "crontab")
 }
 
 /// Docker's and Podman's marks, and the `container` variable they and
@@ -98,6 +101,12 @@ fn on_path(ctx: &Ctx, bin: &str) -> bool {
 /// Whether a server answers on this machine's socket now.
 pub(super) fn answering(ctx: &Ctx) -> bool {
     daemon::status(ctx.io.env, super::VERSION).ok().flatten().is_some()
+}
+
+/// The answering server's mode (`service`, `started`, `on_demand`), if one
+/// answers.
+fn answering_mode(ctx: &Ctx) -> Option<Option<String>> {
+    daemon::status(ctx.io.env, super::VERSION).ok().flatten().map(|d| d.mode)
 }
 
 /// Whether one answers by `until`, asked every 200 ms.
@@ -205,31 +214,46 @@ pub(super) fn setup_lines(ctx: &mut Ctx, person: bool) -> (Outcome, Vec<String>)
     if exempt(ctx) || super::server::declined() {
         return (Outcome::NotStarted, Vec::new());
     }
-    // Started before: by the service, loaded, or by the `@reboot` line the
-    // ladder's last rung left (`host::detached_on`), which a second climb
-    // would only restart.
+    // Started before: by the service, loaded; by the `@reboot` line the
+    // ladder's last rung left (`host::detached_on`); or by an edge case's
+    // yes, a server with no idle exit (`started`). A second climb would
+    // only restart it, and an edge case would ask again, or decline it.
     let installed = service::path(service::Platform::here(), ctx.io.env).is_ok_and(|p| p.is_file());
-    if answering(ctx) && if installed { note_loaded(ctx) } else { super::host::detached_on() } {
+    let mode = answering_mode(ctx);
+    let running = match &mode {
+        None => false,
+        Some(_) if installed => note_loaded(ctx),
+        Some(m) => m.as_deref() == Some("started") || super::host::detached_on(),
+    };
+    if running {
         return (Outcome::Running, vec!["✓ Running in the background".into()]);
     }
-    // Setup starts it, so a stop of the person's no longer holds (D3).
-    note(ctx, |s| s.off = s.off.filter(|o| *o != server_state::Off::Stopped));
-    if let Some(edge) = edge(ctx) {
+    // The person's stop holds against setup off a terminal, an agent's or an
+    // upgrade's (D3); their own setup at the terminal starts it again.
+    if gruntas_api::home::dir(ctx.io.env).ok().and_then(|h| server_state::read(&h)).is_some_and(|s| s.off == Some(server_state::Off::Stopped)) {
+        if !person {
+            return (Outcome::NotStarted, vec!["The server is stopped, as you left it. To start it:".into(), "  gruntas server start".into()]);
+        }
+        note(ctx, |s| s.off = s.off.filter(|o| *o != server_state::Off::Stopped));
+    }
+    let edge = edge(ctx);
+    if let Some(edge) = edge {
         let yes = person && matches!(super::chain::ask_key(ctx, "Start the gruntas server here? [y/N]", &[]).as_str(), "y" | "yes");
         if !yes {
-            if let Err(e) = super::server::decline(true) {
+            // Off a terminal, never a decline while a server answers.
+            if (person || mode.is_none())
+                && let Err(e) = super::server::decline(true)
+            {
                 ctx.warn(&format!("could not record the no: {}", e.fix()));
             }
             // The person who said no knows; off a terminal, say how.
             let lines = if person { Vec::new() } else { vec![edge.not_started().into(), format!("  {}", edge.command())] };
             return (Outcome::NotStarted, lines);
         }
-        // No service manager to climb with: a server that runs until stopped.
-        if edge == Edge::NoServiceManager {
-            return match stay(ctx) {
-                Ok(()) => (Outcome::Started, vec!["✓ Running in the background, until it stops".into()]),
-                Err(e) => (Outcome::Failed, vec![format!("✗ The server did not start: {}", e.fix())]),
-            };
+        // Nothing to keep it on (root or a container has seldom either): a
+        // server that runs until stopped.
+        if no_manager(ctx) {
+            return stayed(ctx);
         }
     }
     let reached = super::host::keep_on(ctx, person);
@@ -237,7 +261,19 @@ pub(super) fn setup_lines(ctx: &mut Ctx, person: bool) -> (Outcome, Vec<String>)
     if answering(ctx) {
         return (Outcome::Started, reached.lines(person));
     }
+    // A yes the service manager could not honour: one that runs until stopped.
+    if edge.is_some() {
+        return stayed(ctx);
+    }
     (Outcome::Failed, vec!["✗ The server did not start. To see why:".into(), "  gruntas server status".into()])
+}
+
+/// An edge case's yes with nothing to keep the server on: `stay`, said.
+fn stayed(ctx: &Ctx) -> (Outcome, Vec<String>) {
+    match stay(ctx) {
+        Ok(()) => (Outcome::Started, vec!["✓ Running in the background, until it stops".into()]),
+        Err(e) => (Outcome::Failed, vec![format!("✗ The server did not start: {}", e.fix())]),
+    }
 }
 
 /// D3's restart on use: before a command runs, a server that died unasked
