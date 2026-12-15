@@ -197,10 +197,22 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
         libc::signal(libc::SIGINT, libc::SIG_DFL);
     }
     auto.stop(gruntas_harness::host::SHUTDOWN_GRACE);
+    // The daemon a service manager ran ended on a signal: the manager
+    // stopped it (`systemctl --user stop`, `launchctl bootout`), which
+    // restart-on-use restarts unless the person's own stop or no says
+    // otherwise (D3, R-ONB2-10). Ended any other way (idle, asked, handed
+    // over, an upgrade's restart), or run by none (the detached one, which
+    // an upgrade's rollback may signal), it is down on purpose.
+    let managed = service && daemon::upgrade::trial::mode_here(daemon::upgrade::RunMode::Service, ctx.io.env) == daemon::upgrade::RunMode::Service;
+    let manager_stopped = managed && matches!(served, Ok(daemon::upgrade::Ending::Signalled));
     if let Some(home) = &state_home {
         daemon::state::note(home, |s| {
             if s.pid == Some(std::process::id()) {
-                s.ended();
+                if manager_stopped {
+                    s.stopped_by_manager();
+                } else {
+                    s.ended();
+                }
             }
         });
     }

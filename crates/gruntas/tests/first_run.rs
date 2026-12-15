@@ -3372,6 +3372,85 @@ fn r_onb2_2_after_a_crash_the_next_command_restarts_it() {
     assert_eq!(b.server_state().unwrap().restarts.len(), 1);
 }
 
+/// What a service manager sets in its service's environment, which the
+/// fake one does not: the daemon then knows a manager runs it.
+const MANAGED: [(&str, &str); 2] = [("INVOCATION_ID", "0123456789abcdef"), ("XPC_SERVICE_NAME", "com.gruntas.host")];
+
+/// The fake service manager told to stop the service, as `systemctl --user
+/// stop` or `launchctl bootout` would be, not by gruntas.
+fn manager_stops(b: &Sandbox) {
+    let args: &[&str] = if cfg!(target_os = "macos") { &["launchctl", "bootout", "gui/0/com.gruntas.host"] } else { &["systemctl", "--user", "stop", "gruntas-host.service"] };
+    let out = Command::new(b.root.join("bin").join(args[0])).args(&args[1..]).env("HOME", b.root.join("home")).output().unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+}
+
+/// Whether `server.json` says the server ended, by its manager's stop or
+/// not (`manager`), within 15 s.
+fn ends_within_15s(b: &Sandbox, manager: bool) -> bool {
+    let until = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < until {
+        if b.server_state().is_some_and(|s| !s.answering && s.manager_stopped == manager) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
+}
+
+/// R-ONB2-10, R-ONB2-2, D3: after the service manager stops the server
+/// (`systemctl --user stop`, `launchctl bootout`), bare `gruntas` brings it
+/// back within 15 s; after the person's `gruntas server stop`, nothing does.
+#[test]
+fn r_onb2_10_after_the_managers_stop_bare_gruntas_brings_the_server_back() {
+    let (_r, api) = registry(Default::default());
+    let b = set_up("a02-manager-stop", &api);
+    let run = short_run(&b);
+    let mut env = vec![("CLAUDECODE", "1"), ("XDG_RUNTIME_DIR", run.to_str().unwrap())];
+    env.extend(MANAGED);
+    let (_, setup) = setup_off_terminal(&b, &api, &["setup"], &env);
+    assert!(answers_within_30s(&b, &api, &b.root.join("home")), "{setup}\n{}", b.service_log());
+    manager_stops(&b);
+    assert!(ends_within_15s(&b, true), "{:?}", b.server_state());
+    let starts = b.service_log().lines().filter(|l| told_to_start(l)).count();
+    let begun = Instant::now();
+    let bare = with_daemon(&b, &api, &[]).envs(MANAGED).stdin(std::process::Stdio::null()).output().unwrap();
+    assert!(answers_within_30s(&b, &api, &b.root.join("home")) && begun.elapsed() <= Duration::from_secs(15), "{}\n{}", said(&bare), b.service_log());
+    assert!(b.service_log().lines().filter(|l| told_to_start(l)).count() > starts, "{}", b.service_log());
+    assert!(!b.server_state().unwrap().manager_stopped);
+
+    // The person's own stop: the manager stops it as asked, and it stays.
+    let stop = with_daemon(&b, &api, &["server", "stop"]).envs(MANAGED).stdin(std::process::Stdio::null()).output().unwrap();
+    assert!(stop.status.success(), "{}", said(&stop));
+    let until = Instant::now() + Duration::from_secs(15);
+    while !b.server_state().is_some_and(|s| !s.answering && s.off == Some(Off::Stopped)) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(b.server_state().is_some_and(|s| !s.answering && s.off == Some(Off::Stopped)), "{:?}", b.server_state());
+    let starts = b.service_log().lines().filter(|l| told_to_start(l)).count();
+    for args in [&[][..], &["status"]] {
+        with_daemon(&b, &api, args).envs(MANAGED).stdin(std::process::Stdio::null()).output().unwrap();
+    }
+    assert_eq!(b.service_log().lines().filter(|l| told_to_start(l)).count(), starts, "{}", b.service_log());
+    assert_ne!(server_record(&b, &api, &b.root.join("home"))["running"], true);
+}
+
+/// R-ONB2-2, D3: a server that ended by itself (idle, asked, handed over)
+/// with no manager's stop is left alone.
+#[test]
+fn r_onb2_2_a_server_that_ended_by_itself_is_not_restarted() {
+    let (_r, api) = registry(Default::default());
+    let b = set_up("a02-ended", &api);
+    let file = service_file(&b.root.join("home"));
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "[Service]\n").unwrap();
+    b.set_server_state(|s| {
+        s.started(i32::MAX as u32, "2026.12.27", true, 0);
+        s.ended();
+    });
+    with_daemon(&b, &api, &["status"]).stdin(std::process::Stdio::null()).output().unwrap();
+    assert!(!told_to_start(&b.service_log()), "{}", b.service_log());
+}
+
 /// R-ONB2-2, D3: one that keeps crashing is restarted at most 3 times in 10
 /// minutes (`server.json`'s `restarts`).
 #[test]
