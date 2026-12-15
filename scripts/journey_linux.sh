@@ -473,8 +473,10 @@ take_watch() {
   while [ ! -f "$WORK/take.stop" ]; do
     local at board status
     at=$(date +%s)
-    board=$(as_a env -u GRUNTAS_TEST_JOURNEY_LOG gruntas machines --json 2>/dev/null || true)
-    status=$(on_b "env -u GRUNTAS_TEST_JOURNEY_LOG \$HOME/.local/bin/gruntas server status --json" 2>/dev/null || true)
+    # Each call bounded (perl's alarm: macOS has no timeout), so one slow
+    # second is a row of unknowns, not a watch that stops.
+    board=$(as_a env -u GRUNTAS_TEST_JOURNEY_LOG perl -e 'alarm shift; exec @ARGV' 5 gruntas machines --json 2>/dev/null || true)
+    status=$(on_b "env -u GRUNTAS_TEST_JOURNEY_LOG perl -e 'alarm shift; exec @ARGV' 5 \$HOME/.local/bin/gruntas server status --json" 2>/dev/null || true)
     python3 - "$at" "$board" "$status" >>"$WORK/take.tsv" <<'EOF2' || true
 import json, sys
 at, board, status = sys.argv[1:4]
