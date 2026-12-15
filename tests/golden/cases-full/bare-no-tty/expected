@@ -164,24 +164,24 @@ stdout:
       ],
       "errors": [
         {
-          "error": "not_authenticated",
-          "retryable": false,
-          "exit": 3
-        },
-        {
           "error": "private_needs_key",
           "retryable": false,
           "exit": 4
         },
         {
           "error": "network_unreachable",
-          "retryable": true,
+          "retryable": false,
           "exit": 6
         },
         {
           "error": "storage_unreachable",
-          "retryable": true,
+          "retryable": false,
           "exit": 6
+        },
+        {
+          "error": "bad_flag",
+          "retryable": false,
+          "exit": 1
         }
       ]
     },
@@ -642,14 +642,14 @@ stdout:
           "exit": 3
         },
         {
-          "error": "not_authenticated",
+          "error": "authorization_expired",
           "retryable": false,
-          "exit": 3
+          "exit": 8
         },
         {
-          "error": "network_unreachable",
-          "retryable": true,
-          "exit": 6
+          "error": "no_one_to_approve",
+          "retryable": false,
+          "exit": 3
         }
       ]
     },
@@ -839,7 +839,7 @@ stdout:
       "hidden": false,
       "notes": [
         "--fix repairs the server here and says what it could not. It never joins, approves or renames anything.",
-        "Each failed check names the command that fixes it in its fix_command."
+        "Each failed check carries a fix."
       ],
       "errors": [
         {
@@ -881,39 +881,18 @@ stdout:
         }
       ],
       "hidden": true,
-      "questions": [
-        {
-          "id": "server",
-          "kind": "boolean",
-          "message": "Start the gruntas server here?",
-          "default": "y",
-          "safe_to_default": true,
-          "flag": "--yes",
-          "answered_by": "flag"
-        }
-      ],
       "notes": [
-        "Run it once per machine. Off a terminal it prints a link for the person to approve, and waits for no one.",
+        "Run it once per machine. Off a terminal it prints a link for the person to approve, and waits up to 90 seconds for it, except on an agent's first run, which returns at once.",
         "gruntas setup status says where setup stands, without changing anything."
       ],
       "errors": [
         {
-          "error": "needs_answer",
-          "retryable": false,
-          "exit": 1
-        },
-        {
-          "error": "not_authenticated",
+          "error": "bad_pairing_code",
           "retryable": false,
           "exit": 3
         },
         {
-          "error": "bad_pairing_code",
-          "retryable": false,
-          "exit": 1
-        },
-        {
-          "error": "first_run_unwritable",
+          "error": "bad_flag",
           "retryable": false,
           "exit": 1
         }
@@ -1228,7 +1207,7 @@ stdout:
       ],
       "hidden": false,
       "notes": [
-        "Lists this machine's sessions only. gruntas status reads every machine.",
+        "Lists this machine's sessions, and once sync is set up, your other machines' synced ones.",
         "gruntas sessions show <id> reads one session back, turn by turn."
       ],
       "errors": [
@@ -1239,7 +1218,7 @@ stdout:
         },
         {
           "error": "store_unavailable",
-          "retryable": true,
+          "retryable": false,
           "exit": 6
         }
       ]
@@ -1304,7 +1283,7 @@ stdout:
         },
         {
           "error": "network_unreachable",
-          "retryable": true,
+          "retryable": false,
           "exit": 6
         }
       ]
@@ -1444,12 +1423,13 @@ stdout:
         }
       ],
       "notes": [
+        "Off a terminal nothing is asked: give the vendor and --method, or it fails bad_argument naming the flag.",
         "A subscription login runs the vendor's own login, which needs a person.",
         "An API key is piped in with --key-stdin, never given as an argument."
       ],
       "errors": [
         {
-          "error": "needs_answer",
+          "error": "bad_argument",
           "retryable": false,
           "exit": 1
         },
@@ -1797,7 +1777,7 @@ stdout:
         {
           "name": "attach",
           "usage": "gruntas host attach <session>",
-          "summary": "Follow a session in the daemon, live, as stream-json",
+          "summary": "Follow a session in this machine's server, live, as stream-json",
           "args": [
             {
               "name": "session",
@@ -1927,19 +1907,13 @@ stdout:
           "summary": "Your machines, and what each can take",
           "hidden": false,
           "notes": [
-            "Lists machines, never browsers or phones: those are clients.",
-            "gruntas machines show <name> gives one machine's details."
+            "Lists machines, never browsers or phones: those are clients."
           ],
           "errors": [
             {
               "error": "not_set_up",
               "retryable": false,
               "exit": 1
-            },
-            {
-              "error": "network_unreachable",
-              "retryable": true,
-              "exit": 6
             }
           ]
         },
@@ -1978,30 +1952,30 @@ stdout:
             }
           ],
           "notes": [
-            "With an address it installs over ssh and needs no person. Prefer it.",
-            "Unattended, it prints a link for the person to approve. Give it to them.",
+            "With a host it installs over ssh, from a person's terminal or an attended agent session.",
+            "With no host it shows a code for the new machine, and needs a person at a terminal.",
             "Never type a code you were not given by the person."
           ],
           "errors": [
             {
+              "error": "needs_a_person",
+              "retryable": false,
+              "exit": 1
+            },
+            {
               "error": "ssh_failed",
-              "retryable": true,
+              "retryable": false,
               "exit": 1
             },
             {
               "error": "ssh_unreachable",
-              "retryable": true,
+              "retryable": false,
               "exit": 1
             },
             {
               "error": "ssh_host_unknown",
               "retryable": false,
               "exit": 1
-            },
-            {
-              "error": "pairing_failed",
-              "retryable": false,
-              "exit": 8
             },
             {
               "error": "confirmation_required",
@@ -2165,19 +2139,13 @@ stdout:
       ],
       "hidden": false,
       "notes": [
-        "Lists machines, never browsers or phones: those are clients.",
-        "gruntas machines show <name> gives one machine's details."
+        "Lists machines, never browsers or phones: those are clients."
       ],
       "errors": [
         {
           "error": "not_set_up",
           "retryable": false,
           "exit": 1
-        },
-        {
-          "error": "network_unreachable",
-          "retryable": true,
-          "exit": 6
         }
       ]
     },
@@ -2662,14 +2630,14 @@ stdout:
       ],
       "errors": [
         {
-          "error": "unknown_project",
+          "error": "unexpected_argument",
           "retryable": false,
           "exit": 1
         },
         {
-          "error": "network_unreachable",
-          "retryable": true,
-          "exit": 6
+          "error": "no_daemon_dir",
+          "retryable": false,
+          "exit": 1
         }
       ]
     },
@@ -2748,24 +2716,14 @@ stdout:
         }
       ],
       "hidden": true,
-      "questions": [
-        {
-          "id": "account",
-          "kind": "select",
-          "message": "Which account should this run on?",
-          "safe_to_default": false,
-          "flag": "--account",
-          "answered_by": "flag"
-        }
-      ],
       "notes": [
-        "Off a terminal it never asks: name the account with --account, or it fails needs_answer with the accounts as choices.",
-        "--unattended TASK starts a background session on the task and returns its id at once.",
-        "In a repository nobody trusted it refuses: pass --trust to run there once, or have the person run gruntas trust."
+        "Runs on the default account unless --account names another.",
+        "--unattended TASK starts a background session on the task and returns at once.",
+        "Words after the harness go to it: ask for this brief as gruntas run --agents, before the harness."
       ],
       "errors": [
         {
-          "error": "needs_answer",
+          "error": "bad_flag",
           "retryable": false,
           "exit": 1
         },
@@ -2775,14 +2733,29 @@ stdout:
           "exit": 2
         },
         {
-          "error": "untrusted_directory",
+          "error": "no_binary",
           "retryable": false,
-          "exit": 4
+          "exit": 1
         },
         {
-          "error": "none_ready",
+          "error": "sandbox_unavailable",
           "retryable": false,
-          "exit": 3
+          "exit": 1
+        },
+        {
+          "error": "no_sandbox",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "launch_failed",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "no_daemon",
+          "retryable": false,
+          "exit": 1
         }
       ]
     },
@@ -2825,14 +2798,19 @@ stdout:
       ],
       "errors": [
         {
-          "error": "not_set_up",
+          "error": "unknown_project",
           "retryable": false,
           "exit": 1
         },
         {
-          "error": "network_unreachable",
-          "retryable": true,
-          "exit": 6
+          "error": "bad_args",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "no_terminal",
+          "retryable": false,
+          "exit": 1
         }
       ]
     },
@@ -3999,24 +3977,24 @@ tty:
       ],
       "errors": [
         {
-          "error": "not_authenticated",
-          "retryable": false,
-          "exit": 3
-        },
-        {
           "error": "private_needs_key",
           "retryable": false,
           "exit": 4
         },
         {
           "error": "network_unreachable",
-          "retryable": true,
+          "retryable": false,
           "exit": 6
         },
         {
           "error": "storage_unreachable",
-          "retryable": true,
+          "retryable": false,
           "exit": 6
+        },
+        {
+          "error": "bad_flag",
+          "retryable": false,
+          "exit": 1
         }
       ]
     },
@@ -4477,14 +4455,14 @@ tty:
           "exit": 3
         },
         {
-          "error": "not_authenticated",
+          "error": "authorization_expired",
           "retryable": false,
-          "exit": 3
+          "exit": 8
         },
         {
-          "error": "network_unreachable",
-          "retryable": true,
-          "exit": 6
+          "error": "no_one_to_approve",
+          "retryable": false,
+          "exit": 3
         }
       ]
     },
@@ -4674,7 +4652,7 @@ tty:
       "hidden": false,
       "notes": [
         "--fix repairs the server here and says what it could not. It never joins, approves or renames anything.",
-        "Each failed check names the command that fixes it in its fix_command."
+        "Each failed check carries a fix."
       ],
       "errors": [
         {
@@ -4716,39 +4694,18 @@ tty:
         }
       ],
       "hidden": true,
-      "questions": [
-        {
-          "id": "server",
-          "kind": "boolean",
-          "message": "Start the gruntas server here?",
-          "default": "y",
-          "safe_to_default": true,
-          "flag": "--yes",
-          "answered_by": "flag"
-        }
-      ],
       "notes": [
-        "Run it once per machine. Off a terminal it prints a link for the person to approve, and waits for no one.",
+        "Run it once per machine. Off a terminal it prints a link for the person to approve, and waits up to 90 seconds for it, except on an agent's first run, which returns at once.",
         "gruntas setup status says where setup stands, without changing anything."
       ],
       "errors": [
         {
-          "error": "needs_answer",
-          "retryable": false,
-          "exit": 1
-        },
-        {
-          "error": "not_authenticated",
+          "error": "bad_pairing_code",
           "retryable": false,
           "exit": 3
         },
         {
-          "error": "bad_pairing_code",
-          "retryable": false,
-          "exit": 1
-        },
-        {
-          "error": "first_run_unwritable",
+          "error": "bad_flag",
           "retryable": false,
           "exit": 1
         }
@@ -5063,7 +5020,7 @@ tty:
       ],
       "hidden": false,
       "notes": [
-        "Lists this machine's sessions only. gruntas status reads every machine.",
+        "Lists this machine's sessions, and once sync is set up, your other machines' synced ones.",
         "gruntas sessions show <id> reads one session back, turn by turn."
       ],
       "errors": [
@@ -5074,7 +5031,7 @@ tty:
         },
         {
           "error": "store_unavailable",
-          "retryable": true,
+          "retryable": false,
           "exit": 6
         }
       ]
@@ -5139,7 +5096,7 @@ tty:
         },
         {
           "error": "network_unreachable",
-          "retryable": true,
+          "retryable": false,
           "exit": 6
         }
       ]
@@ -5279,12 +5236,13 @@ tty:
         }
       ],
       "notes": [
+        "Off a terminal nothing is asked: give the vendor and --method, or it fails bad_argument naming the flag.",
         "A subscription login runs the vendor's own login, which needs a person.",
         "An API key is piped in with --key-stdin, never given as an argument."
       ],
       "errors": [
         {
-          "error": "needs_answer",
+          "error": "bad_argument",
           "retryable": false,
           "exit": 1
         },
@@ -5632,7 +5590,7 @@ tty:
         {
           "name": "attach",
           "usage": "gruntas host attach <session>",
-          "summary": "Follow a session in the daemon, live, as stream-json",
+          "summary": "Follow a session in this machine's server, live, as stream-json",
           "args": [
             {
               "name": "session",
@@ -5762,19 +5720,13 @@ tty:
           "summary": "Your machines, and what each can take",
           "hidden": false,
           "notes": [
-            "Lists machines, never browsers or phones: those are clients.",
-            "gruntas machines show <name> gives one machine's details."
+            "Lists machines, never browsers or phones: those are clients."
           ],
           "errors": [
             {
               "error": "not_set_up",
               "retryable": false,
               "exit": 1
-            },
-            {
-              "error": "network_unreachable",
-              "retryable": true,
-              "exit": 6
             }
           ]
         },
@@ -5813,30 +5765,30 @@ tty:
             }
           ],
           "notes": [
-            "With an address it installs over ssh and needs no person. Prefer it.",
-            "Unattended, it prints a link for the person to approve. Give it to them.",
+            "With a host it installs over ssh, from a person's terminal or an attended agent session.",
+            "With no host it shows a code for the new machine, and needs a person at a terminal.",
             "Never type a code you were not given by the person."
           ],
           "errors": [
             {
+              "error": "needs_a_person",
+              "retryable": false,
+              "exit": 1
+            },
+            {
               "error": "ssh_failed",
-              "retryable": true,
+              "retryable": false,
               "exit": 1
             },
             {
               "error": "ssh_unreachable",
-              "retryable": true,
+              "retryable": false,
               "exit": 1
             },
             {
               "error": "ssh_host_unknown",
               "retryable": false,
               "exit": 1
-            },
-            {
-              "error": "pairing_failed",
-              "retryable": false,
-              "exit": 8
             },
             {
               "error": "confirmation_required",
@@ -6000,19 +5952,13 @@ tty:
       ],
       "hidden": false,
       "notes": [
-        "Lists machines, never browsers or phones: those are clients.",
-        "gruntas machines show <name> gives one machine's details."
+        "Lists machines, never browsers or phones: those are clients."
       ],
       "errors": [
         {
           "error": "not_set_up",
           "retryable": false,
           "exit": 1
-        },
-        {
-          "error": "network_unreachable",
-          "retryable": true,
-          "exit": 6
         }
       ]
     },
@@ -6497,14 +6443,14 @@ tty:
       ],
       "errors": [
         {
-          "error": "unknown_project",
+          "error": "unexpected_argument",
           "retryable": false,
           "exit": 1
         },
         {
-          "error": "network_unreachable",
-          "retryable": true,
-          "exit": 6
+          "error": "no_daemon_dir",
+          "retryable": false,
+          "exit": 1
         }
       ]
     },
@@ -6583,24 +6529,14 @@ tty:
         }
       ],
       "hidden": true,
-      "questions": [
-        {
-          "id": "account",
-          "kind": "select",
-          "message": "Which account should this run on?",
-          "safe_to_default": false,
-          "flag": "--account",
-          "answered_by": "flag"
-        }
-      ],
       "notes": [
-        "Off a terminal it never asks: name the account with --account, or it fails needs_answer with the accounts as choices.",
-        "--unattended TASK starts a background session on the task and returns its id at once.",
-        "In a repository nobody trusted it refuses: pass --trust to run there once, or have the person run gruntas trust."
+        "Runs on the default account unless --account names another.",
+        "--unattended TASK starts a background session on the task and returns at once.",
+        "Words after the harness go to it: ask for this brief as gruntas run --agents, before the harness."
       ],
       "errors": [
         {
-          "error": "needs_answer",
+          "error": "bad_flag",
           "retryable": false,
           "exit": 1
         },
@@ -6610,14 +6546,29 @@ tty:
           "exit": 2
         },
         {
-          "error": "untrusted_directory",
+          "error": "no_binary",
           "retryable": false,
-          "exit": 4
+          "exit": 1
         },
         {
-          "error": "none_ready",
+          "error": "sandbox_unavailable",
           "retryable": false,
-          "exit": 3
+          "exit": 1
+        },
+        {
+          "error": "no_sandbox",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "launch_failed",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "no_daemon",
+          "retryable": false,
+          "exit": 1
         }
       ]
     },
@@ -6660,14 +6611,19 @@ tty:
       ],
       "errors": [
         {
-          "error": "not_set_up",
+          "error": "unknown_project",
           "retryable": false,
           "exit": 1
         },
         {
-          "error": "network_unreachable",
-          "retryable": true,
-          "exit": 6
+          "error": "bad_args",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "no_terminal",
+          "retryable": false,
+          "exit": 1
         }
       ]
     },

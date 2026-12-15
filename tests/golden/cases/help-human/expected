@@ -84,10 +84,10 @@ More
   logout                  Remove this machine's key
   workspaces list         List the stored keys, and the one in use here
   workspaces use          Make a stored key the machine-wide default
-  auth login              older name for gruntas login
-  auth logout             older name for gruntas login
-  auth token              older name for gruntas login
-  auth verify             older name for gruntas login
+  auth login              The long form of gruntas login
+  auth logout             The long form of gruntas logout
+  auth token              Print the stored token
+  auth verify             The long form of gruntas whoami
   runs start              Open a run to group uploads under
   runs list               List the workspace's runs, newest first
   runs show               Read one run back, with its metadata
@@ -134,28 +134,29 @@ gruntas help exit-codes: What each exit code means
 
 Exit codes
   0  It worked.
-  1  The command was wrong, or gruntas failed on its own (also anything
+  1  The command was wrong, or gruntas failed on its own. Also anything
      unclassified.
-  2  Not found) no such artifact or run in this workspace, or no such
+  2  Not found: no such artifact or run in this workspace, or no such
      endpoint.
   3  Refused for want of credentials: no key, a key the registry rejects, a
      browser login somebody denied or that nothing on CI could approve, or no
      claim token where that is the only authority (a claim token the registry
      does not recognise is 2, since it answers that as no such record).
-  4  Refused by the registry on the request or the state of things (retrying
-     unchanged answers the same; also a session over its sessions budget.
-  5  Rate limited) wait and retry.
-  6  The bytes did not move, the registry or object storage could not be
+  4  Refused by the registry on the request or the state of things: retrying
+     unchanged answers the same. Also a session over its sessions budget.
+  5  Rate limited: wait and retry.
+  6  The bytes did not move: the registry or object storage could not be
      reached.
-  7  The registry failed on its side, or answered something unreadable (or a
-     login page gruntas will not open, which is the same news.
-  8  Gone) the artifact expired or was taken down, or a browser login lapsed
-     before anybody approved it; no retry brings any of them back.
+  7  The registry failed on its side, or answered something unreadable. Also
+     a login page gruntas will not open, which is the same news.
+  8  Gone: the artifact expired or was taken down, or a browser login lapsed
+     before anybody approved it. No retry brings any of them back.
+130  Ctrl-C at a question: cancelled, and nothing changed.
 exit: 0
 
 $ gruntas help exit-codes --json
 stdout:
-"gruntas help exit-codes: What each exit code means\n\nExit codes\n  0  It worked.\n  1  The command was wrong, or gruntas failed on its own (also anything\n     unclassified.\n  2  Not found) no such artifact or run in this workspace, or no such\n     endpoint.\n  3  Refused for want of credentials: no key, a key the registry rejects, a\n     browser login somebody denied or that nothing on CI could approve, or no\n     claim token where that is the only authority (a claim token the registry\n     does not recognise is 2, since it answers that as no such record).\n  4  Refused by the registry on the request or the state of things (retrying\n     unchanged answers the same; also a session over its sessions budget.\n  5  Rate limited) wait and retry.\n  6  The bytes did not move, the registry or object storage could not be\n     reached.\n  7  The registry failed on its side, or answered something unreadable (or a\n     login page gruntas will not open, which is the same news.\n  8  Gone) the artifact expired or was taken down, or a browser login lapsed\n     before anybody approved it; no retry brings any of them back."
+"gruntas help exit-codes: What each exit code means\n\nExit codes\n  0  It worked.\n  1  The command was wrong, or gruntas failed on its own. Also anything\n     unclassified.\n  2  Not found: no such artifact or run in this workspace, or no such\n     endpoint.\n  3  Refused for want of credentials: no key, a key the registry rejects, a\n     browser login somebody denied or that nothing on CI could approve, or no\n     claim token where that is the only authority (a claim token the registry\n     does not recognise is 2, since it answers that as no such record).\n  4  Refused by the registry on the request or the state of things: retrying\n     unchanged answers the same. Also a session over its sessions budget.\n  5  Rate limited: wait and retry.\n  6  The bytes did not move: the registry or object storage could not be\n     reached.\n  7  The registry failed on its side, or answered something unreadable. Also\n     a login page gruntas will not open, which is the same news.\n  8  Gone: the artifact expired or was taken down, or a browser login lapsed\n     before anybody approved it. No retry brings any of them back.\n130  Ctrl-C at a question: cancelled, and nothing changed."
 exit: 0
 
 $ gruntas help push --format human
@@ -168,7 +169,7 @@ Arguments and flags
   <file...>                Path to upload
   --run <string>           Attach to an existing run instead of opening…
   --revises <string>       Push this file as the next revision of an ar…
-  --note <string>          With --revises
+  --note <string>          one line on what changed in this revision
   --caption <string>       What this file shows, recorded on the artifa…
   --destination <string>   Print what this tool wants pasted into it
   --private                Upload where only this workspace can read it
@@ -176,12 +177,12 @@ Arguments and flags
   --link <string>          Link this work is about
   --link-title <string>    What to call the --link before it, instead o…
   --link-rel <string>      What the --link before it is
-  --reference <string>     Related identifier that is not a URL, e.g
-  --session <string>       Override the detected agent session ID
-  --title <string>         Title for the work this push belongs to, rec…
-  --repo <string>          Override the detected repository
-  --commit <string>        Override the detected commit
-  + 2 more: gruntas help push --all
+  + 7 more: gruntas help push --all
+
+Examples
+  gruntas push shot.png
+  gruntas push shot.png --private
+  gruntas push a.png --revises art_...
 
 For agents: gruntas push --agents
 exit: 0

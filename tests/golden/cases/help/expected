@@ -195,24 +195,24 @@ stdout:
       ],
       "errors": [
         {
-          "error": "not_authenticated",
-          "retryable": false,
-          "exit": 3
-        },
-        {
           "error": "private_needs_key",
           "retryable": false,
           "exit": 4
         },
         {
           "error": "network_unreachable",
-          "retryable": true,
+          "retryable": false,
           "exit": 6
         },
         {
           "error": "storage_unreachable",
-          "retryable": true,
+          "retryable": false,
           "exit": 6
+        },
+        {
+          "error": "bad_flag",
+          "retryable": false,
+          "exit": 1
         }
       ]
     },
@@ -673,14 +673,14 @@ stdout:
           "exit": 3
         },
         {
-          "error": "not_authenticated",
+          "error": "authorization_expired",
           "retryable": false,
-          "exit": 3
+          "exit": 8
         },
         {
-          "error": "network_unreachable",
-          "retryable": true,
-          "exit": 6
+          "error": "no_one_to_approve",
+          "retryable": false,
+          "exit": 3
         }
       ]
     },
@@ -862,7 +862,7 @@ stdout:
       "hidden": false,
       "notes": [
         "--fix repairs the server here and says what it could not. It never joins, approves or renames anything.",
-        "Each failed check names the command that fixes it in its fix_command."
+        "Each failed check carries a fix."
       ],
       "errors": [
         {
@@ -1014,7 +1014,7 @@ stdout:
       ],
       "hidden": false,
       "notes": [
-        "Lists this machine's sessions only. gruntas status reads every machine.",
+        "Lists this machine's sessions, and once sync is set up, your other machines' synced ones.",
         "gruntas sessions show <id> reads one session back, turn by turn."
       ],
       "errors": [
@@ -1025,7 +1025,7 @@ stdout:
         },
         {
           "error": "store_unavailable",
-          "retryable": true,
+          "retryable": false,
           "exit": 6
         }
       ]
@@ -1090,7 +1090,7 @@ stdout:
         },
         {
           "error": "network_unreachable",
-          "retryable": true,
+          "retryable": false,
           "exit": 6
         }
       ]

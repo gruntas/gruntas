@@ -55,7 +55,10 @@ impl Error {
 /// error. `get` reads the error's keys.
 fn problem_sentence<'a>(get: &dyn Fn(&str) -> Option<&'a Value>) -> Option<String> {
     let said = |k: &str| get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
-    let what = said("message").filter(|_| get("fix_command").is_some())?;
+    // A Problem says a why, a hint or a command; an error that is none (an
+    // unconverted one, a registry's) carries `fix_command: null` in JSON.
+    let problem = get("status").and_then(Value::as_u64).unwrap_or(0) == 0 && (said("why").is_some() || said("hint").is_some() || said("fix_command").is_some());
+    let what = said("message").filter(|_| problem)?;
     // Sentences joined with a full stop, unless one ends a question.
     let join = |a: String, b: &str| if a.ends_with(['?', '!']) { format!("{a} {b}") } else { format!("{a}. {b}") };
     let mut out = what.trim_end_matches('.').to_string();

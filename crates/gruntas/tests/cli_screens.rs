@@ -40,6 +40,8 @@ fn run(name: &str, args: &[&str]) -> String {
         .env("GRUNTAS_HOME", home.join(".gruntas"))
         .env("NO_COLOR", "1")
         .env("GRUNTAS_REGISTRY_URL", "http://127.0.0.1:9")
+        // Not in this checkout: no repository's project leaks into a screen.
+        .current_dir(&home)
         .output()
         .unwrap();
     let _ = std::fs::remove_dir_all(&home);
@@ -81,6 +83,7 @@ fn r_cli_13_every_screen_passes_the_lint() {
 /// words first, spelling after.
 #[test]
 fn r_cli_12_an_unknown_command_is_one_line_and_one_suggestion() {
+    let machines = cfg!(all(feature = "harness", unix));
     for (name, args) in [
         ("error-unknown-pairing", &["pairing"][..]),
         ("error-unknown-device", &["device"][..]),
@@ -88,6 +91,10 @@ fn r_cli_12_an_unknown_command_is_one_line_and_one_suggestion() {
         ("error-unknown-typo", &["pussh"][..]),
         ("error-unknown-nonsense", &["zzzqqq"][..]),
     ] {
+        // Old words map to `machines add` only where the build has it.
+        if !machines && matches!(name, "error-unknown-pairing" | "error-unknown-device") {
+            continue;
+        }
         let text = run(name, args);
         assert!(text.lines().nth(1).is_some_and(|l| l.starts_with("✗ No command called ")), "{text}");
         assert_eq!(text.matches('→').count(), 1, "{text}");
@@ -100,13 +107,10 @@ fn r_cli_12_an_unknown_command_is_one_line_and_one_suggestion() {
 /// the lint in `output::errors`'s own test.
 #[test]
 fn r_cli_2_the_common_errors_as_goldens() {
-    let mut cases = vec![
-        ("error-unknown-flag", &["push", "--nope"][..]),
-        ("error-session-needed", &["sessions", "show"][..]),
-        ("error-no-session", &["sessions", "show", "abc123"][..]),
-        ("error-not-signed-in", &["whoami"][..]),
-        ("error-not-signed-in-billing", &["billing"][..]),
-    ];
+    let mut cases = vec![("error-unknown-flag", &["push", "--nope"][..]), ("error-not-signed-in", &["whoami"][..]), ("error-not-signed-in-billing", &["billing"][..])];
+    if cfg!(feature = "sessions") {
+        cases.extend([("error-session-needed", &["sessions", "show"][..]), ("error-no-session", &["sessions", "show", "abc123"][..])]);
+    }
     if cfg!(all(feature = "harness", unix)) {
         cases.extend([
             ("error-unknown-subcommand", &["machines", "frob"][..]),
@@ -175,17 +179,19 @@ fn schema_valid(words: &str, b: &serde_json::Value) {
 /// R-CLI-6, L07: every catalog command answers --agents with a brief.
 #[test]
 fn r_cli_6_every_command_answers_agents_with_a_brief() {
+    // Every command, at every depth: `machines recovery new` too.
+    fn walk(cmd: &serde_json::Value, prefix: &str, n: &mut usize) {
+        let words = format!("{prefix}{}", cmd["name"].as_str().unwrap()).trim().to_string();
+        schema_valid(&words, &brief(&words));
+        *n += 1;
+        for sub in cmd["subcommands"].as_array().into_iter().flatten() {
+            walk(sub, &format!("{words} "), n);
+        }
+    }
     let c = catalog();
     let mut n = 0;
     for cmd in c["commands"].as_array().unwrap() {
-        let name = cmd["name"].as_str().unwrap();
-        schema_valid(name, &brief(name));
-        n += 1;
-        for sub in cmd["subcommands"].as_array().into_iter().flatten() {
-            let words = format!("{name} {}", sub["name"].as_str().unwrap());
-            schema_valid(&words, &brief(&words));
-            n += 1;
-        }
+        walk(cmd, "", &mut n);
     }
     assert!(n > 30, "{n} commands");
 }
@@ -226,6 +232,34 @@ fn r_cli_9_ratatui_is_gone() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for file in ["Cargo.lock", "crates/gruntas/Cargo.toml"] {
         assert!(!std::fs::read_to_string(root.join(file)).unwrap().contains("ratatui"), "{file} names ratatui");
+    }
+}
+
+/// R-CLI-7: every example a command's help shows runs: its flags are the
+/// command's or global ones, and the twelve show theirs.
+#[test]
+fn r_cli_7_every_example_names_real_flags_and_the_twelve_show_theirs() {
+    let c = catalog();
+    let global: Vec<String> = c["global_flags"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect();
+    for name in ["run", "status", "sessions", "projects", "machines", "server", "setup", "login", "connect", "push", "doctor", "upgrade"] {
+        let Some(cmd) = c["commands"].as_array().unwrap().iter().find(|cmd| cmd["name"] == name) else { continue };
+        let page = run(&format!("help-{name}-examples"), &["help", name]);
+        let examples: Vec<&str> = page.lines().skip_while(|l| *l != "Examples").skip(1).take_while(|l| l.starts_with("  ")).map(str::trim).collect();
+        assert!(!examples.is_empty(), "{name} shows no examples:\n{page}");
+        let flags = |cmd: &serde_json::Value| -> Vec<String> {
+            let mut all: Vec<String> = cmd["flags"].as_array().into_iter().flatten().map(|f| f["name"].as_str().unwrap().to_string()).collect();
+            for sub in cmd["subcommands"].as_array().into_iter().flatten() {
+                all.extend(sub["flags"].as_array().into_iter().flatten().map(|f| f["name"].as_str().unwrap().to_string()));
+            }
+            all
+        };
+        let known = flags(cmd);
+        for e in examples {
+            for word in e.split_whitespace().filter(|w| w.starts_with("--")) {
+                let flag = word.trim_start_matches('-').split('=').next().unwrap();
+                assert!(known.iter().chain(&global).any(|k| k == flag), "{e}: --{flag} is no flag of gruntas {name}");
+            }
+        }
     }
 }
 

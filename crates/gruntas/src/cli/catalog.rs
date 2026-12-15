@@ -46,6 +46,9 @@ pub struct Command {
     /// The errors it raises, each with its exit code.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<super::briefs::ErrorDoc>,
+    /// Exit codes the command says itself, where they are its own.
+    #[serde(skip)]
+    pub exits: Vec<(i32, &'static str)>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1274,7 +1277,7 @@ fn host_command() -> Command {
             Command {
                 hidden: true,
                 args: vec![arg("session", "The session id a result names", true)],
-                ..cmd("attach", "gruntas host attach <session>", "Follow a session in the daemon, live, as stream-json")
+                ..cmd("attach", "gruntas host attach <session>", "Follow a session in this machine's server, live, as stream-json")
             },
             Command {
                 hidden: true,
@@ -1970,7 +1973,7 @@ pub const OLDER: &[(&str, &str)] = &[
 pub fn examples(path: &str) -> &'static [&'static str] {
     match path {
         "run" => &["gruntas run claude", "gruntas run claude --account claude:work", "gruntas run codex --unattended \"fix the flaky test\""],
-        "status" => &["gruntas status", "gruntas status --detail", "gruntas status --watch"],
+        "status" => &["gruntas status", "gruntas status --all", "gruntas status --watch"],
         "sessions" => &["gruntas sessions", "gruntas sessions show <id>", "gruntas sessions --json"],
         "projects" => &["gruntas projects", "gruntas project gruntas"],
         "machines" => &["gruntas machines", "gruntas machines add user@host", "gruntas machines remove studio"],

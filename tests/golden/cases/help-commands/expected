@@ -8,7 +8,7 @@ Arguments and flags
   <file...>                Path to upload
   --run <string>           Attach to an existing run instead of opening…
   --revises <string>       Push this file as the next revision of an ar…
-  --note <string>          With --revises
+  --note <string>          one line on what changed in this revision
   --caption <string>       What this file shows, recorded on the artifa…
   --destination <string>   Print what this tool wants pasted into it
   --private                Upload where only this workspace can read it
@@ -16,12 +16,12 @@ Arguments and flags
   --link <string>          Link this work is about
   --link-title <string>    What to call the --link before it, instead o…
   --link-rel <string>      What the --link before it is
-  --reference <string>     Related identifier that is not a URL, e.g
-  --session <string>       Override the detected agent session ID
-  --title <string>         Title for the work this push belongs to, rec…
-  --repo <string>          Override the detected repository
-  --commit <string>        Override the detected commit
-  + 2 more: gruntas help push --all
+  + 7 more: gruntas help push --all
+
+Examples
+  gruntas push shot.png
+  gruntas push shot.png --private
+  gruntas push a.png --revises art_...
 
 For agents: gruntas push --agents
 exit: 0
@@ -131,6 +131,7 @@ Commands
   import   Import this machine's agent transcripts
   rebuild  Delete the local store and re-import every transcript
   budget   Check a session against a spend limit
+  Its flags: gruntas help sessions --all
 
 Examples
   gruntas sessions
@@ -323,24 +324,24 @@ stdout:
   ],
   "errors": [
     {
-      "error": "not_authenticated",
-      "retryable": false,
-      "exit": 3
-    },
-    {
       "error": "private_needs_key",
       "retryable": false,
       "exit": 4
     },
     {
       "error": "network_unreachable",
-      "retryable": true,
+      "retryable": false,
       "exit": 6
     },
     {
       "error": "storage_unreachable",
-      "retryable": true,
+      "retryable": false,
       "exit": 6
+    },
+    {
+      "error": "bad_flag",
+      "retryable": false,
+      "exit": 1
     }
   ]
 }
@@ -729,7 +730,7 @@ stdout:
   ],
   "hidden": false,
   "notes": [
-    "Lists this machine's sessions only. gruntas status reads every machine.",
+    "Lists this machine's sessions, and once sync is set up, your other machines' synced ones.",
     "gruntas sessions show <id> reads one session back, turn by turn."
   ],
   "errors": [
@@ -740,7 +741,7 @@ stdout:
     },
     {
       "error": "store_unavailable",
-      "retryable": true,
+      "retryable": false,
       "exit": 6
     }
   ]
