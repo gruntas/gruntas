@@ -128,11 +128,15 @@ cleanup() {
 trap cleanup EXIT
 
 say "setting up the machine"
-sudo hostnamectl set-hostname "$B_HOST"
 grep -q "$B_HOST" /etc/hosts || echo "127.0.1.1 $B_HOST" | sudo tee -a /etc/hosts >/dev/null
+sudo hostnamectl set-hostname "$B_HOST"
 sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || true
-if ! command -v sshd >/dev/null && [ ! -x /usr/sbin/sshd ]; then
-  sudo apt-get install -y -qq openssh-server >/dev/null
+# sshd, and the user bus a desktop's user manager has (dbus-user-session).
+missing=()
+[ -x /usr/sbin/sshd ] || missing+=(openssh-server)
+[ -e /usr/lib/systemd/user/dbus.socket ] || missing+=(dbus-user-session)
+if [ ${#missing[@]} -gt 0 ]; then
+  sudo apt-get install -y -qq "${missing[@]}" >/dev/null
 fi
 # The stand-in registry's address and the release seams reach B's ssh
 # sessions this way; nothing else is let through (see `sandbox`).
@@ -253,8 +257,8 @@ for side in A B; do
   sudo loginctl enable-linger "$u"
 done
 for uid in "$A_UID" "$B_UID"; do
-  for _ in $(seq 100); do [ -S "/run/user/$uid/bus" ] && break; sleep 0.1; done
-  [ -S "/run/user/$uid/bus" ] || { echo "no user manager for uid $uid" >&2; exit 1; }
+  for _ in $(seq 200); do [ -S "/run/user/$uid/systemd/private" ] && break; sleep 0.1; done
+  [ -S "/run/user/$uid/systemd/private" ] || { ls -la "/run/user/$uid" >&2; echo "no user manager for uid $uid" >&2; exit 1; }
 done
 
 # A reaches B over ssh with its own key, B's host key already known (way A
