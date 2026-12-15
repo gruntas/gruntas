@@ -118,6 +118,10 @@ pub struct Quiet {
     pub turns: usize,
     /// Clients connected that are not background ones.
     pub clients: usize,
+    /// Of `clients`, those that have only asked how the daemon is (`gruntas
+    /// server status`, `doctor`): they hold the restart as any client does,
+    /// but are no work done for the fresh restart (`Quiet::worked`).
+    pub lookers: usize,
     /// Backends busy with work of their own between turns (`Host::background`).
     pub busy_backends: usize,
     /// Launched sessions whose process may still run, one waiting on the
@@ -140,6 +144,12 @@ impl Quiet {
     /// Nothing at all is running or waiting.
     pub fn quiet(&self) -> bool {
         *self == Quiet::default()
+    }
+
+    /// Something is at work: anything upgrade-idle counts but a client that
+    /// only looked. What holds the fresh restart for good.
+    pub fn worked(&self) -> bool {
+        !Quiet { clients: self.clients.saturating_sub(self.lookers), lookers: 0, ..*self }.quiet()
     }
 }
 
@@ -191,8 +201,9 @@ pub struct Tracker {
     looked: Option<Timestamp>,
     /// When it last looked for the fresh restart, by the sweep's time.
     fresh_looked: Option<Instant>,
-    /// A sweep since the daemon started saw something upgrade-idle counts:
-    /// it has done work. Never cleared (`reset` keeps it).
+    /// A sweep since the daemon started saw work (`Quiet::worked`):
+    /// anything upgrade-idle counts but a client that only looked. Never
+    /// cleared (`reset` keeps it).
     worked: bool,
     /// The records said it is not on its machine's first version inside
     /// that version's first-start trial: that never comes back for the
@@ -214,7 +225,7 @@ impl Tracker {
     /// What upgrade-idle counts, seen at a sweep that does not decide (an
     /// on-demand daemon's): the quiet starts again, and work is remembered.
     pub fn reset(&mut self, quiet: Quiet) {
-        let worked = self.worked || !quiet.quiet();
+        let worked = self.worked || quiet.worked();
         *self = Tracker { worked, not_first: self.not_first, ..Tracker::default() };
     }
 
@@ -729,6 +740,18 @@ mod tests {
         s.announced();
         let (r, at) = s.sweep(&mut t, Quiet::default(), 10).expect("taken once announced");
         assert!(r.why == Why::Fresh && at <= 5, "{r:?} {at} s after");
+
+        // A client that only asked how it is (`server status`) holds it
+        // while connected, and is no work: the take comes once it is gone.
+        // One that asked for more is work.
+        let s = fresh_setup("fresh-looked", "2099-02-01T14:00:00Z", true);
+        let mut t = Tracker::default();
+        assert_eq!(s.sweep(&mut t, Quiet { clients: 1, lookers: 1, ..Quiet::default() }, 10), None, "a client connected");
+        assert_eq!(s.sweep(&mut t, Quiet::default(), 10).map(|(r, _)| r.why), Some(Why::Fresh), "it only looked");
+        let s = fresh_setup("fresh-used", "2099-02-01T14:00:00Z", true);
+        let mut t = Tracker::default();
+        assert_eq!(s.sweep(&mut t, Quiet { clients: 1, ..Quiet::default() }, 1), None);
+        assert_eq!(s.sweep(&mut t, Quiet::default(), 30 * 60), None, "a client that used it is work");
 
         // No chaining: the release it came back on has a confirmed version
         // behind it, and waits for the window like any other.

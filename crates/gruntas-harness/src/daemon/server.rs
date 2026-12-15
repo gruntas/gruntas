@@ -473,6 +473,10 @@ struct Client {
     /// closed its side after asking is answered before it is let go.
     pending: Rc<std::cell::Cell<u32>>,
     settled: Rc<Notify>,
+    /// It asked for more than how the daemon is (`status`): a turn, a
+    /// session, a list, a stop. One that only looked is no work done for
+    /// the fresh restart (`upgrade::Quiet::lookers`).
+    used: bool,
 }
 
 pub(super) type Shared = Rc<RefCell<State>>;
@@ -1002,7 +1006,7 @@ pub(super) fn welcome(state: &Shared, hello: Option<ClientFrame>, token: Option<
     let id = s.next_client;
     let outbox = Rc::new(Outbox::new(s.opts.caps));
     outbox.push("", control(&ServerFrame::Welcome { protocol_version: PROTOCOL_VERSION, gruntas_version: s.opts.gruntas_version.clone(), pid: std::process::id(), epoch: s.epoch }));
-    s.clients.insert(id, Client { outbox: outbox.clone(), cwd, answers, background, local: token.is_none(), pending: Rc::default(), settled: Rc::default() });
+    s.clients.insert(id, Client { outbox: outbox.clone(), cwd, answers, background, local: token.is_none(), pending: Rc::default(), settled: Rc::default(), used: false });
     s.wake.notify_one();
     Ok((id, outbox))
 }
@@ -1070,6 +1074,11 @@ async fn connection(stream: UnixStream, state: Shared) {
 
 /// One frame from client `id`, after its hello.
 pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
+    if !matches!(frame, ClientFrame::Status { .. } | ClientFrame::McpStatus { .. })
+        && let Some(c) = state.borrow_mut().clients.get_mut(&id)
+    {
+        c.used = true;
+    }
     match frame {
         ClientFrame::Execute { id: cmd_id, command, client_ref } => {
             // Stopping: a turn begun now would end after the syncs were
@@ -1743,6 +1752,7 @@ impl State {
         let quiet = super::upgrade::Quiet {
             turns: self.working,
             clients: self.clients.values().filter(|c| !c.background).count(),
+            lookers: self.clients.values().filter(|c| !c.background && !c.used).count(),
             busy_backends: self.hosts.values().map(|h| h.background() as usize).sum(),
             spawned: self.tasks.at_work(),
             commands: crate::sync::commands::in_flight(),
