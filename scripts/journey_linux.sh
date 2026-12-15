@@ -355,12 +355,12 @@ HARNESS_PID=$!
 for _ in $(seq 100); do [ -f "$AG/ready" ] && break; sleep 0.1; done
 [ "$(cat "$AG/ready" 2>/dev/null)" = 0 ] || { cat "$AG/hook.out" "$WORK/harness.log"; echo "the agent's session did not register" >&2; exit 1; }
 
-AGENT_N=0
 # agent_a <command line>: the agent on A runs it; prints its output, returns
-# its exit code.
+# its exit code. Each call's id is the clock's, not a counter: a call in a
+# command substitution runs in a subshell, which would not count.
 agent_a() {
-  AGENT_N=$((AGENT_N + 1))
-  local id=$AGENT_N
+  local id
+  id=$(date +%s%N)
   printf '%s %s\n' "$id" "$(printf %s "$1" | base64 -w0)" >"$AG/in"
   until [ -f "$AG/code.$id" ]; do sleep 0.1; done
   cat "$AG/out.$id"
