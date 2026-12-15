@@ -118,6 +118,7 @@ cleanup() {
   set +e
   [ -n "${HARNESS_PID:-}" ] && sudo kill "$HARNESS_PID" 2>/dev/null
   [ -n "${REGISTRY_PID:-}" ] && kill "$REGISTRY_PID" 2>/dev/null
+  [ -n "${CLOCK_PID:-}" ] && kill "$CLOCK_PID" 2>/dev/null
   [ -f "$WORK/etc-environment" ] && sudo cp "$WORK/etc-environment" /etc/environment
   sudo iptables -D OUTPUT -p tcp --dport "$PORT" -m cgroup --path "${CUT_PATH:-none}" -j REJECT --reject-with tcp-reset 2>/dev/null
   if [ "${CI:-}" != true ]; then
@@ -409,6 +410,24 @@ field() { python3 -c "import json,sys; v=json.loads(sys.argv[1]).get(sys.argv[2]
 # The release is out before the join, so B's setup is what meets it: its
 # server's first check finds it, stages it and restarts onto it.
 publish "$V2"
+# The release seam's clock (FileClock) reads a file, so a written time
+# stands still: a first start's 5-minute trial would never end and a
+# staged release never be restarted onto. From the join on it runs, from
+# 03:30 at 20 times real time (an hour and a half of upgrade window in the
+# whole run); every limit asserted below is real time.
+python3 - "$SRV/releases/clock" "$CLOCK_AT" <<'EOF2' &
+import datetime, os, sys, time
+path, at = sys.argv[1], datetime.datetime.fromisoformat(sys.argv[2].replace("Z", "+00:00"))
+t0 = time.monotonic()
+while True:
+    now = at + datetime.timedelta(seconds=(time.monotonic() - t0) * 20)
+    with open(path + ".tmp", "w") as f:
+        f.write(now.strftime("%Y-%m-%dT%H:%M:%SZ") + "\n")
+    os.chmod(path + ".tmp", 0o644)
+    os.replace(path + ".tmp", path)
+    time.sleep(0.5)
+EOF2
+CLOCK_PID=$!
 say "$V2 published; the join: gruntas machines add $B_USER@localhost"
 JOIN_START=$(date +%s)
 set +e
