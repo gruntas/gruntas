@@ -74,6 +74,13 @@ breaking changes may affect it without notice.
   through a server's offer, under a name already taken now fails with
   "pairing failed" instead of being told to rename. Nothing is added to
   your list when that happens. Upgrade it, or give it `--name`.
+- **A second browser of the same kind pairs, with a number.** With "Chrome
+  on macOS" already on your list, the next one is added as "Chrome on macOS
+  (2)", where it was refused and told to rename itself, which a browser
+  can't do. `gruntas devices add` asks about it by that name. Brave is now
+  named "Brave", not "Chrome"; Arc and other Chromium browsers that don't
+  say what they are still read as Chrome. A dashboard tab open since before
+  this release can't take a numbered name: close it before you pair.
 - **A machine you haven't named shows its clean join name** rather than a
   generic Tailscale name such as `desktop-rc87616`.
 - **A rename can take a name another of your machines used to have**, which

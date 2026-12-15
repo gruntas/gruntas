@@ -81,10 +81,10 @@ pub fn check_listed(payload: &[u8], a_device: DeviceId, me: &NewDevice, device: 
 
 /// `subjects` is this device alone: its keys, kind and OS, under the name
 /// it proposed or that name with the suffix the signer added for a clash
-/// (Onboarding A's D4, `enrol::final_of`).
+/// (Onboarding A's D4 and D22, `enrol::final_of`).
 fn adds_me(subjects: &[Subject], mine: &Subject) -> bool {
     match subjects {
-        [s] => s.kind == mine.kind && s.os == mine.os && s.device == mine.device && s.signing == mine.signing && crate::enrol::final_of(&mine.name, &s.name),
+        [s] => s.kind == mine.kind && s.os == mine.os && s.device == mine.device && s.signing == mine.signing && crate::enrol::final_of(mine.kind, &mine.name, &s.name),
         _ => false,
     }
 }

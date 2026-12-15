@@ -488,7 +488,7 @@ impl Introductions {
         // A name that reads like a listed one's is signed on with a suffix
         // (D4), which the new machine's own check takes.
         let listed: Vec<(DeviceId, String)> = i.chain.devices().iter().map(|d| (d.id(), d.name.clone())).collect();
-        let listed_as = enrol::final_name(&new.name, new.id(), &listed).ok_or_else(|| quiet("the new machine's name reads like a hundred on your list already — nothing was added".into()))?;
+        let listed_as = enrol::final_name(new.kind, &new.name, new.id(), &listed).ok_or_else(|| quiet("the new machine's name reads like a hundred on your list already — nothing was added".into()))?;
         let (name, os) = (printable(&listed_as), printable(&new.os));
         let subject = Subject { kind: new.kind, name: listed_as, os: new.os.clone(), device: new.device, signing: new.signing };
         let (next, batch) = i.chain.batch(i.keys.newest(), vec![Change::Add(subject)], i.device, &i.signing, now()).map_err(|e| quiet(e.0))?;
