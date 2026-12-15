@@ -128,84 +128,91 @@ pub(super) fn attention(ctx: &Ctx) -> Vec<String> {
     super::health::top_problem(ctx).into_iter().chain(recovery::reminder_due_here(ctx).then(|| recovery::REMINDER.to_string())).collect()
 }
 
-/// The screen setup, and bare `gruntas` once setup has run, end on
-/// (R-ONB-16, D19): at most 15 lines. Who is signed in and this machine's
-/// name, `Running now` across the person's machines (the registry asked once,
-/// and said nothing of when it does not answer), what needs attention, and
-/// the two next commands.
+/// Bare `gruntas` once setup has run, and the screen setup ends on (CLI
+/// language D8): this machine and whether it is signed in; what needs the
+/// person, counted, with the top two and `+ N more: gruntas status`, or
+/// `✓ Nothing needs you`; what to know as `!` lines; then the commands in
+/// their four groups and the dim help footer.
 pub(super) fn end_screen(ctx: &Ctx) -> Vec<String> {
-    const MAX: usize = 15;
+    let colour = ctx.colour;
     let signed_in = agent::new_client(ctx).is_ok_and(|c| c.authenticated());
-    let mut top = Vec::new();
+    let board = board(ctx);
+    let machine = super::health::Machine::here(ctx, signed_in);
+    let name = match &machine {
+        super::health::Machine::Registered { name, .. } => name.clone(),
+        _ => board.as_ref().map_or_else(|| "This machine".to_string(), |b| b.0.clone()),
+    };
+    let mut warnings: Vec<String> = board.as_ref().and_then(|b| b.3.clone()).into_iter().chain(attention(ctx).into_iter().take(2)).collect();
     // D15: the person's other machines don't see this one, said first.
     #[cfg(all(feature = "harness", unix))]
-    if signed_in && let Some(why) = super::health::not_visible(ctx, jiff::Timestamp::now().as_millisecond()) {
-        top.extend(super::health::not_visible_lead(&gruntas_client::board::sanitise(&why, 200)));
-        top.push(String::new());
-    }
-    let machine = super::health::Machine::here(ctx, signed_in);
-    top.push(match (&machine, signed_in) {
-        (super::health::Machine::Registered { name, .. }, _) => format!("Signed in · this machine is {}", clip(name, 40)),
-        (_, true) => "Signed in".to_string(),
-        (_, false) => "Working on this machine only. Sign in any time: gruntas login".to_string(),
-    });
-    top.push(String::new());
-    let mut attention: Vec<String> = attention(ctx).into_iter().take(2).collect();
+    let unseen = if signed_in { super::health::not_visible(ctx, jiff::Timestamp::now().as_millisecond()) } else { None };
+    #[cfg(not(all(feature = "harness", unix)))]
+    let unseen: Option<String> = None;
     // A workspace this person was invited to and hasn't joined, and this
     // machine, private in a workspace of several, once (R-ONB-33, R-ONB-34).
     #[cfg(unix)]
     if signed_in {
-        attention.extend(super::people::invited_lines(ctx));
-        attention.extend(super::cluster::nudge_after_setup(ctx));
+        warnings.extend(super::people::invited_lines(ctx));
+        warnings.extend(super::cluster::nudge_after_setup(ctx));
     }
-    // The compact board across every project (W1 D11), in what the cap
-    // leaves: the lines above, the attention lines and the next commands.
-    let reserved = top.len() + if attention.is_empty() { 0 } else { attention.len() + 1 } + 3;
-    top.extend(board_rows(ctx, MAX.saturating_sub(reserved)));
-    if !attention.is_empty() {
-        top.push(String::new());
-        top.extend(attention);
-    }
-    // The two next commands always fit: the middle gives way.
-    top.truncate(MAX - 3);
-    top.push(String::new());
-    top.push("  gruntas run claude".to_string());
-    top.push("  gruntas machines add <host>".to_string());
-    top
+    let groups = super::help::group_lines(&super::catalog::catalog(super::VERSION), colour);
+    let lead = unseen.map(|why| super::health::not_visible_lead(&gruntas_client::board::sanitise(&why, 200))).unwrap_or_default();
+    [lead.clone(), if lead.is_empty() { vec![] } else { vec![String::new()] }, bare_lines(&name, signed_in, &warnings, board.as_ref().map(|(_, v, m, _)| (v, *m)), &groups, colour)].concat()
 }
 
-/// The compact board (W1 D11), in at most `budget` lines: this machine's
-/// sessions from its daemon, and other machines' once signed in, the
-/// registry given two seconds; before sign-in nothing asks it. Empty, it
-/// says how sessions appear.
-#[cfg(unix)]
-fn board_rows(ctx: &Ctx, budget: usize) -> Vec<String> {
-    if budget == 0 {
-        return Vec::new();
+/// Bare `gruntas` from what was read (D8): pure, so its three states are
+/// goldens.
+pub(crate) fn bare_lines(name: &str, signed_in: bool, warnings: &[String], board: Option<(&gruntas_client::board::View, usize)>, groups: &[String], colour: bool) -> Vec<String> {
+    use crate::output::ui::{facts, Glyph};
+    let who = if signed_in { "signed in" } else { "this machine only" };
+    let mut lines = vec![facts(colour, &[clip(name, 40), who.to_string()]), String::new()];
+    // A line that brings its own next action keeps it; the rest are `!`.
+    let warn = |s: &String| if s.starts_with('→') { s.clone() } else { format!("  {} {}", Glyph::Warn.paint(colour), gruntas_client::board::sanitise(s, 200)) };
+    if let Some((view, machines)) = board {
+        lines.push(super::board::needs_line(view, machines, colour));
+        lines.extend(warnings.iter().map(warn));
+        let top = super::board::top_rows(view, 2, colour);
+        if !top.is_empty() {
+            lines.push(String::new());
+            lines.extend(top);
+        }
+    } else {
+        lines.extend(warnings.iter().map(warn));
     }
-    let Ok(b) = super::agents::read_board(ctx, None, Some(std::time::Duration::from_secs(2))) else { return Vec::new() };
-    // This machine's daemon not running: said, in place of saying there is
-    // nothing here (W1-04), within the budget.
-    // This machine's own first: the store's can wait for `gruntas status`.
+    lines.push(String::new());
+    lines.extend(groups.iter().cloned());
+    lines.push(String::new());
+    lines.push(crate::output::paint(colour, crate::output::DIM, &format!("gruntas help <command> {} gruntas help --all", crate::output::ui::dot(false))));
+    lines
+}
+
+/// What bare `gruntas` says before setup has run (D8): one next action, and
+/// where the help is.
+pub(super) fn before_setup(colour: bool) -> Vec<String> {
+    let mut lines = vec![crate::output::ui::facts(colour, &[format!("gruntas {}", super::VERSION), "not set up on this machine".to_string()]), String::new()];
+    lines.extend(crate::output::ui::hint_lines(colour, "Set it up, about a minute", "gruntas setup"));
+    lines.push(String::new());
+    lines.push(crate::output::paint(colour, crate::output::DIM, "gruntas help · gruntas help --all"));
+    lines
+}
+
+/// The board across every project (W1 D11), the registry given two
+/// seconds; before sign-in nothing asks it. `(this machine's name, the
+/// board, how many machines)`.
+#[cfg(unix)]
+fn board(ctx: &Ctx) -> Option<(String, gruntas_client::board::View, usize, Option<String>)> {
+    let b = super::agents::read_board(ctx, None, Some(std::time::Duration::from_secs(2))).ok()?;
+    // This machine's own trouble first: the store's can wait for `gruntas status`.
     let mut said: Vec<&String> = b.attention.iter().collect();
     said.sort_by_key(|a| !a.starts_with(gruntas_harness::board::NOT_SERVING));
-    let said: Vec<String> = said.into_iter().take(1).map(|a| gruntas_client::board::sanitise(a, 200)).collect();
-    if b.view.is_empty() {
-        if !said.is_empty() {
-            return said;
-        }
-        let empty = if b.signed_in { super::board::EMPTY_ANYWHERE } else { super::board::EMPTY_HERE };
-        return vec![empty.to_string()];
-    }
-    let mut lines = super::board::compact(&b.view, budget.saturating_sub(said.len()), false);
-    lines.extend(said);
-    lines
+    let first = said.first().map(|a| gruntas_client::board::sanitise(a, 200));
+    Some((b.this_name, b.view, b.machines.len().max(1), first))
 }
 
 /// Native Windows has no daemon to read a board from.
 #[cfg(not(unix))]
-fn board_rows(_: &Ctx, _: usize) -> Vec<String> {
-    Vec::new()
+fn board(_: &Ctx) -> Option<(String, gruntas_client::board::View, usize, Option<String>)> {
+    None
 }
 
 fn clip(s: &str, n: usize) -> String {

@@ -328,11 +328,6 @@ fn unseen_why(state: Option<&gruntas_harness::daemon::state::ServerState>, now_m
     Some(s.unseen(now_ms)?.words())
 }
 
-/// D15's one line, for a place with room for one: the live board's header.
-pub(super) fn not_visible_line(why: &str) -> String {
-    format!("{NOT_VISIBLE}: {why} — {REPAIR}")
-}
-
 /// D15's lead, as D18 lays a screen out: the line alone, why (wrapped to
 /// the screen's width), and the one fix alone on its indented line. What
 /// `gruntas server status`, `gruntas status` and bare `gruntas` start with.
@@ -532,7 +527,6 @@ mod tests {
         s.started(9, "2026.12.27", true, 0);
         assert_eq!(unseen_why(Some(&s), GRACE_MS - 1, |_| true), None, "within the grace");
         assert_eq!(unseen_why(Some(&s), GRACE_MS, |_| true).as_deref(), Some("it has not announced itself since it started"));
-        assert_eq!(not_visible_line("it has not announced itself since it started"), "Not visible to your other machines yet: it has not announced itself since it started — gruntas doctor --fix");
         // Its daemon gone: the board says it is not running instead.
         assert_eq!(unseen_why(Some(&s), GRACE_MS, |_| false), None);
         s.refused("unauthorized", "the registry refused this machine's key", 1);

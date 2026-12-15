@@ -220,6 +220,15 @@ fn r_cli_6_agents_runs_nothing() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// R-CLI-9: ratatui is gone; the board is drawn with plain lines.
+#[test]
+fn r_cli_9_ratatui_is_gone() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for file in ["Cargo.lock", "crates/gruntas/Cargo.toml"] {
+        assert!(!std::fs::read_to_string(root.join(file)).unwrap().contains("ratatui"), "{file} names ratatui");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Pending: the CLI language list's tests for the tickets still to land (L01).
 // Each is ignored with its ticket and requirement, and comes out of ignore
@@ -254,18 +263,6 @@ fn r_cli_3_chain_recovery_workspace_cluster_moved() {
 #[ignore = "L06 R-CLI-3: the input lint's list holds only onboarding's files"]
 fn r_cli_3_only_onboarding_left_on_the_input_list() {
     todo!("L06")
-}
-
-#[test]
-#[ignore = "L09 R-CLI-8: bare gruntas in its three states"]
-fn r_cli_8_bare_gruntas() {
-    todo!("L09")
-}
-
-#[test]
-#[ignore = "L11 R-CLI-9: status, --detail and a --watch that reads no keys; ratatui gone"]
-fn r_cli_9_status() {
-    todo!("L11")
 }
 
 #[test]

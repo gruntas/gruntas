@@ -61,7 +61,7 @@ pub fn group_lines(c: &Catalog, colour: bool) -> Vec<String> {
         .iter()
         .map(|(title, cmds)| (title, cmds.iter().filter(|(n, _)| has(n)).map(|(n, _)| *n).collect::<Vec<_>>()))
         .filter(|(_, names)| !names.is_empty())
-        .map(|(title, names)| format!("{title:<13}{}", names.join(&format!(" {dot} "))))
+        .map(|(title, names)| format!("{title:<15}{}", names.join(&format!(" {dot} "))))
         .collect()
 }
 

@@ -770,14 +770,16 @@ fn sl06_status_shows_the_tree_across_machines() {
     // completed and Ready, s1 canceled and Quiet; desk's own daemon is not
     // running, said under it.
     let want = "\
-gruntas · 2 machines · 3 agents
+3 sessions · 2 machines
+! the gruntas daemon is not running here, so this machine's agents can't be read — start it: gruntas server start
 
-NEEDS YOU 1
-  app           \"github.com/acme/app\"               waiting on a permission           1m    laptop
-READY 1
-  site          \"github.com/acme/site\"              shipped                           1h    laptop
-QUIET 1 this week
-the gruntas daemon is not running here, so this machine's agents can't be read — start it: gruntas server start
+Needs you 1
+  ? 1m    app         waiting on a permission
+
+Ready 1
+  ✓ 1h    site        \"github.com/acme/site\" · shipped
+
+Quiet 1
 laptop needs updating to show here live
 server needs updating to show here live
 ";
@@ -789,11 +791,12 @@ server needs updating to show here live
     // Machines with only a board (no `state` capability) are said to need
     // updating (central state D22).
     let site = "\
-gruntas · 2 machines · 1 agent
+1 session · 2 machines · showing site (github.com/acme/site)
+gruntas status --all for every project
+! the gruntas daemon is not running here, so this machine's agents can't be read — start it: gruntas server start
 
-READY 1
-  site          \"github.com/acme/site\"              shipped                           1h    laptop
-the gruntas daemon is not running here, so this machine's agents can't be read — start it: gruntas server start
+Ready 1
+  ✓ 1h    site        \"github.com/acme/site\" · shipped
 laptop needs updating to show here live
 server needs updating to show here live
 ";
@@ -1386,13 +1389,14 @@ fn pj05_inside_a_repo_status_and_lists_show_only_that_project_with_the_hint_and_
 
     // The board (W1-05): the app's rows, the site's, and what is said
     // under them, desk's own daemon not running among it.
-    let app_rows = "NEEDS YOU 1\n  app           \"github.com/acme/app\"               waiting on a permission           1m    laptop\nQUIET 1 this week\n";
-    let site_rows = "READY 1\n  site          \"github.com/acme/site\"              shipped                           1h    laptop\n";
-    let said = "the gruntas daemon is not running here, so this machine's agents can't be read — start it: gruntas server start\nlaptop needs updating to show here live\nserver needs updating to show here live\n";
+    let daemon = "! the gruntas daemon is not running here, so this machine's agents can't be read — start it: gruntas server start\n";
+    let app_rows = "Needs you 1\n  ? 1m    app         waiting on a permission\n\nQuiet 1\n";
+    let site_rows = "Ready 1\n  ✓ 1h    site        \"github.com/acme/site\" · shipped\n";
+    let said = "laptop needs updating to show here live\nserver needs updating to show here live\n";
     // Inside the repository: its project alone, said on the first line,
     // with how to see every one.
     let (code, out, err) = run_in(&p, desk, &["status", "--format", "human"], &app);
-    let want = format!("showing app (github.com/acme/app) · gruntas status --all for every project\ngruntas · 2 machines · 2 agents\n\n{app_rows}{said}");
+    let want = format!("2 sessions · 2 machines · showing app (github.com/acme/app)\ngruntas status --all for every project\n{daemon}\n{app_rows}{said}");
     assert_eq!((code, out.as_str()), (0, want.as_str()), "{err}");
     // In a directory under it too, and its JSON names the project.
     std::fs::create_dir_all(app.join("src")).unwrap();
@@ -1403,7 +1407,7 @@ fn pj05_inside_a_repo_status_and_lists_show_only_that_project_with_the_hint_and_
     assert_eq!((v["data"]["defaulted"]["alias"].as_str(), v["data"]["defaulted"]["origin"].as_str(), v["data"]["defaulted"]["hint"].as_str()), (Some("app"), Some("github.com/acme/app"), Some("--all for every project")), "{v}");
     assert_eq!(v["data"]["board"]["scope"]["project"], "app (github.com/acme/app)", "{v}");
     // --all, and outside any repository: every project, no project line.
-    let everything = format!("gruntas · 2 machines · 3 agents\n\nNEEDS YOU 1\n  app           \"github.com/acme/app\"               waiting on a permission           1m    laptop\n{site_rows}QUIET 1 this week\n{said}");
+    let everything = format!("3 sessions · 2 machines\n{daemon}\nNeeds you 1\n  ? 1m    app         waiting on a permission\n\n{site_rows}\nQuiet 1\n{said}");
     let (code, out, err) = run_in(&p, desk, &["status", "--all", "--format", "human"], &app);
     assert_eq!((code, out.as_str()), (0, everything.as_str()), "{err}");
     let (code, out, err) = run(&p, desk, &["status", "--format", "human"]);
@@ -1413,7 +1417,7 @@ fn pj05_inside_a_repo_status_and_lists_show_only_that_project_with_the_hint_and_
     // Another project named inside the repository is that one's, with no
     // project line.
     let (code, out, err) = run_in(&p, desk, &["status", "site", "--format", "human"], &app);
-    assert_eq!((code, out.as_str()), (0, format!("gruntas · 2 machines · 1 agent\n\n{site_rows}{said}").as_str()), "{err}");
+    assert_eq!((code, out.as_str()), (0, format!("1 session · 2 machines · showing site (github.com/acme/site)\ngruntas status --all for every project\n{daemon}\n{site_rows}{said}").as_str()), "{err}");
     let (code, _, err) = run_in(&p, desk, &["status", "site", "--all"], &app);
     assert!(code != 0 && err.contains("a project or --all, not both"), "{err}");
 
@@ -1630,10 +1634,10 @@ fn w1_04_status_before_sign_in_reads_this_machine_from_its_daemon() {
     let (code, out, err) = status(&["status", "--format", "human"]);
     assert_eq!(code, 0, "{err}");
     let lines: Vec<&str> = out.lines().collect();
-    assert_eq!(lines[0], "gruntas · primevise-arch · this machine only", "{out}");
-    assert_eq!(lines[2], "READY 1", "{out}");
-    assert!(lines[3].contains("turn ended") && lines[3].ends_with("primevise-arch"), "{out}");
-    assert_eq!(lines.last(), Some(&"See your other machines here: gruntas login"), "{out}");
+    assert_eq!(lines[0], "1 session · 1 machine", "{out}");
+    assert_eq!(lines[2], "Ready 1", "{out}");
+    assert!(lines[3].contains("turn ended"), "{out}");
+    assert_eq!(lines.last(), Some(&"Only this machine. See your others: gruntas login"), "{out}");
     // The board's JSON has the schema checked in (R-BRD-7).
     let _: gruntas_client::board::View = serde_json::from_value(board.clone()).unwrap();
     assert_eq!(registry.seen(), 0, "no request to the registry before sign-in");
@@ -1650,12 +1654,12 @@ fn w1_04_no_daemon_is_an_empty_board_and_a_line_not_an_error() {
     let out = String::from_utf8_lossy(&o.stdout);
     assert_eq!(o.status.code(), Some(0), "{out}{}", String::from_utf8_lossy(&o.stderr));
     let want = "\
-gruntas · primevise-arch · this machine only
+0 sessions · 1 machine
+! the gruntas daemon is not running here, so this machine's agents can't be read — start it: gruntas server start
 
-No agents on this machine yet. Start Claude Code or Codex and they appear here.
-the gruntas daemon is not running here, so this machine's agents can't be read — start it: gruntas server start
+No sessions on this machine yet. Start Claude Code or Codex.
 
-See your other machines here: gruntas login
+Only this machine. See your others: gruntas login
 ";
     assert_eq!(out, want);
     assert_eq!(registry.seen(), 0);
@@ -1684,5 +1688,5 @@ fn w1_04_signed_in_merges_this_machine_from_its_daemon_with_the_store() {
     assert_eq!((p1["thisMachine"].as_bool(), p1["machineName"].as_str(), p1["group"].as_str()), (Some(false), Some("laptop"), Some("needs-you")), "c1 needs the person: {v}");
     assert_eq!(v["data"]["board"]["scope"]["thisMachineOnly"], false);
     let (_, out, _) = run(&p, desk, &["status", "--format", "human"]);
-    assert!(out.starts_with("gruntas · 2 machines · "), "{out}");
+    assert!(out.lines().next().is_some_and(|l| l.ends_with(" sessions · 2 machines")), "{out}");
 }

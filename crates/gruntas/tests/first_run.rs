@@ -334,7 +334,7 @@ fn a_fresh_home_sets_up_locally_first_and_signs_in_last() {
     signs_in(&r, &t);
     says(&t, "Signed in. 'first' is set up to sync.");
     assert!(b.keystore().device_list().unwrap().is_some_and(|c| c.devices().len() == 1), "registered on a list of one");
-    says(&t, "gruntas machines add <host>");
+    says(&t, "gruntas help --all");
     ends(&mut t);
     let text = t.text();
     assert!(text.find("Found on this machine") < text.find("Running in the background") && text.find("Connected claude") < text.find("Sign in to see these"), "{text:?}");
@@ -349,7 +349,7 @@ fn a_fresh_home_sets_up_locally_first_and_signs_in_last() {
 
     // Set up: the overview alone.
     let mut t = wide(b.command(&api, &[]));
-    says(&t, "gruntas machines add <host>");
+    says(&t, "gruntas help --all");
     ends(&mut t);
     assert!(!t.text().contains("Found on this machine") && !t.text().contains("Sign in to see"), "{:?}", t.text());
 
@@ -359,7 +359,7 @@ fn a_fresh_home_sets_up_locally_first_and_signs_in_last() {
     // The fakes keep no plugin files: in place, as the agents would have them.
     plugins::install_current(&b.root.join("home"));
     let mut t = wide(b.command(&api, &[]));
-    says(&t, "gruntas machines add <host>");
+    says(&t, "gruntas help --all");
     ends(&mut t);
     assert!(!t.text().contains("Keep this machine"), "{:?}", t.text());
     assert_eq!(b.state()["always_on_asked"], true);
@@ -380,7 +380,7 @@ fn kit_after_first_publish() {
     says(&t, "✓ Running in the background, until you log out. Keep it on:");
     connects_claude(&mut t);
     signs_in(&r, &t);
-    says(&t, "gruntas machines add <host>");
+    says(&t, "gruntas help --all");
     ends(&mut t);
     assert!(!t.text().contains(REMINDER) && !t.text().contains("12 words"), "setup holds the kit back: {:?}", t.text());
     let unit = std::fs::read_to_string(b.root.join("home/.config/systemd/user/gruntas-host.service")).unwrap_or_default();
@@ -422,7 +422,7 @@ fn a_home_that_chose_local_keeps_it_until_gruntas_login() {
     b.claude_signed_in();
     let mut t = wide(b.command(&api, &[]));
     says(&t, "Found on this machine");
-    says(&t, "gruntas machines add <host>");
+    says(&t, "gruntas help --all");
     ends(&mut t);
     assert!(!t.text().contains("Sign in to see") && !t.text().contains("Connect which provider?"), "{:?}", t.text());
     assert_eq!(b.without_terminal(&api, &["setup"]).output().unwrap().status.code(), Some(0));
@@ -579,7 +579,7 @@ fn a_registration_left_owed_is_finished_by_the_next_run_on_a_terminal_or_off_one
     let b = owing("owed");
     let mut t = wide(b.command(&api, &[]));
     says(&t, "is set up to sync");
-    says(&t, "gruntas machines add <host>");
+    says(&t, "gruntas help --all");
     ends(&mut t);
     assert!(!t.text().contains("Sign in to see"), "{:?}", t.text());
     assert!(b.keystore().device_list().unwrap().is_some());
@@ -607,13 +607,13 @@ fn a_failed_sign_in_is_offered_again_and_nothing_after_it_is() {
     says(&t, "→ Sign in to see these from every machine:");
     decides(&r, &t, "denial");
     says(&t, "run gruntas setup again to retry");
-    says(&t, "gruntas machines add <host>");
+    says(&t, "gruntas help --all");
     ends(&mut t);
     assert!(!t.text().contains("12 words"), "{:?}", t.text());
     assert!(b.pending().is_none(), "a denied link is not resumed");
     assert_eq!(b.state()["completed"], true);
     let mut t = wide(b.command(&api, &[]));
-    says(&t, "gruntas machines add <host>");
+    says(&t, "gruntas help --all");
     ends(&mut t);
     assert!(!t.text().contains("Sign in to see"), "{:?}", t.text());
     let mut t = wide(b.command(&api, &["setup"]));
@@ -645,7 +645,7 @@ fn the_overview_shows_the_top_problem_and_nothing_when_nothing_is_wrong() {
     b.claude_signed_in();
     let out = b.command(&api, &[]).output().unwrap();
     let said = String::from_utf8_lossy(&out.stdout);
-    assert!(out.status.success() && said.contains("gruntas <command> --agents"), "{said}");
+    assert!(out.status.success() && said.contains("gruntas help --all"), "{said}");
     assert!(!said.contains("not registered"), "{said}");
     assert!(!said.contains(REMINDER), "{said}");
 }
@@ -1782,11 +1782,11 @@ fn journey_end_screen() {
     signs_in(&r, &t);
     // No daemon serves in the sandbox: said, not "nothing here" (W1-04).
     says(&t, "the gruntas daemon is not running here, so this machine's agents can't be read — start it: gruntas server start");
-    says(&t, "gruntas run claude");
-    says(&t, "gruntas machines add <host>");
+    says(&t, "gruntas help --all");
+    says(&t, "gruntas help --all");
     ends(&mut t);
     let text = t.text();
-    assert!(text.contains("Signed in · this machine is first") && !text.contains("Running now"), "{text:?}");
+    assert!(text.contains("first") && text.contains("signed in") && !text.contains("Running now"), "{text:?}");
 
     // Later, with sessions here: bare `gruntas`, at a terminal and piped.
     let b = set_up("end-screen-running", &api);
@@ -1796,15 +1796,14 @@ fn journey_end_screen() {
         running_task("s3", TaskState::Completed, "github.com/acme/old", "claude", "shipped", 10),
     ]);
     let mut t = wide(with_daemon(&b, &api, &[]));
-    says(&t, "gruntas machines add <host>");
+    says(&t, "gruntas help --all");
     ends(&mut t);
     let out = with_daemon(&b, &api, &[]).output().unwrap();
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success() && said.lines().count() <= 15, "{said}");
-    assert!(said.contains("Needs you 1 · Ready 1 · Running 1") && said.contains("gruntas run claude"), "{said}");
-    let needs = said.lines().position(|l| l.contains("waiting on a permissi")).unwrap_or_else(|| panic!("{said}"));
-    let ready = said.lines().position(|l| l.contains("shipped")).unwrap_or_else(|| panic!("{said}"));
-    assert!(needs < ready, "what needs you first: {said}");
+    assert!(said.contains("1 needs you · 1 ready · 1 running") && said.contains("gruntas help --all"), "{said}");
+    // What needs the person is listed; what is ready is counted (D8).
+    assert!(said.lines().any(|l| l.contains("waiting on a permissi")) && !said.contains("shipped"), "{said}");
     assert!(!said.contains("splitting the train"), "a running session is counted, not listed: {said}");
     assert!(said.lines().any(|l| l.contains("waiting on a permissi") && l.contains("5m") && l.ends_with("first")), "{said}");
     // The catalog is `gruntas help`.
@@ -1827,11 +1826,11 @@ fn end_screen_never_passes_fifteen_lines() {
     let out = with_daemon(&b, &api, &[]).output().unwrap();
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success() && said.lines().count() <= 15, "{said}");
-    assert!(said.contains("Needs you 1 · Ready 30 · Running 20"), "{said}");
+    assert!(said.contains("1 needs you · 30 ready · 20 running"), "{said}");
     let lines: Vec<&str> = said.lines().collect();
     let first_row = lines.iter().position(|l| l.contains("which database?")).unwrap_or_else(|| panic!("{said}"));
-    assert!(lines[first_row - 1].starts_with("Needs you 1"), "{said}");
-    assert!(said.contains("more: gruntas status") && said.contains("gruntas machines add <host>"), "{said}");
+    assert!(lines[first_row - 2].contains("1 needs you"), "{said}");
+    assert!(said.contains("1 needs you · 30 ready · 20 running") && said.contains("gruntas help --all"), "{said}");
 }
 
 // ---------------------------------------------------------------------------
@@ -3031,9 +3030,9 @@ fn w1_07_before_sign_in_the_end_screen_is_the_board_with_no_request() {
     let out = with_daemon(&b, &registry.url, &[]).output().unwrap();
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success() && said.lines().count() <= 15, "{said}");
-    assert!(said.starts_with("Working on this machine only. Sign in any time: gruntas login"), "{said}");
-    let board = said.lines().position(|l| l.starts_with("Needs you 1 · Ready 1")).unwrap_or_else(|| panic!("ends on the board: {said}"));
-    assert!(said.lines().nth(board + 1).is_some_and(|l| l.contains("which database?")), "{said}");
+    assert!(said.lines().next().is_some_and(|l| l.ends_with("· this machine only")), "{said}");
+    let board = said.lines().position(|l| l.contains("1 needs you · 1 ready")).unwrap_or_else(|| panic!("ends on the board: {said}"));
+    assert!(said.lines().nth(board + 2).is_some_and(|l| l.contains("which database?")), "{said}");
     assert_eq!(registry.seen.load(std::sync::atomic::Ordering::SeqCst), 0, "no request before sign-in: {said}");
 }
 
@@ -3071,7 +3070,7 @@ fn w1_07_a_fresh_home_sets_up_with_no_question_and_ends_on_the_board() {
     decides(&r, &t, "denial");
     let _ = t.wait(WAIT);
     let text = t.text();
-    assert!(text.contains("Needs you 1 · Ready 1") && text.contains("which database?"), "ends on the board: {text:?}");
+    assert!(text.contains("1 needs you") && text.contains("1 ready") && text.contains("which database?"), "ends on the board: {text:?}");
 }
 
 // ---------------------------------------------------------------------------

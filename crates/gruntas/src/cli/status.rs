@@ -185,7 +185,7 @@ pub(super) fn status(ctx: &mut Ctx) -> Result<(), Error> {
             readiness::Readiness::Unknown { reason } => Some(reason),
             _ => r.fix.as_ref(),
         };
-        let fix = why.map(|f| format!("  — {f}")).unwrap_or_default();
+        let fix = why.map(|f| format!(" : {f}")).unwrap_or_default();
         let _ = writeln!(out, "{:<wn$}  {:<wk$}  {:<ws$}  {}{fix}", r.instance, label(r), r.readiness.label(), r.source);
         let _ = writeln!(out, "{:<wn$}  {}", "", s.line());
     }
