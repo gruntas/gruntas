@@ -3421,11 +3421,14 @@ fn r_onb2_10_after_the_managers_stop_bare_gruntas_brings_the_server_back() {
     // The person's own stop: the manager stops it as asked, and it stays.
     let stop = with_daemon(&b, &api, &["server", "stop"]).envs(MANAGED).stdin(std::process::Stdio::null()).output().unwrap();
     assert!(stop.status.success(), "{}", said(&stop));
+    // Its socket gone, not `answering`: the manager's stop may end the
+    // daemon before it writes its own end.
+    let home = b.root.join("home");
     let until = Instant::now() + Duration::from_secs(15);
-    while !b.server_state().is_some_and(|s| !s.answering && s.off == Some(Off::Stopped)) && Instant::now() < until {
+    while server_record(&b, &api, &home)["running"] == true && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(100));
     }
-    assert!(b.server_state().is_some_and(|s| !s.answering && s.off == Some(Off::Stopped)), "{:?}", b.server_state());
+    assert_eq!(b.server_state().and_then(|s| s.off), Some(Off::Stopped), "{:?}", b.server_state());
     let starts = b.service_log().lines().filter(|l| told_to_start(l)).count();
     for args in [&[][..], &["status"]] {
         with_daemon(&b, &api, args).envs(MANAGED).stdin(std::process::Stdio::null()).output().unwrap();
@@ -3434,21 +3437,23 @@ fn r_onb2_10_after_the_managers_stop_bare_gruntas_brings_the_server_back() {
     assert_ne!(server_record(&b, &api, &b.root.join("home"))["running"], true);
 }
 
-/// R-ONB2-2, D3: a server that ended by itself (idle, asked, handed over)
-/// with no manager's stop is left alone.
+/// R-ONB2-2, D3: a signal that ends a server no service manager runs (the
+/// detached one, which an upgrade's rollback signals and starts again
+/// itself) is no manager's stop: no command restarts it.
 #[test]
-fn r_onb2_2_a_server_that_ended_by_itself_is_not_restarted() {
+fn r_onb2_2_a_signal_to_a_server_no_manager_runs_is_not_a_managers_stop() {
     let (_r, api) = registry(Default::default());
-    let b = set_up("a02-ended", &api);
-    let file = service_file(&b.root.join("home"));
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(&file, "[Service]\n").unwrap();
-    b.set_server_state(|s| {
-        s.started(i32::MAX as u32, "2026.12.27", true, 0);
-        s.ended();
-    });
-    with_daemon(&b, &api, &["status"]).stdin(std::process::Stdio::null()).output().unwrap();
-    assert!(!told_to_start(&b.service_log()), "{}", b.service_log());
+    let b = set_up("a02-unmanaged-signal", &api);
+    let run = short_run(&b);
+    // The fake manager sets none of a real one's variables: the daemon it
+    // starts knows no manager runs it.
+    let (_, setup) = setup_off_terminal(&b, &api, &["setup"], &[("CLAUDECODE", "1"), ("XDG_RUNTIME_DIR", run.to_str().unwrap())]);
+    assert!(answers_within_30s(&b, &api, &b.root.join("home")), "{setup}\n{}", b.service_log());
+    manager_stops(&b);
+    assert!(ends_within_15s(&b, false), "{:?}", b.server_state());
+    let starts = b.service_log().lines().filter(|l| told_to_start(l)).count();
+    with_daemon(&b, &api, &[]).stdin(std::process::Stdio::null()).output().unwrap();
+    assert_eq!(b.service_log().lines().filter(|l| told_to_start(l)).count(), starts, "{}", b.service_log());
 }
 
 /// R-ONB2-2, D3: one that keeps crashing is restarted at most 3 times in 10
