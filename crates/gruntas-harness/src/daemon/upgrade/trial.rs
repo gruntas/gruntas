@@ -57,8 +57,10 @@ pub const PAUSE_AFTER: u32 = 2;
 pub const BINARIES: [&str; 2] = ["gruntas", "gruntas-mcp"];
 /// How often the watcher looks.
 const POLL: Duration = Duration::from_millis(200);
-/// The longest a watcher runs by the monotonic clock, whatever the wall
-/// clock says: a clock set back must not keep it waiting for ever.
+/// The longest a watcher watches by the monotonic clock, whatever the wall
+/// clock says: a clock set back must not keep it waiting for ever. A
+/// rollback of a daemon that runs may then wait `BUSY_WAIT` more for its
+/// turns (`roll_back_running`).
 const WATCH_MOST: Duration = Duration::from_secs(15 * 60);
 /// How long a step a watcher runs (`systemd-run`, `systemctl`,
 /// `launchctl`) may take.
@@ -472,11 +474,50 @@ pub fn unannounced(state: Option<&crate::daemon::state::ServerState>, pid: u32, 
 fn roll_back_running(dir: &Path, started: &str, why: &str, (pid, version, mode): (u32, &str, RunMode), seams: &Seams, home: &Path, env: &dyn Fn(&str) -> String) -> Result<String, String> {
     roll_back_then(dir, started, why, seams, home, env, &|| {
         let until = Instant::now() + BUSY_WAIT;
-        while Instant::now() < until && crate::daemon::status(env, version).ok().flatten().is_some_and(|d| d.pid == pid && d.sessions.iter().any(|s| s.running)) {
+        let mut seen = turns(env, version, pid);
+        while seen == Turns::Running && Instant::now() < until {
             std::thread::sleep(Duration::from_secs(5));
+            seen = turns(env, version, pid);
         }
-        if mode != RunMode::Service {
+        // Gone by itself, or another daemon answers: its pid is no longer
+        // its own to signal.
+        if mode != RunMode::Service && seen != Turns::Gone {
             end(pid);
+        }
+    })
+}
+
+/// What the daemon `pid` answers of its turns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turns {
+    Running,
+    None,
+    /// No daemon answers, or another one does.
+    Gone,
+    /// It did not answer within `STATUS_WAIT`: wedged, or busy.
+    Unknown,
+}
+
+/// How long the daemon is given to answer `turns`' status.
+const STATUS_WAIT: Duration = Duration::from_secs(10);
+
+/// Whether turns run in the daemon `pid`, as it answers within `STATUS_WAIT`.
+fn turns(env: &dyn Fn(&str) -> String, version: &str, pid: u32) -> Turns {
+    let Ok(rt) = crate::daemon::runtime() else { return Turns::Unknown };
+    rt.block_on(async {
+        let asked = async {
+            match crate::daemon::running(env, version).await {
+                Ok(Some(c)) => c.status().await.map(Some),
+                Ok(None) => Ok(None),
+                Err(e) => Err(e),
+            }
+        };
+        match tokio::time::timeout(STATUS_WAIT, asked).await {
+            Ok(Ok(Some(d))) if d.pid != pid => Turns::Gone,
+            Ok(Ok(Some(d))) if d.sessions.iter().any(|s| s.running) => Turns::Running,
+            Ok(Ok(Some(_))) => Turns::None,
+            Ok(Ok(None)) => Turns::Gone,
+            Ok(Err(_)) | Err(_) => Turns::Unknown,
         }
     })
 }

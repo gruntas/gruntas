@@ -679,9 +679,10 @@ fn start_service(ctx: &mut Ctx, platform: service::Platform) -> Result<(), Error
     }
     let mut ran = run(&c);
     // `gruntas server stop` boots launchd's agent out (`service::stop`):
-    // one no longer loaded is loaded again, which starts it.
+    // one no longer loaded (`kickstart` exits 113, "Could not find
+    // service") is loaded again, which starts it.
     if platform == service::Platform::Launchd
-        && ran.as_ref().is_ok_and(|o| !o.status.success())
+        && ran.as_ref().is_ok_and(|o| o.status.code() == Some(113))
         && let Ok(file) = service::path(platform, ctx.io.env)
     {
         c = service::handover_start(platform, &file, uid);
