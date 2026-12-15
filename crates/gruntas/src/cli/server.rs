@@ -206,7 +206,7 @@ impl Inputs {
         if let Some(d) = &self.daemon
             && d.gruntas_version != self.version
         {
-            out.push(Blocker::new("stale_daemon", "reachable", format!("It runs gruntas {}, and this is {}", d.gruntas_version, self.version), Some("gruntas server stop")));
+            out.push(Blocker::new("stale_daemon", "reachable", format!("It runs gruntas {}, and this is {}: a restart puts it on this one", d.gruntas_version, self.version), Some(super::health::REPAIR)));
         }
         // An announcement other machines see proves both, whatever this
         // machine's files say (a key in GRUNTAS_TOKEN reads as no
@@ -337,6 +337,14 @@ impl Inputs {
             None => "is installed",
         };
         let mut out = Vec::new();
+        // D15: unseen by the person's other machines, said first, as D18
+        // lays it out; not again among the blockers.
+        let lead = blockers.iter().find(|b| b.code == "not_announced");
+        if let Some(b) = lead {
+            let why = b.message.strip_prefix(super::health::NOT_VISIBLE).map_or(b.message.as_str(), |w| w.trim_start_matches(':').trim_start());
+            out.extend(super::health::not_visible_lead(why));
+            out.push(String::new());
+        }
         match self.state(&blockers) {
             "serving" => out.push(format!("✓ Server on — '{name}' {starts}, reachable, taking work from your other machines")),
             "stopped" => out.push(format!("✗ Server stopped — '{name}' is installed, but not running")),
@@ -398,7 +406,7 @@ impl Inputs {
         // On battery is no fault: it says when it takes work again, and how
         // never to.
         if self.state(&blockers) != "off" {
-            out.extend(blockers.iter().map(|b| match b.code {
+            out.extend(blockers.iter().filter(|b| lead.is_none_or(|l| l.code != b.code)).map(|b| match b.code {
                 "on_battery" => "  It takes work again on mains power. Never take work: gruntas server accept off".to_string(),
                 _ => format!("  ✗ {}", b.said()),
             }));
@@ -663,11 +671,27 @@ pub(super) fn start(ctx: &mut Ctx) -> Result<(), Error> {
 /// its daemon answers within five seconds, or the start failed.
 fn start_service(ctx: &mut Ctx, platform: service::Platform) -> Result<(), Error> {
     // SAFETY: getuid has no preconditions and cannot fail.
-    let c = service::start(platform, unsafe { libc::getuid() });
+    let uid = unsafe { libc::getuid() };
+    let run = |c: &[String]| std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).output();
+    let mut c = service::start(platform, uid);
     if ctx.format == Format::Human {
         let _ = writeln!(ctx.io.stdout, "$ {}", c.join(" "));
     }
-    match std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).output() {
+    let mut ran = run(&c);
+    // `gruntas server stop` boots launchd's agent out (`service::stop`):
+    // one no longer loaded (`kickstart` exits 113, "Could not find
+    // service") is loaded again, which starts it.
+    if platform == service::Platform::Launchd
+        && ran.as_ref().is_ok_and(|o| o.status.code() == Some(113))
+        && let Ok(file) = service::path(platform, ctx.io.env)
+    {
+        c = service::handover_start(platform, &file, uid);
+        if ctx.format == Format::Human {
+            let _ = writeln!(ctx.io.stdout, "$ {}", c.join(" "));
+        }
+        ran = run(&c);
+    }
+    match ran {
         Ok(o) if o.status.success() => {}
         Ok(o) => return Err(fail("service_failed", format!("`{}` failed: {} — `gruntas server install` repairs the service", c.join(" "), String::from_utf8_lossy(&o.stderr).trim()))),
         Err(e) => return Err(fail("service_failed", format!("`{}` could not run: {e}", c.join(" ")))),
@@ -1051,7 +1075,8 @@ mod tests {
         let b = never.blockers();
         assert_eq!((codes(&never), never.state(&b)), (vec!["not_announced"], "limited"));
         assert_eq!(never.record("")["blockers"][0], json!({ "code": "not_announced", "blocks": "reachable", "message": "Not visible to your other machines yet: it has not announced itself since it started", "fix": "gruntas doctor --fix" }));
-        assert!(never.lines().contains(&"  ✗ Not visible to your other machines yet: it has not announced itself since it started — gruntas doctor --fix".to_string()), "{:?}", never.lines());
+        assert_eq!(never.lines()[..4], ["Not visible to your other machines yet", "Why: it has not announced itself since it started", "Run this to fix it:", "  gruntas doctor --fix"]);
+        assert!(!never.lines().iter().any(|l| l.starts_with("  ✗ Not visible")), "said once: {:?}", never.lines());
         let lapsed = Inputs { daemon: Some(daemon("2026.12.2", Some(FRESH_MS + 5_000))), ..serving() };
         assert_eq!(lapsed.blockers()[0].message, "Not visible to your other machines yet: its last announcement lapsed");
         // Refused: with the refusal.
@@ -1084,7 +1109,6 @@ mod tests {
     /// `server status` leads with D15's line, then why, then the one fix
     /// alone on its line, and passes D18's lint.
     #[test]
-    #[ignore = "A03 R-ONB2-4: server status leads with \"Not visible to your other machines yet\""]
     fn r_onb2_4_server_status_leads_with_d15s_line() {
         let never = Inputs { daemon: Some(daemon("2026.12.2", None)), ..serving() };
         let lines = never.lines();
@@ -1097,7 +1121,6 @@ mod tests {
     /// R-ONB2-8, D16: a daemon of another version is fixed by a restart,
     /// never by `gruntas server stop`.
     #[test]
-    #[ignore = "A07 R-ONB2-8: the stale-daemon fix is a restart"]
     fn r_onb2_8_the_stale_daemon_fix_is_a_restart() {
         let stale = Inputs { daemon: Some(daemon("2026.11.1", Some(4_000))), ..serving() };
         let fix = stale.blockers().into_iter().find(|b| b.code == "stale_daemon").and_then(|b| b.fix).unwrap();

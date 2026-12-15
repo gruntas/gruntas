@@ -114,7 +114,7 @@ fn rule_answer(c: &Config, from: &DeviceId, r: &RuleAnswerRequest) -> HostAnswer
 /// of its files race.
 pub(crate) fn followed(c: &Config) -> Result<(AssistantRecord, DeviceId, String), HostAnswer> {
     let Some(o) = c.announce.as_ref() else { return Err(HostAnswer::refused("host_failed", "this host takes no commands")) };
-    let a = (o.keys)(false).map_err(|(_, why)| unread("records_unreachable", why))?;
+    let a = (o.keys)(false).map_err(|r| unread("records_unreachable", r.message))?;
     let person = a.api.user_id().map_err(|e| unread("records_unreachable", e.fix()))?;
     let home = c.gruntas_home.as_deref();
     let floor = home.map_or(0, |h| super::records::seen_assistant(h, &person, &a.device));
@@ -197,7 +197,7 @@ impl Designated {
         let failed = |why: String| HostAnswer::refused("host_failed", why);
         let unreachable = |why: String| HostAnswer::refused("records_unreachable", format!("this machine could not read the assistant's records: {why}"));
         let Some(o) = c.announce.as_ref() else { return Err(failed("this host takes no requests".into())) };
-        let a = (o.keys)(false).map_err(|(_, why)| unreachable(why))?;
+        let a = (o.keys)(false).map_err(|r| unreachable(r.message))?;
         let person = a.api.user_id().map_err(|e| unreachable(e.fix()))?;
         let signing = gruntas_client::keystore::Keystore::new(home).signing_key().map_err(|why| failed(format!("this machine's signing key could not be read: {why}")))?;
         let mut keeper = super::records::Keeper::new(a.device, Some(home.to_path_buf()));

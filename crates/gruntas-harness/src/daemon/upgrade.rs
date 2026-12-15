@@ -49,8 +49,9 @@ pub const UPGRADE_IDLE: SignedDuration = SignedDuration::from_mins(10);
 /// been quiet long enough: a release staged, the window opened.
 const LOOK_EVERY: SignedDuration = SignedDuration::from_mins(1);
 /// The code a service's daemon exits with to restart onto a staged release:
-/// not 0, which neither systemd's `Restart=on-failure` nor launchd's
-/// `KeepAlive` (`SuccessfulExit` false) restarts on. EX_TEMPFAIL.
+/// not 0, so a unit or agent an earlier release wrote (`Restart=on-failure`,
+/// `KeepAlive` with `SuccessfulExit` false) restarts on it too; one written
+/// since restarts on any exit it was not told of (D16). EX_TEMPFAIL.
 pub const RESTART_CODE: i32 = 75;
 
 /// What the daemon's auto-upgrade hooks, and the checker, are handed.
@@ -320,8 +321,8 @@ fn unstage(opts: &Options, version: &str) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Comeback {
     /// The process exits with this code, and its service manager starts it
-    /// again: `RESTART_CODE`, which a systemd unit (`Restart=on-failure`)
-    /// and a launchd agent (`KeepAlive`, no `SuccessfulExit`) restart on.
+    /// again: `RESTART_CODE`, which a systemd unit and a launchd agent
+    /// restart on, whichever release wrote them.
     Exit(i32),
     /// This command is spawned in a session of its own, then the process
     /// exits.
@@ -740,9 +741,9 @@ mod tests {
         assert_eq!(comeback(RunMode::Service, exe, &env), Comeback::Exit(RESTART_CODE));
         assert_ne!(RESTART_CODE, 0);
         let unit = super::super::service::render(super::super::service::Platform::Systemd, exe, Path::new("/home/me/.gruntas/host.log"), &env, false);
-        assert!(unit.contains("Restart=on-failure\n") && unit.contains("RestartSec=2\n"), "{unit}");
+        assert!(unit.contains("Restart=always\n") && unit.contains("RestartSec=2\n"), "{unit}");
         let agent = super::super::service::render(super::super::service::Platform::Launchd, exe, Path::new("/home/me/.gruntas/host.log"), &env, false);
-        assert!(agent.contains("<key>KeepAlive</key>\n\t<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>"), "{agent}");
+        assert!(agent.contains("<key>KeepAlive</key>\n\t<true/>"), "{agent}");
         let detached = ["/usr/bin/env", "GRUNTAS_HOST_IDLE=0", "GRUNTAS_HOST_SERVICE=1", "PATH=/home/me/.local/bin:/usr/bin", "/home/me/.local/bin/gruntas", "server", "run"];
         assert_eq!(comeback(RunMode::Detached, exe, &env), Comeback::Spawn(detached.iter().map(|s| s.to_string()).collect()));
         let line = super::super::service::cron_line(exe, &env).unwrap();

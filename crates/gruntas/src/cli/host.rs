@@ -308,7 +308,7 @@ fn auto_sync(ctx: &Ctx, socket: &std::path::Path, sessions: std::path::PathBuf, 
             every: announce::EVERY,
             ttl: announce::TTL,
             online_since_ms: jiff::Timestamp::now().as_millisecond(),
-            keys: Box::new(move |fresh| own_ctx(&f3, |ctx| super::synced::announcer(ctx, fresh)).map_err(|e| (e.code(), announce::words(&e)))),
+            keys: Box::new(move |fresh| own_ctx(&f3, |ctx| super::synced::announcer(ctx, fresh)).map_err(|e| announce::Refusal::from(&e))),
             // An instance list that does not read announces none.
             instances: Box::new(move || own_ctx(&f4, |ctx| super::status::reports(ctx)).map(|(_, registry, reports)| (registry, reports)).unwrap_or_default()),
             catalog: Box::new(move || std::fs::read(crate::pricing::cache_path(&env)?).ok()),
@@ -379,8 +379,26 @@ pub(super) fn uptime(ms: u64) -> String {
 }
 
 /// `gruntas host stop`: the daemon asked to exit — refused while a turn runs.
+/// The service's, its manager is told too, which would otherwise start it
+/// again (D16: the service restarts after any exit it was not told of).
 pub(super) fn stop(ctx: &mut Ctx) -> Result<(), Error> {
+    let platform = service::Platform::here();
+    // A service's daemon, with its service installed: a detached one (the
+    // `@reboot` line's) says it is a service too, and has no manager.
+    let managed = daemon::status(ctx.io.env, super::VERSION).ok().flatten().is_some_and(|d| d.mode.as_deref() == Some("service")) && service::path(platform, ctx.io.env).is_ok_and(|p| p.is_file());
     let stopped = daemon::stop(ctx.io.env, super::VERSION, ctx.f.force).map_err(engine)?;
+    if managed && stopped.is_some() {
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let c = service::stop(platform, unsafe { libc::getuid() });
+        let failed = match std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).output() {
+            Ok(o) if o.status.success() => None,
+            Ok(o) => Some(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+            Err(e) => Some(e.to_string()),
+        };
+        if let Some(why) = failed {
+            let _ = writeln!(ctx.io.stderr, "`{}` failed, so the service may start the server again: {why}", c.join(" "));
+        }
+    }
     let summary = match stopped {
         Some(pid) => format!("the host daemon (pid {pid}) has stopped"),
         None => "no host daemon was running".to_string(),

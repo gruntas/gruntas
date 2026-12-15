@@ -20,7 +20,13 @@
 //! session (`setsid`). By the seams' clock, the trial fails when the socket
 //! is not open within 30 seconds of its start, or when the daemon is gone
 //! within its first 5 minutes with no deliberate-exit mark
-//! (`super::mark_deliberate_exit`) in the record. On failure the watcher
+//! (`super::mark_deliberate_exit`) in the record, or when it has run 5
+//! minutes and has not announced itself to the person's other machines
+//! (D16, `unannounced`: on a machine that announced before, by the home's
+//! `server.json`, unless what kept it from announcing is no release's
+//! doing, such as sync turned off or the network down; the silent daemon
+//! is then asked to exit before the last confirmed one starts). On failure
+//! the watcher
 //! checks the last confirmed copies (regular files, the user's own, of the
 //! SHA-256 the record gives them), restores them by hard link and rename,
 //! records the release as skipped and one more failure in a row (a second
@@ -51,8 +57,10 @@ pub const PAUSE_AFTER: u32 = 2;
 pub const BINARIES: [&str; 2] = ["gruntas", "gruntas-mcp"];
 /// How often the watcher looks.
 const POLL: Duration = Duration::from_millis(200);
-/// The longest a watcher runs by the monotonic clock, whatever the wall
-/// clock says: a clock set back must not keep it waiting for ever.
+/// The longest a watcher watches by the monotonic clock, whatever the wall
+/// clock says: a clock set back must not keep it waiting for ever. A
+/// rollback of a daemon that runs may then wait `BUSY_WAIT` more for its
+/// turns (`roll_back_running`).
 const WATCH_MOST: Duration = Duration::from_secs(15 * 60);
 /// How long a step a watcher runs (`systemd-run`, `systemctl`,
 /// `launchctl`) may take.
@@ -420,11 +428,123 @@ pub fn watch(dir: &Path, started: &str, start: bool, seams: &Seams, env: &dyn Fn
             Some(pid) if !alive(pid) => return roll_back(dir, started, "it was gone within its first 5 minutes, with no deliberate-exit mark", seams, &home, &env_home),
             Some(_) => {}
         }
-        if seen.is_some() && (elapsed >= TRIAL || began.elapsed() >= WATCH_MOST) {
+        if let Some(pid) = seen
+            && (elapsed >= TRIAL || began.elapsed() >= WATCH_MOST)
+        {
+            if let Some(why) = unannounced(crate::daemon::state::read(&home).as_ref(), pid, &trial.version) {
+                return roll_back_running(dir, started, why, (pid, &trial.version, mode), seams, &home, &env_home);
+            }
             return confirm(dir, started, &trial.version);
         }
         if began.elapsed() >= WATCH_MOST {
             return Err(format!("gave up watching {} after {} minutes: the daemon never listened and the clock never reached 30 seconds", trial.version, WATCH_MOST.as_secs() / 60));
+        }
+    }
+}
+
+/// D16: why the daemon `pid` of `version`, at the end of its trial, fails
+/// it for want of an announcement, by the home's `server.json` (`state`):
+/// none when it announced itself since it started; when this machine never
+/// announced (it does not sync, or never has); and when its last refusal
+/// is no release's doing (`state::LastError::not_the_releases`).
+pub fn unannounced(state: Option<&crate::daemon::state::ServerState>, pid: u32, version: &str) -> Option<&'static str> {
+    const SILENT: &str = "it did not announce itself to your other machines within its first 5 minutes";
+    let s = state?;
+    s.last_announce_ms?;
+    // What follows is this daemon's own, or it never wrote its record.
+    if s.pid != Some(pid) || s.version.as_deref() != Some(version) {
+        return Some(SILENT);
+    }
+    if s.last_announce_ms.zip(s.started_ms).is_some_and(|(at, since)| at >= since) {
+        return None;
+    }
+    if s.last_error.as_ref().is_some_and(crate::daemon::state::LastError::not_the_releases) {
+        return None;
+    }
+    Some(SILENT)
+}
+
+/// The trial of the daemon `(pid, version, mode)`, which runs, failed for
+/// `why`: rolled back as `roll_back` does; then, once no turn runs in it
+/// (`BUSY_WAIT` at most), before the last confirmed version starts in its
+/// place, the running daemon is asked to exit (SIGTERM, then SIGKILL after
+/// `STOP_WAIT`). A service's is left to its manager's restart, which stops
+/// it. The record no longer holds the trial by then, so its exit is no
+/// deliberate one of a trial.
+fn roll_back_running(dir: &Path, started: &str, why: &str, (pid, version, mode): (u32, &str, RunMode), seams: &Seams, home: &Path, env: &dyn Fn(&str) -> String) -> Result<String, String> {
+    roll_back_then(dir, started, why, seams, home, env, &|| {
+        let until = Instant::now() + BUSY_WAIT;
+        let mut seen = turns(env, version, pid);
+        while seen == Turns::Running && Instant::now() < until {
+            std::thread::sleep(Duration::from_secs(5));
+            seen = turns(env, version, pid);
+        }
+        // Gone by itself, or another daemon answers: its pid is no longer
+        // its own to signal.
+        if mode != RunMode::Service && seen != Turns::Gone {
+            end(pid);
+        }
+    })
+}
+
+/// What the daemon `pid` answers of its turns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turns {
+    Running,
+    None,
+    /// No daemon answers, or another one does.
+    Gone,
+    /// It did not answer within `STATUS_WAIT`: wedged, or busy.
+    Unknown,
+}
+
+/// How long the daemon is given to answer `turns`' status.
+const STATUS_WAIT: Duration = Duration::from_secs(10);
+
+/// Whether turns run in the daemon `pid`, as it answers within `STATUS_WAIT`.
+fn turns(env: &dyn Fn(&str) -> String, version: &str, pid: u32) -> Turns {
+    let Ok(rt) = crate::daemon::runtime() else { return Turns::Unknown };
+    rt.block_on(async {
+        let asked = async {
+            match crate::daemon::running(env, version).await {
+                Ok(Some(c)) => c.status().await.map(Some),
+                Ok(None) => Ok(None),
+                Err(e) => Err(e),
+            }
+        };
+        match tokio::time::timeout(STATUS_WAIT, asked).await {
+            Ok(Ok(Some(d))) if d.pid != pid => Turns::Gone,
+            Ok(Ok(Some(d))) if d.sessions.iter().any(|s| s.running) => Turns::Running,
+            Ok(Ok(Some(_))) => Turns::None,
+            Ok(Ok(None)) => Turns::Gone,
+            Ok(Err(_)) | Err(_) => Turns::Unknown,
+        }
+    })
+}
+
+/// How long a rollback waits for the turns running in a silent daemon
+/// (D16) before it ends it all the same.
+const BUSY_WAIT: Duration = Duration::from_secs(10 * 60);
+
+/// How long a daemon asked to exit is given before it is killed: its
+/// bridges give their leases back within `host::SHUTDOWN_GRACE`.
+const STOP_WAIT: Duration = Duration::from_secs(15);
+
+/// The process `pid` asked to exit, and killed if it has not within
+/// `STOP_WAIT`.
+fn end(pid: u32) {
+    let Ok(p) = libc::pid_t::try_from(pid) else { return };
+    // SAFETY: kill only sends a signal.
+    unsafe { libc::kill(p, libc::SIGTERM) };
+    let until = Instant::now() + STOP_WAIT;
+    while alive(pid) && Instant::now() < until {
+        std::thread::sleep(POLL);
+    }
+    if alive(pid) {
+        // SAFETY: kill only sends a signal.
+        unsafe { libc::kill(p, libc::SIGKILL) };
+        while alive(pid) && Instant::now() < until + STOP_WAIT {
+            std::thread::sleep(POLL);
         }
     }
 }
@@ -541,6 +661,12 @@ enum Rolled {
 /// pauses), and the daemon started again by its mode. A copy that does not
 /// check out restores nothing and pauses.
 fn roll_back(dir: &Path, started: &str, why: &str, seams: &Seams, home: &Path, env: &dyn Fn(&str) -> String) -> Result<String, String> {
+    roll_back_then(dir, started, why, seams, home, env, &|| {})
+}
+
+/// `roll_back`, with `before` run once the record is rolled back and before
+/// the daemon is started again.
+fn roll_back_then(dir: &Path, started: &str, why: &str, seams: &Seams, home: &Path, env: &dyn Fn(&str) -> String, before: &dyn Fn()) -> Result<String, String> {
     let now = seams.clock.now();
     let mut gone = Vec::new();
     let rolled = state::modify(dir, |s| {
@@ -585,6 +711,7 @@ fn roll_back(dir: &Path, started: &str, why: &str, seams: &Seams, home: &Path, e
         Rolled::Done { said, restart: None, .. } => Err(said),
         Rolled::Done { said, restart: Some(mode), plugins } => {
             eprintln!("auto-upgrade: {said}");
+            before();
             // The daemon this starts is the watcher's child no longer once
             // the watcher exits: nothing to reap.
             let started = start_daemon(mode, &dir.join("gruntas"), home, env).map_err(|e| format!("{said}; the daemon could not be started again: {e}"));
@@ -854,6 +981,45 @@ mod tests {
             watcher_command(Launch::Setsid, exe, dir, "2026-12-12T03:10:00Z", true, &vars, "").join(" "),
             "/usr/bin/env GRUNTAS_HOME=/home/ada/.gruntas XDG_RUNTIME_DIR=/run/user/501 /home/ada/.local/bin/.gruntas.confirmed host trial /home/ada/.local/bin 2026-12-12T03:10:00Z start"
         );
+    }
+
+    /// R-ONB2-8, D16: a trial needs the new version announced since it
+    /// started, on a machine that announced before; a silence no release
+    /// causes, or a machine that never announced, asks nothing of it.
+    #[test]
+    fn r_onb2_8_a_trial_needs_an_announcement_on_the_new_version() {
+        use crate::daemon::state::{ServerState, SYNC_OFF};
+        let v = "2099.1.2";
+        assert_eq!(unannounced(None, 7, v), None, "no record: it never ran here");
+        let mut s = ServerState::default();
+        s.started(7, v, false, 1_000);
+        assert_eq!(unannounced(Some(&s), 7, v), None, "this machine never announced");
+        s.announced_at(500);
+        assert!(unannounced(Some(&s), 7, v).is_some_and(|w| w.contains("announce")), "announced before, not since");
+        s.announced_at(2_000);
+        assert_eq!(unannounced(Some(&s), 7, v), None);
+        assert!(unannounced(Some(&s), 8, v).is_some(), "another daemon's announcement");
+        let mut old = s.clone();
+        old.version = Some("2099.1.1".into());
+        assert!(unannounced(Some(&old), 7, v).is_some(), "the old version's announcement");
+        let mut refused = ServerState::default();
+        refused.announced_at(500);
+        refused.started(7, v, false, 1_000);
+        refused.refused("invalid_presence", "the registry could not read the announcement", 1_500);
+        assert!(unannounced(Some(&refused), 7, v).is_some(), "a refusal of what the new version sent");
+        for code in [SYNC_OFF, "network_unreachable", "unauthorized"] {
+            refused.refused(code, "…", 1_600);
+            assert_eq!(unannounced(Some(&refused), 7, v), None, "{code} is no release's doing");
+        }
+        // The registry busy or down, by its HTTP status whatever its code:
+        // the hosted one says 500 as `internal_server_error`, 429 as
+        // `rate_limited`.
+        for code in ["internal_server_error", "rate_limited", "http_503"] {
+            refused.refused(code, "…", 1_700);
+            assert!(unannounced(Some(&refused), 7, v).is_some(), "{code}, not marked retryable, is the release's");
+            refused.last_error.as_mut().unwrap().retryable = true;
+            assert_eq!(unannounced(Some(&refused), 7, v), None, "{code}, retryable, is no release's doing");
+        }
     }
 
     /// A daemon that says it is a service with no service manager behind

@@ -176,6 +176,12 @@ pub(super) fn server(machine: &Machine, served: &Served) -> Check {
             let fix = blockers.iter().find(|(code, ..)| *code == "not_installed").and_then(|(_, _, f)| f.clone());
             Check::new(NAME, Status::Fail, "The server is not installed", fix.as_deref())
         }
+        // D15, R-ONB2-4: running, and unseen by the person's other machines:
+        // a failure, with its one fix.
+        Served::Record { blockers, .. } if blockers.iter().any(|(code, ..)| *code == "not_announced") => {
+            let (_, message, fix) = blockers.iter().find(|(code, ..)| *code == "not_announced").expect("found above");
+            Check::new(NAME, Status::Fail, message.clone(), fix.as_deref())
+        }
         // Installed: a pass, as `always_on` was for an installed service,
         // until 2026-12-11 (CHANGELOG.md, 2026.12.2, Deprecated); what
         // stands in the way is said, and from then on it fails.
@@ -302,20 +308,49 @@ pub(super) fn top_problem(ctx: &Ctx) -> Option<String> {
 /// D15's lead on a machine the person's other machines don't see.
 pub(super) const NOT_VISIBLE: &str = "Not visible to your other machines yet";
 
-/// D15 on bare `gruntas` and `gruntas status`: this machine's daemon, alive,
-/// unseen by the person's other machines past its grace, as its own
-/// `server.json` says (`daemon::state`), with why and the one fix. From the
-/// disk alone, so it costs no wait.
+/// Its one fix, which restarts the server, registers it again and re-arms
+/// its announcing (D10).
+pub(super) const REPAIR: &str = "gruntas doctor --fix";
+
+/// D15 on bare `gruntas` and `gruntas status`: why this machine's daemon,
+/// alive, is unseen by the person's other machines past its grace, as its
+/// own `server.json` says (`daemon::state`). From the disk alone, so it
+/// costs no wait.
 #[cfg(all(feature = "harness", unix))]
 pub(super) fn not_visible(ctx: &Ctx, now_ms: i64) -> Option<String> {
     let home = gruntas_api::home::dir(ctx.io.env).ok()?;
-    not_visible_line(gruntas_harness::daemon::state::read(&home).as_ref(), now_ms, gruntas_harness::daemon::registry::alive)
+    unseen_why(gruntas_harness::daemon::state::read(&home).as_ref(), now_ms, gruntas_harness::daemon::registry::alive)
 }
 
 #[cfg(all(feature = "harness", unix))]
-fn not_visible_line(state: Option<&gruntas_harness::daemon::state::ServerState>, now_ms: i64, alive: impl Fn(u32) -> bool) -> Option<String> {
+fn unseen_why(state: Option<&gruntas_harness::daemon::state::ServerState>, now_ms: i64, alive: impl Fn(u32) -> bool) -> Option<String> {
     let s = state.filter(|s| s.pid.is_some_and(&alive))?;
-    Some(format!("{NOT_VISIBLE}: {} — gruntas doctor --fix", s.unseen(now_ms)?.words()))
+    Some(s.unseen(now_ms)?.words())
+}
+
+/// D15's one line, for a place with room for one: the live board's header.
+pub(super) fn not_visible_line(why: &str) -> String {
+    format!("{NOT_VISIBLE}: {why} — {REPAIR}")
+}
+
+/// D15's lead, as D18 lays a screen out: the line alone, why (wrapped to
+/// the screen's width), and the one fix alone on its indented line. What
+/// `gruntas server status`, `gruntas status` and bare `gruntas` start with.
+pub(super) fn not_visible_lead(why: &str) -> Vec<String> {
+    let mut out = vec![NOT_VISIBLE.to_string()];
+    let mut line = String::from("Why:");
+    for word in why.split_whitespace() {
+        if line.chars().count() + 1 + word.chars().count() > crate::output::screen::WIDTH {
+            out.push(std::mem::replace(&mut line, format!("  {word}")));
+        } else {
+            line.push(' ');
+            line.push_str(word);
+        }
+    }
+    out.push(line);
+    out.push("Run this to fix it:".into());
+    out.push(format!("  {REPAIR}"));
+    out
 }
 
 #[cfg(feature = "harness")]
@@ -495,23 +530,35 @@ mod tests {
         use gruntas_harness::daemon::state::{ServerState, GRACE_MS};
         let mut s = ServerState::default();
         s.started(9, "2026.12.27", true, 0);
-        assert_eq!(not_visible_line(Some(&s), GRACE_MS - 1, |_| true), None, "within the grace");
-        assert_eq!(not_visible_line(Some(&s), GRACE_MS, |_| true).as_deref(), Some("Not visible to your other machines yet: it has not announced itself since it started — gruntas doctor --fix"));
+        assert_eq!(unseen_why(Some(&s), GRACE_MS - 1, |_| true), None, "within the grace");
+        assert_eq!(unseen_why(Some(&s), GRACE_MS, |_| true).as_deref(), Some("it has not announced itself since it started"));
+        assert_eq!(not_visible_line("it has not announced itself since it started"), "Not visible to your other machines yet: it has not announced itself since it started — gruntas doctor --fix");
         // Its daemon gone: the board says it is not running instead.
-        assert_eq!(not_visible_line(Some(&s), GRACE_MS, |_| false), None);
+        assert_eq!(unseen_why(Some(&s), GRACE_MS, |_| false), None);
         s.refused("unauthorized", "the registry refused this machine's key", 1);
-        assert!(not_visible_line(Some(&s), GRACE_MS, |_| true).unwrap().contains(": the registry refused this machine's key — "));
+        assert_eq!(unseen_why(Some(&s), GRACE_MS, |_| true).as_deref(), Some("the registry refused this machine's key"));
         s.refused(gruntas_harness::daemon::state::SYNC_OFF, "automatic sync is off here", 2);
-        assert_eq!(not_visible_line(Some(&s), GRACE_MS, |_| true), None, "sync off is the person's choice");
+        assert_eq!(unseen_why(Some(&s), GRACE_MS, |_| true), None, "sync off is the person's choice");
         s.announced_at(3);
-        assert_eq!(not_visible_line(Some(&s), 4, |_| true), None);
-        assert_eq!(not_visible_line(None, 4, |_| true), None);
+        assert_eq!(unseen_why(Some(&s), 4, |_| true), None);
+        assert_eq!(unseen_why(None, 4, |_| true), None);
+    }
+
+    /// D15, D18: the lead is the line alone, why wrapped to the screen's
+    /// width, and the one fix alone on its indented line.
+    #[test]
+    fn r_onb2_4_the_lead_keeps_to_d18() {
+        let long = "the registry refused this machine's key because the key was rotated on another machine and this one still holds the old one";
+        let lead = not_visible_lead(long);
+        assert_eq!((lead[0].as_str(), lead.last().unwrap().as_str()), (NOT_VISIBLE, "  gruntas doctor --fix"));
+        assert!(lead[1].starts_with("Why: the registry refused"), "{lead:?}");
+        assert_eq!(crate::output::screen::lint(&lead.join("\n")), []);
+        assert_eq!(lead.iter().skip(1).map(|l| l.trim()).collect::<Vec<_>>().join(" ").replace("Run this to fix it: gruntas doctor --fix", "").trim(), format!("Why: {long}"));
     }
 
     /// R-ONB2-4, D15: doctor fails on `not_announced`, with its one fix,
     /// and so exits non-zero.
     #[test]
-    #[ignore = "A03 R-ONB2-4: doctor fails on not_announced"]
     fn r_onb2_4_doctor_fails_on_not_announced() {
         let here = registered_machine("desk", 2, true);
         let why = "Not visible to your other machines yet: the registry refused this machine's key";

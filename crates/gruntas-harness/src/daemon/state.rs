@@ -47,6 +47,26 @@ pub const FRESH_MS: i64 = crate::sync::announce::TTL as i64 * 1000;
 /// choice, never "not visible".
 pub const SYNC_OFF: &str = "sync_off";
 
+/// `lastError`'s code while sync is not set up here (no keys yet, or signed
+/// out): the announcer waits for it, and is started again once it is (D3).
+pub const NOT_SET_UP: &str = "not_set_up";
+
+/// `lastError`'s codes that no release causes: the person's choice, a
+/// machine not set up, a workspace with no paid plan, a network that is
+/// down, a key the registry refuses, a device taken off the list.
+const NOT_THE_RELEASES: [&str; 8] = [SYNC_OFF, NOT_SET_UP, "sync_requires_paid_plan", "network_unreachable", "unauthorized", "device_revoked", "device_removed", "device_list_reset"];
+
+impl LastError {
+    /// Whether this refusal is no release's doing: the registry busy or
+    /// down (`retryable`, by its HTTP status or its own word, whatever its
+    /// code), or one of `NOT_THE_RELEASES`. An upgrade's trial (D16) is not
+    /// failed for a silence one of them explains, which the last confirmed
+    /// version would keep too.
+    pub fn not_the_releases(&self) -> bool {
+        self.retryable || NOT_THE_RELEASES.contains(&self.code.as_str())
+    }
+}
+
 /// `server.json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -88,6 +108,11 @@ pub struct LastError {
     pub code: String,
     pub message: String,
     pub at_ms: i64,
+    /// The registry was busy or down: a 429 or 5xx, or its own word that
+    /// trying again may work (`gruntas_api::Error::retryable`). Written
+    /// only when true.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub retryable: bool,
 }
 
 /// The person's own off.
@@ -165,7 +190,7 @@ impl ServerState {
     /// An announcement was refused at `now_ms`. What was put before stays
     /// up until its TTL.
     pub fn refused(&mut self, code: &str, message: &str, now_ms: i64) {
-        self.last_error = Some(LastError { code: code.to_string(), message: message.to_string(), at_ms: now_ms });
+        self.last_error = Some(LastError { code: code.to_string(), message: message.to_string(), at_ms: now_ms, retryable: false });
     }
 
     /// The announcement was taken down.

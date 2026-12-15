@@ -137,6 +137,12 @@ pub(super) fn end_screen(ctx: &Ctx) -> Vec<String> {
     const MAX: usize = 15;
     let signed_in = agent::new_client(ctx).is_ok_and(|c| c.authenticated());
     let mut top = Vec::new();
+    // D15: the person's other machines don't see this one, said first.
+    #[cfg(all(feature = "harness", unix))]
+    if signed_in && let Some(why) = super::health::not_visible(ctx, jiff::Timestamp::now().as_millisecond()) {
+        top.extend(super::health::not_visible_lead(&gruntas_client::board::sanitise(&why, 200)));
+        top.push(String::new());
+    }
     let machine = super::health::Machine::here(ctx, signed_in);
     top.push(match (&machine, signed_in) {
         (super::health::Machine::Registered { name, .. }, _) => format!("Signed in · this machine is {}", clip(name, 40)),

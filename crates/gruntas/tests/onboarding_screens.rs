@@ -137,7 +137,6 @@ fn r_onb2_7_no_name_output_says_a_raw_hostname_chain_name_or_sudo() {
 /// R-ONB2-8, D16: nothing offers `gruntas server stop` as a fix: the
 /// stale-daemon fix, and every other, is a restart.
 #[test]
-#[ignore = "A07 R-ONB2-8: no output offers gruntas server stop as a fix"]
 fn r_onb2_8_no_output_offers_server_stop_as_a_fix() {
     let offers = |l: &str| l.contains("Some(\"gruntas server stop\")") || l.contains("— gruntas server stop") || l.contains("fix: gruntas server stop");
     let found: Vec<String> = said_in_source().into_iter().filter(|(_, _, l)| offers(l)).map(|(f, n, l)| format!("{f}:{n}: {}", l.trim())).collect();

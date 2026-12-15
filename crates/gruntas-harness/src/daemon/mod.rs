@@ -499,7 +499,7 @@ pub fn stay(env: &dyn Fn(&str) -> String, version: &str, spawn: &Spawn<'_>) -> R
 /// `mine`: one of an older release reads no `Stay`, and drops it
 /// unanswered — the usual state right after an upgrade.
 pub fn stay_refused(daemon: &str, mine: &str) -> Option<EngineError> {
-    older(daemon, mine).then(|| EngineError::new("stale_daemon", format!("the host daemon runs gruntas {daemon}, older than this {mine}, and cannot be told to stay — `gruntas server stop`, then `gruntas server start`")))
+    older(daemon, mine).then(|| EngineError::new("stale_daemon", format!("the host daemon runs gruntas {daemon}, older than this {mine}, and cannot be told to stay — restart it on this one: gruntas doctor --fix")))
 }
 
 /// `gruntas host attach`: every frame of `session` as stream-json — what its
@@ -726,12 +726,13 @@ mod tests {
     }
 
     /// R-SRV-7: `server start` never sends `Stay` to a daemon of an older
-    /// release, which would drop it unanswered; it says to restart it.
+    /// release, which would drop it unanswered; it says to restart it,
+    /// never to stop it (D16).
     #[test]
     fn r_srv_7_start_refuses_a_daemon_of_an_older_release() {
         let e = stay_refused("2026.12.1", "2026.12.2").expect("refused");
         assert_eq!(e.code, "stale_daemon");
-        assert!(e.message.contains("`gruntas server stop`, then `gruntas server start`"), "{}", e.message);
+        assert!(e.message.ends_with("restart it on this one: gruntas doctor --fix") && !e.message.contains("server stop"), "{}", e.message);
         assert!(stay_refused("2026.12.2", "2026.12.2").is_none());
         assert!(stay_refused("2026.12.3", "2026.12.2").is_none(), "a newer daemon knows the frame");
     }

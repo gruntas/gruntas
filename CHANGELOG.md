@@ -37,6 +37,37 @@ breaking changes may affect it without notice.
   it answers, its version, whether it is announced and when it last was, its
   last refusal, and whether you stopped or declined it.
 
+### Changed
+
+- **Bare `gruntas`, `gruntas status` and `gruntas server status` start with
+  "Not visible to your other machines yet"** when your other machines can't
+  see this one, then why, then the one fix, `gruntas doctor --fix`.
+  `gruntas status --json` carries the reason as `notVisible`.
+- **`gruntas doctor` fails when your other machines can't see this
+  machine**, so it exits non-zero instead of passing an installed server
+  that nobody can reach.
+- **An upgrade must reach your other machines to stay.** Auto-upgrade's
+  trial of a new version now also needs the new server to announce itself
+  within its first 5 minutes, on a machine that announced before. One that
+  runs but stays silent is rolled back, and the last version starts again
+  and announces. A silence the new version didn't cause, such as automatic
+  sync turned off or the network down, doesn't fail it.
+- **The server's service restarts it after any exit you didn't ask for**,
+  a clean one included (systemd's `Restart=always`, launchd's `KeepAlive`).
+  `gruntas server stop` now also tells the service manager, so your stop
+  stays stopped. A service installed by an earlier release keeps its old
+  setting until `gruntas server install` runs again.
+- An older server left running after an upgrade is now fixed with a
+  restart, `gruntas doctor --fix`, rather than `gruntas server stop`.
+
+### Fixed
+
+- **A machine set up after its server started now announces itself without
+  a restart.** Setup starts the server before you sign in, and until now its
+  announcer gave up for good when it found no keys, so a new machine stayed
+  invisible to your others until the server restarted. The server now looks
+  again every 10 seconds, and announces within 30 seconds of having keys.
+
 ## [2026.12.27] - 2026-12-15
 
 **Every machine helps with every repository, and sleeping machines count.**
