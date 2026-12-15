@@ -116,6 +116,7 @@ cleanup() {
   set +e
   [ -n "${HARNESS_PID:-}" ] && sudo kill "$HARNESS_PID" 2>/dev/null
   [ -n "${REGISTRY_PID:-}" ] && kill "$REGISTRY_PID" 2>/dev/null
+  [ -f "$WORK/etc-environment" ] && sudo cp "$WORK/etc-environment" /etc/environment
   sudo iptables -D OUTPUT -p tcp --dport "$PORT" -m cgroup --path "${CUT_PATH:-none}" -j REJECT --reject-with tcp-reset 2>/dev/null
   if [ "${CI:-}" != true ]; then
     for u in "$B_USER" "$A_USER"; do
@@ -129,6 +130,12 @@ cleanup() {
 trap cleanup EXIT
 
 say "setting up the machine"
+# A stock /etc/environment, as a person's Ubuntu has: a hosted runner's
+# names the runner's own runtime and config directories (XDG_RUNTIME_DIR,
+# XDG_CONFIG_HOME), which pam_env would hand every user's login and user
+# manager. Put back at the end.
+sudo cp /etc/environment "$WORK/etc-environment"
+echo 'PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin"' | sudo tee /etc/environment >/dev/null
 grep -q "$B_HOST" /etc/hosts || echo "127.0.1.1 $B_HOST" | sudo tee -a /etc/hosts >/dev/null
 sudo hostnamectl set-hostname "$B_HOST"
 sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || true
