@@ -247,6 +247,12 @@ pub(crate) fn read_board(ctx: &Ctx, only: Option<&[String]>, deadline: Option<st
         Err(e) => gruntas_harness::board::Local { machine_name: this_name.clone(), sessions: Vec::new(), attention: vec![printable(&e)] },
     };
     attention.extend(local.attention);
+    // D15: signed in, and the person's other machines don't see this one.
+    if k.is_some()
+        && let Some(line) = super::health::not_visible(ctx, now.as_millisecond())
+    {
+        attention.insert(0, line);
+    }
     let registered: Vec<String> = local.sessions.iter().map(|s| s.id.clone()).chain(machines.iter().flat_map(|m| m.board.sessions.iter().cloned())).collect();
     let discovered = discovery(ctx, &this_name).discover(&registered, now);
     // A machine whose presence lapsed is "last known", and nothing of it

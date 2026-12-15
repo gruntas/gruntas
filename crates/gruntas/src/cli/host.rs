@@ -166,6 +166,20 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
     // Its continuation on the other harness, as the launcher starts one.
     let cross_flags = ctx.f.clone();
     let cross: gruntas_harness::daemon::roll::Cross = Arc::new(move |step: &gruntas_harness::ladder::Step, from: &str, cwd: Option<&std::path::Path>| own_ctx(&cross_flags, |ctx| super::launcher::continue_in(ctx, step, from, cwd)).map_err(|e| gruntas_harness::sync::announce::words(&e)));
+    // `server.json` (`daemon::state`): answering from now, loaded when the
+    // service manager started it; answering no longer once it ends by
+    // itself. A crash leaves it answering, which is how a crash is told.
+    let state_home = gruntas_api::home::dir(ctx.io.env).ok();
+    let service = mode(ctx.io.env, idle) == "service";
+    if let Some(home) = &state_home {
+        daemon::state::note(home, |s| {
+            // Another daemon of this home that answers keeps its record:
+            // this one is about to find its socket taken.
+            if !s.held_by_another(std::process::id(), daemon::registry::alive) {
+                s.started(std::process::id(), &super::running_version(), service, jiff::Timestamp::now().as_millisecond());
+            }
+        });
+    }
     let served = server::run_to_end(server::Options { socket, idle, gruntas_version: super::running_version(), websocket, turns: Some(turns_tx), bridged: Some(bridged), introductions: Some(introductions), usage: Some(usage), accounts: Some(accounts), cross: Some(cross), mode: Some(mode(ctx.io.env, idle).into()), announced: Some(announced), upgrade, ..Default::default() }, factory).map_err(|e| fail("host_failed", e));
     // However the daemon ended — idle, `gruntas host stop`, a signal — each
     // bridge ends its stream and gives its lease back before the process
@@ -180,6 +194,13 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
         libc::signal(libc::SIGINT, libc::SIG_DFL);
     }
     auto.stop(gruntas_harness::host::SHUTDOWN_GRACE);
+    if let Some(home) = &state_home {
+        daemon::state::note(home, |s| {
+            if s.pid == Some(std::process::id()) {
+                s.ended();
+            }
+        });
+    }
     let ended = served?;
     // Auto-upgrade's restart step, once nothing is left of the daemon, its
     // bridges' leases given back: the swap, and the daemon back on the new

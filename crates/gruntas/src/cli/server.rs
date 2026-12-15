@@ -8,6 +8,11 @@
 //! away, recording that the person declined the server (R-SRV-5); the
 //! service file and the commands are `service::install`'s.
 //!
+//! The daemon's own record of itself, `server.json` (`daemon::state`), is
+//! one of the inputs: why its announcements fail, whether the service
+//! manager has it loaded, and the person's own off, which `stop`, `start`,
+//! `install` and `uninstall` write.
+//!
 //! The record is a pure function of what was read (`Inputs`), so each state
 //! and each blocker is tested from its inputs; reading is `Inputs::here`,
 //! which never starts a daemon.
@@ -17,6 +22,7 @@ use super::power::Power;
 use super::Ctx;
 use crate::output::Format;
 use gruntas_api::{fail, Error};
+use gruntas_harness::daemon::state::{self as server_state, Off, ServerState, Unseen};
 use gruntas_harness::daemon::{self, service};
 use gruntas_harness::protocol::HostStatus;
 use serde_json::{json, Value};
@@ -60,6 +66,10 @@ pub(super) struct Inputs {
     /// This machine's auto-upgrade as its daemon announces it, and the
     /// line that says it (R-AUP-17); none where it could not be read.
     pub auto_upgrade: Option<(gruntas_client::presence::AutoUpgrade, String)>,
+    /// `server.json`, the daemon's record of itself; none when absent.
+    pub state: Option<ServerState>,
+    /// Now, in milliseconds since the Unix epoch: what `state` is read at.
+    pub now_ms: i64,
 }
 
 /// One thing keeping this machine from serving.
@@ -71,17 +81,22 @@ pub(super) struct Blocker {
     pub message: String,
     /// One command that fixes it; none when no command does.
     pub fix: Option<String>,
+    /// `not_announced`'s last refusal, as `server.json` has it (R-ONB2-4).
+    pub last_error: Option<server_state::LastError>,
 }
 
 impl Blocker {
     fn new(code: &'static str, blocks: &'static str, message: impl Into<String>, fix: Option<&str>) -> Blocker {
-        Blocker { code, blocks, message: message.into(), fix: fix.map(str::to_string) }
+        Blocker { code, blocks, message: message.into(), fix: fix.map(str::to_string), last_error: None }
     }
 
     fn json(&self) -> Value {
         let mut v = json!({ "code": self.code, "blocks": self.blocks, "message": self.message });
         if let Some(fix) = &self.fix {
             v["fix"] = json!(fix);
+        }
+        if let Some(e) = &self.last_error {
+            v["lastError"] = json!(e);
         }
         v
     }
@@ -121,6 +136,47 @@ impl Inputs {
         self.installed() && self.platform == service::Platform::Systemd && !self.login && self.linger == Some(true)
     }
 
+    /// Whether the service manager has the service loaded: a daemon it
+    /// started says so, else `server.json` as last seen; none not known.
+    pub fn loaded(&self) -> Option<bool> {
+        if self.daemon.as_ref().is_some_and(|d| d.mode.as_deref() == Some("service")) {
+            return Some(true);
+        }
+        self.state.as_ref().and_then(|s| s.loaded)
+    }
+
+    /// When the service starts it by itself: `boot` for a lingering
+    /// systemd unit; `login` for a loaded launchd agent (D15), and for a
+    /// unit installed with `--login`; none otherwise.
+    pub fn starts_at(&self) -> Option<&'static str> {
+        match self.platform {
+            _ if self.starts_at_boot() => Some("boot"),
+            service::Platform::Launchd if self.installed() && self.loaded() == Some(true) => Some("login"),
+            service::Platform::Systemd if self.installed() && self.login => Some("login"),
+            _ => None,
+        }
+    }
+
+    /// D15, R-ONB2-4: running, with nothing else in the way of being seen
+    /// (`explained`), and not seen past `server_state::GRACE_MS` of its
+    /// start, or refused: why, in words, and the refusal when there is one.
+    fn not_announced(&self, explained: bool) -> Option<(String, Option<server_state::LastError>)> {
+        let d = self.daemon.as_ref()?;
+        if explained || self.reachable() {
+            return None;
+        }
+        // This daemon's own refusal; a record another daemon left says nothing of it.
+        let state = self.state.as_ref().filter(|s| s.answering && s.pid == Some(d.pid));
+        if let Some(Unseen::Refused(e)) = state.and_then(|s| s.unseen(self.now_ms)) {
+            return Some((e.message.clone(), Some(e)));
+        }
+        if (d.uptime_ms as i64) < server_state::GRACE_MS {
+            return None;
+        }
+        let unseen = if d.last_announced_ms.is_some() { Unseen::Lapsed } else { Unseen::NotYet };
+        Some((unseen.words(), None))
+    }
+
     /// Installed to start at boot, but linger is off: it starts at login
     /// and stops at logout (R-SRV-4).
     fn linger_off(&self) -> bool {
@@ -156,7 +212,12 @@ impl Inputs {
             out.push(Blocker::new("not_signed_in", "reachable", "Not signed in to gruntas", Some("gruntas login")));
         } else {
             match &self.machine {
-                Machine::Registered { .. } => {}
+                Machine::Registered { .. } => {
+                    let explained = out.iter().any(|b| b.blocks == "reachable");
+                    if let Some((why, last_error)) = self.not_announced(explained) {
+                        out.push(Blocker { last_error, ..Blocker::new("not_announced", "reachable", format!("{}: {why}", super::health::NOT_VISIBLE), Some("gruntas doctor --fix")) });
+                    }
+                }
                 Machine::NotApplicable(why) => out.push(Blocker::new("not_registered", "reachable", *why, None)),
                 Machine::Unreadable => out.push(Blocker::new("not_registered", "reachable", "This machine's keys could not be read", Some("gruntas login"))),
                 Machine::NotRegistered => out.push(Blocker::new("not_registered", "reachable", "This machine is not registered for sync", Some("gruntas login"))),
@@ -220,6 +281,9 @@ impl Inputs {
             "installed": self.installed(),
             "running": self.running(),
             "startsAtBoot": self.starts_at_boot(),
+            "startsAt": self.starts_at(),
+            "loaded": self.loaded(),
+            "off": self.state.as_ref().and_then(|s| s.off),
             "reachable": self.reachable(),
             "accepting": self.accepting(),
             "acceptSetting": self.accept_setting,
@@ -263,7 +327,7 @@ impl Inputs {
     pub fn lines(&self) -> Vec<String> {
         let blockers = self.blockers();
         let name = &self.name;
-        let starts = if self.platform == service::Platform::Launchd { "starts at login" } else { "starts at boot" };
+        let starts = if self.platform == service::Platform::Launchd || self.login { "starts at login" } else { "starts at boot" };
         let mut out = Vec::new();
         match self.state(&blockers) {
             "serving" => out.push(format!("✓ Server on — '{name}' {starts}, reachable, taking work from your other machines")),
@@ -382,7 +446,8 @@ impl Inputs {
             let line = gruntas_harness::sync::upgrades::line(&u, s.opts.seams.clock.now(), &s.opts.seams.clock.zone());
             (u, line)
         });
-        Ok(Inputs { platform, service_file, login, linger, user, daemon, version: super::running_version(), accept_setting, config_unreadable, signed_in, machine, accounts_ready, name, idle_minutes, power, auto_upgrade })
+        let state = gruntas_api::home::dir(ctx.io.env).ok().and_then(|h| server_state::read(&h));
+        Ok(Inputs { platform, service_file, login, linger, user, daemon, version: super::running_version(), accept_setting, config_unreadable, signed_in, machine, accounts_ready, name, idle_minutes, power, auto_upgrade, state, now_ms: jiff::Timestamp::now().as_millisecond() })
     }
 }
 
@@ -451,6 +516,7 @@ pub(super) fn install(ctx: &mut Ctx) -> Result<(), Error> {
     let login = ctx.f.login;
     let (_, handed) = super::host::apply_service(ctx, true, login, true)?;
     decline(false)?;
+    note_off(ctx, None);
     super::cluster::note_workspace(ctx);
     if ctx.format == Format::Human {
         match handed {
@@ -474,6 +540,10 @@ pub(super) fn install(ctx: &mut Ctx) -> Result<(), Error> {
 pub(super) fn uninstall(ctx: &mut Ctx) -> Result<(), Error> {
     let (file, _) = super::host::apply_service(ctx, false, false, true)?;
     decline(true)?;
+    note(ctx, |s| {
+        s.off = Some(Off::Declined);
+        s.loaded = Some(false);
+    });
     let summary = format!("the server is stopped and {} removed; it runs again while gruntas runs here, and `gruntas server install` sets it to start on its own", file.display());
     if ctx.format != Format::Human {
         return super::sessions::emit_data(ctx, json!({ "installed": false, "service": file, "declined": true }), summary);
@@ -519,6 +589,20 @@ fn declined_set(raw: &mut serde_json::Map<String, Value>, declined: bool) -> boo
     true
 }
 
+/// `server.json` changed by the CLI (`daemon::state`): unwritten is said
+/// in the daemon's way, never a failure of the command.
+fn note(ctx: &Ctx, f: impl FnOnce(&mut ServerState)) {
+    if let Ok(home) = gruntas_api::home::dir(ctx.io.env) {
+        server_state::note(&home, f);
+    }
+}
+
+/// The person's own off set, or cleared (D3): what restart-on-use never
+/// overrides.
+fn note_off(ctx: &Ctx, off: Option<Off>) {
+    note(ctx, |s| s.off = off);
+}
+
 fn engine(e: gruntas_harness::engine::EngineError) -> Error {
     super::prompt::engine_error(&e.code, &e.message, e.status)
 }
@@ -561,6 +645,12 @@ pub(super) fn start(ctx: &mut Ctx) -> Result<(), Error> {
             format!("{how} (pid {}) with no idle exit: it runs until `gruntas server stop` or a restart", d.pid)
         }
     };
+    // Started by the person: their earlier stop no longer holds.
+    note(ctx, |s| {
+        if s.off == Some(Off::Stopped) {
+            s.off = None;
+        }
+    });
     if ctx.format == Format::Human {
         let _ = writeln!(ctx.io.stdout, "{said}");
     }
@@ -606,6 +696,16 @@ pub(super) fn stop(ctx: &mut Ctx) -> Result<(), Error> {
         // A turn or a client that came since: the daemon refused it, and its
         // own message suggests `--force`, which `--if-idle` is not.
         Err(e) if ctx.f.if_idle && refused(&e) => Err(in_use_now(ctx, e, NOT_STOPPED)?),
+        // Stopped by the person: nothing starts it again but them (D3). A
+        // decline already says more.
+        Ok(()) => {
+            note(ctx, |s| {
+                if s.off.is_none() {
+                    s.off = Some(Off::Stopped);
+                }
+            });
+            Ok(())
+        }
         r => r,
     }
 }
@@ -810,6 +910,8 @@ mod tests {
             idle_minutes: 10,
             power: Power::Ac,
             auto_upgrade: None,
+            state: None,
+            now_ms: 1_000_000_000,
         }
     }
 
@@ -912,10 +1014,10 @@ mod tests {
     fn r_srv_1_an_announcement_past_its_ttl_is_not_reachable() {
         let lapsed = Inputs { daemon: Some(daemon("2026.12.2", Some(FRESH_MS))), ..serving() };
         assert_eq!((lapsed.reachable(), lapsed.state(&lapsed.blockers())), (false, "limited"));
-        let never = Inputs { daemon: Some(daemon("2026.12.2", None)), ..serving() };
+        let never = Inputs { daemon: Some(HostStatus { uptime_ms: 5_000, ..daemon("2026.12.2", None) }), ..serving() };
         assert_eq!((never.reachable(), never.accepting()), (false, false));
         // Said once: the line after says it, so the daemon's line doesn't.
-        assert_eq!(never.lines()[1], "  up 3d02h, gruntas 2026.12.2", "{:?}", never.lines());
+        assert_eq!(never.lines()[1], "  up 5s, gruntas 2026.12.2", "{:?}", never.lines());
     }
 
     /// A config.json that cannot be read: not accepting, as the daemon
@@ -929,22 +1031,79 @@ mod tests {
         assert_eq!((broken.accepting(), broken.state(&broken.blockers())), (false, "limited"));
     }
 
-    /// Running, signed in and registered, but not announced yet or no
-    /// longer: limited with no blocker (the stable codes have none for it),
-    /// and the human output says why in one line.
+    /// Running, signed in and registered, but not announced yet, within
+    /// the grace after its start: limited with no blocker, and the human
+    /// output says why in one line.
     #[test]
-    fn r_srv_1_a_daemon_not_announced_says_so_with_no_blocker() {
-        let never = Inputs { daemon: Some(daemon("2026.12.2", None)), ..serving() };
+    fn r_srv_1_a_daemon_not_announced_yet_says_so_with_no_blocker() {
+        let young = |announced| HostStatus { uptime_ms: 5_000, ..daemon("2026.12.2", announced) };
+        let never = Inputs { daemon: Some(young(None)), ..serving() };
         assert_eq!((never.state(&never.blockers()), codes(&never)), ("limited", vec![]));
         assert_eq!(never.record("")["blockers"], json!([]));
         assert_eq!(never.lines()[2], "  It has not announced itself to your other machines yet; it does every 10s");
-        let lapsed = Inputs { daemon: Some(daemon("2026.12.2", Some(FRESH_MS + 5_000))), ..serving() };
+        let lapsed = Inputs { daemon: Some(young(Some(FRESH_MS + 5_000))), ..serving() };
         assert_eq!((lapsed.state(&lapsed.blockers()), codes(&lapsed)), ("limited", vec![]));
         assert_eq!(lapsed.lines()[2], "  Its last announcement has lapsed, so your other machines no longer see it; it announces every 10s");
         // A blocker in the way of being reachable says it instead.
         let out = Inputs { signed_in: false, ..never };
         assert!(!out.lines().iter().any(|l| l.contains("it does every")), "{:?}", out.lines());
         assert!(out.lines()[1].ends_with(", not announced yet"), "{:?}", out.lines());
+    }
+
+    /// R-ONB2-4, D15: past the grace, or refused, a running machine its
+    /// other machines don't see has the `not_announced` blocker, with the
+    /// last error `server.json` holds and the one fix.
+    #[test]
+    fn r_onb2_4_not_announced_is_a_blocker_with_its_last_error_and_fix() {
+        let never = Inputs { daemon: Some(daemon("2026.12.2", None)), ..serving() };
+        let b = never.blockers();
+        assert_eq!((codes(&never), never.state(&b)), (vec!["not_announced"], "limited"));
+        assert_eq!(never.record("")["blockers"][0], json!({ "code": "not_announced", "blocks": "reachable", "message": "Not visible to your other machines yet: it has not announced itself since it started", "fix": "gruntas doctor --fix" }));
+        assert!(never.lines().contains(&"  ✗ Not visible to your other machines yet: it has not announced itself since it started — gruntas doctor --fix".to_string()), "{:?}", never.lines());
+        let lapsed = Inputs { daemon: Some(daemon("2026.12.2", Some(FRESH_MS + 5_000))), ..serving() };
+        assert_eq!(lapsed.blockers()[0].message, "Not visible to your other machines yet: its last announcement lapsed");
+        // Refused: at once, within the grace, with the refusal.
+        let mut state = ServerState::default();
+        state.started(42, "2026.12.2", true, serving().now_ms - 5_000);
+        state.refused("unauthorized", "the registry refused this machine's key", serving().now_ms - 1_000);
+        let refused = Inputs { daemon: Some(HostStatus { uptime_ms: 5_000, ..daemon("2026.12.2", None) }), state: Some(state.clone()), ..serving() };
+        let r = refused.record("");
+        assert_eq!(r["blockers"][0]["message"], "Not visible to your other machines yet: the registry refused this machine's key");
+        assert_eq!(r["blockers"][0]["lastError"], json!({ "code": "unauthorized", "message": "the registry refused this machine's key", "atMs": serving().now_ms - 1_000 }));
+        assert_eq!(r["blockers"][0]["fix"], "gruntas doctor --fix");
+        // Another daemon's record says nothing of this one's.
+        let other = Inputs { daemon: Some(HostStatus { pid: 7, uptime_ms: 5_000, ..daemon("2026.12.2", None) }), state: Some(state), ..serving() };
+        assert_eq!(codes(&other), Vec::<&str>::new());
+        // Seen, or held back by what says so already: no such blocker.
+        assert_eq!(codes(&serving()), Vec::<&str>::new());
+        let out = Inputs { signed_in: false, daemon: Some(daemon("2026.12.2", None)), ..serving() };
+        assert_eq!(codes(&out), ["not_signed_in"]);
+        let stale = Inputs { daemon: Some(daemon("2026.11.1", None)), ..serving() };
+        assert_eq!(codes(&stale), ["stale_daemon"]);
+        // Not running: `not_running` says it.
+        assert_eq!(codes(&Inputs { daemon: None, ..serving() }), ["not_running"]);
+    }
+
+    /// D15: a loaded launchd agent starts at login, never at boot; the
+    /// record says so in `startsAt`, with `loaded` and the person's `off`.
+    #[test]
+    fn r_onb2_4_a_loaded_launchd_agent_starts_at_login() {
+        let mac = Inputs { platform: service::Platform::Launchd, linger: None, ..serving() };
+        let r = mac.record("");
+        assert_eq!((r["startsAt"].as_str(), r["loaded"].as_bool(), r["startsAtBoot"].as_bool()), (Some("login"), Some(true), Some(false)));
+        assert!(mac.lines()[0].contains("starts at login"), "{:?}", mac.lines());
+        // Loaded is the service manager's word: a daemon it did not start,
+        // with no record saying it is loaded, starts at nothing known.
+        let on_demand = Inputs { daemon: Some(HostStatus { mode: Some("on_demand".into()), ..daemon("2026.12.2", Some(4_000)) }), ..mac.clone() };
+        assert_eq!(on_demand.record("")["startsAt"], Value::Null);
+        let recorded = Inputs { daemon: None, state: Some(ServerState { loaded: Some(true), off: Some(Off::Stopped), ..Default::default() }), ..mac };
+        let r = recorded.record("");
+        assert_eq!((r["startsAt"].as_str(), r["off"].as_str()), (Some("login"), Some("stopped")));
+        // systemd: at boot when it lingers, at login with `--login`.
+        assert_eq!(serving().record("")["startsAt"], "boot");
+        let login = Inputs { login: true, ..serving() };
+        assert_eq!(login.record("")["startsAt"], "login");
+        assert!(login.lines()[0].contains("starts at login"), "{:?}", login.lines());
     }
 
     #[test]
