@@ -179,7 +179,7 @@ pub(crate) fn top_rows(v: &View, n: usize, colour: bool) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gruntas_client::board::{merge, sort, Scope, Session, THIS_MACHINE};
+    use gruntas_client::board::{sort, Scope, Session};
     use gruntas_client::status::{Provenance, TaskState};
 
     fn now() -> jiff::Timestamp {
