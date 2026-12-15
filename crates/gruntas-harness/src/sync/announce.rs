@@ -940,20 +940,23 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         // read is not asked for again every tick.
         t.fresh_at = Some(Instant::now());
     }
-    let a = match (o.keys)(fresh) {
-        Ok(a) => a,
-        Err(r) => return refused(c, o, t, &r),
-    };
+    // Before the keys, so that `server.json` says what this machine's
+    // accounts are while the registry cannot be reached.
     if fresh || t.instances.is_empty() {
         let (registry, reports) = (o.instances)();
         t.instances = instances(&registry, &reports, (o.catalog)().as_deref());
         if let Some(home) = c.gruntas_home.as_deref() {
             with_usage(&mut t.instances, &crate::usage::Usage::in_home(home).read(), jiff::Timestamp::now().as_millisecond());
         }
+        note_accounts(t);
         t.shareable = registry.instances.values().filter(|i| super::sharing::shareable(i).is_ok()).map(|i| i.name.clone()).collect();
         t.pools = Some(pools_of(&registry));
         t.spend = c.gruntas_home.as_deref().and_then(|home| crate::spend::read(home).ok()).map(|turns| crate::spend::totals(&turns)).unwrap_or_default();
     }
+    let a = match (o.keys)(fresh) {
+        Ok(a) => a,
+        Err(r) => return refused(c, o, t, &r),
+    };
     let Some(me) = a.chain.devices().iter().find(|d| d.id() == a.device) else {
         return refused(c, o, t, &Refusal::new("device_revoked", "this machine was removed from your machines"));
     };
@@ -1414,6 +1417,14 @@ fn note_state(t: &mut Ticks, what: &str, f: impl FnOnce(&mut crate::daemon::stat
         crate::daemon::state::note(home, f);
         t.recorded = Some((what.to_string(), Instant::now()));
     }
+}
+
+/// The accounts just read, recorded in `server.json` for the commands here
+/// (A14): each time, as its readers take them for fresh only so long.
+fn note_accounts(t: &Ticks) {
+    let Some(home) = &t.state else { return };
+    let accounts = t.instances.iter().map(|i| crate::daemon::state::Account { name: i.name.clone(), ready: i.ready, state: i.state.clone() }).collect();
+    crate::daemon::state::note(home, |s| s.accounts_read(accounts, jiff::Timestamp::now().as_millisecond()));
 }
 
 /// The codes that say this device may no longer act for the person: the

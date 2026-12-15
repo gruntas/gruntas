@@ -182,6 +182,7 @@ pub(super) fn connect(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         }
         pa.connect(&req, &mut ui).map_err(engine)?
     };
+    super::status::accounts_changed(ctx);
     #[cfg(unix)]
     if ctx.f.shareable {
         let home = super::chain::home(ctx)?;
@@ -286,6 +287,7 @@ pub(super) fn disconnect(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         let target = pa.disconnect_target(args.first().map(String::as_str), &mut ui).map_err(engine)?;
         pa.disconnect(&target, remove, own, &mut ui).map_err(engine)?
     };
+    super::status::accounts_changed(ctx);
     let instance = &done.instance;
     let config = config_path()?;
     if ctx.format != Format::Human {

@@ -3787,3 +3787,78 @@ fn r_onb2_7_a_rename_takes_ones_own_former_name_and_a_refusal_names_the_holder()
     assert!(!refused.status.success() && text.contains("\"build\" is already an alias of lap."), "{text}");
     assert!(!text.contains("sudo") && !text.contains("chain"), "{text}");
 }
+
+// ---------------------------------------------------------------------------
+// A14: status asks the server.
+// ---------------------------------------------------------------------------
+
+/// A14: a login the server can read and this shell can't (macOS closes the
+/// Keychain to ssh) is ready in `server status`, `doctor` and `providers
+/// list --check`, each with one line on the difference; JSON says who read
+/// the accounts. With no server answering, this shell's reading is said.
+#[test]
+fn a14_a_login_only_the_server_can_read_is_ready() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_r, api) = registry(Default::default());
+    let b = set_up("a14-seen", &api);
+    // Claude Code, whose login is closed to a process with FAKE_KEYCHAIN=shut.
+    let claude = b.root.join("bin/claude");
+    let fake = std::fs::canonicalize(&claude).unwrap();
+    std::fs::remove_file(&claude).unwrap();
+    std::fs::write(&claude, format!("#!/bin/sh\nif [ \"$FAKE_KEYCHAIN\" = shut ] && [ \"$1 $2\" = 'auth status' ]; then\n  echo '{{\"loggedIn\":false,\"authMethod\":\"none\",\"apiProvider\":\"firstParty\"}}'\n  exit 1\nfi\nexec '{}' \"$@\"\n", fake.display())).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let shut = |args: &[&str]| with_daemon(&b, &api, args).env("FAKE_KEYCHAIN", "shut").stdin(std::process::Stdio::null()).output().unwrap();
+    let json = |args: &[&str]| -> serde_json::Value {
+        let out = shut(args);
+        // Refused (`doctor`, with another check failing), it is on stdout too.
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{args:?}: {}", said(&out)));
+        if v.get("data").is_some() { v["data"].clone() } else { v }
+    };
+    let alone = shut(&["providers", "list", "--check", "--json"]);
+    assert_eq!(alone.status.code(), Some(3), "no server, and this shell reads none: {}", said(&alone));
+    assert!(said(&alone).contains("\"accountsSeenBy\": \"shell\"") || said(&alone).contains("\"accountsSeenBy\":\"shell\""), "{}", said(&alone));
+
+    let started = with_daemon(&b, &api, &["server", "start"]).stdin(std::process::Stdio::null()).output().unwrap();
+    assert!(started.status.success(), "{}", said(&started));
+    let until = Instant::now() + Duration::from_secs(30);
+    while !b.server_state().is_some_and(|s| s.answering && !s.accounts.is_empty()) {
+        assert!(Instant::now() < until, "the server wrote no accounts: {:?}", b.server_state());
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let seen = b.server_state().unwrap().accounts;
+    assert!(seen.iter().any(|a| a.name == "claude" && a.ready && a.state == "ready"), "{seen:?}");
+    assert!(seen.iter().any(|a| a.name == "codex" && !a.ready && a.state == "not_signed_in"), "{seen:?}");
+
+    let line = if cfg!(target_os = "macos") { "this shell can't read the Keychain · the server can" } else { "this shell can't read claude's login · the server can" };
+    let status = json(&["server", "status", "--json"]);
+    assert_eq!(status["accountsSeenBy"], "server", "{status}");
+    assert!(!status["blockers"].to_string().contains("no_account_ready"), "{status}");
+    let listed = json(&["providers", "list", "--check", "--json"]);
+    assert_eq!((listed["accountsSeenBy"].as_str(), listed["ready"].as_i64()), (Some("server"), Some(1)), "{listed}");
+    let doctor = json(&["doctor", "--json"]);
+    assert_eq!((doctor["accountsSeenBy"].as_str(), doctor["providers"]["status"].as_str(), doctor["providers"]["instances"]["claude"].as_str()), (Some("server"), Some("pass"), Some("ready")), "{doctor}");
+    for args in [&["server", "status", "--format", "human"][..], &["providers", "list", "--check", "--format", "human"], &["doctor", "--format", "human"]] {
+        let text = String::from_utf8_lossy(&shut(args).stdout).to_string();
+        assert_eq!(text.lines().filter(|l| l.trim() == line).count(), 1, "{args:?}: {text}");
+    }
+    // A shell that reads what the server reads is told nothing more.
+    let open = with_daemon(&b, &api, &["providers", "list", "--check", "--format", "human"]).output().unwrap();
+    assert!(open.status.success() && !said(&open).contains("this shell"), "{}", said(&open));
+    with_daemon(&b, &api, &["server", "stop", "--force"]).output().unwrap();
+}
+
+/// A14: linger off is doctor's `!`, its one fix alone on its line.
+#[test]
+#[cfg(target_os = "linux")]
+fn a14_doctor_flags_linger_off_with_its_fix_on_its_own_line() {
+    let (_r, api) = registry(Default::default());
+    let b = set_up("a14-linger", &api);
+    // The fake service manager runs it, and its `loginctl` says no linger.
+    let out = with_daemon(&b, &api, &["server", "install"]).stdin(std::process::Stdio::null()).output().unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+    let out = with_daemon(&b, &api, &["doctor", "--format", "human"]).stdin(std::process::Stdio::null()).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let at = text.lines().position(|l| l == "! The server stops when you log out, and doesn't start at boot").unwrap_or_else(|| panic!("{text}"));
+    assert!(text.lines().nth(at + 1).is_some_and(|l| l.starts_with("    sudo loginctl enable-linger ")), "{text}");
+    assert_eq!(text.matches("enable-linger").count(), 1, "{text}");
+}

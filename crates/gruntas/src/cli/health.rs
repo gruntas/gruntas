@@ -151,7 +151,7 @@ pub(super) enum Served {
 /// only by its battery; else fails with the first blocker's fix. Skipped
 /// when the person declined the server, when the machine is not registered
 /// for sync (it serves the person's other machines, so it needs to be one
-/// of them), and where there is no service.
+/// of them), and where there is no service. Linger off is `linger`'s to say.
 pub(super) fn server(machine: &Machine, served: &Served) -> Check {
     // Named `always_on` in `doctor --json` until 2026-12-11, as it was
     // before the server, so a script that reads it keeps working; then
@@ -165,6 +165,16 @@ pub(super) fn server(machine: &Machine, served: &Served) -> Check {
     if !matches!(machine, Machine::Registered { .. }) {
         return Check::new(NAME, Status::Skip, "The server takes work from your other machines, which needs this machine registered for sync", None);
     }
+    let unlingering;
+    let served = match served {
+        Served::Record { state, reachable, blockers } if blockers.iter().any(|(code, ..)| *code == "linger_off") => {
+            let rest: Vec<_> = blockers.iter().filter(|(code, ..)| *code != "linger_off").cloned().collect();
+            let state = if rest.is_empty() && *reachable { "serving" } else { *state };
+            unlingering = Served::Record { state, reachable: *reachable, blockers: rest };
+            &unlingering
+        }
+        s => s,
+    };
     match served {
         Served::Record { state: "serving", .. } => Check::new(NAME, Status::Pass, "The server is on and taking work", None),
         // On battery passes only while the other machines see it: one whose
@@ -197,6 +207,14 @@ pub(super) fn server(machine: &Machine, served: &Served) -> Check {
         Served::Unreadable(why, false) => Check::new(NAME, Status::Fail, format!("The server's state could not be read: {why}"), Some("gruntas server status")),
         Served::NoService | Served::Declined => unreachable!("answered above"),
     }
+}
+
+/// `linger` (A14): a warning, with its one fix, when the installed server
+/// stops as the person logs out; no line otherwise.
+pub(super) fn linger(served: &Served) -> Option<Check> {
+    let Served::Record { blockers, .. } = served else { return None };
+    let (_, _, fix) = blockers.iter().find(|(code, ..)| *code == "linger_off")?;
+    Some(Check::new("linger", Status::Warn, "The server stops when you log out, and doesn't start at boot", fix.as_deref()))
 }
 
 /// This directory's repository, against the trusted list.
@@ -283,7 +301,9 @@ pub(super) fn plan(plan: Option<&str>, machine: &Machine) -> Check {
 /// for its own `providers` line (`None` when that could not be read).
 pub(super) fn local(ctx: &Ctx, signed_in: bool, lookup: &Lookup, accounts_ready: Option<bool>) -> (Vec<Check>, Machine) {
     let machine = Machine::here(ctx, signed_in);
-    let checks = vec![account(signed_in, chose_local(ctx), lookup), registered(signed_in, &machine), server(&machine, &served(ctx, &machine, accounts_ready))];
+    let served = served(ctx, &machine, accounts_ready);
+    let mut checks = vec![account(signed_in, chose_local(ctx), lookup), registered(signed_in, &machine), server(&machine, &served)];
+    checks.extend(linger(&served));
     (checks, machine)
 }
 
@@ -576,8 +596,6 @@ mod tests {
         assert_fixed_by_a_visible_command(&off);
         // Installed, it passes as `always_on` did until 2026-12-11, and
         // says what stands in the way and its fix.
-        let linger = server(&here, &record("limited", &[("linger_off", Some("sudo loginctl enable-linger ada")), ("on_battery", None)]));
-        assert_eq!((linger.status, linger.fix.as_deref(), linger.message.as_str()), (Status::Pass, None, "The server is installed, but: linger_off says — sudo loginctl enable-linger ada"));
         let stopped = server(&here, &record("stopped", &[("not_running", Some("gruntas server start")), ("accept_off", Some("gruntas server accept on"))]));
         assert_eq!((stopped.status, stopped.message.as_str()), (Status::Pass, "The server is installed, but: not_running says — gruntas server start"));
         // Not announced yet has no blocker: the record says why.
@@ -592,6 +610,25 @@ mod tests {
         assert_eq!((unread.status, unread.fix.as_deref()), (Status::Fail, Some("gruntas server status")));
         let unread_installed = server(&here, &Served::Unreadable("the socket is not ours".into(), true));
         assert_eq!((unread_installed.status, unread_installed.fix.as_deref()), (Status::Pass, None));
+    }
+
+    /// A14: linger off is a line of its own, a warning with its one fix,
+    /// and hides nothing else that is wrong with the server.
+    #[test]
+    fn a14_linger_off_warns_with_its_fix_beside_the_server_line() {
+        let here = registered_machine("desk", 2, true);
+        let off = ("linger_off", Some("sudo loginctl enable-linger ada"));
+        let served = record("limited", &[off]);
+        let c = linger(&served).expect("a line");
+        assert_eq!((c.status, c.fix.as_deref()), (Status::Warn, Some("sudo loginctl enable-linger ada")));
+        assert_eq!((server(&here, &served).status, server(&here, &served).message.as_str()), (Status::Pass, "The server is on and taking work"));
+        let battery = server(&here, &record("limited", &[off, ("on_battery", None)]));
+        assert!(battery.message.contains("mains power"), "{}", battery.message);
+        let unseen = record("limited", &[off, ("not_announced", Some(REPAIR))]);
+        assert_eq!((server(&here, &unseen).status, linger(&unseen).is_some()), (Status::Fail, true));
+        for none in [record("serving", &[]), Served::Declined, Served::NoService] {
+            assert_eq!(linger(&none), None);
+        }
     }
 
     /// R-SRV-12: skipped when declined, when the machine is not registered

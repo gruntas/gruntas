@@ -11,14 +11,17 @@
 //!   service manager's stop (`stopped_by_manager`); a daemon that finds
 //!   another listening writes
 //!   none of them. `announced`, `lastAnnounceMs` and `lastError` at each
-//!   announcement or refusal (`announce`'s ticks).
+//!   announcement or refusal (`announce`'s ticks), and `accounts` with
+//!   `accountsReadMs` each time it reads the accounts it announces.
 //! - the CLI: `off`, the person's own "stopped" or "declined", which no
 //!   restart-on-use overrides (D3): "declined" as `server.declined` in
 //!   config.json is written (`server::decline`: a No, `server off`,
 //!   `server uninstall`), "stopped" by `gruntas server stop` from A02 on;
 //!   `loaded` as the service manager answers it (A02; until then only a
 //!   service-started daemon's `true` and `uninstall`'s `false`); and
-//!   `restarts`, when restart-on-use last started it, for D3's backoff.
+//!   `restarts`, when restart-on-use last started it, for D3's backoff. It
+//!   clears `accounts` as a person connects or disconnects one
+//!   (`forget_accounts`), until the daemon reads them again.
 //!
 //! A daemon that dies unasked never writes `answering` false: a reader that
 //! finds `answering` with no such process alive (`crashed`) has found a
@@ -93,6 +96,11 @@ pub struct ServerState {
     pub announced: bool,
     /// When it was last put, in milliseconds since the Unix epoch.
     pub last_announce_ms: Option<i64>,
+    /// The accounts it announces, as the daemon's own process reads them: a
+    /// shell over ssh may be refused the keychain the daemon can open.
+    pub accounts: Vec<Account>,
+    /// When it read them, in milliseconds since the Unix epoch.
+    pub accounts_read_ms: Option<i64>,
     /// Why the last announcement failed; cleared by the next that works.
     pub last_error: Option<LastError>,
     /// The person turned the server off, or declined it: nothing starts it
@@ -109,6 +117,19 @@ pub struct ServerState {
     pub manager_stopped: bool,
     /// When the file was last written.
     pub updated_ms: i64,
+}
+
+/// How long the daemon's read of its accounts holds: three of its reads
+/// (`announce::FRESH_EVERY`), so one that stopped reading is not believed.
+pub const ACCOUNTS_FRESH_MS: i64 = 3 * crate::sync::announce::FRESH_EVERY.as_millis() as i64;
+
+/// One account as the daemon sees it: `state` is `readiness`'s.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Account {
+    pub name: String,
+    pub ready: bool,
+    pub state: String,
 }
 
 /// A refused announcement: the registry's or the keys' code, and its words.
@@ -183,6 +204,29 @@ impl ServerState {
         if self.last_error.as_ref().is_some_and(|e| e.at_ms < now_ms) {
             self.last_error = None;
         }
+        if self.accounts_read_ms.is_none_or(|at| at < now_ms) {
+            self.forget_accounts();
+        }
+    }
+
+    /// The daemon read its accounts at `now_ms`.
+    pub fn accounts_read(&mut self, accounts: Vec<Account>, now_ms: i64) {
+        self.accounts = accounts;
+        self.accounts_read_ms = Some(now_ms);
+    }
+
+    /// What the daemon last read no longer holds.
+    pub fn forget_accounts(&mut self) {
+        self.accounts.clear();
+        self.accounts_read_ms = None;
+    }
+
+    /// The accounts as the daemon `pid` sees them at `now_ms`: none when
+    /// another daemon read them, when it read none, and once what it read
+    /// is older than `ACCOUNTS_FRESH_MS`.
+    pub fn accounts_seen(&self, pid: u32, now_ms: i64) -> Option<&[Account]> {
+        let fresh = self.accounts_read_ms.is_some_and(|at| now_ms - at < ACCOUNTS_FRESH_MS);
+        (self.pid == Some(pid) && fresh && !self.accounts.is_empty()).then_some(&self.accounts[..])
     }
 
     /// The daemon ended by itself: asked to, or idle.
@@ -301,6 +345,7 @@ mod tests {
         let mut s = ServerState::default();
         s.started(4242, "2026.12.27", true, 1_000);
         s.refused("unauthorized", "the registry refused this key", 2_000);
+        s.accounts_read(vec![Account { name: "claude".into(), ready: true, state: "ready".into() }], 2_500);
         s.off = Some(Off::Declined);
         s.restarts = vec![3_000];
         s.manager_stopped = true;
@@ -317,6 +362,8 @@ mod tests {
                 "loaded": true,
                 "announced": false,
                 "lastAnnounceMs": null,
+                "accounts": [{ "name": "claude", "ready": true, "state": "ready" }],
+                "accountsReadMs": 2_500,
                 "lastError": { "code": "unauthorized", "message": "the registry refused this key", "atMs": 2_000 },
                 "off": "declined",
                 "restarts": [3_000],
@@ -378,6 +425,27 @@ mod tests {
         s.started(8, "v", true, 10);
         assert!(!s.down(|pid| pid == 8));
         assert!(!s.manager_stopped);
+    }
+
+    /// A14: the accounts are the answering daemon's own, and fresh.
+    #[test]
+    fn a14_the_accounts_are_this_daemons_and_fresh() {
+        let claude = || vec![Account { name: "claude".into(), ready: true, state: "ready".into() }];
+        let mut s = ServerState::default();
+        s.started(7, "v", true, 1_000);
+        assert_eq!(s.accounts_seen(7, 1_000), None, "none read yet");
+        s.accounts_read(claude(), 2_000);
+        assert_eq!(s.accounts_seen(7, 2_000), Some(&claude()[..]));
+        assert_eq!(s.accounts_seen(8, 2_000), None, "another daemon's");
+        assert_eq!(s.accounts_seen(7, 2_000 + ACCOUNTS_FRESH_MS), None, "it stopped reading");
+        // Read before the socket was bound, kept; an older daemon's, dropped.
+        s.started(7, "v", true, 1_500);
+        assert!(s.accounts_seen(7, 2_000).is_some());
+        s.started(9, "v", true, 3_000);
+        assert_eq!((s.accounts.len(), s.accounts_read_ms), (0, None));
+        s.accounts_read(claude(), 4_000);
+        s.forget_accounts();
+        assert_eq!(s.accounts_seen(9, 4_000), None);
     }
 
     /// D15: unseen past the grace, or at once when refused; seen while the

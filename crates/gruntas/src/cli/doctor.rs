@@ -39,14 +39,25 @@ pub(crate) fn doctor(ctx: &mut Ctx) -> Result<(), gruntas_api::Error> {
     // The accounts are read once: each vendor CLI is asked here, and the
     // providers, rollover and server lines all read the answer.
     #[cfg(feature = "harness")]
-    let reports = super::status::reports(ctx);
+    let (reports, seen_by, note) = match super::status::reports(ctx) {
+        Ok((cfg, registry, own)) => {
+            let s = super::status::seen(ctx, &registry, own);
+            (Ok((cfg, registry, s.reports)), s.by, s.note)
+        }
+        Err(e) => (Err(e), "shell", None),
+    };
     #[cfg(feature = "harness")]
     let accounts_ready = reports.as_ref().ok().map(|(_, _, r)| r.iter().any(|r| r.readiness.is_ready()));
     #[cfg(not(feature = "harness"))]
     let accounts_ready = None;
     #[cfg(feature = "harness")]
     {
-        report.insert("providers".into(), providers_check(&reports));
+        let mut providers = providers_check(&reports);
+        if let Some(n) = note {
+            providers["note"] = json!(n);
+        }
+        report.insert("providers".into(), providers);
+        report.insert("accountsSeenBy".into(), json!(seen_by));
         report.insert("rollover".into(), rollover_check(&reports));
     }
     #[cfg(not(feature = "harness"))]
@@ -208,6 +219,10 @@ fn human(report: &Map<String, Value>, colour: bool) -> String {
                 if !text("fix").is_empty() {
                     lines.push(paint(colour, DIM, &format!("  {:<13} {fix}", "")));
                 }
+                // This shell reads the accounts otherwise than the server.
+                if !text("note").is_empty() {
+                    lines.push(paint(colour, DIM, &format!("  {:<13} {}", "", text("note"))));
+                }
                 // The settings to add, as they are written.
                 if let Some(block) = check.get("block").filter(|_| text("status") != "pass") {
                     let block = serde_json::to_string_pretty(block).expect("a block serializes");
@@ -228,6 +243,8 @@ fn human(report: &Map<String, Value>, colour: bool) -> String {
                     }
                 }
             }
+            // Its fix alone on its line, to copy.
+            None if name == "linger" => lines.extend([format!("{mark} {}", text("message")), format!("    {}", text("fix"))]),
             None if text("fix").is_empty() => lines.push(format!("{mark} {}", text("message"))),
             None => lines.push(format!("{mark} {} — {}", text("message"), text("fix"))),
         }

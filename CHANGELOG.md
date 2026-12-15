@@ -123,6 +123,17 @@ breaking changes may affect it without notice.
 
 ### Fixed
 
+- **Over ssh, gruntas no longer says a signed-in account isn't.** macOS
+  closes the Keychain to an ssh session, so `gruntas server status`,
+  `gruntas doctor` and `gruntas providers list --check` called a Claude
+  account "not signed in" while your other machines saw it ready. While the
+  server runs and announces this machine, all three now say what the server
+  sees, and add one line when this shell can't: "this shell can't read the
+  Keychain · the server can". Their JSON gains `accountsSeenBy`: `server`,
+  or `shell` when the answer is this shell's own.
+- **`gruntas doctor` warns when the server stops at logout.** On Linux with
+  linger off, doctor passed the server; it now shows `!` with the one
+  command that fixes it. It is a check of its own, `linger`, in the JSON.
 - **On a Mac, an agent in a sandbox can add a machine.** gruntas found the
   agent's session by running `ps`, which macOS's sandbox refuses to run, so
   an agent you were working with read as unattended and `gruntas machines
