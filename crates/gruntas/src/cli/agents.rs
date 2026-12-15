@@ -406,14 +406,15 @@ fn watch(ctx: &mut Ctx, asked: Option<&String>, here: Option<&String>) -> Result
     let read = || -> super::watch::Read {
         let mut b = match first.take() {
             Some(b) => b,
-            None => read_board(ctx, None, deadline).map_err(|e| format!("! The board can't be read now: {}", e.fix()))?,
+            None => read_board(ctx, None, deadline).map_err(|e| format!("The board can't be read now: {}", e.fix()))?,
         };
         b.view.scope.project.clone_from(&shown);
         b.only(only.as_deref());
         Ok(screen(&b, shown.as_deref(), detail, colour))
     };
     let mut out = std::io::stdout();
-    super::watch::run(&mut out, read, colour, frames).map_err(|e| fail("terminal_failed", format!("the board stopped: {e}")))
+    let rows = || crossterm::terminal::size().map_or(24, |(_, r)| usize::from(r));
+    super::watch::run(&mut out, read, rows, colour, frames).map_err(|e| fail("terminal_failed", format!("the board stopped: {e}")))
 }
 
 /// `gruntas status`'s screen (CLI language D9): line 1 the count of
@@ -444,8 +445,8 @@ pub(crate) fn screen_lines(view: &gruntas_client::board::View, machines: usize, 
     if project.is_some() {
         lines.push(crate::output::paint(colour, crate::output::DIM, "gruntas status --all for every project"));
     }
-    let warn = |s: &str| format!("{} {}", Glyph::Warn.paint(colour), sanitise(s, 200));
-    lines.extend(attention.iter().map(|a| warn(a)));
+    let warn = |s: &str| crate::output::ui::wrap(&sanitise(s, 400), 72, &format!("{} ", Glyph::Warn.paint(colour)), "  ");
+    lines.extend(attention.iter().flat_map(|a| warn(a)));
     lines.push(String::new());
     if view.is_empty() {
         lines.push(match (project, signed_in) {

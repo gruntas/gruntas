@@ -54,38 +54,64 @@ fn glyph(g: Group) -> Option<crate::output::ui::Glyph> {
 }
 
 /// What a row says after its age and project: the question for one that
-/// needs the person, the title and what came of it for the rest.
-fn said_of(r: &Row) -> String {
-    // A discovered row says how to steer it, never cut (W1 D5).
-    if r.discovered {
-        return sanitise(&r.reason, usize::MAX);
-    }
+/// needs the person, the title and what came of it for the rest; with
+/// `detail`, the title always.
+fn said_of(r: &Row, detail: bool) -> String {
     let title = format!("\"{}\"", sanitise(&r.title, 40));
     match (r.reason.trim(), r.title.trim()) {
         ("", "") => String::new(),
         ("", _) => title,
         (reason, "") => sanitise(reason, 60),
-        (reason, _) if matches!(r.group, Group::NeedsYou | Group::Failed) => sanitise(reason, 60),
-        (reason, _) => format!("{title} · {}", sanitise(reason, 30)),
+        (reason, _) if matches!(r.group, Group::NeedsYou | Group::Failed) && !detail => sanitise(reason, 60),
+        // What needs the person first, then what it is about.
+        (reason, _) if matches!(r.group, Group::NeedsYou | Group::Failed) => format!("{} · {title}", sanitise(reason, 40)),
+        (reason, _) => format!("{title} · {}", sanitise(reason, 40)),
     }
 }
 
+/// How a machine is named in a row: its name, and when its presence
+/// lapsed, how long ago it was last heard from (W1 D7).
+fn machine_of(r: &Row) -> String {
+    let name = sanitise(&r.machine_name, 24);
+    match (r.lapsed, r.last_known_seconds) {
+        (false, _) => name,
+        (true, Some(s)) => format!("{name} (last known {} ago)", age(Some(s))),
+        (true, None) => format!("{name} (last known)"),
+    }
+}
+
+/// The machine column's width for `rows`: the longest name shown, up to 24.
+pub(crate) fn machine_width<'a>(rows: impl IntoIterator<Item = &'a Row>) -> usize {
+    rows.into_iter().map(|r| width(&machine_of(r))).max().unwrap_or(0).min(24)
+}
+
 /// One row in the language (D1): glyph, age, project, what it says, and
-/// with `machine`, its machine last; at most 72 columns.
-pub(crate) fn status_row(r: &Row, machine: bool, colour: bool) -> String {
+/// with a `machine` column that wide, its machine last; at most 72
+/// columns. A discovered row's label is never cut (W1 D5): it goes on a
+/// line of its own under the row when there is no room.
+pub(crate) fn status_row(r: &Row, machine: usize, detail: bool, colour: bool) -> Vec<String> {
     let mark = glyph(r.group).map_or_else(|| " ".to_string(), |g| g.paint(colour));
     let head = format!("  {mark} {}  {}  ", column(&age(r.age_seconds), AGE), column(&project_short(r.project.as_deref()), 10));
     let room = 72usize.saturating_sub(width(&strip(&head)));
-    let line = if r.discovered {
-        format!("{head}{}", said_of(r))
-    } else if machine {
-        let name = sanitise(&r.machine_name, 10);
-        let text = sanitise(&said_of(r), room.saturating_sub(width(&name) + 2));
-        format!("{head}{}  {name}", column(&text, room.saturating_sub(width(&name) + 2)))
-    } else {
-        format!("{head}{}", sanitise(&said_of(r), room))
+    let said = if r.discovered { format!("\"{}\"", sanitise(&r.title, 40)) } else { said_of(r, detail) };
+    // A lapsed machine says so on the row even with no machine column.
+    let said = match (machine, r.lapsed, r.last_known_seconds) {
+        (0, true, Some(secs)) => format!("last known {} ago · {said}", age(Some(secs))),
+        (0, true, None) => format!("last known · {said}"),
+        _ => said,
     };
-    line.trim_end().to_string()
+    let mut line = if machine > 0 {
+        let text = room.saturating_sub(machine + 2);
+        format!("{head}{}  {}", column(&said, text), machine_of(r))
+    } else {
+        format!("{head}{}", sanitise(&said, room))
+    };
+    line = line.trim_end().to_string();
+    let mut lines = vec![line];
+    if r.discovered {
+        lines.push(format!("{}{}", " ".repeat(width(&strip(&head))), sanitise(&r.reason, usize::MAX)));
+    }
+    lines
 }
 
 /// A line without its paint, for measuring.
@@ -117,11 +143,12 @@ pub(crate) fn status_head(v: &View, machines: usize, colour: bool) -> String {
 pub(crate) fn status_groups(v: &View, detail: bool, colour: bool) -> Vec<String> {
     let mut lines = Vec::new();
     let mut quiet = Vec::new();
+    let machine = if detail { machine_width(v.groups.iter().flat_map(|g| &g.rows)) } else { 0 };
     for g in &v.groups {
         if g.count == 0 {
             continue;
         }
-        let shown_rows = matches!(g.group, Group::NeedsYou | Group::Ready | Group::Failed) || detail && g.group == Group::Running;
+        let shown_rows = matches!(g.group, Group::NeedsYou | Group::Ready | Group::Failed) || detail;
         if !shown_rows {
             quiet.push(format!("{} {}", sentence(g.group), g.count));
             continue;
@@ -131,7 +158,7 @@ pub(crate) fn status_groups(v: &View, detail: bool, colour: bool) -> Vec<String>
         }
         lines.push(paint(colour, BOLD, &format!("{} {}", sentence(g.group), g.count)));
         let cap = if detail { usize::MAX } else { STATUS_ROWS };
-        lines.extend(g.rows.iter().take(cap).map(|r| status_row(r, detail, colour)));
+        lines.extend(g.rows.iter().take(cap).flat_map(|r| status_row(r, machine, detail, colour)));
         let more = g.count.saturating_sub(g.rows.len().min(cap));
         if more > 0 {
             lines.push(crate::output::ui::more_line(colour, more, None));
@@ -148,28 +175,40 @@ pub(crate) fn status_groups(v: &View, detail: bool, colour: bool) -> Vec<String>
 
 /// Bare `gruntas`'s line of counts (D8): `? 6 need you · 14 ready · 7
 /// running`, or `✓ Nothing needs you · 7 running · 3 machines`.
-pub(crate) fn needs_line(v: &View, machines: usize, colour: bool) -> String {
+pub(crate) fn needs_line(v: &View, machines: usize, complete: bool, colour: bool) -> Option<String> {
     use crate::output::ui::{facts, Glyph};
     let count = |g: Group| v.groups.iter().find(|x| x.group == g).map_or(0, |x| x.count);
     let (needs, ready, failed, running) = (count(Group::NeedsYou), count(Group::Ready), count(Group::Failed), count(Group::Running));
     if needs + failed == 0 {
-        let mut parts = vec!["Nothing needs you".to_string(), format!("{running} running")];
-        parts.push(crate::output::ui::count(machines.max(1), crate::output::ui::Kind::Machine));
-        return format!("  {} {}", Glyph::Ok.paint(colour), facts(colour, &parts));
+        // Nothing known to need the person is no "nothing needs you" when
+        // a machine could not be read: the line under it says why.
+        if !complete {
+            return None;
+        }
+        let parts = vec!["Nothing needs you".to_string(), format!("{running} running"), crate::output::ui::count(machines.max(1), crate::output::ui::Kind::Machine)];
+        return Some(format!("  {} {}", Glyph::Ok.paint(colour), facts(colour, &parts)));
     }
-    let mut parts = vec![format!("{} need{} you", needs + failed, if needs + failed == 1 { "s" } else { "" })];
+    let mut parts = Vec::new();
+    if needs > 0 {
+        parts.push(format!("{needs} need{} you", if needs == 1 { "s" } else { "" }));
+    }
+    if failed > 0 {
+        parts.push(format!("{failed} failed"));
+    }
     if ready > 0 {
         parts.push(format!("{ready} ready"));
     }
     parts.push(format!("{running} running"));
-    format!("  {} {}", Glyph::Ask.paint(colour), facts(colour, &parts))
+    let glyph = if needs > 0 { Glyph::Ask } else { Glyph::Fail };
+    Some(format!("  {} {}", glyph.paint(colour), facts(colour, &parts)))
 }
 
 /// Bare `gruntas`'s top rows (D8): the first `n` that need the person,
 /// each with its machine, and `+ N more: gruntas status`.
 pub(crate) fn top_rows(v: &View, n: usize, colour: bool) -> Vec<String> {
     let rows: Vec<&Row> = [Group::NeedsYou, Group::Failed].iter().flat_map(|g| v.rows(*g)).collect();
-    let mut lines: Vec<String> = rows.iter().take(n).map(|r| status_row(r, true, colour)).collect();
+    let machine = machine_width(rows.iter().take(n).copied());
+    let mut lines: Vec<String> = rows.iter().take(n).flat_map(|r| status_row(r, machine, false, colour)).collect();
     if rows.len() > n {
         lines.push(crate::output::ui::more_line(colour, rows.len() - n, Some("gruntas status")));
     }
@@ -254,16 +293,65 @@ mod tests {
     #[test]
     fn r_cli_8_the_needs_line_and_the_top_two() {
         let v = view(two_machines());
-        assert_eq!(needs_line(&v, 2, false), "  ? 3 need you · 1 ready · 5 running");
+        assert_eq!(needs_line(&v, 2, true, false).as_deref(), Some("  ? 2 need you · 1 failed · 1 ready · 5 running"));
         let top = top_rows(&v, 2, false);
         fits(&top);
         assert_eq!(top.len(), 3, "{top:?}");
         assert!(top[0].trim_end().ends_with("arch") && top[1].trim_end().ends_with("mac"), "{top:?}");
         assert_eq!(top[2], "  + 1 more: gruntas status");
         let calm = view(vec![s("w1", "storefront", "add stripe webhooks", 60)]);
-        assert_eq!(needs_line(&calm, 3, false), "  ✓ Nothing needs you · 1 running · 3 machines");
+        assert_eq!(needs_line(&calm, 3, true, false).as_deref(), Some("  ✓ Nothing needs you · 1 running · 3 machines"));
+        // A read that missed a machine is no "nothing needs you".
+        assert_eq!(needs_line(&calm, 3, false, false), None);
         assert!(top_rows(&calm, 2, false).is_empty());
         assert_eq!(status_head(&calm, 1, false), "1 session · 1 machine");
+    }
+
+    /// W1 D7: a lapsed machine's rows say when it was last heard from;
+    /// W1 D5: a discovered row keeps its label whole, under the row, and in
+    /// --detail its machine; long machine names stay told apart.
+    #[test]
+    fn d5_d7_lapsed_discovered_and_long_names() {
+        let lapsed = Session { state: TaskState::Completed, turn_ended: true, machine_name: "primevise-mac".into(), ..s("r1", "api", "bump rails", 600) };
+        let mut v = view(vec![lapsed]);
+        for g in &mut v.groups {
+            for r in &mut g.rows {
+                r.lapsed = true;
+                r.last_known_seconds = Some(3 * 3600);
+            }
+        }
+        let plain = status_groups(&v, false, false).join("\n");
+        assert!(plain.contains("last known 3h ago"), "{plain}");
+        let detail = status_groups(&v, true, false).join("\n");
+        assert!(detail.contains("primevise-mac (last known 3h ago)"), "{detail}");
+        let two = view(vec![Session { machine_name: "primevise-arch".into(), ..s("a", "app", "one", 60) }, Session { machine_name: "primevise-mac".into(), ..s("b", "app", "two", 60) }]);
+        let detail = status_groups(&two, true, false).join("\n");
+        assert!(detail.contains("primevise-arch") && detail.contains("primevise-mac"), "{detail}");
+        let mut found = view(vec![s("d", "app", "add points", 0)]);
+        for g in &mut found.groups {
+            for r in &mut g.rows {
+                r.discovered = true;
+                r.reason = "started before gruntas · restart it to steer".into();
+            }
+        }
+        let detail = status_groups(&found, true, false);
+        assert!(detail.iter().any(|l| l.contains("\"add points\"") && l.trim_end().ends_with("arch")), "{detail:?}");
+        assert!(detail.iter().any(|l| l.trim() == "started before gruntas · restart it to steer"), "{detail:?}");
+    }
+
+    /// R-ONB-16: bare gruntas stays within 15 lines, with warnings.
+    #[test]
+    fn r_onb_16_bare_gruntas_keeps_to_fifteen_lines() {
+        let v = view(two_machines());
+        let groups = super::super::help::group_lines(&super::super::catalog::catalog("dev"), false);
+        let warnings = vec!["the gruntas daemon is not running here, so this machine's agents can't be read, start it: gruntas server start".to_string(), "Your recovery kit is not saved".to_string()];
+        let lines = super::super::first_run::bare_lines("primevise-arch", false, &warnings, Some((&v, 2)), false, &groups, false);
+        assert!(lines.len() <= 15, "{} lines:\n{}", lines.len(), lines.join("\n"));
+        assert!(lines.iter().any(|l| l.contains("recovery kit")) && lines.iter().any(|l| l.contains("gruntas login")), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("Nothing needs you")));
+        for l in &lines {
+            assert!(width(l) <= 72, "{l:?}");
+        }
     }
 
     #[test]
@@ -303,7 +391,7 @@ mod tests {
         golden("list-status", &status(false));
         golden("list-status-detail", &[vec!["$ gruntas status --detail".to_string()], super::super::agents::screen_lines(&v, 2, None, &[], true, None, true, false)].concat());
         let groups = super::super::help::group_lines(&super::super::catalog::catalog("dev"), false);
-        let bare = |view: Option<(&View, usize)>| [vec!["$ gruntas".to_string()], super::super::first_run::bare_lines("primevise-arch", true, &[], view, &groups, false)].concat();
+        let bare = |view: Option<(&View, usize)>| [vec!["$ gruntas".to_string()], super::super::first_run::bare_lines("primevise-arch", true, &[], view, true, &groups, false)].concat();
         golden("help-bare-needs-you", &bare(Some((&v, 3))));
         let calm = view(vec![s("w1", "storefront", "add stripe webhooks", 60)]);
         golden("help-bare-nothing-needs-you", &bare(Some((&calm, 3))));

@@ -157,32 +157,52 @@ pub(super) fn end_screen(ctx: &Ctx) -> Vec<String> {
     }
     let groups = super::help::group_lines(&super::catalog::catalog(super::VERSION), colour);
     let lead = unseen.map(|why| super::health::not_visible_lead(&gruntas_client::board::sanitise(&why, 200))).unwrap_or_default();
-    [lead.clone(), if lead.is_empty() { vec![] } else { vec![String::new()] }, bare_lines(&name, signed_in, &warnings, board.as_ref().map(|(_, v, m, _)| (v, *m)), &groups, colour)].concat()
+    let complete = board.as_ref().is_some_and(|b| b.3.is_none());
+    [lead.clone(), if lead.is_empty() { vec![] } else { vec![String::new()] }, bare_lines(&name, signed_in, &warnings, board.as_ref().map(|(_, v, m, _)| (v, *m)), complete, &groups, colour)].concat()
 }
 
 /// Bare `gruntas` from what was read (D8): pure, so its three states are
 /// goldens.
-pub(crate) fn bare_lines(name: &str, signed_in: bool, warnings: &[String], board: Option<(&gruntas_client::board::View, usize)>, groups: &[String], colour: bool) -> Vec<String> {
-    use crate::output::ui::{facts, Glyph};
+/// The most lines bare `gruntas` shows (R-ONB-16): the top rows give way
+/// first, then the groups, never what the person must know.
+const BARE_LINES: usize = 15;
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bare_lines(name: &str, signed_in: bool, warnings: &[String], board: Option<(&gruntas_client::board::View, usize)>, complete: bool, groups: &[String], colour: bool) -> Vec<String> {
+    use crate::output::ui::{facts, wrap, Glyph};
     let who = if signed_in { "signed in" } else { "this machine only" };
-    let mut lines = vec![facts(colour, &[clip(name, 40), who.to_string()]), String::new()];
-    // A line that brings its own next action keeps it; the rest are `!`.
-    let warn = |s: &String| if s.starts_with('→') { s.clone() } else { format!("  {} {}", Glyph::Warn.paint(colour), gruntas_client::board::sanitise(s, 200)) };
-    if let Some((view, machines)) = board {
-        lines.push(super::board::needs_line(view, machines, colour));
-        lines.extend(warnings.iter().map(warn));
-        let top = super::board::top_rows(view, 2, colour);
-        if !top.is_empty() {
-            lines.push(String::new());
-            lines.extend(top);
+    let mut head = vec![facts(colour, &[clip(name, 40), who.to_string()]), String::new()];
+    // A line that brings its own next action keeps it; the rest are `!`,
+    // wrapped within the line.
+    let warn = |s: &String| -> Vec<String> {
+        if s.starts_with('→') {
+            return vec![s.clone()];
         }
-    } else {
-        lines.extend(warnings.iter().map(warn));
+        wrap(&gruntas_client::board::sanitise(s, 400), 72, &format!("  {} ", Glyph::Warn.paint(colour)), "    ")
+    };
+    if let Some((view, machines)) = board {
+        head.extend(super::board::needs_line(view, machines, complete, colour));
     }
-    lines.push(String::new());
-    lines.extend(groups.iter().cloned());
-    lines.push(String::new());
-    lines.push(crate::output::paint(colour, crate::output::DIM, &format!("gruntas help <command> {} gruntas help --all", crate::output::ui::dot(false))));
+    head.extend(warnings.iter().flat_map(warn));
+    let mut foot = vec![String::new()];
+    foot.extend(groups.iter().cloned());
+    foot.push(String::new());
+    if !signed_in {
+        foot.push(crate::output::paint(colour, crate::output::DIM, "Only this machine. See your others: gruntas login"));
+    }
+    foot.push(crate::output::paint(colour, crate::output::DIM, &format!("gruntas help <command> {} gruntas help --all", crate::output::ui::dot(false))));
+    // Over the cap, the top rows give way, then the groups.
+    if head.len() + foot.len() > BARE_LINES {
+        foot.retain(|l| !groups.contains(l));
+    }
+    let room = BARE_LINES.saturating_sub(head.len() + foot.len() + 1);
+    let top = board.map(|(view, _)| super::board::top_rows(view, room.saturating_sub(1).min(2), colour)).unwrap_or_default();
+    let mut lines = head;
+    if !top.is_empty() && top.len() <= room {
+        lines.push(String::new());
+        lines.extend(top);
+    }
+    lines.extend(foot);
     lines
 }
 
