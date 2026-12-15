@@ -257,7 +257,8 @@ impl Problem {
         let said = |k: &str| b.get(k).and_then(Value::as_str).is_some_and(|s| !s.is_empty());
         // Built from a Problem: it has a message and a fix_command key, and a
         // why, a hint or a command; an unconverted error's JSON has nulls.
-        let problem = b.contains_key("fix_command") && said("message") && (said("why") || said("hint") || said("fix_command") || !b.contains_key("fix") || b.get("fix") == b.get("why"));
+        // (An unconverted error always has its text in `fix`.)
+        let problem = b.contains_key("fix_command") && said("message") && (said("why") || said("hint") || said("fix_command") || !said("fix"));
         if err.status != 0 || !problem {
             return None;
         }
@@ -328,8 +329,11 @@ mod tests {
         let painted = p.human(true).join("\n");
         assert!(painted.starts_with("\x1b[31m✗\x1b[0m No account called work"));
         assert!(!painted.contains("no_account"), "no code in human output");
-        // What happened alone, with no why and no fix, is one line.
+        // What happened alone, with no why and no fix, is one line, and reads
+        // back as a Problem.
         assert_eq!(Problem::new("x", "Nothing to do").human(false), ["✗ Nothing to do"]);
+        let alone: Error = Problem::new("selection_cancelled", "Cancelled, nothing changed").into();
+        assert_eq!(Problem::from_error(&alone).map(|p| p.what), Some("Cancelled, nothing changed".to_string()));
     }
 
     #[test]
