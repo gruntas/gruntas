@@ -599,12 +599,14 @@ pub(crate) fn log(ctx: &Ctx, line: &str) {
 /// process lives, the sessions it keeps (`status.json`), which a server
 /// too busy to answer still has.
 #[cfg(all(feature = "harness", unix))]
-fn turns_run(ctx: &Ctx, running: Option<&gruntas_harness::protocol::HostStatus>, state: Option<&gruntas_harness::daemon::state::ServerState>) -> bool {
+fn turns_run(ctx: &Ctx, running: Option<&gruntas_harness::protocol::HostStatus>, state: Option<&gruntas_harness::daemon::state::ServerState>, mismatched: bool) -> bool {
     use gruntas_harness::daemon;
     if let Some(d) = running {
         return d.sessions.iter().any(|s| s.running);
     }
-    let lives = state.is_some_and(|s| s.answering && s.pid.is_some_and(daemon::registry::alive));
+    // One on another protocol runs, though it answers nothing, and is old
+    // enough that it may never have written `server.json`.
+    let lives = mismatched || state.is_some_and(|s| s.answering && s.pid.is_some_and(daemon::registry::alive));
     lives && daemon::dir(ctx.io.env).is_ok_and(|dir| daemon::tasks::Tasks::read(&dir).tasks().any(|t| t.status.state == gruntas_client::status::TaskState::Working))
 }
 
@@ -630,6 +632,22 @@ fn outdated(text: &str, exe: &std::path::Path) -> bool {
     text.contains("Restart=on-failure") || text.contains("SuccessfulExit") || !text.contains(&exe.display().to_string())
 }
 
+/// The binary the service file names, and its version, when it is not
+/// `exe` and is no older a gruntas than this one: still there, and newer,
+/// or of a version that does not compare (a build). Such a service is not
+/// pointed at this binary, which may be a second install or a build that
+/// goes away.
+#[cfg(all(feature = "harness", unix))]
+fn kept(text: &str, exe: &std::path::Path) -> Option<(std::path::PathBuf, String)> {
+    let named = gruntas_harness::daemon::service::named_exe(text)?;
+    if named == exe || !named.is_file() {
+        return None;
+    }
+    let said = std::process::Command::new(&named).arg("--version").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok().filter(|o| o.status.success())?;
+    let version = String::from_utf8_lossy(&said.stdout).trim().to_string();
+    (!version.is_empty() && !gruntas_harness::daemon::older(&version, super::VERSION)).then_some((named, version))
+}
+
 /// D6's repairs, of this machine's server only: restarted (which re-arms
 /// its announcing), registered again with its service manager from this
 /// binary's own path, its service file rewritten when an earlier release
@@ -650,7 +668,7 @@ fn fix(ctx: &mut Ctx) -> Repairs {
     // runs, stale, and only its service manager can stop it.
     let mismatched = matches!(&asked, Err(e) if e.code == "protocol_mismatch");
     let running = asked.ok().flatten();
-    if turns_run(ctx, running.as_ref(), state.as_ref()) {
+    if turns_run(ctx, running.as_ref(), state.as_ref(), mismatched) {
         r.left.push("The server is running turns, so it was left as it is. Run this again once they finish".into());
         return r;
     }
@@ -705,7 +723,14 @@ fn fix(ctx: &mut Ctx) -> Repairs {
         return r;
     };
     let exe = daemon::own_exe().unwrap_or_default();
-    let old = std::fs::read_to_string(&file).is_ok_and(|t| outdated(&t, &exe));
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    // The person's `server install --login` stays theirs: at login, no linger.
+    let login = service::for_login(&text);
+    let other = kept(&text, &exe);
+    if let Some((named, v)) = &other {
+        r.left.push(format!("The service runs {} (gruntas {v}), so it was not pointed at this one", named.display()));
+    }
+    let old = other.is_none() && outdated(&text, &exe);
     let unloaded = !super::server_on::loaded();
     if running.is_some() && stale.is_none() && !silent && !old && !unloaded {
         return r;
@@ -732,7 +757,15 @@ fn fix(ctx: &mut Ctx) -> Repairs {
         r.left.push(format!("The server was not restarted: {}", e.message));
         return r;
     }
-    match super::server_on::bring_up(ctx) {
+    // Another binary's service is started as it is, through its manager.
+    let up = match other {
+        Some(_) if unloaded => super::server_on::register(ctx),
+        // SAFETY: getuid has no preconditions and cannot fail.
+        Some(_) if !super::host::ran(&service::start(platform, unsafe { libc::getuid() })) => Err(gruntas_api::fail("service_failed", "its service manager did not start it")),
+        Some(_) => Ok(()),
+        None => super::server_on::bring_up(ctx, login),
+    };
+    match up {
         Ok(()) => {
             if old {
                 r.fixed.push(format!("rewrote the service from {}, so it restarts after any exit you didn't ask for", exe.display()));

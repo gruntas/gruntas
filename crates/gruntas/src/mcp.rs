@@ -1726,7 +1726,7 @@ fn doctor(env: &dyn Fn(&str) -> String, args: &Value) -> Outcome {
     }
     let beside = gruntas_harness::daemon::own_exe().ok().map(|e| e.with_file_name("gruntas")).filter(|p| p.is_file());
     let bin = beside
-        .or_else(|| env("PATH").split(':').filter(|d| !d.is_empty()).map(|d| Path::new(d).join("gruntas")).find(|p| p.is_file()))
+        .or_else(|| on_path(&env("PATH")))
         .ok_or_else(|| fail("no_gruntas", "the gruntas command is neither beside gruntas-mcp nor on the PATH: install gruntas, then call this again"))?;
     let mut c = std::process::Command::new(bin);
     c.args(["doctor", "--json"]).stdin(std::process::Stdio::null());
@@ -1740,6 +1740,14 @@ fn doctor(env: &dyn Fn(&str) -> String, args: &Value) -> Outcome {
     let said: Value = serde_json::from_slice(&out.stdout).map_err(|_| fail("doctor_failed", format!("gruntas doctor said no report: {}", String::from_utf8_lossy(&out.stderr).trim())))?;
     let report = said.get("data").filter(|d| d.get("checks").is_some()).cloned().unwrap_or(said);
     Ok((doctor_text(&report), report))
+}
+
+/// `gruntas` in an absolute directory of `path`: a relative one (`.`,
+/// `bin`) would be the session's working directory's, a file an agent could
+/// plant for this server to run outside its sandbox.
+#[cfg(all(feature = "harness", unix))]
+fn on_path(path: &str) -> Option<PathBuf> {
+    path.split(':').map(Path::new).filter(|d| d.is_absolute()).map(|d| d.join("gruntas")).find(|p| p.is_file())
 }
 
 /// How long gruntas_doctor waits for `gruntas doctor`: a repair waits up to
@@ -2102,6 +2110,25 @@ mod tests {
         for call in ["join", "approve", "pairing::", "rename::", "people::", ".sign(", "sign_on", "enrol"] {
             assert!(!repairs.contains(call), "the repairs call {call}");
         }
+    }
+
+    /// R-ONB2-6: gruntas_doctor runs a `gruntas` found in an absolute PATH
+    /// directory only, never one a relative entry finds in the working
+    /// directory.
+    #[test]
+    #[cfg(all(feature = "harness", unix))]
+    fn r_onb2_6_gruntas_doctor_takes_gruntas_from_absolute_path_entries_only() {
+        let dir = std::env::temp_dir().join(format!("gruntas-onb2-6-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("gruntas"), "").unwrap();
+        // The same directory, named relative to the working directory.
+        let cwd = std::env::current_dir().unwrap();
+        let up = "../".repeat(cwd.components().count() - 1);
+        let relative = format!("{up}{}", dir.strip_prefix("/").unwrap().display());
+        assert!(Path::new(&relative).join("gruntas").is_file(), "{relative}");
+        assert_eq!(on_path(&format!("{relative}:.:bin")), None);
+        assert_eq!(on_path(&format!("{relative}:{}", dir.display())), Some(dir.join("gruntas")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// R-ONB2-6: each `gruntas_doctor` call is logged with its session.

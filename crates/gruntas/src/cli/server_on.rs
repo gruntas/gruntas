@@ -167,14 +167,15 @@ pub(super) fn register(ctx: &Ctx) -> Result<(), Error> {
     Ok(())
 }
 
-/// R-ONB2-2: the service installed and started (`host::set_service`), then
+/// R-ONB2-2: the service installed and started (`host::apply_service`;
+/// `login`, a unit that starts at login, as `server install --login` left it), then
 /// waited for until its server answers. One that fails to start, or does
 /// not answer, is registered again, until `UP_WITHIN`; a launchd agent
 /// that is loaded is left to come up, since booting it out would cut a
 /// slow first start short. `loaded` is noted either way.
-pub(super) fn bring_up(ctx: &mut Ctx) -> Result<(), Error> {
+pub(super) fn bring_up(ctx: &mut Ctx, login: bool) -> Result<(), Error> {
     let deadline = Instant::now() + UP_WITHIN;
-    let mut tried = super::host::set_service(ctx, true).map(|_| ());
+    let mut tried = super::host::apply_service(ctx, true, login, false).map(|_| ());
     loop {
         let wait = (Instant::now() + Duration::from_secs(5)).min(deadline);
         if tried.is_ok() && answers_by(ctx, wait) {

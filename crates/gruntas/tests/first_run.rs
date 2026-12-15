@@ -3538,6 +3538,78 @@ fn r_onb2_6_a_doctor_that_cannot_fix_says_run_in_a_terminal() {
     assert!(!told_to_start(&b.service_log()), "{}", b.service_log());
 }
 
+/// R-ONB2-6, D6: a unit the person installed with `--login` is repaired as
+/// one: it still starts at login, and linger is never turned on.
+#[test]
+#[cfg(target_os = "linux")]
+fn r_onb2_6_doctor_fix_keeps_a_login_unit_and_asks_no_linger() {
+    let (_r, api) = registry(Default::default());
+    let b = set_up("a05-login", &api);
+    let out = with_daemon(&b, &api, &["server", "install", "--login"]).stdin(std::process::Stdio::null()).output().unwrap();
+    let file = service_file(&b.root.join("home"));
+    let installed = std::fs::read_to_string(&file).unwrap_or_else(|_| panic!("{}", said(&out)));
+    assert!(gruntas_harness::daemon::service::for_login(&installed), "{installed}");
+    // As an earlier release wrote it.
+    std::fs::write(&file, installed.replace("Restart=always", "Restart=on-failure")).unwrap();
+    let _ = std::fs::remove_file(b.root.join("loginctl.log"));
+    let out = with_daemon(&b, &api, &["doctor", "--fix", "--json"]).stdin(std::process::Stdio::null()).output().unwrap();
+    let now = std::fs::read_to_string(&file).unwrap();
+    assert!(gruntas_harness::daemon::service::for_login(&now) && now.contains("Restart=always"), "{now}\n{}", said(&out));
+    let linger = std::fs::read_to_string(b.root.join("loginctl.log")).unwrap_or_default();
+    assert!(!linger.contains("enable-linger"), "{linger}");
+}
+
+/// R-ONB2-6, D6: an old server on another protocol answers nothing, and may
+/// never have written `server.json`; its sessions' turns, as `status.json`
+/// keeps them, still hold it.
+#[test]
+fn r_onb2_6_doctor_fix_leaves_an_old_protocols_server_with_running_turns() {
+    use gruntas_client::status::TaskState;
+    let (_r, api) = registry(Default::default());
+    let b = set_up("a05-mismatch", &api);
+    let file = service_file(&b.root.join("home"));
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "[Service]\n").unwrap();
+    let _ = std::fs::remove_file(b.root.join("home/.gruntas/server.json"));
+    // The old daemon: it refuses this release's hello.
+    let listener = local_daemon(&b, &[running_task("t0", TaskState::Working, "github.com/acme/api", "claude", "building", 5)]);
+    std::thread::spawn(move || {
+        let refused = serde_json::to_string(&gruntas_harness::protocol::ServerFrame::Refused { code: "protocol_mismatch".into(), message: "an older protocol".into(), fix: "kill it".into() }).unwrap();
+        for mut conn in listener.incoming().flatten() {
+            let mut hello = String::new();
+            let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(&conn), &mut hello);
+            let _ = writeln!(conn, "{refused}");
+        }
+    });
+    let out = with_daemon(&b, &api, &["doctor", "--fix", "--json"]).stdin(std::process::Stdio::null()).output().unwrap();
+    let log = b.service_log();
+    assert!(!log.lines().any(|l| l.contains("stop") || l.contains("bootout")) && !told_to_start(&log), "{log}\n{}", said(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("running turns"), "{}", said(&out));
+}
+
+/// R-ONB2-6, D6: a service that runs another gruntas still there and no
+/// older than this one is not pointed at this binary.
+#[test]
+fn r_onb2_6_doctor_fix_leaves_a_unit_naming_a_newer_gruntas() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_r, api) = registry(Default::default());
+    let b = set_up("a05-kept", &api);
+    let other = b.root.join("other/gruntas");
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    std::fs::write(&other, "#!/bin/sh\necho 2099.1.0\n").unwrap();
+    std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let home = b.root.join("home");
+    let env = |k: &str| if k == "HOME" { home.display().to_string() } else { String::new() };
+    let platform = gruntas_harness::daemon::service::Platform::here();
+    let unit = gruntas_harness::daemon::service::render(platform, &other, &home.join(".gruntas/host.log"), &env, false).replace("Restart=always", "Restart=on-failure");
+    let file = service_file(&home);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, &unit).unwrap();
+    let out = with_daemon(&b, &api, &["doctor", "--fix", "--json"]).stdin(std::process::Stdio::null()).output().unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), unit, "{}", said(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("was not pointed at this one"), "{}", said(&out));
+}
+
 /// R-ONB2-6, D6: the person's off is left alone, and so is a server that
 /// runs turns.
 #[test]
