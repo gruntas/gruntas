@@ -268,6 +268,7 @@ done
 # A reaches B over ssh with its own key, B's host key already known (way A
 # holds anything but a person to strict host keys).
 sudo -u "$A_USER" ssh-keygen -q -t ed25519 -N '' -f "$A_HOME/.ssh/id_ed25519"
+sudo -u "$A_USER" chmod 600 "$A_HOME/.ssh/id_ed25519"
 sudo cat "$A_HOME/.ssh/id_ed25519.pub" | sudo -u "$B_USER" tee "$B_HOME/.ssh/authorized_keys" >/dev/null
 sudo -u "$B_USER" chmod 600 "$B_HOME/.ssh/authorized_keys"
 for _ in $(seq 100); do ssh-keyscan -t ed25519 localhost >"$WORK/known_hosts" 2>"$WORK/keyscan.err" && [ -s "$WORK/known_hosts" ] && break; sleep 0.2; done
