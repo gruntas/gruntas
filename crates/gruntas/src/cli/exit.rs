@@ -12,6 +12,8 @@ pub const RATE_LIMITED: i32 = 5;
 pub const UNREACHABLE: i32 = 6;
 pub const SERVER: i32 = 7;
 pub const GONE: i32 = 8;
+/// Ctrl-C at an input (CLI language D3), as a shell reports SIGINT.
+pub const INTERRUPTED: i32 = 130;
 
 /// Codes this client raises itself, whatever status rode along.
 fn client(code: &str) -> Option<i32> {
@@ -19,6 +21,7 @@ fn client(code: &str) -> Option<i32> {
         "network_unreachable" | "revision_unreachable" | "storage_unreachable" | "storage_rejected_upload" | "import_locked" | "store_unavailable" => {
             UNREACHABLE
         }
+        "input_interrupted" => INTERRUPTED,
         "unsupported_os" | "import_failed" | "confirmation_required" | "selection_cancelled" | "ambiguous_session" => USAGE,
         "no_session" => NOT_FOUND,
         "malformed_response" | "refused_verification_url" => SERVER,

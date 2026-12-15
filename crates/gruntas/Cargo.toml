@@ -58,8 +58,11 @@ jiff = { version = "0.2", default-features = false, features = ["std", "tz-syste
 jaq-core = "3"
 jaq-std = "3"
 jaq-json = "2"
-# The two pickers (workspace, session) a person at a terminal may be asked.
+# The three inputs (CLI language D3), at a terminal.
 inquire = { version = "0.9", default-features = false, features = ["crossterm"] }
+# The crossterm inquire links, named: what was typed ahead of a question is
+# drained from its queue too (cli/input.rs), not only from the terminal's.
+crossterm = { version = "0.29", default-features = false, features = ["events"] }
 # `gruntas upgrade` unpacks the release archive it downloads.
 flate2 = "1"
 tar = { version = "0.4", default-features = false }
