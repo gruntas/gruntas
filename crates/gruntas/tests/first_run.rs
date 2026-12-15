@@ -3279,10 +3279,10 @@ fn r_onb2_2_a_crash_loop_backs_off() {
 /// starts it before sign-in) announces within 30 s of getting them, with no
 /// restart.
 #[test]
-#[ignore = "A03 R-ONB2-3: a keyless daemon given keys later announces within 30 s"]
 fn r_onb2_3_a_keyless_daemon_given_keys_later_announces_within_30s() {
     let (_r, api) = registry(Default::default());
     let b = Sandbox::new("a03-keyless");
+    std::fs::create_dir_all(short_run(&b)).unwrap();
     let started = with_daemon(&b, &api, &["server", "start"]).stdin(std::process::Stdio::null()).output().unwrap();
     assert!(started.status.success(), "{}", said(&started));
     let pid = server_record(&b, &api, &b.root.join("home"))["daemon"]["pid"].clone();
@@ -3304,7 +3304,6 @@ fn r_onb2_3_a_keyless_daemon_given_keys_later_announces_within_30s() {
 /// one fix: `gruntas status`'s held as a golden transcript (D18's lint
 /// reads it there).
 #[test]
-#[ignore = "A03 R-ONB2-4: D15's line leads gruntas status and bare gruntas"]
 fn r_onb2_4_d15s_line_leads_gruntas_status() {
     let (_r, api) = registry(Default::default());
     let b = set_up("a03-unseen", &api);
@@ -3314,11 +3313,13 @@ fn r_onb2_4_d15s_line_leads_gruntas_status() {
         s.started(std::process::id(), "2026.12.27", true, 0);
         s.refused("unauthorized", "the registry refused this machine's key", unix_now() as i64 * 1000);
     });
-    let out = with_daemon(&b, &api, &["status"]).output().unwrap();
+    let out = with_daemon(&b, &api, &["status", "--format", "human"]).output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     assert_eq!(text.lines().next(), Some("Not visible to your other machines yet"), "{text}");
     assert!(text.contains("the registry refused this machine's key") && text.contains("gruntas doctor --fix"), "{text}");
-    golden(&b, "not-visible-status", &text);
+    // The lead is the onboarding screen D18 holds; the board under it is not.
+    let lead = text.split("\n\n").next().unwrap();
+    golden(&b, "not-visible-status", &format!("{lead}\n"));
     let bare = with_daemon(&b, &api, &[]).output().unwrap();
     assert!(String::from_utf8_lossy(&bare.stdout).lines().take(3).any(|l| l == "Not visible to your other machines yet"), "{}", said(&bare));
 }

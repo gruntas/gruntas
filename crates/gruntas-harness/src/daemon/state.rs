@@ -47,6 +47,17 @@ pub const FRESH_MS: i64 = crate::sync::announce::TTL as i64 * 1000;
 /// choice, never "not visible".
 pub const SYNC_OFF: &str = "sync_off";
 
+/// `lastError`'s code while sync is not set up here (no keys yet, or signed
+/// out): the announcer waits for it, and is started again once it is (D3).
+pub const NOT_SET_UP: &str = "not_set_up";
+
+/// `lastError`'s codes that no release causes: the person's choice, a
+/// machine not set up, a workspace with no paid plan, a network that is
+/// down, a device taken off the list. An upgrade's trial (D16) is not
+/// failed for a silence one of them explains, which the last confirmed
+/// version would keep too.
+pub const NOT_THE_RELEASES: [&str; 7] = [SYNC_OFF, NOT_SET_UP, "sync_requires_paid_plan", "network_unreachable", "device_revoked", "device_removed", "device_list_reset"];
+
 /// `server.json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]

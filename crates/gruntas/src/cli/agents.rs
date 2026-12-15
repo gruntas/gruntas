@@ -205,6 +205,9 @@ pub(crate) struct BoardRead {
     /// What to tell the person about the read: this machine's daemon not
     /// running, the store not answering.
     pub(crate) attention: Vec<String>,
+    /// D15: signed in, its daemon answering, and the person's other
+    /// machines don't see this one: why (`health::not_visible`).
+    pub(crate) not_visible: Option<String>,
 }
 
 /// The board as of now (W1 D4): this machine's sessions from its daemon,
@@ -250,12 +253,7 @@ pub(crate) fn read_board(ctx: &Ctx, only: Option<&[String]>, deadline: Option<st
     let answers = !local.attention.iter().any(|a| a == gruntas_harness::board::NOT_SERVING);
     attention.extend(local.attention);
     // D15: signed in, and the person's other machines don't see this one.
-    if k.is_some()
-        && answers
-        && let Some(line) = super::health::not_visible(ctx, now.as_millisecond())
-    {
-        attention.insert(0, line);
-    }
+    let not_visible = if k.is_some() && answers { super::health::not_visible(ctx, now.as_millisecond()) } else { None };
     let registered: Vec<String> = local.sessions.iter().map(|s| s.id.clone()).chain(machines.iter().flat_map(|m| m.board.sessions.iter().cloned())).collect();
     let discovered = discovery(ctx, &this_name).discover(&registered, now);
     // A machine whose presence lapsed is "last known", and nothing of it
@@ -278,7 +276,7 @@ pub(crate) fn read_board(ctx: &Ctx, only: Option<&[String]>, deadline: Option<st
         })
         .collect();
     let sessions = merge(local.sessions, discovered, remote, this_device.as_deref(), &this_name);
-    let mut b = BoardRead { view: sort(&[], Scope { project: None, this_machine_only: k.is_none() }, now), sessions, now, this_name, signed_in: k.is_some(), machines, unopened, notes, attention };
+    let mut b = BoardRead { view: sort(&[], Scope { project: None, this_machine_only: k.is_none() }, now), sessions, now, this_name, signed_in: k.is_some(), machines, unopened, notes, attention, not_visible };
     b.only(only);
     Ok(b)
 }
@@ -396,7 +394,7 @@ fn watch(ctx: &Ctx, asked: Option<&String>, here: Option<&String>) -> Result<(),
         if let Some(p) = &shown {
             header[0] += &format!(" · showing {p}");
         }
-        header.extend(b.attention.iter().take(2).cloned());
+        header.extend(b.not_visible.as_deref().map(super::health::not_visible_line).into_iter().chain(b.attention.iter().cloned()).take(2));
         let empty = match (&shown, b.signed_in) {
             (Some(p), _) => format!("No agents on {p} yet."),
             (None, false) => super::board::EMPTY_HERE.to_string(),
@@ -455,7 +453,7 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let assistant = if asked.is_none() { super::assistant::status_line(ctx) } else { None };
     let said = said(&b.machines, &b.notes);
     if ctx.format != Format::Human {
-        let mut data = json!({"projects": tree, "unopened": unopened_json, "said": said, "assistant": assistant.map(|(_, v)| v), "joined": joined, "board": b.view, "attention": b.attention});
+        let mut data = json!({"projects": tree, "unopened": unopened_json, "said": said, "assistant": assistant.map(|(_, v)| v), "joined": joined, "board": b.view, "attention": b.attention, "notVisible": b.not_visible});
         if let Some(k) = defaulted {
             data["defaulted"] = super::default_json(k);
         }
@@ -464,6 +462,13 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     }
     let colour = ctx.colour;
     let out = &mut *ctx.io.stdout;
+    // D15: the person's other machines don't see this one, said first.
+    if let Some(why) = &b.not_visible {
+        for line in super::health::not_visible_lead(&gruntas_client::board::sanitise(why, 200)) {
+            let _ = writeln!(out, "{line}");
+        }
+        let _ = writeln!(out);
+    }
     // Inside a repository the board's first line names its project (D1).
     if let Some(k) = defaulted {
         let _ = writeln!(out, "showing {} · gruntas status --all for every project", gruntas_client::board::sanitise(&k.shown(), 80));

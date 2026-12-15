@@ -598,7 +598,7 @@ pub fn lists(socket: &Path, cwd: &str, version: &str, call: gruntas_client::list
             _ => {}
         }
     }
-    Err(("needs_updating".into(), "this machine's gruntas daemon closed without answering: it is older than lists and decisions: `gruntas server stop` lets the next session start the updated one".into()))
+    Err(("needs_updating".into(), "this machine's gruntas daemon closed without answering: it is older than lists and decisions: restart it on the updated gruntas with `gruntas doctor --fix`".into()))
 }
 
 /// One hook's work, on the worker: what to print on stdout, if anything,

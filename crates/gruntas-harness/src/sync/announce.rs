@@ -7,10 +7,12 @@
 //!
 //! **The publisher** runs on a thread of its own, `gruntas-presence`, beside
 //! the supervisor's list reader and never on the supervisor's runtime, which
-//! so gains no timer (R-PERF-2). It is started with the supervisor, and again
-//! by a bridge's checks passing, and ends whenever sync is not set up here,
-//! its announcement taken down: a machine that does not sync has no such
-//! thread, and makes no call (R-SYNC-1). It reads the policy each tick:
+//! so gains no timer (R-PERF-2). It is started with the supervisor, again by
+//! a bridge's checks passing, and by the supervisor's re-arm once sync is
+//! set up (D3: a running server keeps trying until it is seen). It ends
+//! whenever sync is not set up here, its announcement taken down: a machine
+//! that does not sync has no such thread, and makes no call (R-SYNC-1). Only
+//! this device's removal ends it for good. It reads the policy each tick:
 //! automatic sync off, it takes the announcement down and sends nothing
 //! until it is on again. It refreshes every `EVERY` with a TTL of
 //! `TTL`, and takes the announcement down as the supervisor stops. Like a
@@ -88,6 +90,10 @@ impl Responsive {
 /// How often the device list is brought up to date from the registry and
 /// the instances checked again: a vendor's login is not asked every tick.
 pub const FRESH_EVERY: Duration = super::host::LIST_EVERY;
+
+/// The variable a debug build's test names a version with that announces
+/// nothing, as a release whose server is silent would (D16).
+pub const SILENT_VERSION: &str = "GRUNTAS_TEST_SILENT_VERSION";
 
 /// How soon a tick is tried again when the daemon did not answer: one
 /// starting has not bound its socket yet.
@@ -619,6 +625,14 @@ impl Publisher {
         }
     }
 
+    /// Whether it may be started again now: `Some(true)` when no thread
+    /// runs, `Some(false)` while one does, `None` once nothing ever starts
+    /// it again (revoked, or the supervisor stopping).
+    pub(crate) fn idle(&self) -> Option<bool> {
+        let run = self.lock();
+        (!run.revoked && !run.closed).then_some(run.stop.is_none())
+    }
+
     /// Waits up to `most` for its thread to end.
     pub(crate) fn wait(&self, most: Duration) {
         let done = self.lock().done.take();
@@ -852,6 +866,11 @@ fn lan(stopping: &Arc<std::sync::atomic::AtomicBool>, wire: Arc<dyn crate::wake:
 /// One refresh: the policy and the setup read, the record gathered, sealed
 /// and sent, and the commands its answer carries taken (`commands`).
 fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Ticks, last: &mut Option<Announcer>, commands: &Arc<Commands>) -> Next {
+    // A debug build's stand-in for a release whose server never announces
+    // (D16's trial): silent, with nothing recorded, when it is this version.
+    if cfg!(debug_assertions) && std::env::var(SILENT_VERSION).is_ok_and(|v| v == c.version) {
+        return Next::After(o.every);
+    }
     if t.paused.is_some_and(|until| Instant::now() < until) {
         return Next::After(o.every);
     }
@@ -865,11 +884,13 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     };
     let policy = match policy {
         Ok(p) => p,
-        // Not set up here: taken down, and the thread ends — a machine
-        // that does not sync has none. A bridge's checks passing starts it
-        // again.
+        // Not set up here: taken down, recorded, and the thread ends — a
+        // machine that does not sync has none. The supervisor's re-arm
+        // (`auto::REARM_EVERY`) starts it again once sync is set up, as a
+        // bridge's checks passing does (D3).
         Err(_) if (c.ready)().is_err() => {
             take_down(t, last);
+            note_state(t, crate::daemon::state::NOT_SET_UP, |s| s.refused(crate::daemon::state::NOT_SET_UP, "this machine is not set up to sync yet", jiff::Timestamp::now().as_millisecond()));
             return Next::Over(false);
         }
         // Set up, and off: taken down, and nothing sent until on again.
@@ -906,7 +927,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         t.spend = c.gruntas_home.as_deref().and_then(|home| crate::spend::read(home).ok()).map(|turns| crate::spend::totals(&turns)).unwrap_or_default();
     }
     let Some(me) = a.chain.devices().iter().find(|d| d.id() == a.device) else {
-        return refused(c, o, t, "device_revoked", "this device is not on your device list");
+        return refused(c, o, t, "device_revoked", "this machine was removed from your machines");
     };
     let Some(sessions) = daemon_sessions(c, rt, &mut t.daemon) else {
         // A daemon that has gone is not announced; one starting is soon.

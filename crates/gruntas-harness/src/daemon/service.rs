@@ -129,7 +129,7 @@ fn systemd(exe: &Path, log: &Path, env: &dyn Fn(&str) -> String, login: bool) ->
          {vars}\
          StandardOutput=append:{log}\n\
          StandardError=append:{log}\n\
-         Restart=on-failure\n\
+         Restart=always\n\
          RestartSec=2\n\
          \n\
          [Install]\n\
@@ -166,10 +166,7 @@ fn launchd(exe: &Path, log: &Path, env: &dyn Fn(&str) -> String) -> String {
          \t<key>RunAtLoad</key>\n\
          \t<true/>\n\
          \t<key>KeepAlive</key>\n\
-         \t<dict>\n\
-         \t\t<key>SuccessfulExit</key>\n\
-         \t\t<false/>\n\
-         \t</dict>\n\
+         \t<true/>\n\
          \t<key>StandardOutPath</key>\n\
          \t<string>{log}</string>\n\
          \t<key>StandardErrorPath</key>\n\
@@ -181,6 +178,19 @@ fn launchd(exe: &Path, log: &Path, env: &dyn Fn(&str) -> String) -> String {
 
 fn words(v: &[&str]) -> Vec<String> {
     v.iter().map(|x| x.to_string()).collect()
+}
+
+/// The command that stops the running service through its manager, as the
+/// person's `gruntas server stop` does once its daemon has exited (D16):
+/// the service restarts after any exit it was not told of (`Restart=always`,
+/// `KeepAlive`), so the manager is told. launchd's agent is booted out,
+/// since `KeepAlive` brings back a stopped one; `gruntas server start`
+/// loads it again.
+pub fn stop(platform: Platform, uid: u32) -> Vec<String> {
+    match platform {
+        Platform::Systemd => words(&["systemctl", "--user", "stop", UNIT]),
+        Platform::Launchd => words(&["launchctl", "bootout", &format!("gui/{uid}/{LABEL}")]),
+    }
 }
 
 /// The service manager's commands that stop the service and unload it,
@@ -488,7 +498,6 @@ mod tests {
     /// manager (`systemctl stop`, `launchctl bootout`), which no restart
     /// undoes.
     #[test]
-    #[ignore = "A07 R-ONB2-8: an unrequested exit 0 is restarted"]
     fn r_onb2_8_the_service_restarts_after_any_unrequested_exit() {
         let env = |k: &str| if k == "HOME" { "/home/ada".to_string() } else { String::new() };
         let (exe, log) = (Path::new("/usr/local/bin/gruntas"), Path::new("/home/ada/.gruntas/host.log"));
@@ -496,6 +505,8 @@ mod tests {
         assert!(unit.contains("\nRestart=always\n") && !unit.contains("Restart=on-failure"), "{unit}");
         let plist = render(Platform::Launchd, exe, log, &env, false);
         assert!(plist.contains("<key>KeepAlive</key>\n\t<true/>") && !plist.contains("SuccessfulExit"), "{plist}");
+        assert_eq!(stop(Platform::Systemd, 501), ["systemctl", "--user", "stop", "gruntas-host.service"]);
+        assert_eq!(stop(Platform::Launchd, 501), ["launchctl", "bootout", "gui/501/com.gruntas.host"]);
     }
 
     fn env(k: &str) -> String {
