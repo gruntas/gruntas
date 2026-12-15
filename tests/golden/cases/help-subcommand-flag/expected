@@ -221,7 +221,7 @@ stdout:
     },
     {
       "error": "storage_unreachable",
-      "retryable": false,
+      "retryable": true,
       "exit": 6
     },
     {

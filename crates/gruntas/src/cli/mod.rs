@@ -811,7 +811,14 @@ fn agents_brief(io: &mut Io, p: &[String], jq: bool) -> i32 {
                     named.push(sub.name.clone());
                     cmd = sub;
                 }
-                None if !cmd.subcommands.is_empty() && cmd.args.is_empty() => return report(io, &unknown_command(&path, p), Format::Json, false, false, None),
+                None if !cmd.subcommands.is_empty() && cmd.args.is_empty() => {
+                    // Said of the group reached and the word it lacks.
+                    let subs: Vec<&str> = cmd.subcommands.iter().filter(|s| !s.hidden).map(|s| s.name.as_str()).collect();
+                    let near = suggest::closest(word, subs.iter().copied());
+                    let group = named.join(" ");
+                    let e = output::errors::unknown_subcommand(&group, Some(&machine::printable(word)), &group, &either(&subs), near);
+                    return report(io, &e, Format::Json, false, false, None);
+                }
                 None => break,
             }
         }
