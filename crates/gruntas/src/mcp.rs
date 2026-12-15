@@ -1493,18 +1493,65 @@ mod session {
         Some(std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?.trim_end().to_string())
     }
 
-    #[cfg(not(target_os = "linux"))]
+    /// `struct kinfo_proc` from `sysctl(KERN_PROC_PID)`, not from `ps`: ps
+    /// is setuid, and Seatbelt, which harnesses sandbox their commands in
+    /// (gruntas too), runs no setuid program, so an attended agent's session
+    /// went unfound and read as unattended.
+    #[cfg(target_os = "macos")]
+    mod kinfo {
+        /// `struct kinfo_proc`, which libc does not have, the same on both
+        /// of macOS's architectures (LP64, natural alignment): its size,
+        /// and where `kp_proc.p_pid`, `kp_proc.p_comm` (MAXCOMLEN + 1
+        /// bytes) and `kp_eproc.e_ppid` sit in it.
+        const SIZE: usize = 648;
+        const PID: usize = 40;
+        const COMM: std::ops::Range<usize> = 243..260;
+        const PPID: usize = 560;
+
+        fn int(buf: &[u8; SIZE], at: usize) -> Option<u32> {
+            u32::try_from(i32::from_ne_bytes(buf[at..at + 4].try_into().ok()?)).ok()
+        }
+
+        /// None for a process that is gone, or a record that is not the
+        /// layout above: its own pid must read back where `PID` says.
+        fn read(pid: u32) -> Option<[u8; SIZE]> {
+            let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, libc::c_int::try_from(pid).ok()?];
+            let mut buf = [0u8; SIZE];
+            let mut size: libc::size_t = SIZE;
+            // SAFETY: `mib` holds the four integers named, `buf` is valid
+            // for `size` bytes, and the call writes at most that many.
+            let ok = unsafe { libc::sysctl(mib.as_mut_ptr(), 4, buf.as_mut_ptr().cast(), &mut size, std::ptr::null_mut(), 0) } == 0;
+            (ok && size == SIZE && int(&buf, PID) == Some(pid)).then_some(buf)
+        }
+
+        pub(super) fn parent(pid: u32) -> Option<u32> {
+            int(&read(pid)?, PPID)
+        }
+
+        /// The executable's name, cut to 16 bytes, as Linux's comm is.
+        pub(super) fn name(pid: u32) -> Option<String> {
+            let buf = read(pid)?;
+            let comm = &buf[COMM];
+            let end = comm.iter().position(|b| *b == 0).unwrap_or(comm.len());
+            Some(String::from_utf8_lossy(&comm[..end]).into_owned()).filter(|n| !n.is_empty())
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    use kinfo::{name, parent};
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     fn ps(pid: u32, field: &str) -> Option<String> {
         let out = std::process::Command::new("ps").args(["-o", field, "-p", &pid.to_string()]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
         Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     fn parent(pid: u32) -> Option<u32> {
         ps(pid, "ppid=")?.parse().ok()
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     fn name(pid: u32) -> Option<String> {
         // A path there: the command's own name is its last part.
         ps(pid, "comm=").map(|c| c.rsplit('/').next().unwrap_or_default().to_string())
@@ -1549,6 +1596,22 @@ mod session {
             assert_eq!(starters(10, table, |_| true), [20, 30, 40, 50, 60], "never pid 1");
             assert_eq!(starters(10, |p| Some(p + 1), |_| true).len(), super::DEPTH);
             assert_eq!(starters(std::process::id(), super::parent, |_| false), [std::os::unix::process::parent_id()]);
+        }
+
+        /// A10 gap 1: on macOS a process's parent and name come from the
+        /// kernel by sysctl, so a sandbox that runs no setuid program (no
+        /// `ps`) still finds the session that started the server.
+        #[test]
+        #[cfg(target_os = "macos")]
+        fn a10_macos_reads_parent_and_name_by_sysctl() {
+            use super::{name, parent};
+            let me = std::process::id();
+            assert_eq!(parent(me), Some(std::os::unix::process::parent_id()));
+            let exe = std::env::current_exe().unwrap();
+            let file = exe.file_name().unwrap().to_string_lossy();
+            assert_eq!(name(me).as_deref(), Some(&file[..file.len().min(16)]));
+            assert_eq!((name(1).as_deref(), parent(1)), (Some("launchd"), Some(0)));
+            assert_eq!((name(u32::MAX), parent(999_999)), (None, None), "no such process");
         }
 
         /// R-T3-3: the Codex plugin's server runs under `codex app-server`
