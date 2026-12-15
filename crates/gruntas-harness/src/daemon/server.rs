@@ -1740,12 +1740,6 @@ impl State {
         if self.restart.is_some() || self.stopping {
             return;
         }
-        // One that exits idle restarts as it does (R-AUP-10); `server
-        // start` drops its window, and the quiet is counted from then.
-        if self.opts.idle.is_some() {
-            self.upgrade = super::upgrade::Tracker::default();
-            return;
-        }
         let quiet = super::upgrade::Quiet {
             turns: self.working,
             clients: self.clients.values().filter(|c| !c.background).count(),
@@ -1757,6 +1751,14 @@ impl State {
             list_changes: self.clients.values().map(|c| c.pending.get()).sum(),
             handover: self.handover.is_some(),
         };
+        // One that exits idle restarts as it does (R-AUP-10); `server
+        // start` drops its window, and the quiet is counted from then. What
+        // it did meanwhile is remembered: work since it started holds the
+        // fresh restart.
+        if self.opts.idle.is_some() {
+            self.upgrade.reset(quiet);
+            return;
+        }
         if let Some(r) = self.upgrade.decide(opts, quiet, Instant::now()) {
             // A command from another device that started since is run
             // first; from here none starts.

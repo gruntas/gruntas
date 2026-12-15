@@ -11,7 +11,10 @@
 //!   unbroken quiet minutes by the seams' clock, then a staged release
 //!   newer than the running one, then inside the window, or a security fix,
 //!   or three windows missed: a `Restart` ends the daemon at once, taking
-//!   no new turn (R-AUP-8, R-AUP-9).
+//!   no new turn (R-AUP-8, R-AUP-9). A machine's first version, inside its
+//!   first-start trial, announced and never at work since it started,
+//!   takes a staged release at once, at any hour (`Why::Fresh`), and keeps
+//!   itself as the version to roll back to (D16).
 //! - `restart` (AU06): run by `gruntas host serve` once the daemon is down
 //!   and its bridges have let go, with how it ended (`Ending`): the staged
 //!   binaries and plugins swapped in (`place::swap`), then the daemon back
@@ -48,6 +51,10 @@ pub const UPGRADE_IDLE: SignedDuration = SignedDuration::from_mins(10);
 /// How often an upgrade-idle daemon looks at the records again, once it has
 /// been quiet long enough: a release staged, the window opened.
 const LOOK_EVERY: SignedDuration = SignedDuration::from_mins(1);
+/// How often a daemon that may still take a release fresh (`fresh`) looks
+/// at the records, by the sweep's own monotonic time: a release staged, its
+/// announcement up.
+const FRESH_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 /// The code a service's daemon exits with to restart onto a staged release:
 /// not 0, so a unit or agent an earlier release wrote (`Restart=on-failure`,
 /// `KeepAlive` with `SuccessfulExit` false) restarts on it too; one written
@@ -145,6 +152,11 @@ pub enum Why {
     Security,
     /// Three windows in a row ended with the restart pending (D7).
     MissedWindows,
+    /// A machine's first version, on its first-start trial, announced and
+    /// never at work since it started: a machine just added takes the
+    /// newest release at once, at any hour, and keeps the version it joined
+    /// on to roll back to (D16, R-AUP-8, R-AUP-13).
+    Fresh,
 }
 
 /// A restart onto the staged release.
@@ -171,14 +183,41 @@ pub enum Ending {
 }
 
 /// The restart decision's memory between sweeps: since when the daemon has
-/// been upgrade-idle, and when it last looked at the records.
+/// been upgrade-idle, when it last looked at the records, and what it knows
+/// of the fresh restart (`Tracker::fresh`) for as long as it runs.
 #[derive(Debug, Default)]
 pub struct Tracker {
     quiet_since: Option<Timestamp>,
     looked: Option<Timestamp>,
+    /// When it last looked for the fresh restart, by the sweep's time.
+    fresh_looked: Option<Instant>,
+    /// A sweep since the daemon started saw something upgrade-idle counts:
+    /// it has done work. Never cleared (`reset` keeps it).
+    worked: bool,
+    /// The records said it is not on its machine's first version inside
+    /// that version's first-start trial: that never comes back for the
+    /// same process.
+    not_first: bool,
+}
+
+/// What the fresh restart's look found.
+enum Fresh {
+    /// Restart now.
+    Take(String),
+    /// Not now: the ordinary rule decides.
+    NotNow,
+    /// Never, for this process: not its machine's first version on trial.
+    Never,
 }
 
 impl Tracker {
+    /// What upgrade-idle counts, seen at a sweep that does not decide (an
+    /// on-demand daemon's): the quiet starts again, and work is remembered.
+    pub fn reset(&mut self, quiet: Quiet) {
+        let worked = self.worked || !quiet.quiet();
+        *self = Tracker { worked, not_first: self.not_first, ..Tracker::default() };
+    }
+
     /// Whether to restart now (R-AUP-8, R-AUP-9): `quiet` unbroken for
     /// `UPGRADE_IDLE` by `opts.seams.clock` (a machine asleep counts as
     /// quiet, which it is), then a staged release newer than the running
@@ -187,24 +226,40 @@ impl Tracker {
     /// been pending (`home::HomeState::pending_since`). Asked only of a
     /// daemon that never idle-exits: an on-demand one's idle exit is its
     /// restart (R-AUP-10). The records are read at most once a minute, and
-    /// only once the daemon is upgrade-idle. `now` is the sweep's own.
-    // blocking: two small files, at most once a minute, and only when no
-    // work at all runs.
+    /// only once the daemon is upgrade-idle. `now` is the sweep's own
+    /// monotonic time.
+    ///
+    /// Before all that, the fresh restart (`fresh`): a daemon that has
+    /// done no work since it started, on its machine's first version inside
+    /// its first-start trial, restarts onto a staged release at once, with
+    /// no ten minutes and no window, once it serves announced. While it
+    /// still may, the records are read every `FRESH_EVERY` of `now`.
+    // blocking: two small files, at most once a minute (every five seconds
+    // while the fresh restart may still come), and only when no work at all
+    // runs.
     pub fn decide(&mut self, opts: &Options, quiet: Quiet, now: Instant) -> Option<Restart> {
-        let _ = now;
         if opts.supported.is_err() {
             return None;
         }
         let at = opts.seams.clock.now();
         if !quiet.quiet() {
-            *self = Tracker::default();
+            self.reset(quiet);
             return None;
         }
         // A clock set back starts the quiet again rather than counting it.
         let since = *self.quiet_since.get_or_insert(at);
         if at < since {
-            *self = Tracker { quiet_since: Some(at), looked: None };
+            self.reset(quiet);
+            self.quiet_since = Some(at);
             return None;
+        }
+        if !self.worked && !self.not_first && self.fresh_looked.is_none_or(|l| now.saturating_duration_since(l) >= FRESH_EVERY) {
+            self.fresh_looked = Some(now);
+            match fresh(opts) {
+                Fresh::Take(version) => return Some(Restart { version, why: Why::Fresh }),
+                Fresh::NotNow => {}
+                Fresh::Never => self.not_first = true,
+            }
         }
         if at.duration_since(since) < UPGRADE_IDLE {
             return None;
@@ -236,6 +291,52 @@ impl Tracker {
         };
         Some(Restart { version: staged.version, why })
     }
+}
+
+/// The fresh restart's look (R-AUP-8, R-AUP-9, D16), asked only of a daemon
+/// quiet now that has done no work since it started: `Take` when the
+/// binaries' record has nothing confirmed and this home's first-start trial
+/// of the running version still open, this daemon serves announced
+/// (`serving_announced`), and a release is pending (`pending`: auto-upgrade
+/// on, not paused, a receipt). The window is not asked: a machine that has
+/// done no work has nothing to interrupt. `Never` once the record says this
+/// is not its machine's first version on trial; `NotNow` otherwise.
+fn fresh(opts: &Options) -> Fresh {
+    let Some(dir) = opts.exe.parent() else { return Fresh::Never };
+    if !BinaryState::path(dir).exists() {
+        return Fresh::Never;
+    }
+    let Ok(record) = state::read(dir) else { return Fresh::NotNow };
+    let home = opts.home.display().to_string();
+    let me = std::process::id();
+    let first = record.confirmed.is_none() && record.trial.as_ref().is_some_and(|t| t.version == opts.seams.version && t.home == home && t.deliberate_exit.is_none() && t.daemon.is_none_or(|d| d == me));
+    if !first {
+        return Fresh::Never;
+    }
+    if !serving_announced(crate::daemon::state::read(&opts.home).as_ref(), me, &opts.seams.version, jiff::Timestamp::now().as_millisecond()) {
+        return Fresh::NotNow;
+    }
+    match pending(opts) {
+        Ok(Some((staged, _))) => Fresh::Take(staged.version),
+        _ => Fresh::NotNow,
+    }
+}
+
+/// Whether the daemon `pid` of `version` reads `serving, announced` by the
+/// home's `server.json` (`state`) at `now_ms`: it answers, and its own
+/// announcement since it started is up and fresh, with no refusal since;
+/// or automatic sync is off here by the person's choice, which it says
+/// itself. A machine that never announced, or not set up to sync, is not:
+/// unlike the trial's `trial::unannounced`, the fresh restart waits for the
+/// person's other machines to see this one first.
+pub fn serving_announced(state: Option<&crate::daemon::state::ServerState>, pid: u32, version: &str, now_ms: i64) -> bool {
+    use crate::daemon::state::FRESH_MS;
+    let Some(s) = state.filter(|s| s.answering && s.pid == Some(pid) && s.version.as_deref() == Some(version)) else { return false };
+    if s.sync_off() {
+        return true;
+    }
+    let since_start = s.last_announce_ms.zip(s.started_ms).is_some_and(|(at, since)| at >= since);
+    s.announced && since_start && s.last_error.is_none() && s.last_announce_ms.is_some_and(|at| now_ms - at < FRESH_MS)
 }
 
 /// The global config.json's auto-upgrade settings, read again each time
@@ -367,7 +468,7 @@ pub fn restart(opts: &Options, mode: RunMode, ended: &Ending) -> Result<Option<i
             // Still pending as the daemon goes: a person's `gruntas upgrade`
             // since the decision is not swapped back.
             let still = pending(opts).ok().flatten().is_some_and(|(s, _)| s.version == r.version);
-            match if still { swap(opts) } else { Err("it is no longer newer than these binaries".into()) } {
+            match if still { swap(opts, r.why == Why::Fresh) } else { Err("it is no longer newer than these binaries".into()) } {
                 Ok(v) => {
                     eprintln!("auto-upgrade: swapped in {v} ({}), restarting as a {} daemon", why_words(r.why), mode_words(mode));
                     // A service's plugins before its trial, whose clock
@@ -408,7 +509,7 @@ pub fn restart(opts: &Options, mode: RunMode, ended: &Ending) -> Result<Option<i
         }
         Ending::Idle if mode == RunMode::OnDemand => {
             let Some((staged, _)) = pending(opts)? else { return Ok(None) };
-            let v = swap(opts).map_err(|e| format!("{} was not swapped in: {e}", staged.version))?;
+            let v = swap(opts, false).map_err(|e| format!("{} was not swapped in: {e}", staged.version))?;
             eprintln!("auto-upgrade: swapped in {v} as the daemon exits idle: it runs from the next start");
             refresh_plugins(opts, env);
             // Its watcher starts it, so its first start is now, and watched,
@@ -422,10 +523,11 @@ pub fn restart(opts: &Options, mode: RunMode, ended: &Ending) -> Result<Option<i
 
 /// The staged binaries and plugins swapped in beside `opts.exe`, the live
 /// ones kept as the last confirmed version when they are still the running
-/// binary's file (`place::swap`). Answers the version swapped in.
-fn swap(opts: &Options) -> Result<String, String> {
+/// binary's file (`place::swap`), on trial or not when `keep_on_trial` (the
+/// fresh restart's, `Why::Fresh`). Answers the version swapped in.
+fn swap(opts: &Options, keep_on_trial: bool) -> Result<String, String> {
     let dir = opts.exe.parent().ok_or_else(|| format!("{} is in no directory", opts.exe.display()))?;
-    let how = place::Swap { live: Some(opts.seams.version.clone()), by: None, now: opts.seams.clock.now(), running: super::own_file() };
+    let how = place::Swap { live: Some(opts.seams.version.clone()), by: None, now: opts.seams.clock.now(), running: super::own_file(), keep_on_trial };
     let step = crate::plugins::swap_step(&opts.home);
     place::swap(dir, &how, Some(&step)).map(|s| s.version)
 }
@@ -458,6 +560,7 @@ fn why_words(why: Why) -> &'static str {
         Why::Window => "idle inside the window",
         Why::Security => "a security fix, idle",
         Why::MissedWindows => "idle, three windows missed",
+        Why::Fresh => "a machine just added, announced and never at work",
     }
 }
 
@@ -523,6 +626,10 @@ mod tests {
         root: PathBuf,
         opts: Options,
         clock: Arc<ManualClock>,
+        /// The sweeps' monotonic time: `t0`, and a second more for each
+        /// second swept.
+        t0: Instant,
+        swept: std::cell::Cell<u64>,
     }
 
     impl Drop for Setup {
@@ -547,7 +654,7 @@ mod tests {
         let clock = Arc::new(ManualClock::new(at.parse().unwrap(), TimeZone::UTC));
         let seams = Seams { source: Arc::new(gruntas_api::autoupgrade::seams::DirSource(root.join("none"))), verifier: Arc::new(Verdict::Accept), clock: clock.clone(), version: "2099.1.2".into() };
         let opts = Options { exe: bin.join("gruntas"), home, seams, supported: Ok(()) };
-        Setup { root, opts, clock }
+        Setup { root, opts, clock, t0: Instant::now(), swept: std::cell::Cell::new(0) }
     }
 
     impl Setup {
@@ -556,10 +663,12 @@ mod tests {
         /// and how many seconds in.
         fn sweep(&self, t: &mut Tracker, quiet: Quiet, secs: i64) -> Option<(Restart, i64)> {
             for s in 0..secs {
-                if let Some(r) = t.decide(&self.opts, quiet, Instant::now()) {
+                let now = self.t0 + std::time::Duration::from_secs(self.swept.get());
+                if let Some(r) = t.decide(&self.opts, quiet, now) {
                     return Some((r, s));
                 }
                 self.clock.advance(SignedDuration::from_secs(1));
+                self.swept.set(self.swept.get() + 1);
             }
             None
         }
@@ -567,6 +676,145 @@ mod tests {
         fn pending_since(&self, at: &str) {
             home::update(&home::path(&self.opts.home), |h| h.pending_since = Some(at.into())).unwrap();
         }
+
+        fn record(&self, edit: impl FnOnce(&mut BinaryState)) {
+            state::modify(self.opts.exe.parent().unwrap(), |r| {
+                edit(r);
+                ((), true)
+            })
+            .unwrap();
+        }
+
+        /// A brand-new machine's daemon: nothing confirmed, and this home's
+        /// first-start trial of the running version open.
+        fn first_trial(&self) {
+            let home = self.opts.home.display().to_string();
+            self.record(|r| r.trial = Some(state::Trial { version: "2099.1.2".into(), home, started_at: gruntas_api::autoupgrade::seams::Clock::now(&*self.clock).to_string(), ..state::Trial::default() }));
+        }
+
+        /// `server.json` as this process, the daemon, writes it once it
+        /// has announced itself since it started.
+        fn announced(&self) {
+            let now = Timestamp::now().as_millisecond();
+            let mut st = crate::daemon::state::ServerState::default();
+            st.started(std::process::id(), "2099.1.2", true, now - 1_000);
+            st.announced_at(now);
+            std::fs::write(crate::daemon::state::path(&self.opts.home), serde_json::to_vec(&st).unwrap()).unwrap();
+        }
+    }
+
+    /// A machine just added, at 14:00, outside the window.
+    fn fresh_setup(name: &str, at: &str, announced: bool) -> Setup {
+        let s = setup(name, at, Some(("2099.1.3", false)), "{}");
+        s.first_trial();
+        if announced {
+            s.announced();
+        }
+        s
+    }
+
+    /// R-AUP-8, R-AUP-9, D16: a daemon on its machine's first version,
+    /// inside its first-start trial, announced and never at work, restarts
+    /// onto a staged release at once, at 14:00, with no ten quiet minutes;
+    /// not before it has announced, and then within five seconds.
+    #[test]
+    fn r_aup_8_a_fresh_announced_daemon_takes_a_staged_release_at_once() {
+        let s = fresh_setup("fresh", "2099-02-01T14:00:00Z", true);
+        let (r, at) = s.sweep(&mut Tracker::default(), Quiet::default(), 2).expect("taken at once");
+        assert_eq!((r, at), (Restart { version: "2099.1.3".into(), why: Why::Fresh }, 0));
+
+        let s = fresh_setup("fresh-waits", "2099-02-01T14:00:00Z", false);
+        let mut t = Tracker::default();
+        assert_eq!(s.sweep(&mut t, Quiet::default(), 30), None, "not before it has announced");
+        s.announced();
+        let (r, at) = s.sweep(&mut t, Quiet::default(), 10).expect("taken once announced");
+        assert!(r.why == Why::Fresh && at <= 5, "{r:?} {at} s after");
+
+        // No chaining: the release it came back on has a confirmed version
+        // behind it, and waits for the window like any other.
+        s.record(|r| r.confirmed = Some(Binaries { version: "2099.1.1".into(), ..Binaries::default() }));
+        assert_eq!(s.sweep(&mut Tracker::default(), Quiet::default(), 30 * 60), None);
+    }
+
+    /// R-AUP-8, R-AUP-9: each of these alone holds the fresh restart, and
+    /// the ordinary rule decides: nothing at 14:00, and inside the window
+    /// ten unbroken quiet minutes first (or nothing at all, off or paused).
+    /// Work once since it started (a non-quiet sweep), not announced,
+    /// a confirmed version, the trial over, auto-upgrade off or paused.
+    #[test]
+    fn r_aup_8_each_condition_alone_holds_the_fresh_restart() {
+        type Prep = fn(&Setup, &mut Tracker);
+        let cases: [(&str, Prep, bool); 6] = [
+            ("worked", |s, t| {
+                s.announced();
+                assert_eq!(t.decide(&s.opts, Quiet { turns: 1, ..Quiet::default() }, s.t0), None);
+                // An on-demand daemon's reset keeps what it did.
+                t.reset(Quiet::default());
+            }, true),
+            ("unannounced", |_, _| {}, true),
+            ("confirmed", |s, _| {
+                s.announced();
+                s.record(|r| r.confirmed = Some(Binaries { version: "2099.1.1".into(), ..Binaries::default() }));
+            }, true),
+            ("trial-over", |s, _| {
+                s.announced();
+                s.record(|r| r.trial = None);
+            }, true),
+            ("off", |s, _| {
+                s.announced();
+                std::fs::write(s.opts.home.join(gruntas_api::home::CONFIG), r#"{"autoUpgrade": "off"}"#).unwrap();
+            }, false),
+            ("paused", |s, _| {
+                s.announced();
+                s.record(|r| r.halt = Some(state::Halt { kind: HaltKind::Paused, reason: "two failed trials".into(), ..state::Halt::default() }));
+            }, false),
+        ];
+        for (name, prep, ordinary) in cases {
+            let s = fresh_setup(&format!("hold-{name}-day"), "2099-02-01T14:00:00Z", false);
+            let mut t = Tracker::default();
+            prep(&s, &mut t);
+            assert_eq!(s.sweep(&mut t, Quiet::default(), 30 * 60), None, "{name}: taken at 14:00");
+
+            let s = fresh_setup(&format!("hold-{name}-night"), "2099-02-01T03:00:00Z", false);
+            let mut t = Tracker::default();
+            prep(&s, &mut t);
+            assert_eq!(s.sweep(&mut t, Quiet::default(), 9 * 60), None, "{name}: taken before ten quiet minutes");
+            let taken = s.sweep(&mut t, Quiet::default(), 2 * 60).map(|(r, _)| r.why);
+            assert_eq!(taken, ordinary.then_some(Why::Window), "{name}");
+        }
+    }
+
+    /// D16: `serving, announced` is this daemon's own announcement since it
+    /// started, fresh and not refused since; or sync off by the person's
+    /// choice. Never announced, not set up, another daemon's or version's,
+    /// lapsed or refused is not.
+    #[test]
+    fn r_onb2_8_serving_announced_is_this_daemons_own_fresh_announcement() {
+        use crate::daemon::state::{ServerState, FRESH_MS, NOT_SET_UP, SYNC_OFF};
+        let (v, now) = ("2099.1.2", 1_000_000);
+        let mut s = ServerState::default();
+        s.started(7, v, true, now - 10_000);
+        assert!(!serving_announced(Some(&s), 7, v, now), "never announced");
+        assert!(!serving_announced(None, 7, v, now));
+        s.refused(NOT_SET_UP, "not set up", now - 5_000);
+        assert!(!serving_announced(Some(&s), 7, v, now), "not set up to sync");
+        s.refused(SYNC_OFF, "automatic sync is off here", now - 5_000);
+        assert!(serving_announced(Some(&s), 7, v, now), "sync off by the person's choice");
+        assert!(!serving_announced(Some(&s), 8, v, now), "another daemon's record");
+        s.announced_at(now - 1_000);
+        assert!(serving_announced(Some(&s), 7, v, now));
+        assert!(!serving_announced(Some(&s), 7, "2099.1.3", now), "another version's");
+        assert!(!serving_announced(Some(&s), 7, v, now - 1_000 + FRESH_MS), "lapsed");
+        s.refused("invalid_presence", "refused", now - 500);
+        assert!(!serving_announced(Some(&s), 7, v, now), "refused since");
+        let mut before = ServerState::default();
+        before.announced_at(now - 20_000);
+        before.started(7, v, true, now - 10_000);
+        assert!(!serving_announced(Some(&before), 7, v, now), "announced before it started");
+        let mut ended = s.clone();
+        ended.announced_at(now - 100);
+        ended.ended();
+        assert!(!serving_announced(Some(&ended), 7, v, now), "not answering");
     }
 
     /// R-AUP-5: a release staged before a person's `gruntas upgrade` put a
@@ -609,7 +857,7 @@ mod tests {
         let s = setup("unstage", "2099-02-01T03:00:00Z", Some(("2099.1.3", false)), "{}");
         let dir = s.opts.exe.parent().unwrap().to_path_buf();
         std::fs::write(dir.join(".gruntas.staged-x"), "x").unwrap();
-        assert!(swap(&s.opts).is_err(), "its SHA-256 does not match");
+        assert!(swap(&s.opts, false).is_err(), "its SHA-256 does not match");
         unstage(&s.opts, "2099.1.3");
         assert_eq!(state::read(&dir).unwrap().staged, None);
         assert!(!dir.join(".gruntas.staged-x").exists());

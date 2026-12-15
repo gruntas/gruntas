@@ -675,6 +675,12 @@ impl Publisher {
         self.wait(Duration::from_secs(5));
     }
 
+    /// Ends it as a crash would, without waiting: the announcement left up,
+    /// for the daemon coming back on a new release to replace (D16).
+    pub(crate) fn leave_up(&self) {
+        self.end(End::Crash);
+    }
+
     /// Ends it, taking the announcement down, without waiting.
     pub(crate) fn drop_clean(&self) {
         self.end(End::Clean);
