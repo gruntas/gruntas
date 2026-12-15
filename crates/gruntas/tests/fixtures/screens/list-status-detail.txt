@@ -3,10 +3,13 @@ $ gruntas status --detail
 
 Needs you 2
   ? 2m    storefront  asks: run the migration?                      arch
-  ? 5m    gruntas     permission: Bash(cargo test)                   mac
+                      "fix the flaky checkout test"
+  ? 5m    gruntas     permission: Bash(cargo test)                  mac
+                      "implement the placement list"
 
 Failed 1
   ✗ 1h    docs        failed: build broke                           arch
+                      "rewrite the install page"
 
 Ready 1
   ✓ 14m   api         "bump rails to 8.1" · turn ended              arch
@@ -19,3 +22,6 @@ Running 5
     2m    storefront  "more storefront work" · working              arch
 
 Quiet 3
+    2d    api         "old" · exited                                arch
+    2d    api         "old" · exited                                arch
+    2d    api         "old" · exited                                arch

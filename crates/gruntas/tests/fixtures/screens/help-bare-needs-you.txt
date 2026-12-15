@@ -1,10 +1,10 @@
 $ gruntas
 primevise-arch · signed in
 
-  ? 3 need you · 1 ready · 5 running
+  ? 2 need you · 1 failed · 1 ready · 5 running
 
   ? 2m    storefront  asks: run the migration?                      arch
-  ? 5m    gruntas     permission: Bash(cargo test)                   mac
+  ? 5m    gruntas     permission: Bash(cargo test)                  mac
   + 1 more: gruntas status
 
 Work           run · status · sessions · projects

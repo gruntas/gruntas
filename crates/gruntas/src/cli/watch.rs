@@ -1,12 +1,12 @@
 //! `gruntas status --watch` (CLI language D9): the same screen as `gruntas
-//! status`, drawn again every `REFRESH`, with one dim last line saying how
-//! old it is. It reads no keys: Ctrl-C ends it, as it ends any command.
-//! Off a terminal it refuses in one line.
+//! status`, read again every `REFRESH`, drawn to fit the terminal, with one
+//! dim last line saying how old it is. It reads no keys: Ctrl-C ends it, as
+//! it ends any command. Off a terminal it refuses in one line.
 
 use std::io::Write;
 use std::time::{Duration, Instant};
 
-/// How often the board is read and drawn again.
+/// How often the board is read again.
 pub(crate) const REFRESH: Duration = Duration::from_secs(2);
 /// The one line it says when it cannot run.
 pub(crate) const REFUSAL: &str = "gruntas status --watch needs a terminal. gruntas status prints the board once.";
@@ -25,45 +25,59 @@ pub(crate) fn footer(age: Duration, colour: bool) -> String {
     crate::output::paint(colour, crate::output::DIM, &format!("Updated {secs}s ago · Ctrl-C to stop"))
 }
 
-/// A frame: the screen cleared, its lines, and the footer.
-pub(crate) fn frame(lines: &[String], age: Duration, colour: bool) -> String {
+/// A frame of at most `rows` lines: the screen cleared, its lines (the
+/// first kept, the rest cut to fit with `+ N more`), what failed last
+/// read, and the footer, each line ended.
+pub(crate) fn frame(lines: &[String], failed: Option<&str>, age: Duration, rows: usize, colour: bool) -> String {
+    let below: Vec<String> = failed.map(|f| crate::output::ui::wrap(&gruntas_client::board::sanitise(f, 400), 72, "! ", "  ")).unwrap_or_default();
+    // Lines, a blank, the footer, and the row the cursor ends on: never a
+    // scroll, so line 1 stays.
+    let room = rows.saturating_sub(3 + below.len()).max(1);
+    let mut shown: Vec<String> = lines.to_vec();
+    if shown.len() > room {
+        shown.truncate(room.saturating_sub(1));
+        shown.push(format!("  + {} more lines: gruntas status --detail", lines.len() - shown.len()));
+    }
     let mut out = String::from("\x1b[H\x1b[2J");
-    for line in lines {
+    for line in shown.iter().chain(&below) {
         out += line;
         out += "\r\n";
     }
     out += "\r\n";
     out += &footer(age, colour);
+    out += "\r\n";
     out
 }
 
-/// Reads and draws until the process is stopped. A read that fails keeps
-/// the last screen, its footer saying how old it is, and the reason under
-/// it. `frames` caps how many it draws (the suite's); none in use.
-pub(crate) fn run(out: &mut dyn Write, mut read: impl FnMut() -> Read, colour: bool, frames: Option<usize>) -> std::io::Result<()> {
+/// Reads every `REFRESH` and draws until the process is stopped, the
+/// footer's age redrawn each second between reads. A read that fails keeps
+/// the last screen, says why under it, and its age grows. `size` gives the
+/// terminal's rows; `frames` caps how many reads it draws (the suite's).
+pub(crate) fn run(out: &mut dyn Write, mut read: impl FnMut() -> Read, size: impl Fn() -> usize, colour: bool, frames: Option<usize>) -> std::io::Result<()> {
     let mut shown: Vec<String> = Vec::new();
+    let mut failed: Option<String>;
     let mut at = Instant::now();
     let mut drawn = 0;
     loop {
         match read() {
             Ok(lines) => {
                 shown = lines;
+                failed = None;
                 at = Instant::now();
             }
-            Err(why) => {
-                if shown.last().is_none_or(|l| *l != why) {
-                    shown.push(why);
-                }
-            }
+            Err(why) => failed = Some(why),
         }
-        write!(out, "{}", frame(&shown, at.elapsed(), colour))?;
-        out.flush()?;
         drawn += 1;
         if frames.is_some_and(|n| drawn >= n) {
-            writeln!(out)?;
-            return Ok(());
+            write!(out, "{}", frame(&shown, failed.as_deref(), at.elapsed(), size(), colour))?;
+            return out.flush();
         }
-        std::thread::sleep(REFRESH);
+        let next = Instant::now() + REFRESH;
+        while Instant::now() < next {
+            write!(out, "{}", frame(&shown, failed.as_deref(), at.elapsed(), size(), colour))?;
+            out.flush()?;
+            std::thread::sleep(Duration::from_secs(1).min(next.saturating_duration_since(Instant::now())));
+        }
     }
 }
 
@@ -79,10 +93,24 @@ mod tests {
         assert_eq!(REFUSAL.lines().count(), 1);
     }
 
-    /// R-CLI-9: two frames, each the screen and the dim footer, and no key
-    /// read between them.
+    /// A failed read keeps the last screen, says why under it, and a read
+    /// that works again takes it away.
     #[test]
-    fn r_cli_9_watch_draws_two_frames_and_reads_no_keys() {
+    fn r_cli_9_a_failed_read_keeps_the_screen() {
+        let mut out = Vec::new();
+        let mut reads = vec![Ok(vec!["4 sessions".to_string()]), Err("the board can't be read now".to_string()), Ok(vec!["3 sessions".to_string()])].into_iter();
+        run(&mut out, || reads.next().unwrap(), || 40, false, Some(3)).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let frames: Vec<&str> = text.split("\x1b[H\x1b[2J").filter(|f| !f.is_empty()).collect();
+        assert!(frames.iter().any(|f| f.contains("4 sessions") && f.contains("can't be read") && f.contains("Updated 2s ago")), "the last screen kept, its age growing: {frames:?}");
+        let last = frames.last().unwrap();
+        assert!(last.contains("3 sessions") && !last.contains("can't be read"), "{last:?}");
+    }
+
+    /// R-CLI-9: frames of the screen and the dim footer, and no key read
+    /// between them; the last ends its line.
+    #[test]
+    fn r_cli_9_watch_draws_frames_and_reads_no_keys() {
         let mut out = Vec::new();
         let mut n = 0;
         run(
@@ -91,30 +119,24 @@ mod tests {
                 n += 1;
                 Ok(vec![format!("{n} sessions · 1 machine")])
             },
+            || 40,
             false,
-            Some(2),
+            Some(1),
         )
         .unwrap();
         let text = String::from_utf8(out).unwrap();
-        assert_eq!(text.matches("\x1b[H\x1b[2J").count(), 2, "{text:?}");
-        assert!(text.contains("1 sessions · 1 machine") && text.contains("2 sessions · 1 machine"), "{text:?}");
-        assert_eq!(text.matches("Updated 0s ago · Ctrl-C to stop").count(), 2, "{text:?}");
-        // A failed read keeps the last screen and says why under it.
-        let mut out = Vec::new();
-        let mut first = true;
-        run(
-            &mut out,
-            || {
-                let r = if first { Ok(vec!["3 sessions".to_string()]) } else { Err("the board can't be read now".to_string()) };
-                first = false;
-                r
-            },
-            false,
-            Some(2),
-        )
-        .unwrap();
-        let text = String::from_utf8(out).unwrap();
-        let last = text.rsplit("\x1b[H\x1b[2J").next().unwrap();
-        assert!(last.contains("3 sessions") && last.contains("the board can't be read now"), "{last:?}");
+        assert!(text.starts_with("\x1b[H\x1b[2J1 sessions · 1 machine\r\n") && text.ends_with("Updated 0s ago · Ctrl-C to stop\r\n"), "{text:?}");
+    }
+
+    #[test]
+    fn r_cli_9_a_frame_fits_the_terminal_and_says_a_failed_read_once() {
+        let lines: Vec<String> = (0..30).map(|i| format!("line {i}")).collect();
+        let f = frame(&lines, Some("the board can't be read now"), Duration::from_secs(7), 10, false);
+        let rows: Vec<&str> = f.trim_start_matches("\x1b[H\x1b[2J").split("\r\n").collect();
+        assert!(f.matches("\r\n").count() < 10, "no scroll: {rows:?}");
+        assert_eq!(rows[0], "line 0", "the header stays");
+        assert!(rows.iter().any(|r| r.starts_with("  + ") && r.ends_with("gruntas status --detail")), "{rows:?}");
+        assert_eq!(rows.iter().filter(|r| r.contains("can't be read")).count(), 1);
+        assert!(f.contains("Updated 7s ago"));
     }
 }

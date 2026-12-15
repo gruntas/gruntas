@@ -750,7 +750,7 @@ pub fn catalog(version: &str) -> Catalog {
     c.commands.push(Command {
         args: vec![arg("project", "Only this project, e.g. github.com/acme/app; inside a repo, its project when left out", false)],
         flags: vec![flag("all", BOOL, "Every project, even inside a repo"), flag("watch", BOOL, "The same screen, drawn again every 2 seconds, until Ctrl-C"), flag("detail", BOOL, "Every row, with its machine")],
-        ..cmd("status", "gruntas status [project] [--all] [--watch]", "Every agent on your machines, sorted by what needs you")
+        ..cmd("status", "gruntas status [project] [--all] [--detail] [--watch]", "Every agent on your machines, sorted by what needs you")
     });
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(Command {
