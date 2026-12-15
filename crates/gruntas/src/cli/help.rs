@@ -164,7 +164,8 @@ const EXIT_CODES: &str = "  0  It worked.
   7  The registry failed on its side, or answered something unreadable — or a
      login page gruntas will not open, which is the same news.
   8  Gone — the artifact expired or was taken down, or a browser login lapsed
-     before anybody approved it; no retry brings any of them back.";
+     before anybody approved it; no retry brings any of them back.
+130  Ctrl-C at a question: cancelled, and nothing changed.";
 
 /// `gruntas help agents`: what an agent needs to drive gruntas without reading
 /// every page — how a result comes back, how a failure does, and which
