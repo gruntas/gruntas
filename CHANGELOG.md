@@ -80,6 +80,22 @@ breaking changes may affect it without notice.
 
 ### Changed
 
+- **`gruntas machines` is a table.** One row per machine: name, sessions,
+  load, free memory and accounts, a ✓ or ! before each and `*` for this
+  one, with a line under the table for anything to look at (offline,
+  asleep, no free memory, an older gruntas, not running). Browsers and
+  phones are counted as clients, never listed here. `gruntas machines
+  show <name>` (new) has one machine's details.
+- **`gruntas doctor` fits a screen.** This machine and its version, each
+  failure and warning on one line, how many other checks passed, and the
+  one command that fixes the first failure. `--detail` (new) has every
+  check, and `--fix` says what it repaired and what still needs you.
+- **`gruntas server status` says it plainly, and `gruntas server
+  restart` is new.** A headline, then the machine, how long it has been
+  up, its version and when it starts. A server a version behind says so
+  and suggests `gruntas server restart`, which waits for running turns to
+  end (naming them), then stops the server and starts it on this gruntas.
+
 - **`gruntas status` fits a screen, and `--watch` is a plain refresh.**
   Line 1 counts sessions and machines; Needs you, Ready and Failed show
   at most three rows each with `+ N more`, then one dim `Running N ·
