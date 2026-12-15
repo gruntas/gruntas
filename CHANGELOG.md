@@ -79,7 +79,8 @@ breaking changes may affect it without notice.
   (2)", where it was refused and told to rename itself, which a browser
   can't do. `gruntas devices add` asks about it by that name. Brave is now
   named "Brave", not "Chrome"; Arc and other Chromium browsers that don't
-  say what they are still read as Chrome.
+  say what they are still read as Chrome. A dashboard tab open since before
+  this release can't take a numbered name: close it before you pair.
 - **A machine you haven't named shows its clean join name** rather than a
   generic Tailscale name such as `desktop-rc87616`.
 - **A rename can take a name another of your machines used to have**, which

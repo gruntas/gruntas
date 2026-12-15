@@ -481,7 +481,7 @@ fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, mut al
     // below names it as it will be listed.
     let listed: Vec<(DeviceId, String)> = chain.devices().iter().map(|d| (d.id(), d.name.clone())).collect();
     let listed_as = gruntas_client::enrol::final_name(new.kind, &new.name, new.id(), &listed)
-        .ok_or_else(|| fail("device_name_taken", format!("a hundred devices on your list are already called '{}' — nothing was added. Remove the ones you no longer use with `gruntas machines remove <name>`, then run `gruntas machines add` again", printable(&new.name))))?;
+        .ok_or_else(|| fail("device_name_taken", format!("a hundred devices on your list are already called '{}' — nothing was added. Remove the ones you no longer use with `gruntas machines remove <name>`, then pair again", printable(&new.name))))?;
     let (name, os) = (printable(&listed_as), printable(&new.os));
     if tg.is_some() && new.kind != Kind::Browser {
         return Err(fail("pairing_failed", "a machine, not the Mini App, answered the Telegram pairing — nothing was added. Run `gruntas telegram` again for a new code"));
