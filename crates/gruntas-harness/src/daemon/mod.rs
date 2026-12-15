@@ -23,6 +23,8 @@
 //!   restarts within their caps and retention (lists-and-decisions spec).
 //! - `service` — `gruntas machines always-on on`: the systemd user unit and the launchd
 //!   agent that keep it running on an always-on machine (R-HOST-2).
+//! - `state` — `server.json` in gruntas's home: whether the daemon answers,
+//!   is loaded and is announced, its last refusal, and the person's off.
 //! - `upgrade` — auto-upgrade's hook points: the restart decision, the
 //!   restart step, the trial and the deliberate-exit mark (the contract is
 //!   `gruntas_api::autoupgrade`).
@@ -46,6 +48,7 @@ pub mod remote;
 pub mod replay;
 pub mod roll;
 pub mod server;
+pub mod state;
 pub mod service;
 pub mod tasks;
 pub mod upgrade;

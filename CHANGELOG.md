@@ -19,6 +19,24 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- **`gruntas server status` says when your other machines can't see this
+  one.** A server that runs but hasn't announced itself within 30 seconds of
+  starting, or whose announcement was refused, now shows the
+  `not_announced` blocker: "Not visible to your other machines yet", why
+  (the registry's refusal when there was one, under `lastError` in
+  `--json`), and the fix, `gruntas doctor --fix`. Bare `gruntas` and
+  `gruntas status` say the same line. Before, such a machine read only
+  "limited", with no reason.
+- **`gruntas server status --json` says when the server starts by itself**
+  (`startsAt`: `boot`, `login` or null), whether the service manager has it
+  `loaded`, and whether you turned it `off`. A Mac's launchd agent starts at
+  login, and now says so.
+- The server keeps its own record in `server.json` in gruntas's home: whether
+  it answers, its version, whether it is announced and when it last was, its
+  last refusal, and whether you stopped or declined it.
+
 ## [2026.12.27] - 2026-12-15
 
 **Every machine helps with every repository, and sleeping machines count.**

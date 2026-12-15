@@ -144,6 +144,10 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
     // When this machine was last announced, shared by the announcement's
     // thread and the daemon's status (R-SRV-1).
     let announced = Arc::new(std::sync::atomic::AtomicI64::new(0));
+    // When this daemon started, as `server.json` says: before its
+    // announcement's thread, whose first word may come before the socket
+    // is bound and is kept (`ServerState::started`).
+    let begun = jiff::Timestamp::now().as_millisecond();
     // Its auto-upgrade, announced and logged as changes (R-AUP-17, R-AUP-18).
     // In the trial's mode: a "service" no service manager started is the
     // detached one.
@@ -166,7 +170,20 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
     // Its continuation on the other harness, as the launcher starts one.
     let cross_flags = ctx.f.clone();
     let cross: gruntas_harness::daemon::roll::Cross = Arc::new(move |step: &gruntas_harness::ladder::Step, from: &str, cwd: Option<&std::path::Path>| own_ctx(&cross_flags, |ctx| super::launcher::continue_in(ctx, step, from, cwd)).map_err(|e| gruntas_harness::sync::announce::words(&e)));
-    let served = server::run_to_end(server::Options { socket, idle, gruntas_version: super::running_version(), websocket, turns: Some(turns_tx), bridged: Some(bridged), introductions: Some(introductions), usage: Some(usage), accounts: Some(accounts), cross: Some(cross), mode: Some(mode(ctx.io.env, idle).into()), announced: Some(announced), upgrade, ..Default::default() }, factory).map_err(|e| fail("host_failed", e));
+    // `server.json` (`daemon::state`): answering once its socket is bound,
+    // loaded when the service manager started it; answering no longer once
+    // it ends by itself. A crash leaves it answering, which is how a crash
+    // is told. Only a daemon that serves writes it: one that finds another
+    // already listening leaves that one's record alone. The newest start
+    // writes it: a daemon handing over to the service ends after its
+    // successor started, and ends no record but its own.
+    let state_home = gruntas_api::home::dir(ctx.io.env).ok();
+    let service = mode(ctx.io.env, idle) == "service";
+    let bound = state_home.clone().map(|home| {
+        let version = super::running_version();
+        Box::new(move || daemon::state::note(&home, |s| s.started(std::process::id(), &version, service, begun))) as Box<dyn FnOnce() + Send>
+    });
+    let served = server::run_to_end(server::Options { socket, idle, gruntas_version: super::running_version(), websocket, turns: Some(turns_tx), bridged: Some(bridged), introductions: Some(introductions), usage: Some(usage), accounts: Some(accounts), cross: Some(cross), mode: Some(mode(ctx.io.env, idle).into()), announced: Some(announced), upgrade, bound, ..Default::default() }, factory).map_err(|e| fail("host_failed", e));
     // However the daemon ended — idle, `gruntas host stop`, a signal — each
     // bridge ends its stream and gives its lease back before the process
     // exits, rather than leaving it to lapse. The daemon's runtime is gone,
@@ -180,6 +197,13 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
         libc::signal(libc::SIGINT, libc::SIG_DFL);
     }
     auto.stop(gruntas_harness::host::SHUTDOWN_GRACE);
+    if let Some(home) = &state_home {
+        daemon::state::note(home, |s| {
+            if s.pid == Some(std::process::id()) {
+                s.ended();
+            }
+        });
+    }
     let ended = served?;
     // Auto-upgrade's restart step, once nothing is left of the daemon, its
     // bridges' leases given back: the swap, and the daemon back on the new
@@ -258,7 +282,8 @@ fn auto_sync(ctx: &Ctx, socket: &std::path::Path, sessions: std::path::PathBuf, 
         sessions,
         version: super::running_version(),
         gruntas_home: gruntas_api::home::dir(ctx.io.env).ok(),
-        // A config that does not read is an Err, which is off.
+        // A config that does not read is an Err: sync is off, and the
+        // error is recorded as why this machine is not seen.
         policy: Box::new(move || auto::policy(&env, Some(&prompt::config_json().map_err(|e| e.fix())?))),
         ready: Box::new(move || own_ctx(&f, |ctx| super::synced::ready(ctx)).map_err(|e| format!("{} ({})", e.fix(), e.code()))),
         build: Box::new(move |session: &str, cwd: &std::path::Path| {

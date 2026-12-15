@@ -1962,6 +1962,57 @@ mod tests {
         assert_eq!(names, want);
     }
 
+    /// R-ONB2-6, D6: the MCP tool `gruntas_doctor` takes only `fix`, a
+    /// boolean that is false unless given.
+    #[test]
+    #[cfg(all(feature = "harness", unix))]
+    #[ignore = "A05 R-ONB2-6: the MCP tool gruntas_doctor, fix only"]
+    fn r_onb2_6_gruntas_doctor_takes_only_fix() {
+        let (_, out) = serve(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n");
+        let listed: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
+        let doctor = listed["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "gruntas_doctor").expect("gruntas_doctor is offered").clone();
+        let props: Vec<&String> = doctor["inputSchema"]["properties"].as_object().unwrap().keys().collect();
+        assert_eq!(props, ["fix"]);
+        assert_eq!((doctor["inputSchema"]["properties"]["fix"]["type"].as_str(), doctor["inputSchema"]["properties"]["fix"]["default"].as_bool()), (Some("boolean"), Some(false)));
+        assert!(doctor["inputSchema"].get("required").is_none_or(|r| r == &json!([])));
+        assert_eq!(doctor["inputSchema"]["additionalProperties"], false);
+    }
+
+    /// R-ONB2-6, D6: the repairs never join, approve, sign or rename. The
+    /// repairs are doctor's `fix` (A05 may move them: point this at them).
+    #[test]
+    #[cfg(all(feature = "harness", unix))]
+    #[ignore = "A05 R-ONB2-6: gruntas doctor --fix calls no join, approve, sign or rename"]
+    fn r_onb2_6_doctor_fix_calls_no_join_approve_sign_or_rename() {
+        let src = include_str!("cli/doctor.rs");
+        let repairs = src.split("fn fix(").nth(1).expect("doctor.rs holds the repairs as `fn fix(`");
+        for call in ["join", "approve", "pairing::", "rename::", "people::", ".sign(", "sign_on", "enrol"] {
+            assert!(!repairs.contains(call), "the repairs call {call}");
+        }
+    }
+
+    /// R-ONB2-6: each `gruntas_doctor` call is logged with its session.
+    #[test]
+    #[cfg(all(feature = "harness", unix))]
+    #[ignore = "A05 R-ONB2-6: gruntas_doctor calls appear in the log"]
+    fn r_onb2_6_gruntas_doctor_calls_are_logged() {
+        let home = std::env::temp_dir().join(format!("gruntas-onb2-6-mcp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let env = |k: &str| match k {
+            "GRUNTAS_HOME" => home.display().to_string(),
+            "GRUNTAS_SESSION_ID" => "s-doctor".into(),
+            _ => String::new(),
+        };
+        let server = Server { client: Client::new("http://127.0.0.1:9", ""), env: &env, version: "t".into(), root: String::new(), workspace_err: None };
+        let mut out = Vec::new();
+        server.serve(&b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"gruntas_doctor\",\"arguments\":{}}}\n"[..], &mut out).unwrap();
+        // Where A05 logs it (the server's log, beside the daemon's lines):
+        // change the path, not the claim.
+        let log = std::fs::read_to_string(home.join("host.log")).unwrap_or_default();
+        assert!(log.lines().any(|l| l.contains("gruntas_doctor") && l.contains("s-doctor")), "{log}");
+    }
+
     /// CL02 (R-CLU-21): gruntas_invite draws no code outside a session a
     /// person attends — here, no session is registered at all.
     #[test]

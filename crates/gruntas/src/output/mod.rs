@@ -4,6 +4,7 @@
 pub mod fix;
 pub mod history;
 pub mod jq;
+pub mod screen;
 pub mod spinner;
 pub mod workspace;
 

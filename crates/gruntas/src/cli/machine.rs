@@ -15,8 +15,15 @@ pub(super) fn name(ctx: &Ctx) -> String {
     #[cfg(not(feature = "harness"))]
     let given = String::new();
     let chosen = if given.is_empty() { ctx.env("GRUNTAS_DEVICE_NAME") } else { given };
-    let name = if chosen.trim().is_empty() { host_name() } else { chosen };
+    let name = if chosen.trim().is_empty() { proposed(&host_name(), "", None) } else { chosen };
     printable(&name)
+}
+
+/// The name a joining machine proposes from its host name, its OS user and
+/// its Mac's model id (Onboarding A's D4, which A06 lands): until then, the
+/// host name as it is.
+pub(super) fn proposed(host: &str, _user: &str, _mac_model: Option<&str>) -> String {
+    host.to_string()
 }
 
 /// `s` without control characters: what a registry sends back is printed
@@ -45,6 +52,26 @@ pub(super) fn host_name() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R-ONB2-7, D4: the closed generic list becomes `<user>-<form>`, the
+    /// form from the Mac's model id (else `mac`; `linux` elsewhere); `.local`
+    /// and `.localdomain` come off, lowercased; a generic user is `gruntas`.
+    #[test]
+    #[ignore = "A06 R-ONB2-7: a joining machine proposes a clean name (D4)"]
+    fn r_onb2_7_a_joining_machine_proposes_a_clean_name() {
+        assert_eq!(proposed("DESKTOP-RC87616.localdomain", "elvinas", Some("MacBookPro18,1")), "elvinas-mbp");
+        assert_eq!(proposed("studio.local", "elvinas", Some("Mac14,13")), "studio");
+        assert_eq!(proposed("ubuntu", "root", None), "gruntas-linux");
+        assert_eq!(proposed("MacBook-Air-3.local", "ada", Some("MacBookAir10,1")), "ada-mba");
+        assert_eq!(proposed("iMac.local", "ada", Some("iMac21,1")), "ada-imac");
+        assert_eq!(proposed("Mac-mini.local", "ada", Some("Macmini9,1")), "ada-mini");
+        assert_eq!(proposed("MacBook-Pro.local", "ada", Some("Mac14,3")), "ada-mac", "a model id with no form is mac");
+        for user in ["root", "ubuntu", "runner", "admin", "user"] {
+            assert_eq!(proposed("localhost", user, None), "gruntas-linux", "{user}");
+        }
+        assert_eq!(proposed("raspberrypi", "pi", None), "pi-linux");
+        assert_eq!(proposed("Build-Box", "ada", None), "build-box", "not generic: only lowercased");
+    }
 
     /// A name the registry hands back is printed here; an escape sequence in
     /// one never reaches the terminal.

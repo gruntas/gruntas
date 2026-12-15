@@ -495,3 +495,28 @@ fn r_aup_20_two_homes_on_one_binary_directory_agree_on_the_state() {
     let s = m.until("confirm 2099.1.2", |s| s.trial.is_none());
     assert_eq!(s.confirmed.unwrap().version, "2099.1.2");
 }
+
+/// R-ONB2-8, D16: a trial passes only once the new version has announced
+/// itself (`server.json`, `gruntas_harness::daemon::state`, written by the
+/// new daemon): one that runs and never announces is rolled back, and the
+/// old one runs, and announces, again. A07 gives the machine a registry it
+/// can announce to (the stand-in, `gruntas_devregistry`), which the old
+/// version reaches and the new one is kept from.
+#[test]
+#[ignore = "A07 R-ONB2-8: an upgrade whose new server doesn't announce rolls back"]
+fn r_onb2_8_an_upgrade_whose_new_server_does_not_announce_rolls_back() {
+    use gruntas_harness::daemon::state;
+    let mut m = Machine::new("silent");
+    m.put("2099.1.2", true);
+    m.serve(&[]);
+    watched(&m, "2099.1.2");
+    // It runs, and never announces: by the trial's window it has failed.
+    m.at(300);
+    let s = m.until("roll the silent 2099.1.2 back", |s| s.trial.is_none());
+    assert_eq!(s.skipped, vec!["2099.1.2".to_string()]);
+    assert!(s.failure.as_ref().is_some_and(|f| f.reason.contains("announce")), "{:?}", s.failure);
+    assert_eq!(m.answers(), OLD);
+    let after = state::read(&m.home()).expect("the old daemon writes server.json");
+    assert_eq!(after.version.as_deref(), Some(OLD));
+    assert!(after.announced && after.last_announce_ms.is_some(), "the old one announces again: {after:?}");
+}

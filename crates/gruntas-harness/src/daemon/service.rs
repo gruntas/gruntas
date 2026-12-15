@@ -482,6 +482,22 @@ pub fn merged_path(login_shell: Option<&str>, current: &str, home: &str) -> Stri
 mod tests {
     use super::*;
 
+    /// R-ONB2-8, D16: the service is restarted after any exit the person
+    /// didn't ask for, exit 0 included: systemd's `Restart=always`, launchd's
+    /// `KeepAlive` true. The person's own stop goes through the service
+    /// manager (`systemctl stop`, `launchctl bootout`), which no restart
+    /// undoes.
+    #[test]
+    #[ignore = "A07 R-ONB2-8: an unrequested exit 0 is restarted"]
+    fn r_onb2_8_the_service_restarts_after_any_unrequested_exit() {
+        let env = |k: &str| if k == "HOME" { "/home/ada".to_string() } else { String::new() };
+        let (exe, log) = (Path::new("/usr/local/bin/gruntas"), Path::new("/home/ada/.gruntas/host.log"));
+        let unit = render(Platform::Systemd, exe, log, &env, false);
+        assert!(unit.contains("\nRestart=always\n") && !unit.contains("Restart=on-failure"), "{unit}");
+        let plist = render(Platform::Launchd, exe, log, &env, false);
+        assert!(plist.contains("<key>KeepAlive</key>\n\t<true/>") && !plist.contains("SuccessfulExit"), "{plist}");
+    }
+
     fn env(k: &str) -> String {
         match k {
             "HOME" => "/home/ada".into(),

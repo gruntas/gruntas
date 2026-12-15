@@ -299,6 +299,25 @@ pub(super) fn top_problem(ctx: &Ctx) -> Option<String> {
     [registered(signed_in, &machine)].into_iter().find(|c| c.status == Status::Fail).map(|c| c.said())
 }
 
+/// D15's lead on a machine the person's other machines don't see.
+pub(super) const NOT_VISIBLE: &str = "Not visible to your other machines yet";
+
+/// D15 on bare `gruntas` and `gruntas status`: this machine's daemon, alive,
+/// unseen by the person's other machines past its grace, as its own
+/// `server.json` says (`daemon::state`), with why and the one fix. From the
+/// disk alone, so it costs no wait.
+#[cfg(all(feature = "harness", unix))]
+pub(super) fn not_visible(ctx: &Ctx, now_ms: i64) -> Option<String> {
+    let home = gruntas_api::home::dir(ctx.io.env).ok()?;
+    not_visible_line(gruntas_harness::daemon::state::read(&home).as_ref(), now_ms, gruntas_harness::daemon::registry::alive)
+}
+
+#[cfg(all(feature = "harness", unix))]
+fn not_visible_line(state: Option<&gruntas_harness::daemon::state::ServerState>, now_ms: i64, alive: impl Fn(u32) -> bool) -> Option<String> {
+    let s = state.filter(|s| s.pid.is_some_and(&alive))?;
+    Some(format!("{NOT_VISIBLE}: {} — gruntas doctor --fix", s.unseen(now_ms)?.words()))
+}
+
 #[cfg(feature = "harness")]
 fn chose_local(ctx: &Ctx) -> bool {
     super::first_run::chose_local(ctx)
@@ -470,6 +489,38 @@ mod tests {
     }
 
     /// R-SRV-12: otherwise it fails with the first blocker's fix.
+    #[cfg(all(feature = "harness", unix))]
+    #[test]
+    fn r_onb2_4_not_visible_is_read_from_the_servers_own_record() {
+        use gruntas_harness::daemon::state::{ServerState, GRACE_MS};
+        let mut s = ServerState::default();
+        s.started(9, "2026.12.27", true, 0);
+        assert_eq!(not_visible_line(Some(&s), GRACE_MS - 1, |_| true), None, "within the grace");
+        assert_eq!(not_visible_line(Some(&s), GRACE_MS, |_| true).as_deref(), Some("Not visible to your other machines yet: it has not announced itself since it started — gruntas doctor --fix"));
+        // Its daemon gone: the board says it is not running instead.
+        assert_eq!(not_visible_line(Some(&s), GRACE_MS, |_| false), None);
+        s.refused("unauthorized", "the registry refused this machine's key", 1);
+        assert!(not_visible_line(Some(&s), GRACE_MS, |_| true).unwrap().contains(": the registry refused this machine's key — "));
+        s.refused(gruntas_harness::daemon::state::SYNC_OFF, "automatic sync is off here", 2);
+        assert_eq!(not_visible_line(Some(&s), GRACE_MS, |_| true), None, "sync off is the person's choice");
+        s.announced_at(3);
+        assert_eq!(not_visible_line(Some(&s), 4, |_| true), None);
+        assert_eq!(not_visible_line(None, 4, |_| true), None);
+    }
+
+    /// R-ONB2-4, D15: doctor fails on `not_announced`, with its one fix,
+    /// and so exits non-zero.
+    #[test]
+    #[ignore = "A03 R-ONB2-4: doctor fails on not_announced"]
+    fn r_onb2_4_doctor_fails_on_not_announced() {
+        let here = registered_machine("desk", 2, true);
+        let why = "Not visible to your other machines yet: the registry refused this machine's key";
+        let unseen = Served::Record { state: "limited", reachable: false, blockers: vec![("not_announced", why.into(), Some("gruntas doctor --fix".into()))] };
+        let c = server(&here, &unseen);
+        assert_eq!((c.status, c.fix.as_deref()), (Status::Fail, Some("gruntas doctor --fix")));
+        assert!(c.message.starts_with(NOT_VISIBLE), "{}", c.message);
+    }
+
     #[test]
     fn r_srv_12_the_server_line_fails_with_the_first_blockers_fix() {
         let here = registered_machine("desk", 2, true);
