@@ -147,39 +147,66 @@ impl std::fmt::Display for Rule {
     }
 }
 
+/// Every word that may follow `gruntas` in a command: the catalog's
+/// commands and subcommands, and the older names.
+fn command_words() -> &'static std::collections::HashSet<String> {
+    static WORDS: std::sync::LazyLock<std::collections::HashSet<String>> = std::sync::LazyLock::new(|| {
+        let c = crate::cli::catalog::catalog("dev");
+        let mut w: std::collections::HashSet<String> = c.commands.iter().flat_map(|cmd| std::iter::once(cmd.name.clone()).chain(cmd.subcommands.iter().map(|s| s.name.clone()))).collect();
+        w.extend(crate::cli::catalog::ALIASES.iter().map(|(old, _)| old.to_string()));
+        w
+    });
+    &WORDS
+}
+
+/// Where the command starting at `words[0]` (`gruntas`) ends: after the
+/// catalog's words, flags, a flag's value, and `<usage>` tokens.
+fn command_end(words: &[&str]) -> usize {
+    let mut i = 1;
+    let mut value_next = false;
+    while let Some(w) = words.get(i) {
+        let bare = w.trim_end_matches([',', '.', ':', ')']);
+        let known = command_words().contains(bare) && i <= 3;
+        let flag = bare.starts_with('-') && bare.len() > 1;
+        let usage = bare.starts_with('<') || bare.starts_with('[');
+        if !(known || flag || usage || value_next) {
+            break;
+        }
+        value_next = bare.starts_with("--") && !bare.contains('=');
+        i += 1;
+        if *w != bare {
+            break;
+        }
+    }
+    i
+}
+
 /// The parts of a line no rule reads (D1's exemptions): a `$ ` line that
-/// shows what was typed, a command (`gruntas …` up to ` · ` or two spaces),
-/// a flag, a `<usage>` token, a URL, and any word typed on a `$ ` line.
+/// shows what was typed, a command alone in column 4, a command in a line
+/// (`gruntas`, then the catalog's words and the flags it takes), a flag, a
+/// `<usage>` token, a URL, and any word typed on a `$ ` line.
 fn said(line: &str, typed: &[String]) -> String {
-    if line.trim_start().starts_with("$ ") {
+    let body = line.trim_start();
+    if body.starts_with("$ ") || line.starts_with("    gruntas ") && line.len() - body.len() == 4 {
         return String::new();
     }
-    let mut out = String::new();
-    let mut rest = line;
-    while let Some(at) = rest.find("gruntas ") {
-        // "gruntas" inside a word is not a command: "the gruntas plugin" is.
-        let (before, from) = rest.split_at(at);
-        out.push_str(before);
-        let end = [" · ", "  "].iter().filter_map(|sep| from.find(sep)).min().unwrap_or(from.len());
-        let command = &from[..end];
-        // A command is "gruntas" then a lower-case word or a flag.
-        let next = command["gruntas ".len()..].chars().next();
-        if next.is_some_and(|c| c.is_ascii_lowercase() || c == '-' || c == '<') {
-            out.push(' ');
-        } else {
-            out.push_str(command);
+    let words: Vec<&str> = line.split(' ').collect();
+    let mut kept = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        if words[i].trim_start_matches('(') == "gruntas" && words.get(i + 1).is_some() {
+            i += command_end(&words[i..]);
+            continue;
         }
-        rest = &from[end..];
+        let w = words[i];
+        let bare = w.trim_matches(|c: char| matches!(c, '(' | ')' | ',' | '.' | ':' | '"' | '\''));
+        let exempt = bare.starts_with('-') && bare.len() > 1 || bare.starts_with('<') || bare.contains("://") || typed.iter().any(|t| t.eq_ignore_ascii_case(bare));
+        if !exempt {
+            kept.push(w);
+        }
+        i += 1;
     }
-    out.push_str(rest);
-    out.split(' ')
-        .map(|w| {
-            let bare = w.trim_matches(|c: char| matches!(c, '(' | ')' | ',' | '.' | ':' | '"' | '\''));
-            let exempt = bare.starts_with('-') && bare.len() > 1 || bare.starts_with('<') || bare.contains("://") || typed.iter().any(|t| t.eq_ignore_ascii_case(bare));
-            if exempt { "" } else { w }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+    kept.join(" ")
 }
 
 /// A help row without its first column: `  devices list   Your machines` is
@@ -284,6 +311,10 @@ mod tests {
         assert_eq!(lint_kind("→ Your machines:\n    gruntas devices", k), [], "a command is exempt");
         assert_eq!(lint_kind("! Older name: gruntas devices list · gruntas help --all", k), []);
         assert_eq!(lint_kind("  --model <instance/model>   pick one", k), [], "flags and usage tokens are exempt");
+        // "gruntas" before a word that is no command exempts nothing after it.
+        let rules: Vec<&str> = lint_kind("The gruntas daemon is down; please wait", k).iter().map(Rule::rule).collect();
+        assert_eq!(rules, ["word", "char"]);
+        assert_eq!(lint_kind("Run gruntas connect anthropic --name work", k), []);
     }
 
     #[test]

@@ -37,7 +37,7 @@ stderr:
   "error": {
     "error": "bad_flag",
     "fix": "--limit takes a whole number, not \"notanumber\"; run `gruntas help sessions`",
-    "fix_command": "gruntas help sessions",
+    "fix_command": null,
     "message": "--limit takes a whole number, not \"notanumber\"; run `gruntas help sessions`",
     "question": null,
     "retryable": false

@@ -44,7 +44,7 @@ stderr:
   "error": {
     "error": "unauthorized",
     "fix": "this endpoint needs an API key — run `gruntas login --token krowk_sk_...`, or set GRUNTAS_TOKEN",
-    "fix_command": "gruntas login --token krowk_sk_...",
+    "fix_command": null,
     "message": "Provide a valid API key as `Authorization: Bearer krowk_sk_...`.",
     "question": null,
     "retryable": false,
@@ -76,7 +76,7 @@ stderr:
   "error": {
     "error": "missing_claim",
     "fix": "taking down an anonymous upload needs the claim token it came back with: `gruntas artifacts delete <art_2> krowk_claim_...` — with an API key, the key is authority enough",
-    "fix_command": "gruntas artifacts delete <art_2> krowk_claim_...",
+    "fix_command": null,
     "message": "Taking down an anonymous upload needs the claim token it came back with: `gruntas artifacts delete <art_2> krowk_claim_...` — with an API key, the key is authority enough",
     "question": null,
     "retryable": false

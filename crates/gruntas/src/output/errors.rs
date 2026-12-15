@@ -25,13 +25,16 @@ pub fn unknown_command(word: &str, fix: Option<(String, String)>) -> Error {
     .into()
 }
 
-/// A command group named alone, or with a subcommand it lacks.
-pub fn unknown_subcommand(group: &str, typed: Option<&str>, subs: &str, near: Option<&str>) -> Error {
-    let what = match typed {
-        Some(t) => format!("No command called {group} {t}"),
-        None => format!("{} needs one more word", super::fix::capitalised(group)),
+/// A command group named alone, or with a subcommand it lacks: `typed`
+/// is the group as typed, `group` what it is now.
+pub fn unknown_subcommand(typed: &str, sub: Option<&str>, group: &str, subs: &str, near: Option<&str>) -> Error {
+    let what = match sub {
+        Some(t) => format!("No command called {typed} {t}"),
+        None => format!("{} needs one more word", super::fix::capitalised(typed)),
     };
-    let p = Problem::new("unknown_command", what).why(format!("It takes {subs}"));
+    let p = Problem::new("unknown_command", what);
+    // A list too long for one line is help's to give.
+    let p = if subs.chars().count() <= 60 { p.why(format!("It takes {subs}")) } else { p };
     match near {
         Some(near) => p.fix("Did you mean", format!("gruntas {group} {near}")),
         None => p.fix("See them all", format!("gruntas help {group}")),
@@ -48,7 +51,7 @@ pub fn no_machine(name: &str) -> Error {
 pub fn machine_silent(name: &str, seen: &str) -> Error {
     Problem::new("machine_unknown", format!("{name} is not answering"))
         .why(format!("Its server stopped announcing, {seen}"))
-        .fix(format!("Start the server on {name}"), "gruntas server install")
+        .fix_elsewhere(format!("Start the server on {name}"), "gruntas server install")
         .into()
 }
 
@@ -71,7 +74,7 @@ pub fn session_needed(verb: &str) -> Error {
 /// No project answers to `arg`; `close` names the ones it is near.
 pub fn no_project(arg: &str, close: &[String]) -> Error {
     let p = Problem::new("unknown_project", format!("No project called {arg}"));
-    let p = if close.is_empty() { p } else { p.why(format!("Close: {}", close.join(", "))) };
+    let p = if close.is_empty() { p } else { p.why(format!("Did you mean {}?", close.join(" or "))) };
     p.fix("See every project", "gruntas projects").into()
 }
 
@@ -141,8 +144,8 @@ mod tests {
             not_signed_in("Billing is a workspace's"),
             unknown_command("pairing", Some(("To add a machine".into(), "gruntas machines add".into()))),
             unknown_command("zzzz", None),
-            unknown_subcommand("machines", Some("frob"), "add, remove, show or rename", Some("show")),
-            unknown_subcommand("cluster", None, "create, show or share", None),
+            unknown_subcommand("machines", Some("frob"), "machines", "add, remove, rename or wake", Some("rename")),
+            unknown_subcommand("cluster", None, "cluster", "create, show or share", None),
             no_machine("studio"),
             machine_silent("mbp-x86", "last seen 2h ago"),
             nothing_called("no machine or session", "abc123"),

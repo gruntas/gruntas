@@ -1,5 +1,0 @@
-$ gruntas --resume
-✗ --resume needs a value
-
-→ See its flags:
-    gruntas help

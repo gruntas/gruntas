@@ -1,5 +1,0 @@
-$ gruntas assistant move studio
-✗ No machine called studio
-
-→ See your machines:
-    gruntas machines

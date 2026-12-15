@@ -1065,7 +1065,7 @@ fn r_sync_1_a_machine_without_sync_makes_no_sync_call() {
     assert_eq!(seen, (0, 0), "no connection to the registry or the relay");
     assert!(log.contains("automatic sync is not set up here"), "the daemon's check ran: {log}");
     let err = String::from_utf8_lossy(&status.stderr);
-    assert!(!status.status.success() && err.contains("not_set_up") && err.contains("automatic sync is off until sync is set up here"), "{err}");
+    assert!(!status.status.success() && err.contains("not_set_up") && err.contains("Not set up on this machine"), "{err}");
 }
 
 /// R-SYNC-3 (ticket 95), failing closed in the daemon itself: on a machine

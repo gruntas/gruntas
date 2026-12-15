@@ -30,7 +30,7 @@ stderr:
   "error": {
     "error": "bad_flag",
     "fix": "--link-title describes the --link before it, and none was given yet — write --link <url> --link-title \"orphan\"; run `gruntas help push`",
-    "fix_command": "gruntas help push",
+    "fix_command": null,
     "message": "--link-title describes the --link before it, and none was given yet — write --link <url> --link-title \"orphan\"; run `gruntas help push`",
     "question": null,
     "retryable": false

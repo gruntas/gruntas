@@ -517,7 +517,7 @@ fn checked(state: &str, name: &str) -> Option<Error> {
     match state {
         "serving" => None,
         "limited" => Some(fail("server_limited", format!("'{name}' serves, but not fully: each blocker's fix says what is missing"))),
-        _ => Some(fail("server_down", format!("'{name}' is not serving: gruntas server install"))),
+        _ => Some(crate::output::errors::server_down(name)),
     }
 }
 

@@ -261,7 +261,7 @@ stderr:
   "error": {
     "error": "no_key_for_workspace",
     "fix": "no key is stored for workspace <ws_3> — stored: <ws_1>, <ws_2>; run `gruntas login` to add one",
-    "fix_command": "gruntas login",
+    "fix_command": null,
     "message": "No key is stored for workspace <ws_3> — stored: <ws_1>, <ws_2>; run `gruntas login` to add one",
     "question": null,
     "retryable": false

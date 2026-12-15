@@ -275,9 +275,10 @@ stderr:
   "ok": false,
   "error": {
     "error": "no_session",
-    "fix": "\"22222222\" matches no session — pass a full id, an id prefix of at least 8 chars, or a foreign session id",
-    "fix_command": null,
-    "message": "\"22222222\" matches no session — pass a full id, an id prefix of at least 8 chars, or a foreign session id",
+    "fix": "gruntas sessions",
+    "fix_command": "gruntas sessions",
+    "hint": "See the sessions here",
+    "message": "No session 22222222 on this machine",
     "question": null,
     "retryable": false
   }
@@ -291,7 +292,7 @@ stderr:
   "error": {
     "error": "no_session",
     "fix": "gruntas sessions show <id>",
-    "fix_command": "gruntas sessions show <id>",
+    "fix_command": null,
     "hint": "Like this",
     "message": "Name the session",
     "question": null,

@@ -1,2 +1,0 @@
-$ gruntas machines remove studio
-✗ Cancelled, nothing changed

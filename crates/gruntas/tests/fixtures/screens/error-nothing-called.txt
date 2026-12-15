@@ -1,5 +1,0 @@
-$ gruntas ping abc123
-✗ No machine or session called abc123
-
-→ See every session:
-    gruntas status

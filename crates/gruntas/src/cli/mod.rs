@@ -824,9 +824,10 @@ fn flag_error(why: &str, help: &str) -> Error {
 /// `machines add`, krowk to gruntas); then the nearest name by spelling.
 fn unknown_command(p: &[String], typed: &[String]) -> Error {
     let c = catalog::catalog(VERSION);
-    let _ = typed;
-    if let Some(fix) = old_word(p) {
-        return output::errors::unknown_command(&machine::printable(&p[0]), Some(fix));
+    // Said as typed: `uploads bogus`, not what `uploads` now is.
+    let word = |i: usize| machine::printable(typed.get(i).or(p.get(i)).map_or("", String::as_str));
+    if let Some(fix) = old_word(&c, p) {
+        return output::errors::unknown_command(&word(0), Some(fix));
     }
     let Some(group) = c.commands.iter().find(|cmd| cmd.name == p[0] && !cmd.subcommands.is_empty()) else {
         let near = suggest::closest(&p[0], c.commands.iter().map(|cmd| cmd.name.as_str()).chain(aliases())).map(canonical_name);
@@ -835,24 +836,30 @@ fn unknown_command(p: &[String], typed: &[String]) -> Error {
             (Some(g), Some(sub)) if g.subcommands.iter().any(|s| &s.name == sub) => format!("{n} {sub}"),
             _ => n,
         });
-        return output::errors::unknown_command(&machine::printable(&p[0]), near.map(|n| ("Did you mean".to_string(), format!("gruntas {n}"))));
+        return output::errors::unknown_command(&word(0), near.map(|n| ("Did you mean".to_string(), format!("gruntas {n}"))));
     };
     // A group alone, or with a subcommand it lacks: name the ones it has.
-    let subs: Vec<&str> = group.subcommands.iter().map(|s| s.name.as_str()).collect();
+    let subs: Vec<&str> = group.subcommands.iter().filter(|s| !s.hidden).map(|s| s.name.as_str()).collect();
     let near = p.get(1).and_then(|w| suggest::closest(w, subs.iter().copied()));
-    let typed = p.get(1).map(|w| machine::printable(w));
-    output::errors::unknown_subcommand(&group.name, typed.as_deref(), &either(&subs), near)
+    let named = p.get(1).map(|_| word(1));
+    output::errors::unknown_subcommand(&word(0), named.as_deref(), &group.name, &either(&subs), near)
 }
 
 /// The words gruntas, or krowk before it, once used for what is now
 /// another command: `(label, command)` for the hint.
-fn old_word(p: &[String]) -> Option<(String, String)> {
+/// Only a word that is no command of this build: `devices` still runs.
+fn old_word(c: &catalog::Catalog, p: &[String]) -> Option<(String, String)> {
+    let has = |name: &str| c.commands.iter().any(|cmd| cmd.name == name);
+    if has(&p[0]) {
+        return None;
+    }
     match p[0].as_str() {
-        "pairing" | "pair" | "device" | "devices" | "enrol" | "enroll" | "join" => Some(("To add a machine".into(), "gruntas machines add".into())),
-        "krowk" => {
-            let rest: Vec<String> = p[1..].iter().map(|w| machine::printable(w)).collect();
-            Some(("It is gruntas now".into(), if rest.is_empty() { "gruntas help".into() } else { format!("gruntas {}", rest.join(" ")) }))
-        }
+        "pairing" | "pair" | "device" | "devices" | "enrol" | "enroll" | "join" if has("machines") => Some(("To add a machine".into(), "gruntas machines add".into())),
+        // The command word alone: what followed it is the person's to retype.
+        "krowk" => match p.get(1).filter(|w| has(w)) {
+            Some(next) => Some(("It is gruntas now".into(), format!("gruntas {next}"))),
+            None => Some(("It is gruntas now".into(), "gruntas help".into())),
+        },
         _ => None,
     }
 }
@@ -949,10 +956,9 @@ fn show_help(ctx: &mut Ctx, topic: &[String]) -> Result<(), Error> {
     };
     let Some(page) = page else {
         let names = c.commands.iter().map(|cmd| cmd.name.as_str()).chain(help::TOPICS.iter().map(|(n, _)| *n));
-        let _ = typed;
         let near = suggest::closest(&topic[0], names.chain(aliases())).map(canonical_name);
-        let p = output::problem::Problem::new("unknown_command", format!("No command or help topic called {}", machine::printable(&topic[0])));
-        if let Some((label, cmd)) = old_word(topic) {
+        let p = output::problem::Problem::new("unknown_command", format!("No command or help topic called {}", machine::printable(&clip(typed, 2).join(" "))));
+        if let Some((label, cmd)) = old_word(&c, topic) {
             return Err(p.fix(label, cmd).into());
         }
         return Err(match near {
@@ -1275,7 +1281,7 @@ mod tests {
     #[test]
     fn an_unknown_subcommand_is_quoted_as_typed() {
         let e = unknown_command(&words("artifacts bogus"), &words("uploads bogus"));
-        assert_eq!(e.body["message"], "No command called artifacts bogus");
+        assert_eq!(e.body["message"], "No command called uploads bogus");
         assert_eq!(e.body["fix_command"], "gruntas help artifacts");
     }
 }
