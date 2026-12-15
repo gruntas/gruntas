@@ -142,7 +142,10 @@ fi
 # The stand-in registry's address and the release seams reach B's ssh
 # sessions this way; nothing else is let through (see `sandbox`).
 echo "PermitUserEnvironment yes" | sudo tee /etc/ssh/sshd_config.d/50-gruntas-journey.conf >/dev/null
-sudo systemctl restart ssh 2>/dev/null || sudo systemctl restart sshd
+sudo ssh-keygen -A
+if systemctl list-unit-files ssh.service >/dev/null 2>&1; then SSHD=ssh; else SSHD=sshd; fi
+sudo systemctl enable -q "$SSHD"
+sudo systemctl restart "$SSHD"
 
 # The command sandbox, shared by both users: an agent's command as gruntas
 # runs one (gruntas_harness::sandbox) — bubblewrap, a new session so no
@@ -267,7 +270,8 @@ done
 sudo -u "$A_USER" ssh-keygen -q -t ed25519 -N '' -f "$A_HOME/.ssh/id_ed25519"
 sudo cat "$A_HOME/.ssh/id_ed25519.pub" | sudo -u "$B_USER" tee "$B_HOME/.ssh/authorized_keys" >/dev/null
 sudo -u "$B_USER" chmod 600 "$B_HOME/.ssh/authorized_keys"
-for _ in $(seq 100); do ssh-keyscan -q -t ed25519 localhost >"$WORK/known_hosts" 2>/dev/null && [ -s "$WORK/known_hosts" ] && break; sleep 0.1; done
+for _ in $(seq 100); do ssh-keyscan -t ed25519 localhost >"$WORK/known_hosts" 2>"$WORK/keyscan.err" && [ -s "$WORK/known_hosts" ] && break; sleep 0.2; done
+[ -s "$WORK/known_hosts" ] || { cat "$WORK/keyscan.err"; systemctl status --no-pager "$SSHD"; echo "sshd does not answer" >&2; exit 1; }
 sudo -u "$A_USER" tee "$A_HOME/.ssh/known_hosts" <"$WORK/known_hosts" >/dev/null
 # The person's own ssh from A to B works, unattended and strict, before
 # gruntas is asked to use it.
