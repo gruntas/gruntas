@@ -79,7 +79,8 @@ fn refuses(ctx: &Ctx) -> Option<&'static str> {
         Some(p) if p.on && !p.accepting => Some("accept_off"),
         Some(p) if p.on => (super::power::power_unless_pinned(&ctx.env("GRUNTAS_TEST_POWER")) == super::power::Power::Battery).then_some("on_battery"),
         // Off, or settings that do not read: it is not announced at all.
-        _ => Some("sync_off"),
+        Some(_) => Some("sync_off"),
+        None => Some("config_invalid"),
     }
 }
 
@@ -143,7 +144,8 @@ pub(super) fn lines(r: &Ready, name: &str, host: Option<&str>) -> Vec<String> {
         }
         (None, "accept_off") => vec![not("it is set not to take work"), "→ Let it:".into(), run("server accept on")],
         (None, "on_battery") => vec![not("it is on battery"), "→ Plug it in: it takes work on mains power".into()],
-        (None, "sync_off") => vec![not("automatic sync is off there"), "→ See what turned it off:".into(), run("doctor")],
+        (None, "sync_off") => vec![not("automatic sync is off there"), "→ Take sync.auto out of its ~/.gruntas/config.json".into()],
+        (None, "config_invalid") => vec![not("its config.json can't be read"), "→ See why:".into(), run("server status")],
         (None, "older") => vec![not("its server runs an older gruntas"), "→ Restart it:".into(), run(super::health::REPAIR.trim_start_matches("gruntas "))],
         (None, _) => vec!["! Not known to be ready for work yet: its server is still checking".into(), "→ Look again in a minute:".into(), "    gruntas machines".into()],
     };
@@ -204,7 +206,7 @@ mod tests {
             assert_eq!(lines(&r, "studio", Some("studio"))[2], format!("    ssh -t studio gruntas {command}"));
             assert_eq!(lines(&r, "studio", None)[2], format!("    gruntas {command}"));
         }
-        for reason in ["no_account", "usage_limit", "not_running", "accept_off", "on_battery", "sync_off", "older", "checking", "a later gruntas's"] {
+        for reason in ["no_account", "usage_limit", "not_running", "accept_off", "on_battery", "sync_off", "config_invalid", "older", "checking", "a later gruntas's"] {
             for host in [None, Some("ada@studio")] {
                 let r = Ready { cant_fetch: vec!["github.com/acme/app".into(), "github.com/acme/site".into()], ..not(reason) };
                 let screen = lines(&r, "studio", host).join("\n");

@@ -17,6 +17,8 @@ pub(super) fn run(ctx: &mut Ctx) -> Result<(), Error> {
     if !ctx.f.stdio {
         return Err(fail("bad_usage", "`gruntas enrol` is run by `gruntas machines add <host>` on the machine it adds, as `gruntas enrol --stdio`"));
     }
+    #[cfg(unix)]
+    let began = jiff::Timestamp::now().as_millisecond();
     // `--force`: this machine's keys were a removed machine's (A said so,
     // R-ONB-27), so they and the sign-in they held are moved aside, kept,
     // and the enrolment starts over with new ones.
@@ -61,7 +63,7 @@ pub(super) fn run(ctx: &mut Ctx) -> Result<(), Error> {
     let ready = {
         let from = enrol::repositories(&mut stdin.lock());
         let (_, mut server) = super::server_on::setup_lines(ctx, false);
-        let ready = super::ready::here(ctx, from);
+        let ready = super::ready::here(ctx, from, began);
         // How to start it is the adding machine's to say, run from there.
         if ready.reason == "not_running" {
             server.clear();

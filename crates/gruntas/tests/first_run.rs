@@ -3976,8 +3976,8 @@ fn a15_a_join_with_no_account_says_the_one_fix() {
 #[test]
 fn a15_a_join_says_why_a_signed_in_machine_is_not_ready() {
     use gruntas_harness::protocol::{LimitState, LimitStatus};
-    let (_r, api) = registry(Default::default());
     let join = |name: &str, prepare: &dyn Fn(&Sandbox, &mut Command)| {
+        let (_r, api) = registry(Default::default());
         let b = Sandbox::new(name);
         listed_first(&b, &api);
         std::fs::create_dir_all(b.home2.join(".claude")).unwrap();

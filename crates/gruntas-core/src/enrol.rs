@@ -79,7 +79,7 @@ pub struct Ready {
     /// the machine can't take work.
     pub account: Option<String>,
     /// Why it can't: `no_account`, `usage_limit`, `not_running` (its server),
-    /// `accept_off`, `on_battery`, `sync_off`, `older` (its server runs an
+    /// `accept_off`, `on_battery`, `sync_off`, `config_invalid`, `older` (its server runs an
     /// earlier gruntas) or `checking` (the server has not said yet). Empty
     /// when it can.
     pub reason: String,
