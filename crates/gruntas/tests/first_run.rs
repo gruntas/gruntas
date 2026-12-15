@@ -66,7 +66,7 @@ impl Sandbox {
         // manager would: with `setsid`, or on macOS, which has none, with
         // perl's.
         let serve = format!(
-            "PATH=\"$PATH:/usr/bin:/bin\"\ndetach() {{\n  if command -v setsid >/dev/null; then exec setsid \"$@\"; fi\n  exec perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or die' \"$@\"\n}}\nserve() {{\n  cmd=$(sed -n 's/^ExecStart=//p' \"$unit\" 2>/dev/null)\n  [ -n \"$cmd\" ] || return 0\n  vars=$(sed -n 's/^Environment=//p' \"$unit\" | tr '\\n' ' ')\n  ( eval \"export $vars\"; eval \"set -- $cmd\"; detach \"$@\" </dev/null >>{0} 2>&1 ) &\n  echo $! >> {1}\n}}\nunserve() {{\n  [ -f {1} ] && kill $(cat {1}) 2>/dev/null\n  : > {1}\n}}\n",
+            "PATH=\"$PATH:/usr/bin:/bin\"\ndetach() {{\n  if command -v setsid >/dev/null; then exec setsid \"$@\"; fi\n  exec perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or die' \"$@\"\n}}\nserve() {{\n  cmd=$(sed -n 's/^ExecStart=//p' \"$unit\" 2>/dev/null)\n  [ -n \"$cmd\" ] || return 0\n  vars=$(sed -n 's/^Environment=//p' \"$unit\" | tr '\\n' ' ')\n  ( eval \"export $vars\"; eval \"set -- $cmd\"; detach \"$@\" ) </dev/null >>{0} 2>&1 &\n  echo $! >> {1}\n}}\nunserve() {{\n  [ -f {1} ] && kill $(cat {1}) 2>/dev/null\n  : > {1}\n}}\n",
             daemon_log.display(),
             pids.display()
         );
@@ -82,7 +82,7 @@ impl Sandbox {
         // `server run`. Without it the real one would boot out the person's
         // own server agent.
         let launchctl = format!(
-            "#!/bin/sh\necho \"$@\" >> {0}\nunit=\"$HOME/Library/LaunchAgents/com.gruntas.host.plist\"\n{serve}case \"$1\" in\n  print) grep -q '^bootstrap ' {0} ;;\n  bootstrap|kickstart) [ -f \"$unit\" ] && ( exe=$(awk '/<key>ProgramArguments/{{on=1;next}} on&&/<string>/{{sub(/.*<string>/,\"\");sub(/<\\/string>.*/,\"\");print;exit}}' \"$unit\"); GRUNTAS_HOST_IDLE=0 GRUNTAS_HOST_SERVICE=1 detach \"$exe\" server run </dev/null >>{1} 2>&1 ) &\n    echo $! >> {2} ;;\n  bootout) unserve ;;\nesac\n",
+            "#!/bin/sh\necho \"$@\" >> {0}\nunit=\"$HOME/Library/LaunchAgents/com.gruntas.host.plist\"\n{serve}case \"$1\" in\n  print) grep -q '^bootstrap ' {0} ;;\n  bootstrap|kickstart) [ -f \"$unit\" ] || exit 0\n    exe=$(awk '/<key>ProgramArguments/{{on=1;next}} on&&/<string>/{{sub(/.*<string>/,\"\");sub(/<\\/string>.*/,\"\");print;exit}}' \"$unit\")\n    ( export GRUNTAS_HOST_IDLE=0 GRUNTAS_HOST_SERVICE=1; detach \"$exe\" server run ) </dev/null >>{1} 2>&1 &\n    echo $! >> {2} ;;\n  bootout) unserve ;;\nesac\n",
             root.join("launchctl.log").display(),
             daemon_log.display(),
             pids.display()
