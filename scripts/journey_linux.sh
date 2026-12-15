@@ -54,6 +54,7 @@
 # (default /tmp/gruntas-journey). Exits 0 only when every assertion passed.
 
 set -euo pipefail
+trap 'echo "journey_linux.sh: line $LINENO failed: $BASH_COMMAND" >&2' ERR
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 WORK=${JOURNEY_WORK:-/tmp/gruntas-journey}
@@ -266,7 +267,8 @@ done
 sudo -u "$A_USER" ssh-keygen -q -t ed25519 -N '' -f "$A_HOME/.ssh/id_ed25519"
 sudo cat "$A_HOME/.ssh/id_ed25519.pub" | sudo -u "$B_USER" tee "$B_HOME/.ssh/authorized_keys" >/dev/null
 sudo -u "$B_USER" chmod 600 "$B_HOME/.ssh/authorized_keys"
-ssh-keyscan -q -t ed25519 localhost 2>/dev/null | sudo -u "$A_USER" tee "$A_HOME/.ssh/known_hosts" >/dev/null
+for _ in $(seq 100); do ssh-keyscan -q -t ed25519 localhost >"$WORK/known_hosts" 2>/dev/null && [ -s "$WORK/known_hosts" ] && break; sleep 0.1; done
+sudo -u "$A_USER" tee "$A_HOME/.ssh/known_hosts" <"$WORK/known_hosts" >/dev/null
 
 for _ in $(seq 100); do curl -fs "http://127.0.0.1:$PORT/" -o /dev/null && break; sleep 0.1; done
 
