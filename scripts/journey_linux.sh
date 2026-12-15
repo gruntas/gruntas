@@ -274,6 +274,7 @@ sudo -u "$B_USER" chmod 600 "$B_HOME/.ssh/authorized_keys"
 for _ in $(seq 100); do ssh-keyscan -t ed25519 localhost >"$WORK/known_hosts" 2>"$WORK/keyscan.err" && [ -s "$WORK/known_hosts" ] && break; sleep 0.2; done
 [ -s "$WORK/known_hosts" ] || { cat "$WORK/keyscan.err"; systemctl status --no-pager "$SSHD"; echo "sshd does not answer" >&2; exit 1; }
 sudo -u "$A_USER" tee "$A_HOME/.ssh/known_hosts" <"$WORK/known_hosts" >/dev/null
+say "A is $A_USER (uid $A_UID), B is $B_USER (uid $B_UID); this script runs as uid $(id -u)"
 # The person's own ssh from A to B works, unattended and strict, before
 # gruntas is asked to use it.
 if ! sudo -u "$A_USER" -H ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes "$B_USER@localhost" true </dev/null 2>"$WORK/ssh-check.txt"; then
@@ -304,6 +305,8 @@ agent_b() {
 b_systemctl() {
   sudo -u "$B_USER" env XDG_RUNTIME_DIR="/run/user/$B_UID" systemctl --user "$@"
 }
+on_b 'id; env | sort' >"$WORK/b-ssh-env.txt" 2>&1 || true
+on_b "$SANDBOX env" >"$WORK/b-sandbox-env.txt" 2>&1 || true
 
 # ---------------------------------------------------------------------------
 # A, already joined: signed in off a terminal (the sign-in approved at the
