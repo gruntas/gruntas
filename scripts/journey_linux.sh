@@ -25,15 +25,19 @@
 #     stdin closed, the environment cut to an allowlist.
 #   - The join is way A: the agent runs `gruntas machines add ada@localhost`.
 #   - An upgrade is staged during B's setup: release 2099.1.2 is published,
-#     just before the join, to the release source B's server reads, inside
-#     its upgrade window, so B's first server meets it, stages it and
-#     restarts onto it.
+#     just before the join, to the release source B's server reads, with the
+#     clock outside its upgrade window, so B's first server meets it, stages
+#     it, and, once A's board shows it, restarts onto it at once: a machine
+#     just added takes the newest release at any hour (D16).
 #
 # The assertions (R-ONB2-10, on Linux), each recorded PASS or FAIL in
 # $WORK/results.tsv and the job summary, the run going on past a failure so
 # one run shows them all:
 #   1. B is on A's board (online) within 90 s of the join;
-#   2. B serves, announced, on the new version (2099.1.2) within 30 s more;
+#   2. B's server status reads serving, announced within 30 s of the join,
+#      and B is on the new version (2099.1.2), serving and announced, within
+#      60 s of first appearing on A's board, never reading not running there
+#      meanwhile;
 #   3. B's name is clean (no raw host name);
 #   4. a rename of B onto the staged former name `studio` succeeds;
 #   5. with B's announcer killed (its thread frozen under ptrace), `gruntas
@@ -106,6 +110,7 @@ cleanup() {
   [ -n "${HARNESS_PID:-}" ] && sudo kill "$HARNESS_PID" 2>/dev/null
   [ -n "${REGISTRY_PID:-}" ] && kill "$REGISTRY_PID" 2>/dev/null
   [ -n "${CLOCK_PID:-}" ] && kill "$CLOCK_PID" 2>/dev/null
+  [ -n "${TAKE_PID:-}" ] && kill "$TAKE_PID" 2>/dev/null
   [ -f "$WORK/etc-environment" ] && sudo cp "$WORK/etc-environment" /etc/environment
   [ -n "${FREEZER_PID:-}" ] && sudo kill "$FREEZER_PID" 2>/dev/null
   sudo rm -f /etc/ssh/sshd_config.d/50-gruntas-journey.conf

@@ -34,9 +34,10 @@ V1=2099.1.1
 V2=2099.1.2
 PORT=8787
 API=http://127.0.0.1:$PORT/v1
-# The release source's clock: inside the default upgrade window (03:00–06:00,
-# the machine's TZ is UTC), long after V2's publication, so it is soaked.
-CLOCK_AT=2099-01-20T03:30:00Z
+# The release source's clock: outside the default upgrade window (03:00–06:00,
+# the machine's TZ is UTC), so only a machine just added takes V2 now; long
+# after V2's publication, so it is soaked.
+CLOCK_AT=2099-01-20T14:30:00Z
 PUBLISHED_AT=2099-01-01T00:00:00Z
 OPT=/opt/gruntas-journey
 SRV=$OPT/srv

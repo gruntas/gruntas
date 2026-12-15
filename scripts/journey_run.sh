@@ -67,7 +67,7 @@ publish "$V2"
 # The release seam's clock (FileClock) reads a file, so a written time
 # stands still: a first start's 5-minute trial would never end and a
 # staged release never be restarted onto. From the join on it runs at real
-# speed from 03:30, inside the window. Not faster: the trial's own limits
+# speed from 14:30, outside the window. Not faster: the trial's own limits
 # (a new version opens its socket within 30 s) read the same clock.
 python3 - "$SRV/releases/clock" "$CLOCK_AT" <<'EOF2' &
 import datetime, os, sys, time
@@ -82,12 +82,54 @@ while True:
     time.sleep(0.5)
 EOF2
 CLOCK_PID=$!
+# The take, watched from before the join (B may restart onto V2 while
+# the join still runs): once a second, as A's board shows B and as B's own
+# `server status` reads, one line of $WORK/take.tsv each: the time, B on
+# the board (online, version) and B's server (serving and announced: it
+# runs, is reachable, and has no not_announced blocker; its version).
+# Outside the agent and the journey log: it measures, it is not the
+# person's journey.
+take_watch() {
+  local until=$(($(date +%s) + 240))
+  while [ ! -f "$WORK/take.stop" ] && [ "$(date +%s)" -lt "$until" ]; do
+    local at board status
+    at=$(date +%s)
+    board=$(as_a env -u GRUNTAS_TEST_JOURNEY_LOG gruntas machines --json 2>/dev/null || true)
+    status=$(on_b "env -u GRUNTAS_TEST_JOURNEY_LOG \$HOME/.local/bin/gruntas server status --json" 2>/dev/null || true)
+    python3 - "$at" "$board" "$status" >>"$WORK/take.tsv" <<'EOF2' || true
+import json, sys
+at, board, status = sys.argv[1:4]
+online = version = ""
+try:
+    d = json.loads(board)
+    d = d.get("data", d)
+    for m in d.get("machines", []):
+        if not m.get("thisMachine") and m.get("chainName", m.get("name")) != "owner-desktop":
+            online, version = str(bool(m.get("online"))), m.get("version") or ""
+except Exception:
+    pass
+served = sversion = ""
+try:
+    s = json.loads(status)["data"]
+    served = str(bool(s.get("running")) and bool(s.get("reachable")) and not any(b.get("code") == "not_announced" for b in s.get("blockers", [])))
+    sversion = (s.get("daemon") or {}).get("version") or ""
+except Exception:
+    pass
+print("\t".join([at, online, version, served, sversion]))
+EOF2
+    sleep 1
+  done
+}
+: >"$WORK/take.tsv"
+take_watch &
+TAKE_PID=$!
 say "$V2 published; the join: gruntas machines add $B_USER@localhost"
 JOIN_START=$(date +%s)
 set +e
 agent_a "gruntas machines add $B_USER@localhost --format human" >"$WORK/way-a.txt" 2>&1
 JOIN_CODE=$?
 set -e
+JOIN_END=$(date +%s)
 say "machines add exited $JOIN_CODE after $(since "$JOIN_START")s"
 sed 's/^/    | /' "$WORK/way-a.txt"
 JOIN_TOOK=$(since "$JOIN_START")
@@ -106,31 +148,61 @@ else
   check board A02 fail "B is on A's board within 90 s" "not online 90 s after the join began (machines add exit $JOIN_CODE after $JOIN_TOOK s); A's board lists: ${last:-nothing}"
 fi
 
-# 2. B serves, announced, on the new version, within 30 s more.
-from=$(date +%s)
-ok=""
-while [ "$(since "$from")" -lt 30 ]; do
-  entry=$(b_on_board || true)
-  status=$(agent_b server status --json 2>/dev/null || true)
-  running=$(printf %s "$status" | python3 -c 'import json,sys
-try: print(json.load(sys.stdin)["data"]["running"])
-except Exception: print("")' 2>/dev/null)
-  if [ -n "$entry" ] && [ "$(field "$entry" online)" = True ] && [ "$(field "$entry" version)" = "$V2" ] && [ "$running" = True ]; then
-    ok=1
-    break
-  fi
-  sleep 2
+# 2. B's server status reads serving, announced within 30 s of the join;
+# and B is on V2, serving and announced, within 60 s of first appearing on
+# A's board, never reading not running there meanwhile (D16: a machine just
+# added takes the newest release at once, and an upgrade never leaves it
+# unseen). Read from the take's watch, which ran through the join.
+# take_read: the watch's verdict so far, as `<ok> <why>`.
+take_read() {
+  python3 - "$WORK/take.tsv" "$JOIN_END" "$V2" <<'EOF2'
+import sys
+path, join_end, v2 = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+rows = [l.rstrip("\n").split("\t") for l in open(path) if l.count("\t") == 4]
+served = [int(r[0]) for r in rows if r[3] == "True"]
+board = [int(r[0]) for r in rows if r[1] == "True"]
+taken = [int(r[0]) for r in rows if r[1] == "True" and r[2] == v2 and r[3] == "True" and r[4] == v2]
+if not board:
+    print("wait not yet on A's board"); sys.exit()
+first = board[0]
+end = taken[0] if taken else None
+unseen = [int(r[0]) - first for r in rows if int(r[0]) > first and (end is None or int(r[0]) < end) and r[1] != "True"]
+why = []
+if not served or served[0] - join_end > 30:
+    why.append("serving, announced %s" % ("%d s after the join" % (served[0] - join_end) if served else "never"))
+if end is None:
+    why.append("not on %s, serving and announced, yet" % v2)
+elif end - first > 60:
+    why.append("on %s %d s after it was on A's board" % (v2, end - first))
+if unseen:
+    why.append("not running on A's board %d s after it was first there" % unseen[0])
+if not why:
+    print("pass serving, announced %d s after the join; on %s %d s after it was on A's board, seen there throughout" % (max(0, served[0] - join_end), v2, end - first))
+elif end is None and not unseen and int(rows[-1][0]) - first <= 60:
+    print("wait " + "; ".join(why))
+else:
+    print("fail " + "; ".join(why))
+EOF2
+}
+verdict="wait"
+until [ "${verdict%% *}" != wait ] || [ "$(since "$JOIN_START")" -ge 180 ]; do
+  sleep 1
+  verdict=$(take_read)
 done
+touch "$WORK/take.stop"
+wait "$TAKE_PID" 2>/dev/null || true
+TAKE_PID=""
+entry=$(b_on_board || true)
+status=$(agent_b server status --json 2>/dev/null || true)
 printf '%s\n' "$status" >"$WORK/b-status-after-join.json"
-if [ -n "$ok" ]; then
-  check serving A07 pass "B serves, announced, on $V2 within 30 s" "after $(since "$from") s"
+what="B serves, announced, within 30 s of the join, and on $V2 within 60 s of being on A's board, seen throughout"
+if [ "${verdict%% *}" = pass ]; then
+  check serving A07 pass "$what" "${verdict#* }"
 else
-  why="running=${running:-unknown}"
-  [ -n "$entry" ] && why="$why, on A's board version=$(field "$entry" version) online=$(field "$entry" online)" || why="$why, not on A's board"
   au=$(printf %s "$status" | python3 -c 'import json,sys
 try: a=json.load(sys.stdin)["data"].get("autoUpgrade",{}); print(a.get("state",""), a.get("reason",""))
 except Exception: print("no status")' 2>/dev/null)
-  check serving A07 fail "B serves, announced, on $V2 within 30 s" "$why; autoUpgrade: $au"
+  check serving A07 fail "$what" "${verdict#* }; autoUpgrade: $au (each second in take.tsv)"
 fi
 
 # 3. A clean name: what A's board and way A's screen call B.
