@@ -5,13 +5,15 @@
 //!
 //! Two writers, each of its own fields, under one lock:
 //!
-//! - the daemon: `answering`, `pid`, `version`, `startedMs` and `loaded` as
-//!   it starts, `answering` false as it ends cleanly (`started`, `ended`);
-//!   `announced`, `lastAnnounceMs` and `lastError` at each announcement or
-//!   refusal (`announce`'s ticks).
+//! - the daemon: `answering`, `pid`, `version`, `startedMs` and `loaded`
+//!   once its socket is bound, `answering` false as it ends cleanly
+//!   (`started`, `ended`); a daemon that finds another listening writes
+//!   none of them. `announced`, `lastAnnounceMs` and `lastError` at each
+//!   announcement or refusal (`announce`'s ticks).
 //! - the CLI: `off`, the person's own "stopped" or "declined", which no
 //!   restart-on-use overrides (D3): "declined" as `server.declined` in
-//!   config.json is written (`server::decline`), "stopped" from A02 on;
+//!   config.json is written (`server::decline`: a No, `server off`,
+//!   `server uninstall`), "stopped" by `gruntas server stop` from A02 on;
 //!   `loaded` as the service manager answers it (A02; until then only a
 //!   service-started daemon's `true` and `uninstall`'s `false`); and
 //!   `restarts`, when restart-on-use last started it, for D3's backoff.
@@ -92,9 +94,10 @@ pub struct LastError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Off {
-    /// `gruntas server stop`, or `uninstall`.
+    /// `gruntas server stop`.
     Stopped,
-    /// No to "Start the gruntas server here?", or `server off`.
+    /// No to "Start the gruntas server here?", `server off`, or
+    /// `server uninstall`.
     Declined,
 }
 
@@ -126,7 +129,10 @@ pub const LAPSED: &str = "its last announcement lapsed";
 
 impl ServerState {
     /// Started by a daemon: `pid` of `version`, `service` when the service
-    /// manager started it (so it is loaded). Its announcement starts over.
+    /// manager started it (so it is loaded). Its announcement starts over:
+    /// what was said before `now_ms` is dropped, and what its own
+    /// announcement's thread said since (before the socket was bound, when
+    /// this is written) is kept.
     pub fn started(&mut self, pid: u32, version: &str, service: bool, now_ms: i64) {
         self.answering = true;
         self.pid = Some(pid);
@@ -135,8 +141,12 @@ impl ServerState {
         if service {
             self.loaded = Some(true);
         }
-        self.announced = false;
-        self.last_error = None;
+        if self.last_announce_ms.is_none_or(|at| at < now_ms) {
+            self.announced = false;
+        }
+        if self.last_error.as_ref().is_some_and(|e| e.at_ms < now_ms) {
+            self.last_error = None;
+        }
     }
 
     /// The daemon ended by itself: asked to, or idle.
@@ -332,6 +342,15 @@ mod tests {
         again.announced_at(0);
         again.started(3, "v", true, 100_000);
         assert_eq!(again.unseen(100_000 + GRACE_MS), Some(Unseen::NotYet));
+        // An older refusal goes with it; one this run's announcement said
+        // before its socket was bound stays.
+        let mut early = ServerState::default();
+        early.refused("unauthorized", "an older run's", 10);
+        early.started(5, "v", true, 100);
+        assert_eq!(early.last_error, None);
+        early.refused(SYNC_OFF, "automatic sync is off here", 150);
+        early.started(5, "v", true, 100);
+        assert!(early.sync_off());
         // Taken down (sync turned off, say): not fresh.
         let mut down = ServerState::default();
         down.started(4, "v", true, 0);

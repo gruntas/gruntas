@@ -856,10 +856,12 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         return Next::After(o.every);
     }
     t.paused = None;
+    // Off by the person's choice (`None`), or a policy that does not read
+    // (`Some`): config.json, a `sync` setting or `GRUNTAS_AUTO` refused.
     let policy = match (c.policy)() {
-        Ok(p) if p.on => (c.ready)().map(|()| p),
-        Ok(_) => Err("automatic sync is off".into()),
-        Err(e) => Err(e),
+        Ok(p) if p.on => (c.ready)().map(|()| p).map_err(|_| None),
+        Ok(_) => Err(None),
+        Err(e) => Err(Some(e)),
     };
     let policy = match policy {
         Ok(p) => p,
@@ -871,10 +873,16 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
             return Next::Over(false);
         }
         // Set up, and off: taken down, and nothing sent until on again.
-        Err(_) => {
+        Err(None) => {
             take_down(t, last);
             note_state(t, crate::daemon::state::SYNC_OFF, |s| s.refused(crate::daemon::state::SYNC_OFF, "automatic sync is off here", jiff::Timestamp::now().as_millisecond()));
             return Next::After(o.every);
+        }
+        // Set up, and its policy unreadable: taken down as off is, but a
+        // fault, not the person's choice — recorded as why it is unseen.
+        Err(Some(e)) => {
+            take_down(t, last);
+            return refused(c, o, t, CONFIG_INVALID, &e);
         }
     };
     let fresh = t.fresh_at.is_none_or(|at| at.elapsed() >= FRESH_EVERY);
@@ -1381,6 +1389,10 @@ pub fn words(e: &gruntas_api::Error) -> String {
         (m, f) => format!("{m} — {f}"),
     }
 }
+
+/// The automatic-sync policy could not be read: config.json, a `sync`
+/// setting, or `GRUNTAS_AUTO`.
+const CONFIG_INVALID: &str = "config_invalid";
 
 /// A refusal: said once per code, and what comes next for it.
 fn refused(c: &Config, o: &Options, t: &mut Ticks, code: &str, message: &str) -> Next {

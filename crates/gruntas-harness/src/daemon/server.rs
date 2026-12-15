@@ -109,6 +109,9 @@ pub struct Options {
     pub service_start: Option<Vec<String>>,
     /// Auto-upgrade's hook points (`upgrade`); none calls none of them.
     pub upgrade: Option<super::upgrade::Options>,
+    /// Called once the socket is this daemon's, before anyone is served: a
+    /// daemon that finds another already listening never calls it.
+    pub bound: Option<Box<dyn FnOnce() + Send>>,
 }
 
 /// Reads the person's accounts, with their ladder, as they are now.
@@ -141,7 +144,7 @@ pub struct TurnEvent {
 
 impl Default for Options {
     fn default() -> Options {
-        Options { socket: PathBuf::new(), idle: Some(super::DEFAULT_IDLE), gruntas_version: String::new(), websocket: None, heartbeat: super::ws::HEARTBEAT, caps: Caps::default(), replay_cap: replay::CAP, lateness: None, kick: None, turns: None, bridged: None, introductions: None, usage: None, accounts: None, cross: None, mode: None, announced: None, service_start: None, upgrade: None }
+        Options { socket: PathBuf::new(), idle: Some(super::DEFAULT_IDLE), gruntas_version: String::new(), websocket: None, heartbeat: super::ws::HEARTBEAT, caps: Caps::default(), replay_cap: replay::CAP, lateness: None, kick: None, turns: None, bridged: None, introductions: None, usage: None, accounts: None, cross: None, mode: None, announced: None, service_start: None, upgrade: None, bound: None }
     }
 }
 
@@ -494,13 +497,17 @@ fn bind(path: &Path) -> Result<UnixListener, String> {
 /// Serves until idle, stopped, handed over or restarting; a handover
 /// answers what `run` needs to start the service once the daemon is down,
 /// and the ending how it ended, for auto-upgrade's restart step.
-pub async fn serve(opts: Options, factory: Factory) -> Result<(Option<Handover>, super::upgrade::Ending), String> {
+pub async fn serve(mut opts: Options, factory: Factory) -> Result<(Option<Handover>, super::upgrade::Ending), String> {
     // SIGTERM and SIGINT are caught before the socket is bound: one sent
     // the moment the daemon answers (a service manager stopping it, say)
     // is a stop, with its deliberate-exit mark, never a death.
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).map_err(|e| e.to_string())?;
     let mut int = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).map_err(|e| e.to_string())?;
     let listener = bind(&opts.socket)?;
+    // blocking: at start, before the runtime serves anyone.
+    if let Some(bound) = opts.bound.take() {
+        bound();
+    }
     let ours = inode(&opts.socket);
     crate::sync::commands::release_restart_hold();
     let wake = Rc::new(Notify::new());
