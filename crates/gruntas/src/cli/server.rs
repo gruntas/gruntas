@@ -532,6 +532,9 @@ pub(super) fn install(ctx: &mut Ctx) -> Result<(), Error> {
     let login = ctx.f.login;
     let (_, handed) = super::host::apply_service(ctx, true, login, true)?;
     decline(false)?;
+    // The person turned it on: a stop of theirs no longer holds (D3).
+    note(ctx, |s| s.off = None);
+    super::server_on::note_loaded(ctx);
     super::cluster::note_workspace(ctx);
     if ctx.format == Format::Human {
         match handed {
@@ -668,33 +671,45 @@ pub(super) fn start(ctx: &mut Ctx) -> Result<(), Error> {
 }
 
 /// The installed service started through its manager, then waited for:
-/// its daemon answers within five seconds, or the start failed.
+/// its daemon answers within five seconds, or the start failed. One the
+/// manager has not loaded is registered again (R-ONB2-2), since a start
+/// by name cannot start it. The person's stop no longer holds (D3).
 fn start_service(ctx: &mut Ctx, platform: service::Platform) -> Result<(), Error> {
-    // SAFETY: getuid has no preconditions and cannot fail.
-    let uid = unsafe { libc::getuid() };
-    let run = |c: &[String]| std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).output();
-    let mut c = service::start(platform, uid);
-    if ctx.format == Format::Human {
-        let _ = writeln!(ctx.io.stdout, "$ {}", c.join(" "));
-    }
-    let mut ran = run(&c);
-    // `gruntas server stop` boots launchd's agent out (`service::stop`):
-    // one no longer loaded (`kickstart` exits 113, "Could not find
-    // service") is loaded again, which starts it.
-    if platform == service::Platform::Launchd
-        && ran.as_ref().is_ok_and(|o| o.status.code() == Some(113))
-        && let Ok(file) = service::path(platform, ctx.io.env)
-    {
-        c = service::handover_start(platform, &file, uid);
+    note(ctx, |s| s.off = s.off.filter(|o| *o != Off::Stopped));
+    if !super::server_on::loaded() {
+        if ctx.format == Format::Human {
+            let _ = writeln!(ctx.io.stdout, "The service was not loaded: registering it again");
+        }
+        let registered = super::server_on::register(ctx);
+        super::server_on::note_loaded(ctx);
+        registered.map_err(|e| fail("service_failed", format!("{} — `gruntas server install` repairs the service", e.fix())))?;
+    } else {
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let uid = unsafe { libc::getuid() };
+        let run = |c: &[String]| std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).output();
+        let mut c = service::start(platform, uid);
         if ctx.format == Format::Human {
             let _ = writeln!(ctx.io.stdout, "$ {}", c.join(" "));
         }
-        ran = run(&c);
-    }
-    match ran {
-        Ok(o) if o.status.success() => {}
-        Ok(o) => return Err(fail("service_failed", format!("`{}` failed: {} — `gruntas server install` repairs the service", c.join(" "), String::from_utf8_lossy(&o.stderr).trim()))),
-        Err(e) => return Err(fail("service_failed", format!("`{}` could not run: {e}", c.join(" ")))),
+        let mut ran = run(&c);
+        // `gruntas server stop` boots launchd's agent out (`service::stop`):
+        // one no longer loaded (`kickstart` exits 113, "Could not find
+        // service") is loaded again, which starts it.
+        if platform == service::Platform::Launchd
+            && ran.as_ref().is_ok_and(|o| o.status.code() == Some(113))
+            && let Ok(file) = service::path(platform, ctx.io.env)
+        {
+            c = service::handover_start(platform, &file, uid);
+            if ctx.format == Format::Human {
+                let _ = writeln!(ctx.io.stdout, "$ {}", c.join(" "));
+            }
+            ran = run(&c);
+        }
+        match ran {
+            Ok(o) if o.status.success() => {}
+            Ok(o) => return Err(fail("service_failed", format!("`{}` failed: {} — `gruntas server install` repairs the service", c.join(" "), String::from_utf8_lossy(&o.stderr).trim()))),
+            Err(e) => return Err(fail("service_failed", format!("`{}` could not run: {e}", c.join(" ")))),
+        }
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while daemon::status(ctx.io.env, super::VERSION).map_err(engine)?.is_none() {
@@ -718,12 +733,18 @@ pub(super) fn stop(ctx: &mut Ctx) -> Result<(), Error> {
     {
         return Err(err);
     }
-    match super::host::stop(ctx) {
+    let stopped = match super::host::stop(ctx) {
         // A turn or a client that came since: the daemon refused it, and its
         // own message suggests `--force`, which `--if-idle` is not.
         Err(e) if ctx.f.if_idle && refused(&e) => Err(in_use_now(ctx, e, NOT_STOPPED)?),
         r => r,
+    };
+    // The person's own off: no other command restarts it (D3). A decline
+    // already said more.
+    if stopped.is_ok() {
+        note(ctx, |s| s.off = s.off.or(Some(Off::Stopped)));
     }
+    stopped
 }
 
 /// The daemon refused to stop: a turn runs, or another client is connected.

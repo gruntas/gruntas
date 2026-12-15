@@ -1,0 +1,330 @@
+//! The server on, on every install path (Onboarding A's D2, D3; R-ONB2-1,
+//! R-ONB2-2): what setup, way A's new machine and every other command do
+//! so the person's machines keep serving.
+//!
+//! - Setup starts it unasked on the person's own machines, at a terminal
+//!   or not (`setup_lines`). Its edge cases, root, a container or no
+//!   service manager (`edge`), ask at a terminal and start nothing
+//!   unattended, saying how in one line; either no is the person's
+//!   "declined". CI and the GitHub Action start nothing and record nothing
+//!   (`exempt`); the lean build has no server at all.
+//! - "Installed" is loaded and answering: setup waits until the server
+//!   answers, registering the service again while it does not, for up to
+//!   `UP_WITHIN` (`bring_up`), and prints ✓ only then.
+//! - Restart on use (`on_use`): any command finds a server that died
+//!   unasked (`server.json` says it answers, and no such process is) and
+//!   starts it again, unless the person turned it off or declined it, or an
+//!   exemption applies; at most `BACKOFF_MAX` times in `BACKOFF_WINDOW_MS`.
+
+use super::Ctx;
+use gruntas_api::{fail, Error};
+use gruntas_harness::daemon::state::{self as server_state, ServerState};
+use gruntas_harness::daemon::{self, service};
+use std::time::{Duration, Instant};
+
+/// How long setup waits for the server to answer: R-ONB2-2's 30 s (assumed).
+const UP_WITHIN: Duration = Duration::from_secs(30);
+
+/// D3's backoff: a server that keeps crashing is restarted at most this
+/// many times in `BACKOFF_WINDOW_MS`.
+const BACKOFF_MAX: usize = 3;
+const BACKOFF_WINDOW_MS: i64 = 10 * 60_000;
+
+/// A restart this recent is still coming up: the next command leaves it to.
+const RESTARTING_MS: i64 = server_state::GRACE_MS;
+
+/// D2's edge cases: setup asks before it starts the server here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Edge {
+    Root,
+    Container,
+    NoServiceManager,
+}
+
+impl Edge {
+    /// The line said when nothing was started, before the command on its own.
+    fn not_started(self) -> &'static str {
+        match self {
+            Edge::Root => "The server is not started for root. To start it here:",
+            Edge::Container => "The server is not started in a container. To start it here:",
+            Edge::NoServiceManager => "The server is not started: no service manager here. To start it:",
+        }
+    }
+
+    /// The command that starts it: the service installed, or with no
+    /// service manager to install it in, a server that runs until stopped.
+    fn command(self) -> &'static str {
+        match self {
+            Edge::NoServiceManager => "gruntas server start",
+            _ => "gruntas server install",
+        }
+    }
+}
+
+/// D2's exemptions: CI and the GitHub Action start nothing.
+pub(super) fn exempt(ctx: &Ctx) -> bool {
+    super::in_ci(ctx)
+}
+
+/// The edge case this machine is, if any. A debug build's
+/// `GRUNTAS_TEST_ROOT` and `GRUNTAS_TEST_CONTAINER` (`1` or `0`) stand in
+/// for what the machine says.
+pub(super) fn edge(ctx: &Ctx) -> Option<Edge> {
+    let seam = |k: &str| Some(ctx.env(k)).filter(|v| cfg!(debug_assertions) && !v.is_empty()).map(|v| gruntas_api::truthy(&v));
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    if seam("GRUNTAS_TEST_ROOT").unwrap_or_else(|| unsafe { libc::geteuid() } == 0) {
+        return Some(Edge::Root);
+    }
+    if seam("GRUNTAS_TEST_CONTAINER").unwrap_or_else(|| in_container(ctx)) {
+        return Some(Edge::Container);
+    }
+    // macOS always has launchd; Linux has a systemd user unit, or cron.
+    if cfg!(target_os = "linux") && !on_path(ctx, "systemctl") && !on_path(ctx, "crontab") {
+        return Some(Edge::NoServiceManager);
+    }
+    None
+}
+
+/// Docker's and Podman's marks, and the `container` variable they and
+/// systemd-nspawn set.
+fn in_container(ctx: &Ctx) -> bool {
+    std::path::Path::new("/.dockerenv").exists() || std::path::Path::new("/run/.containerenv").exists() || !ctx.env("container").is_empty()
+}
+
+fn on_path(ctx: &Ctx, bin: &str) -> bool {
+    ctx.env("PATH").split(':').filter(|d| !d.is_empty()).any(|d| std::path::Path::new(d).join(bin).is_file())
+}
+
+/// Whether a server answers on this machine's socket now.
+pub(super) fn answering(ctx: &Ctx) -> bool {
+    daemon::status(ctx.io.env, super::VERSION).ok().flatten().is_some()
+}
+
+/// Whether one answers by `until`, asked every 200 ms.
+fn answers_by(ctx: &Ctx, until: Instant) -> bool {
+    let _waited = super::journey::waiting();
+    loop {
+        if answering(ctx) {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn uid() -> u32 {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    unsafe { libc::getuid() }
+}
+
+/// Whether the service manager has the service loaded: systemd's
+/// `is-enabled`, launchd's `print`.
+pub(super) fn loaded() -> bool {
+    super::host::ran(&service::enabled(service::Platform::here(), uid()))
+}
+
+/// `server.json` changed by the CLI; unwritten is said in the daemon's way,
+/// never a failure of the command.
+fn note(ctx: &Ctx, f: impl FnOnce(&mut ServerState)) {
+    if let Ok(home) = gruntas_api::home::dir(ctx.io.env) {
+        server_state::note(&home, f);
+    }
+}
+
+/// `loaded` in `server.json`, as the service manager answers it now.
+pub(super) fn note_loaded(ctx: &Ctx) -> bool {
+    let loaded = loaded();
+    note(ctx, |s| s.loaded = Some(loaded));
+    loaded
+}
+
+/// The service registered with its manager again and started
+/// (`service::register`), each command run quietly; the first that fails
+/// is the error. A launchd agent loaded but not answering is booted out
+/// first, since a second bootstrap of a loaded agent fails.
+pub(super) fn register(ctx: &Ctx) -> Result<(), Error> {
+    let platform = service::Platform::here();
+    let file = service::path(platform, ctx.io.env).map_err(|e| fail("no_home", e))?;
+    if platform == service::Platform::Launchd && loaded() {
+        for c in service::uninstall(platform, &file, uid()) {
+            let _ = super::host::ran(&c);
+        }
+    }
+    for c in service::register(platform, &file, uid()) {
+        super::journey::record(super::journey::Event::Command(&c.join(" ")));
+        match std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).output() {
+            Ok(o) if o.status.success() => {}
+            Ok(o) => return Err(fail("service_failed", format!("`{}` failed: {}", c.join(" "), String::from_utf8_lossy(&o.stderr).trim()))),
+            Err(e) => return Err(fail("service_failed", format!("`{}` could not run: {e}", c.join(" ")))),
+        }
+    }
+    Ok(())
+}
+
+/// R-ONB2-2: the service installed and started (`host::set_service`), then
+/// waited for until its server answers. One that fails to start, or does
+/// not answer, is registered again, until `UP_WITHIN`. `loaded` is noted
+/// either way.
+pub(super) fn bring_up(ctx: &mut Ctx) -> Result<(), Error> {
+    let deadline = Instant::now() + UP_WITHIN;
+    let mut tried = super::host::set_service(ctx, true).map(|_| ());
+    loop {
+        let wait = (Instant::now() + Duration::from_secs(5)).min(deadline);
+        if tried.is_ok() && answers_by(ctx, wait) {
+            note_loaded(ctx);
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            note_loaded(ctx);
+            return Err(tried.err().unwrap_or_else(|| fail("service_failed", format!("the server did not answer within {} s", UP_WITHIN.as_secs()))));
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        tried = register(ctx);
+    }
+}
+
+/// How setup's server step ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Outcome {
+    /// Started now, and answering.
+    Started,
+    /// Installed, loaded and answering already.
+    Running,
+    /// Not started: declined, now or before, or exempt.
+    NotStarted,
+    /// It did not answer: the next setup tries again.
+    Failed,
+}
+
+/// Setup's server step (D2, D3), with a person at the terminal or not: how
+/// it ended, and the lines it says. At a terminal an edge case's question
+/// is asked here.
+pub(super) fn setup_lines(ctx: &mut Ctx, person: bool) -> (Outcome, Vec<String>) {
+    if exempt(ctx) || super::server::declined() {
+        return (Outcome::NotStarted, Vec::new());
+    }
+    let installed = service::path(service::Platform::here(), ctx.io.env).is_ok_and(|p| p.is_file());
+    if installed && answering(ctx) && note_loaded(ctx) {
+        return (Outcome::Running, vec!["✓ Running in the background".into()]);
+    }
+    if let Some(edge) = edge(ctx) {
+        let yes = person && matches!(super::chain::ask_key(ctx, "Start the gruntas server here? [y/N]", &[]).as_str(), "y" | "yes");
+        if !yes {
+            if let Err(e) = super::server::decline(true) {
+                ctx.warn(&format!("could not record the no: {}", e.fix()));
+            }
+            // The person who said no knows; off a terminal, say how.
+            let lines = if person { Vec::new() } else { vec![edge.not_started().into(), format!("  {}", edge.command())] };
+            return (Outcome::NotStarted, lines);
+        }
+    }
+    let reached = super::host::keep_on(ctx, person);
+    super::plugins::note_installed(ctx, "server", true);
+    if answering(ctx) {
+        return (Outcome::Started, reached.lines(person));
+    }
+    (Outcome::Failed, vec!["✗ The server did not start. To see why:".into(), "  gruntas server status".into()])
+}
+
+/// D3's restart on use: before a command runs, a server that died unasked
+/// is started again through its service manager, which is not waited for.
+/// Not for `server`, `host` and `enrol`, which see to the server
+/// themselves, nor `setup`, which starts it.
+pub(super) fn on_use(ctx: &Ctx, words: &[String]) {
+    if matches!(words.first().map(String::as_str), Some("server" | "host" | "enrol" | "setup")) || exempt(ctx) {
+        return;
+    }
+    let Ok(home) = gruntas_api::home::dir(ctx.io.env) else { return };
+    let now = jiff::Timestamp::now().as_millisecond();
+    // The common case reads one small file, and runs nothing.
+    if !server_state::read(&home).is_some_and(|s| due(&s, now).is_some()) {
+        return;
+    }
+    if !service::path(service::Platform::here(), ctx.io.env).is_ok_and(|p| p.is_file()) {
+        return;
+    }
+    let mut go = false;
+    // Decided again under the file's lock: two commands at once restart it once.
+    let _ = server_state::update(&home, now, |s| {
+        if let Some(kept) = due(s, now) {
+            s.restarts = kept;
+            s.restarts.push(now);
+            go = true;
+        }
+    });
+    if go {
+        restart(ctx);
+    }
+}
+
+/// Whether restart-on-use starts the server in `s` at `now_ms`: the
+/// restarts within the window, kept, when it is due. Not when the person turned it off or declined it, when
+/// it did not crash, when it was just restarted, or when it was restarted
+/// `BACKOFF_MAX` times in `BACKOFF_WINDOW_MS`.
+fn due(s: &ServerState, now_ms: i64) -> Option<Vec<i64>> {
+    if s.off.is_some() || !s.crashed(alive) {
+        return None;
+    }
+    let kept: Vec<i64> = s.restarts.iter().copied().filter(|t| now_ms - t < BACKOFF_WINDOW_MS).collect();
+    if kept.len() >= BACKOFF_MAX || kept.last().is_some_and(|t| now_ms - t < RESTARTING_MS) {
+        return None;
+    }
+    Some(kept)
+}
+
+/// Whether process `pid` is alive (another user's counts).
+fn alive(pid: u32) -> bool {
+    // SAFETY: kill with signal 0 only checks the process exists.
+    let r = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// The service started: by name when it is loaded, else registered again.
+fn restart(ctx: &Ctx) {
+    if loaded() {
+        let _ = super::host::ran(&service::start(service::Platform::here(), uid()));
+    } else {
+        let _ = register(ctx);
+    }
+    note_loaded(ctx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn crashed(restarts: Vec<i64>) -> ServerState {
+        // A pid no process has: the kernel's limit is far below it.
+        ServerState { answering: true, pid: Some(u32::MAX - 1), restarts, ..Default::default() }
+    }
+
+    /// D3: a crash is restarted, the person's off never, and a crash loop
+    /// backs off after 3 restarts in 10 minutes.
+    #[test]
+    fn r_onb2_2_restart_on_use_restarts_a_crash_and_backs_off() {
+        let now = 100 * 60_000;
+        assert_eq!(due(&crashed(vec![]), now), Some(vec![]));
+        // An old restart falls out of the window.
+        assert_eq!(due(&crashed(vec![now - 11 * 60_000, now - 60_000]), now), Some(vec![now - 60_000]));
+        assert_eq!(due(&crashed(vec![now - 9 * 60_000, now - 5 * 60_000, now - 60_000]), now), None, "a fourth within 10 minutes");
+        assert_eq!(due(&crashed(vec![now - 5_000]), now), None, "one just restarted is still coming up");
+        for off in [server_state::Off::Stopped, server_state::Off::Declined] {
+            assert_eq!(due(&ServerState { off: Some(off), ..crashed(vec![]) }, now), None, "{off:?}");
+        }
+        let ended = ServerState { answering: false, ..crashed(vec![]) };
+        assert_eq!(due(&ended, now), None, "it ended by itself");
+        let running = ServerState { pid: Some(std::process::id()), ..crashed(vec![]) };
+        assert_eq!(due(&running, now), None, "it runs");
+    }
+
+    /// D2: each edge case's line and the one command after it, within D18.
+    #[test]
+    fn r_onb2_1_the_edge_lines_pass_d18() {
+        for edge in [Edge::Root, Edge::Container, Edge::NoServiceManager] {
+            let screen = format!("  {}\n    {}\n", edge.not_started(), edge.command());
+            assert_eq!(crate::output::screen::lint(&screen), [], "{screen}");
+        }
+    }
+}

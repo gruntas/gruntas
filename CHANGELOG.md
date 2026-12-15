@@ -21,6 +21,22 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **The server starts on every install, and says ✓ only once it answers.**
+  An agent's install, `ssh box 'curl … | bash'` and `gruntas machines add
+  <host>` now start the server on the new machine, as a terminal's setup
+  did. "✓ Running in the background" prints only once the server answers;
+  setup tries again for up to 30 seconds if the service manager refuses the
+  first start, and the next `gruntas setup` starts one that is off. Running
+  as root, in a container, or with no service manager, setup asks "Start
+  the gruntas server here? [y/N]" at a terminal, and off one starts nothing
+  and prints how. CI and the GitHub Action start nothing. No unattended
+  install runs `sudo`.
+- **A server that crashed comes back on its own.** Any gruntas command
+  starts it again, at most 3 times in 10 minutes. One you stopped with
+  `gruntas server stop`, or declined, stays off until you start it.
+- `gruntas server start` loads a service the service manager had dropped,
+  rather than failing to start it.
+
 - **`gruntas server status` says when your other machines can't see this
   one.** A server that runs but hasn't announced itself within 30 seconds of
   starting, or whose announcement was refused, now shows the
