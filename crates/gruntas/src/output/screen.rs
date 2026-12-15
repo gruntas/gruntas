@@ -147,6 +147,15 @@ impl std::fmt::Display for Rule {
     }
 }
 
+/// The flags that take a value, by name: what follows one is its value.
+fn valued_flags() -> &'static std::collections::HashSet<String> {
+    static FLAGS: std::sync::LazyLock<std::collections::HashSet<String>> = std::sync::LazyLock::new(|| {
+        let c = crate::cli::catalog::catalog("dev");
+        c.all_flags().into_iter().filter(|f| f.kind != crate::cli::catalog::BOOL).map(|f| format!("--{}", f.name)).collect()
+    });
+    &FLAGS
+}
+
 /// Every word that may follow `gruntas` in a command: the catalog's
 /// commands and subcommands, and the older names.
 fn command_words() -> &'static std::collections::HashSet<String> {
@@ -172,7 +181,7 @@ fn command_end(words: &[&str]) -> usize {
         if !(known || flag || usage || value_next) {
             break;
         }
-        value_next = bare.starts_with("--") && !bare.contains('=');
+        value_next = valued_flags().contains(bare);
         i += 1;
         if *w != bare {
             break;
@@ -187,8 +196,13 @@ fn command_end(words: &[&str]) -> usize {
 /// `<usage>` token, a URL, and any word typed on a `$ ` line.
 fn said(line: &str, typed: &[String]) -> String {
     let body = line.trim_start();
-    if body.starts_with("$ ") || line.starts_with("    gruntas ") && line.len() - body.len() == 4 {
+    if body.starts_with("$ ") {
         return String::new();
+    }
+    // A command alone in column 4 is exempt up to two spaces or ` · `.
+    if line.starts_with("    gruntas ") && line.len() - body.len() == 4 {
+        let end = [" · ", "  "].iter().filter_map(|sep| body.find(sep)).min().unwrap_or(body.len());
+        return said(&body[end..], typed);
     }
     let words: Vec<&str> = line.split(' ').collect();
     let mut kept = Vec::new();
@@ -300,6 +314,10 @@ mod tests {
         let rules: Vec<&str> = lint_kind("The gruntas daemon is down; please wait", k).iter().map(Rule::rule).collect();
         assert_eq!(rules, ["word", "char"]);
         assert_eq!(lint_kind("Run gruntas connect anthropic --name work", k), []);
+        // A flag with no value exempts nothing after it; a command alone in
+        // column 4 is exempt only up to two spaces.
+        assert_eq!(lint_kind("Use gruntas status --all daemon here", k)[0].rule(), "word");
+        assert_eq!(lint_kind("    gruntas status  the daemon", k)[0].rule(), "word");
     }
 
     #[test]

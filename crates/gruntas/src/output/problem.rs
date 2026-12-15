@@ -254,7 +254,11 @@ impl Problem {
     /// Read back from an error that carries one.
     pub fn from_error(err: &Error) -> Option<Problem> {
         let b = &err.body;
-        if err.status != 0 || !b.contains_key("fix_command") {
+        let said = |k: &str| b.get(k).and_then(Value::as_str).is_some_and(|s| !s.is_empty());
+        // Built from a Problem: it has a message and a fix_command key, and a
+        // why, a hint or a command; an unconverted error's JSON has nulls.
+        let problem = b.contains_key("fix_command") && said("message") && (said("why") || said("hint") || said("fix_command") || !b.contains_key("fix") || b.get("fix") == b.get("why"));
+        if err.status != 0 || !problem {
             return None;
         }
         let s = |k: &str| b.get(k).and_then(Value::as_str).map(str::to_string);

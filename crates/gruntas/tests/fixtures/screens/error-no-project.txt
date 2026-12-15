@@ -1,6 +1,5 @@
 $ gruntas project grunt
 ✗ No project called grunt
-  Did you mean gruntas (github.com/gruntas/gruntas)?
 
 → See every project:
     gruntas projects
