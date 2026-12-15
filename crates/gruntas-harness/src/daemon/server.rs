@@ -1078,9 +1078,10 @@ async fn connection(stream: UnixStream, state: Shared) {
 /// as work for the fresh restart (`upgrade::Tracker::worked`) even should
 /// it be gone before the next sweep.
 fn note_use(state: &Shared, id: u64, frame: &ClientFrame) {
-    // How it is, and how it runs: setting a machine up (`server start`,
-    // `install`, `stop`, `gruntas connect`'s reload) is no work.
-    if matches!(frame, ClientFrame::Status { .. } | ClientFrame::McpStatus { .. } | ClientFrame::Stay { .. } | ClientFrame::Stop { .. } | ClientFrame::Handover { .. } | ClientFrame::Reload { .. }) {
+    // How it is (`gruntas machines` asks for a pairing offer too), and how
+    // it runs: setting a machine up (`server start`, `install`, `stop`,
+    // `gruntas connect`'s reload) is no work.
+    if matches!(frame, ClientFrame::Status { .. } | ClientFrame::McpStatus { .. } | ClientFrame::PairingOffer { .. } | ClientFrame::Stay { .. } | ClientFrame::Stop { .. } | ClientFrame::Handover { .. } | ClientFrame::Reload { .. }) {
         return;
     }
     let mut s = state.borrow_mut();

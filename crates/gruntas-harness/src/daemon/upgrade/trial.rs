@@ -402,8 +402,10 @@ pub fn watch(dir: &Path, started: &str, start: bool, seams: &Seams, env: &dyn Fn
         // On its way out on purpose: never confirmed or rolled back from
         // here, as a restart may already have swapped another release in
         // (a machine's first version, replaced inside its trial).
+        // The daemon that marked it, as it said which it is, else the one
+        // seen listening; and never longer than `WATCH_MOST`.
         if t.deliberate_exit.is_some() {
-            if seen.is_none_or(|pid| !alive(pid)) {
+            if t.daemon.or(seen).is_none_or(|pid| !alive(pid)) || began.elapsed() >= WATCH_MOST {
                 return end_deliberately(dir, w);
             }
             continue;
