@@ -498,27 +498,20 @@ fn a_new_device_that_never_acknowledges_is_listed_so_it_can_be_removed() {
     let _ = std::fs::remove_dir_all(&r);
 }
 
-/// BC02: a browser pairs by v2 against `devices add`, which asks about "the
-/// browser", records it as kind `browser` signed by this machine, and
-/// `devices list` shows it so.
-#[test]
-fn bc02_a_browser_is_added_as_a_browser_and_listed_as_one() {
-    let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
-    let api = format!("{}/v1", registry.url());
-    let r = root("browser");
-    let laptop = r.join("laptop");
-    set_up(&laptop, &api);
-    let mut a = gruntas(&laptop, &api, LAPTOP, &["devices", "add"]).spawn().unwrap();
+/// A browser calling itself `name`, paired by the code of a `devices add`
+/// on `laptop`: the name it is listed under, and what the laptop said.
+fn pair_browser(laptop: &Path, api: &str, name: &str, os: &str) -> (String, String) {
+    let mut a = gruntas(laptop, api, LAPTOP, &["devices", "add"]).spawn().unwrap();
     let a_err = lines(&mut a);
     let code = gruntas_client::pairing::PairingCode::parse(&code_shown(&a_err)).unwrap();
-    let b = gruntas_api::Client::new(&api, DESKTOP);
+    let b = gruntas_api::Client::new(api, DESKTOP);
     let user = b.verify_key().unwrap().user_id;
     let open = b.find_open_pairing().unwrap();
     let (key, signing) = (e2e::DeviceKey::generate(), e2e::SigningKey::generate());
-    let me = gruntas_client::pairing::NewDevice { kind: Kind::Browser, device: key.public(), signing: signing.public(), name: "Firefox on Linux".into(), os: "Linux".into() };
+    let me = gruntas_client::pairing::NewDevice { kind: Kind::Browser, device: key.public(), signing: signing.public(), name: name.into(), os: os.into() };
     let a_id = e2e::DeviceId::parse(&open.initiator_device.id).unwrap();
     let binding = gruntas_client::pairing::Binding { kind: gruntas_client::pairing::PeerKind::SamePersonDevice, user_id: user, a_device: a_id, b_device: key.id(), b_kind: Kind::Browser };
-    let (pb, hello) = gruntas_client::pairing::PairB::start(binding, code, me).unwrap();
+    let (pb, hello) = gruntas_client::pairing::PairB::start(binding, code, me.clone()).unwrap();
     b.pairing_step(gruntas_api::sync::PairingStep::Join, &hello).unwrap();
     let field = |f: fn(&gruntas_api::sync::Pairing) -> &String| loop {
         let p = b.show_pairing(&open.id).unwrap();
@@ -529,12 +522,30 @@ fn bc02_a_browser_is_added_as_a_browser_and_listed_as_one() {
     };
     let (await_reply, confirm) = pb.receive_spake(&field(|p| &p.initiator_message)).unwrap();
     b.pairing_step(gruntas_api::sync::PairingStep::Confirmation, &confirm).unwrap();
-    let (_, ack) = await_reply.receive_reply(&field(|p| &p.sealed_reply)).unwrap().acknowledge();
+    let received = await_reply.receive_reply(&field(|p| &p.sealed_reply)).unwrap();
+    // The browser's own check: it takes the name it is listed under.
+    let checked = gruntas_client::pairing_payload::check(received.payload(), a_id, &me, &key).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let (_, ack) = received.acknowledge();
     b.pairing_step(gruntas_api::sync::PairingStep::Acknowledgement, &ack).unwrap();
 
     let a = wait(a, Duration::from_secs(30));
     let said = rest(&a_err);
     assert!(a.status.success(), "{said}");
+    let listed = checked.chain.devices().iter().find(|d| d.id() == key.id()).unwrap().name.clone();
+    (listed, said)
+}
+
+/// BC02: a browser pairs by v2 against `devices add`, which asks about "the
+/// browser", records it as kind `browser` signed by this machine, and
+/// `devices list` shows it so.
+#[test]
+fn bc02_a_browser_is_added_as_a_browser_and_listed_as_one() {
+    let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+    let api = format!("{}/v1", registry.url());
+    let r = root("browser");
+    let laptop = r.join("laptop");
+    set_up(&laptop, &api);
+    let (_, said) = pair_browser(&laptop, &api, "Firefox on Linux", "Linux");
     assert!(said.contains("Add the browser 'Firefox on Linux' (Linux) to your devices? [Y/n]"), "{said}");
     let chain = served(&api);
     let listed = chain.devices().iter().find(|d| d.name == "Firefox on Linux").expect("the browser is on the list");
@@ -543,6 +554,26 @@ fn bc02_a_browser_is_added_as_a_browser_and_listed_as_one() {
     let json: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&list.stderr)));
     let kinds: Vec<_> = json["data"]["devices"].as_array().unwrap().iter().map(|d| (d["name"].as_str().unwrap().to_string(), d["kind"].as_str().unwrap().to_string())).collect();
     assert!(kinds.contains(&("Firefox on Linux".into(), "browser".into())), "{kinds:?}");
+    let _ = std::fs::remove_dir_all(&r);
+}
+
+/// R-ONB2-22 (D22): a second browser of a listed family and OS pairs with a
+/// number, which the question shows; Brave pairs as Brave. Nothing tells a
+/// browser to rename itself.
+#[test]
+fn r_onb2_22_a_second_browser_of_the_same_kind_pairs_numbered() {
+    let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+    let api = format!("{}/v1", registry.url());
+    let r = root("browser-clash");
+    let laptop = r.join("laptop");
+    set_up(&laptop, &api);
+    for (name, want) in [("Chrome on macOS", "Chrome on macOS"), ("Chrome on macOS", "Chrome on macOS (2)"), ("Brave on macOS", "Brave on macOS"), ("Chrome on macOS", "Chrome on macOS (3)")] {
+        let (listed, said) = pair_browser(&laptop, &api, name, "macOS");
+        assert_eq!(listed, want);
+        assert!(said.contains(&format!("Add the browser '{want}' (macOS) to your devices? [Y/n]")), "{said}");
+        assert!(!said.to_lowercase().contains("rename"), "{said}");
+        assert!(served(&api).devices().iter().any(|d| d.name == want && d.kind == Kind::Browser), "{want}");
+    }
     let _ = std::fs::remove_dir_all(&r);
 }
 

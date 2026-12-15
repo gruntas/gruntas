@@ -20,9 +20,9 @@ const code = $<HTMLInputElement>("code");
 const pair = $<HTMLButtonElement>("pair");
 const cancel = $<HTMLButtonElement>("cancel");
 
-const env = { userAgent: navigator.userAgent, platform: navigator.platform, uaPlatform: (navigator as unknown as { userAgentData?: { platform?: string } }).userAgentData?.platform };
+const env = { userAgent: navigator.userAgent, platform: navigator.platform, uaPlatform: (navigator as unknown as { userAgentData?: { platform?: string } }).userAgentData?.platform, brave: "brave" in navigator };
 const me = deviceName(env);
-$("name").textContent = `This browser will be named “${me.name}”.`;
+$("name").textContent = `This browser will be named “${me.name}”, with a number if you have another by that name.`;
 
 function stop(why: string): void {
   message.textContent = why;

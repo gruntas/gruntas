@@ -16,10 +16,13 @@ export interface Environment {
   platform?: string;
   /** `navigator.userAgentData.platform`, when there is one. */
   uaPlatform?: string;
+  /** Whether `navigator.brave` is there: Brave's user agent is Chrome's, or Safari's on iOS. */
+  brave?: boolean;
 }
 
-/** The browser's family, as a person would say it. */
-export function browserName(userAgent: string): string {
+/** The browser's family, as a person would say it. A Chromium browser that says nowhere what it is (Arc) reads as Chrome. */
+export function browserName({ userAgent, brave }: Pick<Environment, "userAgent" | "brave">): string {
+  if (brave) return "Brave";
   if (/\bEdg(e|A|iOS)?\//.test(userAgent)) return "Edge";
   if (/\bOPR\/|\bOpera\b/.test(userAgent)) return "Opera";
   if (/\b(Firefox|FxiOS)\//.test(userAgent)) return "Firefox";
@@ -43,7 +46,7 @@ export function osName(env: Environment): { label: string; os: string } {
 /** `<browser> on <os>`, the name the device list shows, and the os it keeps. */
 export function deviceName(env: Environment): { name: string; os: string } {
   const { label, os } = osName(env);
-  return { name: `${browserName(env.userAgent)} on ${label}`, os };
+  return { name: `${browserName(env)} on ${label}`, os };
 }
 
 /** Why this browser cannot pair, or null: a SharedWorker holds the keys, and a passkey with PRF seals them (D6). */

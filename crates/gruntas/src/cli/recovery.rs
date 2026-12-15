@@ -535,7 +535,7 @@ fn joining(ctx: &Ctx, chain: &Chain, me: &Me) -> Result<Subject, Error> {
 fn final_name(chain: &Chain, changes: &[Change<'_>], subject: &Subject) -> Result<String, Error> {
     let removed = |id: DeviceId| changes.iter().any(|c| matches!(c, Change::Remove(s) if s.id() == id));
     let left: Vec<_> = chain.devices().iter().filter(|d| !removed(d.id())).map(|d| (d.id(), d.name.clone())).collect();
-    gruntas_client::enrol::final_name(&subject.name, subject.id(), &left).ok_or_else(|| fail("device_name_taken", format!("'{}' reads like a hundred names on your list already — give this machine another name with --name", subject.name)))
+    gruntas_client::enrol::final_name(subject.kind, &subject.name, subject.id(), &left).ok_or_else(|| fail("device_name_taken", format!("'{}' reads like a hundred names on your list already — give this machine another name with --name", subject.name)))
 }
 
 /// Every device by name, kept or removed by the person, with nothing

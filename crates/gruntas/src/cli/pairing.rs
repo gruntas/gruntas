@@ -475,18 +475,13 @@ fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, mut al
         fail("pairing_failed", "the new device's confirmation did not check — the code was wrong, or someone else tried it; nothing was added. Run `gruntas machines add` again for a new code")
     })?;
     let new = confirmed.device().clone();
-    // A machine whose name reads like a listed device's is signed on with a
-    // suffix, `-2`, `-3`… (Onboarding A's D4). Before the person is asked,
-    // a browser's is the browser's to change, and the pairing ends here.
-    let listed_as = if new.kind == Kind::Device {
-        let listed: Vec<(DeviceId, String)> = chain.devices().iter().map(|d| (d.id(), d.name.clone())).collect();
-        gruntas_client::enrol::final_name(&new.name, new.id(), &listed).ok_or_else(|| fail("device_name_taken", "the new machine's name reads like a hundred on your list already — nothing was added"))?
-    } else {
-        if let Some(d) = chain.devices().iter().find(|d| gruntas_client::device_chain::confusable_names(&d.name, &new.name)) {
-            return Err(fail("device_name_taken", format!("the new device calls itself '{}', which reads like '{}' already on your devices — nothing was added. Rename the new device, then run `gruntas` on it again, and here run `gruntas machines add` again", printable(&new.name), printable(&d.name))));
-        }
-        new.name.clone()
-    };
+    // A device whose name reads like a listed one's is signed on with a
+    // suffix: a machine's `-2`, `-3`… (Onboarding A's D4), a browser's
+    // ` (2)`, ` (3)`… (D22), as a browser can't be renamed. The question
+    // below names it as it will be listed.
+    let listed: Vec<(DeviceId, String)> = chain.devices().iter().map(|d| (d.id(), d.name.clone())).collect();
+    let listed_as = gruntas_client::enrol::final_name(new.kind, &new.name, new.id(), &listed)
+        .ok_or_else(|| fail("device_name_taken", format!("a hundred devices on your list are already called '{}' — nothing was added. Remove the ones you no longer use with `gruntas machines remove <name>`, then run `gruntas machines add` again", printable(&new.name))))?;
     let (name, os) = (printable(&listed_as), printable(&new.os));
     if tg.is_some() && new.kind != Kind::Browser {
         return Err(fail("pairing_failed", "a machine, not the Mini App, answered the Telegram pairing — nothing was added. Run `gruntas telegram` again for a new code"));

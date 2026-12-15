@@ -17,7 +17,13 @@ test("a browser is named '<browser> on <os>', and the device list keeps the os a
   assert.deepEqual(deviceName({ userAgent: safariMac, platform: "MacIntel" }), { name: "Safari on macOS", os: "macOS" });
   assert.deepEqual(deviceName({ userAgent: firefoxWin, platform: "Win32" }), { name: "Firefox on Windows", os: "Windows" });
   assert.deepEqual(deviceName({ userAgent: edgeWin, uaPlatform: "Windows" }), { name: "Edge on Windows", os: "Windows" });
-  assert.equal(browserName("HeadlessChrome/140.0.0.0"), "Chrome");
+  assert.equal(browserName({ userAgent: "HeadlessChrome/140.0.0.0" }), "Chrome");
+});
+
+test("Brave, whose user agent is Chrome's or Safari's, is named by navigator.brave", () => {
+  assert.deepEqual(deviceName({ userAgent: chromeMac, platform: "MacIntel", brave: true }), { name: "Brave on macOS", os: "macOS" });
+  assert.deepEqual(deviceName({ userAgent: safariMac, platform: "iPhone", brave: true }), { name: "Brave on iOS", os: "iOS" });
+  assert.deepEqual(deviceName({ userAgent: chromeMac, platform: "MacIntel", brave: false }), { name: "Chrome on macOS", os: "macOS" });
 });
 
 test("the link names the person and the machine showing the code, or nothing", () => {
