@@ -51,16 +51,16 @@ pub(super) struct Keys {
 
 pub(super) fn keys(ctx: &Ctx) -> Result<Keys, Error> {
     let ks = keystore(ctx)?;
-    let device = ks.device().map_err(|e| fail("keys_unreadable", e))?.ok_or_else(|| fail("not_set_up", "this machine has no sync keys — run `gruntas` to set sync up, or `gruntas sync recover` with your kit's words"))?.id();
+    let device = ks.device().map_err(|e| fail("keys_unreadable", e))?.ok_or_else(|| crate::output::errors::not_set_up("This machine holds no sync keys yet"))?.id();
     // Every session key is sealed under the person's user key, so a
     // machine without it has nothing to open or seal with.
-    let user = ks.user_keys().map_err(|e| fail("keys_unreadable", e))?.ok_or_else(|| fail("not_set_up", "this machine holds no user key yet — add it to your devices from one that does, or recover with your kit"))?;
+    let user = ks.user_keys().map_err(|e| fail("keys_unreadable", e))?.ok_or_else(|| crate::output::errors::not_set_up("This machine holds no user key yet"))?;
     // Whose signatures a session record is checked against, and the
     // generation a new session is sealed under: the list as this machine
     // keeps it, verified again from entry 0 — brought up to date first by
     // `current` wherever anything is sealed. Without it nothing opens or
     // seals.
-    let chain = ks.device_list().map_err(|e| fail("keys_unreadable", e))?.ok_or_else(|| fail("not_set_up", "this machine has not verified your device list yet — add it to your devices from one that has, or recover with your kit"))?;
+    let chain = ks.device_list().map_err(|e| fail("keys_unreadable", e))?.ok_or_else(|| crate::output::errors::not_set_up("This machine has not checked your list of machines yet"))?;
     let user = user.verified_by(&chain).map_err(|e| fail("keys_unreadable", e.0))?;
     let signing = ks.signing_key().map_err(|e| fail("keys_unreadable", e))?;
     Ok(Keys { device, signing, user, chain })
@@ -777,7 +777,7 @@ pub(crate) fn install_project_scopes() {
 fn project_opener(ctx: &mut Ctx) -> Result<(gruntas_harness::sync::project_share::Opener, Arc<gruntas_harness::sync::shared_lists::Shared>), Error> {
     let personal = Arc::new(shared_lists(ctx)?);
     let h = super::people::held(ctx, "shared projects")?;
-    let device_key = keystore(ctx)?.device().map_err(|e| fail("keys_unreadable", e))?.ok_or_else(|| fail("not_set_up", "this machine has no sync keys"))?;
+    let device_key = keystore(ctx)?.device().map_err(|e| fail("keys_unreadable", e))?.ok_or_else(|| crate::output::errors::not_set_up("This machine holds no sync keys yet"))?;
     let lists = gruntas_harness::daemon::dir(ctx.io.env).ok();
     let o = gruntas_harness::sync::project_share::Opener { lists, api: h.client, chain: h.chain, keys: h.keys, epoch: h.epoch, device: h.device, device_key, signing: h.signing, user: h.user, home: h.home, workspace: h.workspace, workspace_name: h.workspace_name };
     Ok((o, personal))

@@ -137,7 +137,7 @@ impl World {
         let found: Vec<&Machine> = if by_name.is_empty() && g.len() >= 8 { self.machines.iter().filter(|m| m.device.starts_with(&g.to_ascii_lowercase())).collect() } else { by_name };
         match found.as_slice() {
             [one] => Ok(one),
-            [] => Err(fail("machine_unknown", format!("no machine of yours is called {:?} — `gruntas machines` lists them", g.escape_debug().to_string()))),
+            [] => Err(crate::output::errors::no_machine(&g.escape_debug().to_string())),
             _ => Err(fail("machine_ambiguous", format!("{:?} names more than one of your machines — give 8 or more characters of its id", g.escape_debug().to_string()))),
         }
     }

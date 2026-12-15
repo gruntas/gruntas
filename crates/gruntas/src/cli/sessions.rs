@@ -623,8 +623,7 @@ fn named(arg: &str, projects: &Projects, home: &str, here: impl Fn(&Path) -> Res
         }
     }
     let close: Vec<String> = projects.iter().filter(|(_, (_, alias, _))| { let a = alias.to_lowercase(); !lower.is_empty() && (a.contains(&lower) || lower.contains(&a)) }).map(|(k, _)| line(k)).collect();
-    let mean = if close.is_empty() { String::new() } else { format!(" Did you mean: {}?", close.join(", ")) };
-    Err(fail("unknown_project", format!("No project {arg:?} among this machine's sessions.{mean} All: gruntas projects")))
+    Err(crate::output::errors::no_project(arg, &close))
 }
 
 pub(super) fn emit_data(ctx: &mut Ctx, data: Value, summary: String) -> Result<(), Error> {
@@ -1088,7 +1087,7 @@ pub(super) fn load_detail(ctx: &Ctx, args: &[String], verb: &str) -> Result<Sess
 pub(super) fn load_by_id(ctx: &Ctx, conn: &Connection, id: &str) -> Result<SessionDetail, Error> {
     match gruntas_store::load_session_detail(conn, id) {
         Ok(d) => Ok(d),
-        Err(StoreError::NotFound(_)) => Err(fail("no_session", format!("no session {id:?}"))),
+        Err(StoreError::NotFound(_)) => Err(crate::output::errors::no_session(id)),
         Err(e) => Err(store_fail(&e, &db_path_string(ctx))),
     }
 }
@@ -1096,7 +1095,7 @@ pub(super) fn load_by_id(ctx: &Ctx, conn: &Connection, id: &str) -> Result<Sessi
 /// The session id `gruntas sessions <verb> <id>` names.
 pub(super) fn resolve_arg(ctx: &Ctx, conn: &Connection, args: &[String], verb: &str) -> Result<String, Error> {
     let Some(reference) = args.first().filter(|a| !a.trim().is_empty()) else {
-        return Err(fail("no_session", format!("pass the session: `gruntas sessions {verb} <id>`")));
+        return Err(crate::output::errors::session_needed(verb));
     };
     if args.len() > 1 {
         return Err(fail("bad_flag", format!("`gruntas sessions {verb}` takes one session id, got extra {}", args[1..].join(" "))));
@@ -1104,10 +1103,7 @@ pub(super) fn resolve_arg(ctx: &Ctx, conn: &Connection, args: &[String], verb: &
     match gruntas_store::resolve_session_id(conn, reference) {
         Ok(id) => Ok(id),
         Err(StoreError::Ambiguous { message, .. }) => Err(fail("ambiguous_session", message)),
-        Err(StoreError::NotFound(_)) => Err(fail(
-            "no_session",
-            format!("{:?} matches no session — pass a full id, an id prefix of at least 8 chars, or a foreign session id", reference.trim()),
-        )),
+        Err(StoreError::NotFound(_)) => Err(crate::output::errors::no_session(reference.trim())),
         Err(e) => Err(store_fail(&e, &db_path_string(ctx))),
     }
 }

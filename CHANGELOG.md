@@ -73,6 +73,23 @@ breaking changes may affect it without notice.
 
 ### Changed
 
+- **Errors say what happened, why, and the one command that fixes it.**
+  A common error now reads in four short parts: what happened, why, an
+  arrow, and the command alone on its own line, ready to copy. No error
+  prints `Code:` or an internal id any more. An unknown command answers
+  "No command called pairing" with one suggestion, and older words are
+  understood: `gruntas pairing` and `gruntas device` point to `gruntas
+  machines add`, and `gruntas krowk push` to `gruntas push`. Errors not
+  yet rewritten print their text on one line until the rest are.
+- **Error JSON gains `message`, `fix_command` and `question`.** Beside the
+  keys it already had, every error in the JSON envelope now carries the
+  line a person reads (`message`), a command a script can run as it is,
+  or `null` (`fix_command`), and the question it needs answered, or
+  `null` (`question`). `fix_command` is `null` when no command runs as
+  it is: one with a placeholder, one for another machine, or an error not
+  yet rewritten. `fix` stays, and for a rewritten error now holds its
+  command rather than a sentence.
+
 - **A new machine joins under a clean name.** `.local` and `.localdomain`
   come off and it is lowercased; a generic host name (`DESKTOP-…`,
   `MacBook-Pro…`, `iMac…`, `localhost`, `ubuntu` and the like) becomes

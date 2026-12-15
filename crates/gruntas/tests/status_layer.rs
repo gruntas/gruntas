@@ -939,7 +939,7 @@ fn sl06_ping_answers_for_a_machine_and_a_session_and_not_for_an_unknown_one() {
         let (code, out, err) = run(&p, b, &["ping", target, "--format", "human"]);
         assert!(at.elapsed() < std::time::Duration::from_secs(5), "without waiting");
         assert_eq!(code, 6, "{out}{err}");
-        assert!(err.contains("Gone is UNKNOWN: its presence lapsed (last seen ") && err.contains("so it was not pinged"), "{err}");
+        assert!(err.contains("is not answering") && err.contains("Its server stopped announcing") && err.contains("gruntas server install"), "{err}");
     }
     let (_, out, _) = run(&p, b, &["status", "--json"]);
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
@@ -1540,7 +1540,7 @@ fn pj05_project_activity_since_1d_prints_that_projects_changes_only_and_gruntas_
         assert_eq!(changed(&c), want, "{project}: {c}");
     }
     let r = p.homes[B].tool("gruntas_changes", serde_json::json!({ "since": since, "project": "nothing-like-it" }));
-    assert!(refused(&r).1.contains("No project \"nothing-like-it\""), "{r}");
+    assert!(refused(&r).1.contains("No project called nothing-like-it"), "{r}");
 }
 
 // ---- W1-04, W1-05: the board, read from this machine's daemon ----

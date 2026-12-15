@@ -100,6 +100,9 @@ stderr:
   "error": {
     "error": "doctor_failed",
     "fix": "2 checks failed — each ✗ line says what fixes it",
+    "fix_command": null,
+    "message": "2 checks failed — each ✗ line says what fixes it",
+    "question": null,
     "retryable": false
   }
 }

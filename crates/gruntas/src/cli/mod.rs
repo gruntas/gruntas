@@ -258,7 +258,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         false => Ok(()),
     });
     if let Err(why) = parsed {
-        return report(io, &fail("bad_flag", format!("{why}; run `{}`", help_for(&positionals))), format, f.quiet, err_colour, None);
+        return report(io, &flag_error(&why, &help_for(&positionals)), format, f.quiet, err_colour, None);
     }
 
     // Compiled before the command runs, so a typo is refused before anything
@@ -783,11 +783,29 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
     }
 }
 
-/// A command gruntas does not have, with the nearest one it does when the
-/// words look like a typo of it.
+/// A flag the parser refused, as a Problem where it is one of the two
+/// common ones (an unknown flag, a flag with no value), else as said.
+fn flag_error(why: &str, help: &str) -> Error {
+    if let Some(rest) = why.strip_prefix("unknown flag ") {
+        let (flag, near) = rest.split_once("; did you mean ").map_or((rest, None), |(f, n)| (f, Some(n.trim_end_matches('?'))));
+        return output::errors::unknown_flag(flag, near, help);
+    }
+    match why.strip_suffix(" needs a value") {
+        Some(flag) => output::errors::flag_needs_value(flag, help),
+        None => fail("bad_flag", format!("{why}; run `{help}`")),
+    }
+}
+
+/// A command gruntas does not have (R-CLI-12): `✗ No command called <word>`
+/// and one suggestion. Old words are mapped first (pairing and devices to
+/// `machines add`, krowk to gruntas); then the nearest name by spelling.
 fn unknown_command(p: &[String], typed: &[String]) -> Error {
     let c = catalog::catalog(VERSION);
-    let typed = clip(typed, 2).join(" ");
+    // Said as typed: `uploads bogus`, not what `uploads` now is.
+    let word = |i: usize| machine::printable(typed.get(i).or(p.get(i)).map_or("", String::as_str));
+    if let Some(fix) = old_word(&c, p) {
+        return output::errors::unknown_command(&word(0), Some(fix));
+    }
     let Some(group) = c.commands.iter().find(|cmd| cmd.name == p[0] && !cmd.subcommands.is_empty()) else {
         let near = suggest::closest(&p[0], c.commands.iter().map(|cmd| cmd.name.as_str()).chain(aliases())).map(canonical_name);
         // A subcommand the guessed group has rides along: `artifacts list`.
@@ -795,21 +813,31 @@ fn unknown_command(p: &[String], typed: &[String]) -> Error {
             (Some(g), Some(sub)) if g.subcommands.iter().any(|s| &s.name == sub) => format!("{n} {sub}"),
             _ => n,
         });
-        return match near {
-            Some(near) => fail("unknown_command", format!("`{typed}` is not a gruntas command — did you mean `gruntas {near}`?")),
-            None => fail("unknown_command", format!("`{typed}` is not a gruntas command — run `gruntas --help`")),
-        };
+        return output::errors::unknown_command(&word(0), near.map(|n| ("Did you mean".to_string(), format!("gruntas {n}"))));
     };
     // A group alone, or with a subcommand it lacks: name the ones it has.
-    let subs: Vec<&str> = group.subcommands.iter().map(|s| s.name.as_str()).collect();
+    let subs: Vec<&str> = group.subcommands.iter().filter(|s| !s.hidden).map(|s| s.name.as_str()).collect();
     let near = p.get(1).and_then(|w| suggest::closest(w, subs.iter().copied()));
-    match (p.get(1), near) {
-        (Some(_), Some(near)) => fail("unknown_command", format!("`{typed}` is not a gruntas command — did you mean `gruntas {} {near}`?", group.name)),
-        (Some(_), None) => fail(
-            "unknown_command",
-            format!("`{typed}` is not a gruntas command; the {} command takes {}; run `gruntas help {}`", group.name, either(&subs), group.name),
-        ),
-        (None, _) => fail("unknown_command", format!("the {} command needs a subcommand: {}; run `gruntas help {}`", group.name, either(&subs), group.name)),
+    let named = p.get(1).map(|_| word(1));
+    output::errors::unknown_subcommand(&word(0), named.as_deref(), &group.name, &either(&subs), near)
+}
+
+/// The words gruntas, or krowk before it, once used for what is now
+/// another command: `(label, command)` for the hint.
+/// Only a word that is no command of this build: `devices` still runs.
+fn old_word(c: &catalog::Catalog, p: &[String]) -> Option<(String, String)> {
+    let has = |name: &str| c.commands.iter().any(|cmd| cmd.name == name);
+    if has(&p[0]) {
+        return None;
+    }
+    match p[0].as_str() {
+        "pairing" | "pair" | "device" | "devices" | "enrol" | "enroll" | "join" if has("machines") => Some(("To add a machine".into(), "gruntas machines add".into())),
+        // The command word alone: what followed it is the person's to retype.
+        "krowk" => match p.get(1).map(|w| canonical_name(w)).filter(|w| has(w)) {
+            Some(next) => Some(("It is gruntas now".into(), format!("gruntas {next}"))),
+            None => Some(("It is gruntas now".into(), "gruntas help".into())),
+        },
+        _ => None,
     }
 }
 
@@ -904,12 +932,16 @@ fn show_help(ctx: &mut Ctx, topic: &[String]) -> Result<(), Error> {
     };
     let Some(page) = page else {
         let names = c.commands.iter().map(|cmd| cmd.name.as_str()).chain(help::TOPICS.iter().map(|(n, _)| *n));
-        let typed = clip(typed, 2).join(" ");
         let near = suggest::closest(&topic[0], names.chain(aliases())).map(canonical_name);
+        let p = output::problem::Problem::new("unknown_command", format!("No command or help topic called {}", machine::printable(&clip(typed, 2).join(" "))));
+        if let Some((label, cmd)) = old_word(&c, topic) {
+            return Err(p.fix(label, cmd).into());
+        }
         return Err(match near {
-            Some(near) => fail("unknown_command", format!("`{typed}` is not a gruntas command or help topic — did you mean `gruntas help {near}`?")),
-            None => fail("unknown_command", format!("`{typed}` is not a gruntas command or help topic — run `gruntas help`")),
-        });
+            Some(near) => p.fix("Did you mean", format!("gruntas help {near}")),
+            None => p.fix("See the commands", "gruntas help"),
+        }
+        .into());
     };
     // A topic is prose, so its JSON is the prose as one string.
     if !human {
@@ -1225,6 +1257,7 @@ mod tests {
     #[test]
     fn an_unknown_subcommand_is_quoted_as_typed() {
         let e = unknown_command(&words("artifacts bogus"), &words("uploads bogus"));
-        assert!(e.fix().starts_with("`uploads bogus` is not a gruntas command"), "{}", e.fix());
+        assert_eq!(e.body["message"], "No command called uploads bogus");
+        assert_eq!(e.body["fix_command"], "gruntas help artifacts");
     }
 }

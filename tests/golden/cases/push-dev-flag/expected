@@ -158,6 +158,9 @@ stderr:
   "error": {
     "error": "doctor_failed",
     "fix": "1 check failed — each ✗ line says what fixes it",
+    "fix_command": null,
+    "message": "1 check failed — each ✗ line says what fixes it",
+    "question": null,
     "retryable": false
   }
 }
@@ -323,6 +326,9 @@ stderr:
   "error": {
     "error": "doctor_failed",
     "fix": "1 check failed — each ✗ line says what fixes it",
+    "fix_command": null,
+    "message": "1 check failed — each ✗ line says what fixes it",
+    "question": null,
     "retryable": false
   }
 }
@@ -337,6 +343,9 @@ stderr:
   "error": {
     "error": "doctor_failed",
     "fix": "1 check failed — each ✗ line says what fixes it",
+    "fix_command": null,
+    "message": "1 check failed — each ✗ line says what fixes it",
+    "question": null,
     "retryable": false
   }
 }

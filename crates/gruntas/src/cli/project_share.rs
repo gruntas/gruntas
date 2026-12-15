@@ -16,7 +16,7 @@ use gruntas_harness::sync::project_share::{self as share, Left, Prefs, Shared, T
 use serde_json::json;
 
 pub(super) fn device_key(ctx: &Ctx) -> Result<DeviceKey, Error> {
-    keystore(ctx)?.device().map_err(|e| fail("keys_unreadable", e))?.ok_or_else(|| fail("not_set_up", "this machine has no sync keys — run `gruntas` to set sync up"))
+    keystore(ctx)?.device().map_err(|e| fail("keys_unreadable", e))?.ok_or_else(|| crate::output::errors::not_set_up("This machine holds no sync keys yet"))
 }
 
 /// The project `p` names: the directory's (none, `.` or a path), else the

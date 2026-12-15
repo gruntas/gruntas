@@ -1,0 +1,6 @@
+$ gruntas sync status
+✗ Not set up on this machine
+  This machine has not joined your other machines yet
+
+→ Set it up:
+    gruntas setup

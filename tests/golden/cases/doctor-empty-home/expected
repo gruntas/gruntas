@@ -158,6 +158,9 @@ stderr:
   "error": {
     "error": "doctor_failed",
     "fix": "1 check failed — each ✗ line says what fixes it",
+    "fix_command": null,
+    "message": "1 check failed — each ✗ line says what fixes it",
+    "question": null,
     "retryable": false
   }
 }
@@ -208,8 +211,6 @@ Config          global <scratch>/home/.gruntas/config.json (absent)
                   }
                 }
 stderr:
-✗ 1 check failed.
-  Each ✗ line says what fixes it.
-  Code: doctor_failed
+✗ 1 check failed — each ✗ line says what fixes it
 exit: 1
 

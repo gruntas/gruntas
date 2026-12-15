@@ -24,6 +24,9 @@ stderr:
   "error": {
     "error": "no_home",
     "fix": "there is no home directory to keep gruntas's files in — set HOME, or GRUNTAS_HOME to an absolute path",
+    "fix_command": null,
+    "message": "There is no home directory to keep gruntas's files in — set HOME, or GRUNTAS_HOME to an absolute path",
+    "question": null,
     "retryable": false
   }
 }
