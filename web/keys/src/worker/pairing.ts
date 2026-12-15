@@ -14,6 +14,12 @@
 // this browser to the device list on the strength of it, so it must never
 // outlive a pairing this browser could not keep. Any failure ends the
 // pairing, and the code with it: the page is told, and asks A for a new one.
+//
+// An end before A's SPAKE2 message (D24) is no failure of the code: no
+// pairing was open for the hello, or the one it went to had ended, so A
+// never saw it. The page hears `none` and says "No code is waiting"; it asks
+// for `check`s until the dashboard answers `open` with a fresh pairing's
+// machine, and then asks for that pairing's code.
 
 import type { ErrorCode, PairingIncoming, PairingOutgoing, PairingPageEvent, PairingPageRequest } from "gruntas-protocol";
 import type { Keys } from "./keys.ts";
@@ -48,6 +54,8 @@ const text = (v: unknown, most: number): v is string => typeof v === "string" &&
 
 export class Pairing {
   private open = false;
+  /** A's SPAKE2 message has come: from here an end is the code's, not "no pairing". */
+  private answered = false;
   /** Moves on every end, so a step still running when its pairing ended does nothing more. */
   private generation = 0;
   private timer: unknown;
@@ -63,6 +71,7 @@ export class Pairing {
     if (!text(name, 100) || !text(os, 64) || !text(userId, 64) || !/^[0-9a-f]{32}$/.test(String(aDevice)) || !text(code, 32)) throw new PairingError("bad_request", "pairing takes a name, an os, a user, the machine showing the code and the code");
     this.end();
     this.open = true;
+    this.answered = false;
     return this.run(async () => {
       const generation = this.generation;
       const hello = await this.d.keys.use((dev) => dev.pairStart(name, os, userId, aDevice, code));
@@ -82,15 +91,28 @@ export class Pairing {
     return null;
   }
 
+  /** The page's `pairCheck`: asks the dashboard whether a pairing is open. No dashboard, no answer: the page asks again. */
+  check(): null {
+    this.d.outgoing({ step: "check" });
+    return null;
+  }
+
   /** A's message, from the dashboard. */
   async incoming(m: PairingIncoming): Promise<null> {
     if (m.step === "ended") {
-      if (this.open) await this.fail(new PairingError("refused", "the pairing ended at the other end: ask for a new code"));
+      if (this.open && !this.answered) await this.fail(null);
+      else if (this.open) await this.fail(new PairingError("refused", "the pairing ended at the other end: ask for a new code"));
+      return null;
+    }
+    if (m.step === "open") {
+      // Only to a page with no pairing of its own under way.
+      if (!this.open) this.d.page({ kind: "pairing", state: "open", machine: m.machine });
       return null;
     }
     if (!this.open) throw new PairingError("refused", "no pairing is open");
     return this.run(async () => {
       if (m.step === "spake") {
+        this.answered = true;
         const generation = this.generation;
         const confirmation = await this.d.keys.use((dev) => dev.pairReceiveSpake(m.message));
         if (generation !== this.generation) throw new PairingError("refused", "the pairing was cancelled");
@@ -123,12 +145,13 @@ export class Pairing {
     }
   }
 
+  /** Ends it; `null` is D24's "no pairing", which the page says without an error. */
   private async fail(e: unknown): Promise<void> {
     const was = this.open;
     this.end();
     if (!was) return;
     await this.d.keys.use((dev) => dev.pairCancel()).catch(() => {});
-    this.d.page({ kind: "pairing", state: "failed", error: this.d.failure(e) });
+    this.d.page(e === null ? { kind: "pairing", state: "none" } : { kind: "pairing", state: "failed", error: this.d.failure(e) });
   }
 
   private end(): void {

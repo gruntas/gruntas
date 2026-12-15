@@ -82,7 +82,11 @@ test("the registry ending it, the page cancelling and the clock all end it, and 
   for (const how of ["ended", "cancel", "clock"] as const) {
     const t = setup();
     await t.pairing.begin(begin);
-    if (how === "ended") await t.pairing.incoming({ id: "2", op: "pairingMessage", step: "ended" });
+    // After A answered: an end before it is D24's "no code waiting", below.
+    if (how === "ended") {
+      await t.pairing.incoming({ id: "2", op: "pairingMessage", step: "spake", message: bytes(9) });
+      await t.pairing.incoming({ id: "2", op: "pairingMessage", step: "ended" });
+    }
     else if (how === "cancel") await t.pairing.cancel();
     else t.timers[0]!();
     await new Promise((r) => setTimeout(r, 0));
@@ -105,4 +109,25 @@ test("a pairing begun again replaces the one before; fields that do not read are
   assert.equal(t.log.filter((l) => l.startsWith("start")).length, 2);
   await assert.rejects(t.pairing.begin({ ...begin, aDevice: "nope" }), /pairing takes/);
   await assert.rejects(t.pairing.begin({ ...begin, code: "" }), /pairing takes/);
+});
+
+test("D24: an end before A answered is no code waiting, not a failure; a check asks the dashboard, and an open pairing reaches only an idle page", async () => {
+  const t = setup();
+  await t.pairing.begin(begin);
+  await t.pairing.incoming({ id: "2", op: "pairingMessage", step: "ended" });
+  assert.deepEqual(t.page.at(-1), { kind: "pairing", state: "none" });
+  assert.ok(t.log.includes("cancel"));
+  assert.equal(t.pairing.check(), null);
+  assert.deepEqual(t.out.at(-1), { step: "check" });
+  await t.pairing.incoming({ id: "3", op: "pairingMessage", step: "open", machine: A });
+  assert.deepEqual(t.page.at(-1), { kind: "pairing", state: "open", machine: A });
+
+  // A pairing under way hears no `open`; once A has answered, an end is the code's.
+  await t.pairing.begin(begin);
+  const heard = t.page.length;
+  await t.pairing.incoming({ id: "4", op: "pairingMessage", step: "open", machine: A });
+  assert.equal(t.page.length, heard);
+  await t.pairing.incoming({ id: "5", op: "pairingMessage", step: "spake", message: bytes(9) });
+  await t.pairing.incoming({ id: "6", op: "pairingMessage", step: "ended" });
+  assert.equal(t.page.at(-1)?.state, "failed");
 });

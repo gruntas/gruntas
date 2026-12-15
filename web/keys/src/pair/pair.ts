@@ -64,3 +64,31 @@ export async function cannotPair(w: {
 export function normalizeCode(typed: string): string {
   return typed.replace(/\s+/g, "").toUpperCase();
 }
+
+/** D24: how often the page asks whether a pairing has opened, while no code is waiting. */
+export const CHECK_MS = 3000;
+/** D24: how long it goes on asking: a code lasts 10 minutes. */
+export const WATCH_MS = 10 * 60 * 1000;
+
+/** The clock a watch runs on: the browser's, or a test's. */
+export interface Clock {
+  now(): number;
+  every(f: () => void, ms: number): unknown;
+  stop(timer: unknown): void;
+}
+
+const browserClock: Clock = { now: () => Date.now(), every: (f, ms) => setInterval(f, ms), stop: (t) => clearInterval(t as never) };
+
+/**
+ * D24: `check` every `CHECK_MS` until `WATCH_MS` have passed, then `gaveUp`
+ * once. The answer comes some other way; the returned function stops it.
+ */
+export function watch(check: () => void, gaveUp: () => void, clock: Clock = browserClock): () => void {
+  const until = clock.now() + WATCH_MS;
+  const timer = clock.every(() => {
+    if (clock.now() < until) return check();
+    clock.stop(timer);
+    gaveUp();
+  }, CHECK_MS);
+  return () => clock.stop(timer);
+}

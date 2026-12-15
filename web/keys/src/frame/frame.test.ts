@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { PROTOCOL_VERSION, type Reply } from "../../../../crates/gruntas-wasm/ts/protocol.ts";
 import { admit, allowedTarget } from "./allow.ts";
-import { startFrame, type Port, type WindowMessage } from "./frame.ts";
+import { startFrame, type Port, type Storage, type WindowMessage } from "./frame.ts";
 import { appOrigin } from "./origin.ts";
 import { HOST, ME, SESSION, WorkerDouble, channel, settle, until } from "../test/worker-double.ts";
 
@@ -23,11 +23,11 @@ test("the app origin is app. of the key origin's own parent domain, from the bak
 });
 
 /** A frame at `keyOrigin`, with a window double the test posts into. */
-function frameAt(keyOrigin: string) {
+function frameAt(keyOrigin: string, storage?: Storage) {
   const parent = { name: "the dashboard's window" };
   let listener: ((e: WindowMessage) => void) | null = null;
   const worker = new WorkerDouble();
-  startFrame({ window: { parent, addEventListener: (_t, l) => void (listener = l) }, appOrigin: appOrigin(at(keyOrigin)), connectWorker: () => worker.connect() });
+  startFrame({ window: { parent, addEventListener: (_t, l) => void (listener = l) }, appOrigin: appOrigin(at(keyOrigin)), connectWorker: () => worker.connect(), storage });
   /** The dashboard's connect, from `origin`; the port it keeps, and what arrived on it. */
   const connect = (origin: string, source: unknown = parent, data: unknown = { channel: "gruntas/key-frame", version: PROTOCOL_VERSION }, ports = 1) => {
     const { port1, port2 } = channel();
@@ -201,5 +201,43 @@ test("MN05: a machine names op is rebuilt from its own fields, and a change is o
   ]) {
     const a = admit({ id: "5", ...bad });
     assert.ok(!a.ok && a.code === "bad_request", JSON.stringify(bad));
+  }
+});
+
+test("D23: the frame reads whether the browser keeps its storage when it connects to a paired browser, asks at every unlock, and tells the dashboard", async () => {
+  const calls: string[] = [];
+  let keeps: boolean | Error = false;
+  const answer = async () => {
+    if (keeps instanceof Error) throw keeps;
+    return keeps;
+  };
+  const storage: Storage = { persist: () => (calls.push("persist"), answer()), persisted: () => (calls.push("persisted"), answer()) };
+  const { connect, worker } = frameAt("https://keys.gruntas.com", storage);
+  const app = connect("https://app.gruntas.com");
+  const said = () => app.received.filter((m) => (m as { event?: string }).event === "storage");
+  await until(() => said().length === 1);
+  assert.deepEqual(calls, ["persisted"]);
+  assert.deepEqual(said()[0], { kind: "event", event: "storage", persisted: false });
+  // The worker's `unlocked`, a pairing's or an unlock's: the frame asks, and passes on the browser's answer.
+  keeps = true;
+  worker.push({ kind: "event", event: "unlocked", status: { locked: false, paired: true, unlockedUntil: null, state: null } });
+  await until(() => said().length === 2);
+  assert.deepEqual(calls, ["persisted", "persist"]);
+  assert.equal((said()[1] as { persisted: boolean }).persisted, true);
+  // A browser that throws refuses.
+  keeps = new Error("not allowed");
+  worker.push({ kind: "event", event: "unlocked", status: { locked: false, paired: true, unlockedUntil: null, state: null } });
+  await until(() => said().length === 3);
+  assert.equal((said()[2] as { persisted: boolean }).persisted, false);
+  app.close();
+});
+
+test("D24: the dashboard's open pairing is rebuilt from its machine, and one with no machine is refused", () => {
+  const open = admit({ id: "1", op: "pairingMessage", step: "open", machine: HOST, extra: 1 });
+  assert.ok(open.ok);
+  assert.deepEqual(open.request, { id: "1", op: "pairingMessage", step: "open", machine: HOST });
+  for (const machine of [undefined, "studio", HOST.toUpperCase()]) {
+    const a = admit({ id: "2", op: "pairingMessage", step: "open", machine });
+    assert.ok(!a.ok && a.code === "bad_request", String(machine));
   }
 });

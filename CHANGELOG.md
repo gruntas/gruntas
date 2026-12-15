@@ -111,6 +111,16 @@ breaking changes may affect it without notice.
   announcer gave up for good when it found no keys, so a new machine stayed
   invisible to your others until the server restarted. The server now looks
   again every 10 seconds, and announces within 30 seconds of having keys.
+- **A paired browser asks to keep its keys.** The key origin asks the
+  browser to keep its storage when it pairs and at every unlock, so the
+  browser doesn't clear the keys and make you pair again. When the browser
+  refuses, Settings → Devices can say "This browser may clear gruntas's
+  keys. Keep site data for keys.gruntas.com to stay paired."
+- **The pairing page says "No code is waiting" instead of "has ended".**
+  When no pairing is open, or the latest one has ended, the page says "No
+  code is waiting. On one of your machines, run: gruntas devices add". It
+  checks every 3 seconds, for up to 10 minutes, and asks for the new code as
+  soon as a pairing opens, with no reload.
 
 ## [2026.12.27] - 2026-12-15
 
