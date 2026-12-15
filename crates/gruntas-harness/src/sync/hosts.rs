@@ -60,10 +60,11 @@ pub struct Host {
 
 impl Host {
     /// Not seen (D15): another machine, whose server announces nothing
-    /// live — never announced, stopped, or lapsed — and not asleep, which
-    /// says so itself.
+    /// live — never announced, stopped, or lapsed — that holds no session
+    /// and isn't online on this tailnet; and not asleep, which says so
+    /// itself.
     pub fn silent(&self) -> bool {
-        !self.this_machine && !self.announced.as_ref().is_some_and(|a| a.online || a.announcement.asleep)
+        !self.this_machine && !self.hosting && !self.direct() && !self.announced.as_ref().is_some_and(|a| a.online || a.announcement.asleep)
     }
 
     /// Reachable directly: on this tailnet and online there. Never this

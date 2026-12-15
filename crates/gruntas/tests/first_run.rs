@@ -120,6 +120,8 @@ impl Sandbox {
             .env("GRUNTAS_API_URL", api)
             .env("SSH_CONNECTION", "x 1 y 2")
             .env("GRUNTAS_DEVICE_NAME", "first")
+            // No test reads the tailnet of the machine it runs on.
+            .env("GRUNTAS_TAILSCALE_SOCKET", self.root.join("no-tailscale.sock"))
             // Off a terminal, setup waits on a sign-in for a second, not 90.
             .env("GRUNTAS_TEST_SETUP_WAIT_SECS", "1")
             .env("FAKE_CLAUDE_LOG", self.root.join("fake.log"))

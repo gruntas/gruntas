@@ -335,29 +335,9 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
     for (i, (h, online)) in hosts.iter().zip(&online).enumerate() {
         // D15: a machine that joined and isn't seen, and the one fix, run
         // there.
-        if h.silent() {
-            let _ = writeln!(ctx.io.stdout, "{}", super::sync::printable(&silent_line(&shown(i), views[i].as_ref().map_or(&h.name, |v| &v.name))));
-            continue;
-        }
-        let reach = match (&h.tailnet, &h.peer) {
-            _ if h.this_machine => "this machine",
-            _ if status.is_none() => "Tailscale is not running here",
-            (_, Some(p)) if p.online => "reachable directly",
-            (_, Some(_)) => "offline on the tailnet",
-            (Some(_), None) => "not on this tailnet",
-            (None, None) => "no tailnet address known",
-        };
-        let n = if h.sessions == 1 { "1 session".to_string() } else { format!("{} sessions", h.sessions) };
-        let a = h.announced.as_ref();
-        let _ = writeln!(ctx.io.stdout, "{}  {}  {}", super::sync::printable(&shown(i)), if *online { "online" } else { "offline" }, a.map_or_else(|| "no announcement yet".to_string(), |a| capacity_line(&a.announcement, wakes[i].as_ref())));
-        let _ = writeln!(ctx.io.stdout, "  {}  {reach}  {n}", if h.hosting { "hosting" } else { "not hosting" });
-        if let Some(a) = a {
-            for line in announced_lines(a, now, &jiff::tz::TimeZone::system()) {
-                let _ = writeln!(ctx.io.stdout, "  {}", super::sync::printable(&line));
-            }
-            for line in reach_lines(&a.announcement) {
-                let _ = writeln!(ctx.io.stdout, "  {}", super::sync::printable(&line));
-            }
+        let lines = if h.silent() { vec![super::sync::printable(&silent_line(&shown(i), views[i].as_ref().map_or(&h.name, |v| &v.name)))] } else { host_lines(h, &shown(i), *online, wakes[i].as_ref(), status.is_some(), now) };
+        for line in lines {
+            let _ = writeln!(ctx.io.stdout, "{line}");
         }
     }
     if let Some((origin, _)) = &here {
@@ -394,6 +374,31 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
     // waits on a person.
     super::pairing::show_offer(ctx);
     Ok(())
+}
+
+/// A host's lines in `gruntas machines`, shown as `shown`: online or not
+/// and its capacity, whether it hosts and how it is reached, and what it
+/// announced.
+fn host_lines(h: &gruntas_harness::sync::hosts::Host, shown: &str, online: bool, wake: Option<&Result<(), gruntas_harness::sync::wake::Unwakeable>>, tailscale: bool, now: jiff::Timestamp) -> Vec<String> {
+    let reach = match (&h.tailnet, &h.peer) {
+        _ if h.this_machine => "this machine",
+        _ if !tailscale => "Tailscale is not running here",
+        (_, Some(p)) if p.online => "reachable directly",
+        (_, Some(_)) => "offline on the tailnet",
+        (Some(_), None) => "not on this tailnet",
+        (None, None) => "no tailnet address known",
+    };
+    let n = if h.sessions == 1 { "1 session".to_string() } else { format!("{} sessions", h.sessions) };
+    let a = h.announced.as_ref();
+    let mut out = vec![
+        format!("{}  {}  {}", super::sync::printable(shown), if online { "online" } else { "offline" }, a.map_or_else(|| "no announcement yet".to_string(), |a| capacity_line(&a.announcement, wake))),
+        format!("  {}  {reach}  {n}", if h.hosting { "hosting" } else { "not hosting" }),
+    ];
+    if let Some(a) = a {
+        let lines = announced_lines(a, now, &jiff::tz::TimeZone::system()).into_iter().chain(reach_lines(&a.announcement));
+        out.extend(lines.map(|line| format!("  {}", super::sync::printable(&line))));
+    }
+    out
 }
 
 /// A machine that joined and isn't seen, as every other machine lists it

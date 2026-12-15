@@ -714,7 +714,7 @@ mod mn07 {
         }));
         let lost = p.write(&p.b, &store, &b, Change::Rename { name: "Studio".into() }, ChangedBy::Person { device: b.clone() }).unwrap_err();
         assert_eq!(store.conflicts.get(), 1, "one conflict, then the retry");
-        assert_eq!(lost, NamesError::Name(NameRefusal::Taken { handle: "studio".into(), machine: "Studio".into(), how: Matched::Handle }));
+        assert_eq!(lost, NamesError::Name(NameRefusal::Taken { handle: "studio".into(), machine: "Studio".into(), how: gruntas_client::machine_names::Matched::Handle }));
         assert_eq!(lost.to_string(), r#""studio" is already the name of Studio."#);
 
         // A renames itself while B gives itself an alias: B's retry applies

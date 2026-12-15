@@ -764,7 +764,8 @@ fn on_tailscale(m: &mut Machine, status: serde_json::Value) {
 /// lists A — the machine of B's person that hosts a synced session — by
 /// its device list name, hosting, and reachable directly over the node A
 /// kept in the session's sealed index. A peer on the tailnet that is not
-/// on the device list, and B itself, which hosts nothing, are not listed.
+/// on the device list is not listed; B itself, which hosts nothing, is
+/// (Onboarding A's D15: every machine on the list), and never silent.
 /// With Tailscale down on B, A is listed still, not direct.
 #[test]
 fn r_net_4_hosts_lists_your_machines_that_host_with_no_tailscale_tags() {
@@ -789,8 +790,10 @@ fn r_net_4_hosts_lists_your_machines_that_host_with_no_tailscale_tags() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let hosts = v["machines"].as_array().unwrap();
-    assert_eq!(hosts.len(), 1, "A alone: {v}");
+    assert_eq!(hosts.len(), 2, "A, and B itself: {v}");
+    assert!(hosts.iter().any(|h| h["thisMachine"] == true && h["silent"] == false), "{v}");
     let h = &hosts[0];
+    assert_eq!(h["silent"], false, "hosting, and online on the tailnet: {h}");
     assert_eq!((h["name"].as_str(), h["hosting"].as_bool(), h["online"].as_bool(), h["direct"].as_bool(), h["thisMachine"].as_bool(), h["sessions"].as_u64()), (Some("a-box"), Some(true), Some(true), Some(true), Some(false), Some(1)), "{h}");
     assert_eq!(h["dnsName"], "a-box.tail1.ts.net");
     // D7 (machine names, MN03): no chosen name, so it shows its Tailscale
