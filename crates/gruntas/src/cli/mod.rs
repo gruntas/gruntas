@@ -871,7 +871,7 @@ fn old_word(c: &catalog::Catalog, p: &[String]) -> Option<(String, String)> {
     match p[0].as_str() {
         "pairing" | "pair" | "device" | "devices" | "enrol" | "enroll" | "join" if has("machines") => Some(("To add a machine".into(), "gruntas machines add".into())),
         // The command word alone: what followed it is the person's to retype.
-        "krowk" => match p.get(1).filter(|w| has(w)) {
+        "krowk" => match p.get(1).map(|w| canonical_name(w)).filter(|w| has(w)) {
             Some(next) => Some(("It is gruntas now".into(), format!("gruntas {next}"))),
             None => Some(("It is gruntas now".into(), "gruntas help".into())),
         },

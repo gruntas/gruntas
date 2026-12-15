@@ -997,6 +997,7 @@ fn kept_lines(err: &Error, colour: bool) -> String {
     }
     if err.body.get("run_open") == Some(&Value::Bool(true))
         && let Some(run) = err.body.get("run").and_then(Value::as_str)
+        && !err.fix().contains("runs finish")
     {
         out += &paint(colour, DIM, &format!("\n  Run {run} is still open: gruntas runs finish {run}"));
     }
