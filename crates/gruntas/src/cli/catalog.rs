@@ -1190,6 +1190,7 @@ fn server_command() -> Command {
                 ],
                 ..cmd("stop", "gruntas server stop [--if-idle] [--force]", "Stop it now, once no turn runs in it")
             },
+            cmd("restart", "gruntas server restart", "Stop it once no turn runs, and start it again on this gruntas"),
             cmd("run", "gruntas server run", "Run it in the foreground, for a supervisor of your own"),
             Command {
                 args: vec![arg("slots", "1 to the agent slots, or default (half, rounded up)", false)],

@@ -1,0 +1,26 @@
+$ gruntas doctor --detail
+primevise-arch · gruntas 2026.12.26
+
+  Version     2026.12.26
+  Runtime     rust linux/x86_64
+  API         https://api.gruntas.com/v1
+  Mode        production
+  Signed in   yes
+
+✗ ~/code/app is not trusted, or something in it that can run code
+  changed
+    gruntas trust
+! The server is on 2026.12.23, this is 2026.12.26
+    gruntas doctor --fix
+! 5 Claude accounts can read ~/.gruntas: their settings have no sandbox
+  block
+✓ Check 0 passed
+✓ Check 1 passed
+✓ Check 2 passed
+✓ Check 3 passed
+✓ Check 4 passed
+✓ Check 5 passed
+✓ Check 6 passed
+✓ Check 7 passed
+✓ Check 8 passed
+✓ Check 9 passed

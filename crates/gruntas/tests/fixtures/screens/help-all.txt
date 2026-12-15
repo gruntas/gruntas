@@ -79,6 +79,8 @@ Work
   server start            Keep it running now, with no idle exit, until
                          stopped
   server stop             Stop it now, once no turn runs in it
+  server restart          Stop it once no turn runs, and start it again
+                         on this gruntas
   server run              Run it in the foreground, for a supervisor of
                          your own
   server teammates        How many agent slots teammates may use here

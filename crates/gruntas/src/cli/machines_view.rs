@@ -205,6 +205,6 @@ mod tests {
             ("Ready".into(), "claude (claude-opus-5-5), claude:herder".into()),
             ("Hosts".into(), "28 sessions".into()),
         ];
-        golden("machines-show", &[vec!["$ gruntas machines show mbp-m3".to_string()], show_lines(&one, false)].concat());
+        golden("list-machines-show", &[vec!["$ gruntas machines show mbp-m3".to_string()], show_lines(&one, false)].concat());
     }
 }

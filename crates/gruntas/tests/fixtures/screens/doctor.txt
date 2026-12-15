@@ -1,0 +1,10 @@
+$ gruntas doctor
+primevise-arch · gruntas 2026.12.26
+
+✗ ~/code/app is not trusted
+! The server is on 2026.12.23, this is 2026.12.26
+! 5 Claude accounts can read ~/.gruntas
+✓ 10 other checks passed
+
+→ Fix it:
+    gruntas trust

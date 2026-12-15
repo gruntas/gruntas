@@ -571,9 +571,9 @@ mod tests {
         // Installed, it passes as `always_on` did until 2026-12-11, and
         // says what stands in the way and its fix.
         let linger = server(&here, &record("limited", &[("linger_off", Some("sudo loginctl enable-linger ada")), ("on_battery", None)]));
-        assert_eq!((linger.status, linger.fix.as_deref(), linger.message.as_str()), (Status::Pass, None, "The server is installed, but: linger_off says — sudo loginctl enable-linger ada"));
+        assert_eq!((linger.status, linger.fix.as_deref(), linger.message.as_str()), (Status::Pass, None, "The server is installed, but: linger_off says: sudo loginctl enable-linger ada"));
         let stopped = server(&here, &record("stopped", &[("not_running", Some("gruntas server start")), ("accept_off", Some("gruntas server accept on"))]));
-        assert_eq!((stopped.status, stopped.message.as_str()), (Status::Pass, "The server is installed, but: not_running says — gruntas server start"));
+        assert_eq!((stopped.status, stopped.message.as_str()), (Status::Pass, "The server is installed, but: not_running says: gruntas server start"));
         // Not announced yet has no blocker: the record says why.
         let unseen = server(&here, &record("limited", &[]));
         assert_eq!(unseen.status, Status::Pass);

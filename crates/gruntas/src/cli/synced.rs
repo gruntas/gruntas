@@ -1480,10 +1480,10 @@ mod tests {
         assert_eq!(super::startable("desk", Some(&a), "/srv/x", "anthropic/claude-sonnet-5-5", now).unwrap().to_string(), "anthropic/claude-sonnet-5-5");
         assert_eq!(refused(Some(&a), "/home/ann/other", ""), ("directory_not_offered".into(), "desk does not offer /home/ann/other; it offers: /home/ann/app, /srv/x".into()));
         assert_eq!(refused(Some(&a), "/srv/x", "openai/gpt-5"), ("model_not_ready".into(), "desk can't run openai/gpt-5: set the key of openai".into()));
-        assert_eq!(refused(Some(&a), "/srv/x", "xai/grok-4").1, "desk can't run xai/grok-4: it has no instance xai — its instances: openai, codex, anthropic");
+        assert_eq!(refused(Some(&a), "/srv/x", "xai/grok-4").1, "desk can't run xai/grok-4: it has no instance xai: its instances: openai, codex, anthropic");
         assert_eq!(refused(Some(&a), "/srv/x", "claude-opus-5-5").0, "bad_model");
         a.announcement.instances.retain(|i| !i.ready);
-        assert_eq!(refused(Some(&a), "/srv/x", ""), ("no_ready_model".into(), "desk has no ready model: openai — set the key of openai".into()));
+        assert_eq!(refused(Some(&a), "/srv/x", ""), ("no_ready_model".into(), "desk has no ready model: openai: set the key of openai".into()));
         a.online = false;
         assert_eq!(refused(Some(&a), "/srv/x", ""), ("host_offline".into(), "desk is offline (last seen 12m ago): start gruntas there, or gruntas server install".into()));
         assert_eq!(refused(None, "/srv/x", "").1, "desk is offline (not announced): start gruntas there, or gruntas server install");

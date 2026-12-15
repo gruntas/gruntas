@@ -689,6 +689,8 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         #[cfg(all(feature = "harness", unix))]
         ["machines", "show", name] => synced::machine_show(ctx, name),
         #[cfg(all(feature = "harness", unix))]
+        ["server", "restart"] => server::restart(ctx),
+        #[cfg(all(feature = "harness", unix))]
         ["machines", "add", ..] => pairing::add(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["machines", "rename", ..] => rename::rename(ctx, rest(2)),
