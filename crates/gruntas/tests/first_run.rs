@@ -61,12 +61,12 @@ impl Sandbox {
         // and a `loginctl` that only logs, whose user has no linger.
         let log = root.join("systemctl.log");
         let (pids, daemon_log) = (root.join("daemons.pids"), root.join("daemons.log"));
-        // The tools it calls are found wherever the test's PATH leaves them.
-        // `detach` runs a server in a session of its own, as a service
-        // manager would: with `setsid`, or on macOS, which has none, with
-        // perl's.
+        // The tools it calls are found wherever the test's PATH leaves them,
+        // before a unit's own PATH replaces it. `detach` runs a server in a
+        // session of its own, as a service manager would: with `setsid`, or
+        // on macOS, which has none, with perl's.
         let serve = format!(
-            "PATH=\"$PATH:/usr/bin:/bin\"\ndetach() {{\n  if command -v setsid >/dev/null; then exec setsid \"$@\"; fi\n  exec perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or die' \"$@\"\n}}\nserve() {{\n  cmd=$(sed -n 's/^ExecStart=//p' \"$unit\" 2>/dev/null)\n  [ -n \"$cmd\" ] || return 0\n  vars=$(sed -n 's/^Environment=//p' \"$unit\" | tr '\\n' ' ')\n  ( eval \"export $vars\"; eval \"set -- $cmd\"; detach \"$@\" ) </dev/null >>{0} 2>&1 &\n  echo $! >> {1}\n}}\nunserve() {{\n  [ -f {1} ] && kill $(cat {1}) 2>/dev/null\n  : > {1}\n}}\n",
+            "PATH=\"$PATH:/usr/bin:/bin\"\nsetsid=$(command -v setsid)\nperl=$(command -v perl)\ndetach() {{\n  if [ -n \"$setsid\" ]; then exec \"$setsid\" \"$@\"; fi\n  exec \"$perl\" -MPOSIX -e 'POSIX::setsid(); exec @ARGV or die' \"$@\"\n}}\nserve() {{\n  cmd=$(sed -n 's/^ExecStart=//p' \"$unit\" 2>/dev/null)\n  [ -n \"$cmd\" ] || return 0\n  vars=$(sed -n 's/^Environment=//p' \"$unit\" | tr '\\n' ' ')\n  ( eval \"export $vars\"; eval \"set -- $cmd\"; detach \"$@\" ) </dev/null >>{0} 2>&1 &\n  echo $! >> {1}\n}}\nunserve() {{\n  [ -f {1} ] && kill $(cat {1}) 2>/dev/null\n  : > {1}\n}}\n",
             daemon_log.display(),
             pids.display()
         );
@@ -1761,6 +1761,14 @@ fn short_run(b: &Sandbox) -> std::path::PathBuf {
     run
 }
 
+/// Way A's runtime directory, both ends': short as `short_run` is, since
+/// the remote end's server binds its socket there.
+fn ssh_run(b: &Sandbox) -> std::path::PathBuf {
+    let run = short_run(b).join("a");
+    std::fs::create_dir_all(&run).unwrap();
+    run
+}
+
 /// `b`'s command, with the sandbox's runtime directory: where
 /// `local_daemon` keeps this machine's daemon.
 fn with_daemon(b: &Sandbox, api: &str, args: &[&str]) -> Command {
@@ -1922,12 +1930,12 @@ fn way_a(b: &Sandbox, api: &str, args: &[&str]) -> Command {
 /// Way A off a terminal, with no session registered: a script.
 fn way_a_as_is(b: &Sandbox, api: &str, args: &[&str]) -> Command {
     std::fs::create_dir_all(b.home2.clone()).unwrap();
-    std::fs::create_dir_all(b.root.join("run")).unwrap();
+    let run = ssh_run(b);
     let mut c = b.without_terminal(api, args);
     c.env("FAKE_SSH_LOG", b.root.join("ssh.log"))
         .env("FAKE_SSH_REMOTE_HOME", b.home2.clone())
         .env("FAKE_SSH_REMOTE_NAME", "studio")
-        .env("XDG_RUNTIME_DIR", b.root.join("run"))
+        .env("XDG_RUNTIME_DIR", run)
         .env("GRUNTAS_TEST_VERSION", "2026.12.14");
     c
 }
@@ -1938,8 +1946,7 @@ fn way_a_as_is(b: &Sandbox, api: &str, args: &[&str]) -> Command {
 fn registered_session(b: &Sandbox, attendance: gruntas_harness::protocol::Attendance) {
     use gruntas_harness::daemon::registry::Registry;
     use gruntas_harness::protocol::{Activity, PluginHarness, Registration};
-    let (home, run) = (b.root.join("home"), b.root.join("run"));
-    std::fs::create_dir_all(&run).unwrap();
+    let (home, run) = (b.root.join("home"), ssh_run(b));
     let env = move |k: &str| match k {
         "HOME" => home.display().to_string(),
         "XDG_RUNTIME_DIR" => run.display().to_string(),
@@ -2074,7 +2081,7 @@ fn way_a_add() {
     assert!(
         ssh.contains(&format!(
             "ControlPath={}",
-            b.root.join("run/gruntas").display()
+            ssh_run(&b).join("gruntas").display()
         )),
         "{ssh}"
     );
@@ -2875,6 +2882,11 @@ fn budget(log: &Path) -> (usize, usize, usize) {
 /// normalised, and the links, the sandbox's own paths and the OS hidden.
 fn golden(b: &Sandbox, name: &str, said: &str) {
     let mut text = normalise(said, &["first", "studio", "laptop"]).replace(&b.root.display().to_string(), "<root>").replace('\r', "");
+    // The transcripts are the systemd stand-in's, which has no linger:
+    // launchd's agent, which stays on, is read as it.
+    if cfg!(target_os = "macos") {
+        text = text.replace("✓ Running in the background. It stays on after you log out.", "✓ Running in the background, until you log out");
+    }
     let mut out = String::new();
     for line in text.lines() {
         let mut words: Vec<String> = line.split(' ').map(String::from).collect();
@@ -3116,6 +3128,12 @@ impl Sandbox {
     }
 }
 
+/// Whether the service manager was told to load the service: systemd's
+/// `enable`, launchd's `bootstrap`.
+fn told_to_load(log: &str) -> bool {
+    log.lines().any(|l| l.contains("enable") || l.starts_with("bootstrap"))
+}
+
 /// Whether the service manager was told to start the server.
 fn told_to_start(log: &str) -> bool {
     log.lines().any(|l| l.contains("enable --now") || l.contains("--user start") || l.contains("--user restart") || l.starts_with("bootstrap") || l.starts_with("kickstart"))
@@ -3124,7 +3142,7 @@ fn told_to_start(log: &str) -> bool {
 /// `gruntas server status --json` in `home`: the record, read in the
 /// runtime directory its server runs in (way A's for `home2`).
 fn server_record(b: &Sandbox, api: &str, home: &Path) -> serde_json::Value {
-    let run = if home == b.home2 { b.root.join("run") } else { short_run(b) };
+    let run = if home == b.home2 { ssh_run(b) } else { short_run(b) };
     let mut c = b.command(api, &["server", "status", "--json"]);
     c.env("HOME", home).env("XDG_RUNTIME_DIR", run).stdin(std::process::Stdio::null());
     let out = c.output().unwrap();
@@ -3313,16 +3331,19 @@ fn r_onb2_2_a_failed_bootstrap_retries_then_succeeds() {
     let (_r, api) = registry(Default::default());
     let b = Sandbox::new("a02-retry");
     // The service manager refuses its first start, then does as told: the
-    // sandbox's own, which runs the server.
-    let (log, once, real) = (b.root.join("systemctl.log"), b.root.join("refused-once"), b.root.join("bin/systemctl.real"));
-    std::fs::rename(b.root.join("bin/systemctl"), &real).unwrap();
-    let stub = format!("#!/bin/sh\nif [ \"$2\" = enable ] && [ ! -e {1} ]; then echo \"$@\" >> {0}; : > {1}; exit 1; fi\nexec {2} \"$@\"\n", log.display(), once.display(), real.display());
-    std::fs::write(b.root.join("bin/systemctl"), stub).unwrap();
-    std::fs::set_permissions(b.root.join("bin/systemctl"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    // sandbox's own, which runs the server. launchd's refused bootstrap
+    // leaves the agent unloaded, so it is not logged where `print` looks.
+    let (manager, start, retried) = if cfg!(target_os = "macos") { ("launchctl", "[ \"$1\" = bootstrap ]", "bootstrap ") } else { ("systemctl", "[ \"$2\" = enable ]", "enable --now") };
+    let (log, once, real) = (b.root.join(format!("{manager}.log")), b.root.join("refused-once"), b.root.join(format!("bin/{manager}.real")));
+    std::fs::rename(b.root.join("bin").join(manager), &real).unwrap();
+    let refused = if cfg!(target_os = "macos") { String::new() } else { format!("echo \"$@\" >> {}; ", log.display()) };
+    let stub = format!("#!/bin/sh\nif {start} && [ ! -e {0} ]; then {refused}: > {0}; exit 1; fi\nexec {1} \"$@\"\n", once.display(), real.display());
+    std::fs::write(b.root.join("bin").join(manager), stub).unwrap();
+    std::fs::set_permissions(b.root.join("bin").join(manager), std::fs::Permissions::from_mode(0o755)).unwrap();
     let run = short_run(&b);
     let (code, said) = setup_off_terminal(&b, &api, &["setup", "--format", "human"], &[("CLAUDECODE", "1"), ("XDG_RUNTIME_DIR", run.to_str().unwrap())]);
     assert!(once.exists(), "the first start was refused");
-    assert!(b.service_log().matches("enable --now").count() >= 2, "{}", b.service_log());
+    assert!(b.service_log().matches(retried).count() >= if cfg!(target_os = "macos") { 1 } else { 2 }, "{}", b.service_log());
     assert!(answers_within_30s(&b, &api, &b.root.join("home")), "{code:?} {said}");
 }
 
@@ -3337,7 +3358,7 @@ fn r_onb2_2_server_start_on_an_unloaded_service_loads_it() {
     std::fs::write(&file, "[Service]\nExecStart=/nonexistent server run\n").unwrap();
     // The stub says it is not enabled: nothing logged `enable` yet.
     let out = with_daemon(&b, &api, &["server", "start"]).stdin(std::process::Stdio::null()).output().unwrap();
-    assert!(b.service_log().lines().any(|l| l.contains("enable")), "registered again: {}\n{}", b.service_log(), said(&out));
+    assert!(told_to_load(&b.service_log()), "registered again: {}\n{}", b.service_log(), said(&out));
 }
 
 /// R-ONB2-2, D3: the person's own stop holds: no other command restarts it.
@@ -3539,7 +3560,7 @@ fn r_onb2_5_a_silent_machine_is_listed_on_the_other_within_30s() {
     // Studio's server, which way A started (A02) under way A's runtime
     // directory, stopped: it announces no more.
     let mut stop = b.second_home(&api, &["server", "stop", "--force", "--json"]);
-    let stopped = stop.env("XDG_RUNTIME_DIR", b.root.join("run")).stdin(std::process::Stdio::null()).output().unwrap();
+    let stopped = stop.env("XDG_RUNTIME_DIR", ssh_run(&b)).stdin(std::process::Stdio::null()).output().unwrap();
     assert!(stopped.status.success() && !String::from_utf8_lossy(&stopped.stdout).contains("no host daemon was running"), "{}", said(&stopped));
     let until = Instant::now() + Duration::from_secs(30);
     let listed = loop {
@@ -3589,7 +3610,7 @@ fn r_onb2_6_doctor_fix_repairs_each_failing_server_check() {
     b.set_server_state(|s| s.started(999_999, "2026.12.27", true, 0));
     let out = with_daemon(&b, &api, &["doctor", "--fix", "--json"]).stdin(std::process::Stdio::null()).output().unwrap();
     let log = b.service_log();
-    assert!(log.lines().any(|l| l.contains("enable")) && told_to_start(&log), "{log}\n{}", said(&out));
+    assert!(told_to_load(&log) && told_to_start(&log), "{log}\n{}", said(&out));
     // The binary as the system names it, through any symlink of the target directory.
     let exe = std::fs::canonicalize(env!("CARGO_BIN_EXE_gruntas")).unwrap();
     assert!(std::fs::read_to_string(&file).unwrap().contains(&exe.display().to_string()), "registered from the running binary's own path: {}", said(&out));
