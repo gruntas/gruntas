@@ -2818,6 +2818,8 @@ fn machine_added_announced() {
     let laptop = laptop("announced-b");
     let look = lookout(&laptop.sandbox, "krowk_sk_first#laptop", &laptop.api, Duration::from_secs(2));
     let b = signed_in_owing("announced-b", &laptop.api);
+    // Not what this is about: a server here would hold the stand-in's feed.
+    b.declines_server();
     let out = b.without_terminal(&laptop.api, &["setup", "--format", "human"]).output().unwrap();
     assert_eq!(out.status.code(), Some(3), "{}", said(&out));
     let (_, code) = laptop.code(None, &mut Vec::new());
@@ -3990,7 +3992,7 @@ fn a15_a_join_says_why_a_signed_in_machine_is_not_ready() {
     };
     let limited = join("a15-limited", &|b, _| {
         let in_an_hour = jiff::Timestamp::now().as_millisecond() + 3_600_000;
-        let limit = LimitStatus { status: LimitState::Limited, window: Some("five_hour".into()), used_percent: Some(100.0), resets_at_ms: Some(in_an_hour), ..Default::default() };
+        let limit = LimitStatus { status: LimitState::Limited, window: Some("five_hour".into()), used_percent: Some(100.0), resets_at_ms: Some(in_an_hour) };
         gruntas_harness::usage::Usage::in_home(&b.home2.join(".gruntas")).record_limit("claude", &limit, in_an_hour - 3_600_000).unwrap();
     });
     assert_eq!(limited, ["! Not ready for work yet: its account is at its usage limit", "→ Sign another in:", "ssh -t studio .local/bin/gruntas connect"]);

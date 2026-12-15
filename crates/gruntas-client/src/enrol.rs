@@ -305,7 +305,7 @@ pub fn host(side: HostSide<'_>, input: &mut dyn BufRead, output: &mut dyn Write,
             Ok(_) => {
                 match Message::parse(&line) {
                     Some(Message::Event { text }) => on_event(&printable(&text)),
-                    Some(Message::Ready(r)) => ready = Some(Ready { account: r.account.map(|a| printable(&a)), reason: printable(&r.reason), on_path: r.on_path, cant_fetch: r.cant_fetch.iter().map(|o| printable(o)).collect() }),
+                    Some(Message::Ready(r)) => ready = Some(Ready { account: r.account.map(|a| printable(&a)), reason: printable(&r.reason), start: printable(&r.start), on_path: r.on_path, cant_fetch: r.cant_fetch.iter().map(|o| printable(o)).collect() }),
                     _ => {}
                 }
             }

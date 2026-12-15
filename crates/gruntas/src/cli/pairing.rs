@@ -738,6 +738,7 @@ impl From<Error> for Spent {
 const CODES_A_RUN: usize = 3;
 
 fn join_with(ctx: &mut Ctx, client: Client, offers: bool, piped: Option<PairingCode>) -> Result<(), Error> {
+    let began = jiff::Timestamp::now().as_millisecond();
     let key = client.verify_key()?;
     let who = if !key.email.is_empty() { &key.email } else if key.workspace_name.is_empty() { &key.workspace } else { &key.workspace_name };
     let _ = writeln!(ctx.io.stderr, "Signed in as {}", printable(who));
@@ -766,11 +767,11 @@ fn join_with(ctx: &mut Ctx, client: Client, offers: bool, piped: Option<PairingC
         let _ = writeln!(ctx.io.stdout, "{summary}");
     }
     if !offers {
-        say_ready(ctx, &name, &from);
+        say_ready(ctx, &name, &from, began);
         return Ok(());
     }
     let service = offer_service(ctx);
-    say_ready(ctx, &name, &from);
+    say_ready(ctx, &name, &from, began);
     let _ = writeln!(ctx.io.stderr, "{TAKES_WORK}");
     if ctx.format == Format::Human {
         return Ok(());
@@ -778,22 +779,23 @@ fn join_with(ctx: &mut Ctx, client: Client, offers: bool, piped: Option<PairingC
     super::sessions::emit_data(ctx, json!({ "device": device.to_string(), "name": name, "seq": seq, "joined": true, "hostService": service }), summary)
 }
 
-/// Whether this machine, just joined through `from`, can take work (A15):
+/// Whether this machine, joined through `from` in a run that began at
+/// `began`, can take work (A15):
 /// said to a person, or an agent reading for one; not with `--json`, where
 /// `gruntas machines --json` says it.
 #[cfg(unix)]
-fn say_ready(ctx: &mut Ctx, name: &str, from: &DeviceId) {
+fn say_ready(ctx: &mut Ctx, name: &str, from: &DeviceId, began: i64) {
     if ctx.format != Format::Human {
         return;
     }
     let repositories = super::ready::offered_by(ctx, from);
-    for line in super::ready::lines(&super::ready::here(ctx, repositories), name, None) {
+    for line in super::ready::lines(&super::ready::here(ctx, repositories, began), name, None) {
         let _ = writeln!(ctx.io.stdout, "{}", printable(&line));
     }
 }
 
 #[cfg(not(unix))]
-fn say_ready(_: &mut Ctx, _: &str, _: &DeviceId) {}
+fn say_ready(_: &mut Ctx, _: &str, _: &DeviceId, _: i64) {}
 
 /// One pairing: the keys this machine joins with (new ones if a removed
 /// device left them), the pairing and its code, and the join. The last is
