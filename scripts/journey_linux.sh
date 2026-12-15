@@ -412,15 +412,15 @@ field() { python3 -c "import json,sys; v=json.loads(sys.argv[1]).get(sys.argv[2]
 publish "$V2"
 # The release seam's clock (FileClock) reads a file, so a written time
 # stands still: a first start's 5-minute trial would never end and a
-# staged release never be restarted onto. From the join on it runs, from
-# 03:30 at 20 times real time (an hour and a half of upgrade window in the
-# whole run); every limit asserted below is real time.
+# staged release never be restarted onto. From the join on it runs at real
+# speed from 03:30, inside the window. Not faster: the trial's own limits
+# (a new version opens its socket within 30 s) read the same clock.
 python3 - "$SRV/releases/clock" "$CLOCK_AT" <<'EOF2' &
 import datetime, os, sys, time
 path, at = sys.argv[1], datetime.datetime.fromisoformat(sys.argv[2].replace("Z", "+00:00"))
 t0 = time.monotonic()
 while True:
-    now = at + datetime.timedelta(seconds=(time.monotonic() - t0) * 20)
+    now = at + datetime.timedelta(seconds=time.monotonic() - t0)
     with open(path + ".tmp", "w") as f:
         f.write(now.strftime("%Y-%m-%dT%H:%M:%SZ") + "\n")
     os.chmod(path + ".tmp", 0o644)
