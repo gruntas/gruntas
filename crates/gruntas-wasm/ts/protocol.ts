@@ -94,6 +94,12 @@ export type Request = { id: string } & (
   | { op: "pairingMessage"; step: "spake" | "reply"; message: Uint8Array }
   | { op: "pairingMessage"; step: "ended" }
   /**
+   * The answer to a `check` (D24): a fresh pairing is open, waiting for a
+   * browser, on `machine` (its device id, as the registry's
+   * `initiator_device.id`). The dashboard sends nothing while none is.
+   */
+  | { op: "pairingMessage"; step: "open"; machine: string }
+  /**
    * The machine names record (the machine names spec, R-NAME-1, R-NAME-10),
    * for Settings → Devices: `record` is what `GET
    * /v1/users/:id/records/machine_names` (signed by `signRequest`) answered,
@@ -216,7 +222,20 @@ export type FrameEvent =
   | { kind: "event"; event: "locked" }
   | { kind: "event"; event: "unlocked"; status: Status }
   /** Pairing wants a message carried to the registry: see `PairingOutgoing`. */
-  | { kind: "event"; event: "pairing"; outgoing: PairingOutgoing };
+  | { kind: "event"; event: "pairing"; outgoing: PairingOutgoing }
+  /**
+   * Whether the browser keeps the key origin's storage (D23): the frame asks
+   * (`navigator.storage.persist()`) at every unlock, pairing's included, and
+   * reads the browser's answer (`persisted()`) when it connects to a paired
+   * browser. `false`: the browser may clear this browser's keys, and Settings
+   * → Devices says `storageRefused(keyOrigin)`.
+   */
+  | { kind: "event"; event: "storage"; persisted: boolean };
+
+/** What Settings → Devices says while the key origin's storage is not kept (D23). */
+export function storageRefused(keyOrigin: string): string {
+  return `This browser may clear gruntas's keys. Keep site data for ${new URL(keyOrigin).hostname} to stay paired.`;
+}
 
 // ------------------------------------------------- the confirmation handshake
 
@@ -314,7 +333,15 @@ export function confirmUrl(keyOrigin: string, requestId: string): string {
  * them through the registry on the person's session. A's messages come back
  * the other way as `Request`-shaped `pairingMessage`s on the frame's port.
  */
-export type PairingOutgoing = { step: "hello" | "confirmation" | "acknowledgement"; message: Uint8Array };
+export type PairingOutgoing =
+  | { step: "hello" | "confirmation" | "acknowledgement"; message: Uint8Array }
+  /**
+   * D24: is a pairing open? Asked every 3 s, for up to 10 minutes, once the
+   * page has said "No code is waiting". The dashboard looks (the registry's
+   * `GET /v1/users/:id/pairing`) and, when one is open and no browser has
+   * joined it, answers `pairingMessage` `open` with its machine.
+   */
+  | { step: "check" };
 
 /** Dashboard → frame, with A's message as the registry served it. */
 export type PairingIncoming = Extract<Request, { op: "pairingMessage" }>;
@@ -325,9 +352,19 @@ export type PairingPageRequest = { id: string } & (
   | { op: "enroll"; credentialId: Uint8Array; key: CryptoKey }
   | { op: "pairBegin"; name: string; os: string; userId: string; aDevice: string; code: string }
   | { op: "pairCancel" }
+  /** D24: after `none`, asks the dashboard whether a pairing has opened (`PairingOutgoing` `check`). */
+  | { op: "pairCheck" }
 );
 
 export type PairingPageEvent =
   | { kind: "pairing"; state: "waiting" | "paired" }
+  /**
+   * D24: the pairing ended before A answered the hello: no pairing was open,
+   * or the one the dashboard joined had ended. No code is waiting; the code
+   * typed was never checked.
+   */
+  | { kind: "pairing"; state: "none" }
+  /** D24: a fresh pairing opened, on `machine`: the page asks for its code. */
+  | { kind: "pairing"; state: "open"; machine: string }
   /** Ended: the code is used up, and the person asks A for a new one. */
   | { kind: "pairing"; state: "failed"; error: ProtocolError };

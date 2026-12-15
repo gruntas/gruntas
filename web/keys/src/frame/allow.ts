@@ -244,7 +244,8 @@ function build(id_: string, op: Request["op"], m: Fields): Request {
       return { id: id_, op, requestId: string(m.requestId, "requestId", MAX_ID) };
     case "pairingMessage": {
       if (m.step === "ended") return { id: id_, op, step: "ended" };
-      if (m.step !== "spake" && m.step !== "reply") bad("a pairing message is a spake, a reply or an end");
+      if (m.step === "open") return { id: id_, op, step: "open", machine: id(m.machine, "machine", deviceShaped) };
+      if (m.step !== "spake" && m.step !== "reply") bad("a pairing message is a spake, a reply, an end or an open pairing");
       return { id: id_, op, step: m.step as "spake" | "reply", message: sealed(m.message) };
     }
     case "namesOpen":

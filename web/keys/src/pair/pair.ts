@@ -64,3 +64,8 @@ export async function cannotPair(w: {
 export function normalizeCode(typed: string): string {
   return typed.replace(/\s+/g, "").toUpperCase();
 }
+
+/** D24: how often the page asks whether a pairing has opened, while no code is waiting. */
+export const CHECK_MS = 3000;
+/** D24: how long it goes on asking: a code lasts 10 minutes. */
+export const WATCH_MS = 10 * 60 * 1000;

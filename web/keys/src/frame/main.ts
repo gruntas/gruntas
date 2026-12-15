@@ -10,6 +10,7 @@ startFrame({
   window: window as unknown as FrameOptions["window"],
   appOrigin: appOrigin(location),
   connectWorker,
+  storage: navigator.storage,
   // In the frame (`allow="publickey-credentials-get"` on the iframe). Where
   // the browser refuses a passkey prompt in a frame, the answer is `locked`
   // with the key origin's `/unlock` page, which the dashboard opens as a

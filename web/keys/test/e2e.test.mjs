@@ -25,6 +25,7 @@ import { tmpdir } from "node:os";
 import { join, dirname, extname, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
+import { storageRefused } from "../../../crates/gruntas-wasm/ts/protocol.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dist = join(here, "../dist");
@@ -57,9 +58,11 @@ let keysOrigin;
 let appOrigin;
 
 // The stand-in dashboard: the key frame in a hidden iframe, and a small bridge
-// the test calls. Bytes cross as hex.
+// the test calls. Bytes cross as hex. Its Settings → Devices says what the
+// real one says when the browser may clear the keys (D23, storageRefused).
 const dashboard = () => `<!doctype html><meta charset="utf-8"><title>dashboard</title>
 <iframe id="f" src="${keysOrigin}/frame.html" allow="publickey-credentials-get"></iframe>
+<section id="devices"><h2>Settings → Devices</h2><p id="storage"></p></section>
 <script>
 const hex = (u) => [...u].map((b) => b.toString(16).padStart(2, "0")).join("");
 const unhex = (h) => Uint8Array.from(h.match(/../g) || [], (x) => parseInt(x, 16));
@@ -71,7 +74,8 @@ window.connect = () => new Promise((resolve) => {
   port = c.port1;
   port.onmessage = ({ data }) => {
     if (data.kind === "ready") return resolve(data);
-    if (data.kind === "event") return void window.events.push(data.event === "pairing" ? { event: "pairing", step: data.outgoing.step, message: hex(data.outgoing.message) } : data);
+    if (data.kind === "event" && data.event === "storage") document.getElementById("storage").textContent = data.persisted ? "" : ${JSON.stringify(storageRefused(keysOrigin))};
+    if (data.kind === "event") return void window.events.push(data.event === "pairing" ? { event: "pairing", step: data.outgoing.step, message: data.outgoing.message && hex(data.outgoing.message) } : data);
     waiting.get(data.id)?.(data);
     waiting.delete(data.id);
   };
@@ -132,14 +136,15 @@ function registry(info, method, path, { body, headers = {}, token = info.token }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** One browser profile, a dashboard tab with the key frame connected, and a key-origin tab with a virtual authenticator. */
-async function scenario() {
+/** One browser profile, a dashboard tab with the key frame connected, and a key-origin tab with a virtual authenticator. `init` runs in every page first. */
+async function scenario(init) {
   const profile = mkdtempSync(join(tmpdir(), "gruntas-e2e-"));
   const context = await chromium.launchPersistentContext(profile, {
     headless: true,
     executablePath: process.env.CHROME || undefined,
     args: ["--no-proxy-server", "--host-resolver-rules=MAP *.localhost 127.0.0.1"],
   });
+  if (init) await context.addInitScript(init);
   const info = await startWorld();
   const dash = await context.newPage();
   await dash.goto(`${appOrigin}/`);
@@ -169,7 +174,10 @@ async function scenario() {
 /**
  * The relay: what the key frame hands the dashboard goes to the registry, and
  * what the registry holds for the browser comes back, until the pairing is
- * done or over.
+ * done or over. A hello the registry refuses (no pairing open, or the latest
+ * one ended) ends it, as the dashboard does; a `check` (D24) is answered
+ * `open`, with its machine, once a pairing waits for a browser, and the relay
+ * returns "opened".
  */
 async function relay(s, deadlineMs = 60000) {
   const { info, dash, ask } = s;
@@ -189,8 +197,13 @@ async function relay(s, deadlineMs = 60000) {
     const events = await dash.evaluate(() => window.events.splice(0));
     for (const e of events) {
       if (e.event !== "pairing") continue;
-      if (e.step === "hello") {
-        assert.equal((await put("join", "joiner_message", e.message)).status, 200);
+      if (e.step === "check") {
+        const r = await registry(info, "GET", `/v1/users/${info.user}/pairing`);
+        if (r.status !== 200 || r.json?.state !== "open" || r.json.joiner_message) continue;
+        await ask({ op: "pairingMessage", step: "open", machine: r.json.initiator_device.id });
+        return "opened";
+      } else if (e.step === "hello") {
+        if ((await put("join", "joiner_message", e.message)).status !== 200) return ended();
         const spake = await field("initiator_message");
         if (spake === null) return ended();
         await ask({ op: "pairingMessage", step: "spake", message: spake });
@@ -418,6 +431,72 @@ test("a wrong code ends the pairing on both sides, and the browser keeps nothing
     assert.ok(!done.listed.some((d) => d[1] === "browser"), JSON.stringify(done.listed));
     const status = (await ask({ op: "status" })).result;
     assert.equal(status.paired, false);
+  } finally {
+    await s.close();
+  }
+});
+
+test("D23, D24: with no pairing, or an ended one, the page says no code is waiting and asks for the next pairing's code with no reload; paired, the browser is asked to keep its storage, and a refusal is said on Settings → Devices", async () => {
+  // The browser refuses to keep the storage, in every page and frame, and counts the asks.
+  const s = await scenario(() => {
+    StorageManager.prototype.persist = async function () {
+      window.__persist = (window.__persist ?? 0) + 1;
+      return false;
+    };
+    StorageManager.prototype.persisted = async () => false;
+  });
+  try {
+    const { info, keysTab, dash } = s;
+    const said = (text) => keysTab.waitForFunction((t) => document.getElementById("message")?.textContent?.includes(t), text, { timeout: 30000 });
+    const noCode = "No code is waiting. On one of your machines, run: gruntas devices add";
+    const prompt = async () => {
+      assert.equal(await relay(s), "opened");
+      await said("A code is waiting");
+      assert.equal(await keysTab.isVisible("#code"), true);
+    };
+    const type = async (code) => {
+      await keysTab.fill("#code", code);
+      await keysTab.click("#pair");
+    };
+
+    // No pairing open at all: the registry has none for the hello.
+    info.machine = info.host;
+    await pair(s, "2222-2222");
+    assert.equal(await relay(s), "ended");
+    await said(noCode);
+    assert.equal(await keysTab.isVisible("#code"), false);
+    await keysTab.evaluate(() => (window.__sameDocument = true));
+
+    // A pairing opens: the page asks for its code. A wrong one ends it on both sides.
+    const first = await info.ask("add");
+    await prompt();
+    await type(first.code === "2222-2222" ? "3333-3333" : "2222-2222");
+    assert.equal(await relay(s), "ended");
+    await said("It didn't pair");
+    assert.ok(!(await info.ask("added")).ok);
+
+    // The latest pairing has ended: the hello finds it gone, and no code is waiting again, never "has ended".
+    await type("4444-4444");
+    assert.equal(await relay(s), "ended");
+    await said(noCode);
+    assert.ok(!(await keysTab.textContent("#message")).includes("has ended"));
+
+    // A fresh pairing, perhaps on another machine: its code pairs, in the same document.
+    const second = await info.ask("add");
+    await prompt();
+    await type(second.code);
+    assert.equal(await relay(s), "acknowledged");
+    await said("This browser is paired");
+    assert.ok((await info.ask("added")).ok);
+    assert.equal(await keysTab.evaluate(() => window.__sameDocument), true, "no reload");
+
+    // Asked to keep its storage, in the pairing tab and in the key frame; refused, so Settings → Devices says so.
+    await keysTab.waitForFunction(() => window.__persist >= 1, null, { timeout: 15000 });
+    const frame = dash.frames().find((f) => f.url().startsWith(keysOrigin));
+    await frame.waitForFunction(() => window.__persist >= 1, null, { timeout: 15000 });
+    await dash.waitForFunction((line) => document.getElementById("storage").textContent === line, storageRefused(keysOrigin), { timeout: 15000 });
+    assert.equal(storageRefused(keysOrigin), "This browser may clear gruntas's keys. Keep site data for keys.gruntas.localhost to stay paired.");
+    assert.deepEqual(s.errors, []);
   } finally {
     await s.close();
   }

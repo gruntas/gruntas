@@ -11,7 +11,8 @@
 //    record's ops (`namesOpen`, `namesWrite`, `namesConflict`) are
 //    `names.ts`'s.
 //  - **pairing**: `enroll`, with the new passkey's credential id and key,
-//    then `pairBegin` and `pairCancel` (`pairing.ts`). The frames carry
+//    then `pairBegin` and `pairCancel`, and `pairCheck` while no code is
+//    waiting (`pairing.ts`). The frames carry
 //    the pairing's messages to the dashboard and A's back (`pairingMessage`);
 //    the page hears `PairingPageEvent`s.
 //  - **popup**: the confirmation's, which the confirmation gate answers
@@ -201,6 +202,7 @@ async function pairing(k: Keys, m: Incoming): Promise<unknown> {
   }
   if (m.op === "pairBegin") return pairingOf(k).begin(m as never);
   if (m.op === "pairCancel") return pairingOf(k).cancel();
+  if (m.op === "pairCheck") return pairingOf(k).check();
   throw new KeyError("refused", `${String(m.op)} is not an operation the pairing page has`);
 }
 

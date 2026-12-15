@@ -57,6 +57,11 @@ export class WorkerDouble {
     });
   }
 
+  /** An event the worker pushes to every frame. */
+  push(event: unknown): void {
+    for (const f of this.frames) f.postMessage(event);
+  }
+
   /** A new port to the worker, as `new SharedWorker(...).port` gives one. */
   connect(): Port {
     const { port1, port2 } = channel();

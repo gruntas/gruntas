@@ -6,11 +6,17 @@
 //
 // The dashboard opens it with `#user=<id>&machine=<id>`: who is pairing, and
 // the machine showing the code (`pair.ts`'s `fromFragment`).
+//
+// When no code is waiting (D24: no pairing was open, or the one joined had
+// ended), it says so, and asks the dashboard every 3 s, for up to 10 minutes,
+// whether one has opened; when one does, it asks for that pairing's code, on
+// the machine the dashboard names, with no reload. Once paired, and here
+// where a browser may ask the person, it asks to keep its storage (D23).
 
 import type { PairingPageEvent, Reply } from "gruntas-protocol";
 import { createPasskey } from "../passkey/passkey";
 import { connectWorker } from "../frame/worker.ts";
-import { cannotPair, deviceName, fromFragment, normalizeCode } from "./pair.ts";
+import { CHECK_MS, WATCH_MS, cannotPair, deviceName, fromFragment, normalizeCode } from "./pair.ts";
 import { BROWSER_KEY, remember } from "../assistant/person.ts";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -42,6 +48,8 @@ let port: ReturnType<typeof connectWorker> | null = null;
 const waiting = new Map<string, (r: Reply) => void>();
 let n = 0;
 let cancelled = false;
+/** The `pairCheck`s while no code is waiting, and when they give up. */
+let watching: ReturnType<typeof setInterval> | undefined;
 
 function ask(request: Record<string, unknown>): Promise<Reply> {
   const id = String(++n);
@@ -64,8 +72,41 @@ function connect(): void {
   port.postMessage({ hello: "pairing" });
 }
 
+function command(words: string, line: string): void {
+  const c = document.createElement("code");
+  c.textContent = line;
+  message.replaceChildren(words, c);
+}
+
+/** D24: no code is waiting; the page asks until one is, then asks for it. */
+function noCode(): void {
+  command("No code is waiting. On one of your machines, run: ", "gruntas devices add");
+  form.hidden = true;
+  idle();
+  stopWatching();
+  const until = Date.now() + WATCH_MS;
+  watching = setInterval(() => {
+    if (Date.now() < until) return void ask({ op: "pairCheck" });
+    stopWatching();
+    command("Still no code. Run this on one of your machines, then open this page again from Settings → Devices: ", "gruntas devices add");
+  }, CHECK_MS);
+}
+
+function stopWatching(): void {
+  clearInterval(watching);
+  watching = undefined;
+}
+
 function heard(e: PairingPageEvent): void {
-  if (e.state === "failed" && "error" in e) {
+  if (e.state === "none") noCode();
+  else if (e.state === "open") {
+    if (watching === undefined || !link) return;
+    stopWatching();
+    link.aDevice = e.machine;
+    message.textContent = "A code is waiting: type the code your machine shows.";
+    form.hidden = false;
+    code.focus();
+  } else if (e.state === "failed" && "error" in e) {
     message.textContent = `It didn't pair: ${e.error.message}. Its code is used up: run gruntas devices add again for a new one.`;
     idle();
   } else if (e.state === "waiting") message.textContent = "Waiting for the machine to confirm this browser's name and finish…";
@@ -74,6 +115,7 @@ function heard(e: PairingPageEvent): void {
     if (link) remember({ userId: link.userId, fingerprint: null }, localStorage, BROWSER_KEY);
     message.textContent = "This browser is paired. You can close this tab.";
     form.hidden = true;
+    void navigator.storage?.persist?.().catch(() => false);
   }
 }
 
