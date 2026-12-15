@@ -54,7 +54,7 @@
 # (default /tmp/gruntas-journey). Exits 0 only when every assertion passed.
 
 set -euo pipefail
-trap 'echo "journey_linux.sh: line $LINENO failed: $BASH_COMMAND" >&2' ERR
+trap '[[ $- == *e* ]] && echo "journey_linux.sh: line $LINENO failed: $BASH_COMMAND" >&2' ERR
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 WORK=${JOURNEY_WORK:-/tmp/gruntas-journey}
@@ -269,6 +269,13 @@ sudo cat "$A_HOME/.ssh/id_ed25519.pub" | sudo -u "$B_USER" tee "$B_HOME/.ssh/aut
 sudo -u "$B_USER" chmod 600 "$B_HOME/.ssh/authorized_keys"
 for _ in $(seq 100); do ssh-keyscan -q -t ed25519 localhost >"$WORK/known_hosts" 2>/dev/null && [ -s "$WORK/known_hosts" ] && break; sleep 0.1; done
 sudo -u "$A_USER" tee "$A_HOME/.ssh/known_hosts" <"$WORK/known_hosts" >/dev/null
+# The person's own ssh from A to B works, unattended and strict, before
+# gruntas is asked to use it.
+if ! sudo -u "$A_USER" -H ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes "$B_USER@localhost" true </dev/null 2>"$WORK/ssh-check.txt"; then
+  cat "$WORK/ssh-check.txt" "$WORK/known_hosts" >&2
+  echo "A cannot reach B over ssh" >&2
+  exit 1
+fi
 
 for _ in $(seq 100); do curl -fs "http://127.0.0.1:$PORT/" -o /dev/null && break; sleep 0.1; done
 
@@ -398,8 +405,8 @@ done
 if [ -n "$entry" ]; then
   check board A02 pass "B is on A's board within 90 s" "online after $(since "$BOARD_FROM") s"
 else
-  last=$(agent_a "gruntas machines --format human" 2>&1 | head -5 | tr '\n' ' ')
-  check board A02 fail "B is on A's board within 90 s" "not online after 90 s (machines add exit $JOIN_CODE); A's machines: $last"
+  last=$(agent_a "gruntas machines --json" 2>/dev/null | python3 -c 'import json,sys; print(", ".join("%s (%s)" % (m.get("handle") or m.get("name"), "online" if m.get("online") else "offline") for m in json.load(sys.stdin).get("machines", [])))' 2>/dev/null || true)
+  check board A02 fail "B is on A's board within 90 s" "not online after 90 s (machines add exit $JOIN_CODE); A's board lists: ${last:-nothing}"
 fi
 
 # 2. B serves, announced, on the new version, within 30 s more.
@@ -447,14 +454,21 @@ fi
 # 4. A rename onto the staged former name succeeds.
 B_NAME=${shown:-$B_HOST}
 set +e
-said=$(agent_a "gruntas machines rename '$B_NAME' studio --format human" 2>&1)
+said=$(agent_a "gruntas machines rename '$B_NAME' studio" 2>&1)
 rc=$?
 set -e
-if [ $rc = 0 ]; then
-  check rename A06 pass "a rename onto the former name studio succeeds" "$(echo "$said" | head -1)"
+printf '%s\n' "$said" >"$WORK/b-rename.txt"
+now=$(b_on_board || true)
+[ -z "$now" ] && now=$(agent_a "gruntas machines --json" 2>/dev/null | python3 -c '
+import json, sys
+for m in json.load(sys.stdin).get("machines", []):
+    if not m.get("thisMachine"):
+        print(json.dumps(m)); break' 2>/dev/null || true)
+if [ $rc = 0 ] && [ -n "$now" ] && [ "$(field "$now" handle)" = studio ]; then
+  check rename A06 pass "a rename onto the former name studio succeeds" "B is now called studio"
   B_NAME=studio
 else
-  check rename A06 fail "a rename onto the former name studio succeeds" "exit $rc: $(echo "$said" | tr '\n' ' ' | cut -c1-300)"
+  check rename A06 fail "a rename onto the former name studio succeeds" "exit $rc, B is now called '$( [ -n "$now" ] && field "$now" handle)': $(echo "$said" | tr '\n' ' ' | tr -s ' ' | cut -c1-240)"
 fi
 
 # 5. The announcer cut off: doctor fails on it, and gruntas_doctor
