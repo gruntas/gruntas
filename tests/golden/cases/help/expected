@@ -1,127 +1,61 @@
 $ gruntas --help
 stdout:
-█▀▀▀  Gruntas 0.0.0-golden
-█▄██  Permalinks for agent output
-
-Usage
-  gruntas <command> [flags]
-  gruntas push shot.png      Upload a file, get a link
-
-Examples
-  gruntas push shot.png      Upload a screenshot and get a link to paste
-  gruntas push shot.png --json
-                             The same, as JSON for a script or an agent
-  gruntas login              Add a key, so uploads keep and group under runs
-
-Accounts
-  login         Sign in to your gruntas account
-  whoami        Show the key and its workspace
-  billing       Choose or manage the workspace's plan
+gruntas 0.0.0-golden
 
 Work
-  sessions      List and read agent sessions on this machine
+  sessions   Agent sessions on this machine
 
-Publish
-  push          Upload files, get a link for each
+Accounts
+  login      Sign in to gruntas
 
-Health
-  doctor        Check this machine's setup
-  upgrade       Upgrade gruntas
-  config        Show or set configuration
+Share and fix
+  push       Upload a file, get a link
+  doctor     Check this machine
+  upgrade    Upgrade gruntas
 
-Flags
-  --json · --jq <expr>       Output as JSON, or filter it
-  -h, --help · -v, --version
-
-gruntas help <command>
-                      A command's own flags
-gruntas help --all    Every command and subcommand
-gruntas help topics   Flags, exit codes, environment, workspaces, links
-gruntas help agents   For AI agents and scripts: the output contract
+  gruntas help <command>      one command
+  gruntas help --all          every command
+  gruntas <command> --agents  how an agent drives it
 exit: 0
 
 $ gruntas help
 stdout:
-█▀▀▀  Gruntas 0.0.0-golden
-█▄██  Permalinks for agent output
-
-Usage
-  gruntas <command> [flags]
-  gruntas push shot.png      Upload a file, get a link
-
-Examples
-  gruntas push shot.png      Upload a screenshot and get a link to paste
-  gruntas push shot.png --json
-                             The same, as JSON for a script or an agent
-  gruntas login              Add a key, so uploads keep and group under runs
-
-Accounts
-  login         Sign in to your gruntas account
-  whoami        Show the key and its workspace
-  billing       Choose or manage the workspace's plan
+gruntas 0.0.0-golden
 
 Work
-  sessions      List and read agent sessions on this machine
+  sessions   Agent sessions on this machine
 
-Publish
-  push          Upload files, get a link for each
+Accounts
+  login      Sign in to gruntas
 
-Health
-  doctor        Check this machine's setup
-  upgrade       Upgrade gruntas
-  config        Show or set configuration
+Share and fix
+  push       Upload a file, get a link
+  doctor     Check this machine
+  upgrade    Upgrade gruntas
 
-Flags
-  --json · --jq <expr>       Output as JSON, or filter it
-  -h, --help · -v, --version
-
-gruntas help <command>
-                      A command's own flags
-gruntas help --all    Every command and subcommand
-gruntas help topics   Flags, exit codes, environment, workspaces, links
-gruntas help agents   For AI agents and scripts: the output contract
+  gruntas help <command>      one command
+  gruntas help --all          every command
+  gruntas <command> --agents  how an agent drives it
 exit: 0
 
 $ gruntas -h
 stdout:
-█▀▀▀  Gruntas 0.0.0-golden
-█▄██  Permalinks for agent output
-
-Usage
-  gruntas <command> [flags]
-  gruntas push shot.png      Upload a file, get a link
-
-Examples
-  gruntas push shot.png      Upload a screenshot and get a link to paste
-  gruntas push shot.png --json
-                             The same, as JSON for a script or an agent
-  gruntas login              Add a key, so uploads keep and group under runs
-
-Accounts
-  login         Sign in to your gruntas account
-  whoami        Show the key and its workspace
-  billing       Choose or manage the workspace's plan
+gruntas 0.0.0-golden
 
 Work
-  sessions      List and read agent sessions on this machine
+  sessions   Agent sessions on this machine
 
-Publish
-  push          Upload files, get a link for each
+Accounts
+  login      Sign in to gruntas
 
-Health
-  doctor        Check this machine's setup
-  upgrade       Upgrade gruntas
-  config        Show or set configuration
+Share and fix
+  push       Upload a file, get a link
+  doctor     Check this machine
+  upgrade    Upgrade gruntas
 
-Flags
-  --json · --jq <expr>       Output as JSON, or filter it
-  -h, --help · -v, --version
-
-gruntas help <command>
-                      A command's own flags
-gruntas help --all    Every command and subcommand
-gruntas help topics   Flags, exit codes, environment, workspaces, links
-gruntas help agents   For AI agents and scripts: the output contract
+  gruntas help <command>      one command
+  gruntas help --all          every command
+  gruntas <command> --agents  how an agent drives it
 exit: 0
 
 $ gruntas --help --json
@@ -160,13 +94,13 @@ stdout:
           "name": "note",
           "type": "string",
           "default": "",
-          "usage": "With --revises: one line on what changed in this revision. Always write one — it is what the ledger shows"
+          "usage": "With --revises: one line on what changed in this revision. Always write one: it is what the ledger shows"
         },
         {
           "name": "caption",
           "type": "string",
           "default": "",
-          "usage": "What this file shows, recorded on the artifact as `krowk.caption` and used wherever it is pasted. Repeat to caption several files, in the order they are given",
+          "usage": "What this file shows, recorded on the artifact as krowk.caption and used wherever it is pasted. Repeat to caption several files, in the order they are given",
           "repeatable": true
         },
         {
@@ -179,7 +113,7 @@ stdout:
           "name": "private",
           "type": "bool",
           "default": "false",
-          "usage": "Upload where only this workspace can read it. The image still embeds — the byte URL is the capability — but the card opens only for a signed-in member, reads as not found to everyone else, and unfurls nowhere. Needs an API key"
+          "usage": "Upload where only this workspace can read it. The image still embeds (the byte URL is the capability) but the card opens only for a signed-in member, reads as not found to everyone else, and unfurls nowhere. Needs an API key"
         },
         {
           "name": "pull-request",
@@ -191,7 +125,7 @@ stdout:
           "name": "link",
           "type": "string",
           "default": "",
-          "usage": "Link this work is about — the issue, the spec, the discussion. An absolute http(s) URL, repeatable up to 20, recorded on the run as `krowk.links`; label or classify each with --link-title and --link-rel",
+          "usage": "Link this work is about: the issue, the spec, the discussion. An absolute http(s) URL, repeatable up to 20, recorded on the run as krowk.links; label or classify each with --link-title and --link-rel",
           "repeatable": true
         },
         {
@@ -205,14 +139,14 @@ stdout:
           "name": "link-rel",
           "type": "string",
           "default": "",
-          "usage": "What the --link before it is: tracks, fixes, spec, discussion, source, supersedes — or a word of your own",
+          "usage": "What the --link before it is: tracks, fixes, spec, discussion, source, supersedes, or a word of your own",
           "repeatable": true
         },
         {
           "name": "reference",
           "type": "string",
           "default": "",
-          "usage": "Related identifier that is not a URL, e.g. a ticket key — repeat for more than one. A URL is a --link",
+          "usage": "Related identifier that is not a URL, e.g. a ticket key: repeat for more than one. A URL is a --link",
           "repeatable": true
         },
         {
@@ -249,11 +183,38 @@ stdout:
           "name": "metadata",
           "type": "string",
           "default": "",
-          "usage": "Extra key=value metadata, repeatable: on push it lands on each artifact, on `runs start` on the run. Your value wins over a detected one. Metadata is public",
+          "usage": "Extra key=value metadata, repeatable: on push it lands on each artifact, on runs start on the run. Your value wins over a detected one. Metadata is public",
           "repeatable": true
         }
       ],
-      "hidden": false
+      "hidden": false,
+      "notes": [
+        "Prints a link per file. Paste the link where the person reads, not the file.",
+        "--private needs a key. With none, an upload is anonymous and lasts 24 hours.",
+        "--revises <head> adds a revision to an artifact's chain. gruntas history gives the head."
+      ],
+      "errors": [
+        {
+          "error": "private_needs_key",
+          "retryable": false,
+          "exit": 4
+        },
+        {
+          "error": "network_unreachable",
+          "retryable": false,
+          "exit": 6
+        },
+        {
+          "error": "storage_unreachable",
+          "retryable": true,
+          "exit": 6
+        },
+        {
+          "error": "bad_flag",
+          "retryable": false,
+          "exit": 1
+        }
+      ]
     },
     {
       "name": "artifacts",
@@ -262,7 +223,7 @@ stdout:
         {
           "name": "create",
           "usage": "gruntas artifacts create <file...> [flags]",
-          "summary": "Upload files: the long form of `gruntas push`",
+          "summary": "Upload files: the long form of gruntas push",
           "args": [
             {
               "name": "file",
@@ -288,13 +249,13 @@ stdout:
               "name": "note",
               "type": "string",
               "default": "",
-              "usage": "With --revises: one line on what changed in this revision. Always write one — it is what the ledger shows"
+              "usage": "With --revises: one line on what changed in this revision. Always write one: it is what the ledger shows"
             },
             {
               "name": "caption",
               "type": "string",
               "default": "",
-              "usage": "What this file shows, recorded on the artifact as `krowk.caption` and used wherever it is pasted. Repeat to caption several files, in the order they are given",
+              "usage": "What this file shows, recorded on the artifact as krowk.caption and used wherever it is pasted. Repeat to caption several files, in the order they are given",
               "repeatable": true
             },
             {
@@ -307,7 +268,7 @@ stdout:
               "name": "private",
               "type": "bool",
               "default": "false",
-              "usage": "Upload where only this workspace can read it. The image still embeds — the byte URL is the capability — but the card opens only for a signed-in member, reads as not found to everyone else, and unfurls nowhere. Needs an API key"
+              "usage": "Upload where only this workspace can read it. The image still embeds (the byte URL is the capability) but the card opens only for a signed-in member, reads as not found to everyone else, and unfurls nowhere. Needs an API key"
             },
             {
               "name": "pull-request",
@@ -319,7 +280,7 @@ stdout:
               "name": "link",
               "type": "string",
               "default": "",
-              "usage": "Link this work is about — the issue, the spec, the discussion. An absolute http(s) URL, repeatable up to 20, recorded on the run as `krowk.links`; label or classify each with --link-title and --link-rel",
+              "usage": "Link this work is about: the issue, the spec, the discussion. An absolute http(s) URL, repeatable up to 20, recorded on the run as krowk.links; label or classify each with --link-title and --link-rel",
               "repeatable": true
             },
             {
@@ -333,14 +294,14 @@ stdout:
               "name": "link-rel",
               "type": "string",
               "default": "",
-              "usage": "What the --link before it is: tracks, fixes, spec, discussion, source, supersedes — or a word of your own",
+              "usage": "What the --link before it is: tracks, fixes, spec, discussion, source, supersedes, or a word of your own",
               "repeatable": true
             },
             {
               "name": "reference",
               "type": "string",
               "default": "",
-              "usage": "Related identifier that is not a URL, e.g. a ticket key — repeat for more than one. A URL is a --link",
+              "usage": "Related identifier that is not a URL, e.g. a ticket key: repeat for more than one. A URL is a --link",
               "repeatable": true
             },
             {
@@ -377,7 +338,7 @@ stdout:
               "name": "metadata",
               "type": "string",
               "default": "",
-              "usage": "Extra key=value metadata, repeatable: on push it lands on each artifact, on `runs start` on the run. Your value wins over a detected one. Metadata is public",
+              "usage": "Extra key=value metadata, repeatable: on push it lands on each artifact, on runs start on the run. Your value wins over a detected one. Metadata is public",
               "repeatable": true
             }
           ],
@@ -398,7 +359,7 @@ stdout:
               "name": "before",
               "type": "string",
               "default": "",
-              "usage": "Start after this row — the `next` of the last page"
+              "usage": "Start after this row: the next of the last page"
             },
             {
               "name": "run",
@@ -416,7 +377,7 @@ stdout:
           "args": [
             {
               "name": "artifact",
-              "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+              "summary": "The artifact slug, or a link carrying it: the card page or the CDN URL",
               "required": true
             }
           ],
@@ -429,7 +390,7 @@ stdout:
           "args": [
             {
               "name": "artifact",
-              "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+              "summary": "The artifact slug, or a link carrying it: the card page or the CDN URL",
               "required": true
             }
           ],
@@ -438,7 +399,7 @@ stdout:
               "name": "run",
               "type": "string",
               "default": "",
-              "usage": "The run to put it under — required, and it must be one this workspace holds. Its slug, or a link carrying it"
+              "usage": "The run to put it under: required, and it must be one this workspace holds. Its slug, or a link carrying it"
             }
           ],
           "hidden": false
@@ -446,11 +407,11 @@ stdout:
         {
           "name": "delete",
           "usage": "gruntas artifacts delete <art> [token]",
-          "summary": "Take an artifact down — immediate, cannot be undone",
+          "summary": "Take an artifact down: immediate, cannot be undone",
           "args": [
             {
               "name": "artifact",
-              "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+              "summary": "The artifact slug, or a link carrying it: the card page or the CDN URL",
               "required": true
             },
             {
@@ -464,11 +425,11 @@ stdout:
         {
           "name": "claim",
           "usage": "gruntas artifacts claim <art> <token> [--run]",
-          "summary": "The long form of `gruntas claim`",
+          "summary": "The long form of gruntas claim",
           "args": [
             {
               "name": "artifact",
-              "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+              "summary": "The artifact slug, or a link carrying it: the card page or the CDN URL",
               "required": true
             },
             {
@@ -482,7 +443,7 @@ stdout:
               "name": "run",
               "type": "string",
               "default": "",
-              "usage": "The run to group it under while claiming — a claimed upload has none otherwise. Its slug, or a link carrying it"
+              "usage": "The run to group it under while claiming: a claimed upload has none otherwise. Its slug, or a link carrying it"
             }
           ],
           "hidden": false
@@ -509,7 +470,7 @@ stdout:
               "name": "link",
               "type": "string",
               "default": "",
-              "usage": "Link this work is about — the issue, the spec, the discussion. An absolute http(s) URL, repeatable up to 20, recorded on the run as `krowk.links`; label or classify each with --link-title and --link-rel",
+              "usage": "Link this work is about: the issue, the spec, the discussion. An absolute http(s) URL, repeatable up to 20, recorded on the run as krowk.links; label or classify each with --link-title and --link-rel",
               "repeatable": true
             },
             {
@@ -523,14 +484,14 @@ stdout:
               "name": "link-rel",
               "type": "string",
               "default": "",
-              "usage": "What the --link before it is: tracks, fixes, spec, discussion, source, supersedes — or a word of your own",
+              "usage": "What the --link before it is: tracks, fixes, spec, discussion, source, supersedes, or a word of your own",
               "repeatable": true
             },
             {
               "name": "reference",
               "type": "string",
               "default": "",
-              "usage": "Related identifier that is not a URL, e.g. a ticket key — repeat for more than one. A URL is a --link",
+              "usage": "Related identifier that is not a URL, e.g. a ticket key: repeat for more than one. A URL is a --link",
               "repeatable": true
             },
             {
@@ -567,7 +528,7 @@ stdout:
               "name": "metadata",
               "type": "string",
               "default": "",
-              "usage": "Extra key=value metadata, repeatable: on push it lands on each artifact, on `runs start` on the run. Your value wins over a detected one. Metadata is public",
+              "usage": "Extra key=value metadata, repeatable: on push it lands on each artifact, on runs start on the run. Your value wins over a detected one. Metadata is public",
               "repeatable": true
             }
           ],
@@ -588,7 +549,7 @@ stdout:
               "name": "before",
               "type": "string",
               "default": "",
-              "usage": "Start after this row — the `next` of the last page"
+              "usage": "Start after this row: the next of the last page"
             }
           ],
           "hidden": false
@@ -629,7 +590,7 @@ stdout:
       "args": [
         {
           "name": "artifact",
-          "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+          "summary": "The artifact slug, or a link carrying it: the card page or the CDN URL",
           "required": true
         },
         {
@@ -643,7 +604,7 @@ stdout:
           "name": "run",
           "type": "string",
           "default": "",
-          "usage": "The run to group it under while claiming — a claimed upload has none otherwise. Its slug, or a link carrying it"
+          "usage": "The run to group it under while claiming: a claimed upload has none otherwise. Its slug, or a link carrying it"
         }
       ],
       "hidden": true
@@ -655,7 +616,7 @@ stdout:
       "args": [
         {
           "name": "artifact",
-          "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+          "summary": "The artifact slug, or a link carrying it: the card page or the CDN URL",
           "required": true
         }
       ],
@@ -668,7 +629,7 @@ stdout:
       "args": [
         {
           "name": "artifact",
-          "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+          "summary": "The artifact slug, or a link carrying it: the card page or the CDN URL",
           "required": false
         }
       ],
@@ -677,7 +638,7 @@ stdout:
           "name": "file",
           "type": "string",
           "default": "",
-          "usage": "A ledger export saved by `gruntas history --json` to verify with no network: the signatures, the chain and the heads seen, not the bytes"
+          "usage": "A ledger export saved by gruntas history --json to verify with no network: the signatures, the chain and the heads seen, not the bytes"
         }
       ],
       "hidden": true
@@ -691,16 +652,37 @@ stdout:
           "name": "token",
           "type": "string",
           "default": "",
-          "usage": "Check and store this key instead of asking the browser — how CI logs in, and it opens nothing. E.g. krowk_sk_..."
+          "usage": "Check and store this key instead of asking the browser: how CI logs in, and it opens nothing. E.g. krowk_sk_..."
         },
         {
           "name": "no-browser",
           "type": "bool",
           "default": "false",
-          "usage": "Print the code and the page instead of opening a browser — the default over SSH, or with no display"
+          "usage": "Print the code and the page instead of opening a browser: the default over SSH, or with no display"
         }
       ],
-      "hidden": false
+      "hidden": false,
+      "notes": [
+        "Off a terminal, pass the key with --token. A browser login needs a person.",
+        "An upload works with no login, and lasts 24 hours."
+      ],
+      "errors": [
+        {
+          "error": "authorization_denied",
+          "retryable": false,
+          "exit": 3
+        },
+        {
+          "error": "authorization_expired",
+          "retryable": false,
+          "exit": 8
+        },
+        {
+          "error": "no_one_to_approve",
+          "retryable": false,
+          "exit": 3
+        }
+      ]
     },
     {
       "name": "logout",
@@ -723,7 +705,7 @@ stdout:
           "name": "no-browser",
           "type": "bool",
           "default": "false",
-          "usage": "Print the page instead of opening a browser — the default over SSH, or with no display"
+          "usage": "Print the page instead of opening a browser: the default over SSH, or with no display"
         }
       ],
       "hidden": false
@@ -735,19 +717,19 @@ stdout:
         {
           "name": "login",
           "usage": "gruntas auth login [--token <token>] [--no-browser]",
-          "summary": "The long form of `gruntas login`",
+          "summary": "The long form of gruntas login",
           "flags": [
             {
               "name": "token",
               "type": "string",
               "default": "",
-              "usage": "Check and store this key instead of asking the browser — how CI logs in, and it opens nothing. E.g. krowk_sk_..."
+              "usage": "Check and store this key instead of asking the browser: how CI logs in, and it opens nothing. E.g. krowk_sk_..."
             },
             {
               "name": "no-browser",
               "type": "bool",
               "default": "false",
-              "usage": "Print the code and the page instead of opening a browser — the default over SSH, or with no display"
+              "usage": "Print the code and the page instead of opening a browser: the default over SSH, or with no display"
             }
           ],
           "hidden": false
@@ -755,7 +737,7 @@ stdout:
         {
           "name": "logout",
           "usage": "gruntas auth logout",
-          "summary": "The long form of `gruntas logout`",
+          "summary": "The long form of gruntas logout",
           "hidden": false
         },
         {
@@ -768,7 +750,7 @@ stdout:
         {
           "name": "verify",
           "usage": "gruntas auth verify",
-          "summary": "The long form of `gruntas whoami`",
+          "summary": "The long form of gruntas whoami",
           "hidden": false
         }
       ],
@@ -791,7 +773,7 @@ stdout:
           "args": [
             {
               "name": "workspace",
-              "summary": "A workspace `gruntas workspaces` lists, e.g. <ws_1> — a person at a terminal may omit it and pick from a list instead",
+              "summary": "A workspace gruntas workspaces lists, e.g. <ws_1>: a person at a terminal may omit it and pick from a list instead",
               "required": true
             }
           ],
@@ -830,12 +812,12 @@ stdout:
           "args": [
             {
               "name": "key",
-              "summary": "A configuration key, e.g. `workspace`",
+              "summary": "A configuration key, e.g. workspace",
               "required": true
             },
             {
               "name": "value",
-              "summary": "What to set it to, e.g. <ws_1> — for `workspace`, a person at a terminal may omit it and pick from the stored keys instead",
+              "summary": "What to set it to, e.g. <ws_1>: for workspace, a person at a terminal may omit it and pick from the stored keys instead",
               "required": true
             }
           ],
@@ -856,7 +838,7 @@ stdout:
           "args": [
             {
               "name": "key",
-              "summary": "A configuration key, e.g. `workspace`",
+              "summary": "A configuration key, e.g. workspace",
               "required": true
             }
           ],
@@ -877,7 +859,18 @@ stdout:
       "name": "doctor",
       "usage": "gruntas doctor",
       "summary": "Check this machine's setup",
-      "hidden": false
+      "hidden": false,
+      "notes": [
+        "--fix repairs the server here and says what it could not. It never joins, approves or renames anything.",
+        "Each failed check carries a fix."
+      ],
+      "errors": [
+        {
+          "error": "doctor_failed",
+          "retryable": false,
+          "exit": 1
+        }
+      ]
     },
     {
       "name": "sessions",
@@ -935,7 +928,22 @@ stdout:
               "usage": "Show full thinking parts instead of one line each"
             }
           ],
-          "hidden": false
+          "hidden": false,
+          "notes": [
+            "Takes a full id, an id prefix of 8 or more, or a foreign session id."
+          ],
+          "errors": [
+            {
+              "error": "no_session",
+              "retryable": false,
+              "exit": 2
+            },
+            {
+              "error": "ambiguous_session",
+              "retryable": false,
+              "exit": 1
+            }
+          ]
         },
         {
           "name": "import",
@@ -972,7 +980,7 @@ stdout:
               "name": "yes",
               "type": "bool",
               "default": "false",
-              "usage": "Delete without asking — required when nobody is at a terminal to confirm"
+              "usage": "Delete without asking: required when nobody is at a terminal to confirm"
             }
           ],
           "hidden": false
@@ -999,7 +1007,7 @@ stdout:
               "name": "max-tokens",
               "type": "string",
               "default": "",
-              "usage": "Trip when the session's generated tokens (output and reasoning — the session's and its subagents') are over this many"
+              "usage": "Trip when the session's generated tokens (output and reasoning: the session's and its subagents') are over this many"
             }
           ],
           "hidden": false
@@ -1019,7 +1027,28 @@ stdout:
           "hidden": true
         }
       ],
-      "hidden": false
+      "hidden": false,
+      "notes": [
+        "Lists this machine's sessions, and once sync is set up, your other machines' synced ones.",
+        "gruntas sessions show <id> reads one session back, turn by turn."
+      ],
+      "errors": [
+        {
+          "error": "bad_flag",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "unknown_project",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "store_unavailable",
+          "retryable": false,
+          "exit": 6
+        }
+      ]
     },
     {
       "name": "pricing",
@@ -1063,7 +1092,28 @@ stdout:
           "hidden": true
         }
       ],
-      "hidden": false
+      "hidden": false,
+      "notes": [
+        "Replaces this gruntas with the newest release, checked against its signature.",
+        "An install a package manager owns says which command upgrades it."
+      ],
+      "errors": [
+        {
+          "error": "not_upgradable",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "unverified_release",
+          "retryable": false,
+          "exit": 4
+        },
+        {
+          "error": "network_unreachable",
+          "retryable": false,
+          "exit": 6
+        }
+      ]
     },
     {
       "name": "help",
@@ -1072,7 +1122,7 @@ stdout:
       "args": [
         {
           "name": "command",
-          "summary": "The command or topic to describe, e.g. `artifacts attach` or `exit-codes`",
+          "summary": "The command or topic to describe, e.g. artifacts attach or exit-codes",
           "required": false
         }
       ],
@@ -1092,7 +1142,7 @@ stdout:
       "name": "workspace",
       "type": "string",
       "default": "",
-      "usage": "Use this workspace's stored key for this one command — outranks GRUNTAS_WORKSPACE and every config file"
+      "usage": "Use this workspace's stored key for this one command: outranks GRUNTAS_WORKSPACE and every config file"
     },
     {
       "name": "dev",
@@ -1122,7 +1172,7 @@ stdout:
       "name": "jq",
       "type": "string",
       "default": "",
-      "usage": "Filter the JSON with a jq expression — built in, no jq binary needed. Implies --format json, and reads the bare record under --quiet"
+      "usage": "Filter the JSON with a jq expression: built in, no jq binary needed. Implies --format json, and reads the bare record under --quiet"
     },
     {
       "name": "help",
@@ -1141,16 +1191,22 @@ stdout:
       "type": "bool",
       "default": "false",
       "usage": "Print the version"
+    },
+    {
+      "name": "agents",
+      "type": "bool",
+      "default": "false",
+      "usage": "Print how an agent drives the command, as JSON, and run nothing"
     }
   ],
   "environment": [
     {
       "name": "GRUNTAS_TOKEN",
-      "usage": "API token — wins over the credentials file"
+      "usage": "API token: wins over the credentials file"
     },
     {
       "name": "GRUNTAS_WORKSPACE",
-      "usage": "Workspace whose stored key to use, as if by --workspace — outranks the config files, loses to the flag"
+      "usage": "Workspace whose stored key to use, as if by --workspace: outranks the config files, loses to the flag"
     },
     {
       "name": "GRUNTAS_API_URL",
@@ -1159,7 +1215,7 @@ stdout:
     },
     {
       "name": "GRUNTAS_DEV",
-      "usage": "1/true/yes/on — same as --dev"
+      "usage": "1/true/yes/on: same as --dev"
     },
     {
       "name": "GRUNTAS_AGENT",
@@ -1167,7 +1223,7 @@ stdout:
     },
     {
       "name": "GRUNTAS_NO_UPDATE_CHECK",
-      "usage": "1/true/yes/on — never check for or mention new releases"
+      "usage": "1/true/yes/on: never check for or mention new releases"
     },
     {
       "name": "GRUNTAS_HOME",
@@ -1176,7 +1232,7 @@ stdout:
     },
     {
       "name": "NO_COLOR",
-      "usage": "Set to anything — no colour, even on a terminal (no-color.org); TERM=dumb does the same"
+      "usage": "Set to anything: no colour, even on a terminal (no-color.org); TERM=dumb does the same"
     }
   ]
 }

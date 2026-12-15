@@ -25,6 +25,7 @@ pub mod help;
 mod budget;
 pub(crate) mod journey;
 pub(crate) mod input;
+mod briefs;
 #[cfg(feature = "harness")]
 pub(crate) mod origin;
 #[cfg(feature = "harness")]
@@ -288,6 +289,9 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         return report(io, &e, format, f.quiet, err_colour, None);
     }
 
+    if f.agents {
+        return agents_brief(io, &positionals, jq_given);
+    }
     if f.version {
         // The stamped version; in a debug build, the one a fixture release
         // wrote into this binary instead (auto-upgrade's R-AUP-21).
@@ -788,6 +792,47 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
     }
 }
 
+/// `gruntas <command> --agents` (D6): the command's brief from the
+/// catalog, as JSON whatever the terminal, and nothing run. Bare, the
+/// commands there are to ask about.
+fn agents_brief(io: &mut Io, p: &[String], jq: bool) -> i32 {
+    if jq {
+        return report(io, &fail("bad_flag", "--agents prints the whole brief, which --jq does not filter: drop one of them"), Format::Json, false, false, None);
+    }
+    let c = catalog::catalog(VERSION);
+    let path = catalog::canonical(p);
+    let brief = if path.is_empty() {
+        briefs::overview(&c)
+    } else {
+        // As deep as the words name subcommands: `machines recovery new`.
+        // A word that is no subcommand is an argument: `push a.png`.
+        let Some(mut cmd) = c.commands.iter().find(|cmd| cmd.name == path[0]).cloned() else {
+            return report(io, &unknown_command(&path, p), Format::Json, false, false, None);
+        };
+        let mut named = vec![cmd.name.clone()];
+        for word in &path[1..] {
+            match cmd.subcommands.iter().find(|s| &s.name == word).cloned() {
+                Some(sub) => {
+                    named.push(sub.name.clone());
+                    cmd = sub;
+                }
+                None if !cmd.subcommands.is_empty() && cmd.args.is_empty() => {
+                    // Said of the group reached and the word it lacks.
+                    let subs: Vec<&str> = cmd.subcommands.iter().filter(|s| !s.hidden).map(|s| s.name.as_str()).collect();
+                    let near = suggest::closest(word, subs.iter().copied());
+                    let group = named.join(" ");
+                    let e = output::errors::unknown_subcommand(&group, Some(&machine::printable(word)), &group, &either(&subs), near);
+                    return report(io, &e, Format::Json, false, false, None);
+                }
+                None => break,
+            }
+        }
+        briefs::brief(&named.join(" "), &cmd, &c.global_flags[..catalog::CORE_FLAGS])
+    };
+    let _ = writeln!(io.stdout, "{}", output::encode(&brief));
+    exit::OK
+}
+
 /// A flag the parser refused, as a Problem where it is one of the two
 /// common ones (an unknown flag, a flag with no value), else as said.
 fn flag_error(why: &str, help: &str) -> Error {
@@ -925,7 +970,8 @@ fn show_help(ctx: &mut Ctx, topic: &[String]) -> Result<(), Error> {
         if !human {
             return ctx.emit(&output::encode(&cmd));
         }
-        let _ = writeln!(ctx.io.stdout, "{}", help::command_help(&cmd, &c.global_flags[..catalog::CORE_FLAGS], ctx.colour));
+        let page = if ctx.f.all { help::command_long(&cmd, &c.global_flags[..catalog::CORE_FLAGS], ctx.colour) } else { help::command_help(&cmd, ctx.colour) };
+        let _ = writeln!(ctx.io.stdout, "{page}");
         return Ok(());
     }
     let (credentials, config) = (gruntas_api::creds::credentials_text(), crate::config::global_text());

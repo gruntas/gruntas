@@ -136,7 +136,7 @@ fn r_srv_13_the_old_install_names_run_server_install_and_uninstall() {
         assert_eq!(said(&gruntas_without_tools(&home, old)), uninstall, "{old:?}");
     }
     // Each group's list of commands; its prose may name the old forms.
-    let help = |group: &str| String::from_utf8_lossy(&gruntas(&home, &["help", group]).stdout).split("Commands (").nth(1).unwrap_or_default().to_string();
+    let help = |group: &str| String::from_utf8_lossy(&gruntas(&home, &["help", group]).stdout).split("Commands\n").nth(1).unwrap_or_default().to_string();
     let (machines, host, server) = (help("machines"), help("host"), help("server"));
     assert!(!machines.contains("always-on"), "{machines}");
     assert!(!host.contains("enable") && !host.contains("disable"), "{host}");

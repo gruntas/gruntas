@@ -223,6 +223,19 @@ fn said(line: &str, typed: &[String]) -> String {
     kept.join(" ")
 }
 
+/// A help row without its first column: `  devices list   Your machines` is
+/// `Your machines`. A line that is not a row is itself.
+fn help_row(line: &str) -> &str {
+    let body = line.trim_start();
+    if body.len() == line.len() {
+        return line;
+    }
+    match body.find("  ") {
+        Some(at) => &body[at..],
+        None => line,
+    }
+}
+
 /// Every way `screen`, a screen of `kind`, breaks the CLI language (D1,
 /// D13): D18's width and, for errors and one-thing screens, its 12 lines;
 /// the banned characters and words outside what is exempt; a second `→`;
@@ -243,7 +256,9 @@ pub fn lint_kind(screen: &str, kind: Kind) -> Vec<Rule> {
         if columns > WIDTH && !line.trim_start().starts_with("$ ") {
             out.push(Rule::D18(Breach::Wide { line: n, columns }));
         }
-        let words = said(line, &typed);
+        // A help row's first column is a command's name, which is exempt.
+        let line_said = if kind == Kind::Help { help_row(line) } else { line };
+        let words = said(line_said, &typed);
         let lower = words.to_lowercase();
         if let Some(word) = BANNED.iter().filter(|w| says(&lower, w)).max_by_key(|w| w.len()) {
             out.push(Rule::D18(Breach::Word { line: n, word }));

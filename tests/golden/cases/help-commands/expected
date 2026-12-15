@@ -1,268 +1,179 @@
 $ gruntas help push
 stdout:
-gruntas push — Upload files, get a link for each
+gruntas push · Upload files, get a link for each
 
-Usage
   gruntas push <file...> [flags]
 
-Upload files.
-
-Run metadata — the pull request, the links, the references, the session — is
-recorded on a run, and a run belongs to a workspace, so it needs an API key.
-Without one an upload still works: it lands anonymously, expires within a
-day, and comes back with a claim token that `gruntas claim` spends to move it
-into a workspace — where a paid plan keeps it and a free one gives it another
-day.
-
-Arguments
+Arguments and flags
   <file...>                Path to upload
-
-Flags
-  --run <string>           Attach to an existing run instead of opening one. Its
-                           slug, or a link carrying it
-  --revises <string>       Push this file as the next revision of an artifact's
-                           chain: the chain's head slug, or any link carrying
-                           it. Takes exactly one file and an API key; when it is
-                           not the head, the refusal names the head
-  --note <string>          With --revises: one line on what changed in this
-                           revision. Always write one — it is what the ledger
-                           shows
-  --caption <string>       What this file shows, recorded on the artifact as
-                           `krowk.caption` and used wherever it is pasted.
-                           Repeat to caption several files, in the order they
-                           are given
-  --destination <string>   Print what this tool wants pasted into it: the
-                           gruntas block for github, linear and the like, the
-                           bare link for the ones that unfurl it themselves,
-                           like slack. A tool gruntas has not been told about
-                           gets the block
-  --private                Upload where only this workspace can read it. The
-                           image still embeds — the byte URL is the capability —
-                           but the card opens only for a signed-in member, reads
-                           as not found to everyone else, and unfurls nowhere.
-                           Needs an API key
+  --run <string>           Attach to an existing run instead of opening…
+  --revises <string>       Push this file as the next revision of an ar…
+  --note <string>          one line on what changed in this revision
+  --caption <string>       What this file shows, recorded on the artifa…
+  --destination <string>   Print what this tool wants pasted into it
+  --private                Upload where only this workspace can read it
   --pull-request <string>  Pull request the work belongs to
-  --link <string>          Link this work is about — the issue, the spec, the
-                           discussion. An absolute http(s) URL, repeatable up to
-                           20, recorded on the run as `krowk.links`; label or
-                           classify each with --link-title and --link-rel
-  --link-title <string>    What to call the --link before it, instead of its
-                           URL. One line
-  --link-rel <string>      What the --link before it is: tracks, fixes, spec,
-                           discussion, source, supersedes — or a word of your
-                           own
-  --reference <string>     Related identifier that is not a URL, e.g. a ticket
-                           key — repeat for more than one. A URL is a --link
-  --session <string>       Override the detected agent session ID
-  --title <string>         Title for the work this push belongs to, recorded on
-                           the run. What a pasted link says is the artifact's
-                           --caption
-  --repo <string>          Override the detected repository
-  --commit <string>        Override the detected commit
-  --agent <string>         Override the detected agent
-  --metadata <string>      Extra key=value metadata, repeatable: on push it
-                           lands on each artifact, on `runs start` on the run.
-                           Your value wins over a detected one. Metadata is
-                           public
+  --link <string>          Link this work is about
+  --link-title <string>    What to call the --link before it, instead o…
+  --link-rel <string>      What the --link before it is
+  + 7 more: gruntas help push --all
 
-Global flags: --workspace --dev --format --json --quiet --jq — see `help flags`
+Examples
+  gruntas push shot.png
+  gruntas push shot.png --private
+  gruntas push a.png --revises art_...
+
+For agents: gruntas push --agents
 exit: 0
 
 $ gruntas help uploads
 stdout:
-gruntas artifacts — Create, list, show, attach, delete or claim artifacts
+gruntas artifacts
+Create, list, show, attach, delete or claim artifacts
 
-An artifact is a file published to a link. `gruntas push` and `gruntas claim`
-are the short forms of `create` and `claim`; `uploads` is an older name.
+Commands
+  create  Upload files: the long form of gruntas push
+  list    List artifacts, newest first, of a run or the workspace
+  show    Read one artifact back
+  attach  Put an artifact under a run afterwards
+  delete  Take an artifact down: immediate, cannot be undone
+  claim   The long form of gruntas claim
 
-Commands (gruntas artifacts …)
-  create <file...> [flags]    Upload files: the long form of `gruntas push`
-  list [flags]                List artifacts, newest first, of a run or the
-                              workspace
-  show <artifact>             Read one artifact back
-  attach <art> --run <run>    Put an artifact under a run afterwards
-  delete <art> [token]        Take an artifact down — immediate, cannot be
-                              undone
-  claim <art> <token> [--run]
-                              The long form of `gruntas claim`
-
-Global flags: --workspace --dev --format --json --quiet --jq — see `help flags`
+For agents: gruntas artifacts --agents
 exit: 0
 
 $ gruntas help runs
 stdout:
-gruntas runs — Group uploads under a run
+gruntas runs · Group uploads under a run
 
-Commands (gruntas runs …)
-  start [flags]            Open a run to group uploads under
-  list [--limit --before]  List the workspace's runs, newest first
-  show <run>               Read one run back, with its metadata
-  finish <run>             Close a run
+Commands
+  start   Open a run to group uploads under
+  list    List the workspace's runs, newest first
+  show    Read one run back, with its metadata
+  finish  Close a run
 
-Global flags: --workspace --dev --format --json --quiet --jq — see `help flags`
+For agents: gruntas runs --agents
 exit: 0
 
 $ gruntas help claim
 stdout:
-gruntas claim — Keep an anonymous upload past expiry
+gruntas claim · Keep an anonymous upload past expiry
 
-Usage
   gruntas claim <artifact> <token> [--run]
 
-Moves an anonymous upload into this key's workspace, spending the claim token
-it came back with: `gruntas help push`.
-
-Arguments
-  <artifact>      The artifact slug, or a link carrying it — the card page or
-                  the CDN URL
+Arguments and flags
+  <artifact>      The artifact slug, or a link carrying it: the card pa…
   <claim-token>   The token the anonymous upload came back with
+  --run <string>  The run to group it under while claiming
 
-Flags
-  --run <string>  The run to group it under while claiming — a claimed upload
-                  has none otherwise. Its slug, or a link carrying it
-
-Global flags: --workspace --dev --format --json --quiet --jq — see `help flags`
+For agents: gruntas claim --agents
 exit: 0
 
 $ gruntas help auth
 stdout:
-gruntas auth — Long forms of login, logout and whoami
+gruntas auth · Long forms of login, logout and whoami
 
-Manage the API key — your gruntas account.
+Commands
+  login   The long form of gruntas login
+  logout  The long form of gruntas logout
+  token   Print the stored token
+  verify  The long form of gruntas whoami
 
-Commands (gruntas auth …)
-  login [--token <token>] [--no-browser]
-                              The long form of `gruntas login`
-  logout                      The long form of `gruntas logout`
-  token                       Print the stored token
-  verify                      The long form of `gruntas whoami`
-
-Global flags: --workspace --dev --format --json --quiet --jq — see `help flags`
+For agents: gruntas auth --agents
 exit: 0
 
 $ gruntas help workspaces
 stdout:
-gruntas workspaces — Switch between stored keys
+gruntas workspaces · Switch between stored keys
 
-The stored keys, one per workspace. A key belongs to one workspace, and the
-credentials file holds one key per workspace: logging in against a second
-workspace adds a key rather than replacing the first. Which key a command uses
-is decided in order by --workspace, GRUNTAS_WORKSPACE, the repository's
-.gruntas/config.json, the global config, and finally whichever key logged in
-last. `gruntas config set workspace <name>` pins a repository to a workspace, so
-every command run inside it — by anyone, agent or person — lands there
-without saying so. Where the files live: `gruntas help environment`.
+Commands
+  list  List the stored keys, and the one in use here
+  use   Make a stored key the machine-wide default
 
-Commands (gruntas workspaces …)
-  [list]           List the stored keys, and the one in use here
-  use <workspace>  Make a stored key the machine-wide default
-
-Global flags: --workspace --dev --format --json --quiet --jq — see `help flags`
+For agents: gruntas workspaces --agents
 exit: 0
 
 $ gruntas help config
 stdout:
-gruntas config — Show or set configuration
+gruntas config · Show or set configuration
 
-Pins a repository, or the machine, to a workspace: `gruntas help workspaces`.
-`config get <key>` prints one key's effective value and its source.
+Commands
+  show   The effective config, and which layer set each value
+  get    One key's effective value and where it comes from
+  set    Write one value into the repo config, or the global one
+  unset  Remove one value from the repo config, or the global one
 
-Commands (gruntas config …)
-  show                        The effective config, and which layer set each
-                              value
-  get <key>                   One key's effective value and where it comes from
-  set <key> <value> [--global]
-                              Write one value into the repo config, or the
-                              global one
-  unset <key> [--global]      Remove one value from the repo config, or the
-                              global one
-
-Global flags: --workspace --dev --format --json --quiet --jq — see `help flags`
+For agents: gruntas config --agents
 exit: 0
 
 $ gruntas help doctor
 stdout:
-gruntas doctor — Check this machine's setup
+gruntas doctor · Check this machine's setup
 
-Usage
   gruntas doctor
 
-Checks the local setup, and that the registry answers.
+Examples
+  gruntas doctor
+  gruntas doctor --fix
 
-Global flags: --workspace --dev --format --json --quiet --jq — see `help flags`
+For agents: gruntas doctor --agents
 exit: 0
 
 $ gruntas help sessions
 stdout:
-gruntas sessions — List and read agent sessions on this machine
+gruntas sessions · List and read agent sessions on this machine
 
-Usage
-  gruntas sessions [--harness <name>] [--worktree <path>] [--limit N] [--all]
+  gruntas sessions [--harness <name>] [--worktree <path>] [--limit N]
+      [--all]
 
-Lists every agent thread on this machine, newest first.
+Commands
+  show     Read one session back: its turns, messages and parts
+  import   Import this machine's agent transcripts
+  rebuild  Delete the local store and re-import every transcript
+  budget   Check a session against a spend limit
+  Its flags: gruntas help sessions --all
 
-Commands (gruntas sessions …)
-  show <id> [--thinking]      Read one session back: its turns, messages and
-                              parts
-  import --from <provider|all> [--dry-run] [--limit N]
-                              Import this machine's agent transcripts
-  rebuild [--yes]             Delete the local store and re-import every
-                              transcript
-  budget <id> [--max-usd N] [--max-tokens N]
-                              Check a session against a spend limit
+Examples
+  gruntas sessions
+  gruntas sessions show <id>
+  gruntas sessions --json
 
-Flags
-  --harness <string>          Only sessions from this harness, e.g. claude
-  --worktree <string>         Only sessions in this worktree, by path
-  --project <string>          Only this project's sessions, from every worktree
-                              of its repository: its name (gruntas), origin
-                              (github.com/trip1/gruntas), trailing path
-                              (trip1/gruntas), or . for the one you're in
-  --limit <int> (default 50)  List at most this many sessions (default 50)
-  --all                       List every session, ignoring --limit
-
-Global flags: --workspace --dev --format --json --quiet --jq — see `help flags`
+For agents: gruntas sessions --agents
 exit: 0
 
 $ gruntas help pricing
 stdout:
-gruntas pricing — Refresh model prices
+gruntas pricing · Refresh model prices
 
-Commands (gruntas pricing …)
+Commands
   refresh  Refresh the models.dev price cache
 
-Global flags: --workspace --dev --format --json --quiet --jq — see `help flags`
+For agents: gruntas pricing --agents
 exit: 0
 
 $ gruntas help upgrade
 stdout:
-gruntas upgrade — Upgrade gruntas
+gruntas upgrade · Upgrade gruntas
 
-Usage
   gruntas upgrade
 
-Upgrades gruntas to the latest release, its plugins with it. Where auto-upgrade
-paused after two new versions failed to start, it resumes it, even when
-nothing is newer.
+Examples
+  gruntas upgrade
 
-Global flags: --workspace --dev --format --json --quiet --jq — see `help flags`
+For agents: gruntas upgrade --agents
 exit: 0
 
 $ gruntas help help
 stdout:
-gruntas help — This, a command's help, or a topic
+gruntas help · This, a command's help, or a topic
 
-Usage
   gruntas help [command|topic] [--all]
 
-Arguments
-  [command]  The command or topic to describe, e.g. `artifacts attach` or
-             `exit-codes`
-
-Flags
+Arguments and flags
+  [command]  The command or topic to describe, e.g. artifacts attach or…
   --all      List every command and subcommand
 
-Global flags: --workspace --dev --format --json --quiet --jq — see `help flags`
+For agents: gruntas help --agents
 exit: 0
 
 $ gruntas help bogus
@@ -312,13 +223,13 @@ stdout:
       "name": "note",
       "type": "string",
       "default": "",
-      "usage": "With --revises: one line on what changed in this revision. Always write one — it is what the ledger shows"
+      "usage": "With --revises: one line on what changed in this revision. Always write one: it is what the ledger shows"
     },
     {
       "name": "caption",
       "type": "string",
       "default": "",
-      "usage": "What this file shows, recorded on the artifact as `krowk.caption` and used wherever it is pasted. Repeat to caption several files, in the order they are given",
+      "usage": "What this file shows, recorded on the artifact as krowk.caption and used wherever it is pasted. Repeat to caption several files, in the order they are given",
       "repeatable": true
     },
     {
@@ -331,7 +242,7 @@ stdout:
       "name": "private",
       "type": "bool",
       "default": "false",
-      "usage": "Upload where only this workspace can read it. The image still embeds — the byte URL is the capability — but the card opens only for a signed-in member, reads as not found to everyone else, and unfurls nowhere. Needs an API key"
+      "usage": "Upload where only this workspace can read it. The image still embeds (the byte URL is the capability) but the card opens only for a signed-in member, reads as not found to everyone else, and unfurls nowhere. Needs an API key"
     },
     {
       "name": "pull-request",
@@ -343,7 +254,7 @@ stdout:
       "name": "link",
       "type": "string",
       "default": "",
-      "usage": "Link this work is about — the issue, the spec, the discussion. An absolute http(s) URL, repeatable up to 20, recorded on the run as `krowk.links`; label or classify each with --link-title and --link-rel",
+      "usage": "Link this work is about: the issue, the spec, the discussion. An absolute http(s) URL, repeatable up to 20, recorded on the run as krowk.links; label or classify each with --link-title and --link-rel",
       "repeatable": true
     },
     {
@@ -357,14 +268,14 @@ stdout:
       "name": "link-rel",
       "type": "string",
       "default": "",
-      "usage": "What the --link before it is: tracks, fixes, spec, discussion, source, supersedes — or a word of your own",
+      "usage": "What the --link before it is: tracks, fixes, spec, discussion, source, supersedes, or a word of your own",
       "repeatable": true
     },
     {
       "name": "reference",
       "type": "string",
       "default": "",
-      "usage": "Related identifier that is not a URL, e.g. a ticket key — repeat for more than one. A URL is a --link",
+      "usage": "Related identifier that is not a URL, e.g. a ticket key: repeat for more than one. A URL is a --link",
       "repeatable": true
     },
     {
@@ -401,11 +312,38 @@ stdout:
       "name": "metadata",
       "type": "string",
       "default": "",
-      "usage": "Extra key=value metadata, repeatable: on push it lands on each artifact, on `runs start` on the run. Your value wins over a detected one. Metadata is public",
+      "usage": "Extra key=value metadata, repeatable: on push it lands on each artifact, on runs start on the run. Your value wins over a detected one. Metadata is public",
       "repeatable": true
     }
   ],
-  "hidden": false
+  "hidden": false,
+  "notes": [
+    "Prints a link per file. Paste the link where the person reads, not the file.",
+    "--private needs a key. With none, an upload is anonymous and lasts 24 hours.",
+    "--revises <head> adds a revision to an artifact's chain. gruntas history gives the head."
+  ],
+  "errors": [
+    {
+      "error": "private_needs_key",
+      "retryable": false,
+      "exit": 4
+    },
+    {
+      "error": "network_unreachable",
+      "retryable": false,
+      "exit": 6
+    },
+    {
+      "error": "storage_unreachable",
+      "retryable": true,
+      "exit": 6
+    },
+    {
+      "error": "bad_flag",
+      "retryable": false,
+      "exit": 1
+    }
+  ]
 }
 exit: 0
 
@@ -418,7 +356,7 @@ stdout:
     {
       "name": "create",
       "usage": "gruntas artifacts create <file...> [flags]",
-      "summary": "Upload files: the long form of `gruntas push`",
+      "summary": "Upload files: the long form of gruntas push",
       "args": [
         {
           "name": "file",
@@ -444,13 +382,13 @@ stdout:
           "name": "note",
           "type": "string",
           "default": "",
-          "usage": "With --revises: one line on what changed in this revision. Always write one — it is what the ledger shows"
+          "usage": "With --revises: one line on what changed in this revision. Always write one: it is what the ledger shows"
         },
         {
           "name": "caption",
           "type": "string",
           "default": "",
-          "usage": "What this file shows, recorded on the artifact as `krowk.caption` and used wherever it is pasted. Repeat to caption several files, in the order they are given",
+          "usage": "What this file shows, recorded on the artifact as krowk.caption and used wherever it is pasted. Repeat to caption several files, in the order they are given",
           "repeatable": true
         },
         {
@@ -463,7 +401,7 @@ stdout:
           "name": "private",
           "type": "bool",
           "default": "false",
-          "usage": "Upload where only this workspace can read it. The image still embeds — the byte URL is the capability — but the card opens only for a signed-in member, reads as not found to everyone else, and unfurls nowhere. Needs an API key"
+          "usage": "Upload where only this workspace can read it. The image still embeds (the byte URL is the capability) but the card opens only for a signed-in member, reads as not found to everyone else, and unfurls nowhere. Needs an API key"
         },
         {
           "name": "pull-request",
@@ -475,7 +413,7 @@ stdout:
           "name": "link",
           "type": "string",
           "default": "",
-          "usage": "Link this work is about — the issue, the spec, the discussion. An absolute http(s) URL, repeatable up to 20, recorded on the run as `krowk.links`; label or classify each with --link-title and --link-rel",
+          "usage": "Link this work is about: the issue, the spec, the discussion. An absolute http(s) URL, repeatable up to 20, recorded on the run as krowk.links; label or classify each with --link-title and --link-rel",
           "repeatable": true
         },
         {
@@ -489,14 +427,14 @@ stdout:
           "name": "link-rel",
           "type": "string",
           "default": "",
-          "usage": "What the --link before it is: tracks, fixes, spec, discussion, source, supersedes — or a word of your own",
+          "usage": "What the --link before it is: tracks, fixes, spec, discussion, source, supersedes, or a word of your own",
           "repeatable": true
         },
         {
           "name": "reference",
           "type": "string",
           "default": "",
-          "usage": "Related identifier that is not a URL, e.g. a ticket key — repeat for more than one. A URL is a --link",
+          "usage": "Related identifier that is not a URL, e.g. a ticket key: repeat for more than one. A URL is a --link",
           "repeatable": true
         },
         {
@@ -533,7 +471,7 @@ stdout:
           "name": "metadata",
           "type": "string",
           "default": "",
-          "usage": "Extra key=value metadata, repeatable: on push it lands on each artifact, on `runs start` on the run. Your value wins over a detected one. Metadata is public",
+          "usage": "Extra key=value metadata, repeatable: on push it lands on each artifact, on runs start on the run. Your value wins over a detected one. Metadata is public",
           "repeatable": true
         }
       ],
@@ -554,7 +492,7 @@ stdout:
           "name": "before",
           "type": "string",
           "default": "",
-          "usage": "Start after this row — the `next` of the last page"
+          "usage": "Start after this row: the next of the last page"
         },
         {
           "name": "run",
@@ -572,7 +510,7 @@ stdout:
       "args": [
         {
           "name": "artifact",
-          "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+          "summary": "The artifact slug, or a link carrying it: the card page or the CDN URL",
           "required": true
         }
       ],
@@ -585,7 +523,7 @@ stdout:
       "args": [
         {
           "name": "artifact",
-          "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+          "summary": "The artifact slug, or a link carrying it: the card page or the CDN URL",
           "required": true
         }
       ],
@@ -594,7 +532,7 @@ stdout:
           "name": "run",
           "type": "string",
           "default": "",
-          "usage": "The run to put it under — required, and it must be one this workspace holds. Its slug, or a link carrying it"
+          "usage": "The run to put it under: required, and it must be one this workspace holds. Its slug, or a link carrying it"
         }
       ],
       "hidden": false
@@ -602,11 +540,11 @@ stdout:
     {
       "name": "delete",
       "usage": "gruntas artifacts delete <art> [token]",
-      "summary": "Take an artifact down — immediate, cannot be undone",
+      "summary": "Take an artifact down: immediate, cannot be undone",
       "args": [
         {
           "name": "artifact",
-          "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+          "summary": "The artifact slug, or a link carrying it: the card page or the CDN URL",
           "required": true
         },
         {
@@ -620,11 +558,11 @@ stdout:
     {
       "name": "claim",
       "usage": "gruntas artifacts claim <art> <token> [--run]",
-      "summary": "The long form of `gruntas claim`",
+      "summary": "The long form of gruntas claim",
       "args": [
         {
           "name": "artifact",
-          "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+          "summary": "The artifact slug, or a link carrying it: the card page or the CDN URL",
           "required": true
         },
         {
@@ -638,7 +576,7 @@ stdout:
           "name": "run",
           "type": "string",
           "default": "",
-          "usage": "The run to group it under while claiming — a claimed upload has none otherwise. Its slug, or a link carrying it"
+          "usage": "The run to group it under while claiming: a claimed upload has none otherwise. Its slug, or a link carrying it"
         }
       ],
       "hidden": false
@@ -706,7 +644,22 @@ stdout:
           "usage": "Show full thinking parts instead of one line each"
         }
       ],
-      "hidden": false
+      "hidden": false,
+      "notes": [
+        "Takes a full id, an id prefix of 8 or more, or a foreign session id."
+      ],
+      "errors": [
+        {
+          "error": "no_session",
+          "retryable": false,
+          "exit": 2
+        },
+        {
+          "error": "ambiguous_session",
+          "retryable": false,
+          "exit": 1
+        }
+      ]
     },
     {
       "name": "import",
@@ -743,7 +696,7 @@ stdout:
           "name": "yes",
           "type": "bool",
           "default": "false",
-          "usage": "Delete without asking — required when nobody is at a terminal to confirm"
+          "usage": "Delete without asking: required when nobody is at a terminal to confirm"
         }
       ],
       "hidden": false
@@ -770,7 +723,7 @@ stdout:
           "name": "max-tokens",
           "type": "string",
           "default": "",
-          "usage": "Trip when the session's generated tokens (output and reasoning — the session's and its subagents') are over this many"
+          "usage": "Trip when the session's generated tokens (output and reasoning: the session's and its subagents') are over this many"
         }
       ],
       "hidden": false
@@ -790,7 +743,28 @@ stdout:
       "hidden": true
     }
   ],
-  "hidden": false
+  "hidden": false,
+  "notes": [
+    "Lists this machine's sessions, and once sync is set up, your other machines' synced ones.",
+    "gruntas sessions show <id> reads one session back, turn by turn."
+  ],
+  "errors": [
+    {
+      "error": "bad_flag",
+      "retryable": false,
+      "exit": 1
+    },
+    {
+      "error": "unknown_project",
+      "retryable": false,
+      "exit": 1
+    },
+    {
+      "error": "store_unavailable",
+      "retryable": false,
+      "exit": 6
+    }
+  ]
 }
 exit: 0
 

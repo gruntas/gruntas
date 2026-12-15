@@ -645,7 +645,7 @@ fn the_overview_shows_the_top_problem_and_nothing_when_nothing_is_wrong() {
     b.claude_signed_in();
     let out = b.command(&api, &[]).output().unwrap();
     let said = String::from_utf8_lossy(&out.stdout);
-    assert!(out.status.success() && said.contains("gruntas help agents"), "{said}");
+    assert!(out.status.success() && said.contains("gruntas <command> --agents"), "{said}");
     assert!(!said.contains("not registered"), "{said}");
     assert!(!said.contains(REMINDER), "{said}");
 }

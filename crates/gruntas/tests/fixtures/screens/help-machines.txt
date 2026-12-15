@@ -1,0 +1,18 @@
+$ gruntas help machines
+gruntas machines · Your machines, and what each can take
+
+Commands
+  list      Your machines, and what each can take
+  add       Add a machine over ssh, or show a code that adds one
+  remove    Take a machine off your list and rotate your key
+  rename    Show a machine by a name of yours, and say its handle
+  alias     Add or remove another name a machine answers to
+  wake      Wake a sleeping machine over the LAN
+  recovery  Your recovery kit: see it, make a new one, test it
+
+Examples
+  gruntas machines
+  gruntas machines add user@host
+  gruntas machines remove studio
+
+For agents: gruntas machines --agents

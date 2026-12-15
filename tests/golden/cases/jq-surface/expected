@@ -23,6 +23,7 @@ stdout:
 "jq","string"
 "help","bool"
 "version","bool"
+"agents","bool"
 exit: 0
 
 $ gruntas help --jq '.environment[0] | to_entries[0].key'
@@ -47,7 +48,7 @@ exit: 0
 
 $ gruntas help --jq '.environment[0] | tojson'
 stdout:
-{"name":"GRUNTAS_TOKEN","usage":"API token — wins over the credentials file"}
+{"name":"GRUNTAS_TOKEN","usage":"API token: wins over the credentials file"}
 exit: 0
 
 $ gruntas help --jq '[.commands[0].args[0] | tostream]'

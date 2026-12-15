@@ -21,6 +21,13 @@ breaking changes may affect it without notice.
 
 ### Added
 
+- **`gruntas <command> --agents` says how an agent drives a command, and
+  runs nothing.** It prints the command's brief as JSON: usage, arguments,
+  flags, the questions it may ask and the flag that answers each, notes on
+  using it well, its errors and its exit codes. The brief is read from the
+  same catalog as the help, and `gruntas help <command> --json` carries
+  the same fields.
+
 - **`gruntas doctor --fix` repairs this machine's server, and agents can
   call it.** It restarts a server that stopped, runs an older gruntas or
   has gone silent to your other machines (which re-arms its announcing),
@@ -73,6 +80,15 @@ breaking changes may affect it without notice.
 
 ### Changed
 
+- **`gruntas help` lists twelve commands in four groups.** Work (run,
+  status, sessions, projects), Machines (machines, server, setup),
+  Accounts (login, connect) and Share and fix (push, doctor, upgrade),
+  with no logo. `gruntas help --all` lists every command, and marks the
+  older names that still run ("older name for gruntas machines"). A
+  command's own help fits 24 lines: its usage, commands or flags, up to
+  three examples, and how an agent drives it; the long explanation is in
+  `gruntas help <command> --all`, and Tailscale's in `gruntas help
+  tailscale`.
 - **Every question is asked one of three ways, and none by a single key.**
   gruntas asks for text, a yes or no, or one pick from a list, and every
   answer ends with Enter: no more single-key answers such as the recovery
