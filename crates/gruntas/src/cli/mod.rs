@@ -59,6 +59,8 @@ mod server;
 mod server_on;
 #[cfg(all(feature = "harness", unix))]
 mod power;
+#[cfg(all(feature = "harness", unix))]
+mod machines_view;
 mod machine;
 #[cfg(feature = "harness")]
 mod mcp;
@@ -684,6 +686,8 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["machines", "accept", ..] => accept::accept(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["machines"] | ["machines", "list", ..] | ["hosts", ..] => synced::machines(ctx),
+        #[cfg(all(feature = "harness", unix))]
+        ["machines", "show", name] => synced::machine_show(ctx, name),
         #[cfg(all(feature = "harness", unix))]
         ["machines", "add", ..] => pairing::add(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]

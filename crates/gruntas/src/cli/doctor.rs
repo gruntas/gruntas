@@ -71,14 +71,21 @@ pub(crate) fn doctor(ctx: &mut Ctx) -> Result<(), gruntas_api::Error> {
     if ctx.format != Format::Human {
         ctx.emit(&crate::output::encode(&report))?;
     } else {
-        let text = human(&report, ctx.colour);
+        #[cfg(all(feature = "harness", unix))]
+        let name = match super::health::Machine::here(ctx, signed_in) {
+            super::health::Machine::Registered { name, .. } => name,
+            _ => super::machine::host_name(),
+        };
+        #[cfg(not(all(feature = "harness", unix)))]
+        let name = super::machine::host_name();
+        let text = if ctx.f.detail { human(&report, ctx.colour) } else { screen(&report, &name, ctx.colour).join("\n") };
         let _ = writeln!(ctx.io.stdout, "{text}");
     }
     // Exits non-zero exactly when a check failed: a warning is worth knowing,
     // and is no failure.
     match failing {
         0 => Ok(()),
-        n => Err(gruntas_api::fail("doctor_failed", format!("{} failed — each ✗ line says what fixes it", if n == 1 { "1 check".to_string() } else { format!("{n} checks") }))),
+        n => Err(crate::output::problem::Problem::new("doctor_failed", if n == 1 { "1 check failed".to_string() } else { format!("{n} checks failed") }).into()),
     }
 }
 
@@ -158,6 +165,89 @@ fn plugin_checks(ctx: &Ctx) -> Vec<Value> {
         .collect()
 }
 
+/// The command a check's fix names, and its words around it: `(said,
+/// command)`. A fix that is only a command is that command.
+fn fix_of(fix: &str) -> (String, String) {
+    let fix = fix.trim();
+    if fix.starts_with("gruntas ") && !fix.contains(['`', ';', ',']) {
+        return (String::new(), fix.to_string());
+    }
+    let lines = crate::output::fix::fix_lines(fix);
+    let cmd = lines.iter().map(|l| l.cmd.clone()).find(|c| !c.is_empty()).unwrap_or_default();
+    let said = lines.first().map(|l| l.say.trim_end_matches('.').to_string()).unwrap_or_default();
+    (said, cmd)
+}
+
+/// `gruntas doctor` (CLI language D11): this machine and its version,
+/// each failure and warning on a line, how many other checks passed, and
+/// one `→` for the first failure (else warning). With `--fix`: a line per
+/// repair, what still needs the person, and the one `→`. Every check with
+/// its fix is `--detail`.
+fn screen(report: &Map<String, Value>, machine: &str, colour: bool) -> Vec<String> {
+    use crate::output::ui::{facts, hint_lines, Glyph};
+    let text = |c: &Value, k: &str| c.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+    let checks: Vec<&Value> = report.get("checks").and_then(Value::as_array).into_iter().flatten().collect();
+    let sentence = |s: String| crate::output::fix::capitalised(s.trim_end_matches('.'));
+    // One line a check: what it says first, within the line (--detail has it whole).
+    let one_line = |s: String| {
+        let cut = [": ", " ("].iter().filter_map(|sep| s.find(sep)).filter(|i| *i > 20).min().unwrap_or(s.len());
+        let mut s = s[..cut].to_string();
+        while s.chars().count() > 66 {
+            match s.rfind(", ") {
+                Some(i) if i > 20 => s.truncate(i),
+                _ => {
+                    s = s.chars().take(65).collect::<String>() + "…";
+                    break;
+                }
+            }
+        }
+        sentence(s)
+    };
+    let mut lines = vec![facts(colour, &[machine.to_string(), format!("gruntas {}", report.get("version").and_then(Value::as_str).unwrap_or_default())]), String::new()];
+    let fixing = report.get("fixed").and_then(Value::as_array);
+    if let Some(fixed) = fixing {
+        for f in fixed.iter().filter_map(Value::as_str) {
+            lines.push(format!("{} {}", Glyph::Ok.paint(colour), sentence(f.to_string())));
+        }
+        for l in report.get("left").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+            lines.push(format!("{} {}", Glyph::Fail.paint(colour), sentence(l.to_string())));
+        }
+    }
+    let failed: Vec<&&Value> = checks.iter().filter(|c| c["status"] == "fail").collect();
+    let warned: Vec<&&Value> = checks.iter().filter(|c| c["status"] == "warn").collect();
+    for c in &failed {
+        lines.push(format!("{} {}", Glyph::Fail.paint(colour), one_line(text(c, "message"))));
+    }
+    for c in &warned {
+        lines.push(format!("{} {}", Glyph::Warn.paint(colour), one_line(text(c, "message"))));
+    }
+    let passed = checks.iter().filter(|c| c["status"] == "pass").count();
+    if passed > 0 {
+        let other = if failed.is_empty() && warned.is_empty() { "" } else { " other" };
+        lines.push(format!("{} {passed}{other} check{} passed", Glyph::Ok.paint(colour), if passed == 1 { "" } else { "s" }));
+    }
+    if let Some(repair) = report.get("repair").and_then(Value::as_str) {
+        lines.push(format!("{} {}", Glyph::Warn.paint(colour), sentence(repair.to_string())));
+    }
+    // The one next action: the first failure's fix, else a warning's.
+    if let Some(c) = failed.iter().chain(&warned).find(|c| !text(c, "fix").is_empty()) {
+        let (said, cmd) = fix_of(&text(c, "fix"));
+        let needs_you = if fixing.is_some() { "This one needs you" } else { "Fix it" };
+        lines.push(String::new());
+        if cmd.is_empty() {
+            lines.push(format!("{} {needs_you}: {}", crate::output::paint(colour, crate::output::BOLD, "→"), sentence(said)));
+        } else {
+            let label = match (said.is_empty(), fixing.is_some()) {
+                (true, _) => needs_you.to_string(),
+                (false, true) => format!("{needs_you}. {}", sentence(said)),
+                (false, false) => sentence(said),
+            };
+            lines.extend(hint_lines(colour, &label, &cmd));
+        }
+    }
+    lines
+}
+
 /// The report for a person: the facts as a table, then each check with a
 /// mark for how it went and, when it did not pass, what fixes it.
 fn human(report: &Map<String, Value>, colour: bool) -> String {
@@ -229,7 +319,7 @@ fn human(report: &Map<String, Value>, colour: bool) -> String {
                 }
             }
             None if text("fix").is_empty() => lines.push(format!("{mark} {}", text("message"))),
-            None => lines.push(format!("{mark} {} — {}", text("message"), text("fix"))),
+            None => lines.push(format!("{mark} {}: {}", text("message"), text("fix"))),
         }
     }
     // `doctor --fix`: what it repaired, and what it left and why.
@@ -283,7 +373,7 @@ fn pricing_check(ctx: &Ctx) -> Value {
     };
     let mut v = json!({ "name": "pricing", "status": status, "message": fresh.describe(now) });
     if status == "warn" {
-        v["hint"] = json!("run `gruntas pricing refresh`, or `gruntas sessions sync`, which refreshes prices once a day");
+        v["hint"] = json!("run gruntas pricing refresh, or gruntas sessions sync, which refreshes prices once a day");
     }
     if let Some(d) = fresh.age_days(now) {
         v["age_days"] = json!(d);
@@ -317,7 +407,7 @@ fn providers_check(reports: &Result<Reports, gruntas_api::Error>) -> Value {
     };
     let states: Map<String, Value> = reports.iter().map(|r| (r.instance.clone(), json!(r.readiness.state()))).collect();
     let mut v = json!({ "name": "providers", "status": if ready.is_empty() { "warn" } else { "pass" }, "message": message, "instances": states });
-    v["hint"] = json!("run `gruntas connect` to add one, or `gruntas providers list --check` for where each key or login comes from");
+    v["hint"] = json!("run gruntas connect to add one, or gruntas providers list --check for where each key or login comes from");
     v
 }
 
@@ -495,34 +585,34 @@ fn probe(client: &Client) -> String {
     match client.root() {
         Ok(s) if s.service.is_empty() => "reachable, but not a gruntas registry".into(),
         Ok(s) => format!("reachable ({}, {})", s.service, s.versions.join(" ")),
-        Err(e) if e.status != 0 => format!("reachable (HTTP {}) — {}", e.status, e.code()),
+        Err(e) if e.status != 0 => format!("reachable (HTTP {}): {}", e.status, e.code()),
         Err(e) => match e.body.get("detail").and_then(Value::as_str).filter(|d| !d.is_empty()) {
-            Some(detail) => format!("unreachable — {} — {detail}", e.code()),
-            None => format!("unreachable — {}", e.code()),
+            Some(detail) => format!("unreachable ({}) {detail}", e.code()),
+            None => format!("unreachable: {}", e.code()),
         },
     }
 }
 
 fn key_summary(verified: &Option<Result<gruntas_api::types::Key, gruntas_api::Error>>) -> String {
     match verified {
-        None => "none — uploads will be anonymous".into(),
+        None => "none: uploads will be anonymous".into(),
         Some(Ok(k)) if !k.name.is_empty() => format!("{} ({}) {}", k.key_id, k.workspace, k.name),
         Some(Ok(k)) => format!("{} ({})", k.key_id, k.workspace),
-        Some(Err(e)) => format!("rejected — {}", e.code()),
+        Some(Err(e)) => format!("rejected: {}", e.code()),
     }
 }
 
 fn workspace_summary(ctx: &Ctx, resolved: &Result<(String, String), gruntas_api::Error>) -> String {
     let (ws, source) = match resolved {
-        Err(e) => return format!("unresolvable — {}", e.fix()),
+        Err(e) => return format!("unresolvable: {}", e.fix()),
         Ok(r) => r,
     };
     if !ws.is_empty() {
         if creds::read_token(ctx.io.env, ws).is_empty() {
-            return format!("{ws} ({source}) — but no key is stored for it, so every command here fails");
+            return format!("{ws} ({source}): but no key is stored for it, so every command here fails");
         }
         if !ctx.env("GRUNTAS_TOKEN").is_empty() {
-            return format!("{ws} ({source}) — but GRUNTAS_TOKEN is set and wins; uploads land wherever that key acts, and `gruntas whoami` names it");
+            return format!("{ws} ({source}): but GRUNTAS_TOKEN is set and wins; uploads land wherever that key acts, and gruntas whoami names it");
         }
         return format!("{ws} ({source})");
     }
@@ -530,9 +620,9 @@ fn workspace_summary(ctx: &Ctx, resolved: &Result<(String, String), gruntas_api:
         return format!("{} (stored default)", id.workspace);
     }
     if creds::token_source(ctx.io.env, "") == TOKEN_SOURCE_NONE {
-        return "none — uploads will be anonymous".into();
+        return "none: uploads will be anonymous".into();
     }
-    "unknown — not recorded at login; `gruntas whoami` asks the registry".into()
+    "unknown: not recorded at login; gruntas whoami asks the registry".into()
 }
 
 fn config_summary() -> String {
@@ -619,7 +709,7 @@ fn silent(state: Option<&gruntas_harness::daemon::state::ServerState>, pid: u32)
     use gruntas_harness::daemon::state::Unseen;
     let Some(unseen) = state.filter(|s| s.pid == Some(pid)).and_then(|s| s.unseen(jiff::Timestamp::now().as_millisecond())) else { return Ok(false) };
     match unseen {
-        Unseen::Refused(e) if e.not_the_releases() => Err(format!("{}: {} — a restart would not change that", super::health::NOT_VISIBLE, e.message)),
+        Unseen::Refused(e) if e.not_the_releases() => Err(format!("{}: {}, a restart would not change that", super::health::NOT_VISIBLE, e.message)),
         _ => Ok(true),
     }
 }

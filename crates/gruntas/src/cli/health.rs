@@ -63,10 +63,10 @@ impl Check {
         v
     }
 
-    /// "message — fix": what the overview and the doctor's lines say.
+    /// "message: fix": what the overview and the doctor's lines say.
     pub(super) fn said(&self) -> String {
         match &self.fix {
-            Some(fix) => format!("{} — {fix}", self.message),
+            Some(fix) => format!("{}: {fix}", self.message),
             None => self.message.clone(),
         }
     }
@@ -159,7 +159,7 @@ pub(super) fn server(machine: &Machine, served: &Served) -> Check {
     const NAME: &str = "always_on";
     match served {
         Served::NoService => return Check::new(NAME, Status::Skip, "There is no service to run the server on this platform", None),
-        Served::Declined => return Check::new(NAME, Status::Skip, "You declined the server: `gruntas server install` sets it up", None),
+        Served::Declined => return Check::new(NAME, Status::Skip, "You declined the server: gruntas server install sets it up", None),
         _ => {}
     }
     if !matches!(machine, Machine::Registered { .. }) {
@@ -187,13 +187,13 @@ pub(super) fn server(machine: &Machine, served: &Served) -> Check {
         // stands in the way is said, and from then on it fails.
         Served::Record { blockers, .. } => match blockers.first() {
             Some((_, message, fix)) => {
-                let then = fix.as_deref().map(|f| format!(" — {f}")).unwrap_or_default();
+                let then = fix.as_deref().map(|f| format!(": {f}")).unwrap_or_default();
                 Check::new(NAME, Status::Pass, format!("The server is installed, but: {message}{then}"), None)
             }
-            None => Check::new(NAME, Status::Pass, "The server is installed, but your other machines do not see it yet — gruntas server status", None),
+            None => Check::new(NAME, Status::Pass, "The server is installed, but your other machines do not see it yet: gruntas server status", None),
         },
         // Installed, a pass until 2026-12-11, as above.
-        Served::Unreadable(why, true) => Check::new(NAME, Status::Pass, format!("The server is installed, but its state could not be read: {why} — gruntas server status"), None),
+        Served::Unreadable(why, true) => Check::new(NAME, Status::Pass, format!("The server is installed, but its state could not be read: {why}, gruntas server status"), None),
         Served::Unreadable(why, false) => Check::new(NAME, Status::Fail, format!("The server's state could not be read: {why}"), Some("gruntas server status")),
         Served::NoService | Served::Declined => unreachable!("answered above"),
     }

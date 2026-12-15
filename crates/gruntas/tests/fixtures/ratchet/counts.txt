@@ -1,4 +1,4 @@
-# Non-test string literals with an em dash or a backtick, per file: 1413 in all.
+# Non-test string literals with an em dash or a backtick, per file: 1379 in all.
 # Only ever lowered; see tests/string_ratchet.rs.
 3 gruntas-api/src/autoupgrade/mod.rs
 2 gruntas-api/src/autoupgrade/place.rs
@@ -171,7 +171,6 @@
 5 gruntas/src/cli/setup.rs
 2 gruntas/src/cli/spend.rs
 1 gruntas/src/cli/sync.rs
-34 gruntas/src/cli/synced.rs
 6 gruntas/src/cli/t3.rs
 7 gruntas/src/cli/telegram.rs
 4 gruntas/src/cli/trust.rs

@@ -3,6 +3,7 @@ gruntas machines · Your machines, and what each can take
 
 Commands
   list      Your machines, and what each can take
+  show      One machine: its state, capacity, accounts and reach
   add       Add a machine over ssh, or show a code that adds one
   remove    Take a machine off your list and rotate your key
   rename    Show a machine by a name of yours, and say its handle
