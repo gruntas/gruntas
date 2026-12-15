@@ -1,6 +1,6 @@
-$ gruntas login --verify
+$ gruntas billing
 ✗ Not signed in to gruntas
-  There is no key to check
+  Billing belongs to a workspace
 
 → Sign in:
     gruntas login

@@ -20,9 +20,10 @@ stderr:
   "ok": false,
   "error": {
     "error": "no_session",
-    "fix": "\"nope\" matches no session — pass a full id, an id prefix of at least 8 chars, or a foreign session id",
-    "fix_command": null,
-    "message": "\"nope\" matches no session — pass a full id, an id prefix of at least 8 chars, or a foreign session id",
+    "fix": "gruntas sessions",
+    "fix_command": "gruntas sessions",
+    "hint": "See the sessions here",
+    "message": "No session nope on this machine",
     "question": null,
     "retryable": false
   }

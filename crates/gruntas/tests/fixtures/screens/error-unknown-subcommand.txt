@@ -1,6 +1,6 @@
 $ gruntas machines frob
 ✗ No command called machines frob
-  It takes list, add, remove, show or rename
+  It takes list, add, remove, rename, alias, wake or recovery
 
-→ Did you mean:
-    gruntas machines show
+→ See them all:
+    gruntas help machines

@@ -50,7 +50,7 @@ stderr:
   "error": {
     "error": "bad_flag",
     "fix": "`--strict` is only a flag of `gruntas -p --on`",
-    "fix_command": "gruntas -p --on",
+    "fix_command": null,
     "message": "`--strict` is only a flag of `gruntas -p --on`",
     "question": null,
     "retryable": false
@@ -65,7 +65,7 @@ stderr:
   "error": {
     "error": "bad_flag",
     "fix": "`--detach` is only a flag of `gruntas -p --on`",
-    "fix_command": "gruntas -p --on",
+    "fix_command": null,
     "message": "`--detach` is only a flag of `gruntas -p --on`",
     "question": null,
     "retryable": false

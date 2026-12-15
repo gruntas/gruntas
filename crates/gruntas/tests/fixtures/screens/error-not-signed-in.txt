@@ -1,6 +1,6 @@
-$ gruntas billing
+$ gruntas whoami
 ✗ Not signed in to gruntas
-  Billing belongs to a workspace
+  There is no key to check
 
 → Sign in:
     gruntas login

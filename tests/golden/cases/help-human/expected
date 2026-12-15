@@ -258,7 +258,7 @@ exit: 0
 
 $ gruntas help exit codes --format human
 stderr:
-✗ No command or help topic called exit
+✗ No command or help topic called exit codes
 
 → See the commands:
     gruntas help

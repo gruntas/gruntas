@@ -5,7 +5,7 @@ stderr:
   "error": {
     "error": "missing_argument",
     "fix": "pass the key and the value: `gruntas config set workspace <name>` — keys: workspace",
-    "fix_command": "gruntas config set workspace <name>",
+    "fix_command": null,
     "message": "Pass the key and the value: `gruntas config set workspace <name>` — keys: workspace",
     "question": null,
     "retryable": false
@@ -20,7 +20,7 @@ stderr:
   "error": {
     "error": "missing_argument",
     "fix": "pass the key and the value: `gruntas config set workspace <name>` — keys: workspace",
-    "fix_command": "gruntas config set workspace <name>",
+    "fix_command": null,
     "message": "Pass the key and the value: `gruntas config set workspace <name>` — keys: workspace",
     "question": null,
     "retryable": false
@@ -35,7 +35,7 @@ stderr:
   "error": {
     "error": "missing_argument",
     "fix": "pass the key: `gruntas config unset workspace` — keys: workspace",
-    "fix_command": "gruntas config unset workspace",
+    "fix_command": null,
     "message": "Pass the key: `gruntas config unset workspace` — keys: workspace",
     "question": null,
     "retryable": false

@@ -118,6 +118,6 @@ fn pj06_sessions_project_gruntas_lists_sessions_from_every_worktree_including_on
     assert_eq!(titles(&home, &code.join("notes"), "."), ["in a local project"], "and by the directory it is in");
 
     let (ok, out) = run(&home, &home, &["sessions", "--project", "grunt"]);
-    assert!(!ok && out.contains("No project \\\"grunt\\\"") && out.contains("Did you mean: gruntas (github.com/trip1/gruntas)?") && out.contains("All: gruntas projects"), "{out}");
+    assert!(!ok && out.contains("No project called grunt") && out.contains("Did you mean gruntas (github.com/trip1/gruntas)?") && out.contains("gruntas projects"), "{out}");
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }

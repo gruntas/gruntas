@@ -946,10 +946,8 @@ pub fn error_body(err: &Error) -> BTreeMap<String, Value> {
         let said = if fix.is_empty() { fix::sentence(&err.code().replace('_', " ")) } else { fix::capitalised(&fix) };
         body.insert("message".into(), json!(said));
     }
-    if !body.contains_key("fix_command") {
-        let cmd = fix::fix_lines(&fix).into_iter().map(|l| l.cmd).find(|c| !c.is_empty());
-        body.insert("fix_command".into(), json!(cmd));
-    }
+    // Not yet a Problem: no command it names is known to run as it is.
+    body.entry("fix_command".into()).or_insert(Value::Null);
     body.entry("question".into()).or_insert(Value::Null);
     body
 }
@@ -963,6 +961,13 @@ pub fn error(err: &Error, f: Format, quiet: bool, colour: bool) -> String {
     if f == Format::Json {
         return if quiet { encode(&body) } else { encode(&Envelope { ok: false, error: Some(body), ..Envelope::default() }) };
     }
+    let mut out = error_lines(err, colour);
+    out += &kept_lines(err, colour);
+    out
+}
+
+/// The error itself, for a person.
+fn error_lines(err: &Error, colour: bool) -> String {
     if let Some(p) = problem::Problem::from_error(err) {
         return p.human(colour).join("\n");
     }
@@ -970,13 +975,32 @@ pub fn error(err: &Error, f: Format, quiet: bool, colour: bool) -> String {
     let said = |k: &str| err.body.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
     if err.status != 0 {
         let what = fix::sentence(&err.code().replace('_', " "));
-        let why = said("message").or_else(|| said("fix"));
+        // The client's own remedy, where it wrote one, before the registry's words.
+        let why = said("fix").or_else(|| said("message"));
         return match why {
             Some(why) => format!("{}\n{}", fail(&what), paint(colour, DIM, &format!("  {}", fix::sentence(&why)))),
             None => fail(&what),
         };
     }
     fail(&said("fix").map(|s| fix::capitalised(&s)).unwrap_or_else(|| fix::sentence(&err.code().replace('_', " "))))
+}
+
+/// What a failure must not lose for a person, under it: the links that
+/// uploaded before it, and a run it left open.
+fn kept_lines(err: &Error, colour: bool) -> String {
+    let mut out = String::new();
+    if let Some(Value::Array(urls)) = err.body.get("uploaded_before_failure") {
+        out += "\n  Uploaded before it failed:";
+        for url in urls.iter().filter_map(Value::as_str) {
+            out += &format!("\n    {url}");
+        }
+    }
+    if err.body.get("run_open") == Some(&Value::Bool(true))
+        && let Some(run) = err.body.get("run").and_then(Value::as_str)
+    {
+        out += &paint(colour, DIM, &format!("\n  Run {run} is still open: gruntas runs finish {run}"));
+    }
+    out
 }
 
 pub(crate) const BOLD: &str = "1";
@@ -1081,7 +1105,7 @@ mod tests {
         assert_eq!((json["ok"].as_bool(), json["error"]["error"].as_str()), (Some(false), Some("not_authenticated")));
         assert_eq!(json["error"]["fix"], "no key to verify — run `gruntas login --token krowk_sk_...`, or upload anonymously");
         assert_eq!(json["error"]["message"], "No key to verify — run `gruntas login --token krowk_sk_...`, or upload anonymously");
-        assert_eq!(json["error"]["fix_command"], "gruntas login --token krowk_sk_...");
+        assert!(json["error"]["fix_command"].is_null(), "not yet a Problem: no command is known to run as it is");
         assert!(json["error"]["question"].is_null());
         // No text at all: the code said as words.
         assert_eq!(error(&fail("selection_cancelled", ""), Format::Human, false, false), "✗ Selection cancelled.");

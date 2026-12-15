@@ -16,12 +16,19 @@ exit: 0
 
 $ gruntas project grunt --format human
 stderr:
-✗ No project "grunt". Did you mean: gruntas (github.com/trip1/gruntas)? All: gruntas projects
+✗ No project called grunt
+  Did you mean gruntas (github.com/trip1/gruntas)?
+
+→ See every project:
+    gruntas projects
 exit: 1
 
 $ gruntas project nothing-like-it --format human
 stderr:
-✗ No project "nothing-like-it". All: gruntas projects
+✗ No project called nothing-like-it
+
+→ See every project:
+    gruntas projects
 exit: 1
 
 $ gruntas project gruntas extra --format human

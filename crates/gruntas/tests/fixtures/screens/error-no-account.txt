@@ -1,6 +1,0 @@
-$ gruntas run claude --account work
-✗ No account called work
-  Accounts here: claude, claude:herder, claude:trip1
-
-→ Connect it:
-    gruntas connect anthropic --name work

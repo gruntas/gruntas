@@ -1100,10 +1100,7 @@ pub(super) fn resolve_arg(ctx: &Ctx, conn: &Connection, args: &[String], verb: &
     match gruntas_store::resolve_session_id(conn, reference) {
         Ok(id) => Ok(id),
         Err(StoreError::Ambiguous { message, .. }) => Err(fail("ambiguous_session", message)),
-        Err(StoreError::NotFound(_)) => Err(fail(
-            "no_session",
-            format!("{:?} matches no session — pass a full id, an id prefix of at least 8 chars, or a foreign session id", reference.trim()),
-        )),
+        Err(StoreError::NotFound(_)) => Err(crate::output::errors::no_session(reference.trim())),
         Err(e) => Err(store_fail(&e, &db_path_string(ctx))),
     }
 }

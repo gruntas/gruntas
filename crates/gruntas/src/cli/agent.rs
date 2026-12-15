@@ -167,6 +167,7 @@ fn with_progress(mut e: Error, done: &[Artifact], run: &str, own_run: bool) -> E
     }
     if own_run {
         e.body.insert("run".into(), json!(run));
+        e.body.insert("run_open".into(), json!(true));
         let finish = format!("the run is still open — close it with `gruntas runs finish {run}`");
         let fix = match e.fix() {
             f if f.is_empty() => finish,
