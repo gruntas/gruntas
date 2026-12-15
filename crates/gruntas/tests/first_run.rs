@@ -79,15 +79,20 @@ impl Sandbox {
         let sudo = refuses(&format!("\nprintf '%s\\n' \"$*\" >> {}", root.join("sudo.log").display()));
         // macOS's server step is launchd's: a `launchctl` that logs, says the
         // agent is loaded once it was bootstrapped, and then runs its
-        // `server run`. Without it the real one would boot out the person's
-        // own server agent.
+        // `server run`, kept alive as `KeepAlive` keeps it: started again
+        // after any exit until it is booted out (`keepalive`, whose stop
+        // stops the server too). One kept alive already is not started
+        // twice. Without it the real one would boot out the person's own
+        // server agent.
+        let keepalive = "#!/bin/sh\ntrap 'kill \"$s\" 2>/dev/null; exit 0' TERM INT\nwhile :; do \"$@\" & s=$!; wait \"$s\"; sleep 1; done\n".to_string();
         let launchctl = format!(
-            "#!/bin/sh\necho \"$@\" >> {0}\nunit=\"$HOME/Library/LaunchAgents/com.gruntas.host.plist\"\n{serve}case \"$1\" in\n  print) grep -q '^bootstrap ' {0} ;;\n  bootstrap|kickstart) [ -f \"$unit\" ] || exit 0\n    exe=$(awk '/<key>ProgramArguments/{{on=1;next}} on&&/<string>/{{sub(/.*<string>/,\"\");sub(/<\\/string>.*/,\"\");print;exit}}' \"$unit\")\n    ( export GRUNTAS_HOST_IDLE=0 GRUNTAS_HOST_SERVICE=1; detach \"$exe\" server run ) </dev/null >>{1} 2>&1 &\n    echo $! >> {2} ;;\n  bootout) unserve ;;\nesac\n",
+            "#!/bin/sh\necho \"$@\" >> {0}\nunit=\"$HOME/Library/LaunchAgents/com.gruntas.host.plist\"\n{serve}kept() {{\n  for p in $(cat {2} 2>/dev/null); do kill -0 \"$p\" 2>/dev/null && return 0; done\n  return 1\n}}\ncase \"$1\" in\n  print) grep -q '^bootstrap ' {0} ;;\n  bootstrap|kickstart) [ -f \"$unit\" ] || exit 0\n    kept && exit 0\n    exe=$(awk '/<key>ProgramArguments/{{on=1;next}} on&&/<string>/{{sub(/.*<string>/,\"\");sub(/<\\/string>.*/,\"\");print;exit}}' \"$unit\")\n    ( export GRUNTAS_HOST_IDLE=0 GRUNTAS_HOST_SERVICE=1; detach {3} \"$exe\" server run ) </dev/null >>{1} 2>&1 &\n    echo $! >> {2} ;;\n  bootout) unserve ;;\nesac\n",
             root.join("launchctl.log").display(),
             daemon_log.display(),
-            pids.display()
+            pids.display(),
+            root.join("bin/keepalive").display()
         );
-        for (name, text) in [("systemctl", systemctl), ("loginctl", loginctl), ("launchctl", launchctl), ("sudo", sudo), ("crontab", refuses(""))] {
+        for (name, text) in [("systemctl", systemctl), ("loginctl", loginctl), ("launchctl", launchctl), ("keepalive", keepalive), ("sudo", sudo), ("crontab", refuses(""))] {
             let stub = root.join("bin").join(name);
             std::fs::write(&stub, text).unwrap();
             std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
