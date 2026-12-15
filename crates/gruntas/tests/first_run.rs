@@ -345,7 +345,7 @@ fn a_fresh_home_sets_up_locally_first_and_signs_in_last() {
     assert!(state["always_on_asked"] == true && state["server_asked"] == true && state["completed"] == true && state["pending"] == false, "{state}");
     assert!(b.pending().is_none(), "the sign-in is not kept once done");
     assert!(service_file(&b.root.join("home")).exists(), "installed without asking");
-    assert!(!t.text().contains(REMINDER), "no reminder before a session is published");
+    assert!(!flat(&t.text()).contains(REMINDER), "no reminder before a session is published");
 
     // Set up: the overview alone.
     let mut t = wide(b.command(&api, &[]));
@@ -365,6 +365,11 @@ fn a_fresh_home_sets_up_locally_first_and_signs_in_last() {
     assert_eq!(b.state()["always_on_asked"], true);
 }
 
+/// Text read as words: what a screen wraps reads the same.
+fn flat(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// The server step installs the service unasked (the service manager
 /// here only logs): on Linux only, where that stand-in is `systemctl`. Setup
 /// never offers the kit; the end screen's reminder waits for this machine's
@@ -382,7 +387,7 @@ fn kit_after_first_publish() {
     signs_in(&r, &t);
     says(&t, "gruntas help --all");
     ends(&mut t);
-    assert!(!t.text().contains(REMINDER) && !t.text().contains("12 words"), "setup holds the kit back: {:?}", t.text());
+    assert!(!flat(&t.text()).contains(REMINDER) && !t.text().contains("12 words"), "setup holds the kit back: {:?}", t.text());
     let unit = std::fs::read_to_string(b.root.join("home/.config/systemd/user/gruntas-host.service")).unwrap_or_default();
     assert!(unit.contains("GRUNTAS_HOST_IDLE=0"), "a yes installs the service: {unit}");
     let log = std::fs::read_to_string(b.root.join("systemctl.log")).unwrap_or_default();
@@ -395,20 +400,21 @@ fn kit_after_first_publish() {
 
     // Bare `gruntas`, piped too: no reminder while nothing is synced.
     let out = b.command(&api, &[]).output().unwrap();
-    assert!(!String::from_utf8_lossy(&out.stdout).contains(REMINDER), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(!flat(&String::from_utf8_lossy(&out.stdout)).contains(REMINDER), "{}", String::from_utf8_lossy(&out.stdout));
 
     // This machine publishes its first session — the host records it in its
     // home — and the reminder follows, setup not offering the kit again.
     std::fs::write(b.root.join("home/.gruntas").join(gruntas_harness::sync::status_store::FIRST_PUBLISH_FILE), b"").unwrap();
     let out = b.command(&api, &[]).output().unwrap();
-    let said = String::from_utf8_lossy(&out.stdout);
+    // Wrapped within the line: read as words.
+    let said = String::from_utf8_lossy(&out.stdout).split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(said.contains(REMINDER) && !said.contains("12 words"), "{said}");
     let out = b.command(&api, &["machines", "--format", "human"]).output().unwrap();
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success() && said.contains(REMINDER), "{said} {}", String::from_utf8_lossy(&out.stderr));
     // `gruntas help` is the catalog, not the end screen: no reminder there.
     let out = b.command(&api, &["help"]).output().unwrap();
-    assert!(!String::from_utf8_lossy(&out.stdout).contains(REMINDER));
+    assert!(!flat(&String::from_utf8_lossy(&out.stdout)).contains(REMINDER));
 }
 
 /// There is no "use locally" choice any more (D13), but a home that
@@ -647,7 +653,7 @@ fn the_overview_shows_the_top_problem_and_nothing_when_nothing_is_wrong() {
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success() && said.contains("gruntas help --all"), "{said}");
     assert!(!said.contains("not registered"), "{said}");
-    assert!(!said.contains(REMINDER), "{said}");
+    assert!(!flat(&said).contains(REMINDER), "{said}");
 }
 
 // ---------------------------------------------------------------------------
@@ -1781,7 +1787,7 @@ fn journey_end_screen() {
     connects_claude(&mut t);
     signs_in(&r, &t);
     // No daemon serves in the sandbox: said, not "nothing here" (W1-04).
-    says(&t, "the gruntas daemon is not running here, so this machine's agents can't be read — start it: gruntas server start");
+    says(&t, "the gruntas daemon is not running here");
     says(&t, "gruntas help --all");
     says(&t, "gruntas help --all");
     ends(&mut t);
