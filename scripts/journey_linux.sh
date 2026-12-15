@@ -1,0 +1,578 @@
+#!/usr/bin/env bash
+# journey_linux.sh — the owner's run, replayed on Linux with real systemd
+# (Onboarding A's D19, R-ONB2-10; ticket A09).
+#
+# On 2026-12-15 the owner added a machine and it took 23 minutes: the new
+# machine joined, but its server never started, never announced, took a raw
+# host name and stayed invisible, while every test stayed green against a
+# fake service manager. This replays that run against real pieces: a real
+# systemd user manager for each machine (linger on), real ssh between them,
+# the stand-in registry (devregistry), a debug build so the test seams
+# (journey log, release source, clock) are compiled in.
+#
+# The setup:
+#   - A, an existing user `journey-a` (GRUNTAS_DEVICE_NAME owner-desktop),
+#     already signed in and joined, its server installed. A former name
+#     is staged: A is renamed studio, then laptop, so `studio` is a name
+#     one of the person's machines held.
+#   - B, a fresh user `ada` with a fresh home on a host named
+#     DESKTOP-CI0001.localdomain, nothing installed.
+#   - An agent on A: a stand-in for Claude Code with a person at it (on a
+#     pseudo-terminal, registered through the plugin's own SessionStart hook,
+#     so it is attended), whose every command runs in the command sandbox
+#     (`sandbox` below): bubblewrap, a session of its own with no terminal,
+#     stdin closed, the environment cut to an allowlist.
+#   - The join is way A: the agent runs `gruntas machines add ada@localhost`.
+#   - An upgrade is staged while that runs: release 2099.1.2 is published
+#     to the release source B's server reads, in its upgrade window.
+#
+# The assertions (R-ONB2-10, on Linux), each recorded PASS or FAIL in
+# $WORK/results.tsv and the job summary, the run going on past a failure so
+# one run shows them all:
+#   1. B is on A's board (online) within 90 s of the join;
+#   2. B serves, announced, on the new version (2099.1.2) within 30 s more;
+#   3. B's name is clean (no raw host name);
+#   4. a rename of B onto the staged former name `studio` succeeds;
+#   5. with B's announcer cut off from the registry, `gruntas doctor` fails
+#      on it; gruntas_doctor {fix:true} then has B announced within 30 s;
+#   6. after `systemctl --user stop`, bare `gruntas` has the server back
+#      within 15 s;
+#   7. the server survives B's logout (linger);
+#   8. the journey log records 0 pastes (no code, no link carried by hand),
+#      and the widest line, of the log and of way A's screen, is ≤72.
+#
+# It changes the machine it runs on: it creates two users, renames the host,
+# starts sshd, adds a firewall rule for a while. So it runs only in CI or
+# with JOURNEY_I_MEAN_IT=1, in a throwaway VM with systemd, sudo, sshd,
+# bubblewrap and python3:
+#
+#   JOURNEY_I_MEAN_IT=1 scripts/journey_linux.sh
+#
+# It builds what it needs (cargo, debug profile) unless JOURNEY_BIN names a
+# directory holding gruntas, gruntas-mcp and devregistry already built with
+# GRUNTAS_VERSION=2099.1.1. Everything it writes is under $JOURNEY_WORK
+# (default /tmp/gruntas-journey). Exits 0 only when every assertion passed.
+
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+WORK=${JOURNEY_WORK:-/tmp/gruntas-journey}
+A_USER=journey-a
+B_USER=ada
+B_HOST=DESKTOP-CI0001.localdomain
+V1=2099.1.1
+V2=2099.1.2
+PORT=8787
+API=http://127.0.0.1:$PORT/v1
+# The release source's clock: inside the default upgrade window (03:00–06:00,
+# the machine's TZ is UTC), long after V2's publication, so it is soaked.
+CLOCK_AT=2099-01-20T03:30:00Z
+PUBLISHED_AT=2099-01-01T00:00:00Z
+OPT=/opt/gruntas-journey
+SRV=/srv/gruntas-journey
+
+if [ "${CI:-}" != true ] && [ "${JOURNEY_I_MEAN_IT:-}" != 1 ]; then
+  echo "journey_linux.sh creates users, renames this host and starts sshd: run it in CI or a throwaway VM, with JOURNEY_I_MEAN_IT=1" >&2
+  exit 2
+fi
+for tool in sudo systemctl loginctl bwrap script python3 iptables ssh-keygen; do
+  command -v "$tool" >/dev/null || { echo "journey_linux.sh needs $tool" >&2; exit 2; }
+done
+sudo -n true || { echo "journey_linux.sh needs password-free sudo" >&2; exit 2; }
+
+START=$(date +%s)
+since() { echo $(($(date +%s) - $1)); }
+say() { printf '[%3ss] %s\n' "$(since "$START")" "$*"; }
+
+rm -rf "$WORK"
+mkdir -p "$WORK"
+RESULTS=$WORK/results.tsv
+: >"$RESULTS"
+
+# check <id> <ticket> <pass|fail> <what> <why>: one assertion's outcome.
+check() {
+  printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" >>"$RESULTS"
+  say "$(echo "$3" | tr a-z A-Z) $1 $4 — $5"
+}
+
+# ---------------------------------------------------------------------------
+# The build: one debug build of gruntas (with the harness), gruntas-mcp and
+# the stand-in registry. Stamped V1 below, so way A pushes V1 to B.
+# ---------------------------------------------------------------------------
+if [ -n "${JOURNEY_BIN:-}" ]; then
+  BIN=$JOURNEY_BIN
+else
+  say "building"
+  (cd "$ROOT" && GRUNTAS_VERSION=$V1 cargo build --locked -p gruntas --features harness --bin gruntas --bin gruntas-mcp -p gruntas-devregistry --bin devregistry)
+  BIN=$ROOT/target/debug
+fi
+
+# ---------------------------------------------------------------------------
+# The machine: host name, user namespaces for bubblewrap, sshd.
+# ---------------------------------------------------------------------------
+OLD_HOST=$(hostname)
+cleanup() {
+  set +e
+  [ -n "${HARNESS_PID:-}" ] && sudo kill "$HARNESS_PID" 2>/dev/null
+  [ -n "${REGISTRY_PID:-}" ] && kill "$REGISTRY_PID" 2>/dev/null
+  sudo iptables -D OUTPUT -p tcp --dport "$PORT" -m cgroup --path "${CUT_PATH:-none}" -j REJECT --reject-with tcp-reset 2>/dev/null
+  if [ "${CI:-}" != true ]; then
+    for u in "$B_USER" "$A_USER"; do
+      sudo loginctl disable-linger "$u" 2>/dev/null
+      sudo loginctl terminate-user "$u" 2>/dev/null
+      sudo userdel -r "$u" 2>/dev/null
+    done
+    sudo hostnamectl set-hostname "$OLD_HOST"
+  fi
+}
+trap cleanup EXIT
+
+say "setting up the machine"
+sudo hostnamectl set-hostname "$B_HOST"
+grep -q "$B_HOST" /etc/hosts || echo "127.0.1.1 $B_HOST" | sudo tee -a /etc/hosts >/dev/null
+sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || true
+if ! command -v sshd >/dev/null && [ ! -x /usr/sbin/sshd ]; then
+  sudo apt-get install -y -qq openssh-server >/dev/null
+fi
+# The stand-in registry's address and the release seams reach B's ssh
+# sessions this way; nothing else is let through (see `sandbox`).
+echo "PermitUserEnvironment yes" | sudo tee /etc/ssh/sshd_config.d/50-gruntas-journey.conf >/dev/null
+sudo systemctl restart ssh 2>/dev/null || sudo systemctl restart sshd
+
+# The command sandbox, shared by both users: an agent's command as gruntas
+# runs one (gruntas_harness::sandbox) — bubblewrap, a new session so no
+# controlling terminal, stdin closed, the environment cleared to the
+# sandbox's allowlist (PATH, LANG, USER, LOGNAME, HOME, LC_*) plus what the
+# user's own session has that gruntas needs to find its server and the
+# stand-in: the runtime directory, TZ, the registry and the test seams, and
+# the harness's marker.
+sudo install -d -m 0755 "$OPT/v1" "$OPT/libexec"
+sudo tee "$OPT/libexec/sandbox" >/dev/null <<'EOF'
+#!/bin/bash
+keep=(PATH LANG USER LOGNAME HOME XDG_RUNTIME_DIR TZ GRUNTAS_API_URL GRUNTAS_TEST_JOURNEY_LOG GRUNTAS_TEST_UPGRADE_RELEASES GRUNTAS_TEST_UPGRADE_VERIFIER GRUNTAS_TEST_UPGRADE_CLOCK CLAUDECODE)
+args=()
+for k in "${keep[@]}"; do
+  [ -n "${!k:-}" ] && args+=(--setenv "$k" "${!k}")
+done
+while IFS='=' read -r k v; do
+  case "$k" in LC_*) args+=(--setenv "$k" "$v") ;; esac
+done < <(env)
+exec bwrap --dev-bind / / --new-session --die-with-parent --clearenv "${args[@]}" -- "$@" </dev/null
+EOF
+sudo chmod 0755 "$OPT/libexec/sandbox"
+SANDBOX=$OPT/libexec/sandbox
+
+# ---------------------------------------------------------------------------
+# The release source: V1 (what A runs, and pushes) and V2 (staged later),
+# each a copy of the build with its version stamped into its bytes, as the
+# auto-upgrade fixtures make them (crates/gruntas/tests/auto_upgrade/fixture.rs).
+# ---------------------------------------------------------------------------
+sudo install -d -m 0755 "$SRV" "$SRV/releases"
+sudo install -d -m 1777 "$SRV/log"
+sudo chown "$(id -u)" "$SRV/releases"
+echo "[]" >"$SRV/releases/releases.json"
+echo "$CLOCK_AT" >"$SRV/releases/clock"
+
+# stamp <in> <out> <version>
+stamp() {
+  python3 - "$1" "$2" "$3" <<'EOF'
+import sys
+src, dst, version = sys.argv[1], sys.argv[2], sys.argv[3].encode()
+prefix, slot = b"GRUNTAS-TEST-VERSION-STAMP:", 64
+data = bytearray(open(src, "rb").read())
+at = data.find(prefix)
+assert at >= 0 and data.find(prefix, at + 1) < 0, "the debug build carries its version stamp once"
+start = at + len(prefix)
+data[start:at + slot] = version + b"\0" * (slot - len(prefix) - len(version))
+open(dst, "wb").write(data)
+EOF
+}
+
+# publish <version>: the platform's archive, release.json, checksums.txt
+# and a stand-in Sigstore bundle (GRUNTAS_TEST_UPGRADE_VERIFIER=accept
+# takes it), and the release in releases.json.
+publish() {
+  local v=$1 dir=$SRV/releases/v$1 arch
+  arch=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+  local stage=$WORK/release-$v
+  mkdir -p "$dir" "$stage"
+  stamp "$BIN/gruntas" "$stage/gruntas" "$v"
+  cp "$BIN/gruntas-mcp" "$stage/gruntas-mcp"
+  chmod 0755 "$stage/gruntas" "$stage/gruntas-mcp"
+  local archive=gruntas_${v}_linux_${arch}.tar.gz
+  tar -C "$stage" -cf - gruntas gruntas-mcp | gzip -1 >"$dir/$archive"
+  printf '{"version":"%s","security":false}' "$v" >"$dir/release.json"
+  (cd "$dir" && sha256sum "$archive" release.json >checksums.txt)
+  echo "{}" >"$dir/checksums.txt.sigstore.json"
+  python3 - "$SRV/releases/releases.json" "$v" "$PUBLISHED_AT" <<'EOF'
+import json, sys
+path, v, at = sys.argv[1:]
+rs = [r for r in json.load(open(path)) if r["tag_name"] != "v" + v]
+rs.append({"tag_name": "v" + v, "published_at": at, "draft": False, "prerelease": False})
+json.dump(rs, open(path, "w"))
+EOF
+  chmod -R a+rX "$SRV/releases"
+}
+
+stamp "$BIN/gruntas" "$WORK/gruntas" "$V1"
+sudo install -m 0755 "$WORK/gruntas" "$OPT/v1/gruntas"
+sudo install -m 0755 "$BIN/gruntas-mcp" "$OPT/v1/gruntas-mcp"
+
+# ---------------------------------------------------------------------------
+# The two users, each with a systemd user manager kept by linger, and the
+# stand-in registry.
+# ---------------------------------------------------------------------------
+"$BIN/devregistry" -addr "127.0.0.1:$PORT" >"$WORK/registry.log" 2>&1 &
+REGISTRY_PID=$!
+
+for u in "$A_USER" "$B_USER"; do
+  id "$u" >/dev/null 2>&1 || sudo useradd -m -s /bin/bash "$u"
+done
+A_UID=$(id -u "$A_USER")
+B_UID=$(id -u "$B_USER")
+A_HOME=$(getent passwd "$A_USER" | cut -d: -f6)
+B_HOME=$(getent passwd "$B_USER" | cut -d: -f6)
+
+# What each user's sessions and user manager have beyond a stock login: the
+# registry's address (the stand-in's, where a release has its own), TZ,
+# and on B the release seams and the journey log.
+A_ENV="GRUNTAS_API_URL=$API
+TZ=UTC
+GRUNTAS_TEST_JOURNEY_LOG=$SRV/log/journey-a.log"
+B_ENV="GRUNTAS_API_URL=$API
+TZ=UTC
+GRUNTAS_TEST_JOURNEY_LOG=$SRV/log/journey-b.log
+GRUNTAS_TEST_UPGRADE_RELEASES=$SRV/releases
+GRUNTAS_TEST_UPGRADE_VERIFIER=accept
+GRUNTAS_TEST_UPGRADE_CLOCK=$SRV/releases/clock"
+for side in A B; do
+  if [ $side = A ]; then u=$A_USER h=$A_HOME envs=$A_ENV; else u=$B_USER h=$B_HOME envs=$B_ENV; fi
+  sudo -u "$u" mkdir -p "$h/.config/environment.d" "$h/.ssh"
+  sudo -u "$u" chmod 700 "$h/.ssh"
+  printf '%s\n' "$envs" | sudo -u "$u" tee "$h/.config/environment.d/50-gruntas-journey.conf" "$h/.ssh/environment" >/dev/null
+  sudo loginctl enable-linger "$u"
+done
+for uid in "$A_UID" "$B_UID"; do
+  for _ in $(seq 100); do [ -S "/run/user/$uid/bus" ] && break; sleep 0.1; done
+  [ -S "/run/user/$uid/bus" ] || { echo "no user manager for uid $uid" >&2; exit 1; }
+done
+
+# A reaches B over ssh with its own key, B's host key already known (way A
+# holds anything but a person to strict host keys).
+sudo -u "$A_USER" ssh-keygen -q -t ed25519 -N '' -f "$A_HOME/.ssh/id_ed25519"
+sudo cat "$A_HOME/.ssh/id_ed25519.pub" | sudo -u "$B_USER" tee "$B_HOME/.ssh/authorized_keys" >/dev/null
+sudo -u "$B_USER" chmod 600 "$B_HOME/.ssh/authorized_keys"
+ssh-keyscan -q -t ed25519 localhost 2>/dev/null | sudo -u "$A_USER" tee "$A_HOME/.ssh/known_hosts" >/dev/null
+
+for _ in $(seq 100); do curl -fs "http://127.0.0.1:$PORT/" -o /dev/null && break; sleep 0.1; done
+
+# as_a <command…>: a command as A in A's own login environment, no terminal.
+as_a() {
+  sudo -u "$A_USER" -H env -i HOME="$A_HOME" USER="$A_USER" LOGNAME="$A_USER" PATH="$OPT/v1:/usr/local/bin:/usr/bin:/bin" \
+    XDG_RUNTIME_DIR="/run/user/$A_UID" LANG=C.UTF-8 $A_ENV "$@" </dev/null
+}
+# as_person_a <command line>: as A at a terminal: a person.
+as_person_a() {
+  as_a TERM=dumb script -qec "$1" /dev/null
+}
+# on_b <command line>: over ssh, as B, no terminal, B's ssh environment.
+on_b() {
+  sudo -u "$A_USER" -H ssh -T -o BatchMode=yes "$B_USER@localhost" "$@" </dev/null
+}
+# agent_b <args…>: gruntas on B, from an agent's shell there: sandboxed.
+agent_b() {
+  on_b "CLAUDECODE=1 $SANDBOX \$HOME/.local/bin/gruntas $*"
+}
+b_systemctl() {
+  sudo -u "$B_USER" env XDG_RUNTIME_DIR="/run/user/$B_UID" systemctl --user "$@"
+}
+
+# ---------------------------------------------------------------------------
+# A, already joined: signed in off a terminal (the sign-in approved at the
+# stand-in, as a person's browser would), its server installed, and renamed
+# twice so `studio` is a former name of one of the person's machines.
+# ---------------------------------------------------------------------------
+say "A: signing in"
+as_a GRUNTAS_DEVICE_NAME=owner-desktop GRUNTAS_TEST_SETUP_WAIT_SECS=2 gruntas setup --no-plugins --format human >"$WORK/a-setup-1.txt" 2>&1 || true
+code=$(grep -o 'authorizations/new?code=[A-Z0-9-]*' "$WORK/a-setup-1.txt" | head -1 | cut -d= -f2)
+[ -n "$code" ] || { cat "$WORK/a-setup-1.txt"; echo "A's setup showed no sign-in" >&2; exit 1; }
+curl -fs -X POST "http://127.0.0.1:$PORT/_approve/cli/authorizations/$code/approval" -o /dev/null
+as_a GRUNTAS_DEVICE_NAME=owner-desktop GRUNTAS_TEST_SETUP_WAIT_SECS=2 gruntas setup --no-plugins --format human >"$WORK/a-setup-2.txt" 2>&1 \
+  || { cat "$WORK/a-setup-2.txt"; echo "A's setup did not finish" >&2; exit 1; }
+as_a gruntas server install --format human >"$WORK/a-server.txt" 2>&1 || true
+for _ in $(seq 150); do
+  as_a gruntas server status --json 2>/dev/null | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin)["data"]["running"] else 1)' && break
+  sleep 0.2
+done
+as_person_a "gruntas machines rename owner-desktop studio" >"$WORK/a-rename.txt" 2>&1
+as_person_a "gruntas machines rename studio laptop" >>"$WORK/a-rename.txt" 2>&1
+say "A: joined as laptop, formerly studio"
+
+# ---------------------------------------------------------------------------
+# The agent on A: a stand-in for Claude Code with a person at it. It runs
+# on a pseudo-terminal (`script`), under the name `claude`, registers its
+# session through the plugin's SessionStart hook (so gruntas reads it as
+# attended), then runs each command it is handed in the sandbox: no
+# terminal, stdin closed. Commands come through a FIFO; each one's output
+# and exit code land beside it.
+# ---------------------------------------------------------------------------
+AG=$WORK/agent
+mkdir -p "$AG"
+chmod 1777 "$AG"
+mkfifo -m 0666 "$AG/in"
+sudo install -m 0755 /dev/stdin "$OPT/libexec/claude" <<EOF
+#!/bin/bash
+cd "$AG"
+printf '{"session_id":"journey-a","cwd":"%s","hook_event_name":"SessionStart","source":"startup"}' "$AG" | gruntas hook claude SessionStart >"$AG/hook.out" 2>&1
+echo \$? >"$AG/ready"
+while :; do
+  read -r id cmd <"$AG/in" || continue
+  [ "\$id" = quit ] && exit 0
+  CLAUDECODE=1 $SANDBOX bash -c "\$(printf %s "\$cmd" | base64 -d)" >"$AG/out.\$id" 2>&1
+  echo \$? >"$AG/code.\$id"
+done
+EOF
+as_a TERM=dumb script -qefc "$OPT/libexec/claude" /dev/null >"$WORK/harness.log" 2>&1 &
+HARNESS_PID=$!
+for _ in $(seq 100); do [ -f "$AG/ready" ] && break; sleep 0.1; done
+[ "$(cat "$AG/ready" 2>/dev/null)" = 0 ] || { cat "$AG/hook.out" "$WORK/harness.log"; echo "the agent's session did not register" >&2; exit 1; }
+
+AGENT_N=0
+# agent_a <command line>: the agent on A runs it; prints its output, returns
+# its exit code.
+agent_a() {
+  AGENT_N=$((AGENT_N + 1))
+  local id=$AGENT_N
+  printf '%s %s\n' "$id" "$(printf %s "$1" | base64 -w0)" >"$AG/in"
+  until [ -f "$AG/code.$id" ]; do sleep 0.1; done
+  cat "$AG/out.$id"
+  return "$(cat "$AG/code.$id")"
+}
+
+# B as A's board shows it: the machine that is not A, as JSON, or nothing.
+b_on_board() {
+  agent_a "gruntas machines --json" 2>/dev/null | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+d = d.get("data", d)
+for m in d.get("machines", []):
+    if not m.get("thisMachine") and m.get("chainName", m.get("name")) != "owner-desktop":
+        print(json.dumps(m)); sys.exit(0)
+sys.exit(1)'
+}
+# A JSON field of B's board entry.
+field() { python3 -c "import json,sys; v=json.loads(sys.argv[1]).get(sys.argv[2]); print('' if v is None else v)" "$1" "$2"; }
+
+# ---------------------------------------------------------------------------
+# The join, way A, with the upgrade staged while it runs.
+# ---------------------------------------------------------------------------
+say "the join: gruntas machines add $B_USER@localhost"
+(sleep 2 && publish "$V2" && echo "$V2 published" >"$WORK/staged") &
+STAGER=$!
+JOIN_START=$(date +%s)
+set +e
+agent_a "gruntas machines add $B_USER@localhost --format human" >"$WORK/way-a.txt" 2>&1
+JOIN_CODE=$?
+set -e
+wait "$STAGER"
+say "machines add exited $JOIN_CODE after $(since "$JOIN_START")s"
+sed 's/^/    | /' "$WORK/way-a.txt"
+BOARD_FROM=$(date +%s)
+
+# 1. B is on A's board within 90 s.
+entry=""
+while [ "$(since "$BOARD_FROM")" -lt 90 ]; do
+  entry=$(b_on_board) && [ "$(field "$entry" online)" = True ] && break
+  entry=""
+  sleep 2
+done
+if [ -n "$entry" ]; then
+  check board A02 pass "B is on A's board within 90 s" "online after $(since "$BOARD_FROM") s"
+else
+  last=$(agent_a "gruntas machines --format human" 2>&1 | head -5 | tr '\n' ' ')
+  check board A02 fail "B is on A's board within 90 s" "not online after 90 s (machines add exit $JOIN_CODE); A's machines: $last"
+fi
+
+# 2. B serves, announced, on the new version, within 30 s more.
+from=$(date +%s)
+ok=""
+while [ "$(since "$from")" -lt 30 ]; do
+  entry=$(b_on_board || true)
+  status=$(agent_b server status --json 2>/dev/null || true)
+  running=$(printf %s "$status" | python3 -c 'import json,sys
+try: print(json.load(sys.stdin)["data"]["running"])
+except Exception: print("")' 2>/dev/null)
+  if [ -n "$entry" ] && [ "$(field "$entry" online)" = True ] && [ "$(field "$entry" version)" = "$V2" ] && [ "$running" = True ]; then
+    ok=1
+    break
+  fi
+  sleep 2
+done
+printf '%s\n' "$status" >"$WORK/b-status-after-join.json"
+if [ -n "$ok" ]; then
+  check serving A07 pass "B serves, announced, on $V2 within 30 s" "after $(since "$from") s"
+else
+  why="running=${running:-unknown}"
+  [ -n "$entry" ] && why="$why, on A's board version=$(field "$entry" version) online=$(field "$entry" online)" || why="$why, not on A's board"
+  au=$(printf %s "$status" | python3 -c 'import json,sys
+try: a=json.load(sys.stdin)["data"].get("autoUpgrade",{}); print(a.get("state",""), a.get("reason",""))
+except Exception: print("no status")' 2>/dev/null)
+  check serving A07 fail "B serves, announced, on $V2 within 30 s" "$why; autoUpgrade: $au"
+fi
+
+# 3. A clean name: what A's board and way A's screen call B.
+shown=""
+[ -n "$entry" ] && shown=$(field "$entry" handle) && [ -z "$shown" ] && shown=$(field "$entry" name)
+[ -z "$shown" ] && shown=$(agent_a "gruntas devices --json" 2>/dev/null | python3 -c '
+import json, sys
+for d in json.load(sys.stdin)["data"]["devices"]:
+    if d["kind"] == "device" and not d.get("this_device"):
+        print(d["name"]); break' 2>/dev/null || true)
+raw=$(grep -ci -e desktop-ci0001 -e localdomain "$WORK/way-a.txt" || true)
+if [ -n "$shown" ] && [[ "$shown" =~ ^[a-z0-9][a-z0-9-]*$ ]] && [[ ! "$shown" =~ desktop|ci0001|localdomain ]] && [ "$raw" = 0 ]; then
+  check name A06 pass "B's name is clean" "$shown"
+else
+  check name A06 fail "B's name is clean" "B is called '${shown:-nothing}'; way A's screen names the raw host name on $raw line(s)"
+fi
+
+# 4. A rename onto the staged former name succeeds.
+B_NAME=${shown:-$B_HOST}
+set +e
+said=$(agent_a "gruntas machines rename '$B_NAME' studio --format human" 2>&1)
+rc=$?
+set -e
+if [ $rc = 0 ]; then
+  check rename A06 pass "a rename onto the former name studio succeeds" "$(echo "$said" | head -1)"
+  B_NAME=studio
+else
+  check rename A06 fail "a rename onto the former name studio succeeds" "exit $rc: $(echo "$said" | tr '\n' ' ' | cut -c1-300)"
+fi
+
+# 5. The announcer cut off: doctor fails on it, and gruntas_doctor
+# {fix:true} has B announced again within 30 s. The cut is a firewall rule
+# on the server's own cgroup, so the CLI still reaches the registry.
+pid=$(b_systemctl show -p MainPID --value gruntas-host.service 2>/dev/null || echo 0)
+if [ "${pid:-0}" != 0 ] && [ -r "/proc/$pid/cgroup" ]; then
+  CUT_PATH=$(sed -n 's/^0:://p' "/proc/$pid/cgroup")
+  sudo iptables -I OUTPUT -p tcp --dport "$PORT" -m cgroup --path "$CUT_PATH" -j REJECT --reject-with tcp-reset
+  from=$(date +%s)
+  failed=""
+  while [ "$(since "$from")" -lt 60 ]; do
+    set +e
+    said=$(agent_b doctor --json 2>&1)
+    rc=$?
+    set -e
+    if [ $rc != 0 ] && grep -q -e not_announced -e 'Not visible' <<<"$said"; then failed=1; break; fi
+    sleep 3
+  done
+  printf '%s\n' "$said" >"$WORK/b-doctor-cut.json"
+  if [ -n "$failed" ]; then
+    check doctor_fails A03 pass "doctor fails while the announcer is cut off" "after $(since "$from") s"
+  else
+    check doctor_fails A03 fail "doctor fails while the announcer is cut off" "60 s in, doctor exit $rc and no not_announced: $(printf %s "$said" | tr '\n' ' ' | cut -c1-200)"
+  fi
+  sudo iptables -D OUTPUT -p tcp --dport "$PORT" -m cgroup --path "$CUT_PATH" -j REJECT --reject-with tcp-reset
+  CUT_PATH=""
+  called=$(date +%s)
+  reply=$(printf '%s\n' \
+    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"journey","version":"1"}}}' \
+    '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+    '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"gruntas_doctor","arguments":{"fix":true}}}' |
+    sudo -u "$A_USER" -H ssh -T -o BatchMode=yes "$B_USER@localhost" 'timeout 60 $HOME/.local/bin/gruntas-mcp' 2>&1 | grep '"id":2' || true)
+  printf '%s\n' "$reply" >"$WORK/b-gruntas-doctor.json"
+  tool_ok=$(printf %s "$reply" | python3 -c 'import json,sys
+try: r=json.loads(sys.stdin.read()); print("yes" if "result" in r and not r["result"].get("isError") else "no")
+except Exception: print("no")')
+  back=""
+  while [ "$(since "$called")" -lt 30 ]; do
+    entry=$(b_on_board || true)
+    if [ -n "$entry" ] && [ "$(field "$entry" online)" = True ]; then
+      # Announced since the call: A's board saw B after it.
+      back=1
+      break
+    fi
+    sleep 2
+  done
+  if [ "$tool_ok" = yes ] && [ -n "$back" ]; then
+    check doctor_fix A05 pass "gruntas_doctor {fix:true} has B announced within 30 s" "after $(since "$called") s"
+  else
+    check doctor_fix A05 fail "gruntas_doctor {fix:true} has B announced within 30 s" "tool: $(printf %s "$reply" | cut -c1-160); B back on A's board: ${back:-no}"
+  fi
+else
+  check doctor_fails A03 fail "doctor fails while the announcer is cut off" "B's server is not running under systemd (MainPID ${pid:-none}), so there is no announcer to cut"
+  check doctor_fix A05 fail "gruntas_doctor {fix:true} has B announced within 30 s" "B's server is not running under systemd"
+fi
+
+# 6. systemctl --user stop, then bare gruntas has it back within 15 s.
+if b_systemctl cat gruntas-host.service >/dev/null 2>&1; then
+  b_systemctl stop gruntas-host.service || true
+  from=$(date +%s)
+  agent_b "--format human" >"$WORK/b-bare.txt" 2>&1 || true
+  back=""
+  while [ "$(since "$from")" -lt 15 ]; do
+    if b_systemctl is-active --quiet gruntas-host.service ||
+      grep -q '"running": *true' <<<"$(agent_b server status --json 2>/dev/null)"; then
+      back=1
+      break
+    fi
+    sleep 1
+  done
+  if [ -n "$back" ]; then
+    check restore A02 pass "after systemctl --user stop, bare gruntas restores it within 15 s" "after $(since "$from") s"
+  else
+    check restore A02 fail "after systemctl --user stop, bare gruntas restores it within 15 s" "still stopped 15 s after bare gruntas; it said: $(head -3 "$WORK/b-bare.txt" | tr '\n' ' ' | cut -c1-200)"
+  fi
+else
+  check restore A02 fail "after systemctl --user stop, bare gruntas restores it within 15 s" "B has no gruntas-host.service: the join installed no server"
+fi
+
+# 7. It survives a logout, linger on.
+before=$(b_systemctl show -p MainPID --value gruntas-host.service 2>/dev/null || echo 0)
+for s in $(loginctl list-sessions --no-legend 2>/dev/null | awk -v u="$B_USER" '$3 == u {print $1}'); do
+  sudo loginctl terminate-session "$s" || true
+done
+sleep 3
+after=$(b_systemctl show -p MainPID --value gruntas-host.service 2>/dev/null || echo 0)
+if [ "${before:-0}" != 0 ] && [ "$before" = "$after" ] && b_systemctl is-active --quiet gruntas-host.service; then
+  check logout A02 pass "the server survives a logout" "pid $after still serving"
+else
+  check logout A02 fail "the server survives a logout" "server pid before the logout ${before:-none}, after ${after:-none}"
+fi
+
+# 8. The journey log: 0 pastes, widest line ≤72.
+cat "$SRV"/log/journey-*.log >"$WORK/journey.log" 2>/dev/null || true
+pastes=$(grep -c -P '^(code|link)\t' "$WORK/journey.log" || true)
+widest=$(cat "$WORK/journey.log" "$WORK/way-a.txt" | python3 -c 'import sys; print(max((len(l.rstrip("\n")) for l in sys.stdin), default=0))')
+if [ "$pastes" = 0 ] && [ "$widest" -le 72 ]; then
+  check journey A02 pass "the journey log has 0 pastes and a widest line ≤72" "$widest columns"
+else
+  check journey A02 fail "the journey log has 0 pastes and a widest line ≤72" "$pastes paste(s); widest line $widest columns"
+fi
+
+# ---------------------------------------------------------------------------
+# What happened, for whoever reads the failure.
+# ---------------------------------------------------------------------------
+{
+  agent_b server status --json || true
+  b_systemctl status --no-pager gruntas-host.service || true
+  sudo journalctl _UID="$B_UID" --no-pager -n 200 || true
+  on_b 'tail -n 200 $HOME/.gruntas/host.log' || true
+} >"$WORK/b-diagnostics.txt" 2>&1
+agent_a "gruntas machines --json" >"$WORK/a-machines.json" 2>&1 || true
+sudo cp -r "$SRV/log" "$WORK/journey-logs" 2>/dev/null || true
+sudo chown -R "$(id -u)" "$WORK" 2>/dev/null || true
+printf 'quit x\n' >"$AG/in" || true
+
+failed=$(awk -F'\t' '$3 == "fail"' "$RESULTS" | wc -l)
+{
+  echo "### The owner's run on Linux (R-ONB2-10): $(($(wc -l <"$RESULTS") - failed)) of $(wc -l <"$RESULTS") passed in $(since "$START") s"
+  echo
+  echo "| | Assertion | Fixed by | Why |"
+  echo "|---|---|---|---|"
+  awk -F'\t' '{ printf "| %s | %s | %s | %s |\n", ($3 == "pass" ? "✅" : "❌"), $4, $2, $5 }' "$RESULTS"
+} | tee "$WORK/summary.md"
+[ -n "${GITHUB_STEP_SUMMARY:-}" ] && cat "$WORK/summary.md" >>"$GITHUB_STEP_SUMMARY"
+[ "$failed" = 0 ]
