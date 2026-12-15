@@ -136,26 +136,6 @@ fn r_cli_2_the_common_errors_as_goldens() {
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "L04 R-CLI-3: the three inputs drive through a fake terminal: default, answer, cancel, collapse, typed-ahead discarded"]
-fn r_cli_3_the_three_inputs_at_a_terminal() {}
-
-#[test]
-#[ignore = "L04 R-CLI-4: with no terminal an input answers from its flag, its env var, a safe default, else needs_answer"]
-fn r_cli_4_no_terminal_never_blocks() {}
-
-#[test]
-#[ignore = "L04 R-CLI-3: the input lint fails on inquire:: outside the input module"]
-fn r_cli_3_the_input_lint() {}
-
-#[test]
-#[ignore = "L05 R-CLI-3: chain, recovery, workspace and cluster ask through the three inputs"]
-fn r_cli_3_chain_recovery_workspace_cluster_moved() {}
-
-#[test]
-#[ignore = "L06 R-CLI-3: the input lint's list holds only onboarding's files"]
-fn r_cli_3_only_onboarding_left_on_the_input_list() {}
-
-#[test]
 #[ignore = "L07 R-CLI-6: every catalog command answers --agents with a schema-valid brief, and runs nothing"]
 fn r_cli_6_every_command_has_a_brief() {}
 

@@ -24,6 +24,7 @@ pub mod help;
 #[cfg(feature = "sessions")]
 mod budget;
 pub(crate) mod journey;
+pub(crate) mod input;
 #[cfg(feature = "harness")]
 pub(crate) mod origin;
 #[cfg(feature = "harness")]
@@ -778,6 +779,10 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["devices", "remove", ..] => devices::remove(ctx, rest(2)),
         #[cfg(feature = "harness")]
         ["telegram", ..] => telegram::telegram(ctx, rest(1)),
+        #[cfg(debug_assertions)]
+        ["__input", kind] => input::try_one(ctx, kind, None),
+        #[cfg(debug_assertions)]
+        ["__input", kind, given] => input::try_one(ctx, kind, Some(given.to_string())),
         _ if missing(p) => Err(not_in_build(p)),
         _ => Err(unknown_command(p, typed)),
     }

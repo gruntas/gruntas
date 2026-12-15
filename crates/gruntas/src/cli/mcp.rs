@@ -54,9 +54,8 @@ pub(super) fn login(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         let _ = err.flush();
     };
     let mut read = || -> Result<String, gruntas_harness::engine::EngineError> {
-        let mut line = String::new();
-        std::io::stdin().read_line(&mut line).map_err(|e| gruntas_harness::engine::EngineError::new("stdin_unreadable", format!("could not read the pasted address: {e}")))?;
-        Ok(line)
+        let line = super::input::piped(64 * 1024, false).map_err(|e| gruntas_harness::engine::EngineError::new("stdin_unreadable", format!("could not read the pasted address: {}", e.fix())))?;
+        Ok(line.to_string())
     };
     let ui = mcp_oauth::Ui { tell: &mut tell, paste: if paste { Some(&mut read) } else { None } };
     mcp_oauth::sign_in(&credentials, &name, &url, ui).map_err(|e| prompt::engine_error(&e.code, &e.message, e.status))?;

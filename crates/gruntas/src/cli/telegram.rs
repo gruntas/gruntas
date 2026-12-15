@@ -87,7 +87,7 @@ pub(super) fn telegram(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 
     // Consent to the transfer, before anything reaches Telegram.
     let _ = writeln!(ctx.io.stderr, "{CONSENT}");
-    if !matches!(chain::ask_key(ctx, CONSENT_QUESTION, &[]).as_str(), "y" | "yes") {
+    if !super::input::person_yes(ctx, "consent", CONSENT_QUESTION)? {
         let _ = writeln!(ctx.io.stderr, "Nothing was paired.");
         return Ok(());
     }
@@ -103,7 +103,7 @@ pub(super) fn telegram(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let _ = writeln!(ctx.io.stderr, "Added. '{}' ({}) is one of your devices.", printable(&added.name), printable(&added.os));
 
     // The last yes: everything on this machine, approvals included.
-    let full = matches!(chain::ask_key(ctx, "Let this phone do everything on this machine, approvals included? [y/N]", &[]).as_str(), "y" | "yes");
+    let full = super::input::person_yes(ctx, "full", "Let this phone do everything on this machine, approvals included?")?;
     let mut pinned = None;
     if full {
         let pin = approval_pin(&added);
@@ -125,8 +125,8 @@ pub(super) fn telegram(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     for (id, since) in &old {
         let v = chain::verified(ctx, &keyed_client(ctx, "`gruntas telegram`")?, &me)?;
         let Some(d) = v.chain.devices().iter().find(|d| d.id().to_string() == *id) else { continue };
-        let q = format!("Remove '{}' (paired {since})? [Y/n]", printable(&d.name));
-        if matches!(chain::ask_key(ctx, &q, &[]).as_str(), "" | "y" | "yes") {
+        let q = crate::output::problem::Question::yes_no("remove", format!("Remove '{}' (paired {since})?", printable(&d.name))).default("y").person_only();
+        if super::input::confirm(ctx, &q, None)? {
             let name = d.name.clone();
             super::devices::carry_out(ctx, &me, &v, &[d])?;
             removed.push(name);

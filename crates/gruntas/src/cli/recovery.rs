@@ -24,7 +24,7 @@
 //!   no kit. A lost kit with working devices is a start-over.
 //!   `recovery check` tests the words against the list.
 
-use super::chain::{self, ask, ask_line, ask_words, describe, is_kit, kit_subject, need_person, now, post_of, say, show_kit, this_subject, Me};
+use super::chain::{self, ask, ask_words, describe, is_kit, kit_subject, need_person, now, post_of, say, show_kit, this_subject, Me};
 use super::reseal::{self, Old};
 use super::Ctx;
 use gruntas_api::{fail, Client, Error, LoginAction};
@@ -112,20 +112,27 @@ fn hand_over_kit(ctx: &mut Ctx, kit: &RecoveryKit, skippable: bool, offered: boo
     show_kit(ctx, &words);
     drop(words);
     if offered {
-        // Only Enter says they are saved: any other answer, Escape included,
-        // puts the kit off rather than putting words nobody wrote down on the list.
-        let later = !chain::ask_key(ctx, "Saved the words?", &[("Enter", "saved"), ("s", "later")]).trim().is_empty();
+        // Only a yes says they are saved: a no, Enter alone, or Esc puts the
+        // kit off rather than putting words nobody wrote down on the list.
+        let saved = match super::input::person_yes(ctx, "saved", "Saved the 12 words?") {
+            Ok(yes) => yes,
+            Err(e) if e.code() == "selection_cancelled" => false,
+            Err(e) => return Err(e),
+        };
+        let later = !saved;
         if later {
             let _ = writeln!(ctx.io.stderr, "Later: `gruntas machines recovery` makes one when you want it.");
         }
         return Ok(!later);
     }
-    let prompt = if skippable { "[Enter] done   [s] skip for now" } else { "[Enter] done" };
-    let answer = ask_line(ctx, prompt)?;
-    if skippable && answer.trim().eq_ignore_ascii_case("s") {
-        let _ = writeln!(ctx.io.stderr, "Skipped: {NO_KIT}.");
-        return Ok(false);
+    if skippable {
+        if !super::input::person_yes(ctx, "saved", "Saved the 12 words?")? {
+            let _ = writeln!(ctx.io.stderr, "Skipped: {NO_KIT}.");
+            return Ok(false);
+        }
+        return Ok(true);
     }
+    super::input::text(ctx, &crate::output::problem::Question::text("done", "Press Enter once they are saved").person_only(), None)?;
     Ok(true)
 }
 

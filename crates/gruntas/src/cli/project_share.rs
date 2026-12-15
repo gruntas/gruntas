@@ -82,7 +82,7 @@ fn ask_renames(ctx: &mut Ctx, home: &std::path::Path) {
             let _ = writeln!(ctx.io.stderr, "{}", share::rename_pending_line(&r));
             continue;
         }
-        let Ok(renamed) = inquire::Confirm::new(&share::rename_question(&r)).with_default(true).prompt() else {
+        let Ok(renamed) = super::input::here::yes_no(&share::rename_question(&r), Some(true)) else {
             let _ = writeln!(ctx.io.stderr, "{}", share::rename_pending_line(&r));
             continue;
         };
@@ -145,7 +145,7 @@ pub(super) fn share(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if admin && !yes {
         super::chain::need_person(ctx, "`gruntas project share` lets everyone in your workspace see this project's lists, decisions and who is working on what", false)?;
         let question = format!("Share {} with {}? Everyone in {} will see its lists, decisions and who is working on what — never transcripts.", t.alias, h.workspace_name, h.workspace_name);
-        if !inquire::Confirm::new(&question).with_default(true).prompt().map_err(|_| fail("selection_cancelled", "not answered, so nothing was shared"))? {
+        if !super::input::confirm(ctx, &crate::output::problem::Question::yes_no("share", question).default("y").person_only(), None)? {
             return Err(fail("selection_cancelled", "nothing was shared"));
         }
     }
@@ -153,7 +153,8 @@ pub(super) fn share(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     t.also = if siblings.is_empty() || yes || !super::chain::attended(ctx) {
         grouped
     } else {
-        let also = inquire::Confirm::new(&format!("Also share these repos as part of {}: {}", t.alias, siblings.join(", "))).with_default(true).prompt().map_err(|_| fail("selection_cancelled", "not answered, so nothing was shared"))?;
+        let q = crate::output::problem::Question::yes_no("also", format!("Also share these repos as part of {}: {}?", t.alias, siblings.join(", "))).default("y").person_only();
+        let also = super::input::confirm(ctx, &q, None)?;
         if also { siblings } else { Vec::new() }
     };
     let dk = device_key(ctx)?;
