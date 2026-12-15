@@ -257,8 +257,8 @@ for side in A B; do
   sudo loginctl enable-linger "$u"
 done
 for uid in "$A_UID" "$B_UID"; do
-  for _ in $(seq 200); do [ -S "/run/user/$uid/systemd/private" ] && break; sleep 0.1; done
-  [ -S "/run/user/$uid/systemd/private" ] || { ls -la "/run/user/$uid" >&2; echo "no user manager for uid $uid" >&2; exit 1; }
+  for _ in $(seq 200); do sudo test -S "/run/user/$uid/systemd/private" && break; sleep 0.1; done
+  sudo test -S "/run/user/$uid/systemd/private" || { sudo ls -la "/run/user/$uid" >&2; echo "no user manager for uid $uid" >&2; exit 1; }
 done
 
 # A reaches B over ssh with its own key, B's host key already known (way A
