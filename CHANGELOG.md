@@ -19,6 +19,8 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.26] - 2026-12-15
+
 **`gruntas status` is the board: every agent, sorted by what needs you,
 before you sign in.** Install gruntas, run `gruntas status`, and see the
 agents on this machine in five groups: Needs you, Failed, Ready, Running
