@@ -29,7 +29,7 @@ struct StatusArgs {
 
 pub(super) fn status(args: &Value) -> Outcome {
     let a: StatusArgs = arguments(args, "gruntas_status takes optionally a project and a page")?;
-    let (machines, unopened, notes) = crate::cli::boards()?;
+    let (machines, unopened, notes, _) = crate::cli::boards()?;
     // The project by D10, its sessions under any of its origins.
     let env = |k: &str| std::env::var(k).unwrap_or_default();
     let only = match a.project.as_deref().map(str::trim).filter(|p| !p.is_empty()) {

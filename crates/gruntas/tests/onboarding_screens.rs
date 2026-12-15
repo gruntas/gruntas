@@ -110,7 +110,6 @@ fn every_transcript() -> Vec<(PathBuf, String)> {
 /// R-ONB2-7, D4, D5: no name output holds a raw hostname, the device
 /// list's own word for a name, or sudo and OS-hostname advice.
 #[test]
-#[ignore = "A06 R-ONB2-7: no name output says a raw hostname, \"chain name\" or sudo"]
 fn r_onb2_7_no_name_output_says_a_raw_hostname_chain_name_or_sudo() {
     const NEVER: [&str; 5] = ["chain name", ".localdomain", "DESKTOP-", "scutil", "sudo hostname"];
     let mut found = Vec::new();

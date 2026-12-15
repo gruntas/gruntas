@@ -318,6 +318,10 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
                     "autoUpgrade": a.and_then(|a| a.announcement.auto_upgrade.as_ref())})
             })
             .collect();
+        // D15: joined, and its server not seen (the macro is at its depth).
+        for (row, h) in rows.iter_mut().zip(&hosts) {
+            row["silent"] = json!(h.silent());
+        }
         rows.extend(teammates.iter().map(|(c, reason)| {
             let a = &c.announcement;
             let instances: Vec<_> = a.instances.iter().map(|i| json!({"name": i.name, "kind": i.kind, "ready": i.ready, "state": i.state, "models": i.models})).collect();
@@ -329,6 +333,12 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
     }
     let now = jiff::Timestamp::now();
     for (i, (h, online)) in hosts.iter().zip(&online).enumerate() {
+        // D15: a machine that joined and isn't seen, and the one fix, run
+        // there.
+        if h.silent() {
+            let _ = writeln!(ctx.io.stdout, "{}", super::sync::printable(&silent_line(&shown(i), views[i].as_ref().map_or(&h.name, |v| &v.name))));
+            continue;
+        }
         let reach = match (&h.tailnet, &h.peer) {
             _ if h.this_machine => "this machine",
             _ if status.is_none() => "Tailscale is not running here",
@@ -384,6 +394,13 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
     // waits on a person.
     super::pairing::show_offer(ctx);
     Ok(())
+}
+
+/// A machine that joined and isn't seen, as every other machine lists it
+/// (Onboarding A's D15): `shown` as it is listed, `name` as the person
+/// finds it to run the fix there.
+pub(super) fn silent_line(shown: &str, name: &str) -> String {
+    format!("{shown}  not running · on {name}, run: gruntas")
 }
 
 /// The names `gruntas machines` shows `hosts` by (R-NAME-4, R-NAME-6):

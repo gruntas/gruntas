@@ -519,16 +519,16 @@ fn read_kit(ctx: &mut Ctx, prompt: &str) -> Result<Option<RecoveryKit>, Error> {
 }
 
 /// This machine as it would join the list: refused before the review when
-/// its key is on the list already, or a device there has its name or one
-/// that reads like it (`confusable_names`).
+/// its key is on the list already; a name that reads like a listed
+/// device's (`confusable_names`) is suffixed, `-2`, `-3`… (Onboarding A's
+/// D4, `enrol::final_name`).
 fn joining(ctx: &Ctx, chain: &Chain, me: &Me) -> Result<Subject, Error> {
     if chain.devices().iter().any(|d| d.id() == me.device.id()) {
         return Err(fail("already_on_list", "this machine's device key is already on your list — run `gruntas machines` here instead"));
     }
-    let subject = this_subject(ctx, &me.device, &me.signing);
-    if let Some(d) = chain.devices().iter().find(|d| gruntas_client::device_chain::confusable_names(&d.name, &subject.name)) {
-        return Err(fail("device_name_taken", format!("'{}' reads like '{}', already on your list — give this machine another name with --name", subject.name, d.name)));
-    }
+    let mut subject = this_subject(ctx, &me.device, &me.signing);
+    let listed: Vec<_> = chain.devices().iter().map(|d| (d.id(), d.name.clone())).collect();
+    subject.name = gruntas_client::enrol::final_name(&subject.name, me.device.id(), &listed).ok_or_else(|| fail("device_name_taken", format!("'{}' reads like a hundred names on your list already — give this machine another name with --name", subject.name)))?;
     Ok(subject)
 }
 

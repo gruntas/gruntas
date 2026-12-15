@@ -52,6 +52,27 @@ breaking changes may affect it without notice.
 - The server keeps its own record in `server.json` in gruntas's home: whether
   it answers, its version, whether it is announced and when it last was, its
   last refusal, and whether you stopped or declined it.
+- **`gruntas machines` and the board list every machine you've added**, not
+  only the ones that announced themselves or hosted a session. A machine
+  whose server isn't seen reads `not running · on <name>, run: gruntas`,
+  and `--json` marks it `"silent": true`. Browsers and phones are never
+  listed as machines.
+
+### Changed
+
+- **A new machine joins under a clean name.** `.local` and `.localdomain`
+  come off and it is lowercased; a generic host name (`DESKTOP-…`,
+  `MacBook-Pro…`, `iMac…`, `localhost`, `ubuntu` and the like) becomes
+  `<you>-<form>`, such as `ada-mbp`, `ada-mini` or `ada-linux`, with
+  `gruntas` standing in for a generic user such as `root`. `--name` and
+  `GRUNTAS_DEVICE_NAME` still win.
+- **A name another machine of yours already has gets `-2`, `-3`… when a
+  machine joins**, over ssh, with a code, or from the recovery kit, rather
+  than the join being refused.
+- **A rename can take a name another of your machines used to have**, which
+  that machine then stops answering to, rather than waiting out the 7-day
+  hold. Any other refusal says which machine has the name and as what: its
+  name, an alias, the name it joined with or its Tailscale name.
 
 ### Changed
 

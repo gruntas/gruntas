@@ -390,7 +390,7 @@
       },
       "expect": {
         "refused": "name_taken",
-        "message": "\"studio\" already names MacBook-Pro.local."
+        "message": "\"studio\" is already an alias of MacBook-Pro.local."
       }
     },
     {
@@ -401,7 +401,7 @@
       },
       "expect": {
         "refused": "name_taken",
-        "message": "\"mac-mini\" already names mac-mini."
+        "message": "\"mac-mini\" is already the name of mac-mini."
       }
     },
     {
@@ -412,7 +412,7 @@
       },
       "expect": {
         "refused": "name_taken",
-        "message": "\"primevise-arch\" already names Elvinas' Arch."
+        "message": "\"primevise-arch\" is already the Tailscale name of Elvinas' Arch."
       }
     },
     {
@@ -422,8 +422,24 @@
         "name": "Primevise Old"
       },
       "expect": {
-        "refused": "name_taken",
-        "message": "\"primevise-old\" already names Elvinas' Arch."
+        "message": "Renamed old-box to \"Primevise Old\" (primevise-old).",
+        "ring": "old-box is now primevise-old (renamed by you)",
+        "after": {
+          "name": "Primevise Old",
+          "chosen": true,
+          "handle": "primevise-old",
+          "aliases": [
+            "a1",
+            "a2",
+            "a3",
+            "a4",
+            "a5",
+            "a6",
+            "a7",
+            "a8"
+          ],
+          "retired": []
+        }
       }
     },
     {
@@ -640,7 +656,7 @@
       },
       "expect": {
         "refused": "name_taken",
-        "message": "\"primevise-arch\" already names Elvinas' Arch."
+        "message": "\"primevise-arch\" is already the Tailscale name of Elvinas' Arch."
       }
     },
     {
@@ -651,7 +667,7 @@
       },
       "expect": {
         "refused": "name_taken",
-        "message": "\"elvinas-arch\" already names Elvinas' Arch."
+        "message": "\"elvinas-arch\" is already the name of Elvinas' Arch."
       }
     },
     {
@@ -662,7 +678,7 @@
       },
       "expect": {
         "refused": "name_taken",
-        "message": "\"old-box\" already names old-box."
+        "message": "\"old-box\" is already the name of old-box."
       }
     },
     {

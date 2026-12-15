@@ -110,7 +110,7 @@ fn mn01_handles_refusals_and_resolution_hold_to_the_spec() {
         assert!(codes.contains(&code), "the vectors refuse a change with {code}");
     }
     let said = |i: usize| v["changes"][i]["expect"]["message"].as_str().unwrap().to_owned();
-    assert_eq!(said(2), "\"studio\" already names MacBook-Pro.local.");
+    assert_eq!(said(2), "\"studio\" is already an alias of MacBook-Pro.local.");
     let res = |r: &str| v["resolutions"].as_array().unwrap().iter().find(|c| c["reference"] == r).unwrap()["expect"].clone();
     assert_eq!(res("mac")["message"], "\"mac\" names two machines: MacBook-Pro.local and mac-mini. Name one by its handle.");
     assert_eq!(res("nope")["refused"], "unknown_machine");
@@ -120,6 +120,38 @@ fn mn01_handles_refusals_and_resolution_hold_to_the_spec() {
     assert_eq!(res("primevise-arch")["matched"], "tailscale");
     assert_eq!(res("primevise-old")["matched"], "alias", "a retired handle resolves for 7 days");
     assert_eq!(res("long-gone")["refused"], "unknown_machine", "and then not");
+}
+
+/// R-ONB2-7, Onboarding A's D5: a rename onto a name another of the
+/// person's machines used to have takes it, and that machine stops
+/// answering to it; a name another machine has now is refused, naming the
+/// machine and as what.
+#[test]
+fn r_onb2_7_a_rename_takes_a_former_name_and_a_refusal_says_whose_and_why() {
+    let ms = vec![Machine { device: "aa".repeat(16), chain_name: "laptop".into(), tailscale: None }, Machine { device: "bb".repeat(16), chain_name: "desk".into(), tailscale: Some("desk-ts".into()) }];
+    let by = ChangedBy::Person { device: ms[0].device.clone() };
+    let now: Timestamp = "2026-12-12T12:00:00Z".parse().unwrap();
+    let mut r = Names::default();
+    r.apply(&ms[0].device, &Change::Rename { name: "Studio".into() }, &by, now, &ms).unwrap();
+    r.apply(&ms[0].device, &Change::Rename { name: "Lap".into() }, &by, now, &ms).unwrap();
+    assert_eq!(r.resolve("studio", &ms, now).unwrap().0.device, ms[0].device, "studio is the laptop's former name");
+    // The desk takes it: the laptop no longer answers to it.
+    let a = r.apply(&ms[1].device, &Change::Rename { name: "Studio".into() }, &by, now, &ms).unwrap();
+    assert_eq!(a.after.handle.as_deref(), Some("studio"));
+    assert_eq!(r.resolve("studio", &ms, now).unwrap().0.device, ms[1].device);
+    assert!(r.view(&ms[0], now).retired.is_empty(), "{:?}", r.view(&ms[0], now));
+    // And one's own former name back: the laptop's `lap` is its own.
+    r.apply(&ms[0].device, &Change::Rename { name: "Laptop Two".into() }, &by, now, &ms).unwrap();
+    r.apply(&ms[0].device, &Change::Rename { name: "Lap".into() }, &by, now, &ms).unwrap();
+    // Every other clash names the holder and why.
+    r.apply(&ms[0].device, &Change::AliasAdd { alias: "build".into() }, &by, now, &ms).unwrap();
+    let said = |r: &mut Names, change: Change| r.apply(&ms[1].device, &change, &by, now, &ms).unwrap_err().to_string();
+    assert_eq!(said(&mut r, Change::Rename { name: "Build".into() }), "\"build\" is already an alias of Lap.");
+    assert_eq!(said(&mut r, Change::Rename { name: "Lap".into() }), "\"lap\" is already the name of Lap.");
+    assert_eq!(said(&mut r, Change::AliasAdd { alias: "laptop".into() }), "\"laptop\" is already the name Lap joined with.");
+    let r2 = &mut Names::default();
+    r2.apply(&ms[1].device, &Change::Rename { name: "Desk".into() }, &by, now, &ms).unwrap();
+    assert_eq!(r2.apply(&ms[0].device, &Change::Rename { name: "Desk TS".into() }, &by, now, &ms).unwrap_err().to_string(), "\"desk-ts\" is already the Tailscale name of Desk.");
 }
 
 /// A replaced handle stays an alias for 7 days, and undo restores the
@@ -141,7 +173,7 @@ fn mn01_a_rename_retires_its_handle_for_7_days_and_undoes_once() {
     assert_eq!(undone.after.handle.as_deref(), Some("elvinas-arch"));
     assert_eq!(r.resolve("studio", &ms, now).unwrap().0.device, ms[0].device, "the handle undo replaced is retired too");
     assert_eq!(r.apply(&ms[0].device, &Change::Undo, &by, now, &ms).unwrap_err().code(), "nothing_to_undo", "once");
-    assert_eq!(r.apply(&ms[1].device, &Change::Rename { name: "Elvinas Arch".into() }, &by, now, &ms).unwrap_err().to_string(), "\"elvinas-arch\" already names Elvinas' Arch.");
+    assert_eq!(r.apply(&ms[1].device, &Change::Rename { name: "Elvinas Arch".into() }, &by, now, &ms).unwrap_err().to_string(), "\"elvinas-arch\" is already the name of Elvinas' Arch.");
 
     // A Tailscale rename onto a chosen name: both show as "mac", so the
     // refusal names them by their chain names.
@@ -256,7 +288,7 @@ fn mn01_a_conflicting_write_rereads_rechecks_and_retries_once() {
     assert_eq!(h3.names.machines[&w.ms[1].device].aliases, vec!["studio".to_owned()]);
     // Re-checked against what landed: the clash is refused.
     let refused = names::write(&laptop, Some(&held), &w.ms[0].device, &Change::Rename { name: "Studio".into() }, &cl).unwrap_err();
-    assert_eq!(refused.to_string(), "\"studio\" already names desk.");
+    assert_eq!(refused.to_string(), "\"studio\" is already an alias of desk.");
 
     struct Busy(MemoryRegistry, gruntas_core::e2e::DeviceId);
     impl RecordStore for Busy {

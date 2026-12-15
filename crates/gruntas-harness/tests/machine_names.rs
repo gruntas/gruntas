@@ -365,7 +365,7 @@ mod mn04 {
         assert_eq!(applied(w.ask(&person(), "desk", Change::Undo)), r#"Restored desk to "Elvinas' Arch" (elvinas-arch)."#);
         // D6 and D8's words, as the command and the tool say them.
         let taken = w.ask(&person(), "laptop", Change::AliasAdd { alias: "elvinas-arch".into() }).unwrap_err();
-        assert_eq!((taken.code(), taken.to_string()), ("name_taken", r#""elvinas-arch" already names Elvinas' Arch."#.to_string()));
+        assert_eq!((taken.code(), taken.to_string()), ("name_taken", r#""elvinas-arch" is already the name of Elvinas' Arch."#.to_string()));
         let unknown = w.ask(&person(), "nowhere", Change::Clear).unwrap_err();
         assert_eq!(unknown.code(), "unknown_machine", "{unknown}");
         assert!(unknown.to_string().contains("elvinas-arch") && unknown.to_string().contains("laptop"), "{unknown}");
@@ -714,8 +714,8 @@ mod mn07 {
         }));
         let lost = p.write(&p.b, &store, &b, Change::Rename { name: "Studio".into() }, ChangedBy::Person { device: b.clone() }).unwrap_err();
         assert_eq!(store.conflicts.get(), 1, "one conflict, then the retry");
-        assert_eq!(lost, NamesError::Name(NameRefusal::Taken { handle: "studio".into(), machine: "Studio".into() }));
-        assert_eq!(lost.to_string(), r#""studio" already names Studio."#);
+        assert_eq!(lost, NamesError::Name(NameRefusal::Taken { handle: "studio".into(), machine: "Studio".into(), how: Matched::Handle }));
+        assert_eq!(lost.to_string(), r#""studio" is already the name of Studio."#);
 
         // A renames itself while B gives itself an alias: B's retry applies
         // on top of A's rename, and neither change is lost.

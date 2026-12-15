@@ -169,10 +169,12 @@ pub fn open_challenge(sealed: &[u8], device: &DeviceKey, a_device: DeviceId, a_n
     <[u8; CHALLENGE]>::try_from(&plain[..]).ok()
 }
 
-/// The name B is listed under: its own, or, when it reads like a listed
-/// device's other than B's, the first of `name 2`, `name 3`… that does not,
-/// the name cut on a character boundary so the suffix fits. None only when
-/// a hundred are taken.
+/// The name B is listed under (Onboarding A's D4): its own, or, when it
+/// reads like a name the signer knows for a device other than B (`listed`:
+/// the list's names, and any the person gave their machines), the first of
+/// `name-2`, `name-3`… that does not, the name cut on a character boundary
+/// so the suffix fits. Every join path signs B on under it, in place of
+/// refusing the name. None only when a hundred are taken.
 pub fn final_name(name: &str, b_device: DeviceId, listed: &[(DeviceId, String)]) -> Option<String> {
     let taken = |n: &str| listed.iter().any(|(id, l)| *id != b_device && confusable_names(l, n));
     if !taken(name) {
@@ -181,13 +183,21 @@ pub fn final_name(name: &str, b_device: DeviceId, listed: &[(DeviceId, String)])
     (2..100).map(|i| suffixed(name, i)).find(|n| !taken(n))
 }
 
+/// Whether `listed` is a name `final_name` could give a machine that
+/// proposed `proposed`: the name itself, or it with a suffix. What a new
+/// machine holds its own entry to: the signer picks the suffix, never
+/// another name.
+pub fn final_of(proposed: &str, listed: &str) -> bool {
+    listed == proposed || (2..100).any(|i| suffixed(proposed, i) == listed)
+}
+
 fn suffixed(name: &str, i: u32) -> String {
-    let suffix = format!(" {i}");
+    let suffix = format!("-{i}");
     let mut end = name.len().min(MAX_NAME - suffix.len());
     while !name.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}{suffix}", name[..end].trim_end())
+    format!("{}{suffix}", name[..end].trim_end_matches(|c: char| c.is_whitespace() || c == '-'))
 }
 
 // ------------------------------------------------------------------ A

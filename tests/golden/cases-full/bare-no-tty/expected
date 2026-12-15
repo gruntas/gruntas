@@ -1750,7 +1750,7 @@ stdout:
           "args": [
             {
               "name": "machine",
-              "summary": "The machine: its handle, an alias, its chain name or its Tailscale name",
+              "summary": "The machine: its handle, an alias, the name it joined with or its Tailscale name",
               "required": true
             },
             {
@@ -1764,7 +1764,7 @@ stdout:
               "name": "clear",
               "type": "bool",
               "default": "false",
-              "usage": "Drop its chosen name: it shows its Tailscale or chain name again"
+              "usage": "Drop its chosen name: it shows its Tailscale name or the name it joined with again"
             },
             {
               "name": "undo",
@@ -1787,7 +1787,7 @@ stdout:
             },
             {
               "name": "machine",
-              "summary": "The machine: its handle, an alias, its chain name or its Tailscale name",
+              "summary": "The machine: its handle, an alias, the name it joined with or its Tailscale name",
               "required": true
             },
             {
@@ -1805,7 +1805,7 @@ stdout:
           "args": [
             {
               "name": "machine",
-              "summary": "The machine: its handle, an alias, its chain name or its Tailscale name",
+              "summary": "The machine: its handle, an alias, the name it joined with or its Tailscale name",
               "required": true
             }
           ],
@@ -5203,7 +5203,7 @@ tty:
           "args": [
             {
               "name": "machine",
-              "summary": "The machine: its handle, an alias, its chain name or its Tailscale name",
+              "summary": "The machine: its handle, an alias, the name it joined with or its Tailscale name",
               "required": true
             },
             {
@@ -5217,7 +5217,7 @@ tty:
               "name": "clear",
               "type": "bool",
               "default": "false",
-              "usage": "Drop its chosen name: it shows its Tailscale or chain name again"
+              "usage": "Drop its chosen name: it shows its Tailscale name or the name it joined with again"
             },
             {
               "name": "undo",
@@ -5240,7 +5240,7 @@ tty:
             },
             {
               "name": "machine",
-              "summary": "The machine: its handle, an alias, its chain name or its Tailscale name",
+              "summary": "The machine: its handle, an alias, the name it joined with or its Tailscale name",
               "required": true
             },
             {
@@ -5258,7 +5258,7 @@ tty:
           "args": [
             {
               "name": "machine",
-              "summary": "The machine: its handle, an alias, its chain name or its Tailscale name",
+              "summary": "The machine: its handle, an alias, the name it joined with or its Tailscale name",
               "required": true
             }
           ],

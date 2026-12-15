@@ -69,8 +69,9 @@ pub(crate) struct Machine {
 pub(crate) type Unopened = (String, String, String);
 
 /// What a read saw: the machines, the devices whose board did not open,
-/// and what was said of the read as a whole.
-pub(crate) type Seen = (Vec<Machine>, Vec<Unopened>, Vec<String>);
+/// what was said of the read as a whole, and a line for each other machine
+/// on the list that isn't seen (Onboarding A's D15, `silent`).
+pub(crate) type Seen = (Vec<Machine>, Vec<Unopened>, Vec<String>, Vec<String>);
 
 /// Every machine's sessions, read from the central store where it
 /// publishes there and through its board where not (`status_store::read`,
@@ -108,7 +109,33 @@ pub(crate) fn read_ledger(ctx: &Ctx, k: &Keys, api: Client) -> Result<(Client, S
         }
     }
     machines.sort_by(|a, b| a.name.cmp(&b.name).then(a.device.cmp(&b.device)));
-    Ok((api, (machines, unopened, reading.notes), reading.ledger))
+    let silent = silent(k, &named, &machines, &unopened, &reading.notes);
+    Ok((api, (machines, unopened, reading.notes, silent), reading.ledger))
+}
+
+/// D15's line for each other machine on the list (browsers, phones and the
+/// recovery kit are no machines) that isn't seen: no live board or head of
+/// its in the store. None when the read did not speak for every machine
+/// (`notes` says why), so an unreachable registry never reads as every
+/// machine stopped.
+fn silent(k: &Keys, named: &gruntas_harness::sync::machine_names::Named, machines: &[Machine], unopened: &[Unopened], notes: &[String]) -> Vec<String> {
+    use gruntas_client::device_chain::Kind;
+    if !notes.is_empty() {
+        return Vec::new();
+    }
+    let seen = |id: &str| machines.iter().any(|m| m.device.eq_ignore_ascii_case(id) && m.health == Health::Serving) || unopened.iter().any(|(d, ..)| d.eq_ignore_ascii_case(id));
+    k.chain
+        .devices()
+        .iter()
+        .filter(|d| d.kind == Kind::Device && d.id() != k.device)
+        .map(|d| d.id().to_string())
+        .filter(|id| !seen(id))
+        .map(|id| match named.view(&id) {
+            Some(v) => super::synced::silent_line(&gruntas_harness::sync::machine_names::label(&v), &v.name),
+            None => super::synced::silent_line(&name_of(k, &id), &name_of(k, &id)),
+        })
+        .map(|l| printable(&l))
+        .collect()
 }
 
 impl Machine {
@@ -230,8 +257,8 @@ pub(crate) fn read_board(ctx: &Ctx, only: Option<&[String]>, deadline: Option<st
         Err(e) => return Err(e),
     };
     let mut attention = Vec::new();
-    let (machines, unopened, notes) = match &k {
-        None => (Vec::new(), Vec::new(), Vec::new()),
+    let (machines, unopened, notes, silent) = match &k {
+        None => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
         Some(k) => match signed(ctx, k, "gruntas status").map(|api| match deadline {
             Some(d) => api.deadline(d),
             None => api,
@@ -239,7 +266,7 @@ pub(crate) fn read_board(ctx: &Ctx, only: Option<&[String]>, deadline: Option<st
             Ok((_, seen)) => seen,
             Err(e) => {
                 attention.push(format!("your other machines can't be read now: {}", printable(e.body.get("message").and_then(Value::as_str).unwrap_or(&e.code()))));
-                (Vec::new(), Vec::new(), Vec::new())
+                (Vec::new(), Vec::new(), Vec::new(), Vec::new())
             }
         },
     };
@@ -252,6 +279,8 @@ pub(crate) fn read_board(ctx: &Ctx, only: Option<&[String]>, deadline: Option<st
     // Its daemon answers (`NOT_SERVING` says when not).
     let answers = !local.attention.iter().any(|a| a == gruntas_harness::board::NOT_SERVING);
     attention.extend(local.attention);
+    // D15: the person's other machines that joined and aren't seen.
+    attention.extend(silent);
     // D15: signed in, and the person's other machines don't see this one.
     let not_visible = if k.is_some() && answers { super::health::not_visible(ctx, now.as_millisecond()) } else { None };
     let registered: Vec<String> = local.sessions.iter().map(|s| s.id.clone()).chain(machines.iter().flat_map(|m| m.board.sessions.iter().cloned())).collect();
@@ -704,7 +733,7 @@ pub fn ask_holder(session: &str, command: impl FnOnce(String) -> HostCommand) ->
     use gruntas_harness::sync::god;
     super::host::own_ctx(&super::flags::Flags::default(), |ctx| {
         let k = keys(ctx)?;
-        let (_, (machines, _, _)) = read(ctx, &k, "the god agent")?;
+        let (_, (machines, ..)) = read(ctx, &k, "the god agent")?;
         let (m, s, device) = holder(&machines, session, "no session")?;
         if m.health != Health::Serving {
             return Err(fail("machine_unknown", format!("{} is UNKNOWN: its presence lapsed, so it was not asked — start the server there: gruntas server install", m.shown())));
@@ -728,7 +757,7 @@ pub(super) fn ping(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let (api, device, session) = match find_device(&k.chain, &named, target) {
         Ok(Some(d)) => (api, d.id(), None),
         Ok(None) => {
-            let (api, (machines, _, _)) = read(ctx, &k, "gruntas ping")?;
+            let (api, (machines, ..)) = read(ctx, &k, "gruntas ping")?;
             // Neither a machine nor a session: D8's refusal, listing what
             // the machines answer to.
             let (_, s, d) = holder(&machines, target, "no machine or session").map_err(|e| match named.resolve(target) {
@@ -911,7 +940,7 @@ fn ask_where(want: impl Fn(&str, bool) -> bool, here: impl Fn(&Machine) -> Optio
     use gruntas_harness::sync::god;
     super::host::own_ctx(&super::flags::Flags::default(), |ctx| {
         let k = keys(ctx)?;
-        let (_, (mut machines, mut unopened, _)) = read(ctx, &k, "the god agent")?;
+        let (_, (mut machines, mut unopened, ..)) = read(ctx, &k, "the god agent")?;
         let me = k.device.to_string();
         machines.retain(|m| want(&m.device, m.device.eq_ignore_ascii_case(&me)));
         unopened.retain(|(d, _, _)| want(d, d.eq_ignore_ascii_case(&me)));

@@ -32,7 +32,9 @@
 //! **Uniqueness** (D6): every handle, alias, chain name and Tailscale
 //! default is unique across the person's machines, case-insensitively; a
 //! change that would introduce a clash is refused naming the machine that
-//! already answers to it. **Resolution** (D8) matches a reference against
+//! already answers to it and as what (Onboarding A's D5). A machine's
+//! former handle is no clash: a change that takes it takes it, and the
+//! machine that had it stops answering to it. **Resolution** (D8) matches a reference against
 //! every machine's handle, aliases, chain name and Tailscale default, in
 //! that order, case-insensitively; a reference matching two machines
 //! (which concurrent writes or a Tailscale rename can leave) is refused
@@ -40,7 +42,8 @@
 //!
 //! **History** (D11): each change records who made it and when, keeps the
 //! names it replaced so `Change::Undo` can restore them once, and keeps a
-//! replaced handle as an alias for `RETIRED_SECONDS`.
+//! replaced handle as an alias for `RETIRED_SECONDS`, until another of the
+//! person's machines takes it.
 //!
 //! Every function here runs natively and in WebAssembly against the shared
 //! vectors (`tests/fixtures/machine_names_vectors.json`), so a browser
@@ -172,8 +175,9 @@ pub enum NameRefusal {
     Reserved { handle: String },
     /// A ninth alias.
     TooManyAliases { machine: String },
-    /// Another machine already answers to it.
-    Taken { handle: String, machine: String },
+    /// Another machine already answers to it, `how`: by its name (its
+    /// handle), an alias, the name it joined with or its Tailscale name.
+    Taken { handle: String, machine: String, how: Matched },
     /// The machine has no such alias.
     NotAnAlias { alias: String, machine: String },
     /// Nothing to undo.
@@ -210,7 +214,10 @@ impl fmt::Display for NameRefusal {
             NameRefusal::EmptyHandle { given } => write!(f, "\"{}\" leaves no handle to type: use some letters or digits.", given.escape_debug()),
             NameRefusal::Reserved { handle } => write!(f, "\"{handle}\" is reserved: gruntas uses it for itself (any, any-…, desktop)."),
             NameRefusal::TooManyAliases { machine } => write!(f, "{machine} already has {MAX_ALIASES} aliases, the most a machine takes: remove one first."),
-            NameRefusal::Taken { handle, machine } => write!(f, "\"{handle}\" already names {machine}."),
+            NameRefusal::Taken { handle, machine, how: Matched::Handle } => write!(f, "\"{handle}\" is already the name of {machine}."),
+            NameRefusal::Taken { handle, machine, how: Matched::Alias } => write!(f, "\"{handle}\" is already an alias of {machine}."),
+            NameRefusal::Taken { handle, machine, how: Matched::ChainName } => write!(f, "\"{handle}\" is already the name {machine} joined with."),
+            NameRefusal::Taken { handle, machine, how: Matched::Tailscale } => write!(f, "\"{handle}\" is already the Tailscale name of {machine}."),
             NameRefusal::NotAnAlias { alias, machine } => write!(f, "{machine} has no alias \"{alias}\"."),
             NameRefusal::NothingToUndo { machine } => write!(f, "{machine} has no change to undo."),
             NameRefusal::NothingToClear { machine } => write!(f, "{machine} has no name of yours to clear: it shows its default name."),
@@ -462,13 +469,23 @@ impl Names {
     }
 
     /// The names `after` answers to that `before` did not, each refused
-    /// when another machine answers to it (D6).
-    fn collisions(&self, before: &View, after: &View, machines: &[Machine], now: Timestamp) -> Result<(), NameRefusal> {
+    /// when another machine answers to it now, naming it and as what (D6;
+    /// Onboarding A's D5); and taken from another machine whose former
+    /// handle it is, which then stops answering to it.
+    fn collisions(&mut self, before: &View, after: &View, machines: &[Machine], now: Timestamp) -> Result<(), NameRefusal> {
         let had: Vec<&str> = before.answers_to().into_iter().map(|(_, n)| n).collect();
         let others: Vec<View> = machines.iter().filter(|m| m.device != after.device).map(|m| self.view(m, now)).collect();
-        for (_, new) in after.answers_to().into_iter().filter(|(_, n)| !had.iter().any(|h| same(h, n))) {
-            if let Some(o) = others.iter().find(|o| o.answers_to().iter().any(|(_, n)| same(n, new))) {
-                return Err(NameRefusal::Taken { handle: new.to_owned(), machine: o.name.clone() });
+        let new: Vec<&str> = after.answers_to().into_iter().map(|(_, n)| n).filter(|n| !had.iter().any(|h| same(h, n))).collect();
+        for n in &new {
+            for o in &others {
+                if let Some((how, _)) = o.answers_to().into_iter().filter(|(_, x)| !o.retired.iter().any(|r| r == x)).find(|(_, x)| same(x, n)) {
+                    return Err(NameRefusal::Taken { handle: (*n).to_owned(), machine: o.name.clone(), how });
+                }
+            }
+        }
+        for o in &others {
+            if let Some(e) = self.machines.get_mut(&o.device) {
+                e.retired.retain(|r| !new.iter().any(|n| same(n, &r.handle)));
             }
         }
         Ok(())
