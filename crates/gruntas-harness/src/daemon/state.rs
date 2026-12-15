@@ -53,10 +53,16 @@ pub const NOT_SET_UP: &str = "not_set_up";
 
 /// `lastError`'s codes that no release causes: the person's choice, a
 /// machine not set up, a workspace with no paid plan, a network that is
-/// down, a device taken off the list. An upgrade's trial (D16) is not
-/// failed for a silence one of them explains, which the last confirmed
-/// version would keep too.
-pub const NOT_THE_RELEASES: [&str; 7] = [SYNC_OFF, NOT_SET_UP, "sync_requires_paid_plan", "network_unreachable", "device_revoked", "device_removed", "device_list_reset"];
+/// down, a key the registry refuses, a device taken off the list.
+const NOT_THE_RELEASES: [&str; 9] = [SYNC_OFF, NOT_SET_UP, "sync_requires_paid_plan", "network_unreachable", "unauthorized", "too_many_requests", "device_revoked", "device_removed", "device_list_reset"];
+
+/// Whether a refusal coded `code` is no release's doing: one of
+/// `NOT_THE_RELEASES`, or the registry busy or down (`http_429`, `http_5xx`).
+/// An upgrade's trial (D16) is not failed for a silence one of them
+/// explains, which the last confirmed version would keep too.
+pub fn not_the_releases(code: &str) -> bool {
+    NOT_THE_RELEASES.contains(&code) || code == "http_429" || code.strip_prefix("http_5").is_some_and(|n| n.len() == 2 && n.bytes().all(|b| b.is_ascii_digit()))
+}
 
 /// `server.json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

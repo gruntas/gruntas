@@ -185,7 +185,7 @@ fn words(v: &[&str]) -> Vec<String> {
 /// the service restarts after any exit it was not told of (`Restart=always`,
 /// `KeepAlive`), so the manager is told. launchd's agent is booted out,
 /// since `KeepAlive` brings back a stopped one; `gruntas server start`
-/// loads it again.
+/// bootstraps it again when its `kickstart` finds it not loaded.
 pub fn stop(platform: Platform, uid: u32) -> Vec<String> {
     match platform {
         Platform::Systemd => words(&["systemctl", "--user", "stop", UNIT]),

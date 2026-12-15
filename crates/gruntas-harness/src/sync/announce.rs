@@ -555,6 +555,9 @@ struct Run {
     revoked: bool,
     /// The supervisor is stopping: nothing starts again.
     closed: bool,
+    /// Its thread panicked: not started again by this daemon, which a
+    /// re-arm every `auto::REARM_EVERY` would make a loop of.
+    panicked: bool,
     /// The commands taken, kept across the publisher's runs.
     commands: Arc<Commands>,
 }
@@ -571,7 +574,7 @@ impl Publisher {
             return;
         }
         let mut run = me.lock();
-        if run.stop.is_some() || run.revoked || run.closed {
+        if run.stop.is_some() || run.revoked || run.closed || run.panicked {
             return;
         }
         let (stop, stop_rx) = std::sync::mpsc::channel();
@@ -582,16 +585,17 @@ impl Publisher {
         let ended = run.stopping.clone();
         let spawned = std::thread::Builder::new().name("gruntas-presence".into()).spawn(move || {
             let _done = done_tx;
-            let revoked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| publish(&c, &stop_rx, stopping, &commands))).unwrap_or_else(|_| {
-                eprintln!("gruntas: this machine stopped announcing itself to your other devices: its publisher panicked");
-                false
-            });
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| publish(&c, &stop_rx, stopping, &commands)));
+            if ran.is_err() {
+                eprintln!("gruntas: this machine stopped announcing itself to your other devices until the server restarts: its publisher panicked");
+            }
             // Ended by itself (revoked, sync off, a panic): what runs beside
             // it ends too.
             ended.store(true, std::sync::atomic::Ordering::SeqCst);
             let mut run = me2.lock();
             run.stop = None;
-            run.revoked |= revoked;
+            run.revoked |= ran.as_ref().is_ok_and(|r| *r);
+            run.panicked |= ran.is_err();
         });
         if spawned.is_ok() {
             run.stop = Some(stop);
@@ -630,7 +634,7 @@ impl Publisher {
     /// it again (revoked, or the supervisor stopping).
     pub(crate) fn idle(&self) -> Option<bool> {
         let run = self.lock();
-        (!run.revoked && !run.closed).then_some(run.stop.is_none())
+        (!run.revoked && !run.closed && !run.panicked).then_some(run.stop.is_none())
     }
 
     /// Waits up to `most` for its thread to end.

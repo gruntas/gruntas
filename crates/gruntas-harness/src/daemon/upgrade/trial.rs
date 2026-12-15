@@ -430,7 +430,7 @@ pub fn watch(dir: &Path, started: &str, start: bool, seams: &Seams, env: &dyn Fn
             && (elapsed >= TRIAL || began.elapsed() >= WATCH_MOST)
         {
             if let Some(why) = unannounced(crate::daemon::state::read(&home).as_ref(), pid, &trial.version) {
-                return roll_back_running(dir, started, why, pid, seams, &home, &env_home);
+                return roll_back_running(dir, started, why, (pid, &trial.version, mode), seams, &home, &env_home);
             }
             return confirm(dir, started, &trial.version);
         }
@@ -444,7 +444,7 @@ pub fn watch(dir: &Path, started: &str, start: bool, seams: &Seams, env: &dyn Fn
 /// it for want of an announcement, by the home's `server.json` (`state`):
 /// none when it announced itself since it started; when this machine never
 /// announced (it does not sync, or never has); and when its last refusal
-/// is no release's doing (`state::NOT_THE_RELEASES`).
+/// is no release's doing (`state::not_the_releases`).
 pub fn unannounced(state: Option<&crate::daemon::state::ServerState>, pid: u32, version: &str) -> Option<&'static str> {
     const SILENT: &str = "it did not announce itself to your other machines within its first 5 minutes";
     let s = state?;
@@ -456,20 +456,34 @@ pub fn unannounced(state: Option<&crate::daemon::state::ServerState>, pid: u32, 
     if s.last_announce_ms.zip(s.started_ms).is_some_and(|(at, since)| at >= since) {
         return None;
     }
-    if s.last_error.as_ref().is_some_and(|e| crate::daemon::state::NOT_THE_RELEASES.contains(&e.code.as_str())) {
+    if s.last_error.as_ref().is_some_and(|e| crate::daemon::state::not_the_releases(&e.code)) {
         return None;
     }
     Some(SILENT)
 }
 
-/// The trial of the daemon `pid`, which runs, failed for `why`: rolled back
-/// as `roll_back` does, the running daemon asked to exit (SIGTERM, then
-/// SIGKILL after `STOP_WAIT`) once the record no longer holds the trial, so
-/// its exit is no deliberate one of a trial, and before the last confirmed
-/// version starts in its place.
-fn roll_back_running(dir: &Path, started: &str, why: &str, pid: u32, seams: &Seams, home: &Path, env: &dyn Fn(&str) -> String) -> Result<String, String> {
-    roll_back_then(dir, started, why, seams, home, env, &|| end(pid))
+/// The trial of the daemon `(pid, version, mode)`, which runs, failed for
+/// `why`: rolled back as `roll_back` does; then, once no turn runs in it
+/// (`BUSY_WAIT` at most), before the last confirmed version starts in its
+/// place, the running daemon is asked to exit (SIGTERM, then SIGKILL after
+/// `STOP_WAIT`). A service's is left to its manager's restart, which stops
+/// it. The record no longer holds the trial by then, so its exit is no
+/// deliberate one of a trial.
+fn roll_back_running(dir: &Path, started: &str, why: &str, (pid, version, mode): (u32, &str, RunMode), seams: &Seams, home: &Path, env: &dyn Fn(&str) -> String) -> Result<String, String> {
+    roll_back_then(dir, started, why, seams, home, env, &|| {
+        let until = Instant::now() + BUSY_WAIT;
+        while Instant::now() < until && crate::daemon::status(env, version).ok().flatten().is_some_and(|d| d.pid == pid && d.sessions.iter().any(|s| s.running)) {
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        if mode != RunMode::Service {
+            end(pid);
+        }
+    })
 }
+
+/// How long a rollback waits for the turns running in a silent daemon
+/// (D16) before it ends it all the same.
+const BUSY_WAIT: Duration = Duration::from_secs(10 * 60);
 
 /// How long a daemon asked to exit is given before it is killed: its
 /// bridges give their leases back within `host::SHUTDOWN_GRACE`.
@@ -950,9 +964,9 @@ mod tests {
         let mut refused = ServerState::default();
         refused.announced_at(500);
         refused.started(7, v, false, 1_000);
-        refused.refused("unauthorized", "the registry refused this machine's key", 1_500);
-        assert!(unannounced(Some(&refused), 7, v).is_some());
-        for code in [SYNC_OFF, "network_unreachable"] {
+        refused.refused("invalid_presence", "the registry could not read the announcement", 1_500);
+        assert!(unannounced(Some(&refused), 7, v).is_some(), "a refusal of what the new version sent");
+        for code in [SYNC_OFF, "network_unreachable", "unauthorized", "http_503", "http_429"] {
             refused.refused(code, "…", 1_600);
             assert_eq!(unannounced(Some(&refused), 7, v), None, "{code} is no release's doing");
         }

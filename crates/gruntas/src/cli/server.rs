@@ -671,11 +671,26 @@ pub(super) fn start(ctx: &mut Ctx) -> Result<(), Error> {
 /// its daemon answers within five seconds, or the start failed.
 fn start_service(ctx: &mut Ctx, platform: service::Platform) -> Result<(), Error> {
     // SAFETY: getuid has no preconditions and cannot fail.
-    let c = service::start(platform, unsafe { libc::getuid() });
+    let uid = unsafe { libc::getuid() };
+    let run = |c: &[String]| std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).output();
+    let mut c = service::start(platform, uid);
     if ctx.format == Format::Human {
         let _ = writeln!(ctx.io.stdout, "$ {}", c.join(" "));
     }
-    match std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).output() {
+    let mut ran = run(&c);
+    // `gruntas server stop` boots launchd's agent out (`service::stop`):
+    // one no longer loaded is loaded again, which starts it.
+    if platform == service::Platform::Launchd
+        && ran.as_ref().is_ok_and(|o| !o.status.success())
+        && let Ok(file) = service::path(platform, ctx.io.env)
+    {
+        c = service::handover_start(platform, &file, uid);
+        if ctx.format == Format::Human {
+            let _ = writeln!(ctx.io.stdout, "$ {}", c.join(" "));
+        }
+        ran = run(&c);
+    }
+    match ran {
         Ok(o) if o.status.success() => {}
         Ok(o) => return Err(fail("service_failed", format!("`{}` failed: {} — `gruntas server install` repairs the service", c.join(" "), String::from_utf8_lossy(&o.stderr).trim()))),
         Err(e) => return Err(fail("service_failed", format!("`{}` could not run: {e}", c.join(" ")))),
