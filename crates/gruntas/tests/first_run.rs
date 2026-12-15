@@ -3270,6 +3270,23 @@ fn r_onb2_1_a_container_that_answers_y_with_no_service_manager_runs() {
     assert!(stopped.status.success(), "{}", said(&stopped));
 }
 
+/// R-ONB2-1, D2: on a machine that is no edge case, a server started with
+/// `gruntas server start` and no service is not the end of setup: the next
+/// setup, off a terminal, installs the service, so it starts at login too.
+#[test]
+fn r_onb2_1_a_started_server_on_an_ordinary_machine_gets_the_service() {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("a02-started-then-setup");
+    let started = with_daemon(&b, &api, &["server", "start"]).stdin(std::process::Stdio::null()).output().unwrap();
+    assert!(started.status.success(), "{}", said(&started));
+    assert!(!service_file(&b.root.join("home")).exists());
+    let run = short_run(&b);
+    let (_, again) = setup_off_terminal(&b, &api, &["setup", "--format", "human"], &[("CLAUDECODE", "1"), ("XDG_RUNTIME_DIR", run.to_str().unwrap())]);
+    assert!(service_file(&b.root.join("home")).exists() && told_to_start(&b.service_log()), "{again}\n{}", b.service_log());
+    assert!(answers_within_30s(&b, &api, &b.root.join("home")), "{again}");
+    assert_eq!(b.server_state().and_then(|s| s.loaded), Some(true), "{again}");
+}
+
 /// R-ONB2-2, D3: setup off a terminal (an agent's, an upgrade's) leaves
 /// the person's `gruntas server stop` alone, and says how to start it.
 #[test]

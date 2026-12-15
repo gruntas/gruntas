@@ -215,15 +215,17 @@ pub(super) fn setup_lines(ctx: &mut Ctx, person: bool) -> (Outcome, Vec<String>)
         return (Outcome::NotStarted, Vec::new());
     }
     // Started before: by the service, loaded; by the `@reboot` line the
-    // ladder's last rung left (`host::detached_on`); or by an edge case's
-    // yes, a server with no idle exit (`started`). A second climb would
-    // only restart it, and an edge case would ask again, or decline it.
+    // ladder's last rung left (`host::detached_on`); or, on an edge case,
+    // by its yes: a server with no idle exit (`started`), which the case
+    // would otherwise ask about again, or decline. Anywhere else a
+    // `started` server (`gruntas server start` with no service) is handed
+    // to the service by the climb, so it starts at login too.
     let installed = service::path(service::Platform::here(), ctx.io.env).is_ok_and(|p| p.is_file());
     let mode = answering_mode(ctx);
     let running = match &mode {
         None => false,
         Some(_) if installed => note_loaded(ctx),
-        Some(m) => m.as_deref() == Some("started") || super::host::detached_on(),
+        Some(m) => super::host::detached_on() || (m.as_deref() == Some("started") && edge(ctx).is_some()),
     };
     if running {
         return (Outcome::Running, vec!["✓ Running in the background".into()]);
@@ -261,8 +263,11 @@ pub(super) fn setup_lines(ctx: &mut Ctx, person: bool) -> (Outcome, Vec<String>)
     if answering(ctx) {
         return (Outcome::Started, reached.lines(person));
     }
-    // A yes the service manager could not honour: one that runs until stopped.
+    // A yes the service manager could not honour: one that runs until
+    // stopped, with no unit the failed climb left beside it (the next setup
+    // would read that unit as the server, not loaded).
     if edge.is_some() {
+        let _ = super::host::apply_service(ctx, false, false, false);
         return stayed(ctx);
     }
     (Outcome::Failed, vec!["✗ The server did not start. To see why:".into(), "  gruntas server status".into()])
