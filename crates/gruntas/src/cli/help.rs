@@ -94,9 +94,18 @@ pub fn help(c: &Catalog, all: bool, colour: bool) -> String {
     out
 }
 
-/// What an older name now is, when `name` is one.
-fn older(name: &str) -> Option<&'static str> {
-    catalog::OLDER.iter().find(|(old, _)| *old == name || name.starts_with(&format!("{old} "))).map(|(_, now)| *now)
+/// What an older name now is, when `name` is one: the same words under
+/// the new name where the catalog has them (`devices remove` is `machines
+/// remove`), else the new name. A subcommand the new name lacks keeps its
+/// own summary: it is not an older name.
+fn older(c: &Catalog, name: &str) -> Option<String> {
+    let (old, now) = catalog::OLDER.iter().find(|(old, _)| *old == name || name.starts_with(&format!("{old} ")))?;
+    let rest = name[old.len()..].trim();
+    if rest.is_empty() {
+        return Some((*now).to_string());
+    }
+    let words: Vec<String> = now.split(' ').chain(rest.split(' ')).map(str::to_string).collect();
+    c.find(&words).filter(|found| found.name.split(' ').count() == words.len() || found.subcommands.is_empty() && words.len() == 1).map(|_| words.join(" "))
 }
 
 /// `gruntas help --all`: every command and subcommand on a line, under the
@@ -108,7 +117,7 @@ fn help_all(c: &Catalog, colour: bool) -> String {
         heading(&mut out, title, colour);
         for name in *names {
             for leaf in leaves.iter().filter(|l| l.name.split(' ').next() == Some(name)) {
-                let said = match older(&leaf.name) {
+                let said = match older(c, &leaf.name) {
                     Some(now) => format!("older name for gruntas {now}"),
                     None => leaf.summary.to_string(),
                 };
@@ -148,23 +157,24 @@ pub fn topics(colour: bool) -> String {
 }
 
 const EXIT_CODES: &str = "  0  It worked.
-  1  The command was wrong, or gruntas failed on its own (also anything
+  1  The command was wrong, or gruntas failed on its own. Also anything
      unclassified.
-  2  Not found) no such artifact or run in this workspace, or no such
+  2  Not found: no such artifact or run in this workspace, or no such
      endpoint.
   3  Refused for want of credentials: no key, a key the registry rejects, a
      browser login somebody denied or that nothing on CI could approve, or no
      claim token where that is the only authority (a claim token the registry
      does not recognise is 2, since it answers that as no such record).
-  4  Refused by the registry on the request or the state of things (retrying
-     unchanged answers the same; also a session over its sessions budget.
-  5  Rate limited) wait and retry.
-  6  The bytes did not move, the registry or object storage could not be
+  4  Refused by the registry on the request or the state of things: retrying
+     unchanged answers the same. Also a session over its sessions budget.
+  5  Rate limited: wait and retry.
+  6  The bytes did not move: the registry or object storage could not be
      reached.
-  7  The registry failed on its side, or answered something unreadable (or a
-     login page gruntas will not open, which is the same news.
-  8  Gone) the artifact expired or was taken down, or a browser login lapsed
-     before anybody approved it; no retry brings any of them back.";
+  7  The registry failed on its side, or answered something unreadable. Also
+     a login page gruntas will not open, which is the same news.
+  8  Gone: the artifact expired or was taken down, or a browser login lapsed
+     before anybody approved it. No retry brings any of them back.
+130  Ctrl-C at a question: cancelled, and nothing changed.";
 
 /// `gruntas help agents`: what an agent needs to drive gruntas without reading
 /// every page — how a result comes back, how a failure does, and which
@@ -387,13 +397,17 @@ pub fn command_help(cmd: &Command, colour: bool) -> String {
         listed.extend(cmd.args.iter().map(|a| (arg_label(a), a.summary.to_string())));
         listed.extend(cmd.flags.iter().map(|f| (flag_label(f), first_clause(&f.usage))));
     }
-    // Examples give way, one at a time, before a command or flag does.
+    // A group's own flags are behind --all, said in a line.
+    let flags_line = (!cmd.subcommands.is_empty() && !cmd.flags.is_empty()).then(|| format!("  Its flags: gruntas help {} --all", cmd.name));
+    // Examples first; only a group's commands (which are what it is) push
+    // examples out, and a command's flags overflow into `+ N more`.
     let mut shown_examples = examples.len().min(3);
-    while shown_examples > 0 && listed.len() > PAGE_LINES.saturating_sub(head.len() + foot_of(shown_examples).len() + 2) {
+    let extra = usize::from(flags_line.is_some());
+    while title == "Commands" && shown_examples > 0 && listed.len() + extra > PAGE_LINES.saturating_sub(head.len() + foot_of(shown_examples).len() + 2) {
         shown_examples -= 1;
     }
     let foot = foot_of(shown_examples);
-    let room = PAGE_LINES.saturating_sub(head.len() + foot.len() + 2);
+    let room = PAGE_LINES.saturating_sub(head.len() + foot.len() + 2 + extra);
     let mut body = Vec::new();
     if !listed.is_empty() {
         body.push(String::new());
@@ -407,13 +421,21 @@ pub fn command_help(cmd: &Command, colour: bool) -> String {
             body.push(format!("  + {} more: gruntas help {} --all", listed.len() - shown, cmd.name));
         }
     }
+    body.extend(flags_line);
     [head, body, foot].concat().join("\n")
 }
 
 /// What a flag's usage says first, up to its first full stop or colon.
 fn first_clause(usage: &str) -> String {
-    let cut = [". ", ": ", ": ", "; ", ", or ", " ("].iter().filter_map(|sep| usage.find(sep)).min().unwrap_or(usage.len());
-    usage[..cut].trim_end_matches('.').to_string()
+    // "With -p: …" and "With --revises: …" say when, not what: past them.
+    let usage = match usage.split_once(": ") {
+        Some((when, rest)) if when.starts_with("With -") => rest,
+        _ => usage,
+    };
+    // "e.g." is no full stop.
+    let shielded = usage.replace("e.g. ", "e\u{1}g\u{1} ");
+    let cut = [". ", ": ", "; ", ", or ", " ("].iter().filter_map(|sep| shielded.find(sep)).min().unwrap_or(shielded.len());
+    shielded[..cut].trim_end_matches('.').replace('\u{1}', ".")
 }
 
 /// `text` in lines of at most `n` columns, the first after `first`, the

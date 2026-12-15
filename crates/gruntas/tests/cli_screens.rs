@@ -175,17 +175,19 @@ fn schema_valid(words: &str, b: &serde_json::Value) {
 /// R-CLI-6, L07: every catalog command answers --agents with a brief.
 #[test]
 fn r_cli_6_every_command_answers_agents_with_a_brief() {
+    // Every command, at every depth: `machines recovery new` too.
+    fn walk(cmd: &serde_json::Value, prefix: &str, n: &mut usize) {
+        let words = format!("{prefix}{}", cmd["name"].as_str().unwrap()).trim().to_string();
+        schema_valid(&words, &brief(&words));
+        *n += 1;
+        for sub in cmd["subcommands"].as_array().into_iter().flatten() {
+            walk(sub, &format!("{words} "), n);
+        }
+    }
     let c = catalog();
     let mut n = 0;
     for cmd in c["commands"].as_array().unwrap() {
-        let name = cmd["name"].as_str().unwrap();
-        schema_valid(name, &brief(name));
-        n += 1;
-        for sub in cmd["subcommands"].as_array().into_iter().flatten() {
-            let words = format!("{name} {}", sub["name"].as_str().unwrap());
-            schema_valid(&words, &brief(&words));
-            n += 1;
-        }
+        walk(cmd, "", &mut n);
     }
     assert!(n > 30, "{n} commands");
 }
@@ -218,6 +220,34 @@ fn r_cli_6_agents_runs_nothing() {
     }
     assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0, "nothing was written");
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// R-CLI-7: every example a command's help shows runs: its flags are the
+/// command's or global ones, and the twelve show theirs.
+#[test]
+fn r_cli_7_every_example_names_real_flags_and_the_twelve_show_theirs() {
+    let c = catalog();
+    let global: Vec<String> = c["global_flags"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect();
+    for name in ["run", "status", "sessions", "projects", "machines", "server", "setup", "login", "connect", "push", "doctor", "upgrade"] {
+        let Some(cmd) = c["commands"].as_array().unwrap().iter().find(|cmd| cmd["name"] == name) else { continue };
+        let page = run(&format!("help-{name}-examples"), &["help", name]);
+        let examples: Vec<&str> = page.lines().skip_while(|l| *l != "Examples").skip(1).take_while(|l| l.starts_with("  ")).map(str::trim).collect();
+        assert!(!examples.is_empty(), "{name} shows no examples:\n{page}");
+        let flags = |cmd: &serde_json::Value| -> Vec<String> {
+            let mut all: Vec<String> = cmd["flags"].as_array().into_iter().flatten().map(|f| f["name"].as_str().unwrap().to_string()).collect();
+            for sub in cmd["subcommands"].as_array().into_iter().flatten() {
+                all.extend(sub["flags"].as_array().into_iter().flatten().map(|f| f["name"].as_str().unwrap().to_string()));
+            }
+            all
+        };
+        let known = flags(cmd);
+        for e in examples {
+            for word in e.split_whitespace().filter(|w| w.starts_with("--")) {
+                let flag = word.trim_start_matches('-').split('=').next().unwrap();
+                assert!(known.iter().chain(&global).any(|k| k == flag), "{e}: --{flag} is no flag of gruntas {name}");
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

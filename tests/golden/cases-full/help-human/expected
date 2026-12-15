@@ -161,10 +161,10 @@ More
   workspace people        Members, admins, and who hasn't joined yet
   workspace admin         Make or unmake an admin (the owner)
   workspace use           This repo's workspace on this machine
-  auth login              older name for gruntas login
-  auth logout             older name for gruntas login
-  auth token              older name for gruntas login
-  auth verify             older name for gruntas login
+  auth login              The long form of gruntas login
+  auth logout             The long form of gruntas logout
+  auth token              Print the stored token
+  auth verify             The long form of gruntas whoami
   runs start              Open a run to group uploads under
   runs list               List the workspace's runs, newest first
   runs show               Read one run back, with its metadata
@@ -208,9 +208,9 @@ More
                          all
   sync new                Start a session on another machine of yours
                          and follow it
-  devices list            older name for gruntas machines
-  devices add             older name for gruntas machines
-  devices remove          older name for gruntas machines
+  devices list            older name for gruntas machines list
+  devices add             older name for gruntas machines add
+  devices remove          older name for gruntas machines remove
   backlog list            Each task: id, priority, state, age, what it
                          does
   backlog show            One task: its prompt, and where it is or how
@@ -222,13 +222,15 @@ More
                          code
   budget                  What teammates spent on this machine's shared
                          keys
-  host status             older name for gruntas server
-  host attach             older name for gruntas server
-  host stop               older name for gruntas server
-  host serve              older name for gruntas server
-  host trial              older name for gruntas server
-  host enable             older name for gruntas server
-  host disable            older name for gruntas server
+  host status             older name for gruntas server status
+  host attach             Follow a session in this machine's server,
+                         live, as stream-json
+  host stop               older name for gruntas server stop
+  host serve              The same as gruntas server run
+  host trial              Watch a new version's first start
+                         (auto-upgrade)
+  host enable             The same as gruntas server install
+  host disable            The same as gruntas server uninstall
   hosts                   older name for gruntas machines
   run                     Start Claude Code, Codex or pi on one of your
                          accounts
