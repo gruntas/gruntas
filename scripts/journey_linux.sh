@@ -35,7 +35,7 @@
 #   2. B serves, announced, on the new version (2099.1.2) within 30 s more;
 #   3. B's name is clean (no raw host name);
 #   4. a rename of B onto the staged former name `studio` succeeds;
-#   5. with B's announcer killed (its server process stopped), `gruntas
+#   5. with B's announcer killed (its thread frozen under ptrace), `gruntas
 #      doctor` fails on it; it stays unseen 30 s with no fix (the control);
 #      gruntas_doctor {fix:true} then has B seen again within 30 s;
 #   6. after `systemctl --user stop`, bare `gruntas` has the server back
@@ -132,7 +132,7 @@ cleanup() {
   [ -n "${REGISTRY_PID:-}" ] && kill "$REGISTRY_PID" 2>/dev/null
   [ -n "${CLOCK_PID:-}" ] && kill "$CLOCK_PID" 2>/dev/null
   [ -f "$WORK/etc-environment" ] && sudo cp "$WORK/etc-environment" /etc/environment
-  [ -n "${STOPPED_PID:-}" ] && sudo kill -CONT "$STOPPED_PID" 2>/dev/null
+  [ -n "${FREEZER_PID:-}" ] && sudo kill "$FREEZER_PID" 2>/dev/null
   sudo rm -f /etc/ssh/sshd_config.d/50-gruntas-journey.conf
   [ -f "$WORK/etc-hosts" ] && sudo cp "$WORK/etc-hosts" /etc/hosts
   if [ "${CI:-}" != true ]; then
@@ -548,11 +548,13 @@ by_hand() {
 }
 by_hand
 
-# 5. The announcer killed: B's server process stopped (SIGSTOP). It holds
-# its socket and its record says it answers, but it announces nothing, and
-# it records no refusal (a network cut would, and doctor --fix rightly
-# leaves those alone: no restart changes them). Nothing but a restart cures
-# it, so B coming back is the fix's doing. Doctor must fail on it; then a
+# 5. The announcer killed: its thread (gruntas-presence) in B's server
+# frozen under ptrace, and nothing else. The server answers, the announcer
+# announces nothing and records no refusal (a network cut would, and doctor
+# --fix rightly leaves those alone: no restart changes them; a stopped
+# process is a hung server, not a silent announcer). A thread that hangs
+# still counts as running, so nothing re-arms it: only a restart cures it,
+# and B coming back is the fix's doing. Doctor must fail on it; then a
 # control: B stays off A's board for 30 s more with no fix; then
 # gruntas_doctor {fix:true}, and B must be back, seen after the call, within
 # 30 s. The stop is lifted afterwards whatever happened.
@@ -563,12 +565,37 @@ v = json.loads(sys.argv[1]).get("lastSeen")
 print(int(datetime.datetime.fromisoformat(v.rstrip("Z").split(".")[0] + "+00:00").timestamp()) if v else "")' "$1" 2>/dev/null || true; }
 b_offline() { local e; e=$(b_on_board || true); [ -z "$e" ] || [ "$(field "$e" online)" != True ]; }
 pid=$(b_systemctl show -p MainPID --value gruntas-host.service 2>/dev/null || echo 0)
+tid=""
 if [ "${pid:-0}" != 0 ]; then
-  STOPPED_PID=$pid
-  sudo kill -STOP "$pid"
+  tid=$(sudo grep -l -x 'gruntas-presenc' /proc/"$pid"/task/*/comm 2>/dev/null | head -1 | cut -d/ -f5 || true)
+fi
+if [ -n "$tid" ]; then
+  # The freezer: holds the thread in a ptrace stop until it is killed (the
+  # thread then runs on) or the process ends.
+  # shellcheck disable=SC2024 # its log is this script's, not root's
+  sudo python3 - "$tid" "$WORK/frozen" >"$WORK/freezer.log" 2>&1 <<'EOF3' &
+import ctypes, os, signal, sys, time
+libc = ctypes.CDLL(None, use_errno=True)
+libc.ptrace.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]
+tid = int(sys.argv[1])
+if libc.ptrace(0x4206, tid, None, None) != 0 or libc.ptrace(0x4207, tid, None, None) != 0:  # SEIZE, INTERRUPT
+    sys.exit("ptrace: errno %d" % ctypes.get_errno())
+os.waitpid(tid, 0x40000000)  # __WALL: the interrupt's stop
+open(sys.argv[2], "w").write("frozen\n")
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+while os.path.exists("/proc/%d" % tid):
+    try:
+        os.waitpid(tid, 0x40000000 | os.WNOHANG)
+    except ChildProcessError:
+        break
+    time.sleep(0.2)
+EOF3
+  FREEZER_PID=$!
+  for _ in $(seq 50); do [ -f "$WORK/frozen" ] && break; sleep 0.1; done
+  [ -f "$WORK/frozen" ] || { cat "$WORK/freezer.log" >&2; echo "the announcer could not be frozen" >&2; exit 1; }
   from=$(date +%s)
   failed=""
-  while [ "$(since "$from")" -lt 75 ]; do
+  while [ "$(since "$from")" -lt 60 ]; do
     set +e
     said=$(agent_b doctor --json 2>&1)
     rc=$?
@@ -580,7 +607,7 @@ if [ "${pid:-0}" != 0 ]; then
   if [ -n "$failed" ]; then
     check doctor_fails A03 pass "doctor fails with the announcer killed" "after $(since "$from") s"
   else
-    check doctor_fails A03 fail "doctor fails with the announcer killed" "75 s in, doctor exit $rc and no not_announced: $(printf %s "$said" | tr '\n' ' ' | cut -c1-200)"
+    check doctor_fails A03 fail "doctor fails with the announcer killed" "60 s in, doctor exit $rc and no not_announced: $(printf %s "$said" | tr '\n' ' ' | cut -c1-200)"
   fi
   # The control: no fix, and B stays off A's board for 30 s.
   healed=""
@@ -611,8 +638,8 @@ except Exception: print("no")')
     sleep 2
   done
   took=$(since "$called")
-  sudo kill -CONT "$pid" 2>/dev/null || true
-  STOPPED_PID=""
+  sudo kill "$FREEZER_PID" 2>/dev/null || true
+  FREEZER_PID=""
   if [ -n "$healed" ]; then
     check doctor_fix A05 fail "gruntas_doctor {fix:true} has B announced within 30 s" "harness: the control failed, B came back on A's board with no fix, so a pass would prove nothing"
   elif [ "$tool_ok" = yes ] && [ -n "$back" ]; then
@@ -622,8 +649,8 @@ except Exception: print("no")')
   fi
   by_hand
 else
-  check doctor_fails A03 fail "doctor fails with the announcer killed" "B's server is not running under systemd (MainPID ${pid:-none}), so there is no announcer to kill"
-  check doctor_fix A05 fail "gruntas_doctor {fix:true} has B announced within 30 s" "B's server is not running under systemd"
+  check doctor_fails A03 fail "doctor fails with the announcer killed" "B's server (MainPID ${pid:-none}) has no announcer thread to kill"
+  check doctor_fix A05 fail "gruntas_doctor {fix:true} has B announced within 30 s" "B's server has no announcer thread"
 fi
 
 # 6. systemctl --user stop, then bare gruntas has it back within 15 s.
@@ -675,19 +702,22 @@ else
 fi
 
 # 8. The journey log: 0 pastes, widest line ≤72. Each user's log is 0600,
-# so read as root; both must be there, and B's must hold its setup's
-# service-manager commands, or the seam never reached B and 0 says nothing.
+# so read as root. 0 must mean something: B's log must hold its setup's
+# service-manager commands, and A's agent's commands must carry the log's
+# variable (way A records nothing on A, so A's log may well not exist).
 logs_ok=""
-if sudo test -s "$SRV/log/journey-a.log" && sudo test -s "$SRV/log/journey-b.log" &&
-  sudo grep -q -P '^command\t' "$SRV/log/journey-b.log"; then
+if sudo test -s "$SRV/log/journey-b.log" && sudo grep -q -P '^command\t' "$SRV/log/journey-b.log" &&
+  [ "$(agent_a 'printenv GRUNTAS_TEST_JOURNEY_LOG' 2>/dev/null)" = "$SRV/log/journey-a.log" ]; then
   logs_ok=1
 fi
-# shellcheck disable=SC2024 # read as root, written as this script's user
-sudo cat "$SRV/log/journey-a.log" "$SRV/log/journey-b.log" >"$WORK/journey.log" 2>/dev/null || true
+{
+  sudo cat "$SRV/log/journey-b.log" 2>/dev/null || true
+  sudo cat "$SRV/log/journey-a.log" 2>/dev/null || true
+} >"$WORK/journey.log"
 pastes=$(grep -c -P '^(code|link)\t' "$WORK/journey.log" || true)
 widest=$(cat "$WORK/journey.log" "$WORK/way-a.txt" | python3 -c 'import sys; print(max((len(l.rstrip("\n")) for l in sys.stdin), default=0))')
 if [ -z "$logs_ok" ]; then
-  check journey A02 fail "the journey log has 0 pastes and a widest line ≤72" "no journey log to read: A's and B's must both be there, B's with its setup's commands"
+  check journey A02 fail "the journey log has 0 pastes and a widest line ≤72" "no journey log to trust: B's must hold its setup's commands, and A's agent's commands must carry the log's variable"
 elif [ "$pastes" = 0 ] && [ "$widest" -le 72 ]; then
   check journey A02 pass "the journey log has 0 pastes and a widest line ≤72" "$widest columns"
 else
