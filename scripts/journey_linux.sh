@@ -494,6 +494,16 @@ else
   check rename A06 fail "a rename onto the former name studio succeeds" "exit $rc, B is now called '$( [ -n "$now" ] && field "$now" handle)': $(echo "$said" | tr '\n' ' ' | tr -s ' ' | cut -c1-240)"
 fi
 
+# The owner, finding no server on B, started one by hand. So does the
+# journey, once 1 and 2 have failed for it, so 5–7 test what they name and
+# not again the missing server. Said in the summary when it happens.
+if ! b_systemctl is-active --quiet gruntas-host.service; then
+  say "B has no server running: started by hand, as the owner did"
+  on_b 'script -qec "$HOME/.local/bin/gruntas server install" /dev/null' >"$WORK/b-by-hand.txt" 2>&1 || true
+  for _ in $(seq 60); do b_systemctl is-active --quiet gruntas-host.service && break; sleep 0.5; done
+  BY_HAND=" (B's server started by hand first)"
+fi
+
 # 5. The announcer cut off: doctor fails on it, and gruntas_doctor
 # {fix:true} has B announced again within 30 s. The cut is a firewall rule
 # on the server's own cgroup, so the CLI still reaches the registry.
@@ -616,7 +626,7 @@ printf 'quit x\n' >"$AG/in" || true
 
 failed=$(awk -F'\t' '$3 == "fail"' "$RESULTS" | wc -l)
 {
-  echo "### The owner's run on Linux (R-ONB2-10): $(($(wc -l <"$RESULTS") - failed)) of $(wc -l <"$RESULTS") passed in $(since "$START") s"
+  echo "### The owner's run on Linux (R-ONB2-10): $(($(wc -l <"$RESULTS") - failed)) of $(wc -l <"$RESULTS") passed in $(since "$START") s${BY_HAND:-}"
   echo
   echo "| | Assertion | Fixed by | Why |"
   echo "|---|---|---|---|"
