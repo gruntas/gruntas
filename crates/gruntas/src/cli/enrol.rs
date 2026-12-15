@@ -58,14 +58,26 @@ pub(super) fn run(ctx: &mut Ctx) -> Result<(), Error> {
     // said before where it stands.
     let mut lines = super::setup::lines(ctx);
     #[cfg(unix)]
-    {
-        let (_, server) = super::server_on::setup_lines(ctx, false);
-        let at = lines.len().saturating_sub(1);
-        lines.splice(at..at, server);
-    }
+    let ready = {
+        let from = enrol::repositories(&mut stdin.lock());
+        let (_, mut server) = super::server_on::setup_lines(ctx, false);
+        let ready = super::ready::here(ctx, from);
+        // How to start it is the adding machine's to say, run from there.
+        if ready.reason == "not_running" {
+            server.clear();
+        }
+        // "This machine is set up" is `ready`'s to say now (A15); a setup
+        // still owing something keeps its line.
+        let end = if super::setup::state(ctx) == super::setup::State::Ready { lines.len() } else { lines.len() - 1 };
+        lines.splice(lines.len() - 1..end, server);
+        ready
+    };
     for text in lines {
         let _ = out.write_all(enrol::Message::Event { text }.line().as_bytes());
     }
+    // Whether it can take work, as that server sees it (A15).
+    #[cfg(unix)]
+    let _ = out.write_all(enrol::Message::Ready(ready).line().as_bytes());
     let _ = out.flush();
     Ok(())
 }

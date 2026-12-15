@@ -187,6 +187,15 @@ fn finish(side: &JoinSide<'_>, output: &mut dyn Write, accepted: &Accepted, devi
     Ok(Joined { seq, name: accepted.me.name.clone() })
 }
 
+/// What A asks B to check it can fetch (A15), read once B joined: nothing
+/// when the channel ended instead.
+pub fn repositories(input: &mut dyn BufRead) -> crate::presence::FetchFrom {
+    match read(input) {
+        Ok(Some(Message::Repositories(from))) => from,
+        _ => Default::default(),
+    }
+}
+
 // ------------------------------------------------------------------ A
 
 /// The listed machine as it adds another: its signed, keyed client, its
@@ -199,6 +208,8 @@ pub struct HostSide<'a> {
     pub entries: Vec<SignedEntry>,
     pub chain: Chain,
     pub keys: UserKeys,
+    /// The repositories B checks it can fetch (A15).
+    pub repositories: crate::presence::FetchFrom,
 }
 
 /// A machine `host` added.
@@ -208,13 +219,16 @@ pub struct Enrolled {
     pub seq: u64,
     /// It was listed before this run: no entry was posted.
     pub relisted: bool,
+    /// Whether B can take work, if it said (A15): its text already
+    /// printable.
+    pub ready: Option<Ready>,
 }
 
 /// A's side. `keep` pins the list once B is on it (the new entry posted,
 /// or found there on a re-run); `on_event`
 /// gets each of B's setup lines, already printable.
 pub fn host(side: HostSide<'_>, input: &mut dyn BufRead, output: &mut dyn Write, keep: &mut dyn FnMut(&[SignedEntry]) -> Result<(), String>, on_event: &mut dyn FnMut(&str)) -> Result<Enrolled, Failed> {
-    let HostSide { client, device, signing, mut entries, chain, keys } = side;
+    let HostSide { client, device, signing, mut entries, chain, keys, repositories } = side;
     let a_device = device.id();
     if Chain::verify(&entries, None).map(|c| c.head()).ok() != Some(chain.head()) {
         return Err(Failed("the entries are not the chain this machine verified".into()));
@@ -280,18 +294,22 @@ pub fn host(side: HostSide<'_>, input: &mut dyn BufRead, output: &mut dyn Write,
     if let Some(d) = &already {
         new.name = d.name.clone();
     }
-    // The enrolment is done: a line that is not an event is skipped, and
-    // a channel that breaks now only ends the stream.
+    // The enrolment is done: a line that is neither an event nor `ready` is
+    // skipped, and a channel that breaks now only ends the stream.
+    let _ = send(output, &Message::Repositories(repositories));
+    let mut ready = None;
     loop {
         let mut line = String::new();
         match input.take(MAX_LINE).read_line(&mut line) {
             Ok(0) | Err(_) => break,
             Ok(_) => {
-                if let Some(Message::Event { text }) = Message::parse(&line) {
-                    on_event(&printable(&text));
+                match Message::parse(&line) {
+                    Some(Message::Event { text }) => on_event(&printable(&text)),
+                    Some(Message::Ready(r)) => ready = Some(Ready { account: r.account.map(|a| printable(&a)), reason: printable(&r.reason), on_path: r.on_path, cant_fetch: r.cant_fetch.iter().map(|o| printable(o)).collect() }),
+                    _ => {}
                 }
             }
         }
     }
-    Ok(Enrolled { device: new, seq, relisted: already.is_some() })
+    Ok(Enrolled { device: new, seq, relisted: already.is_some(), ready })
 }

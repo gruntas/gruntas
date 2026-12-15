@@ -187,6 +187,33 @@ pub struct Announcement {
     /// packet. Empty from a host older than it.
     #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_list")]
     pub subnets: Vec<String>,
+    /// Where its first trusted repositories are cloned from, for a machine
+    /// that joins through it to check it can fetch them (Onboarding A15).
+    /// Never copied for teammates. None from a host older than it, and from
+    /// one that trusts no repository with an origin.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub fetch_from: Option<FetchFrom>,
+    /// The normalised origins it was asked to fetch and can't yet (A15), at
+    /// most `MAX_FETCH_FROM`. Empty from a host older than it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_list")]
+    pub cant_fetch: Vec<String>,
+}
+
+/// How many of a machine's trusted repositories another checks it can
+/// fetch.
+pub const MAX_FETCH_FROM: usize = 5;
+
+/// Where a machine's trusted repositories are fetched from (A15): the URLs a
+/// task it hands over is cloned from, with no password or token in them
+/// (an ssh one keeps its user, `git@`), at most `MAX_FETCH_FROM`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FetchFrom {
+    pub urls: Vec<String>,
+    /// Its tailnet addresses: a machine that reaches one of them is sent the
+    /// history directly when it can't fetch it (FL22), so nothing is amiss.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub direct: Vec<std::net::IpAddr>,
 }
 
 /// One interface that can wake a sleeping machine (`Announcement::wake`).
@@ -478,6 +505,8 @@ impl Announcement {
             // teammate's task needs a clone its owner trusted.
             clones_on_demand: false,
             cloned: Vec::new(),
+            fetch_from: None,
+            cant_fetch: Vec::new(),
         })
     }
 
@@ -628,6 +657,15 @@ pub struct AnnouncedInstance {
     pub windows: Vec<AnnouncedWindow>,
 }
 
+impl AnnouncedInstance {
+    /// Its account is at a usage limit at `now_ms` (A15): a window, or the
+    /// last limits frame, says so and has not reset since.
+    pub fn limited(&self, now_ms: i64) -> bool {
+        let spent = |status: LimitState, resets_at_ms: Option<i64>| status == LimitState::Limited && resets_at_ms.is_none_or(|at| at > now_ms);
+        self.limit.as_ref().is_some_and(|l| spent(l.status, l.resets_at_ms)) || self.windows.iter().any(|w| spent(w.status, w.resets_at_ms))
+    }
+}
+
 /// One usage window of an instance's login, as last reported (FL18).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -711,6 +749,9 @@ impl Announcement {
         if self.repositories.len() > MAX_REPOSITORIES || self.cloned.len() > MAX_REPOSITORIES {
             return Err(format!("the announcement lists more than {MAX_REPOSITORIES} repositories"));
         }
+        if self.cant_fetch.len() > MAX_FETCH_FROM || self.fetch_from.as_ref().is_some_and(|f| f.urls.len() > MAX_FETCH_FROM || f.direct.len() > MAX_FETCH_FROM) {
+            return Err(format!("the announcement names more than {MAX_FETCH_FROM} repositories to fetch"));
+        }
         if self.capacity.is_some_and(|c| !c.load_1m.is_finite() || c.load_1m < 0.0) {
             return Err("the announcement's load is not a number of zero or more".into());
         }
@@ -737,7 +778,7 @@ impl Announcement {
         let teammates = self.teammates.iter().flat_map(|t| std::iter::once(t.owner.as_str()).chain(t.shareable.iter().map(String::as_str)).chain(t.clusters.iter().flat_map(|c| [c.workspace.as_str(), c.cluster.as_str()])).chain(t.spend.iter().flat_map(|s| [s.teammate.as_str(), s.name.as_str(), s.instance.as_str()])));
         let upgrade = self.auto_upgrade.iter().flat_map(|u| u.reason.iter().chain(&u.staged)).map(String::as_str);
         let wake = self.wake.iter().flat_map(|w| std::iter::once(w.mac.as_str()).chain(w.subnets.iter().map(String::as_str))).chain(self.subnets.iter().map(String::as_str));
-        top.chain(instances).chain(wake).chain(self.directories.iter().map(String::as_str)).chain(self.sessions.iter().map(String::as_str)).chain(repositories).chain(self.cloned.iter().map(String::as_str)).chain(self.capabilities.iter().map(String::as_str)).chain(teammates).chain(upgrade)
+        top.chain(instances).chain(wake).chain(self.directories.iter().map(String::as_str)).chain(self.sessions.iter().map(String::as_str)).chain(repositories).chain(self.cloned.iter().chain(&self.cant_fetch).chain(self.fetch_from.iter().flat_map(|f| &f.urls)).map(String::as_str)).chain(self.capabilities.iter().map(String::as_str)).chain(teammates).chain(upgrade)
     }
 }
 

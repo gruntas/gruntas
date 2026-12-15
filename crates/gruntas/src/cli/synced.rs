@@ -319,15 +319,24 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
             })
             .collect();
         // D15: joined, and its server not seen (the macro is at its depth).
+        // A15: whether it can take work as its server announces it, and what
+        // it can't fetch.
+        let now = jiff::Timestamp::now().as_millisecond();
         for (row, h) in rows.iter_mut().zip(&hosts) {
             row["silent"] = json!(h.silent());
+            let a = h.announced.as_ref();
+            let why = gruntas_harness::sync::hosts::unready(a.map(|a| &a.announcement), a.is_some_and(|a| a.online), now);
+            row["ready"] = json!(why.is_none());
+            row["readyReason"] = json!(why);
+            row["cantFetch"] = json!(a.map(|a| &a.announcement.cant_fetch[..]).unwrap_or_default());
         }
         rows.extend(teammates.iter().map(|(c, reason)| {
             let a = &c.announcement;
             let instances: Vec<_> = a.instances.iter().map(|i| json!({"name": i.name, "kind": i.kind, "ready": i.ready, "state": i.state, "models": i.models})).collect();
+            let unready = gruntas_harness::sync::hosts::unready(Some(a), c.online, now);
             json!({"device": a.device, "name": a.name, "os": a.os, "thisMachine": false, "online": c.online, "version": a.version, "instances": instances, "capacity": a.capacity, "accepting": a.accepting, "notAcceptingReason": a.not_accepting().map(|r| r.code()), "asleep": a.asleep, "attended": a.attended, "features": a.features,
                 "owner": c.teammate.as_ref().map(|t| t.owner.as_str()), "clusters": cluster_names(a), "teammateSlots": a.teammates.as_ref().map(|t| json!({"inUse": t.slots.in_use, "total": t.slots.total})),
-                "usable": reason.is_none(), "reason": reason})
+                "usable": reason.is_none(), "reason": reason, "ready": unready.is_none(), "readyReason": unready})
         }));
         return ctx.emit(&json!({"machines": rows, "repository": here.as_ref().map(|(origin, _)| origin), "tailscale": status.is_some(), "unopened": unopened, "recoveryReminder": super::recovery::reminder_due(&k.chain)}).to_string());
     }
@@ -397,6 +406,8 @@ fn host_lines(h: &gruntas_harness::sync::hosts::Host, shown: &str, online: bool,
     if let Some(a) = a {
         let lines = announced_lines(a, now, &jiff::tz::TimeZone::system()).into_iter().chain(reach_lines(&a.announcement));
         out.extend(lines.map(|line| format!("  {}", super::sync::printable(&line))));
+        // A15: gone once it can, or once the machine that has it sends it.
+        out.extend(super::ready::cant_fetch(shown, &a.announcement.cant_fetch).map(|line| format!("  {}", super::sync::printable(&line))));
     }
     out
 }

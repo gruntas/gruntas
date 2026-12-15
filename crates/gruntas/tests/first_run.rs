@@ -33,7 +33,9 @@ struct Sandbox {
 
 impl Sandbox {
     fn new(name: &str) -> Sandbox {
-        let root = std::env::temp_dir().join(format!("gruntas-firstrun-{name}-{}", std::process::id()));
+        // A Mac's own temporary directory is too long for the server's socket.
+        let tmp = if cfg!(target_os = "macos") { PathBuf::from("/private/tmp") } else { std::env::temp_dir() };
+        let root = tmp.join(format!("gruntas-firstrun-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("home")).unwrap();
         std::fs::create_dir_all(root.join("repo/.git")).unwrap();
@@ -1996,8 +1998,10 @@ fn studio_ready(b: &Sandbox, api: &str) {
         "{names:?}"
     );
     assert!(names.iter().any(|(n, _)| n == "studio"), "{names:?}");
+    // Under way A's runtime directory: the same server, not a second one on
+    // this home.
     let mut setup = b.second_home(api, &["setup", "--json"]);
-    setup.stdin(std::process::Stdio::null());
+    setup.env("XDG_RUNTIME_DIR", b.root.join("run")).stdin(std::process::Stdio::null());
     let out = setup.output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", said(&out));
     assert!(
@@ -3872,4 +3876,169 @@ fn a14_doctor_flags_linger_off_with_its_fix_on_its_own_line() {
     let at = text.lines().position(|l| l == "! The server stops when you log out, and doesn't start at boot").unwrap_or_else(|| panic!("{text}"));
     assert!(text.lines().nth(at + 1).is_some_and(|l| l.starts_with("    sudo loginctl enable-linger ")), "{text}");
     assert_eq!(text.matches("enable-linger").count(), 1, "{text}");
+}
+
+// ---------------------------------------------------------------------------
+// A15: "Ready for work" is a signed-in account as the new machine's server
+// sees it; a repository it can't fetch is said, and never in the join's way.
+// ---------------------------------------------------------------------------
+
+/// A repository trusted in `b`'s first home whose origin refuses every
+/// fetch: nothing listens on port 1.
+fn trusts_an_unfetchable(b: &Sandbox, api: &str) {
+    let repo = b.root.join("app");
+    std::fs::create_dir_all(&repo).unwrap();
+    for args in [&["init", "-q"][..], &["remote", "add", "origin", "http://ada:secret@127.0.0.1:1/acme/app.git"]] {
+        let ok = Command::new("git").args(args).current_dir(&repo).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").status().unwrap();
+        assert!(ok.success());
+    }
+    let out = b.command(api, &["trust"]).current_dir(&repo).stdin(std::process::Stdio::null()).output().unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+}
+
+/// The lines of `text` from the one that starts `from`, trimmed at the left,
+/// `n` of them.
+fn lines_from(text: &str, from: &str, n: usize) -> Vec<String> {
+    let all: Vec<&str> = text.lines().map(str::trim).collect();
+    let at = all.iter().position(|l| l.starts_with(from)).unwrap_or_else(|| panic!("no {from:?} in {text}"));
+    all[at..].iter().take(n).map(|l| l.to_string()).collect()
+}
+
+/// `gruntas machines --json` on the first home: `name`'s row, once
+/// `settled` holds of it, within 30 s.
+fn machine_row(b: &Sandbox, api: &str, name: &str, settled: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+    let until = Instant::now() + Duration::from_secs(30);
+    loop {
+        let out = with_daemon(b, api, &["machines", "--json"]).stdin(std::process::Stdio::null()).output().unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", said(&out)));
+        let v = if v.get("data").is_some() { v["data"].clone() } else { v };
+        let row = v["machines"].as_array().and_then(|m| m.iter().find(|m| m["name"] == name)).cloned().unwrap_or_default();
+        if settled(&row) {
+            return row;
+        }
+        assert!(Instant::now() < until, "{name} never settled: {row}");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// A join with a signed-in account says so on its second line, though a
+/// repository can't be fetched there: that is a line of its own, on the
+/// join and in `gruntas machines`.
+#[test]
+fn a15_a_signed_in_join_is_ready_and_says_what_it_cant_fetch() {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("a15-ready");
+    listed_first(&b, &api);
+    trusts_an_unfetchable(&b, &api);
+    std::fs::create_dir_all(b.home2.join(".claude")).unwrap();
+    std::fs::write(b.home2.join(".claude/fake-login"), "").unwrap();
+    let out = add_over_ssh(&b, &api, "studio").output().unwrap();
+    let text = said(&out);
+    assert!(out.status.success(), "the join still succeeds: {text}");
+    assert_eq!(lines_from(&text, "✓ Joined", 3), ["✓ Joined as 'studio'. No code needed: it came through ssh.", "✓ Ready for work · Claude Code signed in", "! studio can't fetch acme/app yet"]);
+    assert!(!text.contains("secret"), "{text}");
+    golden(&b, "way-a-cant-fetch", &text);
+    let asked = std::fs::read_to_string(b.home2.join(".gruntas/fetchable.json")).unwrap();
+    assert!(asked.contains("http://127.0.0.1:1/acme/app.git") && !asked.contains("secret"), "no credential travels: {asked}");
+
+    let row = machine_row(&b, &api, "studio", |m| m["cantFetch"].as_array().is_some_and(|c| !c.is_empty()));
+    assert_eq!((&row["ready"], &row["readyReason"], &row["cantFetch"]), (&serde_json::json!(true), &serde_json::Value::Null, &serde_json::json!(["127.0.0.1/acme/app"])), "{row}");
+    let listed = with_daemon(&b, &api, &["machines", "--format", "human"]).stdin(std::process::Stdio::null()).output().unwrap();
+    assert!(said(&listed).lines().any(|l| l == "  ! studio can't fetch acme/app yet"), "{}", said(&listed));
+}
+
+/// With no account signed in, `!` and the one fix, run from here; signed in
+/// since, a re-run says ✓. A login this shell alone could read is not asked.
+#[test]
+fn a15_a_join_with_no_account_says_the_one_fix() {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("a15-no-account");
+    listed_first(&b, &api);
+    let out = add_over_ssh(&b, &api, "studio").output().unwrap();
+    let text = said(&out);
+    assert!(out.status.success(), "{text}");
+    assert_eq!(lines_from(&text, "✓ Joined", 4)[1..], ["! Not ready for work yet: no account is signed in", "→ Sign one in:", "ssh -t studio .local/bin/gruntas connect"]);
+    assert!(!text.contains("Ready for work") && !text.contains("can't fetch"), "{text}");
+    let row = machine_row(&b, &api, "studio", |m| m["announced"] == true);
+    assert_eq!((&row["ready"], &row["readyReason"]), (&serde_json::json!(false), &serde_json::json!("no_account")), "{row}");
+
+    std::fs::create_dir_all(b.home2.join(".claude")).unwrap();
+    std::fs::write(b.home2.join(".claude/fake-login"), "").unwrap();
+    let again = add_over_ssh(&b, &api, "studio").output().unwrap();
+    assert!(again.status.success() && said(&again).contains("  ✓ Ready for work · Claude Code signed in"), "{}", said(&again));
+}
+
+/// An account at its usage limit takes no work; nor does a machine whose
+/// server is declined, or that is on battery: each `!`, and its own fix,
+/// and the join succeeds.
+#[test]
+fn a15_a_join_says_why_a_signed_in_machine_is_not_ready() {
+    use gruntas_harness::protocol::{LimitState, LimitStatus};
+    let (_r, api) = registry(Default::default());
+    let join = |name: &str, prepare: &dyn Fn(&Sandbox, &mut Command)| {
+        let b = Sandbox::new(name);
+        listed_first(&b, &api);
+        std::fs::create_dir_all(b.home2.join(".claude")).unwrap();
+        std::fs::write(b.home2.join(".claude/fake-login"), "").unwrap();
+        std::fs::create_dir_all(b.home2.join(".gruntas")).unwrap();
+        let mut add = add_over_ssh(&b, &api, "studio");
+        prepare(&b, &mut add);
+        let out = add.output().unwrap();
+        let text = said(&out);
+        assert!(out.status.success() && !text.contains("Ready for work"), "{text}");
+        lines_from(&text, "! Not ready", 3)
+    };
+    let limited = join("a15-limited", &|b, _| {
+        let in_an_hour = jiff::Timestamp::now().as_millisecond() + 3_600_000;
+        let limit = LimitStatus { status: LimitState::Limited, window: Some("five_hour".into()), used_percent: Some(100.0), resets_at_ms: Some(in_an_hour), ..Default::default() };
+        gruntas_harness::usage::Usage::in_home(&b.home2.join(".gruntas")).record_limit("claude", &limit, in_an_hour - 3_600_000).unwrap();
+    });
+    assert_eq!(limited, ["! Not ready for work yet: its account is at its usage limit", "→ Sign another in:", "ssh -t studio .local/bin/gruntas connect"]);
+    let declined = join("a15-declined", &|b, _| std::fs::write(b.home2.join(".gruntas/config.json"), "{\"server\": {\"declined\": true}}\n").unwrap());
+    assert_eq!(declined, ["! Not ready for work yet: its server isn't running", "→ Start it:", "ssh -t studio .local/bin/gruntas server install"]);
+    let battery = join("a15-battery", &|_, add| {
+        add.env("GRUNTAS_TEST_POWER", "battery");
+    });
+    assert_eq!(battery[..2], ["! Not ready for work yet: it is on battery", "→ Plug it in: it takes work on mains power"]);
+}
+
+/// The code fallback says the same at the new machine, with what the
+/// machine that showed the code announces of its repositories.
+#[test]
+fn a15_a_join_with_a_code_says_whether_it_is_ready() {
+    use std::io::BufRead as _;
+    let (_r, api) = registry(Default::default());
+    let laptop = first_machine("a15-code-laptop", &api);
+    trusts_an_unfetchable(&laptop, &api);
+    // Its sign-in stored, as its server reads it.
+    let login = laptop.command(&api, &["login", "--token", "krowk_sk_first#laptop"]).output().unwrap();
+    assert!(login.status.success(), "{}", said(&login));
+    let started = with_daemon(&laptop, &api, &["server", "start"]).env("GRUNTAS_DEVICE_NAME", "laptop").stdin(std::process::Stdio::null()).output().unwrap();
+    assert!(started.status.success(), "{}", said(&started));
+    let until = Instant::now() + Duration::from_secs(30);
+    while !laptop.server_state().is_some_and(|s| s.announced) {
+        assert!(Instant::now() < until, "the laptop never announced: {:?}", laptop.server_state());
+        std::thread::sleep(Duration::from_millis(250));
+    }
+
+    let b = signed_in_owing("a15-code", &api);
+    let mut add = with_daemon(&laptop, &api, &["machines", "add"]);
+    add.env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1").env("GRUNTAS_DEVICE_NAME", "laptop");
+    let mut add = add.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let mut err = std::io::BufReader::new(add.stderr.take().unwrap()).lines();
+    let code = loop {
+        let line = err.next().expect("a code").unwrap();
+        if let Some(code) = line.trim().strip_prefix("Code: ") {
+            break code.split_whitespace().next().unwrap().to_string();
+        }
+    };
+    let drained = std::thread::spawn(move || err.map_while(Result::ok).collect::<Vec<_>>());
+    let mut c = with_daemon(&b, &api, &["setup", "--code-stdin", "--format", "human"]);
+    let mut child = c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(format!("{code}\n").as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(add.wait().unwrap().success(), "{:?}", drained.join());
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert_eq!(lines_from(&text, "Joined as", 3), ["Joined as 'first'. This machine syncs in every workspace you're a member of.", "✓ Ready for work · Claude Code signed in", "! first can't fetch acme/app yet"]);
 }

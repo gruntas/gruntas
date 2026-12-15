@@ -307,7 +307,7 @@ mod tests {
         let own = |name: &str, r: Readiness| readiness::report(&registry.instances[name], r, creds);
         let ready = || Readiness::Ready { source: "a login".into() };
         let home = |name: &str| registry.instances[name].backend.as_ref().and_then(|b| b.home.as_ref()).map(|h| h.display().to_string());
-        let server = |name: &str, state: &str| Account { name: name.into(), ready: state == "ready", state: state.into(), home: home(name) };
+        let server = |name: &str, state: &str| Account { name: name.into(), ready: state == "ready", state: state.into(), home: home(name), ..Default::default() };
         let seen = |own: Vec<Report>, accounts: &[Account], keychain: bool| seen_by_server(&registry, own, accounts, creds, keychain);
 
         let both = || vec![own("codex", Readiness::NotSignedIn), own("claude", Readiness::NotSignedIn)];
