@@ -564,6 +564,12 @@ pub fn catalog(version: &str) -> Catalog {
                 ],
                 ..cmd("config", "", "Show or set configuration")
             },
+            #[cfg(feature = "harness")]
+            Command {
+                flags: vec![flag("fix", BOOL, "Repair this machine's server: restart it, register it again, re-arm its announcing")],
+                ..cmd("doctor", "gruntas doctor [--fix]", "Check this machine's setup")
+            },
+            #[cfg(not(feature = "harness"))]
             cmd("doctor", "gruntas doctor", "Check this machine's setup"),
             #[cfg(feature = "harness")]
             Command {

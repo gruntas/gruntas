@@ -105,6 +105,33 @@ pub fn for_login(text: &str) -> bool {
     text.lines().next().is_some_and(|l| l.contains(LOGIN_MARK))
 }
 
+/// The binary a service file runs: systemd's `ExecStart`, its first word
+/// unquoted, or launchd's first `ProgramArguments` string; none when the
+/// file names none.
+pub fn named_exe(text: &str) -> Option<PathBuf> {
+    if let Some(line) = text.lines().find_map(|l| l.strip_prefix("ExecStart=")) {
+        let word = match line.strip_prefix('"') {
+            Some(rest) => {
+                let mut out = String::new();
+                let mut chars = rest.chars();
+                while let Some(c) = chars.next() {
+                    match c {
+                        '\\' => out.extend(chars.next()),
+                        '"' => break,
+                        c => out.push(c),
+                    }
+                }
+                out.replace("%%", "%")
+            }
+            None => line.split_whitespace().next()?.to_string(),
+        };
+        return Some(PathBuf::from(word));
+    }
+    let mut lines = text.lines().skip_while(|l| l.trim() != "<key>ProgramArguments</key>");
+    let first = lines.find_map(|l| l.trim().strip_prefix("<string>")?.strip_suffix("</string>").map(str::to_string))?;
+    Some(PathBuf::from(first.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&")))
+}
+
 /// A systemd word, quoted: `\` and `"` escaped, and `%` doubled, which
 /// systemd would read as a specifier.
 fn quote(s: &str) -> String {
@@ -522,6 +549,20 @@ mod tests {
         assert!(plist.contains("<key>KeepAlive</key>\n\t<true/>") && !plist.contains("SuccessfulExit"), "{plist}");
         assert_eq!(stop(Platform::Systemd, 501), ["systemctl", "--user", "stop", "gruntas-host.service"]);
         assert_eq!(stop(Platform::Launchd, 501), ["launchctl", "bootout", "gui/501/com.gruntas.host"]);
+    }
+
+    /// R-ONB2-6: the binary a service file names, as `render` writes it.
+    #[test]
+    fn r_onb2_6_a_service_file_names_its_binary() {
+        let env = |k: &str| if k == "HOME" { "/home/ada".to_string() } else { String::new() };
+        let log = Path::new("/home/ada/.gruntas/host.log");
+        for exe in ["/usr/local/bin/gruntas", "/opt/my \"odd\" 100% & <dir>/gruntas"] {
+            for platform in [Platform::Systemd, Platform::Launchd] {
+                assert_eq!(named_exe(&render(platform, Path::new(exe), log, &env, false)).as_deref(), Some(Path::new(exe)), "{platform:?}");
+            }
+        }
+        assert_eq!(named_exe("[Service]\n"), None);
+        assert_eq!(named_exe("ExecStart=/old/gruntas host serve\n").as_deref(), Some(Path::new("/old/gruntas")));
     }
 
     fn env(k: &str) -> String {

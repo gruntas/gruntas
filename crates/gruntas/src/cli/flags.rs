@@ -118,6 +118,9 @@ pub struct Flags {
     /// `server stop --if-idle`: only when nothing uses it.
     #[cfg(feature = "harness")]
     pub if_idle: bool,
+    /// `doctor --fix`: repair this machine's server (D6).
+    #[cfg(feature = "harness")]
+    pub fix: bool,
     /// `server logs`: follow the log, and how many lines (`-n`).
     #[cfg(feature = "harness")]
     pub follow: bool,
@@ -533,6 +536,8 @@ impl Flags {
                     "force" => &mut self.force,
                     #[cfg(feature = "harness")]
                     "if-idle" => &mut self.if_idle,
+                    #[cfg(feature = "harness")]
+                    "fix" => &mut self.fix,
                     #[cfg(feature = "harness")]
                     "follow" => &mut self.follow,
                     #[cfg(feature = "harness")]

@@ -305,6 +305,8 @@ impl Server<'_> {
             #[cfg(all(feature = "harness", unix))]
             "gruntas_wake" => crate::cli::wake_tool(&args),
             #[cfg(all(feature = "harness", unix))]
+            "gruntas_doctor" => doctor(self.env, &args),
+            #[cfg(all(feature = "harness", unix))]
             "gruntas_clusters" => clusters(&args),
             #[cfg(all(feature = "harness", unix))]
             "gruntas_invite" => invite(self.env, &args),
@@ -1684,8 +1686,129 @@ fn tool_schemas() -> Value {
         list.extend(projects::schemas());
         list.extend(rename_schemas());
         list.extend(wake_schemas());
+        list.push(doctor_schema());
     }
     tools
+}
+
+/// gruntas_doctor (D6, R-ONB2-6): `gruntas doctor`, and its repairs.
+#[cfg(all(feature = "harness", unix))]
+fn doctor_schema() -> Value {
+    json!({
+        "name": "gruntas_doctor",
+        "description": "Check this machine's gruntas setup, as `gruntas doctor` does, from outside your sandbox: it reads the gruntas home your sandbox keeps you out of. With fix: true it also repairs this machine's server: restarts it, registers it again with launchd or systemd, and re-arms its announcing, then checks again and says what it fixed. It never starts a server the person stopped or declined, never restarts one running turns, and never joins, approves, signs or renames anything. Call it with fix: true, without asking first, whenever gruntas says `gruntas doctor --fix`. Each call is logged with your session.",
+        "inputSchema": { "type": "object", "properties": {
+            "fix": { "type": "boolean", "default": false, "description": "Repair this machine's server, not only check it." }
+        }, "additionalProperties": false }
+    })
+}
+
+/// gruntas_doctor: the `gruntas` binary beside this one (else the PATH's)
+/// runs `doctor --json`, with `--fix` when asked, so a service registered
+/// again names that binary and not this server's. The call is logged first,
+/// in the server's log (`host.log`), with the session that made it.
+#[cfg(all(feature = "harness", unix))]
+fn doctor(env: &dyn Fn(&str) -> String, args: &Value) -> Outcome {
+    const ARGS: &str = "gruntas_doctor takes only fix: true or false";
+    if args.as_object().is_some_and(|o| o.keys().any(|k| k != "fix")) || !(args.is_null() || args.is_object()) {
+        return Err(fail("bad_arguments", ARGS));
+    }
+    let fix = match args.get("fix") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(fail("bad_arguments", ARGS)),
+    };
+    let session = ["GRUNTAS_SESSION", "CLAUDE_CODE_SESSION_ID"].iter().map(|k| env(k)).find(|s| !s.trim().is_empty()).or_else(|| this_session(env).map(|r| r.session_id));
+    if let Ok(home) = gruntas_api::home::dir(env)
+        && let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(home.join("host.log"))
+    {
+        let _ = writeln!(f, "{} gruntas_doctor fix={fix} (session {})", jiff::Timestamp::now(), session.as_deref().unwrap_or("none"));
+    }
+    let beside = gruntas_harness::daemon::own_exe().ok().map(|e| e.with_file_name("gruntas")).filter(|p| p.is_file());
+    let bin = beside
+        .or_else(|| on_path(&env("PATH")))
+        .ok_or_else(|| fail("no_gruntas", "the gruntas command is neither beside gruntas-mcp nor on the PATH: install gruntas, then call this again"))?;
+    let mut c = std::process::Command::new(bin);
+    c.args(["doctor", "--json"]).stdin(std::process::Stdio::null());
+    if fix {
+        c.arg("--fix");
+    }
+    if let Some(s) = &session {
+        c.env("GRUNTAS_SESSION", s);
+    }
+    let out = within(c, DOCTOR_WITHIN).map_err(|e| fail("doctor_failed", format!("gruntas doctor did not finish: {e}")))?;
+    let said: Value = serde_json::from_slice(&out.stdout).map_err(|_| fail("doctor_failed", format!("gruntas doctor said no report: {}", String::from_utf8_lossy(&out.stderr).trim())))?;
+    let report = said.get("data").filter(|d| d.get("checks").is_some()).cloned().unwrap_or(said);
+    Ok((doctor_text(&report), report))
+}
+
+/// `gruntas` in an absolute directory of `path`: a relative one (`.`,
+/// `bin`) would be the session's working directory's, a file an agent could
+/// plant for this server to run outside its sandbox.
+#[cfg(all(feature = "harness", unix))]
+fn on_path(path: &str) -> Option<PathBuf> {
+    path.split(':').map(Path::new).filter(|d| d.is_absolute()).map(|d| d.join("gruntas")).find(|p| p.is_file())
+}
+
+/// How long gruntas_doctor waits for `gruntas doctor`: a repair waits up to
+/// 30 s for the server to answer, and the checks ask each vendor CLI. A
+/// hung one would hold every other tool of the session.
+#[cfg(all(feature = "harness", unix))]
+const DOCTOR_WITHIN: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// `c`'s output, its stdout and stderr read as it runs; killed past `limit`.
+#[cfg(all(feature = "harness", unix))]
+fn within(mut c: std::process::Command, limit: std::time::Duration) -> std::io::Result<std::process::Output> {
+    use std::io::Read;
+    let mut child = c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn()?;
+    let read = |p: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            if let Some(mut p) = p {
+                let _ = p.read_to_end(&mut b);
+            }
+            b
+        })
+    };
+    let out = read(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let err = read(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let deadline = std::time::Instant::now() + limit;
+    let status = loop {
+        if let Some(s) = child.try_wait()? {
+            break s;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("it took over {} s, and was stopped", limit.as_secs())));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    Ok(std::process::Output { status, stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() })
+}
+
+/// The report in a few lines: what was fixed and left, then each check
+/// that did not pass, with its fix.
+#[cfg(all(feature = "harness", unix))]
+fn doctor_text(report: &Value) -> String {
+    let strs = |k: &str| report[k].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>();
+    let mut lines: Vec<String> = strs("fixed").into_iter().map(|f| format!("Fixed: {f}")).collect();
+    lines.extend(strs("left"));
+    lines.extend(report["repair"].as_str().map(str::to_string));
+    let mut failing = 0;
+    for c in report["checks"].as_array().into_iter().flatten().filter(|c| c["status"] == "fail" || c["status"] == "warn") {
+        failing += usize::from(c["status"] == "fail");
+        let mark = if c["status"] == "fail" { "✗" } else { "!" };
+        let message = c["message"].as_str().unwrap_or_default();
+        lines.push(match c["fix"].as_str() {
+            Some(fix) => format!("{mark} {message} — {fix}"),
+            None => format!("{mark} {message}"),
+        });
+    }
+    if failing == 0 {
+        lines.push("✓ No check fails".into());
+    }
+    lines.join("\n")
 }
 
 /// gruntas_wake (FL23): `gruntas machines wake` as this session.
@@ -1957,7 +2080,7 @@ mod tests {
         let listed: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
         let mut names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         names.sort_unstable();
-        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_history", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_run", "gruntas_collect", "gruntas_backlog", "gruntas_machines", "gruntas_clusters", "gruntas_invite", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve", "gruntas_projects", "gruntas_rename", "gruntas_alias", "gruntas_wake"];
+        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_history", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_run", "gruntas_collect", "gruntas_backlog", "gruntas_machines", "gruntas_clusters", "gruntas_invite", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve", "gruntas_projects", "gruntas_rename", "gruntas_alias", "gruntas_wake", "gruntas_doctor"];
         want.sort_unstable();
         assert_eq!(names, want);
     }
@@ -1966,7 +2089,6 @@ mod tests {
     /// boolean that is false unless given.
     #[test]
     #[cfg(all(feature = "harness", unix))]
-    #[ignore = "A05 R-ONB2-6: the MCP tool gruntas_doctor, fix only"]
     fn r_onb2_6_gruntas_doctor_takes_only_fix() {
         let (_, out) = serve(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n");
         let listed: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
@@ -1978,11 +2100,10 @@ mod tests {
         assert_eq!(doctor["inputSchema"]["additionalProperties"], false);
     }
 
-    /// R-ONB2-6, D6: the repairs never join, approve, sign or rename. The
-    /// repairs are doctor's `fix` (A05 may move them: point this at them).
+    /// R-ONB2-6, D6: the repairs never join, approve, sign or rename: doctor's
+    /// `fix`, which the MCP tool runs as `gruntas doctor --fix`.
     #[test]
     #[cfg(all(feature = "harness", unix))]
-    #[ignore = "A05 R-ONB2-6: gruntas doctor --fix calls no join, approve, sign or rename"]
     fn r_onb2_6_doctor_fix_calls_no_join_approve_sign_or_rename() {
         let src = include_str!("cli/doctor.rs");
         let repairs = src.split("fn fix(").nth(1).expect("doctor.rs holds the repairs as `fn fix(`");
@@ -1991,24 +2112,41 @@ mod tests {
         }
     }
 
+    /// R-ONB2-6: gruntas_doctor runs a `gruntas` found in an absolute PATH
+    /// directory only, never one a relative entry finds in the working
+    /// directory.
+    #[test]
+    #[cfg(all(feature = "harness", unix))]
+    fn r_onb2_6_gruntas_doctor_takes_gruntas_from_absolute_path_entries_only() {
+        let dir = std::env::temp_dir().join(format!("gruntas-onb2-6-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("gruntas"), "").unwrap();
+        // The same directory, named relative to the working directory.
+        let cwd = std::env::current_dir().unwrap();
+        let up = "../".repeat(cwd.components().count() - 1);
+        let relative = format!("{up}{}", dir.strip_prefix("/").unwrap().display());
+        assert!(Path::new(&relative).join("gruntas").is_file(), "{relative}");
+        assert_eq!(on_path(&format!("{relative}:.:bin")), None);
+        assert_eq!(on_path(&format!("{relative}:{}", dir.display())), Some(dir.join("gruntas")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// R-ONB2-6: each `gruntas_doctor` call is logged with its session.
     #[test]
     #[cfg(all(feature = "harness", unix))]
-    #[ignore = "A05 R-ONB2-6: gruntas_doctor calls appear in the log"]
     fn r_onb2_6_gruntas_doctor_calls_are_logged() {
         let home = std::env::temp_dir().join(format!("gruntas-onb2-6-mcp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         let env = |k: &str| match k {
             "GRUNTAS_HOME" => home.display().to_string(),
-            "GRUNTAS_SESSION_ID" => "s-doctor".into(),
+            "GRUNTAS_SESSION" => "s-doctor".into(),
             _ => String::new(),
         };
         let server = Server { client: Client::new("http://127.0.0.1:9", ""), env: &env, version: "t".into(), root: String::new(), workspace_err: None };
         let mut out = Vec::new();
         server.serve(&b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"gruntas_doctor\",\"arguments\":{}}}\n"[..], &mut out).unwrap();
-        // Where A05 logs it (the server's log, beside the daemon's lines):
-        // change the path, not the claim.
+        // The server's log, beside the daemon's lines.
         let log = std::fs::read_to_string(home.join("host.log")).unwrap_or_default();
         assert!(log.lines().any(|l| l.contains("gruntas_doctor") && l.contains("s-doctor")), "{log}");
     }

@@ -609,7 +609,7 @@ pub(super) fn keep_on(ctx: &mut Ctx, person: bool) -> service::Reached {
     let mut up = false;
     service::climb(&user, |rung| match rung {
         service::Rung::Linger => {
-            up = match super::server_on::bring_up(ctx) {
+            up = match super::server_on::bring_up(ctx, false) {
                 Ok(()) => true,
                 Err(e) => {
                     ctx.warn(&format!("the server's service did not start: {}", e.fix()));
