@@ -3713,6 +3713,9 @@ fn r_onb2_6_doctor_fix_leaves_a_unit_naming_a_newer_gruntas() {
     std::fs::create_dir_all(other.parent().unwrap()).unwrap();
     std::fs::write(&other, "#!/bin/sh\necho 2099.1.0\n").unwrap();
     std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // Run once before doctor asks it, within 3 s: macOS assesses a new
+    // executable on its first run, which on a busy Mac takes longer.
+    assert!(Command::new(&other).arg("--version").output().unwrap().status.success());
     let home = b.root.join("home");
     let env = |k: &str| if k == "HOME" { home.display().to_string() } else { String::new() };
     let platform = gruntas_harness::daemon::service::Platform::here();
