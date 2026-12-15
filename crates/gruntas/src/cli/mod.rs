@@ -352,11 +352,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     }
 
     let mut ctx = Ctx { io, f, format, colour, filter };
-    // D3: a server that died unasked is started again by any command.
-    #[cfg(all(feature = "harness", unix))]
-    if !ctx.f.help {
-        server_on::on_use(&ctx, &positionals);
-    }
+    restart_on_use(&ctx, &positionals);
     // `gruntas setup` answers with its own exit code (0 ready, 3 waiting on a
     // person, 1 failed), which no failure maps to.
     #[cfg(feature = "harness")]
@@ -414,6 +410,15 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             report(ctx.io, &e, format, quiet, err_colour, filter.as_ref().map(|f| (f, err_tty)))
         }
     }
+}
+
+/// D3: a server that died unasked is started again by any command
+/// (`server_on::on_use`); the build with no server has none to start.
+fn restart_on_use(ctx: &Ctx, words: &[String]) {
+    #[cfg(all(feature = "harness", unix))]
+    server_on::on_use(ctx, words);
+    #[cfg(not(all(feature = "harness", unix)))]
+    let _ = (ctx, words);
 }
 
 /// The words as the router reads them: an older name for a command put back

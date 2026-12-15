@@ -233,7 +233,7 @@ pub(super) fn setup_lines(ctx: &mut Ctx, person: bool) -> (Outcome, Vec<String>)
 /// Not for `server`, `host` and `enrol`, which see to the server
 /// themselves, nor `setup`, which starts it.
 pub(super) fn on_use(ctx: &Ctx, words: &[String]) {
-    if matches!(words.first().map(String::as_str), Some("server" | "host" | "enrol" | "setup")) || exempt(ctx) {
+    if ctx.f.help || matches!(words.first().map(String::as_str), Some("server" | "host" | "enrol" | "setup")) || exempt(ctx) {
         return;
     }
     let Ok(home) = gruntas_api::home::dir(ctx.io.env) else { return };
