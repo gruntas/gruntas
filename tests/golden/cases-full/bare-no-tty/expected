@@ -34,7 +34,7 @@ Publish
   push          Upload files, get a link for each
 
 Health
-  status        Every agent on your machines, by project and machine
+  status        Every agent on your machines, sorted by what needs you
   doctor        Check this machine's setup
   upgrade       Upgrade gruntas
   config        Show or set configuration
@@ -2422,8 +2422,8 @@ stdout:
     },
     {
       "name": "status",
-      "usage": "gruntas status [project] [--all]",
-      "summary": "Every agent on your machines, by project and machine",
+      "usage": "gruntas status [project] [--all] [--watch]",
+      "summary": "Every agent on your machines, sorted by what needs you",
       "args": [
         {
           "name": "project",
@@ -2437,6 +2437,12 @@ stdout:
           "type": "bool",
           "default": "false",
           "usage": "Every project, even inside a repo"
+        },
+        {
+          "name": "watch",
+          "type": "bool",
+          "default": "false",
+          "usage": "The board, live: ↑↓ move, Enter details, q quit"
         }
       ],
       "hidden": false
@@ -3427,7 +3433,7 @@ Publish
   push          Upload files, get a link for each
 
 Health
-  status        Every agent on your machines, by project and machine
+  status        Every agent on your machines, sorted by what needs you
   doctor        Check this machine's setup
   upgrade       Upgrade gruntas
   config        Show or set configuration
@@ -3481,7 +3487,7 @@ tty:
   push          Upload files, get a link for each
 
 \e[1mHealth\e[0m
-  status        Every agent on your machines, by project and machine
+  status        Every agent on your machines, sorted by what needs you
   doctor        Check this machine's setup
   upgrade       Upgrade gruntas
   config        Show or set configuration
@@ -5869,8 +5875,8 @@ tty:
     },
     {
       "name": "status",
-      "usage": "gruntas status [project] [--all]",
-      "summary": "Every agent on your machines, by project and machine",
+      "usage": "gruntas status [project] [--all] [--watch]",
+      "summary": "Every agent on your machines, sorted by what needs you",
       "args": [
         {
           "name": "project",
@@ -5884,6 +5890,12 @@ tty:
           "type": "bool",
           "default": "false",
           "usage": "Every project, even inside a repo"
+        },
+        {
+          "name": "watch",
+          "type": "bool",
+          "default": "false",
+          "usage": "The board, live: ↑↓ move, Enter details, q quit"
         }
       ],
       "hidden": false

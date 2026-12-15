@@ -192,12 +192,21 @@ fn providers_list_check_is_the_readiness_check_and_status_is_not() {
     let check = b.gruntas(&["providers", "list", "--check", "--json"], &[]);
     assert_eq!(check.status.code(), Some(0), "{}", String::from_utf8_lossy(&check.stderr));
     assert_eq!(stdout_json(&check)["data"]["ready"], 1, "{}", String::from_utf8_lossy(&check.stdout));
-    // The agent tree, which reads sync's boards: on a machine with no sync
-    // keys it says so, where the readiness check would have answered.
+    // The board (W1-05): on a machine with no sync keys, this machine's
+    // own, exit 0, where the readiness check would have answered.
     let status = b.gruntas(&["status", "--json"], &[]);
-    let err: Value = serde_json::from_str(String::from_utf8_lossy(&status.stderr).trim()).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&status.stderr)));
-    assert_eq!((status.status.code(), err["error"]["error"].as_str()), (Some(1), Some("not_set_up")), "status is the agent tree now: {err}");
-    assert!(status.stdout.is_empty() && !String::from_utf8_lossy(&status.stderr).contains("In the next release"));
+    assert_eq!(status.status.code(), Some(0), "{}", String::from_utf8_lossy(&status.stderr));
+    let board = &stdout_json(&status)["data"]["board"];
+    assert_eq!(board["scope"]["thisMachineOnly"], true, "status is the board now: {board}");
+    assert!(!String::from_utf8_lossy(&status.stderr).contains("In the next release"));
+    // W1-06 (R-BRD-8): the live board refuses off a terminal, and with
+    // --json, in one line naming `gruntas status`.
+    for args in [&["status", "--watch"][..], &["status", "--watch", "--json"]] {
+        let watch = b.gruntas(args, &[]);
+        let err = String::from_utf8_lossy(&watch.stderr);
+        assert!(watch.status.code() != Some(0) && watch.stdout.is_empty(), "{args:?}: {err}");
+        assert!(err.contains("gruntas status --watch needs a terminal at least 80×20; gruntas status prints the board once."), "{args:?}: {err}");
+    }
     assert_eq!(stdout_json(&b.gruntas(&["providers", "--check", "--json"], &[])), stdout_json(&check), "bare providers lists as providers list");
     let elsewhere = b.gruntas(&["mcp", "list", "--check", "--json"], &[]);
     assert!(elsewhere.status.code() != Some(0) && String::from_utf8_lossy(&elsewhere.stderr).contains("only a flag of `gruntas providers list`"), "{}", String::from_utf8_lossy(&elsewhere.stderr));

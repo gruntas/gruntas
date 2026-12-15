@@ -112,6 +112,20 @@ fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// directory is `dir`, as `a.device` publishes it now: each Task's machine
 /// filled in.
 pub fn board(dir: &Path, device: &DeviceId) -> Board {
+    let tasks: Vec<Task> = tasks(dir)
+        .into_iter()
+        .map(|mut t| {
+            t.metadata.gruntas.machine = Some(Field::harness(device.to_string()));
+            t
+        })
+        .collect();
+    Board { device: device.to_string(), published_at: jiff::Timestamp::now().to_string(), sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks, load_history: Vec::new() }
+}
+
+/// The Tasks of the sessions registered with the daemon whose socket
+/// directory is `dir`, by id, as its board lists them: what this machine's
+/// own board read takes too (W1 D4).
+pub fn tasks(dir: &Path) -> Vec<Task> {
     // The daemon's Tasks (`daemon::tasks`: states, observed or reported,
     // health, git context), with what its agent's reports said (SL03: the
     // summary, history, phase and PR); and for a session registered since
@@ -134,14 +148,7 @@ pub fn board(dir: &Path, device: &DeviceId) -> Board {
         .collect();
     tasks.extend(registry.board_tasks().into_iter().filter(|t| kept.get(&t.id).is_none()));
     tasks.sort_by(|a, b| a.id.cmp(&b.id));
-    let tasks: Vec<Task> = tasks
-        .into_iter()
-        .map(|mut t| {
-            t.metadata.gruntas.machine = Some(Field::harness(device.to_string()));
-            t
-        })
-        .collect();
-    Board { device: device.to_string(), published_at: jiff::Timestamp::now().to_string(), sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks, load_history: Vec::new() }
+    tasks
 }
 
 /// One check of the board, `c` deciding: published when due, with its

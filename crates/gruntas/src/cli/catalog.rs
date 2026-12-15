@@ -729,8 +729,8 @@ pub fn catalog(version: &str) -> Catalog {
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(Command {
         args: vec![arg("project", "Only this project, e.g. github.com/acme/app; inside a repo, its project when left out", false)],
-        flags: vec![flag("all", BOOL, "Every project, even inside a repo")],
-        ..cmd("status", "gruntas status [project] [--all]", "Every agent on your machines, by project and machine")
+        flags: vec![flag("all", BOOL, "Every project, even inside a repo"), flag("watch", BOOL, "The board, live: ↑↓ move, Enter details, q quit")],
+        ..cmd("status", "gruntas status [project] [--all] [--watch]", "Every agent on your machines, sorted by what needs you")
     });
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(Command {

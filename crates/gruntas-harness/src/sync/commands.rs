@@ -652,7 +652,7 @@ fn teammate_run(c: &Config, host: &str, admitted: &gruntas_client::teammate::Adm
     let task = RunTask { origin: run.origin.clone(), model: model.clone(), job: run.job.clone(), budget: run.budget, requested_by: signer.to_string(), sending_session: None, permission_mode: None, not_after_ms: run.not_after_ms, clone_url: None, history: None };
     let child = Child { cwd, worktree: fresh.0.as_ref().map(|w| w.path.display().to_string()).unwrap_or_default(), snapshot, model, mode, prompt: bundle.prompt, session: Some(session) };
     let kept = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-        Ok(rt) => rt.block_on(follow(c, &a, &task, &child, &ran, tell)),
+        Ok(rt) => rt.block_on(follow(c, &a, &task, &child, &ran, None, tell)),
         Err(_) => {
             tell(HostAnswer::refused("host_failed", format!("{host} has no async runtime for the task — try again")));
             false
@@ -987,7 +987,7 @@ pub fn admit(task: &RunTask, here: &Admission<'_>) -> Result<Admitted, (RunRefus
         Some(i) => return Err((RunRefusal::NoModel, i.fix.clone().unwrap_or_else(|| format!("the {} account is not ready on this machine ({})", i.name, i.state)))),
         None => return Err((RunRefusal::NoModel, format!("this machine has no {} account", task.model.instance))),
     }
-    match here.agents.try_take() {
+    match here.agents.try_take_for_session() {
         Ok(Some(slot)) => Ok(Admitted { directory: repository.map(|r| std::path::PathBuf::from(&r.directory)), model: task.model.clone(), slot }),
         Ok(None) => Err((RunRefusal::NoSlot, format!("all {} of this machine's agent slots are in use", here.agents.size()))),
         Err(e) => Err((RunRefusal::NoSlot, format!("this machine's agent slots could not be read: {e}"))),
@@ -1065,6 +1065,16 @@ fn read_job(api: &gruntas_api::Client, job: &host_command::JobRef) -> Result<han
 /// applied in a fresh worktree of the trusted clone, then the child — a
 /// full session in that worktree, the one turn the job's prompt — started
 /// and followed until the turn is over, holding the agent slot throughout.
+/// The session a delegated child's agent slot is named for (W1 D8): its
+/// harness's own id, which the harness's hooks register under, once the
+/// log says it; never gruntas's own session id.
+fn slot_session(body: &LogBody) -> Option<&str> {
+    match body {
+        LogBody::BackendSession { vendor_session_id, .. } => Some(vendor_session_id),
+        _ => None,
+    }
+}
+
 /// `started` is told once the child's bridge holds its lease, so one
 /// refused over the machine limit is `machine_limit` instead, and never
 /// past `notAfterMs`: the child is then stopped and its worktree removed.
@@ -1082,6 +1092,8 @@ fn run_task(c: &Config, o: &Options, host: &str, task: RunTask, tell: &dyn Fn(Ho
         Ok(a) => a,
         Err((refusal, message)) => return tell(refusal.answer(message)),
     };
+    // The slot is the child session's (W1 D8), as its harness names it once
+    // it starts (`Following::line`).
     // Kept awake while the child runs (FL10): let go with the slot.
     let awake = o.awake.then(|| crate::awake::Awake::system().hold());
     // What a task of this repository needs here, learned (FL16), booked
@@ -1142,7 +1154,7 @@ fn run_task(c: &Config, o: &Options, host: &str, task: RunTask, tell: &dyn Fn(Ho
     let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut fresh = Fresh(Some(worktree), ran.clone());
     let kept = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-        Ok(rt) => rt.block_on(follow(c, &a, &task, &child, &ran, tell)),
+        Ok(rt) => rt.block_on(follow(c, &a, &task, &child, &ran, Some(slot.path()), tell)),
         Err(_) => {
             tell(HostAnswer::refused("host_failed", format!("{host} has no async runtime for the task — try again")));
             false
@@ -1302,6 +1314,8 @@ struct Following<'a> {
     a: &'a Announcer,
     task: &'a RunTask,
     child: &'a Child,
+    /// The agent slot it holds, named for its session once it starts.
+    slot: Option<&'a Path>,
     session: Option<String>,
     denied: Vec<String>,
     /// Told when the turn started: the lease asked for, at the registry.
@@ -1346,6 +1360,11 @@ impl Following<'_> {
             // Its turn over: what it took is kept for tasks of its
             // repository (FL16).
             StreamLine::Log(ev) if self.session.as_deref() == Some(ev.session_id.as_str()) => {
+                // The harness's own session id, which its hooks register
+                // under: the agent slot is that session's (W1 D8).
+                if let (Some(vendor), Some(slot)) = (slot_session(&ev.body), self.slot) {
+                    crate::slots::name_at(slot, Some(vendor));
+                }
                 if let (LogBody::TurnCompleted { status, duration_ms, peak_memory_bytes: Some(peak), .. }, Some(home)) = (&ev.body, self.c.gruntas_home.as_deref()) {
                     let at_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
                     let run = crate::sizes::Run { peak: *peak, cores: 0.0, duration_ms: *duration_ms, status: if *status == crate::protocol::TurnStatus::Completed { 0 } else { 1 }, capped: false, at_ms };
@@ -1443,7 +1462,7 @@ fn watch_lease(api: Arc<gruntas_api::Client>, session: String, me: String, stop:
 /// answer told as `lease_known` says, its approvals denied. Answers whether
 /// its worktree is kept: a child stopped before it was told started, or
 /// that never started, leaves nothing.
-async fn follow(c: &Config, a: &Announcer, task: &RunTask, child: &Child, ran: &std::sync::atomic::AtomicBool, tell: &dyn Fn(HostAnswer)) -> bool {
+async fn follow(c: &Config, a: &Announcer, task: &RunTask, child: &Child, ran: &std::sync::atomic::AtomicBool, slot: Option<&Path>, tell: &dyn Fn(HostAnswer)) -> bool {
     let refused = |e: crate::engine::EngineError| HostAnswer::refused(&e.code, e.message);
     // Background, answering approvals as a bridge's client does, so none
     // the turn asks waits for a person: it is denied here.
@@ -1474,7 +1493,7 @@ async fn follow(c: &Config, a: &Announcer, task: &RunTask, child: &Child, ran: &
     tokio::pin!(run);
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let _watch = Watch(stop.clone());
-    let mut f = Following { c, a, task, child, session: None, denied: Vec::new(), lease: None, told: false, stopping: None, stop };
+    let mut f = Following { c, a, task, child, slot, session: None, denied: Vec::new(), lease: None, told: false, stopping: None, stop };
     let (mut ended, mut closed, mut failed) = (false, false, None);
     loop {
         let tick = tokio::time::sleep(LEASE_EVERY);
@@ -1795,6 +1814,28 @@ mod tests {
     use super::*;
     use gruntas_client::host_command::JobRef;
     use gruntas_client::protocol::BudgetLimits;
+
+    /// W1 D8 (review): a delegated child's slot is named for its harness's
+    /// own session id, the one its hooks register under, never for
+    /// gruntas's; and as the slot reads it.
+    #[test]
+    fn w1_03_a_childs_slot_is_named_for_its_harness_session() {
+        let vendor = LogBody::BackendSession { turn_id: "t".into(), backend: "claude-code".into(), vendor_session_id: "v-123".into(), transcript_path: None, billing: None };
+        assert_eq!(slot_session(&vendor), Some("v-123"));
+        let started: LogBody = serde_json::from_value(serde_json::json!({"type": "turn.started", "turn_id": "t", "model": {"instance": "claude", "model": "m"}, "provider": "anthropic", "wire_api": "claude-code", "permission_mode": "default"})).unwrap_or(LogBody::BackendSession { turn_id: String::new(), backend: String::new(), vendor_session_id: String::new(), transcript_path: None, billing: None });
+        assert_eq!(slot_session(&started).filter(|s| !s.is_empty()), None, "gruntas's turn names no slot");
+        let runtime = std::env::temp_dir().join(format!("gruntas-w1-slot-{}", std::process::id()));
+        let pool = crate::slots::Pool::new(runtime.clone(), "agents", 1);
+        let slot = pool.try_take_for_session().unwrap().unwrap();
+        assert_eq!(pool.holders()[0].session, None, "one to come");
+        crate::slots::name_at(slot.path(), slot_session(&vendor));
+        assert_eq!(pool.holders()[0].session.as_deref(), Some("v-123"));
+        // A shorter id after a longer one leaves nothing of the longer.
+        crate::slots::name_at(slot.path(), Some("v"));
+        assert_eq!(pool.holders()[0].session.as_deref(), Some("v"));
+        drop(slot);
+        let _ = std::fs::remove_dir_all(&runtime);
+    }
 
     /// Slice 05 (R-ALLOC-3, R-ALLOC-5, D9, D14): each refusal in its case,
     /// checked in order, and an admitted run holding an agent slot.

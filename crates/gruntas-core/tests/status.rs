@@ -49,6 +49,9 @@ fn full_task() -> Task {
         checks: Some(Field::harness(Vec::new())),
         cost: Some(Field::harness(1.25)),
         last_activity: Some(Field::harness("2026-11-23T11:59:30Z".into())),
+        turn: None,
+        title: None,
+        waiting_on: None,
     };
     t
 }

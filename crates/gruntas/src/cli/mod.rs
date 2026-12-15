@@ -10,6 +10,10 @@ mod ask;
 mod assistant;
 mod auth;
 mod billing;
+#[cfg(all(feature = "harness", unix))]
+pub(crate) mod board;
+#[cfg(all(feature = "harness", unix))]
+mod watch;
 pub mod catalog;
 mod doctor;
 mod health;

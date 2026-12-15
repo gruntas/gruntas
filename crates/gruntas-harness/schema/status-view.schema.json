@@ -1,0 +1,225 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "View",
+  "description": "The board as `--json` gives it under `board` (R-BRD-7): its scope and\nevery group, in order, each with its count and its rows.",
+  "type": "object",
+  "properties": {
+    "scope": {
+      "$ref": "#/$defs/Scope"
+    },
+    "groups": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/GroupRows"
+      }
+    }
+  },
+  "required": [
+    "scope",
+    "groups"
+  ],
+  "$defs": {
+    "Scope": {
+      "description": "What the board is of (R-BRD-7).",
+      "type": "object",
+      "properties": {
+        "project": {
+          "description": "The project shown, or none for every project.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "thisMachineOnly": {
+          "description": "Only this machine's sessions: before sign-in.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "thisMachineOnly"
+      ]
+    },
+    "GroupRows": {
+      "description": "One group of the board.",
+      "type": "object",
+      "properties": {
+        "group": {
+          "$ref": "#/$defs/Group"
+        },
+        "count": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "rows": {
+          "description": "Most recent activity first.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Row"
+          }
+        }
+      },
+      "required": [
+        "group",
+        "count",
+        "rows"
+      ]
+    },
+    "Group": {
+      "description": "A board group, in the board's order.",
+      "type": "string",
+      "enum": [
+        "needs-you",
+        "failed",
+        "ready",
+        "running",
+        "quiet"
+      ]
+    },
+    "Row": {
+      "description": "One top-level session as the board shows it.",
+      "type": "object",
+      "properties": {
+        "group": {
+          "$ref": "#/$defs/Group"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "The first prompt, else the project and branch (D6).",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why it is in its group: the question, \"turn ended\", the failure, the\nsummary.",
+          "type": "string"
+        },
+        "lastActivity": {
+          "description": "RFC 3339, by the reader's clock.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ageSeconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "machineId": {
+          "type": "string"
+        },
+        "machineName": {
+          "type": "string"
+        },
+        "lapsed": {
+          "description": "Its machine's presence lapsed (D7): it reads \"last known\".",
+          "type": "boolean",
+          "default": false
+        },
+        "lastKnownSeconds": {
+          "description": "How long ago its machine was last heard from, in seconds, when it\nlapsed and that is known; none while it is live.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "thisMachine": {
+          "type": "boolean"
+        },
+        "discovered": {
+          "type": "boolean"
+        },
+        "steerable": {
+          "type": "boolean"
+        },
+        "harness": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "worktree": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "summary": {
+          "description": "The agent's status summary, as data.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "children": {
+          "description": "Its subagents and delegated children, every level of them, in the\norder the sources gave them.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Child"
+          },
+          "default": []
+        }
+      },
+      "required": [
+        "group",
+        "sessionId",
+        "title",
+        "reason",
+        "machineId",
+        "machineName",
+        "thisMachine",
+        "discovered",
+        "steerable"
+      ]
+    },
+    "Child": {
+      "description": "A child session, listed in its top-level row's details.",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "group": {
+          "description": "The group it would be in on its own; none when that is hidden.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Group"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "harness": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "reason"
+      ]
+    }
+  }
+}
