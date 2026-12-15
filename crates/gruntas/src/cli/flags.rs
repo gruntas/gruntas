@@ -38,6 +38,8 @@ pub struct Flags {
     pub jq: String,
     pub help: bool,
     pub version: bool,
+    /// `--agents`: the command's brief, and nothing run (CLI language D6).
+    pub agents: bool,
     pub from: String,
     /// `gruntas verify --file`: a saved ledger export to verify offline.
     pub file: String,
@@ -502,6 +504,7 @@ impl Flags {
                     "quiet" => &mut self.quiet,
                     "help" => &mut self.help,
                     "version" => &mut self.version,
+                    "agents" => &mut self.agents,
                     "dry-run" => &mut self.dry_run,
                     "yes" => &mut self.yes,
                     "no-network" => &mut self.no_network,

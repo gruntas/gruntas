@@ -2,7 +2,7 @@
 //! catalog under the headings in `GROUPS`, a command's own help from its
 //! entry and its `about`; the topics are what belongs to no one command.
 
-use super::catalog::{self, Catalog, Command, Flag, ALL_ONLY, BOOL, GROUPS, MORE_HEADING};
+use super::catalog::{self, Catalog, Command, Flag, BOOL, GROUPS};
 
 /// The Gruntas mark: the pixel-G monogram of `.github/logo.svg`, its
 /// four-by-four grid two grid rows to a text row so a square stays square.
@@ -22,7 +22,7 @@ fn banner(version: &str) -> String {
 }
 
 const GREETING_HINTS: &[(&str, &str)] = &[
-    ("gruntas push screenshot.png", "Upload a file, get a link — no key, lasts a day"),
+    ("gruntas push screenshot.png", "Upload a file, get a link: no key, lasts a day"),
     ("gruntas login --token …", "Add a key: uploads keep, group under runs"),
     ("gruntas help", "The commands; --all for every one, --json as data"),
 ];
@@ -44,44 +44,6 @@ pub struct Files<'a> {
     pub config: &'a str,
 }
 
-#[cfg(feature = "harness")]
-const START: &[(&str, &str)] =
-    &[("gruntas", "Set this machine up, then an overview of it"), ("gruntas -p \"…\"", "One prompt, headless"), ("gruntas -p --resume", "Continue a session")];
-#[cfg(not(feature = "harness"))]
-const START: &[(&str, &str)] = &[("gruntas <command> [flags]", ""), ("gruntas push shot.png", "Upload a file, get a link")];
-
-/// The flags worth knowing before any command; `gruntas help flags` has them all.
-const FLAGS: &[(&str, &str)] = &[
-    #[cfg(feature = "harness")]
-    ("--model <instance/model>", "With -p: which model (e.g. claude/sonnet)"),
-    #[cfg(feature = "harness")]
-    ("--resume · --worktree", "Continue a session, or start one in a worktree"),
-    ("--json · --jq <expr>", "Output as JSON, or filter it"),
-    ("-h, --help · -v, --version", ""),
-];
-
-/// What a first command looks like: the one thing each build is for, then
-/// the shape of a scripted call.
-#[cfg(feature = "harness")]
-const EXAMPLES: &[(&str, &str)] = &[
-    ("gruntas connect anthropic", "Connect a model to run the agent on"),
-    ("gruntas push shot.png", "Upload a screenshot and get a link to paste"),
-    ("gruntas sessions --json", "Every agent session on this machine, as data"),
-];
-#[cfg(not(feature = "harness"))]
-const EXAMPLES: &[(&str, &str)] = &[
-    ("gruntas push shot.png", "Upload a screenshot and get a link to paste"),
-    ("gruntas push shot.png --json", "The same, as JSON for a script or an agent"),
-    ("gruntas login", "Add a key, so uploads keep and group under runs"),
-];
-
-const MORE: &[(&str, &str)] = &[
-    ("gruntas help <command>", "A command's own flags"),
-    ("gruntas help --all", "Every command and subcommand"),
-    ("gruntas help topics", "Flags, exit codes, environment, workspaces, links"),
-    ("gruntas help agents", "For AI agents and scripts: the output contract"),
-];
-
 const ALL_MORE: &[(&str, &str)] = &[
     ("gruntas help <command>", "A command's own flags and explanation"),
     ("gruntas help topics", "Flags, exit codes, environment, workspaces, links"),
@@ -89,42 +51,78 @@ const ALL_MORE: &[(&str, &str)] = &[
     ("gruntas help --json", "The whole surface as data, for tooling"),
 ];
 
-/// `gruntas help`: what gruntas is, how to start, and one line per command; with
-/// `all`, one line per command and subcommand instead.
+/// The four groups of the default help (D7), a line each for bare
+/// `gruntas` (D8): `Work       run · status · sessions · projects`. Only
+/// the commands this build has.
+pub fn group_lines(c: &Catalog, colour: bool) -> Vec<String> {
+    let has = |name: &str| c.commands.iter().any(|cmd| cmd.name == name);
+    let dot = crate::output::ui::dot(colour);
+    catalog::DEFAULT_GROUPS
+        .iter()
+        .map(|(title, cmds)| (title, cmds.iter().filter(|(n, _)| has(n)).map(|(n, _)| *n).collect::<Vec<_>>()))
+        .filter(|(_, names)| !names.is_empty())
+        .map(|(title, names)| format!("{title:<13}{}", names.join(&format!(" {dot} "))))
+        .collect()
+}
+
+/// The lines at the foot of the default help.
+const FOOT: &[(&str, &str)] = &[("gruntas help <command>", "one command"), ("gruntas help --all", "every command"), ("gruntas <command> --agents", "how an agent drives it")];
+
+/// `gruntas help` (D7): twelve commands in four groups, and where the rest
+/// is. With `all`, every command and subcommand, older names marked.
 pub fn help(c: &Catalog, all: bool, colour: bool) -> String {
-    let mut out = if all {
-        format!("{}\n", bold(colour, "gruntas — every command and subcommand"))
-    } else {
-        format!("{}  {} {}\n{}  {}\n", MARK[0], bold(colour, "Gruntas"), c.version, MARK[1], c.summary)
-    };
-    if !all {
-        heading(&mut out, if cfg!(feature = "harness") { "Start" } else { "Usage" }, colour);
-        rows(&mut out, "  ", 27, START);
-        heading(&mut out, "Examples", colour);
-        rows(&mut out, "  ", 27, EXAMPLES);
+    if all {
+        return help_all(c, colour);
     }
-    let leaves = c.leaves();
-    for (title, names) in GROUPS {
-        if !all && *title == MORE_HEADING {
+    let has = |name: &str| c.commands.iter().any(|cmd| cmd.name == name);
+    let mut out = format!("gruntas {}\n", c.version);
+    for (title, cmds) in catalog::DEFAULT_GROUPS {
+        let shown: Vec<&(&str, &str)> = cmds.iter().filter(|(n, _)| has(n)).collect();
+        if shown.is_empty() {
             continue;
         }
         heading(&mut out, title, colour);
+        for (name, line) in shown {
+            row(&mut out, "  ", 11, &bold(colour, name), line);
+        }
+    }
+    out.push('\n');
+    for (cmd, what) in FOOT {
+        out += &format!("  {}{}  {}\n", bold(colour, cmd), " ".repeat(26 - cmd.len()), crate::output::paint(colour, crate::output::DIM, what));
+    }
+    out.pop();
+    out
+}
+
+/// What an older name now is, when `name` is one.
+fn older(name: &str) -> Option<&'static str> {
+    catalog::OLDER.iter().find(|(old, _)| *old == name || name.starts_with(&format!("{old} "))).map(|(_, now)| *now)
+}
+
+/// `gruntas help --all`: every command and subcommand on a line, under the
+/// help's headings, older names marked "older name for".
+fn help_all(c: &Catalog, colour: bool) -> String {
+    let mut out = format!("gruntas {} {} every command\n", c.version, crate::output::ui::dot(colour));
+    let leaves = c.leaves();
+    for (title, names) in GROUPS {
+        heading(&mut out, title, colour);
         for name in *names {
-            if all {
-                for leaf in leaves.iter().filter(|l| l.name.split(' ').next() == Some(name)) {
-                    row(&mut out, "  ", 23, &leaf.name, leaf.summary);
+            for leaf in leaves.iter().filter(|l| l.name.split(' ').next() == Some(name)) {
+                let said = match older(&leaf.name) {
+                    Some(now) => format!("older name for gruntas {now}"),
+                    None => leaf.summary.to_string(),
+                };
+                let label = format!("  {:<23}", leaf.name);
+                let hang = " ".repeat(label.len());
+                for line in wrapped(&said, 72, &label, &hang) {
+                    out += &line;
+                    out.push('\n');
                 }
-            } else if !ALL_ONLY.contains(name) {
-                row(&mut out, "  ", 14, name, c.commands.iter().find(|c| c.name == *name).map_or("", |c| c.summary));
             }
         }
     }
-    if !all {
-        heading(&mut out, "Flags", colour);
-        rows(&mut out, "  ", 27, FLAGS);
-    }
     out.push('\n');
-    rows(&mut out, "", 22, if all { ALL_MORE } else { MORE });
+    rows(&mut out, "", 22, ALL_MORE);
     out.pop();
     out
 }
@@ -138,6 +136,8 @@ pub const TOPICS: &[(&str, &str)] = &[
     ("environment", "Environment variables, and where files live"),
     ("workspaces", "Which stored key a command uses"),
     ("links", "Naming an upload or a run by any link to it"),
+    #[cfg(all(feature = "harness", unix))]
+    ("tailscale", "How gruntas finds your machines over Tailscale"),
 ];
 
 /// `gruntas help topics`.
@@ -148,22 +148,22 @@ pub fn topics(colour: bool) -> String {
 }
 
 const EXIT_CODES: &str = "  0  It worked.
-  1  The command was wrong, or gruntas failed on its own — also anything
+  1  The command was wrong, or gruntas failed on its own (also anything
      unclassified.
-  2  Not found — no such artifact or run in this workspace, or no such
+  2  Not found) no such artifact or run in this workspace, or no such
      endpoint.
-  3  Refused for want of credentials — no key, a key the registry rejects, a
+  3  Refused for want of credentials: no key, a key the registry rejects, a
      browser login somebody denied or that nothing on CI could approve, or no
      claim token where that is the only authority (a claim token the registry
      does not recognise is 2, since it answers that as no such record).
-  4  Refused by the registry on the request or the state of things — retrying
-     unchanged answers the same; also a session over its `sessions budget`.
-  5  Rate limited — wait and retry.
-  6  The bytes did not move — the registry or object storage could not be
+  4  Refused by the registry on the request or the state of things (retrying
+     unchanged answers the same; also a session over its sessions budget.
+  5  Rate limited) wait and retry.
+  6  The bytes did not move, the registry or object storage could not be
      reached.
-  7  The registry failed on its side, or answered something unreadable — or a
+  7  The registry failed on its side, or answered something unreadable (or a
      login page gruntas will not open, which is the same news.
-  8  Gone — the artifact expired or was taken down, or a browser login lapsed
+  8  Gone) the artifact expired or was taken down, or a browser login lapsed
      before anybody approved it; no retry brings any of them back.";
 
 /// `gruntas help agents`: what an agent needs to drive gruntas without reading
@@ -182,10 +182,10 @@ fn agents(colour: bool) -> String {
 }
 
 const AGENTS_OUTPUT: &str = "\
-When stdout is not a terminal, commands answer with one JSON envelope — on
+When stdout is not a terminal, commands answer with one JSON envelope: on
 stdout when they worked, on stderr when they failed. Help is text unless
---json is given, --version is always text, and `gruntas help --json` marks
-the other commands that print text `no_json`. --json asks for the envelope
+--json is given, --version is always text, and gruntas help --json marks
+the other commands that print text no_json. --json asks for the envelope
 on a terminal too, --quiet drops it for the bare record, and --jq filters
 it with no jq binary needed. Pickers are skipped when piped, under --json
 or in CI, failing with a fix instead. A browser login waits for someone to
@@ -196,17 +196,17 @@ terminal, refusing without one.
   {\"ok\": false, \"error\": {\"error\": \"<code>\", \"fix\": \"…\", \"retryable\": false}}
   breadcrumb: {\"action\": \"…\", \"cmd\": \"gruntas …\", \"description\": \"…\"}
 
-Report `summary`. A breadcrumb's `cmd` is a command left to run, and its
-`description` says what it does; fill in any <placeholder> first. On a
-failure, `fix` says what to change, and `retryable` whether running the same
-command again can help. An upload's envelope also carries `paste.markdown`
-and `paste.url`, the forms to put in a pull request or a chat; under --quiet
-each artifact carries its own `paste`.
+Report summary. A breadcrumb's cmd is a command left to run, and its
+description says what it does; fill in any <placeholder> first. On a
+failure, fix says what to change, and retryable whether running the same
+command again can help. An upload's envelope also carries paste.markdown
+and paste.url, the forms to put in a pull request or a chat; under --quiet
+each artifact carries its own paste.
 ";
 
 const AGENTS_EXIT: &str = "  0 ok · 1 the command was wrong · 2 not found · 3 credentials · 4 refused
   5 rate limited · 6 unreachable · 7 registry failed · 8 gone
-  Retry on 5 and 6; change the command on 1, 2 and 4. `gruntas help exit-codes`
+  Retry on 5 and 6; change the command on 1, 2 and 4. gruntas help exit-codes
   says more.
 ";
 
@@ -233,7 +233,7 @@ const AGENT_DISCOVER: &[(&str, &str)] = &[
 ];
 
 const LINKS: &str = "\
-Wherever an artifact or a run is named — a positional, or --run — a link that
+Wherever an artifact or a run is named (a positional, or --run) a link that
 carries it does just as well: the card page, the CDN URL under it, or anything
 else gruntas printed. A link carrying no slug of the kind the command wants, or
 two different ones, is refused before anything is sent.";
@@ -241,7 +241,7 @@ two different ones, is refused before anything is sent.";
 /// A topic's page, or None for a name that is not one.
 pub fn topic(name: &str, c: &Catalog, files: &Files, colour: bool) -> Option<String> {
     let (_, summary) = TOPICS.iter().find(|(n, _)| *n == name)?;
-    let mut out = format!("{}\n", bold(colour, &format!("gruntas help {name} — {summary}")));
+    let mut out = format!("{}\n", bold(colour, &format!("gruntas help {name}: {summary}")));
     match name {
         "agents" => out += &format!("\n{}\n", agents(colour)),
         "flags" => {
@@ -271,6 +271,8 @@ pub fn topic(name: &str, c: &Catalog, files: &Files, colour: bool) -> Option<Str
             );
         }
         "links" => out += &format!("\n{LINKS}\n"),
+        #[cfg(all(feature = "harness", unix))]
+        "tailscale" => out += &format!("\n{}\n", catalog::TAILSCALE_ABOUT),
         _ => return None,
     }
     out.pop();
@@ -343,11 +345,100 @@ fn flag_rows(out: &mut String, width: usize, flags: &[Flag]) {
     }
 }
 
-/// One command's own help: the catalog read back as text.
-pub fn command_help(cmd: &Command, globals: &[Flag], colour: bool) -> String {
+/// The most lines a command's own help has (D7).
+pub const PAGE_LINES: usize = 24;
+
+/// One command's own help (D7), at most 24 lines: name and summary, usage,
+/// its subcommands or arguments, flags as room allows, up to three
+/// examples, and the line for agents. Everything else is
+/// `gruntas help <command> --all`.
+pub fn command_help(cmd: &Command, colour: bool) -> String {
+    let title = format!("gruntas {}", cmd.name);
+    let mut head = if title.len() + 3 + cmd.summary.chars().count() <= 72 {
+        vec![format!("{} {} {}", bold(colour, &title), crate::output::ui::dot(colour), cmd.summary)]
+    } else {
+        vec![bold(colour, &title), cmd.summary.to_string()]
+    };
+    if !cmd.usage.is_empty() {
+        head.push(String::new());
+        head.extend(wrapped(cmd.usage, 72, "  ", "      "));
+    }
+    let examples = catalog::examples(&cmd.name);
+    let mut foot = Vec::new();
+    if !examples.is_empty() {
+        foot.push(String::new());
+        foot.push("Examples".to_string());
+        foot.extend(examples.iter().take(3).map(|e| format!("  {e}")));
+    }
+    foot.push(String::new());
+    foot.push(format!("For agents: {}", bold(colour, &format!("gruntas {} --agents", cmd.name))));
+    // What is listed: subcommands for a group, else arguments then flags.
+    let mut listed: Vec<(String, String)> = Vec::new();
+    let title;
+    if cmd.subcommands.iter().any(|s| !s.hidden) {
+        title = "Commands";
+        listed.extend(cmd.subcommands.iter().filter(|s| !s.hidden).map(|s| (s.name.clone(), s.summary.to_string())));
+    } else {
+        title = "Arguments and flags";
+        listed.extend(cmd.args.iter().map(|a| (arg_label(a), a.summary.to_string())));
+        listed.extend(cmd.flags.iter().map(|f| (flag_label(f), first_clause(&f.usage))));
+    }
+    let room = PAGE_LINES.saturating_sub(head.len() + foot.len() + 2);
+    let mut body = Vec::new();
+    if !listed.is_empty() {
+        body.push(String::new());
+        body.push(title.to_string());
+        let shown = if listed.len() > room { room.saturating_sub(1) } else { listed.len() };
+        let width = listed.iter().take(shown).map(|(l, _)| l.chars().count()).max().unwrap_or(0).min(26);
+        for (label, what) in listed.iter().take(shown) {
+            body.push(clip(&format!("  {label:<width$}  {what}"), 72));
+        }
+        if listed.len() > shown {
+            body.push(format!("  + {} more: gruntas help {} --all", listed.len() - shown, cmd.name));
+        }
+    }
+    [head, body, foot].concat().join("\n")
+}
+
+/// What a flag's usage says first, up to its first full stop or colon.
+fn first_clause(usage: &str) -> String {
+    let cut = [". ", ": ", ": ", "; ", ", or ", " ("].iter().filter_map(|sep| usage.find(sep)).min().unwrap_or(usage.len());
+    usage[..cut].trim_end_matches('.').to_string()
+}
+
+/// `text` in lines of at most `n` columns, the first after `first`, the
+/// rest after `hang`.
+fn wrapped(text: &str, n: usize, first: &str, hang: &str) -> Vec<String> {
+    let mut lines = vec![first.to_string()];
+    for word in text.split(' ') {
+        let last = lines.last_mut().expect("one line at least");
+        let fresh = last.trim().is_empty();
+        if !fresh && last.chars().count() + 1 + word.chars().count() > n {
+            lines.push(format!("{hang}{word}"));
+        } else {
+            if !fresh {
+                last.push(' ');
+            }
+            last.push_str(word);
+        }
+    }
+    lines
+}
+
+/// A line cut to `n` columns, with an ellipsis where it was cut.
+fn clip(line: &str, n: usize) -> String {
+    if line.chars().count() <= n {
+        return line.to_string();
+    }
+    line.chars().take(n - 1).collect::<String>() + "…"
+}
+
+/// `gruntas help <command> --all`: everything the catalog says of it, the
+/// long explanation included.
+pub fn command_long(cmd: &Command, globals: &[Flag], colour: bool) -> String {
     // The title and the `about` are held under 80 columns by the tests below;
     // only a usage runs long enough to need wrapping.
-    let mut out = format!("{}\n", bold(colour, &format!("gruntas {} — {}", cmd.name, cmd.summary)));
+    let mut out = format!("{}\n", bold(colour, &format!("gruntas {} {} {}", cmd.name, crate::output::ui::dot(colour), cmd.summary)));
     if !cmd.usage.is_empty() {
         heading(&mut out, "Usage", colour);
         wrap(&mut out, "  ", 6, cmd.usage);
@@ -357,7 +448,6 @@ pub fn command_help(cmd: &Command, globals: &[Flag], colour: bool) -> String {
         out += &format!("\n{about}\n");
     }
     if cmd.subcommands.iter().any(|s| !s.hidden) {
-        // Each under the group's name, `gruntas artifacts` read as said.
         heading(&mut out, &format!("Commands (gruntas {} …)", cmd.name), colour);
         let prefix = format!("gruntas {} ", cmd.name);
         let shown = || cmd.subcommands.iter().filter(|s| !s.hidden);
@@ -378,12 +468,11 @@ pub fn command_help(cmd: &Command, globals: &[Flag], colour: bool) -> String {
         heading(&mut out, "Flags", colour);
         flag_rows(&mut out, width, &cmd.flags);
     }
-    // Every command takes them, so they are named here and explained once.
     out += "\nGlobal flags:";
     for f in globals.iter().filter(|f| f.aliases.is_empty()) {
         out += &format!(" --{}", f.name);
     }
-    out + " — see `help flags`"
+    out + "\n(gruntas help flags)"
 }
 
 fn arg_label(a: &super::catalog::Arg) -> String {
@@ -417,14 +506,29 @@ mod tests {
     }
 
     #[test]
-    fn the_overview_fits_on_one_screen() {
-        let page = help(&catalog::catalog("0.11.0-rc.1"), false, false);
-        assert!(page.lines().count() <= 52, "{} lines:\n{page}", page.lines().count());
-        fits(&page);
+    fn r_cli_7_the_default_help_is_twelve_commands_in_four_groups() {
+        let c = catalog::catalog("2026.12.26");
+        let page = help(&c, false, false);
+        for line in page.lines() {
+            assert!(line.chars().count() <= 72, "over 72 columns: {line:?}");
+        }
+        let listed: Vec<&str> = page.lines().filter(|l| l.starts_with("  ") && !l.trim_start().starts_with("gruntas")).filter_map(|l| l.split_whitespace().next()).collect();
+        let want: Vec<&str> = catalog::DEFAULT_GROUPS.iter().flat_map(|(_, cmds)| cmds.iter().map(|(n, _)| *n)).filter(|n| c.commands.iter().any(|cmd| cmd.name == *n)).collect();
+        assert_eq!(listed, want, "{page}");
+        if cfg!(all(feature = "harness", unix)) {
+            assert_eq!(listed.len(), 12);
+        }
+        for foot in ["gruntas help <command>", "gruntas help --all", "gruntas <command> --agents"] {
+            assert!(page.contains(foot), "{foot}");
+        }
+        // Aliases appear in no listing but --all.
+        for (old, _) in catalog::OLDER {
+            assert!(!page.lines().any(|l| l.trim_start().starts_with(&format!("{old} "))), "{old}");
+        }
     }
 
     #[test]
-    fn help_all_lists_every_command_the_build_has_on_one_line_each() {
+    fn r_cli_7_help_all_lists_every_command_and_marks_the_older_names() {
         let c = catalog::catalog("dev");
         let page = help(&c, true, false);
         fits(&page);
@@ -433,25 +537,38 @@ mod tests {
             let listed = page.lines().any(|l| l.trim_start().starts_with(&format!("{}  ", leaf.name)));
             assert_eq!(listed, built, "{}", leaf.name);
         }
+        if cfg!(all(feature = "harness", unix)) {
+            assert!(page.lines().any(|l| l.trim_start().starts_with("devices list") && l.contains("older name for gruntas machines")), "{page}");
+        }
+    }
+
+    /// R-CLI-7: no command's own help is over 24 lines, or 72 columns.
+    #[test]
+    fn r_cli_7_no_command_help_is_over_24_lines() {
+        let c = catalog::catalog("dev");
+        let globals = &c.global_flags[..catalog::CORE_FLAGS];
+        for cmd in c.commands.iter().chain(&c.leaves()) {
+            let page = command_help(cmd, false);
+            assert!(page.lines().count() <= PAGE_LINES, "gruntas help {}: {} lines\n{page}", cmd.name, page.lines().count());
+            for line in page.lines() {
+                assert!(line.chars().count() <= 72, "gruntas help {}: over 72 columns: {line:?}", cmd.name);
+            }
+            assert!(page.ends_with(&format!("gruntas {} --agents", cmd.name)), "{page}");
+            let long = command_long(cmd, globals, false);
+            assert!(long.contains("--jq"), "{long}");
+            fits(&long);
+        }
     }
 
     #[test]
     fn every_topic_has_a_page_and_every_page_fits() {
         let c = catalog::catalog("dev");
         let files = Files { credentials: "/home/me/.gruntas/credentials.json", config: "/home/me/.gruntas/config.json" };
-        let globals = &c.global_flags[..catalog::CORE_FLAGS];
         for (name, _) in TOPICS {
-            let page = topic(name, &c, &files, false).or_else(|| c.find(&[name.to_string()]).map(|cmd| command_help(&cmd, globals, false)));
+            let page = topic(name, &c, &files, false).or_else(|| c.find(&[name.to_string()]).map(|cmd| command_help(&cmd, false)));
             fits(&page.unwrap_or_else(|| panic!("no page for {name}")));
         }
         fits(&topics(false));
         fits(&greeting("0.11.0-rc.1"));
-        assert!(greeting("dev").contains(&c.summary[1..]));
-        // Every command's own page, a group's and a leaf's, as `gruntas help` prints it.
-        for cmd in c.commands.iter().chain(&c.leaves()) {
-            let page = command_help(cmd, globals, false);
-            assert!(page.contains("--jq"), "{page}");
-            fits(&page);
-        }
     }
 }

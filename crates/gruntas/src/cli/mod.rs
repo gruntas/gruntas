@@ -24,6 +24,7 @@ pub mod help;
 #[cfg(feature = "sessions")]
 mod budget;
 pub(crate) mod journey;
+mod briefs;
 #[cfg(feature = "harness")]
 pub(crate) mod origin;
 #[cfg(feature = "harness")]
@@ -287,6 +288,9 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         return report(io, &e, format, f.quiet, err_colour, None);
     }
 
+    if f.agents {
+        return agents_brief(io, &positionals);
+    }
     if f.version {
         // The stamped version; in a debug build, the one a fixture release
         // wrote into this binary instead (auto-upgrade's R-AUP-21).
@@ -783,6 +787,25 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
     }
 }
 
+/// `gruntas <command> --agents` (D6): the command's brief from the
+/// catalog, as JSON whatever the terminal, and nothing run. Bare, the
+/// commands there are to ask about.
+fn agents_brief(io: &mut Io, p: &[String]) -> i32 {
+    let c = catalog::catalog(VERSION);
+    let path = catalog::canonical(p);
+    let brief = if path.is_empty() {
+        briefs::overview(&c)
+    } else {
+        // A second word that is no subcommand is an argument: `push a.png`.
+        match c.find(&path).or_else(|| c.find(clip(&path, 1)).filter(|cmd| cmd.subcommands.is_empty() || !cmd.args.is_empty())) {
+            Some(cmd) => briefs::brief(&cmd.name, &cmd, &c.global_flags[..catalog::CORE_FLAGS]),
+            None => return report(io, &unknown_command(&path, p), Format::Json, false, false, None),
+        }
+    };
+    let _ = writeln!(io.stdout, "{}", output::encode(&brief));
+    exit::OK
+}
+
 /// A flag the parser refused, as a Problem where it is one of the two
 /// common ones (an unknown flag, a flag with no value), else as said.
 fn flag_error(why: &str, help: &str) -> Error {
@@ -913,7 +936,8 @@ fn show_help(ctx: &mut Ctx, topic: &[String]) -> Result<(), Error> {
         if !human {
             return ctx.emit(&output::encode(&cmd));
         }
-        let _ = writeln!(ctx.io.stdout, "{}", help::command_help(&cmd, &c.global_flags[..catalog::CORE_FLAGS], ctx.colour));
+        let page = if ctx.f.all { help::command_long(&cmd, &c.global_flags[..catalog::CORE_FLAGS], ctx.colour) } else { help::command_help(&cmd, ctx.colour) };
+        let _ = writeln!(ctx.io.stdout, "{page}");
         return Ok(());
     }
     let (credentials, config) = (gruntas_api::creds::credentials_text(), crate::config::global_text());

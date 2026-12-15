@@ -1,0 +1,21 @@
+$ gruntas help run
+gruntas run · Start Claude Code, Codex or pi on one of your accounts
+
+  gruntas run <claude|codex|pi> [--account NAME] [--unattended TASK]
+      [--no-plugin] [--passthrough] [args...]
+
+Arguments and flags
+  <harness>              claude, codex or pi
+  [args...]              The harness's own arguments, passed through as…
+  --account <string>     The account
+  --unattended <string>  Start a background session on this task instea…
+  --no-sandbox           Run without the sandbox that keeps the session…
+  --no-plugin            Start Claude Code without the gruntas plugin a…
+  --passthrough          For an app that drives the harness itself
+
+Examples
+  gruntas run claude
+  gruntas run claude --account claude:work
+  gruntas run codex --unattended "fix the flaky test"
+
+For agents: gruntas run --agents

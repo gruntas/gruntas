@@ -129,6 +129,104 @@ fn r_cli_2_the_common_errors_as_goldens() {
     }
 }
 
+/// R-CLI-7, L08: the default help, every command, and three commands' own
+/// help, as goldens.
+#[test]
+fn r_cli_7_help_screens() {
+    for (name, args) in [
+        ("help", &["help"][..]),
+        ("help-all", &["help", "--all"][..]),
+        ("help-push", &["help", "push"][..]),
+        ("help-machines", &["help", "machines"][..]),
+        ("help-run", &["help", "run"][..]),
+    ] {
+        golden(name, &run(name, args));
+    }
+}
+
+/// The catalog as `gruntas help --json` gives it.
+fn catalog() -> serde_json::Value {
+    let out = Command::new(env!("CARGO_BIN_EXE_gruntas")).args(["help", "--json"]).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    v.get("data").cloned().unwrap_or(v)
+}
+
+/// `gruntas <words> --agents`, parsed.
+fn brief(words: &str) -> serde_json::Value {
+    let home = std::env::temp_dir().join(format!("gruntas-brief-{}", std::process::id()));
+    let out = Command::new(env!("CARGO_BIN_EXE_gruntas")).args(words.split(' ')).arg("--agents").env("GRUNTAS_HOME", home.join(".gruntas")).env("HOME", &home).output().unwrap();
+    assert!(out.status.success(), "{words} --agents: {}", String::from_utf8_lossy(&out.stderr));
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{words} --agents is no JSON: {e}"))
+}
+
+/// A brief has its keys, each of its type (D6).
+fn schema_valid(words: &str, b: &serde_json::Value) {
+    assert_eq!(b["command"], words, "{b}");
+    for key in ["usage", "summary"] {
+        assert!(b[key].is_string(), "{words}: {key}");
+    }
+    for key in ["args", "flags", "global_flags", "questions", "notes", "errors"] {
+        assert!(b[key].is_array(), "{words}: {key} in {b}");
+    }
+    assert!(b["exit"].is_object() && b["exit"]["0"].is_string(), "{words}: exit");
+    for q in b["questions"].as_array().unwrap() {
+        assert!(q["id"].is_string() && q["message"].is_string() && ["text", "boolean", "select"].contains(&q["kind"].as_str().unwrap_or_default()), "{words}: {q}");
+        assert!(["flag", "person"].contains(&q["answered_by"].as_str().unwrap_or_default()), "{words}: {q}");
+    }
+    for e in b["errors"].as_array().unwrap() {
+        assert!(e["error"].is_string() && e["retryable"].is_boolean() && e["exit"].is_i64(), "{words}: {e}");
+        assert!(b["exit"][e["exit"].to_string()].is_string(), "{words}: exit {} unexplained", e["exit"]);
+    }
+}
+
+/// R-CLI-6, L07: every catalog command answers --agents with a brief.
+#[test]
+fn r_cli_6_every_command_answers_agents_with_a_brief() {
+    let c = catalog();
+    let mut n = 0;
+    for cmd in c["commands"].as_array().unwrap() {
+        let name = cmd["name"].as_str().unwrap();
+        schema_valid(name, &brief(name));
+        n += 1;
+        for sub in cmd["subcommands"].as_array().into_iter().flatten() {
+            let words = format!("{name} {}", sub["name"].as_str().unwrap());
+            schema_valid(&words, &brief(&words));
+            n += 1;
+        }
+    }
+    assert!(n > 30, "{n} commands");
+}
+
+/// R-CLI-6: the twelve default commands carry notes, errors and exit codes.
+#[test]
+fn r_cli_6_the_twelve_have_notes_errors_and_exit_codes() {
+    let c = catalog();
+    for name in ["run", "status", "sessions", "projects", "machines", "server", "setup", "login", "connect", "push", "doctor", "upgrade"] {
+        if !c["commands"].as_array().unwrap().iter().any(|cmd| cmd["name"] == name) {
+            continue;
+        }
+        let b = brief(name);
+        assert!(!b["notes"].as_array().unwrap().is_empty() && !b["errors"].as_array().unwrap().is_empty() && b["exit"].as_object().unwrap().len() > 1, "{name}: {b}");
+    }
+}
+
+/// R-CLI-6: --agents runs nothing. An upload of a file that is not there
+/// would fail; a setup would write to its home; neither does.
+#[test]
+fn r_cli_6_agents_runs_nothing() {
+    let home = std::env::temp_dir().join(format!("gruntas-agents-run-nothing-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    for args in [&["push", "/nonexistent/shot.png", "--agents"][..], &["setup", "--agents"][..], &["logout", "--agents"][..], &["upgrade", "--agents"][..]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_gruntas")).args(args).env_clear().env("HOME", &home).env("GRUNTAS_HOME", home.join(".gruntas")).env("GRUNTAS_REGISTRY_URL", "http://127.0.0.1:9").output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        let b: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(b["command"], args[0]);
+    }
+    assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0, "nothing was written");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 // ---------------------------------------------------------------------------
 // Pending: the CLI language list's tests for the tickets still to land (L01).
 // Each is ignored with its ticket and requirement, and comes out of ignore
@@ -154,14 +252,6 @@ fn r_cli_3_chain_recovery_workspace_cluster_moved() {}
 #[test]
 #[ignore = "L06 R-CLI-3: the input lint's list holds only onboarding's files"]
 fn r_cli_3_only_onboarding_left_on_the_input_list() {}
-
-#[test]
-#[ignore = "L07 R-CLI-6: every catalog command answers --agents with a schema-valid brief, and runs nothing"]
-fn r_cli_6_every_command_has_a_brief() {}
-
-#[test]
-#[ignore = "L08 R-CLI-7: help lists 12 commands in four groups; no per-command help over 24 lines"]
-fn r_cli_7_help_in_four_groups() {}
 
 #[test]
 #[ignore = "L09 R-CLI-8: bare gruntas in its three states"]
