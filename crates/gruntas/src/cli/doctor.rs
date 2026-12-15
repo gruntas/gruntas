@@ -655,9 +655,10 @@ fn fix(ctx: &mut Ctx) -> Repairs {
         return r;
     }
     let stale = running.as_ref().filter(|d| d.gruntas_version != super::VERSION).map(|d| d.gruntas_version.clone());
-    // A newer release's server is no stale one: this binary is the old one.
-    if let Some(v) = stale.as_ref().filter(|v| daemon::older(super::VERSION, v)) {
-        r.left.push(format!("The server runs gruntas {v}, newer than this {}, so it was left as it is", super::VERSION));
+    // Only an older release's server is stale: a newer one, or one whose
+    // version does not compare (a prerelease, a build), is left as it is.
+    if let Some(v) = stale.as_ref().filter(|v| !daemon::older(v, super::VERSION)) {
+        r.left.push(format!("The server runs gruntas {v}, which this {} does not replace, so it was left as it is", super::VERSION));
         return r;
     }
     let silent = match running.as_ref().map(|d| silent(state.as_ref(), d.pid)) {
@@ -709,10 +710,18 @@ fn fix(ctx: &mut Ctx) -> Repairs {
     if running.is_some() && stale.is_none() && !silent && !old && !unloaded {
         return r;
     }
-    // SAFETY: getuid has no preconditions and cannot fail.
-    if mismatched && !super::host::ran(&service::stop(platform, unsafe { libc::getuid() })) {
-        r.left.push("The server runs an older gruntas this one cannot reach, and its service manager did not stop it".into());
-        return r;
+    if mismatched {
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let _ = super::host::ran(&service::stop(platform, unsafe { libc::getuid() }));
+        // One the service did not start (on demand, detached) outlives
+        // that: the pid its record names, which runs no turn (above).
+        if let Some(pid) = state.as_ref().and_then(|s| s.pid).filter(|p| daemon::registry::alive(*p))
+            && let Ok(pid) = libc::pid_t::try_from(pid)
+        {
+            // SAFETY: kill sends a signal and has no memory effects.
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
     }
     // Stopped for its manager to start it again, on this release, with a
     // new announcer; a forced stop still refuses a turn that began since.
