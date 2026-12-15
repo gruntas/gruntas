@@ -23,8 +23,10 @@
 #     (`sandbox` below): bubblewrap, a session of its own with no terminal,
 #     stdin closed, the environment cut to an allowlist.
 #   - The join is way A: the agent runs `gruntas machines add ada@localhost`.
-#   - An upgrade is staged while that runs: release 2099.1.2 is published
-#     to the release source B's server reads, in its upgrade window.
+#   - An upgrade is staged during B's setup: release 2099.1.2 is published,
+#     just before the join, to the release source B's server reads, inside
+#     its upgrade window, so B's first server meets it, stages it and
+#     restarts onto it.
 #
 # The assertions (R-ONB2-10, on Linux), each recorded PASS or FAIL in
 # $WORK/results.tsv and the job summary, the run going on past a failure so
@@ -332,6 +334,12 @@ for _ in $(seq 150); do
   as_a gruntas server status --json 2>/dev/null | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin)["data"]["running"] else 1)' && break
   sleep 0.2
 done
+# The cut assertion 5 makes on B's server, tried on A's: a firewall rule on
+# a user service's own cgroup is one this kernel takes.
+a_pid=$(sudo -u "$A_USER" env XDG_RUNTIME_DIR="/run/user/$A_UID" systemctl --user show -p MainPID --value gruntas-host.service)
+a_cgroup=$(sed -n 's/^0:://p' "/proc/$a_pid/cgroup")
+sudo iptables -I OUTPUT -p tcp --dport "$PORT" -m cgroup --path "$a_cgroup" -j REJECT --reject-with tcp-reset
+sudo iptables -D OUTPUT -p tcp --dport "$PORT" -m cgroup --path "$a_cgroup" -j REJECT --reject-with tcp-reset
 as_person_a "gruntas machines rename owner-desktop studio" >"$WORK/a-rename.txt" 2>&1
 as_person_a "gruntas machines rename studio laptop" >>"$WORK/a-rename.txt" 2>&1
 say "A: joined as laptop, formerly studio"
@@ -395,17 +403,17 @@ sys.exit(1)'
 field() { python3 -c "import json,sys; v=json.loads(sys.argv[1]).get(sys.argv[2]); print('' if v is None else v)" "$1" "$2"; }
 
 # ---------------------------------------------------------------------------
-# The join, way A, with the upgrade staged while it runs.
+# The join, way A, with an upgrade out for it to meet.
 # ---------------------------------------------------------------------------
-say "the join: gruntas machines add $B_USER@localhost"
-(sleep 2 && publish "$V2" && echo "$V2 published" >"$WORK/staged") &
-STAGER=$!
+# The release is out before the join, so B's setup is what meets it: its
+# server's first check finds it, stages it and restarts onto it.
+publish "$V2"
+say "$V2 published; the join: gruntas machines add $B_USER@localhost"
 JOIN_START=$(date +%s)
 set +e
 agent_a "gruntas machines add $B_USER@localhost --format human" >"$WORK/way-a.txt" 2>&1
 JOIN_CODE=$?
 set -e
-wait "$STAGER"
 say "machines add exited $JOIN_CODE after $(since "$JOIN_START")s"
 sed 's/^/    | /' "$WORK/way-a.txt"
 BOARD_FROM=$(date +%s)
@@ -564,11 +572,16 @@ else
   check restore A02 fail "after systemctl --user stop, bare gruntas restores it within 15 s" "B has no gruntas-host.service: the join installed no server"
 fi
 
-# 7. It survives a logout, linger on.
+# 7. It survives a logout, linger on: B's sessions, one held open for it,
+# all ended.
+sudo -u "$A_USER" -H ssh -T -o BatchMode=yes "$B_USER@localhost" 'sleep 300' </dev/null >/dev/null 2>&1 &
+HELD=$!
+sleep 2
 before=$(b_systemctl show -p MainPID --value gruntas-host.service 2>/dev/null || echo 0)
 for s in $(loginctl list-sessions --no-legend 2>/dev/null | awk -v u="$B_USER" '$3 == u {print $1}'); do
   sudo loginctl terminate-session "$s" || true
 done
+kill "$HELD" 2>/dev/null || true
 sleep 3
 after=$(b_systemctl show -p MainPID --value gruntas-host.service 2>/dev/null || echo 0)
 if [ "${before:-0}" != 0 ] && [ "$before" = "$after" ] && b_systemctl is-active --quiet gruntas-host.service; then
