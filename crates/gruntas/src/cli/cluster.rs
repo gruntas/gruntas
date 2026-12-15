@@ -350,9 +350,10 @@ fn accounts(ctx: &mut Ctx, registry: &Registry, sharing: &Sharing, machine: &str
     let candidates: Vec<&Resolved> = registry.instances.values().filter(|i| sharing::shareable(i).is_ok()).collect();
     match candidates.as_slice() {
         [] => Err(fail("no_shareable_account", format!("{machine} has only a subscription login, which is never shared — add an API key: gruntas connect"))),
-        [one] => Ok(BTreeSet::from([one.name.clone()])),
-        // With --yes nothing follows the pick to confirm it: the account is named.
+        // With --yes, or nobody at the terminal, nothing follows to confirm
+        // the account: it is named, even when it is the only one.
         _ if !super::chain::attended(ctx) || ctx.f.yes => Err(fail("missing_argument", "name the account teammates' tasks use: --account <name>, an API-key or gateway account (repeatable)")),
+        [one] => Ok(BTreeSet::from([one.name.clone()])),
         many => {
             let choices: Vec<String> = many.iter().map(|inst| format!("{}  {}", inst.name, what(inst))).collect();
             let q = crate::output::problem::Question::select("account", "Which account do teammates' tasks use?", choices).flag("--account");

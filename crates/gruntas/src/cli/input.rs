@@ -126,21 +126,47 @@ fn left(e: inquire::InquireError) -> Error {
 /// pressed while waiting would otherwise take it. Discarded from crossterm's
 /// own queue, which inquire reads and which may hold keys read ahead, and
 /// from the terminal's.
-fn discard_typed_ahead() {
+fn discard_typed_ahead() -> Result<(), Error> {
     use std::io::IsTerminal as _;
-    if !std::io::stdin().is_terminal() {
-        return;
+    // The terminal inquire reads: stdin, or /dev/tty when the kit's words
+    // were piped in (crossterm opens it then).
+    let piped = PIPED_WORDS.load(std::sync::atomic::Ordering::SeqCst);
+    if !std::io::stdin().is_terminal() && !piped {
+        return Ok(());
     }
+    // The terminal's own queue first, so crossterm finds nothing half
+    // typed to wait on; then the keys crossterm already read and parsed.
+    flush_terminal();
+    let mut interrupted = false;
     if crossterm::terminal::enable_raw_mode().is_ok() {
         while crossterm::event::poll(std::time::Duration::ZERO).unwrap_or(false) {
-            let _ = crossterm::event::read();
+            if let Ok(crossterm::event::Event::Key(k)) = crossterm::event::read() {
+                interrupted |= k.code == crossterm::event::KeyCode::Char('c') && k.modifiers.contains(crossterm::event::KeyModifiers::CONTROL);
+            }
         }
         let _ = crossterm::terminal::disable_raw_mode();
     }
+    flush_terminal();
+    if interrupted {
+        return Err(Problem::new("input_interrupted", "Cancelled, nothing changed").into());
+    }
+    Ok(())
+}
+
+/// Discards what the terminal holds unread: on stdin when it is the
+/// terminal, else on /dev/tty.
+fn flush_terminal() {
     #[cfg(unix)]
-    // SAFETY: tcflush only discards the terminal's pending input on fd 0.
-    unsafe {
-        libc::tcflush(0, libc::TCIFLUSH);
+    {
+        use std::io::IsTerminal as _;
+        use std::os::fd::AsRawFd as _;
+        let tty = (!std::io::stdin().is_terminal()).then(|| std::fs::File::open("/dev/tty").ok()).flatten();
+        let fd = tty.as_ref().map_or(0, |f| f.as_raw_fd());
+        // SAFETY: tcflush only discards pending input on a terminal fd this
+        // process holds open.
+        unsafe {
+            libc::tcflush(fd, libc::TCIFLUSH);
+        }
     }
 }
 
@@ -162,7 +188,7 @@ pub(crate) fn text(ctx: &mut Ctx, q: &Question, given: Option<String>) -> Result
 /// The text prompt itself, at a terminal.
 fn ask_text(colour: bool, q: &Question) -> Result<String, Error> {
     style(colour);
-    discard_typed_ahead();
+    discard_typed_ahead()?;
     let message = match &q.default {
         Some(d) if !q.secret => format!("{} [{d}]:", q.message.trim_end_matches(':')),
         _ => format!("{}:", q.message.trim_end_matches(':')),
@@ -223,7 +249,7 @@ pub(crate) fn confirm(ctx: &mut Ctx, q: &Question, given: Option<bool>) -> Resul
 /// The yes/no prompt itself, at a terminal.
 fn ask_yes_no(colour: bool, message: &str, default: Option<bool>) -> Result<bool, Error> {
     style(colour);
-    discard_typed_ahead();
+    discard_typed_ahead()?;
     let hint = match default {
         Some(true) => "[Y/n]",
         Some(false) => "[y/N]",
@@ -270,7 +296,7 @@ pub(crate) fn select(ctx: &mut Ctx, q: &Question, given: Option<String>) -> Resu
 /// The pick-one prompt itself, at a terminal.
 fn ask_select(colour: bool, q: &Question) -> Result<usize, Error> {
     style(colour);
-    discard_typed_ahead();
+    discard_typed_ahead()?;
     let start = q.default.as_ref().and_then(|d| q.choices.iter().position(|c| c == d)).unwrap_or(0);
     let picked = inquire::Select::new(&q.message, q.choices.clone()).with_help_message(PICK_HELP).with_starting_cursor(start).raw_prompt().map_err(left)?;
     Ok(picked.index)
@@ -337,7 +363,9 @@ pub(crate) fn legacy_key(ctx: &mut Ctx, title: &str, options: &[(&str, &str)]) -
     if let Some(a) = test_answer(ctx) {
         return a;
     }
-    discard_typed_ahead();
+    if discard_typed_ahead().is_err() {
+        return "esc".into();
+    }
     let keys: Vec<String> = options.iter().map(|(k, what)| format!("[{k}] {what}")).collect();
     let _ = if keys.is_empty() { write!(ctx.io.stderr, "\n{title} ") } else { write!(ctx.io.stderr, "\n{title}\n  {} ", keys.join("   ")) };
     let _ = ctx.io.stderr.flush();
