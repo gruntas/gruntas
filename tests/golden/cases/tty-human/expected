@@ -95,16 +95,15 @@ exit: 0
 
 $ @tty gruntas push missing.txt
 tty:
-\e[31m✗\e[0m \e[1mCannot read `missing.txt`.\e[0m
-\e[2m  Paths resolve from the current directory.\e[0m
-\e[2m  Code: file_unreadable\e[0m
+\e[31m✗\e[0m Cannot read `missing.txt` — paths resolve from the current directory
 exit: 1
 
 $ @tty gruntas bogus
 tty:
-\e[31m✗\e[0m \e[1m`bogus` is not a gruntas command.\e[0m
-\e[2m  Try:\e[0m \e[36mgruntas --help\e[0m
-\e[2m  Code: unknown_command\e[0m
+\e[31m✗\e[0m No command called bogus
+
+\e[1m→\e[0m See the commands:
+    \e[1mgruntas help\e[0m
 exit: 1
 
 $ @tty gruntas doctor
@@ -151,9 +150,7 @@ Config          global <scratch>/home/.gruntas/config.json (absent)
                     ]
                   }
                 }
-\e[31m✗\e[0m \e[1m1 check failed.\e[0m
-\e[2m  Each ✗ line says what fixes it.\e[0m
-\e[2m  Code: doctor_failed\e[0m
+\e[31m✗\e[0m 1 check failed — each ✗ line says what fixes it
 exit: 1
 
 $ @tty gruntas config show

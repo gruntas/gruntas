@@ -41,8 +41,13 @@ stderr:
       ]
     },
     "error": "none_ready",
-    "fix": "none of the 2 instances can run a turn here — each row's fix says what makes it ready",
-    "retryable": false
+    "fix": "gruntas connect",
+    "fix_command": "gruntas connect",
+    "hint": "Connect an account",
+    "message": "Nothing here can run an agent",
+    "question": null,
+    "retryable": false,
+    "why": "None of the 2 accounts here is ready"
   }
 }
 exit: 3
@@ -90,8 +95,13 @@ stderr:
       ]
     },
     "error": "none_ready",
-    "fix": "none of the 2 instances can run a turn here — each row's fix says what makes it ready",
-    "retryable": false
+    "fix": "gruntas connect",
+    "fix_command": "gruntas connect",
+    "hint": "Connect an account",
+    "message": "Nothing here can run an agent",
+    "question": null,
+    "retryable": false,
+    "why": "None of the 2 accounts here is ready"
   }
 }
 exit: 3
@@ -139,8 +149,13 @@ stderr:
       ]
     },
     "error": "none_ready",
-    "fix": "none of the 2 instances can run a turn here — each row's fix says what makes it ready",
-    "retryable": false
+    "fix": "gruntas connect",
+    "fix_command": "gruntas connect",
+    "hint": "Connect an account",
+    "message": "Nothing here can run an agent",
+    "question": null,
+    "retryable": false,
+    "why": "None of the 2 accounts here is ready"
   }
 }
 exit: 3
@@ -152,9 +167,11 @@ claude  Claude subscription   not installed  Claude Code's own login in <scratch
 codex   ChatGPT subscription  not installed  Codex's own login in <scratch>/home/.codex  — install Codex (https://developers.openai.com/codex), or name the binary with `gruntas connect openai --method subscription --binary <path>`
         login unknown · usage unknown
 stderr:
-✗ None of the 2 instances can run a turn here.
-  Each row's fix says what makes it ready.
-  Code: none_ready
+✗ Nothing here can run an agent
+  None of the 2 accounts here is ready
+
+→ Connect an account:
+    gruntas connect
 exit: 3
 
 $ gruntas providers list --format human

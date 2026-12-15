@@ -375,7 +375,7 @@ fn reset(at: Option<u64>) -> Error {
 }
 
 pub(super) fn not_set_up() -> Error {
-    fail("not_set_up", "sync is not set up on this machine — run `gruntas` here to set it up, or to add it from one of your devices with a code from `gruntas machines add`, and `gruntas sync recover` gets back in with the recovery kit")
+    crate::output::errors::not_set_up("This machine has not joined your other machines yet")
 }
 
 /// The user keys this device holds (`Keystore::user_keys`).

@@ -29,6 +29,9 @@ stderr:
   "error": {
     "error": "bad_argument",
     "fix": "`gruntas budget` takes no argument, got \"extra\" — for one session's spend: gruntas sessions budget extra",
+    "fix_command": null,
+    "message": "`gruntas budget` takes no argument, got \"extra\" — for one session's spend: gruntas sessions budget extra",
+    "question": null,
     "retryable": false
   }
 }

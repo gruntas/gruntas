@@ -24,8 +24,22 @@ impl Error {
         }
     }
 
-    /// The human- and agent-readable remedy, when there is one.
+    /// The human- and agent-readable remedy, when there is one. An error
+    /// built from a Problem (CLI language D2) carries its command alone in
+    /// the body's `fix`; said here, where it is read inside a sentence, it
+    /// is what happened, why, and the command.
     pub fn fix(&self) -> String {
+        let said = |k: &str| self.body.get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
+        if let (Some(what), true) = (said("message"), self.body.contains_key("fix_command") && self.status == 0) {
+            let mut out = what.trim_end_matches('.').to_string();
+            if let Some(why) = said("why") {
+                out = format!("{out}. {}", why.trim_end_matches('.'));
+            }
+            if let Some(cmd) = said("fix_command") {
+                out = format!("{out}. {}: {cmd}", said("hint").unwrap_or("Run"));
+            }
+            return out;
+        }
         match self.body.get("fix") {
             Some(Value::String(s)) => s.clone(),
             _ => String::new(),

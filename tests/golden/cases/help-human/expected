@@ -258,9 +258,10 @@ exit: 0
 
 $ gruntas help exit codes --format human
 stderr:
-✗ `exit codes` is not a gruntas command or help topic.
-  Try: gruntas help
-  Code: unknown_command
+✗ No command or help topic called exit
+
+→ See the commands:
+    gruntas help
 exit: 1
 
 $ gruntas help agents --format human

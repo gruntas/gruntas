@@ -1,0 +1,6 @@
+$ gruntas sessions sync
+✗ Not set up on this machine
+  This machine holds no sync keys yet
+
+→ Set it up:
+    gruntas setup

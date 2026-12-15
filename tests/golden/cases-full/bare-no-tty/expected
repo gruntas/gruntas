@@ -6854,16 +6854,14 @@ exit: 0
 
 $ @tty gruntas --resume
 tty:
-\e[31m✗\e[0m \e[1m--resume needs a value.\e[0m
-\e[2m  Try:\e[0m \e[36mgruntas --help\e[0m
-\e[2m  Code: bad_flag\e[0m
+\e[31m✗\e[0m --resume needs a value
+
+\e[1m→\e[0m See its flags:
+    \e[1mgruntas --help\e[0m
 exit: 1
 
 $ @tty gruntas --model claude-x
 tty:
-\e[31m✗\e[0m \e[1m`--model` has nothing to act on without a command or `-p`.\e[0m
-\e[2m  Gruntas has no interactive screen.\e[0m
-\e[2m  Try:\e[0m \e[36mgruntas -p "<prompt>" --model …\e[0m
-\e[2m  Code: bad_flag\e[0m
+\e[31m✗\e[0m `--model` has nothing to act on without a command or `-p` — gruntas has no interactive screen; run `gruntas -p "<prompt>" --model …`
 exit: 1
 

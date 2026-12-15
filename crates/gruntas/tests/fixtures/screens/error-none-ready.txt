@@ -1,0 +1,6 @@
+$ gruntas providers list --check
+✗ Nothing here can run an agent
+  None of the 2 accounts here is ready
+
+→ Connect an account:
+    gruntas connect

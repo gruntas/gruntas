@@ -1,0 +1,6 @@
+$ gruntas cluster
+✗ Cluster needs one more word
+  It takes create, show or share
+
+→ See them all:
+    gruntas help cluster

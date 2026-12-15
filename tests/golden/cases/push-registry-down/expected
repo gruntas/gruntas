@@ -7,6 +7,9 @@ stderr:
     "endpoint": "http://127.0.0.1:9/v1/artifacts",
     "error": "network_unreachable",
     "fix": "cannot reach http://127.0.0.1:9/v1 — check the network, or point GRUNTAS_API_URL at a reachable registry",
+    "fix_command": null,
+    "message": "Cannot reach http://127.0.0.1:9/v1 — check the network, or point GRUNTAS_API_URL at a reachable registry",
+    "question": null,
     "retryable": false
   }
 }

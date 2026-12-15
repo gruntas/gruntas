@@ -163,7 +163,7 @@ pub(super) fn status(ctx: &mut Ctx) -> Result<(), Error> {
         row
     });
     let data = json!({ "ready": ready, "instances": rows.collect::<Vec<Value>>() });
-    let none = || fail("none_ready", format!("none of the {} instances can run a turn here — each row's fix says what makes it ready", reports.len()));
+    let none = || crate::output::errors::none_ready(reports.len());
     if ctx.format != Format::Human {
         // The rows ride on the failure, so a script reads them either way;
         // a person has just been shown them as the table.

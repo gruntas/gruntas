@@ -1,0 +1,6 @@
+$ gruntas login --verify
+✗ Not signed in to gruntas
+  There is no key to check
+
+→ Sign in:
+    gruntas login

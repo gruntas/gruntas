@@ -910,7 +910,9 @@ stderr:
   "error": {
     "error": "taken_down",
     "fix": "this artifact was taken down and its bytes are gone for good — upload it again if the link is still needed",
+    "fix_command": null,
     "message": "<art_1> was taken down",
+    "question": null,
     "retryable": false,
     "status": 410
   }
@@ -924,6 +926,9 @@ stderr:
   "error": {
     "error": "no_artifact",
     "fix": "pass the artifact: `gruntas artifacts attach art_... --run run_...`",
+    "fix_command": "gruntas artifacts attach art_... --run run_...",
+    "message": "Pass the artifact: `gruntas artifacts attach art_... --run run_...`",
+    "question": null,
     "retryable": false
   }
 }
@@ -936,6 +941,9 @@ stderr:
   "error": {
     "error": "no_run",
     "fix": "pass the run to attach it to: `gruntas artifacts attach <art_1> --run run_...`",
+    "fix_command": "gruntas artifacts attach <art_1> --run run_...",
+    "message": "Pass the run to attach it to: `gruntas artifacts attach <art_1> --run run_...`",
+    "question": null,
     "retryable": false
   }
 }

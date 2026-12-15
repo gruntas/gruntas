@@ -1,0 +1,3 @@
+$ gruntas run claude
+✗ No home directory to keep the gruntas plugin in
+  Set HOME, then run it again

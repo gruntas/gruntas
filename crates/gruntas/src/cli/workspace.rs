@@ -38,7 +38,7 @@ pub(crate) fn workspaces_list(ctx: &mut Ctx) -> Result<(), Error> {
 
 pub(crate) fn workspaces_use(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if creds::stored_workspaces().is_empty() {
-        return Err(fail("not_authenticated", "no keys are stored to choose between — `gruntas login` adds one"));
+        return Err(crate::output::errors::not_signed_in("No keys are stored to choose between"));
     }
     let name = match args.first() {
         Some(name) => name.clone(),
@@ -617,7 +617,7 @@ fn ask_for_workspace(ctx: &Ctx, title: &str, otherwise: Error) -> Result<String,
     }
     let stored = creds::stored_workspaces();
     if stored.is_empty() {
-        return Err(fail("not_authenticated", "no keys are stored to pick from — `gruntas login` adds one"));
+        return Err(crate::output::errors::not_signed_in("No keys are stored to pick from"));
     }
     pick_workspace(title, &stored)
 }

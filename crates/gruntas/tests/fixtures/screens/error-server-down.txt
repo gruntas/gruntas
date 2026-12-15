@@ -1,0 +1,6 @@
+$ gruntas server status --check
+✗ primevise-arch is not taking work
+  Its server is not running
+
+→ Start it:
+    gruntas server install

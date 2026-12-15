@@ -567,7 +567,7 @@ fn as10_gruntas_rules_shows_fields_and_accepts_and_deletes_on_a_terminal_only() 
     assert!(!String::from_utf8_lossy(&out.stdout).contains("proposed p1"), "an accepted proposal is no longer offered: {}", said(&out));
     let mut t = pty::Pty::spawn(command(&["rules", "accept", "p1"]), 120, 40);
     assert!(t.wait(Duration::from_secs(30)).is_some_and(|s| !s.success()), "{:?}", t.text());
-    assert!(t.text().contains("proposal_unknown") && !t.text().contains("[y/N]"), "{:?}", t.text());
+    assert!(t.text().contains("No open proposal") && !t.text().contains("[y/N]"), "{:?}", t.text());
 
     // And deletes, after a yes.
     let mut t = pty::Pty::spawn(command(&["rules", "delete", "r-old"]), 120, 40);

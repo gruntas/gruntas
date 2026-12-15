@@ -44,7 +44,9 @@ stderr:
   "error": {
     "error": "not_found",
     "fix": "no such artifact or run in this workspace — check the slug, and that the key matches the workspace it was uploaded to",
+    "fix_command": null,
     "message": "No such record.",
+    "question": null,
     "retryable": false,
     "status": 404
   }
@@ -57,8 +59,13 @@ stderr:
   "ok": false,
   "error": {
     "error": "unknown_command",
-    "fix": "the artifacts command needs a subcommand: create, list, show, attach, delete or claim; run `gruntas help artifacts`",
-    "retryable": false
+    "fix": "gruntas help artifacts",
+    "fix_command": "gruntas help artifacts",
+    "hint": "See them all",
+    "message": "Artifacts needs one more word",
+    "question": null,
+    "retryable": false,
+    "why": "It takes create, list, show, attach, delete or claim"
   }
 }
 exit: 1
@@ -90,7 +97,11 @@ stderr:
   "ok": false,
   "error": {
     "error": "unknown_command",
-    "fix": "`uplods list` is not a gruntas command — did you mean `gruntas artifacts list`?",
+    "fix": "gruntas artifacts list",
+    "fix_command": "gruntas artifacts list",
+    "hint": "Did you mean",
+    "message": "No command called uplods",
+    "question": null,
     "retryable": false
   }
 }
@@ -98,8 +109,9 @@ exit: 1
 
 $ gruntas help uploads bogus --format human
 stderr:
-✗ `uploads bogus` is not a gruntas command or help topic.
-  Try: gruntas help artifacts
-  Code: unknown_command
+✗ No command or help topic called artifacts
+
+→ Did you mean:
+    gruntas help artifacts
 exit: 1
 

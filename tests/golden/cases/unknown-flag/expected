@@ -4,7 +4,11 @@ stderr:
   "ok": false,
   "error": {
     "error": "bad_flag",
-    "fix": "unknown flag --zzzz; run `gruntas help push`",
+    "fix": "gruntas help push",
+    "fix_command": "gruntas help push",
+    "hint": "See its flags",
+    "message": "No flag called --zzzz here",
+    "question": null,
     "retryable": false
   }
 }
@@ -16,7 +20,11 @@ stderr:
   "ok": false,
   "error": {
     "error": "bad_flag",
-    "fix": "unknown flag --zzzz; run `gruntas --help`",
+    "fix": "gruntas --help",
+    "fix_command": "gruntas --help",
+    "hint": "See its flags",
+    "message": "No flag called --zzzz here",
+    "question": null,
     "retryable": false
   }
 }
@@ -29,6 +37,9 @@ stderr:
   "error": {
     "error": "bad_flag",
     "fix": "--limit takes a whole number, not \"notanumber\"; run `gruntas help sessions`",
+    "fix_command": "gruntas help sessions",
+    "message": "--limit takes a whole number, not \"notanumber\"; run `gruntas help sessions`",
+    "question": null,
     "retryable": false
   }
 }

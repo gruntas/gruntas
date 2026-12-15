@@ -386,7 +386,7 @@ pub(super) fn next(ctx: &mut Ctx) -> Result<(), Error> {
     let registry = Registry::resolve(&super::prompt::load_instances()?, ctx.io.env);
     let from = Some(ctx.f.from.trim()).filter(|f| !f.is_empty()).map(String::from);
     if let Some(f) = &from {
-        launch::account(&registry, Harness::Claude, f).map_err(|e| fail("no_account", e))?;
+        launch::account(&registry, Harness::Claude, f).map_err(|e| super::launcher::no_account(&registry, Harness::Claude, f, e))?;
     }
     let tried: Vec<String> = ctx.f.tried.split(',').map(str::trim).filter(|t| !t.is_empty()).map(String::from).collect();
     let data = super::status::usage(ctx, &registry)?;

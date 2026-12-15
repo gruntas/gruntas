@@ -1,0 +1,6 @@
+$ gruntas billing
+✗ Not signed in to gruntas
+  Billing belongs to a workspace
+
+→ Sign in:
+    gruntas login

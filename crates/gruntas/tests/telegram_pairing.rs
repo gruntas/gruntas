@@ -237,8 +237,8 @@ mod tg08 {
         assert!(t.wait(WAIT).is_some_and(|s| !s.success()), "{:?}", t.text());
         let text = t.text();
         assert!(text.contains("yes to going through Telegram wasn't recorded: your registry doesn't record it yet. Nothing was paired."), "{text}");
-        // No QR, no link, no pairing code ("Code: " here is the failure's own).
-        assert!(!text.contains('▀') && !text.contains('▄') && !text.contains("startapp=") && text.matches("Code: ").count() == 1 && text.contains("Code: telegram_consent_unrecorded"), "{text}");
+        // No QR, no link, no pairing code, and no error code (CLI language D2).
+        assert!(!text.contains('▀') && !text.contains('▄') && !text.contains("startapp=") && !text.contains("Code: "), "{text}");
         assert_eq!(w.consents(), Vec::<Value>::new());
         assert_eq!(w.listed(), before, "the list unchanged");
     }

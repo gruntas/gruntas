@@ -30,6 +30,9 @@ stderr:
   "error": {
     "error": "bad_flag",
     "fix": "--link-title describes the --link before it, and none was given yet — write --link <url> --link-title \"orphan\"; run `gruntas help push`",
+    "fix_command": "gruntas help push",
+    "message": "--link-title describes the --link before it, and none was given yet — write --link <url> --link-title \"orphan\"; run `gruntas help push`",
+    "question": null,
     "retryable": false
   }
 }
@@ -47,6 +50,9 @@ stderr:
   "error": {
     "error": "bad_flag",
     "fix": "--metadata takes key=value, like --metadata krowk.caption=\"before the fix\"",
+    "fix_command": null,
+    "message": "--metadata takes key=value, like --metadata krowk.caption=\"before the fix\"",
+    "question": null,
     "retryable": false
   }
 }

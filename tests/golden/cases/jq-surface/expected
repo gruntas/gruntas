@@ -102,6 +102,9 @@ stderr:
   "error": {
     "error": "jq_failed",
     "fix": "--jq: <jq error>. The command itself succeeded — this is the reading of its result failing, so running it again repeats whatever it did",
+    "fix_command": null,
+    "message": "--jq: <jq error>. The command itself succeeded — this is the reading of its result failing, so running it again repeats whatever it did",
+    "question": null,
     "retryable": false
   }
 }
@@ -119,6 +122,9 @@ stderr:
   "error": {
     "error": "jq_failed",
     "fix": "--jq: halt and halt_error are not honoured — in jq they choose the process's exit code, and gruntas's exit codes are what happened to the artifact. The command itself succeeded — this is the reading of its result failing, so running it again repeats whatever it did",
+    "fix_command": null,
+    "message": "--jq: halt and halt_error are not honoured — in jq they choose the process's exit code, and gruntas's exit codes are what happened to the artifact. The command itself succeeded — this is the reading of its result failing, so running it again repeats whatever it did",
+    "question": null,
     "retryable": false
   }
 }
