@@ -78,7 +78,7 @@ if [ "${CI:-}" != true ] && [ "${JOURNEY_I_MEAN_IT:-}" != 1 ]; then
   echo "journey_linux.sh creates users, renames this host and starts sshd: run it in CI or a throwaway VM, with JOURNEY_I_MEAN_IT=1" >&2
   exit 2
 fi
-for tool in sudo systemctl loginctl bwrap script python3 iptables ssh-keygen; do
+for tool in sudo systemctl loginctl script python3 iptables ssh-keygen; do
   command -v "$tool" >/dev/null || { echo "journey_linux.sh needs $tool" >&2; exit 2; }
 done
 sudo -n true || { echo "journey_linux.sh needs password-free sudo" >&2; exit 2; }
@@ -145,6 +145,7 @@ sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || tr
 missing=()
 [ -x /usr/sbin/sshd ] || missing+=(openssh-server)
 [ -e /usr/lib/systemd/user/dbus.socket ] || missing+=(dbus-user-session)
+command -v bwrap >/dev/null || missing+=(bubblewrap)
 if [ ${#missing[@]} -gt 0 ]; then
   sudo apt-get install -y -qq "${missing[@]}" >/dev/null
 fi
@@ -497,12 +498,14 @@ fi
 # The owner, finding no server on B, started one by hand. So does the
 # journey, once 1 and 2 have failed for it, so 5–7 test what they name and
 # not again the missing server. Said in the summary when it happens.
-if ! b_systemctl is-active --quiet gruntas-host.service; then
+by_hand() {
+  b_systemctl is-active --quiet gruntas-host.service && return
   say "B has no server running: started by hand, as the owner did"
-  on_b 'script -qec "$HOME/.local/bin/gruntas server install" /dev/null' >"$WORK/b-by-hand.txt" 2>&1 || true
+  on_b 'script -qec "$HOME/.local/bin/gruntas server install" /dev/null' >>"$WORK/b-by-hand.txt" 2>&1 || true
   for _ in $(seq 60); do b_systemctl is-active --quiet gruntas-host.service && break; sleep 0.5; done
-  BY_HAND=" (B's server started by hand first)"
-fi
+  BY_HAND=" (B's server started by hand where the product left none)"
+}
+by_hand
 
 # 5. The announcer cut off: doctor fails on it, and gruntas_doctor
 # {fix:true} has B announced again within 30 s. The cut is a firewall rule
@@ -584,6 +587,7 @@ fi
 
 # 7. It survives a logout, linger on: B's sessions, one held open for it,
 # all ended.
+by_hand
 sudo -u "$A_USER" -H ssh -T -o BatchMode=yes "$B_USER@localhost" 'sleep 300' </dev/null >/dev/null 2>&1 &
 HELD=$!
 sleep 2
