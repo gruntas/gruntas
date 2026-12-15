@@ -19,6 +19,17 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.27] - 2026-12-15
+
+**Every machine helps with every repository, and sleeping machines count.**
+A machine with no clone of a repository now takes its delegated tasks: it
+clones it the first time, and the trust you gave the repository travels
+with the task, pinned to its hooks and MCP files. A repository with no
+origin goes machine to machine instead. A sleeping machine can be woken
+over your network, and waiting work wakes one that would take it.
+`gruntas_run` runs a single command, such as a test suite, on whichever
+machine has room.
+
 ### Added
 
 - **A machine with no clone of a repository takes its delegated tasks.** A
