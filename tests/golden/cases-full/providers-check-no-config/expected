@@ -38,7 +38,8 @@ stderr:
           "sharedWith": [],
           "config_dir": "<scratch>/home/.codex"
         }
-      ]
+      ],
+      "accountsSeenBy": "shell"
     },
     "error": "none_ready",
     "fix": "none of the 2 instances can run a turn here — each row's fix says what makes it ready",
@@ -87,7 +88,8 @@ stderr:
           "sharedWith": [],
           "config_dir": "<scratch>/home/.codex"
         }
-      ]
+      ],
+      "accountsSeenBy": "shell"
     },
     "error": "none_ready",
     "fix": "none of the 2 instances can run a turn here — each row's fix says what makes it ready",
@@ -136,7 +138,8 @@ stderr:
           "sharedWith": [],
           "config_dir": "<scratch>/home/.codex"
         }
-      ]
+      ],
+      "accountsSeenBy": "shell"
     },
     "error": "none_ready",
     "fix": "none of the 2 instances can run a turn here — each row's fix says what makes it ready",
