@@ -3829,7 +3829,7 @@ fn a14_a_login_only_the_server_can_read_is_ready() {
     assert!(seen.iter().any(|a| a.name == "claude" && a.ready && a.state == "ready"), "{seen:?}");
     assert!(seen.iter().any(|a| a.name == "codex" && !a.ready && a.state == "not_signed_in"), "{seen:?}");
 
-    let line = if cfg!(target_os = "macos") { "this shell can't read the Keychain · the server can" } else { "this shell can't read claude's login · the server can" };
+    let line = if cfg!(target_os = "macos") { "this shell can't read the Keychain · the server can" } else { "this shell doesn't see claude as ready · the server does" };
     let status = json(&["server", "status", "--json"]);
     assert_eq!(status["accountsSeenBy"], "server", "{status}");
     assert!(!status["blockers"].to_string().contains("no_account_ready"), "{status}");
@@ -3844,6 +3844,15 @@ fn a14_a_login_only_the_server_can_read_is_ready() {
     // A shell that reads what the server reads is told nothing more.
     let open = with_daemon(&b, &api, &["providers", "list", "--check", "--format", "human"]).output().unwrap();
     assert!(open.status.success() && !said(&open).contains("this shell"), "{}", said(&open));
+    // Signed out with gruntas: the server reads them again at its next
+    // tick, not a minute on, and no longer believes the old login.
+    let gone = with_daemon(&b, &api, &["disconnect", "claude", "--sign-out-vendor"]).stdin(std::process::Stdio::null()).output().unwrap();
+    assert!(gone.status.success(), "{}", said(&gone));
+    let until = Instant::now() + Duration::from_secs(30);
+    while !b.server_state().is_some_and(|s| s.accounts.iter().any(|a| a.name == "claude" && a.state == "not_signed_in")) {
+        assert!(Instant::now() < until, "{:?}", b.server_state());
+        std::thread::sleep(Duration::from_millis(250));
+    }
     with_daemon(&b, &api, &["server", "stop", "--force"]).output().unwrap();
 }
 

@@ -20,8 +20,8 @@
 //!   `loaded` as the service manager answers it (A02; until then only a
 //!   service-started daemon's `true` and `uninstall`'s `false`); and
 //!   `restarts`, when restart-on-use last started it, for D3's backoff. It
-//!   clears `accounts` as a person connects or disconnects one
-//!   (`forget_accounts`), until the daemon reads them again.
+//!   clears `accounts` as a person changes one (`accounts_changed`), and
+//!   the daemon reads them again at its next tick.
 //!
 //! A daemon that dies unasked never writes `answering` false: a reader that
 //! finds `answering` with no such process alive (`crashed`) has found a
@@ -101,6 +101,10 @@ pub struct ServerState {
     pub accounts: Vec<Account>,
     /// When it read them, in milliseconds since the Unix epoch.
     pub accounts_read_ms: Option<i64>,
+    /// When the person last changed an account with gruntas: a read begun
+    /// before it is not kept. Written only once there is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accounts_changed_ms: Option<i64>,
     /// Why the last announcement failed; cleared by the next that works.
     pub last_error: Option<LastError>,
     /// The person turned the server off, or declined it: nothing starts it
@@ -130,6 +134,9 @@ pub struct Account {
     pub name: String,
     pub ready: bool,
     pub state: String,
+    /// The config home whose login it is, for one that has one: a shell
+    /// with another (`CLAUDE_CONFIG_DIR`) reads another login.
+    pub home: Option<String>,
 }
 
 /// A refused announcement: the registry's or the keys' code, and its words.
@@ -205,20 +212,26 @@ impl ServerState {
             self.last_error = None;
         }
         if self.accounts_read_ms.is_none_or(|at| at < now_ms) {
-            self.forget_accounts();
+            self.accounts.clear();
+            self.accounts_read_ms = None;
         }
     }
 
-    /// The daemon read its accounts at `now_ms`.
-    pub fn accounts_read(&mut self, accounts: Vec<Account>, now_ms: i64) {
+    /// The daemon read its accounts, from `began_ms` on.
+    pub fn accounts_read(&mut self, accounts: Vec<Account>, began_ms: i64) {
+        if self.accounts_changed_ms.is_some_and(|at| at >= began_ms) {
+            return;
+        }
         self.accounts = accounts;
-        self.accounts_read_ms = Some(now_ms);
+        self.accounts_read_ms = Some(began_ms);
     }
 
-    /// What the daemon last read no longer holds.
-    pub fn forget_accounts(&mut self) {
+    /// The person changed an account at `now_ms`: what the daemon last read
+    /// no longer holds.
+    pub fn accounts_changed(&mut self, now_ms: i64) {
         self.accounts.clear();
         self.accounts_read_ms = None;
+        self.accounts_changed_ms = Some(now_ms);
     }
 
     /// The accounts as the daemon `pid` sees them at `now_ms`: none when
@@ -345,7 +358,8 @@ mod tests {
         let mut s = ServerState::default();
         s.started(4242, "2026.12.27", true, 1_000);
         s.refused("unauthorized", "the registry refused this key", 2_000);
-        s.accounts_read(vec![Account { name: "claude".into(), ready: true, state: "ready".into() }], 2_500);
+        s.accounts_changed(2_400);
+        s.accounts_read(vec![Account { name: "claude".into(), ready: true, state: "ready".into(), home: Some("/u/.claude".into()) }], 2_500);
         s.off = Some(Off::Declined);
         s.restarts = vec![3_000];
         s.manager_stopped = true;
@@ -362,8 +376,9 @@ mod tests {
                 "loaded": true,
                 "announced": false,
                 "lastAnnounceMs": null,
-                "accounts": [{ "name": "claude", "ready": true, "state": "ready" }],
+                "accounts": [{ "name": "claude", "ready": true, "state": "ready", "home": "/u/.claude" }],
                 "accountsReadMs": 2_500,
+                "accountsChangedMs": 2_400,
                 "lastError": { "code": "unauthorized", "message": "the registry refused this key", "atMs": 2_000 },
                 "off": "declined",
                 "restarts": [3_000],
@@ -430,7 +445,7 @@ mod tests {
     /// A14: the accounts are the answering daemon's own, and fresh.
     #[test]
     fn a14_the_accounts_are_this_daemons_and_fresh() {
-        let claude = || vec![Account { name: "claude".into(), ready: true, state: "ready".into() }];
+        let claude = || vec![Account { name: "claude".into(), ready: true, state: "ready".into(), home: None }];
         let mut s = ServerState::default();
         s.started(7, "v", true, 1_000);
         assert_eq!(s.accounts_seen(7, 1_000), None, "none read yet");
@@ -444,8 +459,13 @@ mod tests {
         s.started(9, "v", true, 3_000);
         assert_eq!((s.accounts.len(), s.accounts_read_ms), (0, None));
         s.accounts_read(claude(), 4_000);
-        s.forget_accounts();
-        assert_eq!(s.accounts_seen(9, 4_000), None);
+        // The person changed one: gone, and a read under way then is not kept.
+        s.accounts_changed(5_000);
+        assert_eq!(s.accounts_seen(9, 5_000), None);
+        s.accounts_read(claude(), 4_900);
+        assert_eq!(s.accounts_seen(9, 5_100), None);
+        s.accounts_read(claude(), 5_100);
+        assert!(s.accounts_seen(9, 5_100).is_some());
     }
 
     /// D15: unseen past the grace, or at once when refused; seen while the

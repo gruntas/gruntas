@@ -58,73 +58,81 @@ pub(super) fn reports(ctx: &Ctx) -> Result<(InstancesConfig, Registry, Vec<Repor
 /// The accounts, and which process read them.
 pub(super) struct Seen {
     pub reports: Vec<Report>,
+    /// Whether any is ready to the server, which runs the other machines'
+    /// work; to this process, where no server said.
+    pub ready: bool,
     /// `accountsSeenBy` in JSON: `server` or `shell`.
     pub by: &'static str,
     /// One line, when this shell reads an account otherwise than the server.
     pub note: Option<String>,
 }
 
-/// `own`, this process's reading, replaced by the server's where it answers
-/// (never started for this) and read its accounts lately (`server.json`).
+/// How long a server has to answer before this process's reading is said.
+#[cfg(unix)]
+const SERVER_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// `own`, this process's reading, with each login as the server read it,
+/// where it answers (never started for this) and read them lately
+/// (`server.json`).
 pub(super) fn seen(ctx: &Ctx, registry: &Registry, own: Vec<Report>) -> Seen {
     #[cfg(unix)]
     {
         use gruntas_harness::daemon;
         let read = || {
-            let pid = daemon::status(ctx.io.env, super::VERSION).ok()??.pid;
             let state = daemon::state::read(&gruntas_api::home::dir(ctx.io.env).ok()?)?;
+            let pid = daemon::status_within(ctx.io.env, super::VERSION, SERVER_WITHIN)?.pid;
             let accounts = state.accounts_seen(pid, jiff::Timestamp::now().as_millisecond())?.to_vec();
             Some((accounts, super::providers::credentials_path().ok()?))
         };
         if let Some((accounts, credentials)) = read() {
-            return seen_by_server(registry, own, &accounts, &credentials);
+            // macOS closes the Keychain to a shell over ssh.
+            let keychain = cfg!(target_os = "macos") && !ctx.env("SSH_CONNECTION").is_empty();
+            return seen_by_server(registry, own, &accounts, &credentials, keychain);
         }
     }
     #[cfg(not(unix))]
     let _ = (ctx, registry);
-    Seen { reports: own, by: "shell", note: None }
+    Seen { ready: own.iter().any(|r| r.readiness.is_ready()), reports: own, by: "shell", note: None }
 }
 
 /// `own` as the server's `accounts` have it. An account the server has not
-/// read yet stays as this process read it.
+/// read, or whose login it keeps in another config home than this shell,
+/// stays as this process read it.
 #[cfg(unix)]
-fn seen_by_server(registry: &Registry, own: Vec<Report>, accounts: &[gruntas_harness::daemon::state::Account], credentials: &std::path::Path) -> Seen {
-    let reports: Vec<Report> = own
+fn seen_by_server(registry: &Registry, own: Vec<Report>, accounts: &[gruntas_harness::daemon::state::Account], credentials: &std::path::Path, keychain: bool) -> Seen {
+    let mut notes: Vec<(bool, String)> = Vec::new();
+    let reports = own
         .iter()
-        .map(|r| match (registry.instances.get(&r.instance), accounts.iter().find(|a| a.name == r.instance)) {
-            (Some(inst), Some(a)) => readiness::read_elsewhere(r, inst, &a.state, credentials),
-            _ => r.clone(),
+        .map(|r| {
+            let Some(inst) = registry.instances.get(&r.instance) else { return r.clone() };
+            let home = inst.backend.as_ref().and_then(|b| b.home.as_ref()).map(|h| h.display().to_string());
+            let Some(a) = accounts.iter().find(|a| a.name == r.instance && a.home == home) else { return r.clone() };
+            if a.ready != r.readiness.is_ready() && a.state != "unknown" {
+                // Claude Code keeps its login in the Keychain on a Mac.
+                let closed = a.ready && keychain && r.kind.starts_with("claude");
+                notes.push((closed, match a.ready {
+                    true if closed => "this shell can't read the Keychain · the server can".into(),
+                    true => format!("this shell doesn't see {} as ready · the server does", r.instance),
+                    false => format!("this shell sees {} as ready · the server doesn't", r.instance),
+                }));
+            }
+            readiness::read_elsewhere(r, inst, &a.state, credentials)
         })
         .collect();
-    let differ = || own.iter().zip(&reports).filter(|(o, s)| o.readiness.is_ready() != s.readiness.is_ready());
-    // One line: a login this shell can't read, before any other difference.
-    let login = |r: &Report| !matches!(r.readiness, readiness::Readiness::KeyNotSet { .. } | readiness::Readiness::NotInstalled);
-    let note = differ().find(|(o, s)| s.readiness.is_ready() && login(o)).or_else(|| differ().next()).map(|(o, s)| differs(o, s, login(o)));
-    Seen { reports, by: "server", note }
+    // One line: the Keychain's, before any other difference.
+    notes.sort_by_key(|(closed, _)| !closed);
+    Seen { reports, ready: accounts.iter().any(|a| a.ready), by: "server", note: notes.into_iter().next().map(|(_, n)| n) }
 }
 
-/// How this shell's reading of an account (`own`) differs from the server's.
-#[cfg(unix)]
-fn differs(own: &Report, server: &Report, login: bool) -> String {
-    let name = &own.instance;
-    match server.readiness.is_ready() {
-        // Claude Code keeps its login in the Keychain on a Mac, in a file elsewhere.
-        true if login && cfg!(target_os = "macos") && own.kind.starts_with("claude") => "this shell can't read the Keychain · the server can".into(),
-        true if login => format!("this shell can't read {name}'s login · the server can"),
-        true => format!("this shell can't run {name} · the server can"),
-        false => format!("this shell reads {name} as ready · the server doesn't yet"),
-    }
-}
-
-/// What the server last read of the accounts no longer holds: the person
-/// just changed one. Until it reads them again, within a minute, this
-/// shell's reading is the one said.
+/// The person just changed an account: what the server last read of them no
+/// longer holds. Until it reads them again, within seconds, this shell's
+/// reading is the one said.
 pub(super) fn accounts_changed(ctx: &Ctx) {
     #[cfg(unix)]
     if let Ok(home) = gruntas_api::home::dir(ctx.io.env)
-        && gruntas_harness::daemon::state::read(&home).is_some_and(|s| s.accounts_read_ms.is_some())
+        && gruntas_harness::daemon::state::path(&home).is_file()
     {
-        gruntas_harness::daemon::state::note(&home, |s| s.forget_accounts());
+        gruntas_harness::daemon::state::note(&home, |s| s.accounts_changed(jiff::Timestamp::now().as_millisecond()));
     }
     #[cfg(not(unix))]
     let _ = ctx;
@@ -230,7 +238,7 @@ impl Standing {
 
 pub(super) fn status(ctx: &mut Ctx) -> Result<(), Error> {
     let (_, registry, own) = reports(ctx)?;
-    let Seen { reports, by, note } = seen(ctx, &registry, own);
+    let Seen { reports, by, note, .. } = seen(ctx, &registry, own);
     let ready = reports.iter().filter(|r| r.readiness.is_ready()).count();
     let (data, now) = (usage(ctx, &registry)?, gruntas_store::now_ms());
     let standings: Vec<Standing> = reports.iter().map(|r| standing(r, &reports, &data, now)).collect();
@@ -286,29 +294,36 @@ mod tests {
     use gruntas_harness::daemon::state::Account;
     use gruntas_harness::readiness::Readiness;
 
-    /// A14: the server's states replace this shell's, an account it has not
-    /// read stays, and one line says the difference, a login first.
+    /// A14: each login is as the server read it, and one line says where
+    /// this shell differs, the Keychain's first.
     #[test]
-    fn a14_the_servers_reading_replaces_the_shells_and_one_line_says_so() {
-        let registry = Registry::resolve(&InstancesConfig::default(), &|_: &str| String::new());
+    fn a14_the_servers_reading_of_a_login_replaces_the_shells_and_one_line_says_so() {
+        let registry = Registry::resolve(&InstancesConfig::default(), &|k: &str| if k == "HOME" { "/u".into() } else { String::new() });
         let creds = std::path::Path::new("/nowhere/credentials.json");
         let own = |name: &str, r: Readiness| readiness::report(&registry.instances[name], r, creds);
         let ready = || Readiness::Ready { source: "a login".into() };
-        let server = |name: &str, state: &str| Account { name: name.into(), ready: state == "ready", state: state.into() };
-        let seen = |own: Vec<Report>, accounts: &[Account]| seen_by_server(&registry, own, accounts, creds);
+        let home = |name: &str| registry.instances[name].backend.as_ref().and_then(|b| b.home.as_ref()).map(|h| h.display().to_string());
+        let server = |name: &str, state: &str| Account { name: name.into(), ready: state == "ready", state: state.into(), home: home(name) };
+        let seen = |own: Vec<Report>, accounts: &[Account], keychain: bool| seen_by_server(&registry, own, accounts, creds, keychain);
 
-        let s = seen(vec![own("claude", Readiness::NotInstalled), own("codex", Readiness::NotSignedIn)], &[server("claude", "ready"), server("codex", "ready")]);
-        assert!(s.reports.iter().all(|r| r.readiness.is_ready() && r.fix.is_none()));
-        assert_eq!((s.by, s.note.as_deref()), ("server", Some("this shell can't read codex's login · the server can")));
-        let s = seen(vec![own("claude", Readiness::NotInstalled)], &[server("claude", "ready")]);
-        assert_eq!(s.note.as_deref(), Some("this shell can't run claude · the server can"));
-        // Not ready there: said so, with its fix.
-        let s = seen(vec![own("claude", ready())], &[server("claude", "not_signed_in")]);
-        assert_eq!(s.note.as_deref(), Some("this shell reads claude as ready · the server doesn't yet"));
+        let both = || vec![own("codex", Readiness::NotSignedIn), own("claude", Readiness::NotSignedIn)];
+        let s = seen(both(), &[server("claude", "ready"), server("codex", "ready")], true);
+        assert!(s.ready && s.reports.iter().all(|r| r.readiness.is_ready() && r.fix.is_none()));
+        assert_eq!((s.by, s.note.as_deref()), ("server", Some("this shell can't read the Keychain · the server can")));
+        // Not over ssh, or not Claude Code's: only what each sees.
+        let s = seen(both(), &[server("claude", "ready")], false);
+        assert_eq!(s.note.as_deref(), Some("this shell doesn't see claude as ready · the server does"));
+        let s = seen(vec![own("claude", ready())], &[server("claude", "not_signed_in")], true);
+        assert_eq!((s.ready, s.note.as_deref()), (false, Some("this shell sees claude as ready · the server doesn't")));
         assert!(s.reports[0].fix.as_deref().is_some_and(|f| f.contains("gruntas connect")), "{:?}", s.reports[0]);
-        // The same, one it has not read, and a state of a later gruntas.
-        for accounts in [&[server("claude", "ready")][..], &[server("codex", "ready")], &[server("claude", "resting")]] {
-            let s = seen(vec![own("claude", ready())], accounts);
+        // A key only this shell has runs here, and not on the server.
+        let s = seen(vec![own("claude", ready())], &[server("claude", "key_not_set")], true);
+        assert!(!s.ready && s.reports[0].readiness.is_ready() && s.note.is_some());
+        // Nothing to say: the same, one not read, a check that failed
+        // there, and another login's home.
+        let elsewhere = Account { home: Some("/elsewhere".into()), ..server("claude", "not_signed_in") };
+        for a in [server("claude", "ready"), server("codex", "ready"), server("claude", "unknown"), elsewhere] {
+            let s = seen(vec![own("claude", ready())], &[a], true);
             assert_eq!((&s.reports[0], s.note), (&own("claude", ready()), None));
         }
     }

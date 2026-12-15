@@ -39,15 +39,13 @@ pub(crate) fn doctor(ctx: &mut Ctx) -> Result<(), gruntas_api::Error> {
     // The accounts are read once: each vendor CLI is asked here, and the
     // providers, rollover and server lines all read the answer.
     #[cfg(feature = "harness")]
-    let (reports, seen_by, note) = match super::status::reports(ctx) {
+    let (reports, accounts_ready, seen_by, note) = match super::status::reports(ctx) {
         Ok((cfg, registry, own)) => {
             let s = super::status::seen(ctx, &registry, own);
-            (Ok((cfg, registry, s.reports)), s.by, s.note)
+            (Ok((cfg, registry, s.reports)), Some(s.ready), s.by, s.note)
         }
-        Err(e) => (Err(e), "shell", None),
+        Err(e) => (Err(e), None, "shell", None),
     };
-    #[cfg(feature = "harness")]
-    let accounts_ready = reports.as_ref().ok().map(|(_, _, r)| r.iter().any(|r| r.readiness.is_ready()));
     #[cfg(not(feature = "harness"))]
     let accounts_ready = None;
     #[cfg(feature = "harness")]

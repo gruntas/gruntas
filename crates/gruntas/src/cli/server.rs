@@ -430,7 +430,7 @@ impl Inputs {
     /// accounts' readiness.
     pub fn here(ctx: &Ctx) -> Result<Inputs, Error> {
         let seen = super::status::reports(ctx).ok().map(|(_, registry, own)| super::status::seen(ctx, &registry, own));
-        let accounts_ready = seen.as_ref().map(|s| s.reports.iter().any(|r| r.readiness.is_ready()));
+        let accounts_ready = seen.as_ref().map(|s| s.ready);
         let mut inputs = Self::with_accounts(ctx, accounts_ready)?;
         if let Some(s) = seen {
             (inputs.accounts_seen_by, inputs.accounts_note) = (s.by, s.note);
