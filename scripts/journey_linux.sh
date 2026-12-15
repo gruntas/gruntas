@@ -143,6 +143,7 @@ cleanup() {
       sudo userdel -r "$u" 2>/dev/null
     done
     sudo hostnamectl set-hostname "$OLD_HOST"
+    sudo rm -rf "$SRV"
   fi
 }
 trap cleanup EXIT
@@ -202,6 +203,9 @@ SANDBOX=$OPT/libexec/sandbox
 # each a copy of the build with its version stamped into its bytes, as the
 # auto-upgrade fixtures make them (crates/gruntas/tests/auto_upgrade/fixture.rs).
 # ---------------------------------------------------------------------------
+# Cleared first: an earlier run's journey logs and releases must not be read
+# as this run's.
+sudo rm -rf "$SRV"
 sudo install -d -m 0755 "$SRV" "$SRV/releases"
 sudo install -d -m 1777 "$SRV/log"
 sudo chown "$(id -u)" "$SRV/releases"
