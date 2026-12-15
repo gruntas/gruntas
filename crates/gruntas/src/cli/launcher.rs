@@ -339,10 +339,10 @@ pub(super) fn no_account(registry: &Registry, harness: Harness, name: &str, said
         return fail("no_account", said);
     }
     let here: Vec<String> = registry.instances.iter().filter(|(_, i)| i.kind == harness.kind() && i.backend.is_some()).map(|(n, _)| n.clone()).collect();
-    let (vendor, _) = gruntas_harness::instances::kind_connect(harness.kind()).unwrap_or_default();
+    let (vendor, method) = gruntas_harness::instances::kind_connect(harness.kind()).unwrap_or_default();
     let connect = match name.split_once(':') {
-        Some((_, rest)) => format!("gruntas connect {vendor} --name {rest}"),
-        None => format!("gruntas connect {vendor} --name {name}"),
+        Some((_, rest)) => format!("gruntas connect {vendor} --method {method} --name {rest}"),
+        None => format!("gruntas connect {vendor} --method {method} --name {name}"),
     };
     output::errors::no_account(name, &here, &connect)
 }

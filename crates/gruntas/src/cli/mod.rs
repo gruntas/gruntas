@@ -1251,6 +1251,7 @@ mod tests {
     #[test]
     fn an_unknown_subcommand_is_quoted_as_typed() {
         let e = unknown_command(&words("artifacts bogus"), &words("uploads bogus"));
-        assert!(e.fix().starts_with("`uploads bogus` is not a gruntas command"), "{}", e.fix());
+        assert_eq!(e.body["message"], "No command called artifacts bogus");
+        assert_eq!(e.body["fix_command"], "gruntas help artifacts");
     }
 }
