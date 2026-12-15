@@ -645,12 +645,21 @@ fn fix(ctx: &mut Ctx) -> Repairs {
         r.left.push("The server is off, as you left it. To start it: gruntas server start".into());
         return r;
     }
-    let running = daemon::status(ctx.io.env, super::VERSION).ok().flatten();
+    let asked = daemon::status(ctx.io.env, super::VERSION);
+    // An older release on another protocol refuses this one's hello: it
+    // runs, stale, and only its service manager can stop it.
+    let mismatched = matches!(&asked, Err(e) if e.code == "protocol_mismatch");
+    let running = asked.ok().flatten();
     if turns_run(ctx, running.as_ref(), state.as_ref()) {
         r.left.push("The server is running turns, so it was left as it is. Run this again once they finish".into());
         return r;
     }
     let stale = running.as_ref().filter(|d| d.gruntas_version != super::VERSION).map(|d| d.gruntas_version.clone());
+    // A newer release's server is no stale one: this binary is the old one.
+    if let Some(v) = stale.as_ref().filter(|v| daemon::older(super::VERSION, v)) {
+        r.left.push(format!("The server runs gruntas {v}, newer than this {}, so it was left as it is", super::VERSION));
+        return r;
+    }
     let silent = match running.as_ref().map(|d| silent(state.as_ref(), d.pid)) {
         Some(Err(why)) => {
             r.left.push(why);
@@ -663,11 +672,17 @@ fn fix(ctx: &mut Ctx) -> Repairs {
     let file = service::path(platform, ctx.io.env).ok().filter(|f| f.is_file());
     let Some(file) = file else {
         // No service: a server started to stay (an edge case's yes, or the
-        // `@reboot` line's), started again the same way.
+        // `@reboot` line's), started again the same way. One started on
+        // demand is started again by the next command, as it was.
         let crashed = state.as_ref().is_some_and(|s| s.crashed(daemon::registry::alive));
-        let on_demand = running.as_ref().is_some_and(|d| d.mode.as_deref() == Some("on_demand"));
-        if running.is_none() && !crashed {
-            r.left.push("The server is not installed. To install it: gruntas server install".into());
+        let stays = super::host::detached_on() || super::server_on::edge(ctx).is_some();
+        let on_demand = !stays || running.as_ref().is_some_and(|d| d.mode.as_deref() == Some("on_demand"));
+        if mismatched {
+            r.left.push("The server runs an older gruntas this one cannot reach; it runs this one once it next exits".into());
+            return r;
+        }
+        if running.is_none() && !(crashed && stays) {
+            r.left.push(if crashed { "The server ran on demand: the next gruntas command starts it again".into() } else { "The server is not installed. To install it: gruntas server install".into() });
             return r;
         }
         if stale.is_some() || silent {
@@ -675,7 +690,6 @@ fn fix(ctx: &mut Ctx) -> Repairs {
                 r.left.push(format!("The server was not restarted: {}", e.message));
                 return r;
             }
-            // One started on demand is started again by the next command.
             if on_demand {
                 r.fixed.push("stopped the server, and the next gruntas command starts it again".into());
                 return r;
@@ -693,6 +707,11 @@ fn fix(ctx: &mut Ctx) -> Repairs {
     let old = std::fs::read_to_string(&file).is_ok_and(|t| outdated(&t, &exe));
     let unloaded = !super::server_on::loaded();
     if running.is_some() && stale.is_none() && !silent && !old && !unloaded {
+        return r;
+    }
+    // SAFETY: getuid has no preconditions and cannot fail.
+    if mismatched && !super::host::ran(&service::stop(platform, unsafe { libc::getuid() })) {
+        r.left.push("The server runs an older gruntas this one cannot reach, and its service manager did not stop it".into());
         return r;
     }
     // Stopped for its manager to start it again, on this release, with a
@@ -713,6 +732,7 @@ fn fix(ctx: &mut Ctx) -> Repairs {
                 r.fixed.push(format!("registered the service again with {}", if platform == service::Platform::Launchd { "launchd" } else { "systemd" }));
             }
             match (&stale, silent, running.is_some()) {
+                _ if mismatched => r.fixed.push(format!("restarted the server, from an older gruntas on {}", super::VERSION)),
                 (Some(v), ..) => r.fixed.push(format!("restarted the server, from gruntas {v} on {}", super::VERSION)),
                 (None, true, _) => r.fixed.push("restarted the server, which re-arms its announcing".into()),
                 (None, false, false) => r.fixed.push("started the server again".into()),

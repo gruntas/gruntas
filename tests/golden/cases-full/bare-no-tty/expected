@@ -803,8 +803,16 @@ stdout:
     },
     {
       "name": "doctor",
-      "usage": "gruntas doctor",
+      "usage": "gruntas doctor [--fix]",
       "summary": "Check this machine's setup",
+      "flags": [
+        {
+          "name": "fix",
+          "type": "bool",
+          "default": "false",
+          "usage": "Repair this machine's server: restart it, register it again, re-arm its announcing"
+        }
+      ],
       "hidden": false
     },
     {
@@ -4256,8 +4264,16 @@ tty:
     },
     {
       "name": "doctor",
-      "usage": "gruntas doctor",
+      "usage": "gruntas doctor [--fix]",
       "summary": "Check this machine's setup",
+      "flags": [
+        {
+          "name": "fix",
+          "type": "bool",
+          "default": "false",
+          "usage": "Repair this machine's server: restart it, register it again, re-arm its announcing"
+        }
+      ],
       "hidden": false
     },
     {

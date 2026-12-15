@@ -1736,10 +1736,47 @@ fn doctor(env: &dyn Fn(&str) -> String, args: &Value) -> Outcome {
     if let Some(s) = &session {
         c.env("GRUNTAS_SESSION", s);
     }
-    let out = c.output().map_err(|e| fail("doctor_failed", format!("gruntas doctor could not run: {e}")))?;
+    let out = within(c, DOCTOR_WITHIN).map_err(|e| fail("doctor_failed", format!("gruntas doctor did not finish: {e}")))?;
     let said: Value = serde_json::from_slice(&out.stdout).map_err(|_| fail("doctor_failed", format!("gruntas doctor said no report: {}", String::from_utf8_lossy(&out.stderr).trim())))?;
     let report = said.get("data").filter(|d| d.get("checks").is_some()).cloned().unwrap_or(said);
     Ok((doctor_text(&report), report))
+}
+
+/// How long gruntas_doctor waits for `gruntas doctor`: a repair waits up to
+/// 30 s for the server to answer, and the checks ask each vendor CLI. A
+/// hung one would hold every other tool of the session.
+#[cfg(all(feature = "harness", unix))]
+const DOCTOR_WITHIN: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// `c`'s output, its stdout and stderr read as it runs; killed past `limit`.
+#[cfg(all(feature = "harness", unix))]
+fn within(mut c: std::process::Command, limit: std::time::Duration) -> std::io::Result<std::process::Output> {
+    use std::io::Read;
+    let mut child = c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn()?;
+    let read = |p: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            if let Some(mut p) = p {
+                let _ = p.read_to_end(&mut b);
+            }
+            b
+        })
+    };
+    let out = read(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let err = read(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let deadline = std::time::Instant::now() + limit;
+    let status = loop {
+        if let Some(s) = child.try_wait()? {
+            break s;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("it took over {} s, and was stopped", limit.as_secs())));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    Ok(std::process::Output { status, stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() })
 }
 
 /// The report in a few lines: what was fixed and left, then each check
