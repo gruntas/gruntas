@@ -99,9 +99,11 @@ take_watch() {
     python3 - "$at" "$board" "$status" >>"$WORK/take.tsv" <<'EOF2' || true
 import json, sys
 at, board, status = sys.argv[1:4]
-online = version = ""
+# "?": A's board could not be read this second, which says nothing of B.
+online, version = "?", ""
 try:
     d = json.loads(board)
+    online = ""
     d = d.get("data", d)
     for m in d.get("machines", []):
         if not m.get("thisMachine") and m.get("chainName", m.get("name")) != "owner-desktop":
@@ -156,7 +158,7 @@ fi
 # take_read: the watch's verdict so far, as `<ok> <why>`.
 take_read() {
   python3 - "$WORK/take.tsv" "$JOIN_END" "$V2" <<'EOF2'
-import sys
+import sys, time
 path, join_end, v2 = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 rows = [l.rstrip("\n").split("\t") for l in open(path) if l.count("\t") == 4]
 served = [int(r[0]) for r in rows if r[3] == "True"]
@@ -166,7 +168,7 @@ if not board:
     print("wait not yet on A's board"); sys.exit()
 first = board[0]
 end = taken[0] if taken else None
-unseen = [int(r[0]) - first for r in rows if int(r[0]) > first and (end is None or int(r[0]) < end) and r[1] != "True"]
+unseen = [int(r[0]) - first for r in rows if int(r[0]) > first and (end is None or int(r[0]) < end) and r[1] not in ("True", "?")]
 why = []
 if not served or served[0] - join_end > 30:
     why.append("serving, announced %s" % ("%d s after the join" % (served[0] - join_end) if served else "never"))
@@ -178,9 +180,11 @@ if unseen:
     why.append("not running on A's board %d s after it was first there" % unseen[0])
 if not why:
     print("pass serving, announced %d s after the join; on %s %d s after it was on A's board, seen there throughout" % (max(0, served[0] - join_end), v2, end - first))
-elif end is None and not unseen and int(rows[-1][0]) - first <= 60:
+elif end is None and not unseen and int(rows[-1][0]) - first <= 60 and time.time() - int(rows[-1][0]) <= 15:
     print("wait " + "; ".join(why))
 else:
+    if time.time() - int(rows[-1][0]) > 15:
+        why.append("the watch stopped %d s after the join" % (int(rows[-1][0]) - join_end))
     print("fail " + "; ".join(why))
 EOF2
 }

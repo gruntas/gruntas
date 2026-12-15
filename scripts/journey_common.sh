@@ -104,7 +104,9 @@ publish() {
   local stage=$WORK/release-$v
   mkdir -p "$dir" "$stage"
   stamp "$BIN/gruntas" "$stage/gruntas" "$v"
-  cp "$BIN/gruntas-mcp" "$stage/gruntas-mcp"
+  # Both binaries of a release are its version, as the release workflow
+  # builds them: B's gruntas-mcp after the take is V2's.
+  stamp "$BIN/gruntas-mcp" "$stage/gruntas-mcp" "$v"
   chmod 0755 "$stage/gruntas-mcp"
   local archive=gruntas_${v}_${OS}_${arch}.tar.gz
   COPYFILE_DISABLE=1 tar -C "$stage" -cf - gruntas gruntas-mcp | gzip -1 >"$dir/$archive"
