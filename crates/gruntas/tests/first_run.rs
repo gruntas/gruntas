@@ -3276,7 +3276,7 @@ fn r_onb2_2_after_the_persons_stop_no_command_restarts_it() {
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, "[Service]\n").unwrap();
     b.set_server_state(|s| {
-        s.started(999_999, "2026.12.27", true, 0);
+        s.started(i32::MAX as u32, "2026.12.27", true, 0);
         s.ended();
         s.off = Some(Off::Stopped);
     });
@@ -3295,7 +3295,7 @@ fn r_onb2_2_after_a_crash_the_next_command_restarts_it() {
     let file = service_file(&b.root.join("home"));
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, "[Service]\n").unwrap();
-    b.set_server_state(|s| s.started(999_999, "2026.12.27", true, 0));
+    b.set_server_state(|s| s.started(i32::MAX as u32, "2026.12.27", true, 0));
     assert!(b.server_state().unwrap().crashed(|_| false));
     with_daemon(&b, &api, &["status"]).stdin(std::process::Stdio::null()).output().unwrap();
     assert!(told_to_start(&b.service_log()), "{}", b.service_log());
@@ -3313,7 +3313,7 @@ fn r_onb2_2_a_crash_loop_backs_off() {
     std::fs::write(&file, "[Service]\n").unwrap();
     let now = unix_now() as i64 * 1000;
     b.set_server_state(|s| {
-        s.started(999_999, "2026.12.27", true, now - 60_000);
+        s.started(i32::MAX as u32, "2026.12.27", true, now - 60_000);
         s.restarts = vec![now - 9 * 60_000, now - 5 * 60_000, now - 60_000];
     });
     with_daemon(&b, &api, &["status"]).stdin(std::process::Stdio::null()).output().unwrap();

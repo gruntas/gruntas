@@ -627,6 +627,12 @@ pub(super) fn keep_on(ctx: &mut Ctx, person: bool) -> service::Reached {
     })
 }
 
+/// Whether the person's crontab has the `@reboot` line setup adds (the
+/// ladder's last rung).
+pub(super) fn detached_on() -> bool {
+    std::process::Command::new("crontab").arg("-l").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().is_ok_and(|o| o.status.success() && service::cron_without(&String::from_utf8_lossy(&o.stdout)).is_some())
+}
+
 /// `setup remove`: the `@reboot` line setup added, and the detached server it
 /// started. Nothing to do where there is neither.
 pub(super) fn remove_detached(ctx: &Ctx) {

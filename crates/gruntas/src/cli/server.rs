@@ -633,6 +633,8 @@ fn engine(e: gruntas_harness::engine::EngineError) -> Error {
 /// its idle exit, and its mode reads `started`. Run again, it changes
 /// nothing. Ends by printing the record.
 pub(super) fn start(ctx: &mut Ctx) -> Result<(), Error> {
+    // The person turned it on: their stop no longer holds (D3).
+    note(ctx, |s| s.off = s.off.filter(|o| *o != Off::Stopped));
     let platform = service::Platform::here();
     let installed = service::path(platform, ctx.io.env).is_ok_and(|p| p.is_file());
     let said = match daemon::status(ctx.io.env, super::VERSION).map_err(engine)? {
@@ -673,9 +675,8 @@ pub(super) fn start(ctx: &mut Ctx) -> Result<(), Error> {
 /// The installed service started through its manager, then waited for:
 /// its daemon answers within five seconds, or the start failed. One the
 /// manager has not loaded is registered again (R-ONB2-2), since a start
-/// by name cannot start it. The person's stop no longer holds (D3).
+/// by name cannot start it.
 fn start_service(ctx: &mut Ctx, platform: service::Platform) -> Result<(), Error> {
-    note(ctx, |s| s.off = s.off.filter(|o| *o != Off::Stopped));
     if !super::server_on::loaded() {
         if ctx.format == Format::Human {
             let _ = writeln!(ctx.io.stdout, "The service was not loaded: registering it again");

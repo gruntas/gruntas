@@ -142,16 +142,11 @@ pub(super) fn note_loaded(ctx: &Ctx) -> bool {
 
 /// The service registered with its manager again and started
 /// (`service::register`), each command run quietly; the first that fails
-/// is the error. A launchd agent loaded but not answering is booted out
-/// first, since a second bootstrap of a loaded agent fails.
+/// is the error. For a service the manager has not loaded: a second
+/// bootstrap of a loaded launchd agent fails.
 pub(super) fn register(ctx: &Ctx) -> Result<(), Error> {
     let platform = service::Platform::here();
     let file = service::path(platform, ctx.io.env).map_err(|e| fail("no_home", e))?;
-    if platform == service::Platform::Launchd && loaded() {
-        for c in service::uninstall(platform, &file, uid()) {
-            let _ = super::host::ran(&c);
-        }
-    }
     for c in service::register(platform, &file, uid()) {
         super::journey::record(super::journey::Event::Command(&c.join(" ")));
         match std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).output() {
@@ -165,8 +160,9 @@ pub(super) fn register(ctx: &Ctx) -> Result<(), Error> {
 
 /// R-ONB2-2: the service installed and started (`host::set_service`), then
 /// waited for until its server answers. One that fails to start, or does
-/// not answer, is registered again, until `UP_WITHIN`. `loaded` is noted
-/// either way.
+/// not answer, is registered again, until `UP_WITHIN`; a launchd agent
+/// that is loaded is left to come up, since booting it out would cut a
+/// slow first start short. `loaded` is noted either way.
 pub(super) fn bring_up(ctx: &mut Ctx) -> Result<(), Error> {
     let deadline = Instant::now() + UP_WITHIN;
     let mut tried = super::host::set_service(ctx, true).map(|_| ());
@@ -181,6 +177,10 @@ pub(super) fn bring_up(ctx: &mut Ctx) -> Result<(), Error> {
             return Err(tried.err().unwrap_or_else(|| fail("service_failed", format!("the server did not answer within {} s", UP_WITHIN.as_secs()))));
         }
         std::thread::sleep(Duration::from_secs(1));
+        if service::Platform::here() == service::Platform::Launchd && loaded() {
+            tried = Ok(());
+            continue;
+        }
         tried = register(ctx);
     }
 }
@@ -205,10 +205,15 @@ pub(super) fn setup_lines(ctx: &mut Ctx, person: bool) -> (Outcome, Vec<String>)
     if exempt(ctx) || super::server::declined() {
         return (Outcome::NotStarted, Vec::new());
     }
+    // Started before: by the service, loaded, or by the `@reboot` line the
+    // ladder's last rung left (`host::detached_on`), which a second climb
+    // would only restart.
     let installed = service::path(service::Platform::here(), ctx.io.env).is_ok_and(|p| p.is_file());
-    if installed && answering(ctx) && note_loaded(ctx) {
+    if answering(ctx) && if installed { note_loaded(ctx) } else { super::host::detached_on() } {
         return (Outcome::Running, vec!["✓ Running in the background".into()]);
     }
+    // Setup starts it, so a stop of the person's no longer holds (D3).
+    note(ctx, |s| s.off = s.off.filter(|o| *o != server_state::Off::Stopped));
     if let Some(edge) = edge(ctx) {
         let yes = person && matches!(super::chain::ask_key(ctx, "Start the gruntas server here? [y/N]", &[]).as_str(), "y" | "yes");
         if !yes {
@@ -218,6 +223,13 @@ pub(super) fn setup_lines(ctx: &mut Ctx, person: bool) -> (Outcome, Vec<String>)
             // The person who said no knows; off a terminal, say how.
             let lines = if person { Vec::new() } else { vec![edge.not_started().into(), format!("  {}", edge.command())] };
             return (Outcome::NotStarted, lines);
+        }
+        // No service manager to climb with: a server that runs until stopped.
+        if edge == Edge::NoServiceManager {
+            return match stay(ctx) {
+                Ok(()) => (Outcome::Started, vec!["✓ Running in the background, until it stops".into()]),
+                Err(e) => (Outcome::Failed, vec![format!("✗ The server did not start: {}", e.fix())]),
+            };
         }
     }
     let reached = super::host::keep_on(ctx, person);
@@ -242,7 +254,8 @@ pub(super) fn on_use(ctx: &Ctx, words: &[String]) {
     if !server_state::read(&home).is_some_and(|s| due(&s, now).is_some()) {
         return;
     }
-    if !service::path(service::Platform::here(), ctx.io.env).is_ok_and(|p| p.is_file()) {
+    let installed = service::path(service::Platform::here(), ctx.io.env).is_ok_and(|p| p.is_file());
+    if !installed && !super::host::detached_on() {
         return;
     }
     let mut go = false;
@@ -254,9 +267,18 @@ pub(super) fn on_use(ctx: &Ctx, words: &[String]) {
             go = true;
         }
     });
-    if go {
+    if go && installed {
         restart(ctx);
+    } else if go {
+        let _ = stay(ctx);
     }
+}
+
+/// A server started outside a service, with no idle exit, as `gruntas
+/// server start` starts one where none is installed.
+fn stay(ctx: &Ctx) -> Result<(), Error> {
+    let spawn = super::host::spawner(ctx)?;
+    daemon::stay(ctx.io.env, super::VERSION, &spawn).map(|_| ()).map_err(|e| fail(&e.code, e.message))
 }
 
 /// Whether restart-on-use starts the server in `s` at `now_ms`: the
@@ -276,6 +298,11 @@ fn due(s: &ServerState, now_ms: i64) -> Option<Vec<i64>> {
 
 /// Whether process `pid` is alive (another user's counts).
 fn alive(pid: u32) -> bool {
+    // One that does not fit a pid_t names no process (and a cast would
+    // name a process group).
+    if pid > i32::MAX as u32 {
+        return false;
+    }
     // SAFETY: kill with signal 0 only checks the process exists.
     let r = unsafe { libc::kill(pid as libc::pid_t, 0) };
     r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
@@ -296,8 +323,8 @@ mod tests {
     use super::*;
 
     fn crashed(restarts: Vec<i64>) -> ServerState {
-        // A pid no process has: the kernel's limit is far below it.
-        ServerState { answering: true, pid: Some(u32::MAX - 1), restarts, ..Default::default() }
+        // A pid no process has: the kernel's limit is below it.
+        ServerState { answering: true, pid: Some(i32::MAX as u32), restarts, ..Default::default() }
     }
 
     /// D3: a crash is restarted, the person's off never, and a crash loop
