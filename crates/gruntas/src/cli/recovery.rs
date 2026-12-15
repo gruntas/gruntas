@@ -336,10 +336,7 @@ pub(super) fn discard_old(ctx: &mut Ctx) -> Result<(), Error> {
 }
 
 pub(super) fn status(ctx: &mut Ctx) -> Result<(), Error> {
-    let kept = super::sync::keystore(ctx)?.device_list().map_err(|e| fail("keys_unreadable", e))?.ok_or_else(|| {
-        let e = chain::not_set_up();
-        fail(&e.code(), format!("{} — automatic sync is off until sync is set up here", e.fix()))
-    })?;
+    let kept = super::sync::keystore(ctx)?.device_list().map_err(|e| fail("keys_unreadable", e))?.ok_or_else(chain::not_set_up)?;
     let me = Me::load(ctx)?;
     let client = super::sync::keyed_client(ctx, "`gruntas machines`")?;
     let v = match chain::verified(ctx, &client, &me) {

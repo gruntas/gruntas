@@ -1540,7 +1540,7 @@ fn pj05_project_activity_since_1d_prints_that_projects_changes_only_and_gruntas_
         assert_eq!(changed(&c), want, "{project}: {c}");
     }
     let r = p.homes[B].tool("gruntas_changes", serde_json::json!({ "since": since, "project": "nothing-like-it" }));
-    assert!(refused(&r).1.contains("No project \"nothing-like-it\""), "{r}");
+    assert!(refused(&r).1.contains("No project called nothing-like-it"), "{r}");
 }
 
 // ---- W1-04, W1-05: the board, read from this machine's daemon ----

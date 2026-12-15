@@ -62,7 +62,7 @@ stderr:
     "fix": "gruntas help artifacts",
     "fix_command": "gruntas help artifacts",
     "hint": "See them all",
-    "message": "Artifacts needs one more word",
+    "message": "Uploads needs one more word",
     "question": null,
     "retryable": false,
     "why": "It takes create, list, show, attach, delete or claim"
@@ -109,7 +109,7 @@ exit: 1
 
 $ gruntas help uploads bogus --format human
 stderr:
-✗ No command or help topic called artifacts
+✗ No command or help topic called uploads bogus
 
 → Did you mean:
     gruntas help artifacts

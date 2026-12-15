@@ -140,6 +140,8 @@ pub struct Problem {
     pub why: Option<String>,
     /// `(label, command)`: `→ label:` and the command alone under it.
     pub fix: Option<(String, String)>,
+    /// Whether the fix runs here as it is: not on another machine.
+    pub fix_here: bool,
     /// The question that would answer it, for `needs_answer`.
     pub question: Option<Question>,
     pub retryable: bool,
@@ -149,7 +151,7 @@ pub struct Problem {
 
 impl Problem {
     pub fn new(code: &str, what: impl Into<String>) -> Problem {
-        Problem { code: code.into(), what: what.into(), why: None, fix: None, question: None, retryable: false, data: BTreeMap::new() }
+        Problem { code: code.into(), what: what.into(), why: None, fix: None, fix_here: true, question: None, retryable: false, data: BTreeMap::new() }
     }
 
     pub fn why(mut self, why: impl Into<String>) -> Problem {
@@ -159,6 +161,14 @@ impl Problem {
 
     pub fn fix(mut self, label: impl Into<String>, command: impl Into<String>) -> Problem {
         self.fix = Some((label.into(), command.into()));
+        self
+    }
+
+    /// A fix the person runs on another machine: said, never a
+    /// `fix_command` a script would run here.
+    pub fn fix_elsewhere(mut self, label: impl Into<String>, command: impl Into<String>) -> Problem {
+        self.fix = Some((label.into(), command.into()));
+        self.fix_here = false;
         self
     }
 
@@ -186,7 +196,7 @@ impl Problem {
             let value = q.default.clone().or_else(|| q.choices.first().cloned()).unwrap_or_else(|| format!("<{}>", q.id));
             ("Name it".to_string(), format!("{command} {}", flag_with(flag, q.kind, &value)).trim().to_string())
         });
-        Problem { code: "needs_answer".into(), what: q.message.clone(), why: Some(why.into()), fix: None, question: Some(q), retryable: false, data: BTreeMap::new() }
+        Problem { code: "needs_answer".into(), what: q.message.clone(), why: Some(why.into()), fix: None, fix_here: true, question: Some(q), retryable: false, data: BTreeMap::new() }
             .with_fix(fix)
     }
 
@@ -195,21 +205,26 @@ impl Problem {
         self
     }
 
-    /// The command a script can run, or none.
+    /// The command a script can run here as it is, or none: not one for
+    /// another machine, and not one with a placeholder (`<id>`, `...`).
     pub fn fix_command(&self) -> Option<&str> {
-        self.fix.as_ref().map(|(_, c)| c.as_str())
+        let placeholder = |c: &str| c.contains('<') || c.contains("...") || c.contains('…');
+        self.fix.as_ref().map(|(_, c)| c.as_str()).filter(|c| self.fix_here && !placeholder(c))
     }
 
     /// The four parts, for a person: `✗ what`, `  why`, a blank line, and
     /// `→ label:` over the command. No code, no id.
     pub fn human(&self, colour: bool) -> Vec<String> {
-        let mut lines = vec![format!("{} {}", Glyph::Fail.paint(colour), self.what)];
+        // What was typed rides in these: no control character reaches the
+        // terminal.
+        let clean = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>();
+        let mut lines = vec![format!("{} {}", Glyph::Fail.paint(colour), clean(&self.what))];
         if let Some(why) = &self.why {
-            lines.push(paint(colour, DIM, &format!("  {why}")));
+            lines.push(paint(colour, DIM, &format!("  {}", clean(why))));
         }
         if let Some((label, cmd)) = &self.fix {
             lines.push(String::new());
-            lines.extend(hint_lines(colour, label, cmd));
+            lines.extend(hint_lines(colour, &clean(label), &clean(cmd)));
         }
         lines
     }
@@ -225,7 +240,7 @@ impl Problem {
         }
         // `fix` is kept, filled from the fix command: the remedy a reader of
         // the old envelope took from it.
-        let fix = self.fix_command().map(str::to_string).or_else(|| self.why.clone()).unwrap_or_default();
+        let fix = self.fix.as_ref().map(|(_, c)| c.clone()).or_else(|| self.why.clone()).unwrap_or_default();
         b.insert("fix".into(), json!(fix));
         b.insert("fix_command".into(), json!(self.fix_command()));
         if let Some((label, _)) = &self.fix {
@@ -245,13 +260,15 @@ impl Problem {
         let s = |k: &str| b.get(k).and_then(Value::as_str).map(str::to_string);
         let fix = match (s("hint"), s("fix_command")) {
             (Some(label), Some(cmd)) => Some((label, cmd)),
+            (Some(label), None) => s("fix").map(|cmd| (label, cmd)),
             (None, Some(cmd)) => Some(("Run".to_string(), cmd)),
             _ => None,
         };
+        let fix_here = fix.is_none() || s("fix_command").is_some() || s("fix").is_some_and(|c| c.contains('<') || c.contains("...") || c.contains('…'));
         let question = b.get("question").filter(|q| !q.is_null()).and_then(question_from);
         let known = ["error", "message", "why", "fix", "fix_command", "hint", "question", "retryable"];
         let data = b.iter().filter(|(k, _)| !known.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
-        Some(Problem { code: err.code(), what: s("message").unwrap_or_default(), why: s("why"), fix, question, retryable: err.retryable(), data })
+        Some(Problem { code: err.code(), what: s("message").unwrap_or_default(), why: s("why"), fix, fix_here, question, retryable: err.retryable(), data })
     }
 }
 

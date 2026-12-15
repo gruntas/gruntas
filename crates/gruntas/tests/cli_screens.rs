@@ -32,8 +32,8 @@ fn run(name: &str, args: &[&str]) -> String {
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_gruntas"))
-        .args(args)
         .args(["--format", "human"])
+        .args(args)
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HOME", &home)
@@ -95,37 +95,30 @@ fn r_cli_12_an_unknown_command_is_one_line_and_one_suggestion() {
     }
 }
 
-/// R-CLI-2, L03: the 20 common errors, in four parts, as goldens. The words
-/// a person typed open each, as the screen echoes them.
+/// R-CLI-2, L03: the common errors a fresh machine can meet, as the
+/// binary prints them, in four parts. The rest of the twenty are held to
+/// the lint in `output::errors`'s own test.
 #[test]
 fn r_cli_2_the_common_errors_as_goldens() {
-    use gruntas::output::{error, errors as e, Format};
-    let all = [
-        ("not-set-up", "sessions sync", e::not_set_up("This machine holds no sync keys yet")),
-        ("not-signed-in", "billing", e::not_signed_in("Billing belongs to a workspace")),
-        ("unknown-command", "pairing", e::unknown_command("pairing", Some(("To add a machine".into(), "gruntas machines add".into())))),
-        ("unknown-subcommand", "machines frob", e::unknown_subcommand("machines", Some("frob"), "list, add, remove, show or rename", Some("show"))),
-        ("group-alone", "cluster", e::unknown_subcommand("cluster", None, "create, show or share", None)),
-        ("no-machine", "assistant move studio", e::no_machine("studio")),
-        ("machine-silent", "ping mbp-x86", e::machine_silent("mbp-x86", "last seen 2h ago")),
-        ("nothing-called", "ping abc123", e::nothing_called("no machine or session", "abc123")),
-        ("no-session", "sessions show abc123", e::no_session("abc123")),
-        ("session-needed", "sessions show", e::session_needed("show")),
-        ("no-project", "project grunt", e::no_project("grunt", &["gruntas (github.com/trip1/gruntas)".into()])),
-        ("no-account", "run claude --account work", e::no_account("work", &["claude".into(), "claude:herder".into(), "claude:trip1".into()], "gruntas connect anthropic --name work")),
-        ("none-ready", "providers list --check", e::none_ready(2)),
-        ("server-down", "server status --check", e::server_down("primevise-arch")),
-        ("no-worktree", "worktrees remove feature-x", e::no_worktree("feature-x")),
-        ("no-home", "run claude", e::no_home("the gruntas plugin")),
-        ("unknown-flag", "push --nope", e::unknown_flag("--nope", Some("--note"), "gruntas help push")),
-        ("flag-needs-value", "--resume", e::flag_needs_value("--resume", "gruntas help")),
-        ("cancelled", "machines remove studio", e::cancelled()),
-        ("not-signed-in-push", "login --verify", e::not_signed_in("There is no key to check")),
+    let mut cases = vec![
+        ("error-unknown-flag", &["push", "--nope"][..]),
+        ("error-session-needed", &["sessions", "show"][..]),
+        ("error-no-session", &["sessions", "show", "abc123"][..]),
+        ("error-not-signed-in", &["whoami"][..]),
+        ("error-not-signed-in-billing", &["billing"][..]),
     ];
-    for (name, typed, err) in all {
-        let text = format!("$ gruntas {typed}\n{}\n", error(&err, Format::Human, false, false));
-        assert!(!text.contains("Code:") && !text.contains(&err.code()), "{text}");
-        golden(&format!("error-{name}"), &text);
+    if cfg!(all(feature = "harness", unix)) {
+        cases.extend([
+            ("error-unknown-subcommand", &["machines", "frob"][..]),
+            ("error-no-project", &["project", "grunt"][..]),
+            ("error-not-set-up", &["sync", "status"][..]),
+            ("error-no-worktree", &["worktrees", "remove", "feature-x"][..]),
+        ]);
+    }
+    for (name, args) in cases {
+        let text = run(name, args);
+        assert!(!text.contains("Code:") && text.lines().nth(1).is_some_and(|l| l.starts_with("✗ ")), "{text}");
+        golden(name, &text);
     }
 }
 
@@ -137,56 +130,84 @@ fn r_cli_2_the_common_errors_as_goldens() {
 
 #[test]
 #[ignore = "L04 R-CLI-3: the three inputs drive through a fake terminal: default, answer, cancel, collapse, typed-ahead discarded"]
-fn r_cli_3_the_three_inputs_at_a_terminal() {}
+fn r_cli_3_the_three_inputs_at_a_terminal() {
+    todo!("L04")
+}
 
 #[test]
 #[ignore = "L04 R-CLI-4: with no terminal an input answers from its flag, its env var, a safe default, else needs_answer"]
-fn r_cli_4_no_terminal_never_blocks() {}
+fn r_cli_4_no_terminal_never_blocks() {
+    todo!("L04")
+}
 
 #[test]
 #[ignore = "L04 R-CLI-3: the input lint fails on inquire:: outside the input module"]
-fn r_cli_3_the_input_lint() {}
+fn r_cli_3_the_input_lint() {
+    todo!("L04")
+}
 
 #[test]
 #[ignore = "L05 R-CLI-3: chain, recovery, workspace and cluster ask through the three inputs"]
-fn r_cli_3_chain_recovery_workspace_cluster_moved() {}
+fn r_cli_3_chain_recovery_workspace_cluster_moved() {
+    todo!("L05")
+}
 
 #[test]
 #[ignore = "L06 R-CLI-3: the input lint's list holds only onboarding's files"]
-fn r_cli_3_only_onboarding_left_on_the_input_list() {}
+fn r_cli_3_only_onboarding_left_on_the_input_list() {
+    todo!("L06")
+}
 
 #[test]
 #[ignore = "L07 R-CLI-6: every catalog command answers --agents with a schema-valid brief, and runs nothing"]
-fn r_cli_6_every_command_has_a_brief() {}
+fn r_cli_6_every_command_has_a_brief() {
+    todo!("L07")
+}
 
 #[test]
 #[ignore = "L08 R-CLI-7: help lists 12 commands in four groups; no per-command help over 24 lines"]
-fn r_cli_7_help_in_four_groups() {}
+fn r_cli_7_help_in_four_groups() {
+    todo!("L08")
+}
 
 #[test]
 #[ignore = "L09 R-CLI-8: bare gruntas in its three states"]
-fn r_cli_8_bare_gruntas() {}
+fn r_cli_8_bare_gruntas() {
+    todo!("L09")
+}
 
 #[test]
 #[ignore = "L11 R-CLI-9: status, --detail and a --watch that reads no keys; ratatui gone"]
-fn r_cli_9_status() {}
+fn r_cli_9_status() {
+    todo!("L11")
+}
 
 #[test]
 #[ignore = "L12 R-CLI-10: machines is a table of five columns, and machines show"]
-fn r_cli_10_machines() {}
+fn r_cli_10_machines() {
+    todo!("L12")
+}
 
 #[test]
 #[ignore = "L13 R-CLI-11: doctor, --detail and --fix as in the mockup"]
-fn r_cli_11_doctor() {}
+fn r_cli_11_doctor() {
+    todo!("L13")
+}
 
 #[test]
 #[ignore = "L14 R-CLI-10, R-CLI-11: server status, and server restart waits for a running turn"]
-fn r_cli_11_server() {}
+fn r_cli_11_server() {
+    todo!("L14")
+}
 
 #[test]
 #[ignore = "L15 R-CLI-15: the skill, help agents and the README describe --agents, needs_answer and fix_command"]
-fn r_cli_15_the_agent_contract_is_documented() {}
+fn r_cli_15_the_agent_contract_is_documented() {
+    todo!("L15")
+}
 
 #[test]
 #[ignore = "L16 R-CLI-1: the mockup's screens as goldens, with and without colour"]
-fn r_cli_1_the_mockup_screens() {}
+fn r_cli_1_the_mockup_screens() {
+    todo!("L16")
+}

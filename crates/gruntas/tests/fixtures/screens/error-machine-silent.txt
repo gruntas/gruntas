@@ -1,6 +1,0 @@
-$ gruntas ping mbp-x86
-✗ mbp-x86 is not answering
-  Its server stopped announcing, last seen 2h ago
-
-→ Start the server on mbp-x86:
-    gruntas server install

@@ -106,7 +106,8 @@ fn quoted(s: &[char], i: usize) -> (String, usize) {
 /// Past a char literal (`'x'`, `'\n'`, `'\u{2014}'`) or a lifetime at `i`.
 fn past_quote(s: &[char], i: usize) -> usize {
     if s.get(i + 1) == Some(&'\\') {
-        let mut k = i + 2;
+        // Past the escaped character, which may be a quote itself: '\''.
+        let mut k = i + 3;
         while k < s.len() && s[k] != '\'' {
             k += 1;
         }
@@ -257,10 +258,13 @@ fn breaches(was: &BTreeMap<String, usize>, now: &BTreeMap<String, usize>) -> Vec
 #[test]
 fn r_cli_13_the_string_ratchet_only_falls() {
     let now = counts();
+    let was = recorded();
+    // Blessing writes the falls down, never a rise.
     if std::env::var_os("GRUNTAS_BLESS").is_some() {
-        let total: usize = now.values().sum();
+        let kept: BTreeMap<String, usize> = now.iter().map(|(f, n)| (f.clone(), (*n).min(was.get(f).copied().unwrap_or(0)))).filter(|(_, n)| *n > 0).collect();
+        let total: usize = kept.values().sum();
         let mut text = format!("# Non-test string literals with an em dash or a backtick, per file: {total} in all.\n# Only ever lowered; see tests/string_ratchet.rs.\n");
-        for (f, n) in &now {
+        for (f, n) in &kept {
             text.push_str(&format!("{n} {f}\n"));
         }
         std::fs::write(fixture("counts.txt"), text).unwrap();
@@ -282,7 +286,7 @@ fn r_cli_13_the_scanner_reads_literals_outside_tests_and_comments() {
     let src = r##"
         // "— in a comment"
         /* "— in a block" */
-        fn a() -> &'static str { let c = '"'; let d = '\u{2014}'; "one — two" }
+        fn a() -> &'static str { let c = '"'; let d = '\u{2014}'; let q = ['\'', '"']; "one — two" }
         fn b() { let _ = r#"raw `x`"#; let _ = "plain"; let _ = "esc \" `q`"; }
         #[cfg(test)]
         mod tests { fn t() { let _ = "— test"; } }
