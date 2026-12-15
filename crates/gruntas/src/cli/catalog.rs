@@ -580,11 +580,11 @@ pub fn catalog(version: &str) -> Catalog {
             },
             #[cfg(feature = "harness")]
             Command {
-                flags: vec![flag("fix", BOOL, "Repair this machine's server: restart it, register it again, re-arm its announcing")],
-                ..cmd("doctor", "gruntas doctor [--fix]", "Check this machine's setup")
+                flags: vec![flag("fix", BOOL, "Repair this machine's server: restart it, register it again, re-arm its announcing"), flag("detail", BOOL, "Every check, with its fix")],
+                ..cmd("doctor", "gruntas doctor [--fix] [--detail]", "Check this machine's setup")
             },
             #[cfg(not(feature = "harness"))]
-            cmd("doctor", "gruntas doctor", "Check this machine's setup"),
+            Command { flags: vec![flag("detail", BOOL, "Every check, with its fix")], ..cmd("doctor", "gruntas doctor [--detail]", "Check this machine's setup") },
             #[cfg(feature = "harness")]
             Command {
                 args: vec![arg("status|remove", "status: each harness's plugin, the server and the account, as current or missing; remove: take away what setup installed", false)],

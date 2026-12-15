@@ -4,6 +4,7 @@ primevise-arch · gruntas 2026.12.26
 ✓ Restarted the server on 2026.12.26
 ✓ The server announced, seen by mbp-m3 and mbp-x86
 ✗ ~/code/app is not trusted
+  In full: gruntas doctor --detail
 
 → This one needs you:
     gruntas trust

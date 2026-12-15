@@ -394,7 +394,8 @@ pub(super) fn uptime(ms: u64) -> String {
 /// The service's, its manager is told too, which would otherwise start it
 /// again (D16: the service restarts after any exit it was not told of).
 pub(super) fn stop(ctx: &mut Ctx) -> Result<(), Error> {
-    let stopped = stop_quiet(ctx)?;
+    let force = ctx.f.force;
+    let stopped = stop_quiet(ctx, force)?;
     let summary = match stopped {
         Some(pid) => format!("the host daemon (pid {pid}) has stopped"),
         None => "no host daemon was running".to_string(),
@@ -407,12 +408,12 @@ pub(super) fn stop(ctx: &mut Ctx) -> Result<(), Error> {
 }
 
 /// `stop`, saying nothing: the pid that stopped, or none when none ran.
-pub(super) fn stop_quiet(ctx: &mut Ctx) -> Result<Option<u32>, Error> {
+pub(super) fn stop_quiet(ctx: &mut Ctx, force: bool) -> Result<Option<u32>, Error> {
     let platform = service::Platform::here();
     // A service's daemon, with its service installed: a detached one (the
     // `@reboot` line's) says it is a service too, and has no manager.
     let managed = daemon::status(ctx.io.env, super::VERSION).ok().flatten().is_some_and(|d| d.mode.as_deref() == Some("service")) && service::path(platform, ctx.io.env).is_ok_and(|p| p.is_file());
-    let stopped = daemon::stop(ctx.io.env, super::VERSION, ctx.f.force).map_err(engine)?;
+    let stopped = daemon::stop(ctx.io.env, super::VERSION, force).map_err(engine)?;
     if managed && stopped.is_some() {
         // SAFETY: getuid has no preconditions and cannot fail.
         let c = service::stop(platform, unsafe { libc::getuid() });
@@ -562,7 +563,7 @@ pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> 
         match ran {
             Ok(o) if o.status.success() => {}
             Ok(_) | Err(_) if !step.needed => {}
-            Ok(o) => return Err(fail("service_failed", format!("{} failed: {}, {} is written; fix that and run gruntas server install again", c.join(" "), String::from_utf8_lossy(&o.stderr).trim(), file.display()))),
+            Ok(o) => return Err(fail("service_failed", format!("{} failed: {}. {} is written. Fix that, then run gruntas server install", c.join(" "), String::from_utf8_lossy(&o.stderr).trim(), file.display()))),
             Err(e) => return Err(fail("service_failed", format!("{} could not run: {e}, {} is written; start it with your service manager", c.join(" "), file.display()))),
         }
     }

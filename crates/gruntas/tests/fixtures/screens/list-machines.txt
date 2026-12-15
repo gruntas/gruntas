@@ -2,7 +2,7 @@ $ gruntas machines
 3 machines · 3 clients · 2 online
 
   NAME    SESSIONS  LOAD   FREE  ACCOUNTS
-✓ arch *      0/32  0.12  14 GB  4 ready, 2 signed out
+✓ arch *      0/32  0.12  14 GB  4 ready, 2 not
 ! mbp-m3      5/22  0.44    0 B  5 ready
 ! studio         -     -      -  -
 

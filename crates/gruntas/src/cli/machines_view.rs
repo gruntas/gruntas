@@ -26,6 +26,8 @@ pub(crate) struct Machine {
     pub looks: Vec<String>,
     /// The key and value lines `machines show` gives it.
     pub detail: Vec<(String, String)>,
+    /// The other names it answers to: its handle, aliases, own name.
+    pub answers_to: Vec<String>,
 }
 
 /// The prefix every name shares, up to a `-`: `primevise-` of
@@ -35,9 +37,10 @@ fn shared_prefix(names: &[&str]) -> usize {
     if rest.is_empty() {
         return 0;
     }
+    // Matching characters, so a cut never falls inside one.
     let mut n = first.len();
     for name in rest {
-        n = n.min(first.bytes().zip(name.bytes()).take_while(|(a, b)| a == b).count());
+        n = n.min(first.char_indices().zip(name.chars()).take_while(|((_, a), b)| a == b).last().map_or(0, |((i, c), _)| i + c.len_utf8()));
     }
     // Back to the last `-` within it, and never the whole of a name.
     let cut = first[..n].rfind('-').map_or(0, |i| i + 1);
@@ -74,12 +77,13 @@ pub(crate) fn table_lines(machines: &[Machine], clients: usize, colour: bool) ->
             let accounts = match (m.ready, m.not_ready) {
                 (0, 0) => "-".to_string(),
                 (r, 0) => format!("{r} ready"),
-                (r, n) => format!("{r} ready, {n} signed out"),
+                (r, n) => format!("{r} ready, {n} not"),
             };
             TableRow::new(Some(glyph), [name, slots, load, free, accounts])
         })
         .collect();
-    let table = Table::new(&[("name", Align::Left), ("sessions", Align::Right), ("load", Align::Right), ("free", Align::Right), ("accounts", Align::Left)], rows);
+    let n = rows.len();
+    let table = Table::new(&[("name", Align::Left), ("sessions", Align::Right), ("load", Align::Right), ("free", Align::Right), ("accounts", Align::Left)], rows).cap(n);
     lines.push(String::new());
     lines.extend(Block::Table(table).human(colour));
     if machines.iter().any(|m| m.this_machine) {
@@ -96,6 +100,19 @@ pub(crate) fn table_lines(machines: &[Machine], clients: usize, colour: bool) ->
     lines.push(String::new());
     lines.extend(ui::hint_lines(colour, "Details for one machine", &format!("gruntas machines show {}", shell_word(&pick.name[cut..]))));
     lines
+}
+
+/// The machine `wanted` names among `machines`: the label the table printed
+/// (its name less the shared prefix), else its whole name, any case. None
+/// when nothing is, or more than one is.
+pub(crate) fn find(machines: &[Machine], wanted: &str) -> Result<usize, usize> {
+    let cut = shared_prefix(&machines.iter().map(|m| m.name.as_str()).collect::<Vec<_>>());
+    let wanted = wanted.trim();
+    let hits: Vec<usize> = machines.iter().enumerate().filter(|(_, m)| m.name.eq_ignore_ascii_case(wanted) || m.name[cut..].eq_ignore_ascii_case(wanted) || m.answers_to.iter().any(|a| a.eq_ignore_ascii_case(wanted))).map(|(i, _)| i).collect();
+    match hits[..] {
+        [one] => Ok(one),
+        _ => Err(hits.len()),
+    }
 }
 
 /// `gruntas machines show <name>` (D10): its name and state, then key and
@@ -168,6 +185,21 @@ mod tests {
         d.detail = vec![("Version".into(), "2026.12.5".into()), ("Load".into(), "0.44 a core".into())];
         let show = show_lines(&d, false).join("\n");
         assert_eq!(show, "! primevise-mbp-m3 · online\n\n  Version   2026.12.5\n  Load      0.44 a core\n\n! has no free memory\n! runs gruntas 2026.12.5");
+    }
+
+    #[test]
+    fn r_cli_10_a_prefix_is_cut_on_characters_and_show_finds_one_machine() {
+        let names = |n: &[&str]| -> Vec<Machine> { n.iter().map(|n| Machine { name: (*n).into(), ..Machine::default() }).collect() };
+        // Differing inside a character: no panic, and no cut there.
+        let accented = names(&["box-é1", "box-è2"]);
+        assert!(table_lines(&accented, 0, false).iter().any(|l| l.contains("é1")));
+        let lab = names(&["primevise-lab-mbp", "primevise-mbp"]);
+        assert_eq!(find(&lab, "mbp"), Ok(1), "the label the table printed");
+        assert_eq!(find(&lab, "lab-mbp"), Ok(0));
+        assert_eq!(find(&lab, "PRIMEVISE-MBP"), Ok(1));
+        assert_eq!(find(&lab, "studio"), Err(0));
+        let twins = names(&["a-mbp", "A-MBP"]);
+        assert_eq!(find(&twins, "a-mbp"), Err(2), "ambiguous");
     }
 
     #[test]

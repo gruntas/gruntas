@@ -343,7 +343,8 @@ impl Inputs {
             out.push(String::new());
         }
         // A version behind: said in the headline, and restarted in the hint.
-        let stale = blockers.iter().any(|b| b.code == "stale_daemon");
+        // A newer server is no restart onto this older one.
+        let stale = blockers.iter().any(|b| b.code == "stale_daemon") && self.daemon.as_ref().is_some_and(|d| daemon::older(&d.gruntas_version, &self.version));
         let linger_off = blockers.iter().any(|b| b.code == "linger_off");
         let on_battery = blockers.iter().any(|b| b.code == "on_battery");
         out.push(match state {
@@ -374,6 +375,8 @@ impl Inputs {
             match self.starts_at() {
                 Some("boot") => "at boot".into(),
                 Some(_) => "at login".into(),
+                None if self.installed() => "when its service is loaded".into(),
+                None if self.daemon.as_ref().is_some_and(|d| d.idle_exit_ms.is_none()) => "by gruntas server start, until it stops".into(),
                 None => format!("with gruntas, and stops {} idle minutes after", self.idle_minutes),
             },
         ));
@@ -393,7 +396,7 @@ impl Inputs {
             looks.push("A Mac that should serve after a restart needs automatic login".into());
         }
         if state != "off" {
-            looks.extend(blockers.iter().filter(|b| lead.is_none_or(|l| l.code != b.code) && b.code != "stale_daemon").map(|b| match b.code {
+            looks.extend(blockers.iter().filter(|b| lead.is_none_or(|l| l.code != b.code) && !(stale && b.code == "stale_daemon")).map(|b| match b.code {
                 "on_battery" => "It takes work again on mains power".to_string(),
                 _ => crate::output::fix::capitalised(&b.message),
             }));
@@ -636,7 +639,7 @@ fn engine(e: gruntas_harness::engine::EngineError) -> Error {
 /// its idle exit, and its mode reads `started`. Run again, it changes
 /// nothing. Ends by printing the record.
 pub(super) fn start(ctx: &mut Ctx) -> Result<(), Error> {
-    let said = start_quiet(ctx)?;
+    let said = start_quiet(ctx, false)?;
     if ctx.format == Format::Human {
         let _ = writeln!(ctx.io.stdout, "{said}");
     }
@@ -644,7 +647,7 @@ pub(super) fn start(ctx: &mut Ctx) -> Result<(), Error> {
 }
 
 /// `start`, saying nothing: what it did, in a sentence.
-fn start_quiet(ctx: &mut Ctx) -> Result<String, Error> {
+fn start_quiet(ctx: &mut Ctx, quiet: bool) -> Result<String, Error> {
     // The person turned it on: their stop no longer holds (D3).
     note(ctx, |s| s.off = s.off.filter(|o| *o != Off::Stopped));
     let platform = service::Platform::here();
@@ -656,7 +659,7 @@ fn start_quiet(ctx: &mut Ctx) -> Result<String, Error> {
         Some(d) if d.idle_exit_ms.is_none() && d.mode.as_deref() != Some("on_demand") => format!("The server already runs (pid {}), with no idle exit", d.pid),
         // On demand, of this release or an older one: the service takes over.
         Some(d) if installed => {
-            const LEFT: &str = "it was left running on demand, not handed to the service: gruntas server start again once it is idle";
+            const LEFT: &str = "it was left running on demand, not handed to the service. Once it is idle, run gruntas server start";
             if let Some(err) = in_use(&d, LEFT) {
                 return Err(err);
             }
@@ -664,11 +667,11 @@ fn start_quiet(ctx: &mut Ctx) -> Result<String, Error> {
                 Err(e) if refused(&e) => return Err(in_use_now(ctx, e, LEFT)?),
                 r => r?,
             };
-            start_service(ctx, platform)?;
+            start_service(ctx, platform, quiet)?;
             format!("Stopped the daemon started on demand (pid {}) and started the server's service: it runs until gruntas server stop", d.pid)
         }
         None if installed => {
-            start_service(ctx, platform)?;
+            start_service(ctx, platform, quiet)?;
             "Started the server's service: it runs until gruntas server stop".into()
         }
         running => {
@@ -686,17 +689,39 @@ fn start_quiet(ctx: &mut Ctx) -> Result<String, Error> {
 /// stops the server and starts it again, on this gruntas. One line.
 pub(super) fn restart(ctx: &mut Ctx) -> Result<(), Error> {
     let env = ctx.io.env;
-    let running = || -> Vec<String> { daemon::status(env, super::VERSION).ok().flatten().map(|d| d.sessions.iter().filter(|s| s.running).map(|s| s.session_id.clone()).collect()).unwrap_or_default() };
-    let mut said = |line: String| {
-        let _ = writeln!(ctx.io.stderr, "{line}");
-    };
-    wait_for_turns(running, &mut said, std::time::Duration::from_secs(2));
-    super::host::stop_quiet(ctx)?;
-    start_quiet(ctx)?;
-    if ctx.format != Format::Human {
-        return super::sessions::emit_data(ctx, json!({ "restarted": true, "version": super::VERSION }), format!("restarted the server on {}", super::VERSION));
+    let running = || -> Result<Vec<String>, Error> { Ok(daemon::status(env, super::VERSION).map_err(engine)?.map(|d| d.sessions.iter().filter(|s| s.running).map(|s| s.session_id.clone()).collect()).unwrap_or_default()) };
+    // From inside a turn the server runs, the wait would be for itself.
+    let mine: Vec<String> = ["GRUNTAS_SESSION", "CLAUDE_CODE_SESSION_ID"].iter().map(|k| ctx.env(k)).filter(|v| !v.is_empty()).collect();
+    if running()?.iter().any(|s| mine.contains(s)) {
+        return Err(crate::output::problem::Problem::new("restart_from_a_turn", "Can't restart the server from inside a turn it runs").why("The restart would wait for this turn to end").fix("Run it from a terminal", "gruntas server restart").into());
     }
-    let _ = writeln!(ctx.io.stdout, "{} Restarted the server on {}", crate::output::ui::Glyph::Ok.paint(ctx.colour), super::VERSION);
+    // Wait, then stop; a turn that started in between: wait again. A
+    // forced stop lets other clients go, never a running turn.
+    let mut tries = 0;
+    loop {
+        let mut said = |line: String| {
+            let _ = writeln!(ctx.io.stderr, "{line}");
+        };
+        wait_for_turns(|| running().unwrap_or_default(), &mut said, std::time::Duration::from_secs(2));
+        match super::host::stop_quiet(ctx, true) {
+            Err(e) if refused(&e) && tries < 5 => tries += 1,
+            r => {
+                r?;
+                break;
+            }
+        }
+    }
+    start_quiet(ctx, true)?;
+    // The version it came back on: the service starts the binary it names.
+    let now = daemon::status(env, super::VERSION).map_err(engine)?.map(|d| d.gruntas_version);
+    let on = now.clone().unwrap_or_else(|| super::VERSION.to_string());
+    if ctx.format != Format::Human {
+        return super::sessions::emit_data(ctx, json!({ "restarted": true, "version": on }), format!("restarted the server on {on}"));
+    }
+    let _ = writeln!(ctx.io.stdout, "{} Restarted the server on {on}", crate::output::ui::Glyph::Ok.paint(ctx.colour));
+    if now.is_some_and(|v| v != super::VERSION) {
+        let _ = writeln!(ctx.io.stdout, "{} Its service runs another gruntas than this one: gruntas server install points it here", crate::output::ui::Glyph::Warn.paint(ctx.colour));
+    }
     Ok(())
 }
 
@@ -722,9 +747,9 @@ fn wait_for_turns(mut running: impl FnMut() -> Vec<String>, said: &mut dyn FnMut
 /// its daemon answers within five seconds, or the start failed. One the
 /// manager has not loaded is registered again (R-ONB2-2), since a start
 /// by name cannot start it.
-fn start_service(ctx: &mut Ctx, platform: service::Platform) -> Result<(), Error> {
+fn start_service(ctx: &mut Ctx, platform: service::Platform, quiet: bool) -> Result<(), Error> {
     if !super::server_on::loaded() {
-        if ctx.format == Format::Human {
+        if ctx.format == Format::Human && !quiet {
             let _ = writeln!(ctx.io.stdout, "The service was not loaded: registering it again");
         }
         let registered = super::server_on::register(ctx);
@@ -735,7 +760,7 @@ fn start_service(ctx: &mut Ctx, platform: service::Platform) -> Result<(), Error
         let uid = unsafe { libc::getuid() };
         let run = |c: &[String]| std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).output();
         let mut c = service::start(platform, uid);
-        if ctx.format == Format::Human {
+        if ctx.format == Format::Human && !quiet {
             let _ = writeln!(ctx.io.stdout, "$ {}", c.join(" "));
         }
         let mut ran = run(&c);
@@ -747,7 +772,7 @@ fn start_service(ctx: &mut Ctx, platform: service::Platform) -> Result<(), Error
             && let Ok(file) = service::path(platform, ctx.io.env)
         {
             c = service::handover_start(platform, &file, uid);
-            if ctx.format == Format::Human {
+            if ctx.format == Format::Human && !quiet {
                 let _ = writeln!(ctx.io.stdout, "$ {}", c.join(" "));
             }
             ran = run(&c);

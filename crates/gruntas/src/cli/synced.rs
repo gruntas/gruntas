@@ -306,41 +306,6 @@ fn machines_or_one(ctx: &mut Ctx, only: Option<&str>) -> Result<(), Error> {
     // This machine's learned sizes, for inspection (FL16): its own, never
     // another's.
     let learned = super::chain::home(ctx).ok().map(|home| gruntas_harness::sizes::sizes(&home));
-    if ctx.format == crate::output::Format::Json {
-        let mut rows: Vec<_> = hosts
-            .iter()
-            .zip(online.iter().zip(&ready))
-            .zip(&views)
-            .zip(&wakes)
-            .map(|(((h, (online, ready)), v), wake)| {
-                let (dns, ips) = h.tailnet.as_ref().map_or((String::new(), Vec::new()), |t| (t.dns_name.clone(), t.ips.clone()));
-                let a = h.announced.as_ref();
-                let instances: Vec<_> = a.map(|a| &a.announcement.instances[..]).unwrap_or_default().iter().map(|i| json!({"name": i.name, "kind": i.kind, "ready": i.ready, "state": i.state, "fix": i.fix, "models": i.models, "limit": i.limit, "windows": i.windows})).collect();
-                // The shown name and its handle; the names it also
-                // answers to (R-NAME-4).
-                json!({"device": h.device, "name": v.as_ref().map_or(&h.name, |v| &v.name), "handle": v.as_ref().map(|v| v.typed()), "chosen": v.as_ref().is_some_and(|v| v.chosen), "aliases": v.as_ref().map(|v| &v.aliases[..]).unwrap_or_default(), "chainName": h.name, "tailscale": v.as_ref().and_then(|v| v.tailscale.as_deref()), "os": h.os, "thisMachine": h.this_machine, "hosting": h.hosting, "online": online, "direct": h.direct(), "sessions": h.sessions, "dnsName": dns, "addresses": ips,
-                    "announced": a.is_some(), "lastSeen": a.map(|a| &a.updated_at), "version": a.map(|a| &a.announcement.version), "instances": instances, "directories": a.map(|a| &a.announcement.directories[..]).unwrap_or_default(),
-                    "capacity": a.and_then(|a| a.announcement.capacity.as_ref()), "repositories": a.map(|a| &a.announcement.repositories[..]).unwrap_or_default(), "accepting": a.is_some_and(|a| a.announcement.accepting),
-                    "notAcceptingReason": a.and_then(|a| a.announcement.not_accepting()).map(|r| r.code()), "asleep": a.is_some_and(|a| a.announcement.asleep), "canWake": wake.as_ref().map(Result::is_ok), "cannotWakeBecause": wake.as_ref().and_then(|w| w.as_ref().err()).map(|e| e.code()), "attended": a.is_some_and(|a| a.announcement.attended), "bookableMemory": a.and_then(|a| a.announcement.bookable_memory), "learnedSizes": learned.as_ref().filter(|_| h.this_machine), "features": a.map(|a| &a.announcement.features[..]).unwrap_or_default(), "clonesOnDemand": a.is_some_and(|a| a.announcement.clones_on_demand), "cloned": a.map(|a| &a.announcement.cloned[..]).unwrap_or_default(), "here": ready,
-                    "teammateSpend": a.and_then(|a| a.announcement.teammates.as_ref()).map(|t| &t.spend[..]).unwrap_or_default(),
-                    "owner": "you", "clusters": a.map(|a| cluster_names(&a.announcement)).unwrap_or_default(), "teammateSlots": a.and_then(|a| a.announcement.teammates.as_ref()).map(|t| json!({"inUse": t.slots.in_use, "total": t.slots.total})),
-                    "usable": own_reason(h.this_machine, *online, a, ready.as_deref()).is_none(), "reason": own_reason(h.this_machine, *online, a, ready.as_deref()),
-                    "autoUpgrade": a.and_then(|a| a.announcement.auto_upgrade.as_ref())})
-            })
-            .collect();
-        // D15: joined, and its server not seen (the macro is at its depth).
-        for (row, h) in rows.iter_mut().zip(&hosts) {
-            row["silent"] = json!(h.silent());
-        }
-        rows.extend(teammates.iter().map(|(c, reason)| {
-            let a = &c.announcement;
-            let instances: Vec<_> = a.instances.iter().map(|i| json!({"name": i.name, "kind": i.kind, "ready": i.ready, "state": i.state, "models": i.models})).collect();
-            json!({"device": a.device, "name": a.name, "os": a.os, "thisMachine": false, "online": c.online, "version": a.version, "instances": instances, "capacity": a.capacity, "accepting": a.accepting, "notAcceptingReason": a.not_accepting().map(|r| r.code()), "asleep": a.asleep, "attended": a.attended, "features": a.features,
-                "owner": c.teammate.as_ref().map(|t| t.owner.as_str()), "clusters": cluster_names(a), "teammateSlots": a.teammates.as_ref().map(|t| json!({"inUse": t.slots.in_use, "total": t.slots.total})),
-                "usable": reason.is_none(), "reason": reason})
-        }));
-        return ctx.emit(&json!({"machines": rows, "repository": here.as_ref().map(|(origin, _)| origin), "tailscale": status.is_some(), "unopened": unopened, "recoveryReminder": super::recovery::reminder_due(&k.chain)}).to_string());
-    }
     let now = jiff::Timestamp::now();
     let this_version = super::VERSION;
     let rows: Vec<super::machines_view::Machine> = hosts
@@ -369,8 +334,16 @@ fn machines_or_one(ctx: &mut Ctx, only: Option<&str>) -> Result<(), Error> {
             detail.push(("System".into(), super::sync::printable(&h.os)));
             detail.extend(detail_of(a, now, &jiff::tz::TimeZone::system()));
             detail.push(("Hosts".into(), if h.sessions == 1 { "1 session".into() } else { format!("{} sessions", h.sessions) }));
+            // An offline machine's last figures are no figures now.
+            let c = c.filter(|_| *online && !h.silent());
+            let mut answers_to = vec![h.name.clone()];
+            if let Some(v) = views[i].as_ref() {
+                answers_to.push(v.typed().to_string());
+                answers_to.extend(v.aliases.iter().cloned());
+            }
             super::machines_view::Machine {
-                name: shown(i),
+                name: super::sync::printable(&shown(i)),
+                answers_to,
                 this_machine: h.this_machine,
                 online: *online,
                 silent: h.silent(),
@@ -384,13 +357,54 @@ fn machines_or_one(ctx: &mut Ctx, only: Option<&str>) -> Result<(), Error> {
             }
         })
         .collect();
-    if let Some(name) = only {
-        let wanted = name.trim();
-        let i = hosts.iter().enumerate().position(|(i, h)| shown(i).eq_ignore_ascii_case(wanted) || h.name.eq_ignore_ascii_case(wanted) || views[i].as_ref().is_some_and(|v| v.typed().eq_ignore_ascii_case(wanted) || v.aliases.iter().any(|a| a.eq_ignore_ascii_case(wanted)))).or_else(|| {
-            // A row's name without the prefix every name shares.
-            hosts.iter().enumerate().position(|(i, _)| shown(i).to_ascii_lowercase().ends_with(&format!("-{}", wanted.to_ascii_lowercase())))
-        });
-        let Some(i) = i else { return Err(crate::output::errors::no_machine(&super::sync::printable(wanted))) };
+    // `show`: the one machine the name picks, by the label the table prints.
+    let one = match only {
+        Some(name) => match super::machines_view::find(&rows, name) {
+            Ok(i) => Some(i),
+            Err(0) => return Err(crate::output::errors::no_machine(&super::sync::printable(name))),
+            Err(_) => return Err(fail("machine_ambiguous", format!("{} names more than one of your machines: give its whole name", super::sync::printable(name)))),
+        },
+        None => None,
+    };
+    if ctx.format == crate::output::Format::Json {
+        let mut json_rows: Vec<_> = hosts
+            .iter()
+            .zip(online.iter().zip(&ready))
+            .zip(&views)
+            .zip(&wakes)
+            .map(|(((h, (online, ready)), v), wake)| {
+                let (dns, ips) = h.tailnet.as_ref().map_or((String::new(), Vec::new()), |t| (t.dns_name.clone(), t.ips.clone()));
+                let a = h.announced.as_ref();
+                let instances: Vec<_> = a.map(|a| &a.announcement.instances[..]).unwrap_or_default().iter().map(|i| json!({"name": i.name, "kind": i.kind, "ready": i.ready, "state": i.state, "fix": i.fix, "models": i.models, "limit": i.limit, "windows": i.windows})).collect();
+                // The shown name and its handle; the names it also
+                // answers to (R-NAME-4).
+                json!({"device": h.device, "name": v.as_ref().map_or(&h.name, |v| &v.name), "handle": v.as_ref().map(|v| v.typed()), "chosen": v.as_ref().is_some_and(|v| v.chosen), "aliases": v.as_ref().map(|v| &v.aliases[..]).unwrap_or_default(), "chainName": h.name, "tailscale": v.as_ref().and_then(|v| v.tailscale.as_deref()), "os": h.os, "thisMachine": h.this_machine, "hosting": h.hosting, "online": online, "direct": h.direct(), "sessions": h.sessions, "dnsName": dns, "addresses": ips,
+                    "announced": a.is_some(), "lastSeen": a.map(|a| &a.updated_at), "version": a.map(|a| &a.announcement.version), "instances": instances, "directories": a.map(|a| &a.announcement.directories[..]).unwrap_or_default(),
+                    "capacity": a.and_then(|a| a.announcement.capacity.as_ref()), "repositories": a.map(|a| &a.announcement.repositories[..]).unwrap_or_default(), "accepting": a.is_some_and(|a| a.announcement.accepting),
+                    "notAcceptingReason": a.and_then(|a| a.announcement.not_accepting()).map(|r| r.code()), "asleep": a.is_some_and(|a| a.announcement.asleep), "canWake": wake.as_ref().map(Result::is_ok), "cannotWakeBecause": wake.as_ref().and_then(|w| w.as_ref().err()).map(|e| e.code()), "attended": a.is_some_and(|a| a.announcement.attended), "bookableMemory": a.and_then(|a| a.announcement.bookable_memory), "learnedSizes": learned.as_ref().filter(|_| h.this_machine), "features": a.map(|a| &a.announcement.features[..]).unwrap_or_default(), "clonesOnDemand": a.is_some_and(|a| a.announcement.clones_on_demand), "cloned": a.map(|a| &a.announcement.cloned[..]).unwrap_or_default(), "here": ready,
+                    "teammateSpend": a.and_then(|a| a.announcement.teammates.as_ref()).map(|t| &t.spend[..]).unwrap_or_default(),
+                    "owner": "you", "clusters": a.map(|a| cluster_names(&a.announcement)).unwrap_or_default(), "teammateSlots": a.and_then(|a| a.announcement.teammates.as_ref()).map(|t| json!({"inUse": t.slots.in_use, "total": t.slots.total})),
+                    "usable": own_reason(h.this_machine, *online, a, ready.as_deref()).is_none(), "reason": own_reason(h.this_machine, *online, a, ready.as_deref()),
+                    "autoUpgrade": a.and_then(|a| a.announcement.auto_upgrade.as_ref())})
+            })
+            .collect();
+        // D15: joined, and its server not seen (the macro is at its depth).
+        for (row, h) in json_rows.iter_mut().zip(&hosts) {
+            row["silent"] = json!(h.silent());
+        }
+        if let Some(i) = one {
+            return ctx.emit(&json!({"machine": json_rows[i]}).to_string());
+        }
+        json_rows.extend(teammates.iter().map(|(c, reason)| {
+            let a = &c.announcement;
+            let instances: Vec<_> = a.instances.iter().map(|i| json!({"name": i.name, "kind": i.kind, "ready": i.ready, "state": i.state, "models": i.models})).collect();
+            json!({"device": a.device, "name": a.name, "os": a.os, "thisMachine": false, "online": c.online, "version": a.version, "instances": instances, "capacity": a.capacity, "accepting": a.accepting, "notAcceptingReason": a.not_accepting().map(|r| r.code()), "asleep": a.asleep, "attended": a.attended, "features": a.features,
+                "owner": c.teammate.as_ref().map(|t| t.owner.as_str()), "clusters": cluster_names(a), "teammateSlots": a.teammates.as_ref().map(|t| json!({"inUse": t.slots.in_use, "total": t.slots.total})),
+                "usable": reason.is_none(), "reason": reason})
+        }));
+        return ctx.emit(&json!({"machines": json_rows, "repository": here.as_ref().map(|(origin, _)| origin), "tailscale": status.is_some(), "unopened": unopened, "recoveryReminder": super::recovery::reminder_due(&k.chain)}).to_string());
+    }
+    if let Some(i) = one {
         let _ = writeln!(ctx.io.stdout, "{}", super::machines_view::show_lines(&rows[i], ctx.colour).join("\n"));
         return Ok(());
     }
@@ -401,7 +415,14 @@ fn machines_or_one(ctx: &mut Ctx, only: Option<&str>) -> Result<(), Error> {
     }
     if !teammates.is_empty() {
         lines.push(String::new());
-        lines.push(crate::output::paint(ctx.colour, crate::output::DIM, &format!("{} teammates' machines shared with you: gruntas machines --json", teammates.len())));
+        lines.push("Teammates' machines shared with you".to_string());
+        for (c, reason) in &teammates {
+            let a = &c.announcement;
+            let owner = c.teammate.as_ref().map_or("", |t| t.owner.as_str());
+            let state = if c.online { "online" } else { "offline" };
+            let said = crate::output::ui::facts(ctx.colour, &[super::sync::printable(&a.name), format!("{}'s", super::sync::printable(owner)), state.to_string(), reason.as_deref().map(super::sync::printable).unwrap_or_default()]);
+            lines.extend(crate::output::ui::wrap(&said, 72, &format!("{} ", if reason.is_none() && c.online { crate::output::ui::Glyph::Ok } else { crate::output::ui::Glyph::Warn }.paint(ctx.colour)), "  "));
+        }
     }
     // D5: while the person has one machine and no kit.
     if super::recovery::reminder_due(&k.chain) {
@@ -436,7 +457,7 @@ fn looks_of(a: Option<&gruntas_harness::sync::hosts::Announced>, online: bool, w
             _ => "takes no work: gruntas server accept on, there".to_string(),
         });
     }
-    if r.capacity.as_ref().is_some_and(|c| c.free_memory == 0) {
+    if online && r.capacity.as_ref().is_some_and(|c| c.free_memory == 0) {
         looks.push("has no free memory".to_string());
     }
     if online && r.version != this_version && this_version != "dev" {
@@ -474,7 +495,7 @@ fn detail_of(a: Option<&gruntas_harness::sync::hosts::Announced>, now: jiff::Tim
             Some(fix) => format!("{}: {fix}", i.name),
             None => format!("{} ({})", i.name, i.state),
         };
-        detail.push((if j == 0 { "Signed out".into() } else { String::new() }, super::sync::printable(&said)));
+        detail.push((if j == 0 { "Not ready".into() } else { String::new() }, super::sync::printable(&said)));
     }
     if let Some(u) = &r.auto_upgrade {
         detail.push(("Upgrades".into(), super::sync::printable(&gruntas_harness::sync::upgrades::line(u, now, tz))));
@@ -944,7 +965,7 @@ pub(super) fn take(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         Some(_) if from_log => return Err(fail("host_awake", format!("session {session} has a host that is up, so it can hand its uncommitted work over: gruntas sessions take {session} without --from-log"))),
         Some(_) => {}
         None if from_log => return continue_from_log(ctx, &session, &cwd, &api, read_log(&api)?),
-        None => return Err(fail("no_host", format!("session {session} has no host right now, so there is no live work to move; gruntas server start on the machine that has it, then take it again: or gruntas sessions take {session} --from-log to continue it here from its synced log and pushed commits, leaving its uncommitted work where it was"))),
+        None => return Err(fail("no_host", format!("session {session} has no host right now, so there is no live work to move; gruntas server start on the machine that has it, then take it again. Or run gruntas sessions take {session} --from-log to continue it here from its synced log and pushed commits, leaving its uncommitted work where it was"))),
     }
     let events = read_log(&api)?;
     let home = ready_here(ctx, &session, &events, &cwd)?;
@@ -1426,7 +1447,7 @@ mod tests {
         assert_eq!(said("Seen").as_deref(), Some("now"));
         assert_eq!(said("Version").as_deref(), Some("0.31.0"));
         assert_eq!(said("Ready").as_deref(), Some("anthropic (claude-sonnet-4-5, more), codex"));
-        assert_eq!(said("Signed out").as_deref(), Some("openai: set OPENAI_API_KEY"));
+        assert_eq!(said("Not ready").as_deref(), Some("openai: set OPENAI_API_KEY"));
         assert_eq!(said("Directories").as_deref(), Some("~/code/gruntas, ~, /srv/x, + 1 more"));
         a.online = false;
         assert_eq!(super::looks_of(Some(&a), false, None, now, "dev")[0], "is offline, last seen 12m ago");

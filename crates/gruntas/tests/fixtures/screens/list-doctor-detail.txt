@@ -10,8 +10,8 @@ primevise-arch · gruntas 2026.12.26
 ✗ ~/code/app is not trusted, or something in it that can run code
   changed
     gruntas trust
-! The server is on 2026.12.23, this is 2026.12.26
-    gruntas doctor --fix
+! The server is installed, but: it runs gruntas 2026.12.23, and this is
+  2026.12.26
 ! 5 Claude accounts can read ~/.gruntas: their settings have no sandbox
   block
 ✓ Check 0 passed
