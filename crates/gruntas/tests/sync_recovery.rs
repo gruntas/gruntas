@@ -206,6 +206,27 @@ fn d6_recover_on_a_new_machine_keeps_or_removes_each_device_and_opens_the_old_se
     let _ = std::fs::remove_dir_all(&r);
 }
 
+/// R-ONB2-7, Onboarding A's D4: the name a recovering machine joins under is
+/// suffixed against the devices left after the review: one replacing the
+/// lost `laptop` it removed is `laptop`, and one that keeps it is
+/// `laptop-2`.
+#[test]
+fn r_onb2_7_recovery_suffixes_against_the_devices_left_after_the_review() {
+    for (answer, want) in [("n", "laptop"), ("y", "laptop-2")] {
+        let (_r, api) = registry();
+        let r = root(&format!("recover-name-{answer}"));
+        let words = init(&r.join("laptop"), &api, LAPTOP, &r.join("kit"));
+        // The new machine is called `laptop` too (its home's name).
+        let new = r.join("new").join("laptop");
+        std::fs::create_dir_all(&new).unwrap();
+        let v = ok(&gruntas(&new, &api, DESKTOP, &["sync", "recover", "--json"], answer, &format!("{words}\n")));
+        assert_eq!(v["data"]["name"], want, "{v}");
+        let names: Vec<_> = keys(&new).device_list().unwrap().unwrap().devices().iter().map(|d| d.name.clone()).collect();
+        assert!(names.contains(&want.to_string()), "{names:?}");
+        let _ = std::fs::remove_dir_all(&r);
+    }
+}
+
 /// D7: `devices remove` takes a device off the list and rotates the key
 /// away from it, so a session sealed afterwards does not open with what
 /// the removed device holds — and the registry refuses it besides.

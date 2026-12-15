@@ -30,7 +30,8 @@ pub(super) fn name(ctx: &Ctx) -> String {
 }
 
 /// Host names that say nothing of whose machine it is (Onboarding A's D4,
-/// a closed list): each a prefix, matched case aside once `.local` and
+/// a closed list; core's `machine_names::GENERIC_HOST_*`, which the lean
+/// build doesn't link): each a prefix, matched case aside once `.local` and
 /// `.localdomain` are off. `localhost`, `ubuntu`, `debian` and
 /// `raspberrypi` are whole names.
 const GENERIC_PREFIXES: [&str; 5] = ["desktop-", "macbook-pro", "macbook-air", "imac", "mac-mini"];
@@ -134,6 +135,18 @@ mod tests {
         }
         assert_eq!(proposed("raspberrypi", "pi", None), "pi-linux");
         assert_eq!(proposed("Build-Box", "ada", None), "build-box", "not generic: only lowercased");
+    }
+
+    /// The lean build's copy of D4's generic list is core's, which hides a
+    /// generic Tailscale default (`machine_names::generic_host`).
+    #[cfg(feature = "harness")]
+    #[test]
+    fn the_generic_host_lists_are_cores() {
+        use gruntas_client::machine_names as names;
+        assert_eq!((GENERIC_PREFIXES, GENERIC_NAMES), (names::GENERIC_HOST_PREFIXES, names::GENERIC_HOST_NAMES));
+        for host in ["DESKTOP-RC87616.localdomain", "studio.local", "localhost", "Build-Box"] {
+            assert_eq!(generic(&bare(host)), names::generic_host(host), "{host}");
+        }
     }
 
     /// A name the registry hands back is printed here; an escape sequence in

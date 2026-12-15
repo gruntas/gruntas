@@ -92,9 +92,9 @@ pub(crate) fn read_ledger(ctx: &Ctx, k: &Keys, api: Client) -> Result<(Client, S
     let mut machines = Vec::new();
     let mut unopened = Vec::new();
     let cache = super::chain::home(ctx).ok().map(|h| h.join(status_store::CACHE_FILE));
-    let reading = status_store::read(&status_store::Reader { api: &api, keys: &k.user, chain: &k.chain, cache: cache.as_deref() })?;
+    let mut reading = status_store::read(&status_store::Reader { api: &api, keys: &k.user, chain: &k.chain, cache: cache.as_deref() })?;
     let named = super::synced::named(ctx, k, &api);
-    for r in reading.machines {
+    for r in std::mem::take(&mut reading.machines) {
         let (name, handle) = named.view(&r.device).map_or_else(|| (name_of(k, &r.device), None), |v| (printable(&v.name), v.handle.clone()));
         let health = match &r.live {
             Some(l) => if l.fresh { Health::Serving } else { Health::Unknown },
@@ -109,21 +109,24 @@ pub(crate) fn read_ledger(ctx: &Ctx, k: &Keys, api: Client) -> Result<(Client, S
         }
     }
     machines.sort_by(|a, b| a.name.cmp(&b.name).then(a.device.cmp(&b.device)));
-    let silent = silent(k, &named, &machines, &unopened, &reading.notes);
+    let silent = silent(k, &named, &machines, &unopened, &reading);
     Ok((api, (machines, unopened, reading.notes, silent), reading.ledger))
 }
 
 /// D15's line for each other machine on the list (browsers, phones and the
 /// recovery kit are no machines) that isn't seen: no live board or head of
-/// its in the store. None when the read did not speak for every machine
-/// (`notes` says why), so an unreachable registry never reads as every
-/// machine stopped.
-fn silent(k: &Keys, named: &gruntas_harness::sync::machine_names::Named, machines: &[Machine], unopened: &[Unopened], notes: &[String]) -> Vec<String> {
+/// its in the store, no live presence, and not announced asleep (`gruntas
+/// machines` says that one). None when the read did not speak for every
+/// machine (its notes say why), so an unreachable registry never reads as
+/// every machine stopped.
+fn silent(k: &Keys, named: &gruntas_harness::sync::machine_names::Named, machines: &[Machine], unopened: &[Unopened], reading: &status_store::Reading) -> Vec<String> {
     use gruntas_client::device_chain::Kind;
-    if !notes.is_empty() {
+    if !reading.notes.is_empty() {
         return Vec::new();
     }
-    let seen = |id: &str| machines.iter().any(|m| m.device.eq_ignore_ascii_case(id) && m.health == Health::Serving) || unopened.iter().any(|(d, ..)| d.eq_ignore_ascii_case(id));
+    let seen = |id: &str| {
+        machines.iter().any(|m| m.device.eq_ignore_ascii_case(id) && m.health == Health::Serving) || unopened.iter().any(|(d, ..)| d.eq_ignore_ascii_case(id)) || reading.present.iter().any(|d| d.eq_ignore_ascii_case(id))
+    };
     k.chain
         .devices()
         .iter()

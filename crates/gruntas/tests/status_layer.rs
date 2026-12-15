@@ -824,6 +824,28 @@ server needs updating to show here live
     assert_eq!((on_laptop["live"].as_bool(), on_laptop["needsUpdate"].as_bool()), (Some(false), Some(true)), "read through its board");
 }
 
+/// R-ONB2-5 (D15): the board says `not running · on X, run: gruntas` only
+/// of a machine that isn't seen. One whose presence says it is asleep has
+/// no board and no line (`gruntas machines` says it is asleep); one with
+/// nothing at all gets the line.
+#[test]
+fn r_onb2_5_the_board_calls_no_asleep_machine_silent() {
+    let mut p = Person::new("asleep");
+    let (desk, mac, _box) = (p.machine("desk"), p.machine("mac"), p.machine("box"));
+    let device = gruntas_client::e2e::DeviceId::parse(&p.device(mac)).unwrap();
+    let a = gruntas_client::presence::Announcement { device: device.to_string(), name: "mac".into(), asleep: true, ..Default::default() };
+    let keys = gruntas_client::user_key::UserKeys::new(p.people.user().clone(), []).unwrap();
+    let sealed = gruntas_client::presence::seal(&a, &keys, p.people.chain().generation(), &device).unwrap();
+    p.client(mac).put_presence(&sealed, 120).unwrap();
+
+    let (code, out, err) = run(&p, desk, &["status", "--json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let attention: Vec<&str> = v["data"]["attention"].as_array().unwrap().iter().filter_map(|l| l.as_str()).collect();
+    assert!(!attention.iter().any(|l| l.contains("not running · on mac")), "asleep, and it said so: {attention:?}");
+    assert!(attention.contains(&"box  not running · on box, run: gruntas"), "nothing of box's is seen: {attention:?}");
+}
+
 /// CS03 (central state D3, D8, D22): two `host serve` daemons on one
 /// stand-in each publish their sessions as store records with a head, and
 /// `gruntas status` on either shows both machines' sessions read from the

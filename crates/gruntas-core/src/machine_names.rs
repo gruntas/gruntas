@@ -10,7 +10,10 @@
 //! derived from that (`handle`, D4), never edited on its own; an **alias**
 //! is another handle (`check_alias`). With no display name a machine shows
 //! its **Tailscale default**, the first label of its MagicDNS name
-//! (`tailscale_default`, D7), else its chain name.
+//! (`tailscale_default`, D7), else its chain name. A Tailscale default that
+//! is a generic host name (`generic_host`, Onboarding A's D4) is never
+//! shown: the raw host name it comes from is what the clean name the
+//! machine joined with replaced.
 //!
 //! **The record** (`Names`) is a person record of kind `machine_names`
 //! (`assistant::RecordKind::MachineNames`), riding the person records'
@@ -318,6 +321,24 @@ pub fn tailscale_default(dns_name: &str) -> Option<String> {
     (!first.is_empty() && text_rule("A Tailscale name", first).is_ok()).then(|| first.to_owned())
 }
 
+/// Host names that say nothing of whose machine it is (Onboarding A's D4,
+/// a closed list), each a prefix once lowercased and `.local` or
+/// `.localdomain` is off; and whole names. `cli::machine` keeps the same
+/// lists for the lean build, which has no core (its tests hold them equal).
+pub const GENERIC_HOST_PREFIXES: [&str; 5] = ["desktop-", "macbook-pro", "macbook-air", "imac", "mac-mini"];
+pub const GENERIC_HOST_NAMES: [&str; 4] = ["localhost", "ubuntu", "debian", "raspberrypi"];
+
+/// Whether `host` (a host name, or a MagicDNS label made from one) is on
+/// D4's closed generic list.
+pub fn generic_host(host: &str) -> bool {
+    let lower = host.trim().to_lowercase();
+    let bare = match lower.rsplit_once('.') {
+        Some((head, "local" | "localdomain")) => head,
+        _ => &lower,
+    };
+    bare.is_empty() || GENERIC_HOST_NAMES.contains(&bare) || GENERIC_HOST_PREFIXES.iter().any(|p| bare.starts_with(p))
+}
+
 /// Two names are one name, case aside (D6, D8): equal once each is
 /// lowercased, so `ŽALIAS-PC` and `žalias-pc` meet too. A rule of this
 /// record only, never of the device list's validity (which folds ASCII
@@ -350,7 +371,8 @@ impl Matched {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct View {
     pub device: String,
-    /// The display name, else the Tailscale default, else the chain name.
+    /// The display name, else the Tailscale default unless it is a generic
+    /// host name (D4), else the chain name.
     pub name: String,
     /// Whether `name` is one the person chose.
     pub chosen: bool,
@@ -391,7 +413,10 @@ impl Names {
     pub fn view(&self, m: &Machine, now: Timestamp) -> View {
         let entry = self.machines.get(&m.device);
         let chosen = entry.and_then(|e| e.name.clone());
-        let name = chosen.clone().or_else(|| m.tailscale.clone()).unwrap_or_else(|| m.chain_name.clone());
+        // A generic Tailscale default is the raw host name (D4): the name
+        // the machine joined with shows instead.
+        let tailscale = m.tailscale.clone().filter(|t| !generic_host(t));
+        let name = chosen.clone().or(tailscale).unwrap_or_else(|| m.chain_name.clone());
         View {
             device: m.device.clone(),
             handle: usable_handle(&name).ok(),
@@ -478,7 +503,10 @@ impl Names {
         let new: Vec<&str> = after.answers_to().into_iter().map(|(_, n)| n).filter(|n| !had.iter().any(|h| same(h, n))).collect();
         for n in &new {
             for o in &others {
-                if let Some((how, _)) = o.answers_to().into_iter().filter(|(_, x)| !o.retired.iter().any(|r| r == x)).find(|(_, x)| same(x, n)) {
+                // Only a former handle is free to take: the same name as a
+                // live alias, handle or Tailscale name still answers.
+                let former = |how: Matched, x: &str| how == Matched::Alias && o.retired.iter().any(|r| same(r, x)) && !o.aliases.iter().any(|a| same(a, x));
+                if let Some((how, _)) = o.answers_to().into_iter().filter(|(how, x)| !former(*how, x)).find(|(_, x)| same(x, n)) {
                     return Err(NameRefusal::Taken { handle: (*n).to_owned(), machine: o.name.clone(), how });
                 }
             }

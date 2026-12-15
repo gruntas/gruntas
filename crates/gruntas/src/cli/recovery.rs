@@ -29,6 +29,7 @@ use super::reseal::{self, Old};
 use super::Ctx;
 use gruntas_api::{fail, Client, Error, LoginAction};
 use gruntas_client::device_chain::{Batch, Change, Chain, Device, Kind, SignedEntry, Subject};
+use gruntas_client::e2e::DeviceId;
 use gruntas_client::keystore::Slot;
 use gruntas_client::recovery::{RecoveryDevice, RecoveryKit};
 use gruntas_client::user_key::UserKeys;
@@ -519,17 +520,22 @@ fn read_kit(ctx: &mut Ctx, prompt: &str) -> Result<Option<RecoveryKit>, Error> {
 }
 
 /// This machine as it would join the list: refused before the review when
-/// its key is on the list already; a name that reads like a listed
-/// device's (`confusable_names`) is suffixed, `-2`, `-3`… (Onboarding A's
-/// D4, `enrol::final_name`).
+/// its key is on the list already.
 fn joining(ctx: &Ctx, chain: &Chain, me: &Me) -> Result<Subject, Error> {
     if chain.devices().iter().any(|d| d.id() == me.device.id()) {
         return Err(fail("already_on_list", "this machine's device key is already on your list — run `gruntas machines` here instead"));
     }
-    let mut subject = this_subject(ctx, &me.device, &me.signing);
-    let listed: Vec<_> = chain.devices().iter().map(|d| (d.id(), d.name.clone())).collect();
-    subject.name = gruntas_client::enrol::final_name(&subject.name, me.device.id(), &listed).ok_or_else(|| fail("device_name_taken", format!("'{}' reads like a hundred names on your list already — give this machine another name with --name", subject.name)))?;
-    Ok(subject)
+    Ok(this_subject(ctx, &me.device, &me.signing))
+}
+
+/// The name `subject` joins under once the review's `changes` are made: its
+/// own, or suffixed `-2`, `-3`… when it reads like a device still listed
+/// after them (`confusable_names`; Onboarding A's D4, `enrol::final_name`).
+/// A machine that replaces a lost one it removed takes its name.
+fn final_name(chain: &Chain, changes: &[Change<'_>], subject: &Subject) -> Result<String, Error> {
+    let removed = |id: DeviceId| changes.iter().any(|c| matches!(c, Change::Remove(s) if s.id() == id));
+    let left: Vec<_> = chain.devices().iter().filter(|d| !removed(d.id())).map(|d| (d.id(), d.name.clone())).collect();
+    gruntas_client::enrol::final_name(&subject.name, subject.id(), &left).ok_or_else(|| fail("device_name_taken", format!("'{}' reads like a hundred names on your list already — give this machine another name with --name", subject.name)))
 }
 
 /// Every device by name, kept or removed by the person, with nothing
@@ -565,13 +571,14 @@ pub(super) fn recover(ctx: &mut Ctx) -> Result<(), Error> {
         return Err(fail("kit_not_on_list", "these words are not the recovery kit on your device list — check each word against where you wrote it down. A kit replaced since, or a list started over, no longer takes them. Nothing was changed"));
     }
     let me = Me::load(ctx)?;
-    let subject = joining(ctx, &chain, &me)?;
+    let mut subject = joining(ctx, &chain, &me)?;
     let kit_client = chain::signed_as(&client, &rdev.key, &rdev.signing);
     let kit_wraps = kit_client.user_key()?;
     let held = chain::open_for_kit(&kit_wraps, &chain, &rdev)?;
     let listed = chain::listed_devices(ctx, &client);
     let (mut changes, kept) = review(ctx, &chain, &entries, &chain::revoked_on_dashboard(&chain, &listed))?;
     let removed = changes.len();
+    subject.name = final_name(&chain, &changes, &subject)?;
     changes.push(Change::Add(subject.clone()));
     let (new_chain, batch) = chain.batch(&held, changes, rdev.key.id(), &rdev.signing, now()).map_err(|e| fail("sync_setup_failed", e.0))?;
     kit_client.append_device_list(&post_of(&batch))?;

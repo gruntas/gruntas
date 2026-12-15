@@ -60,11 +60,11 @@ pub struct Host {
 
 impl Host {
     /// Not seen (D15): another machine, whose server announces nothing
-    /// live — never announced, stopped, or lapsed — that holds no session
-    /// and isn't online on this tailnet; and not asleep, which says so
-    /// itself.
+    /// live — never announced, stopped, or lapsed — and that holds no
+    /// session; and not asleep, which says so itself. Online on this
+    /// tailnet is no sign of its server (D3: on means seen).
     pub fn silent(&self) -> bool {
-        !self.this_machine && !self.hosting && !self.direct() && !self.announced.as_ref().is_some_and(|a| a.online || a.announcement.asleep)
+        !self.this_machine && !self.hosting && !self.announced.as_ref().is_some_and(|a| a.online || a.announcement.asleep)
     }
 
     /// Reachable directly: on this tailnet and online there. Never this
@@ -314,6 +314,9 @@ mod tests {
 
         let got = on(node("srv", "100.64.0.2"));
         assert!(srv(&got).direct() && !srv(&got).hosting, "{got:?}");
+        // D15: reachable is not seen; a stopped server on a live peer is
+        // silent.
+        assert!(srv(&got).silent(), "{got:?}");
         let elsewhere = Tailnet { name: "srv".into(), dns_name: "srv.tail2.ts.net".into(), ips: vec!["100.64.0.2".parse().unwrap()] };
         assert!(!srv(&on(elsewhere)).direct(), "another tailnet's node at the same address");
 

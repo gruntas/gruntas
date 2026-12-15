@@ -278,6 +278,16 @@
       "device": "dddddddddddddddddddddddddddddddd",
       "chainName": "old-box",
       "tailscale": null
+    },
+    {
+      "device": "99999999999999999999999999999999",
+      "chainName": "elvinas-mbp",
+      "tailscale": "desktop-rc87616"
+    },
+    {
+      "device": "88888888888888888888888888888888",
+      "chainName": "box-f",
+      "tailscale": "deskish"
     }
   ],
   "now": "2026-12-12T12:00:00Z",
@@ -324,6 +334,15 @@
         "previous": {
           "name": "Old Box"
         }
+      },
+      "88888888888888888888888888888888": {
+        "name": "Box F",
+        "retired": [
+          {
+            "handle": "deskish",
+            "until": "2026-12-15T00:00:00Z"
+          }
+        ]
       }
     }
   },
@@ -812,6 +831,37 @@
         "refused": "unknown_machine",
         "message": "No machine of yours has device id eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee."
       }
+    },
+    {
+      "device": "99999999999999999999999999999999",
+      "change": {
+        "op": "aliasAdd",
+        "alias": "ebox"
+      },
+      "expect": {
+        "message": "elvinas-mbp (elvinas-mbp) now also answers to \"ebox\".",
+        "ring": "elvinas-mbp now also answers to ebox (alias added by you)",
+        "after": {
+          "name": "elvinas-mbp",
+          "chosen": false,
+          "handle": "elvinas-mbp",
+          "aliases": [
+            "ebox"
+          ],
+          "retired": []
+        }
+      }
+    },
+    {
+      "device": "dddddddddddddddddddddddddddddddd",
+      "change": {
+        "op": "rename",
+        "name": "Deskish"
+      },
+      "expect": {
+        "refused": "name_taken",
+        "message": "\"deskish\" is already the Tailscale name of Box F."
+      }
     }
   ],
   "resolutions": [
@@ -847,7 +897,7 @@
       "reference": "long-gone",
       "expect": {
         "refused": "unknown_machine",
-        "message": "No machine answers to \"long-gone\". Name one of: elvinas-arch, macbook-pro-local, mac-mini, old-box."
+        "message": "No machine answers to \"long-gone\". Name one of: elvinas-arch, macbook-pro-local, mac-mini, old-box, elvinas-mbp, box-f."
       }
     },
     {
@@ -917,14 +967,21 @@
       "reference": "nope",
       "expect": {
         "refused": "unknown_machine",
-        "message": "No machine answers to \"nope\". Name one of: elvinas-arch, macbook-pro-local, mac-mini, old-box."
+        "message": "No machine answers to \"nope\". Name one of: elvinas-arch, macbook-pro-local, mac-mini, old-box, elvinas-mbp, box-f."
       }
     },
     {
       "reference": "",
       "expect": {
         "refused": "unknown_machine",
-        "message": "No machine answers to \"\". Name one of: elvinas-arch, macbook-pro-local, mac-mini, old-box."
+        "message": "No machine answers to \"\". Name one of: elvinas-arch, macbook-pro-local, mac-mini, old-box, elvinas-mbp, box-f."
+      }
+    },
+    {
+      "reference": "desktop-rc87616",
+      "expect": {
+        "device": "99999999999999999999999999999999",
+        "matched": "tailscale"
       }
     }
   ]

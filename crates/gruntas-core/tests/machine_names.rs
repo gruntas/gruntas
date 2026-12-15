@@ -119,6 +119,15 @@ fn mn01_handles_refusals_and_resolution_hold_to_the_spec() {
     assert_eq!(res("primevise-arch-machine-1")["matched"], "chainName");
     assert_eq!(res("primevise-arch")["matched"], "tailscale");
     assert_eq!(res("primevise-old")["matched"], "alias", "a retired handle resolves for 7 days");
+    // Onboarding A's D4: a generic Tailscale default (the raw host name) is
+    // never shown; the clean name the machine joined with is. It still
+    // answers to it.
+    let change = |device: &str, op: &str| v["changes"].as_array().unwrap().iter().find(|c| c["device"] == device && c["change"]["op"] == op).unwrap()["expect"].clone();
+    assert_eq!(change(&"9".repeat(32), "aliasAdd")["after"]["name"], "elvinas-mbp");
+    assert_eq!(res("desktop-rc87616")["matched"], "tailscale");
+    // D5: a retired handle that is also a live Tailscale name is not free.
+    let deskish = v["changes"].as_array().unwrap().iter().find(|c| c["change"]["name"] == "Deskish").unwrap()["expect"].clone();
+    assert_eq!(deskish["message"], "\"deskish\" is already the Tailscale name of Box F.");
     assert_eq!(res("long-gone")["refused"], "unknown_machine", "and then not");
 }
 
