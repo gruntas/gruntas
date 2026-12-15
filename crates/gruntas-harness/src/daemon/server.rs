@@ -1072,13 +1072,19 @@ async fn connection(stream: UnixStream, state: Shared) {
     let _ = writer.await;
 }
 
-/// One frame from client `id`, after its hello.
-pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
+/// Client `id` marked as using the daemon when `frame` asks for more than
+/// how it is (`Client::used`).
+fn note_use(state: &Shared, id: u64, frame: &ClientFrame) {
     if !matches!(frame, ClientFrame::Status { .. } | ClientFrame::McpStatus { .. })
         && let Some(c) = state.borrow_mut().clients.get_mut(&id)
     {
         c.used = true;
     }
+}
+
+/// One frame from client `id`, after its hello.
+pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
+    note_use(state, id, &frame);
     match frame {
         ClientFrame::Execute { id: cmd_id, command, client_ref } => {
             // Stopping: a turn begun now would end after the syncs were
