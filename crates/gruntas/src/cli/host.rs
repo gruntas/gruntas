@@ -169,16 +169,12 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
     // `server.json` (`daemon::state`): answering from now, loaded when the
     // service manager started it; answering no longer once it ends by
     // itself. A crash leaves it answering, which is how a crash is told.
+    // The newest start writes it: a daemon handing over to the service
+    // ends after its successor started, and ends no record but its own.
     let state_home = gruntas_api::home::dir(ctx.io.env).ok();
     let service = mode(ctx.io.env, idle) == "service";
     if let Some(home) = &state_home {
-        daemon::state::note(home, |s| {
-            // Another daemon of this home that answers keeps its record:
-            // this one is about to find its socket taken.
-            if !s.held_by_another(std::process::id(), daemon::registry::alive) {
-                s.started(std::process::id(), &super::running_version(), service, jiff::Timestamp::now().as_millisecond());
-            }
-        });
+        daemon::state::note(home, |s| s.started(std::process::id(), &super::running_version(), service, jiff::Timestamp::now().as_millisecond()));
     }
     let served = server::run_to_end(server::Options { socket, idle, gruntas_version: super::running_version(), websocket, turns: Some(turns_tx), bridged: Some(bridged), introductions: Some(introductions), usage: Some(usage), accounts: Some(accounts), cross: Some(cross), mode: Some(mode(ctx.io.env, idle).into()), announced: Some(announced), upgrade, ..Default::default() }, factory).map_err(|e| fail("host_failed", e));
     // However the daemon ended — idle, `gruntas host stop`, a signal — each
@@ -200,6 +196,15 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
                 s.ended();
             }
         });
+        // Never served (its socket another daemon's): the record is that
+        // daemon's again.
+        if served.is_err()
+            && let Ok(Some(d)) = daemon::status(ctx.io.env, super::VERSION)
+            && d.pid != std::process::id()
+        {
+            let since = jiff::Timestamp::now().as_millisecond() - d.uptime_ms as i64;
+            daemon::state::note(home, |s| s.started(d.pid, &d.gruntas_version, d.mode.as_deref() == Some("service"), since));
+        }
     }
     let ended = served?;
     // Auto-upgrade's restart step, once nothing is left of the daemon, its

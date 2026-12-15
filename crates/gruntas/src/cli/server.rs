@@ -10,8 +10,8 @@
 //!
 //! The daemon's own record of itself, `server.json` (`daemon::state`), is
 //! one of the inputs: why its announcements fail, whether the service
-//! manager has it loaded, and the person's own off, which `stop`, `start`,
-//! `install` and `uninstall` write.
+//! manager has it loaded, and the person's own off, which `decline` writes
+//! beside config.json's `server.declined`.
 //!
 //! The record is a pure function of what was read (`Inputs`), so each state
 //! and each blocker is tested from its inputs; reading is `Inputs::here`,
@@ -167,6 +167,10 @@ impl Inputs {
         }
         // This daemon's own refusal; a record another daemon left says nothing of it.
         let state = self.state.as_ref().filter(|s| s.answering && s.pid == Some(d.pid));
+        // Sync off is the person's choice, not a fault.
+        if state.is_some_and(ServerState::sync_off) {
+            return None;
+        }
         if let Some(Unseen::Refused(e)) = state.and_then(|s| s.unseen(self.now_ms)) {
             return Some((e.message.clone(), Some(e)));
         }
@@ -327,7 +331,11 @@ impl Inputs {
     pub fn lines(&self) -> Vec<String> {
         let blockers = self.blockers();
         let name = &self.name;
-        let starts = if self.platform == service::Platform::Launchd || self.login { "starts at login" } else { "starts at boot" };
+        let starts = match self.starts_at() {
+            Some("boot") => "starts at boot",
+            Some(_) => "starts at login",
+            None => "is installed",
+        };
         let mut out = Vec::new();
         match self.state(&blockers) {
             "serving" => out.push(format!("✓ Server on — '{name}' {starts}, reachable, taking work from your other machines")),
@@ -516,7 +524,6 @@ pub(super) fn install(ctx: &mut Ctx) -> Result<(), Error> {
     let login = ctx.f.login;
     let (_, handed) = super::host::apply_service(ctx, true, login, true)?;
     decline(false)?;
-    note_off(ctx, None);
     super::cluster::note_workspace(ctx);
     if ctx.format == Format::Human {
         match handed {
@@ -540,10 +547,7 @@ pub(super) fn install(ctx: &mut Ctx) -> Result<(), Error> {
 pub(super) fn uninstall(ctx: &mut Ctx) -> Result<(), Error> {
     let (file, _) = super::host::apply_service(ctx, false, false, true)?;
     decline(true)?;
-    note(ctx, |s| {
-        s.off = Some(Off::Declined);
-        s.loaded = Some(false);
-    });
+    note(ctx, |s| s.loaded = Some(false));
     let summary = format!("the server is stopped and {} removed; it runs again while gruntas runs here, and `gruntas server install` sets it to start on its own", file.display());
     if ctx.format != Format::Human {
         return super::sessions::emit_data(ctx, json!({ "installed": false, "service": file, "declined": true }), summary);
@@ -558,7 +562,17 @@ pub(super) fn uninstall(ctx: &mut Ctx) -> Result<(), Error> {
 /// leaves it as it was, or absent. First run's "no" records it too.
 pub(super) fn decline(declined: bool) -> Result<(), Error> {
     let path = super::providers::config_path()?;
-    crate::config::edit_if(&path, |raw| declined_set(raw, declined)).map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))
+    crate::config::edit_if(&path, |raw| declined_set(raw, declined)).map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))?;
+    // And in the server's own record (`daemon::state`), which its readers
+    // read; a stop is not undone by a decline's clearing.
+    if let Ok(home) = gruntas_api::home::dir(&gruntas_api::home::process_env) {
+        server_state::note(&home, |s| match (declined, s.off) {
+            (true, _) => s.off = Some(Off::Declined),
+            (false, Some(Off::Declined)) => s.off = None,
+            _ => {}
+        });
+    }
+    Ok(())
 }
 
 /// Whether the person declined the server: `doctor` then does not ask for
@@ -595,12 +609,6 @@ fn note(ctx: &Ctx, f: impl FnOnce(&mut ServerState)) {
     if let Ok(home) = gruntas_api::home::dir(ctx.io.env) {
         server_state::note(&home, f);
     }
-}
-
-/// The person's own off set, or cleared (D3): what restart-on-use never
-/// overrides.
-fn note_off(ctx: &Ctx, off: Option<Off>) {
-    note(ctx, |s| s.off = off);
 }
 
 fn engine(e: gruntas_harness::engine::EngineError) -> Error {
@@ -645,12 +653,6 @@ pub(super) fn start(ctx: &mut Ctx) -> Result<(), Error> {
             format!("{how} (pid {}) with no idle exit: it runs until `gruntas server stop` or a restart", d.pid)
         }
     };
-    // Started by the person: their earlier stop no longer holds.
-    note(ctx, |s| {
-        if s.off == Some(Off::Stopped) {
-            s.off = None;
-        }
-    });
     if ctx.format == Format::Human {
         let _ = writeln!(ctx.io.stdout, "{said}");
     }
@@ -696,16 +698,6 @@ pub(super) fn stop(ctx: &mut Ctx) -> Result<(), Error> {
         // A turn or a client that came since: the daemon refused it, and its
         // own message suggests `--force`, which `--if-idle` is not.
         Err(e) if ctx.f.if_idle && refused(&e) => Err(in_use_now(ctx, e, NOT_STOPPED)?),
-        // Stopped by the person: nothing starts it again but them (D3). A
-        // decline already says more.
-        Ok(()) => {
-            note(ctx, |s| {
-                if s.off.is_none() {
-                    s.off = Some(Off::Stopped);
-                }
-            });
-            Ok(())
-        }
         r => r,
     }
 }
@@ -1062,18 +1054,22 @@ mod tests {
         assert!(never.lines().contains(&"  ✗ Not visible to your other machines yet: it has not announced itself since it started — gruntas doctor --fix".to_string()), "{:?}", never.lines());
         let lapsed = Inputs { daemon: Some(daemon("2026.12.2", Some(FRESH_MS + 5_000))), ..serving() };
         assert_eq!(lapsed.blockers()[0].message, "Not visible to your other machines yet: its last announcement lapsed");
-        // Refused: at once, within the grace, with the refusal.
+        // Refused: with the refusal.
         let mut state = ServerState::default();
-        state.started(42, "2026.12.2", true, serving().now_ms - 5_000);
+        state.started(42, "2026.12.2", true, serving().now_ms - 40_000);
         state.refused("unauthorized", "the registry refused this machine's key", serving().now_ms - 1_000);
-        let refused = Inputs { daemon: Some(HostStatus { uptime_ms: 5_000, ..daemon("2026.12.2", None) }), state: Some(state.clone()), ..serving() };
+        let refused = Inputs { daemon: Some(HostStatus { uptime_ms: 40_000, ..daemon("2026.12.2", None) }), state: Some(state.clone()), ..serving() };
         let r = refused.record("");
         assert_eq!(r["blockers"][0]["message"], "Not visible to your other machines yet: the registry refused this machine's key");
         assert_eq!(r["blockers"][0]["lastError"], json!({ "code": "unauthorized", "message": "the registry refused this machine's key", "atMs": serving().now_ms - 1_000 }));
         assert_eq!(r["blockers"][0]["fix"], "gruntas doctor --fix");
         // Another daemon's record says nothing of this one's.
-        let other = Inputs { daemon: Some(HostStatus { pid: 7, uptime_ms: 5_000, ..daemon("2026.12.2", None) }), state: Some(state), ..serving() };
+        let other = Inputs { daemon: Some(HostStatus { pid: 7, uptime_ms: 5_000, ..daemon("2026.12.2", None) }), state: Some(state.clone()), ..serving() };
         assert_eq!(codes(&other), Vec::<&str>::new());
+        // Automatic sync off is the person's choice: no blocker.
+        state.refused(server_state::SYNC_OFF, "automatic sync is off here", serving().now_ms);
+        let off = Inputs { daemon: Some(daemon("2026.12.2", None)), state: Some(state), ..serving() };
+        assert_eq!(codes(&off), Vec::<&str>::new());
         // Seen, or held back by what says so already: no such blocker.
         assert_eq!(codes(&serving()), Vec::<&str>::new());
         let out = Inputs { signed_in: false, daemon: Some(daemon("2026.12.2", None)), ..serving() };

@@ -10,9 +10,11 @@
 //!   `announced`, `lastAnnounceMs` and `lastError` at each announcement or
 //!   refusal (`announce`'s ticks).
 //! - the CLI: `off`, the person's own "stopped" or "declined", which no
-//!   restart-on-use overrides (D3); `loaded` as the service manager answers
-//!   it; and `restarts`, when restart-on-use last started it, for D3's
-//!   backoff.
+//!   restart-on-use overrides (D3): "declined" as `server.declined` in
+//!   config.json is written (`server::decline`), "stopped" from A02 on;
+//!   `loaded` as the service manager answers it (A02; until then only a
+//!   service-started daemon's `true` and `uninstall`'s `false`); and
+//!   `restarts`, when restart-on-use last started it, for D3's backoff.
 //!
 //! A daemon that dies unasked never writes `answering` false: a reader that
 //! finds `answering` with no such process alive (`crashed`) has found a
@@ -38,6 +40,10 @@ pub const GRACE_MS: i64 = 30_000;
 
 /// How long an announcement counts once put: the registry's TTL for it.
 pub const FRESH_MS: i64 = crate::sync::announce::TTL as i64 * 1000;
+
+/// `lastError`'s code while the person has automatic sync off here: their
+/// choice, never "not visible".
+pub const SYNC_OFF: &str = "sync_off";
 
 /// `server.json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,34 +163,31 @@ impl ServerState {
         self.announced = false;
     }
 
-    /// Another daemon than `me` says it answers, and `alive` says it is
-    /// there: its record is its own.
-    pub fn held_by_another(&self, me: u32, alive: impl Fn(u32) -> bool) -> bool {
-        self.answering && self.pid.is_some_and(|p| p != me && alive(p))
-    }
-
     /// The daemon said it answers, and `alive` says no such process is:
     /// it died unasked.
     pub fn crashed(&self, alive: impl Fn(u32) -> bool) -> bool {
         self.answering && !self.pid.is_some_and(alive)
     }
 
+    /// Automatic sync is off here, by the person's choice.
+    pub fn sync_off(&self) -> bool {
+        self.last_error.as_ref().is_some_and(|e| e.code == SYNC_OFF)
+    }
+
     /// Why other machines do not see this one at `now_ms`: none while its
-    /// announcement is fresh, while no daemon says it answers, and within
-    /// `GRACE_MS` of its start with no refusal.
+    /// announcement is fresh, while no daemon says it answers, while sync
+    /// is off by the person's choice, and within `GRACE_MS` of its start (a
+    /// first refusal may be a moment's).
     pub fn unseen(&self, now_ms: i64) -> Option<Unseen> {
-        if !self.answering {
+        if !self.answering || self.sync_off() {
             return None;
         }
         let fresh = self.announced && self.last_announce_ms.is_some_and(|at| now_ms - at < FRESH_MS);
-        if fresh {
+        if fresh || self.started_ms.is_some_and(|at| now_ms - at < GRACE_MS) {
             return None;
         }
         if let Some(e) = &self.last_error {
             return Some(Unseen::Refused(e.clone()));
-        }
-        if self.started_ms.is_some_and(|at| now_ms - at < GRACE_MS) {
-            return None;
         }
         Some(match self.last_announce_ms {
             Some(at) if self.started_ms.is_none_or(|s| at >= s) => Unseen::Lapsed,
@@ -298,11 +301,6 @@ mod tests {
         assert!(!s.crashed(|pid| pid == 7));
         s.ended();
         assert!(!s.crashed(|_| false));
-        // A second daemon, about to find the socket taken, leaves the
-        // first's record alone.
-        s.started(7, "v", true, 0);
-        assert!(s.held_by_another(8, |_| true));
-        assert!(!s.held_by_another(7, |_| true) && !s.held_by_another(8, |_| false));
     }
 
     /// D15: unseen past the grace, or at once when refused; seen while the
@@ -320,11 +318,15 @@ mod tests {
         s.refused("unauthorized", "refused", 50_000);
         let Some(Unseen::Refused(e)) = s.unseen(50_000 + FRESH_MS) else { panic!("{:?}", s.unseen(50_000 + FRESH_MS)) };
         assert_eq!(e.code, "unauthorized");
-        // Refused at once, within the grace, when nothing was ever put.
+        // A refusal within the grace may be a moment's: not yet said.
         let mut fresh = ServerState::default();
         fresh.started(2, "v", false, 0);
-        fresh.refused("not_set_up", "no keys yet", 1);
-        assert!(matches!(fresh.unseen(2), Some(Unseen::Refused(_))));
+        fresh.refused("unauthorized", "refused", 1);
+        assert_eq!(fresh.unseen(2), None);
+        assert!(matches!(fresh.unseen(GRACE_MS), Some(Unseen::Refused(_))));
+        // Sync off is the person's choice.
+        fresh.refused(SYNC_OFF, "automatic sync is off here", 3);
+        assert_eq!(fresh.unseen(GRACE_MS * 10), None);
         // A restart starts its announcement over: an older put is not "lapsed".
         let mut again = ServerState::default();
         again.announced_at(0);

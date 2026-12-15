@@ -500,7 +500,9 @@ mod tests {
         // Its daemon gone: the board says it is not running instead.
         assert_eq!(not_visible_line(Some(&s), GRACE_MS, |_| false), None);
         s.refused("unauthorized", "the registry refused this machine's key", 1);
-        assert!(not_visible_line(Some(&s), 2, |_| true).unwrap().contains(": the registry refused this machine's key — "));
+        assert!(not_visible_line(Some(&s), GRACE_MS, |_| true).unwrap().contains(": the registry refused this machine's key — "));
+        s.refused(gruntas_harness::daemon::state::SYNC_OFF, "automatic sync is off here", 2);
+        assert_eq!(not_visible_line(Some(&s), GRACE_MS, |_| true), None, "sync off is the person's choice");
         s.announced_at(3);
         assert_eq!(not_visible_line(Some(&s), 4, |_| true), None);
         assert_eq!(not_visible_line(None, 4, |_| true), None);

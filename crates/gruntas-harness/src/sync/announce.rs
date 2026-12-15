@@ -698,8 +698,11 @@ struct Ticks {
     /// `Options::announced`.
     announced: Option<Arc<std::sync::atomic::AtomicI64>>,
     /// Where `server.json` is kept (`daemon::state`), for a publisher that
-    /// keeps `announced`: each put, take-down and refusal recorded there.
+    /// keeps `announced`: each put, take-down and refusal recorded there
+    /// (`note_state`).
     state: Option<std::path::PathBuf>,
+    /// What was last recorded there, and when.
+    recorded: Option<(String, Instant)>,
     /// The announcement is up: the feed's thread polls while it is.
     live: Arc<std::sync::atomic::AtomicBool>,
     /// Since when the machine says it is about to sleep (FL10), by the wall
@@ -734,7 +737,7 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     super::feed::spawn(c.clone(), stopping.clone(), live.clone(), commands.clone());
     let found = features(&stopping);
     let lan = lan(&stopping, o.wire());
-    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), shareable: Vec::new(), pools: None, spend: Vec::new(), copies: TeamCopies::default(), release: super::release::Releaser::default(), paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), state: o.announced.as_ref().and(c.gruntas_home.clone()), live, asleep: None, features: found, lan };
+    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), shareable: Vec::new(), pools: None, spend: Vec::new(), copies: TeamCopies::default(), release: super::release::Releaser::default(), paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), state: o.announced.as_ref().and(c.gruntas_home.clone()), recorded: None, live, asleep: None, features: found, lan };
     let mut last: Option<Announcer> = None;
     // The status board (R-STA-5) is checked every `boards::POLL` between
     // refreshes, and owed with each.
@@ -870,6 +873,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         // Set up, and off: taken down, and nothing sent until on again.
         Err(_) => {
             take_down(t, last);
+            note_state(t, crate::daemon::state::SYNC_OFF, |s| s.refused(crate::daemon::state::SYNC_OFF, "automatic sync is off here", jiff::Timestamp::now().as_millisecond()));
             return Next::After(o.every);
         }
     };
@@ -988,9 +992,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
             if let Some(at) = &t.announced {
                 at.store(jiff::Timestamp::now().as_millisecond(), std::sync::atomic::Ordering::Relaxed);
             }
-            if let Some(home) = &t.state {
-                crate::daemon::state::note(home, |s| s.announced_at(jiff::Timestamp::now().as_millisecond()));
-            }
+            note_state(t, "up", |s| s.announced_at(jiff::Timestamp::now().as_millisecond()));
             t.published = true;
             t.live.store(true, std::sync::atomic::Ordering::SeqCst);
             t.refreshes += 1;
@@ -1331,11 +1333,29 @@ fn take_down(t: &mut Ticks, last: &Option<Announcer>) {
     if let Some(at) = &t.announced {
         at.store(0, std::sync::atomic::Ordering::Relaxed);
     }
-    if let Some(home) = &t.state {
-        crate::daemon::state::note(home, |s| s.taken_down());
+    // Recorded when something was up: a tick that finds sync off records
+    // that, and not this again each time.
+    if t.published {
+        note_state(t, "down", |s| s.taken_down());
     }
     if let (true, Some(a)) = (std::mem::take(&mut t.published), last) {
         let _ = a.api.delete_presence();
+    }
+}
+
+/// `server.json` changed as `what` says (`up`, `down` or a refusal's code),
+/// written only when that changes, or, while up, once every `EVERY` at most:
+/// its readers count a put fresh for `TTL`, and a quick refresh every 2 s
+/// (`RESPONSIVE_EVERY`) is no reason to write each.
+fn note_state(t: &mut Ticks, what: &str, f: impl FnOnce(&mut crate::daemon::state::ServerState)) {
+    let Some(home) = &t.state else { return };
+    let due = match &t.recorded {
+        Some((said, at)) if said == what => what == "up" && at.elapsed() >= EVERY,
+        _ => true,
+    };
+    if due {
+        crate::daemon::state::note(home, f);
+        t.recorded = Some((what.to_string(), Instant::now()));
     }
 }
 
@@ -1378,9 +1398,7 @@ fn refused(c: &Config, o: &Options, t: &mut Ticks, code: &str, message: &str) ->
         c if REVOKED.contains(&c) => Next::Over(true),
         _ => Next::After(o.every),
     };
-    if let Some(home) = &t.state {
-        crate::daemon::state::note(home, |s| s.refused(code, message, jiff::Timestamp::now().as_millisecond()));
-    }
+    note_state(t, code, |s| s.refused(code, message, jiff::Timestamp::now().as_millisecond()));
     if t.said.insert(code.to_string()) {
         let then = match next {
             Next::Over(_) => "it stops announcing until the host daemon starts again".to_string(),
