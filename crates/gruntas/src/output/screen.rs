@@ -73,6 +73,156 @@ fn says(line: &str, word: &str) -> bool {
     line.match_indices(word).any(|(at, _)| !line[..at].chars().next_back().is_some_and(char::is_alphanumeric))
 }
 
+
+/// What kind of screen a transcript is (CLI language D1): errors and
+/// one-thing screens are at most [`LINES`] lines; lists and help have no
+/// line cap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Error,
+    OneThing,
+    List,
+    Help,
+}
+
+impl Kind {
+    /// From a golden transcript's file name: `error-…`, `list-…`, `help-…`,
+    /// and anything else is one thing.
+    pub fn of_file(stem: &str) -> Kind {
+        match stem.split(['-', '.']).next() {
+            Some("error") => Kind::Error,
+            Some("list") => Kind::List,
+            Some("help") => Kind::Help,
+            _ => Kind::OneThing,
+        }
+    }
+
+    fn capped(self) -> bool {
+        matches!(self, Kind::Error | Kind::OneThing)
+    }
+}
+
+/// Characters no human screen says (D1), outside commands, flags, usage
+/// tokens and echoed input.
+pub const BANNED_CHARS: [char; 3] = ['—', '`', ';'];
+/// Words no human screen says (D1), matched as [`FORBIDDEN`] is.
+pub const BANNED: [&str; 16] = [
+    "device", "chain", "enrol", "pairing", "daemon", "hosting", "tailnet", "instance", "registry", "successfully", "please", "simply", "reads like",
+    "calls itself", "device list", "but then",
+];
+
+/// One way a screen breaks the CLI language's rules (D1, D13), beyond
+/// [`Breach`]'s width, length and words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rule {
+    /// One of D18's (width, lines, words).
+    D18(Breach),
+    /// A banned character, outside what is exempt.
+    Char { line: usize, ch: char },
+    /// A second `→`: a screen has one next action.
+    Arrow { line: usize },
+    /// A `✓` line that goes on with "but": a ✓ is true, full stop.
+    But { line: usize },
+}
+
+impl Rule {
+    pub fn rule(&self) -> &'static str {
+        match self {
+            Rule::D18(b) => b.rule(),
+            Rule::Char { .. } => "char",
+            Rule::Arrow { .. } => "arrow",
+            Rule::But { .. } => "but",
+        }
+    }
+}
+
+impl std::fmt::Display for Rule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Rule::D18(b) => b.fmt(f),
+            Rule::Char { line, ch } => write!(f, "line {line} says {ch:?}: no em dash, backtick or semicolon"),
+            Rule::Arrow { line } => write!(f, "line {line} is a second →: one next action a screen"),
+            Rule::But { line } => write!(f, "line {line} is a ✓ with a \"but\": say it with !"),
+        }
+    }
+}
+
+/// The parts of a line no rule reads (D1's exemptions): a `$ ` line that
+/// shows what was typed, a command (`gruntas …` up to ` · ` or two spaces),
+/// a flag, a `<usage>` token, a URL, and any word typed on a `$ ` line.
+fn said(line: &str, typed: &[String]) -> String {
+    if line.trim_start().starts_with("$ ") {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(at) = rest.find("gruntas ") {
+        // "gruntas" inside a word is not a command: "the gruntas plugin" is.
+        let (before, from) = rest.split_at(at);
+        out.push_str(before);
+        let end = [" · ", "  "].iter().filter_map(|sep| from.find(sep)).min().unwrap_or(from.len());
+        let command = &from[..end];
+        // A command is "gruntas" then a lower-case word or a flag.
+        let next = command["gruntas ".len()..].chars().next();
+        if next.is_some_and(|c| c.is_ascii_lowercase() || c == '-' || c == '<') {
+            out.push(' ');
+        } else {
+            out.push_str(command);
+        }
+        rest = &from[end..];
+    }
+    out.push_str(rest);
+    out.split(' ')
+        .map(|w| {
+            let bare = w.trim_matches(|c: char| matches!(c, '(' | ')' | ',' | '.' | ':' | '"' | '\''));
+            let exempt = bare.starts_with('-') && bare.len() > 1 || bare.starts_with('<') || bare.contains("://") || typed.iter().any(|t| t.eq_ignore_ascii_case(bare));
+            if exempt { "" } else { w }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Every way `screen`, a screen of `kind`, breaks the CLI language (D1,
+/// D13): D18's width and, for errors and one-thing screens, its 12 lines;
+/// the banned characters and words outside what is exempt; a second `→`;
+/// a `✓` line with "but". Lines that show what was typed (`$ gruntas …`)
+/// are not counted, and the words typed on them are echoed input.
+pub fn lint_kind(screen: &str, kind: Kind) -> Vec<Rule> {
+    let lines: Vec<&str> = screen.lines().collect();
+    let typed: Vec<String> = lines.iter().filter_map(|l| l.trim_start().strip_prefix("$ ")).flat_map(|l| l.split_whitespace().map(str::to_string)).collect();
+    let mut out = Vec::new();
+    let shown = lines.iter().filter(|l| !l.trim_start().starts_with("$ ")).count();
+    if kind.capped() && shown > LINES {
+        out.push(Rule::D18(Breach::Long { lines: shown }));
+    }
+    let mut arrows = 0;
+    for (i, line) in lines.iter().enumerate() {
+        let n = i + 1;
+        let columns = line.chars().count();
+        if columns > WIDTH && !line.trim_start().starts_with("$ ") {
+            out.push(Rule::D18(Breach::Wide { line: n, columns }));
+        }
+        let words = said(line, &typed);
+        let lower = words.to_lowercase();
+        if let Some(word) = BANNED.iter().filter(|w| says(&lower, w)).max_by_key(|w| w.len()) {
+            out.push(Rule::D18(Breach::Word { line: n, word }));
+        }
+        if let Some(ch) = words.chars().find(|c| BANNED_CHARS.contains(c)) {
+            out.push(Rule::Char { line: n, ch });
+        }
+        if line.contains('→') && !line.trim_start().starts_with("$ ") {
+            arrows += 1;
+            if arrows == 2 {
+                out.push(Rule::Arrow { line: n });
+            }
+        }
+        if line.trim_start().starts_with('✓') && lower.split(|c: char| !c.is_alphanumeric()).any(|w| w == "but") {
+            out.push(Rule::But { line: n });
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,5 +254,45 @@ mod tests {
         for fine in ["This machine is set up.", "a blockchain", "hosts it", "repairing"] {
             assert_eq!(lint(fine), [], "{fine}");
         }
+    }
+
+    /// R-CLI-13, L02: a 73-column line, a banned word and a second → each
+    /// fail; `gruntas devices` in a hint passes.
+    #[test]
+    fn r_cli_13_the_screen_lint_fails_width_words_and_a_second_arrow() {
+        let k = Kind::OneThing;
+        assert_eq!(lint_kind(&"x".repeat(72), k), []);
+        assert_eq!(lint_kind(&"x".repeat(73), k), [Rule::D18(Breach::Wide { line: 1, columns: 73 })]);
+        assert_eq!(lint_kind("Removed successfully", k), [Rule::D18(Breach::Word { line: 1, word: "successfully" })]);
+        assert_eq!(lint_kind("Your tailnet is up", k)[0].rule(), "word");
+        assert_eq!(lint_kind("→ Fix it:\n    gruntas doctor --fix\n→ Or:\n    gruntas setup", k), [Rule::Arrow { line: 3 }]);
+        assert_eq!(lint_kind("→ Your machines:\n    gruntas devices", k), [], "a command is exempt");
+        assert_eq!(lint_kind("! Older name: gruntas devices list · gruntas help --all", k), []);
+        assert_eq!(lint_kind("  --model <instance/model>   pick one", k), [], "flags and usage tokens are exempt");
+    }
+
+    #[test]
+    fn r_cli_13_banned_characters_and_the_check_but() {
+        let k = Kind::OneThing;
+        assert_eq!(lint_kind("Saved — done", k), [Rule::Char { line: 1, ch: '—' }]);
+        assert_eq!(lint_kind("run `x`", k), [Rule::Char { line: 1, ch: '`' }]);
+        assert_eq!(lint_kind("one; two", k), [Rule::Char { line: 1, ch: ';' }]);
+        assert_eq!(lint_kind("✓ Server running, but slow", k), [Rule::But { line: 1 }]);
+        assert_eq!(lint_kind("! Server running, but slow", k), []);
+        assert_eq!(lint_kind("✓ Contributed by butler", k), [], "a word holding \"but\" is fine");
+    }
+
+    #[test]
+    fn r_cli_13_echoed_input_is_exempt_and_the_cap_is_per_kind() {
+        let screen = "$ gruntas pairing\n✗ No command called pairing\n\n→ To add a machine:\n    gruntas machines add\n";
+        assert_eq!(lint_kind(screen, Kind::Error), []);
+        assert_eq!(lint_kind("✗ No command called pairing", Kind::Error)[0].rule(), "word", "not typed, so not exempt");
+        let long = "a\n".repeat(13);
+        assert_eq!(lint_kind(&long, Kind::Error), [Rule::D18(Breach::Long { lines: 13 })]);
+        assert_eq!(lint_kind(&long, Kind::OneThing).len(), 1);
+        assert_eq!(lint_kind(&long, Kind::List), []);
+        assert_eq!(lint_kind(&long, Kind::Help), []);
+        assert_eq!(lint_kind(&format!("$ gruntas status\n{}", "a\n".repeat(12)), Kind::OneThing), [], "the typed line is not counted");
+        assert_eq!((Kind::of_file("error-no-account"), Kind::of_file("list-machines"), Kind::of_file("help"), Kind::of_file("server-status")), (Kind::Error, Kind::List, Kind::Help, Kind::OneThing));
     }
 }
