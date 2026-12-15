@@ -24,6 +24,7 @@ pub mod help;
 #[cfg(feature = "sessions")]
 mod budget;
 pub(crate) mod journey;
+pub(crate) mod input;
 mod briefs;
 #[cfg(feature = "harness")]
 pub(crate) mod origin;
@@ -788,6 +789,10 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["devices", "remove", ..] => devices::remove(ctx, rest(2)),
         #[cfg(feature = "harness")]
         ["telegram", ..] => telegram::telegram(ctx, rest(1)),
+        #[cfg(debug_assertions)]
+        ["__input", kind] => input::try_one(ctx, kind, None),
+        #[cfg(debug_assertions)]
+        ["__input", kind, given] => input::try_one(ctx, kind, Some(given.to_string())),
         _ if missing(p) => Err(not_in_build(p)),
         _ => Err(unknown_command(p, typed)),
     }
@@ -817,7 +822,14 @@ fn agents_brief(io: &mut Io, p: &[String], jq: bool) -> i32 {
                     named.push(sub.name.clone());
                     cmd = sub;
                 }
-                None if !cmd.subcommands.is_empty() && cmd.args.is_empty() => return report(io, &unknown_command(&path, p), Format::Json, false, false, None),
+                None if !cmd.subcommands.is_empty() && cmd.args.is_empty() => {
+                    // Said of the group reached and the word it lacks.
+                    let subs: Vec<&str> = cmd.subcommands.iter().filter(|s| !s.hidden).map(|s| s.name.as_str()).collect();
+                    let near = suggest::closest(word, subs.iter().copied());
+                    let group = named.join(" ");
+                    let e = output::errors::unknown_subcommand(&group, Some(&machine::printable(word)), &group, &either(&subs), near);
+                    return report(io, &e, Format::Json, false, false, None);
+                }
                 None => break,
             }
         }

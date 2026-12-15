@@ -181,8 +181,8 @@ fn acknowledge_auto_rollover(ctx: &mut Ctx, path: &std::path::Path) -> Result<()
         ctx.io.stderr,
         "rollover auto moves a session to another of your accounts when one runs out, and `gruntas run --account auto` starts on the one with the most room.\nYou are responsible for how your accounts are used under each vendor's terms."
     );
-    if !matches!(super::chain::ask_key(ctx, "Accept, and set rollover to auto? [y/N]", &[]).as_str(), "y" | "yes") {
-        return Err(fail("selection_cancelled", "not accepted, so nothing was changed"));
+    if !super::input::person_yes(ctx, "confirm", "Accept, and set rollover to auto? [y/N]")? {
+        return Err(crate::output::errors::cancelled());
     }
     let today = jiff::Zoned::now().date().to_string();
     config::edit(path, |raw| {
@@ -230,8 +230,8 @@ fn config_set_setting(ctx: &mut Ctx, key: &str, value: Option<&str>) -> Result<(
     };
     super::chain::need_person(ctx, &format!("`gruntas config set {key}` sets {what}"), false)?;
     let _ = writeln!(ctx.io.stderr, "{key} {} lets {lets}.", setting.name());
-    if !matches!(super::chain::ask_key(ctx, &format!("Set {key} to {}? [y/N]", setting.name()), &[]).as_str(), "y" | "yes") {
-        return Err(fail("selection_cancelled", "not confirmed, so nothing was changed"));
+    if !super::input::person_yes(ctx, "confirm", &format!("Set {key} to {}? [y/N]", setting.name()))? {
+        return Err(crate::output::errors::cancelled());
     }
     let path = config::global_path()?;
     config::edit(&path, |raw| {
@@ -260,8 +260,8 @@ fn config_set_assistant(ctx: &mut Ctx, value: Option<&str>) -> Result<(), Error>
     let name = if on { "on" } else { "off" };
     let lets = if on { "this machine take the assistant's rule answers and plan steps, when it is in the assistant's reach" } else { "this machine refuse every answer and plan step the assistant sends it, naming this setting" };
     let _ = writeln!(ctx.io.stderr, "assistant {name} lets {lets}.");
-    if !matches!(super::chain::ask_key(ctx, &format!("Set assistant to {name}? [y/N]"), &[]).as_str(), "y" | "yes") {
-        return Err(fail("selection_cancelled", "not confirmed, so nothing was changed"));
+    if !super::input::person_yes(ctx, "confirm", &format!("Set assistant to {name}? [y/N]"))? {
+        return Err(crate::output::errors::cancelled());
     }
     let path = config::global_path()?;
     config::edit(&path, |raw| {
@@ -295,8 +295,8 @@ fn config_set_permissions(ctx: &mut Ctx, value: Option<&str>) -> Result<(), Erro
         _ => "the gruntas plugin hold each Claude Code permission prompt for up to 9 minutes, and your phone deny it, or allow it once with a second Face ID (at remote full, under an approval key pinned here)",
     };
     let _ = writeln!(ctx.io.stderr, "permissions {value} lets {lets}.");
-    if !matches!(super::chain::ask_key(ctx, &format!("Set permissions to {value}? [y/N]"), &[]).as_str(), "y" | "yes") {
-        return Err(fail("selection_cancelled", "not confirmed, so nothing was changed"));
+    if !super::input::person_yes(ctx, "confirm", &format!("Set permissions to {value}? [y/N]"))? {
+        return Err(crate::output::errors::cancelled());
     }
     let path = config::global_path()?;
     config::edit(&path, |raw| {
@@ -326,8 +326,8 @@ pub(crate) fn config_set_remote(ctx: &mut Ctx, value: Option<&str>) -> Result<()
     if level == Remote::Full {
         let _ = writeln!(ctx.io.stderr, "It also takes step-up acts (plan approvals, rules, the lease, resume, permission prompts) signed by an approval key pinned here: {} newly pinned.", pins.len());
     }
-    if !matches!(super::chain::ask_key(ctx, &format!("Set remote to {}? [y/N]", level.name()), &[]).as_str(), "y" | "yes") {
-        return Err(fail("selection_cancelled", "not confirmed, so nothing was changed"));
+    if !super::input::person_yes(ctx, "confirm", &format!("Set remote to {}? [y/N]", level.name()))? {
+        return Err(crate::output::errors::cancelled());
     }
     let path = set_remote(level, &pins)?;
     let rendered = render::config_wrote(KEY, level.name(), &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
@@ -401,8 +401,9 @@ fn choose_pins(ctx: &mut Ctx) -> Result<Vec<gruntas_client::approval::Pin>, Erro
         return Ok(Vec::new());
     }
     let _ = writeln!(ctx.io.stderr, "Compare each key with the one under Settings on that device before you pin it.");
-    let typed = super::chain::ask_key(ctx, "Pin which approval keys? Type their numbers (1,2), or press Enter for none:", &[]);
-    let picked = picked(&typed, keyed.len()).ok_or_else(|| fail("selection_cancelled", format!("{:?} is not a list of numbers from 1 to {}, so nothing was changed", typed.escape_debug().to_string(), keyed.len())))?;
+    let q = crate::output::problem::Question::text("pins", "Pin which approval keys? Their numbers (1,2), or Enter for none").person_only();
+    let typed = super::input::text(ctx, &q, None)?;
+    let picked = picked(&typed, keyed.len()).ok_or_else(crate::output::errors::cancelled)?;
     Ok(picked.into_iter().map(|i| Pin { device: keyed[i].device.clone(), fingerprint: keyed[i].fingerprint.clone().unwrap_or_default() }).collect())
 }
 
@@ -633,9 +634,6 @@ fn pick_workspace(title: &str, stored: &[WorkspaceKey]) -> Result<String, Error>
             label
         })
         .collect();
-    let picked = inquire::Select::new(title, labels.clone())
-        .prompt()
-        .map_err(|_| fail("selection_cancelled", "nothing was selected and nothing was changed"))?;
-    let at = labels.iter().position(|l| *l == picked).expect("picked from the list");
+    let at = super::input::here::select(&crate::output::problem::Question::select("workspace", title, labels))?;
     Ok(stored[at].name.clone())
 }

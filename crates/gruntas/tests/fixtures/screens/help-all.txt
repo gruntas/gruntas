@@ -67,7 +67,8 @@ Work
   machines alias          Add or remove another name a machine answers
                          to
   machines wake           Wake a sleeping machine over the LAN
-  machines always-on      older name for gruntas server install
+  machines always-on      The same as gruntas server install, or
+                         uninstall
   machines recovery       Your recovery kit: see it, make a new one,
                          test it
   server status           Whether this machine serves, and what is in
@@ -157,7 +158,8 @@ More
   verify                  Verify an artifact's revision ledger and its
                          bytes
   setup                   Set this machine up, or say where setup stands
-  enrol                   older name for gruntas machines add
+  enrol                   The new machine's side of gruntas machines add
+                         <host>
   providers add           Add an account, or sign one in
   providers list          List every account, and whether it is ready
   providers next          Where a session goes when its account runs out
@@ -182,7 +184,7 @@ More
                          all
   sync new                Start a session on another machine of yours
                          and follow it
-  devices list            older name for gruntas machines list
+  devices list            The signed list of your machines and clients
   devices add             older name for gruntas machines add
   devices remove          older name for gruntas machines remove
   backlog list            Each task: id, priority, state, age, what it

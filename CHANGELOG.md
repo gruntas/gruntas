@@ -101,6 +101,20 @@ breaking changes may affect it without notice.
   three examples, and how an agent drives it; the long explanation is in
   `gruntas help <command> --all`, and Tailscale's in `gruntas help
   tailscale`.
+- **Every question is asked one of three ways, and none by a single key.**
+  gruntas asks for text, a yes or no, or one pick from a list, and every
+  answer ends with Enter: no more single-key answers such as the recovery
+  kit's `[s] later`, which is now "Saved the 12 words? [y/N]". A yes or no
+  that changes something you can't undo has no default, so Enter alone
+  asks again. Esc or Ctrl-C cancels and changes nothing (exit 1, or 130
+  for Ctrl-C), and keys typed before a yes or no is shown no longer answer
+  it.
+- **With no terminal, a question never waits.** It is answered by its
+  flag, then by that flag's environment variable, then by its default
+  where that is safe; otherwise the command fails with `needs_answer`,
+  naming the flag and carrying the question (its kind, message, default
+  and choices) in the JSON. Questions that change who can read your
+  sessions still need you at a terminal, as before.
 
 - **Errors say what happened, why, and the one command that fixes it.**
   A common error now reads in four short parts: what happened, why, an

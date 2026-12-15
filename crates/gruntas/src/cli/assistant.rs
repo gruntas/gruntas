@@ -173,10 +173,10 @@ fn person(ctx: &Ctx, what: &str) -> Result<(), Error> {
 }
 
 fn yes(ctx: &mut Ctx, question: &str) -> Result<(), Error> {
-    if matches!(super::chain::ask_key(ctx, &format!("{question} [y/N]"), &[]).as_str(), "y" | "yes") {
+    if super::input::person_yes(ctx, "confirm", question)? {
         return Ok(());
     }
-    Err(fail("selection_cancelled", "not confirmed, so nothing was changed"))
+    Err(crate::output::errors::cancelled())
 }
 
 fn no_args(args: &[String], what: &str) -> Result<(), Error> {

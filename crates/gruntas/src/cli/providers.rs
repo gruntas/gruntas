@@ -77,12 +77,16 @@ impl AuthInteraction for Terminal<'_> {
         if !self.interactive {
             return Err(EngineError::new("bad_argument", format!("nobody is at a terminal to ask “{message}” — pass {flag}")));
         }
-        let cancelled = |_| EngineError::new("selection_cancelled", "nothing was chosen and nothing was changed");
-        super::journey::record(super::journey::Event::Question(message));
+        let left = |e: Error| EngineError::new(&e.code(), "nothing was chosen and nothing was changed");
+        use crate::output::problem::Question;
         match prompt {
-            Prompt::Text { message, initial, .. } => inquire::Text::new(message).with_initial_value(initial).prompt().map(Answer::Text).map_err(cancelled),
-            Prompt::Secret { message, .. } => inquire::Password::new(message).without_confirmation().prompt().map(Answer::Text).map_err(cancelled),
-            Prompt::Select { message, options, .. } => inquire::Select::new(message, options.to_vec()).raw_prompt().map(|o| Answer::Choice(o.index)).map_err(cancelled),
+            Prompt::Text { message, initial, .. } => {
+                let q = Question::text("text", message);
+                let q = if initial.is_empty() { q } else { q.default(initial) };
+                super::input::here::text(&q).map(Answer::Text).map_err(left)
+            }
+            Prompt::Secret { message, .. } => super::input::here::text(&Question::text("secret", message).secret()).map(Answer::Text).map_err(left),
+            Prompt::Select { message, options, .. } => super::input::here::select(&Question::select("pick", message, options.iter().map(ToString::to_string))).map(Answer::Choice).map_err(left),
         }
     }
 
@@ -120,9 +124,7 @@ fn options(ctx: &Ctx) -> Result<Options, Error> {
         (true, Some(_)) => return Err(fail("bad_flag", "--key-stdin and --key-ref each give the key — pass one")),
         (true, None) if ctx.io.stdin_tty => return Err(fail("bad_flag", "--key-stdin reads a key piped in — at a terminal leave it out and paste the key at the prompt, which does not echo it")),
         (true, None) => {
-            use std::io::Read;
-            let mut raw = String::new();
-            std::io::stdin().take(64 * 1024 + 1).read_to_string(&mut raw).map_err(|e| fail("bad_flag", format!("--key-stdin: {e}")))?;
+            let raw = super::input::piped(64 * 1024, true).map_err(|e| fail("bad_flag", format!("--key-stdin: {}", e.fix())))?;
             if raw.len() > 64 * 1024 {
                 return Err(fail("bad_flag", "--key-stdin: more than 64 KiB was piped in, which is no key"));
             }
