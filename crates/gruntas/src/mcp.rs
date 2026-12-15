@@ -1607,7 +1607,8 @@ mod session {
             use super::{name, parent};
             let me = std::process::id();
             assert_eq!(parent(me), Some(std::os::unix::process::parent_id()));
-            let exe = std::env::current_exe().unwrap();
+            // The test binary, as it was run: its name is the executable's.
+            let exe = std::path::PathBuf::from(std::env::args_os().next().unwrap());
             let file = exe.file_name().unwrap().to_string_lossy();
             assert_eq!(name(me).as_deref(), Some(&file[..file.len().min(16)]));
             assert_eq!((name(1).as_deref(), parent(1)), (Some("launchd"), Some(0)));
