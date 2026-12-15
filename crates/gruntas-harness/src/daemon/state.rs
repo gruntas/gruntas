@@ -7,7 +7,9 @@
 //!
 //! - the daemon: `answering`, `pid`, `version`, `startedMs` and `loaded`
 //!   once its socket is bound, `answering` false as it ends cleanly
-//!   (`started`, `ended`); a daemon that finds another listening writes
+//!   (`started`, `ended`), and `managerStopped` when that end was the
+//!   service manager's stop (`stopped_by_manager`); a daemon that finds
+//!   another listening writes
 //!   none of them. `announced`, `lastAnnounceMs` and `lastError` at each
 //!   announcement or refusal (`announce`'s ticks).
 //! - the CLI: `off`, the person's own "stopped" or "declined", which no
@@ -20,7 +22,9 @@
 //!
 //! A daemon that dies unasked never writes `answering` false: a reader that
 //! finds `answering` with no such process alive (`crashed`) has found a
-//! crash, which restart-on-use restarts; `off` it never restarts.
+//! crash, which restart-on-use restarts, as it restarts a service the
+//! service manager stopped with no word from the person (`down`); `off` it
+//! never restarts.
 //!
 //! The file is a fact as of `updatedMs`, never proof: whether the daemon
 //! answers now is its socket's to say. Every field has a default, so a file
@@ -97,6 +101,12 @@ pub struct ServerState {
     /// When restart-on-use started it, in milliseconds since the Unix
     /// epoch, the last few: D3's backoff for one that keeps crashing.
     pub restarts: Vec<i64>,
+    /// The daemon the service manager ran ended on a signal: the manager
+    /// stopped it (`systemctl --user stop`, `launchctl bootout`, a logout or
+    /// a shutdown). Not the person's off, which `off` says. Cleared by the
+    /// next start; written only when true.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub manager_stopped: bool,
     /// When the file was last written.
     pub updated_ms: i64,
 }
@@ -163,6 +173,7 @@ impl ServerState {
         self.pid = Some(pid);
         self.version = Some(version.to_string());
         self.started_ms = Some(now_ms);
+        self.manager_stopped = false;
         if service {
             self.loaded = Some(true);
         }
@@ -178,6 +189,12 @@ impl ServerState {
     pub fn ended(&mut self) {
         self.answering = false;
         self.announced = false;
+    }
+
+    /// The daemon the service manager ran ended on its signal.
+    pub fn stopped_by_manager(&mut self) {
+        self.ended();
+        self.manager_stopped = true;
     }
 
     /// An announcement was put at `now_ms`.
@@ -202,6 +219,13 @@ impl ServerState {
     /// it died unasked.
     pub fn crashed(&self, alive: impl Fn(u32) -> bool) -> bool {
         self.answering && !self.pid.is_some_and(alive)
+    }
+
+    /// No daemon runs, and none was asked by the person to end: one
+    /// `crashed`, or the service manager stopped it (`manager_stopped`).
+    /// Whether the person turned it off is `off`'s to say.
+    pub fn down(&self, alive: impl Fn(u32) -> bool) -> bool {
+        self.crashed(alive) || (!self.answering && self.manager_stopped)
     }
 
     /// Automatic sync is off here, by the person's choice.
@@ -279,6 +303,7 @@ mod tests {
         s.refused("unauthorized", "the registry refused this key", 2_000);
         s.off = Some(Off::Declined);
         s.restarts = vec![3_000];
+        s.manager_stopped = true;
         s.schema = SCHEMA;
         s.updated_ms = 4_000;
         assert_eq!(
@@ -295,6 +320,7 @@ mod tests {
                 "lastError": { "code": "unauthorized", "message": "the registry refused this key", "atMs": 2_000 },
                 "off": "declined",
                 "restarts": [3_000],
+                "managerStopped": true,
                 "updatedMs": 4_000,
             })
         );
@@ -336,6 +362,22 @@ mod tests {
         assert!(!s.crashed(|pid| pid == 7));
         s.ended();
         assert!(!s.crashed(|_| false));
+        assert!(!s.down(|_| false), "it ended by itself");
+    }
+
+    /// R-ONB2-10: a service the manager stopped is down, its process gone
+    /// and none of the person's asking; the next start says it runs again.
+    #[test]
+    fn r_onb2_2_a_service_the_manager_stopped_is_down() {
+        let mut s = ServerState::default();
+        s.started(7, "v", true, 0);
+        s.stopped_by_manager();
+        assert!(s.down(|_| false));
+        assert!(!s.crashed(|_| false));
+        assert!(!serde_json::to_value(ServerState::default()).unwrap().as_object().unwrap().contains_key("managerStopped"), "written only when true");
+        s.started(8, "v", true, 10);
+        assert!(!s.down(|pid| pid == 8));
+        assert!(!s.manager_stopped);
     }
 
     /// D15: unseen past the grace, or at once when refused; seen while the

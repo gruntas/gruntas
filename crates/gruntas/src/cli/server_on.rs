@@ -12,8 +12,9 @@
 //!   answers, registering the service again while it does not, for up to
 //!   `UP_WITHIN` (`bring_up`), and prints ✓ only then.
 //! - Restart on use (`on_use`): any command finds a server that died
-//!   unasked (`server.json` says it answers, and no such process is) and
-//!   starts it again, unless the person turned it off or declined it, or an
+//!   unasked (`server.json` says it answers, and no such process is), or
+//!   that its service manager stopped (`managerStopped`), and starts it
+//!   again, unless the person turned it off or declined it, or an
 //!   exemption applies; at most `BACKOFF_MAX` times in `BACKOFF_WINDOW_MS`.
 
 use super::Ctx;
@@ -282,8 +283,8 @@ fn stayed(ctx: &Ctx) -> (Outcome, Vec<String>) {
     }
 }
 
-/// D3's restart on use: before a command runs, a server that died unasked
-/// is started again through its service manager, which is not waited for.
+/// D3's restart on use: before a command runs, a server that died unasked,
+/// or that its service manager stopped, is started again through its service manager, which is not waited for.
 /// Not for `server`, `host` and `enrol`, which see to the server
 /// themselves, nor `setup`, which starts it.
 pub(super) fn on_use(ctx: &Ctx, words: &[String]) {
@@ -324,11 +325,13 @@ pub(super) fn stay(ctx: &Ctx) -> Result<(), Error> {
 }
 
 /// Whether restart-on-use starts the server in `s` at `now_ms`: the
-/// restarts within the window, kept, when it is due. Not when the person turned it off or declined it, when
-/// it did not crash, when it was just restarted, or when it was restarted
+/// restarts within the window, kept, when it is due. Not when the person
+/// turned it off or declined it, when it neither crashed nor was stopped by
+/// its service manager (`ServerState::down`: an idle exit, a handover, an
+/// upgrade's restart), when it was just restarted, or when it was restarted
 /// `BACKOFF_MAX` times in `BACKOFF_WINDOW_MS`.
 fn due(s: &ServerState, now_ms: i64) -> Option<Vec<i64>> {
-    if s.off.is_some() || !s.crashed(alive) {
+    if s.off.is_some() || !s.down(alive) {
         return None;
     }
     let kept: Vec<i64> = s.restarts.iter().copied().filter(|t| now_ms - t < BACKOFF_WINDOW_MS).collect();
@@ -384,6 +387,15 @@ mod tests {
         }
         let ended = ServerState { answering: false, ..crashed(vec![]) };
         assert_eq!(due(&ended, now), None, "it ended by itself");
+        // R-ONB2-10: the service manager's stop is restarted, with the same
+        // backoff, and never over the person's off.
+        let stopped = ServerState { answering: false, manager_stopped: true, ..crashed(vec![]) };
+        assert_eq!(due(&stopped, now), Some(vec![]));
+        assert_eq!(due(&ServerState { restarts: vec![now - 5_000], ..stopped.clone() }, now), None, "one just restarted");
+        assert_eq!(due(&ServerState { restarts: vec![now - 3 * 60_000, now - 2 * 60_000, now - 60_000], ..stopped.clone() }, now), None, "backs off");
+        for off in [server_state::Off::Stopped, server_state::Off::Declined] {
+            assert_eq!(due(&ServerState { off: Some(off), ..stopped.clone() }, now), None, "{off:?}");
+        }
         let running = ServerState { pid: Some(std::process::id()), ..crashed(vec![]) };
         assert_eq!(due(&running, now), None, "it runs");
     }
