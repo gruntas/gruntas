@@ -615,8 +615,8 @@ fn no_link_outlives_a_call(r: &Repo, scope: &Scope) {
     // there: each one planted is gone after the call, which says so.
     let victim = r.base.join("victim");
     std::fs::write(&victim, "mine\n").unwrap();
-    // A fan-out directory git has not made yet, where it would put the next
-    // object it writes: which ones exist depends on the hashes of the
+    // A fan-out directory git has not made yet, where it would make one for
+    // an object whose hash starts so: which ones exist depends on the hashes of the
     // commits made so far, which carry the time, so a fixed name was at
     // times one already there — and `rm` of a directory fails before any
     // link is planted.
