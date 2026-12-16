@@ -9,6 +9,13 @@ set -euo pipefail
 
 allowed=("$@")
 bad=0
+# Read the verdicts first: a process substitution's exit status is ignored, so
+# a jq failure (bad or empty input) would otherwise leave nothing to fail on.
+rows=$(jq -r 'to_entries[] | [.key, .value.result] | @tsv') || exit 1
+if [ -z "$rows" ]; then
+  echo "FAIL: no dependencies in the input" >&2
+  exit 1
+fi
 while IFS=$'\t' read -r job result; do
   if [ "$result" = success ]; then
     continue
@@ -21,7 +28,7 @@ while IFS=$'\t' read -r job result; do
   done
   echo "FAIL: $job is $result" >&2
   bad=1
-done < <(jq -r 'to_entries[] | [.key, .value.result] | @tsv')
+done <<<"$rows"
 
 if [ "$bad" -ne 0 ]; then
   exit 1
