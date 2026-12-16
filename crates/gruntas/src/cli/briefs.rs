@@ -226,7 +226,7 @@ pub fn overview(c: &Catalog) -> Value {
         "usage": "gruntas <command> --agents",
         "summary": c.summary,
         "notes": [
-            "Stdout decides the format: piped, gruntas answers in JSON. With stdin or stderr not a terminal it asks nothing.",
+            "Stdout decides the format: piped, most commands answer in JSON (gruntas help agents names the rest). With stdin or stderr not a terminal no prompt shows; sync recover, workspace join and mcp login read piped input.",
             "An error carries fix_command, a command to run as it is, or null.",
             "gruntas <command> --agents describes a command without running it.",
         ],

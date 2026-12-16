@@ -70,10 +70,14 @@ See [Lists and decisions](#lists-and-decisions).
 **MUST follow these rules.**
 
 1. **Parse the JSON, not the prose.** Stdout decides the format: captured or
-   piped, commands answer in JSON (help, `setup` and `server logs` print text
-   unless given `--json`; `auth token` and `--version` never do). Pass
-   `--json` on every call whose result you intend to read. With stdin or stderr not a terminal, nothing asks a
-   question, whatever agent you are.
+   piped, most commands answer with the JSON envelope, and a few with the bare
+   record (read `ok` when it is there). Help, `setup` and `server logs` print
+   text unless given `--json`; `auth token`, `--version`, `run --unattended`
+   and `project follow`/`mute`/`publish` print text; `-p` takes
+   `--output-format json`. `gruntas help agents` lists them. Pass `--json` on
+   every call whose result you intend to read. With stdin or stderr not a
+   terminal, nothing shows a prompt, but `sync recover`, `workspace join` and
+   `mcp login` read what is piped in: give them stdin you mean, or none.
 2. **Ask a command how to drive it.** `gruntas <command> --agents` prints its
    brief as JSON and runs nothing: usage, flags, the questions it may ask and
    the flag that answers each, notes, errors and exit codes.

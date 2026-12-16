@@ -81,8 +81,8 @@ breaking changes may affect it without notice.
 ### Changed
 
 - **For agents: the terminal decides, and a question is data.** Piped,
-  commands answer in JSON, and with stdin or stderr not a terminal nothing
-  asks; under Claude Code, Codex or pi nothing else changes. A question it needs answered
+  most commands answer in JSON, and with stdin or stderr not a terminal no
+  prompt shows; an agent changes no format. A question it needs answered
   fails `needs_answer`, with the question and the flag that answers it:
   `gruntas machines add` with no address, from an attended agent, now asks
   for one. Every error carries

@@ -199,15 +199,20 @@ $ gruntas help agents --format human
 stdout:
 gruntas help agents: Driving gruntas from an AI agent or a script
 
-Stdout decides the format. When it is not a terminal, commands answer with
-one JSON envelope, on stdout when they worked and on stderr when they
-failed. auth token and --version have no JSON; help, setup and server logs
-print text unless given --json, and setup --json prints one event a line.
-Stdin and stderr decide whether a question can be asked: with either not a
-terminal, none is, except sync recover's words, which may be piped.
-Running under Claude Code, Codex or pi changes nothing. --format human asks
-for the screens, --quiet drops the envelope for the bare record, and --jq
-filters it with no jq binary needed.
+Stdout decides the format. When it is not a terminal, most commands answer
+with one JSON envelope on stdout, and every failure is one on stderr. Some
+print the bare record instead (machines, doctor, cluster, project name):
+read ok when it is there. auth token, --version and run --unattended print
+text; -p takes --output-format json; help, setup and server logs print text
+unless given --json; project follow, mute, publish and workspace use --here
+print a sentence. Running under an agent changes no format: machines add and
+setup do look at who runs them. --format human asks for the screens, --quiet
+drops the envelope, and --jq filters it with no jq binary needed.
+
+Stdin and stderr decide whether a question is asked: with either not a
+terminal, none is. A few read what is piped in: sync recover's words,
+workspace join's code and mcp login's pasted address. Give them stdin you
+mean, or none.
 
   {"ok": true, "data": {…}, "summary": "…", "breadcrumbs": [{…}]}
   {"ok": false, "error": {"error": "<code>", "message": "…",
