@@ -225,7 +225,7 @@ fn r_host_4_a_command_past_what_the_registry_carries_is_refused_on_seal() {
     let HostCommand::Start { cwd, model, .. } = start() else { unreachable!() };
     let long = HostCommand::Start { cwd, model, prompt: "x".repeat(host_command::MAX_SEALED), sending_session: None };
     let e = host_command::seal_command(&long, ID, &w.phone.id(), &w.host.id(), &keys(1), 1).unwrap_err();
-    assert!(e.contains("shorten the prompt"), "{e}");
+    assert!(e.contains("Shorten the prompt"), "{e}");
 }
 
 #[test]

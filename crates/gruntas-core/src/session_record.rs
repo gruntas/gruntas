@@ -66,13 +66,13 @@ pub fn sign(session: &[u8; 16], wrapped: &[u8], seal: &str, user: &UserKey, key:
 pub fn verify(session: &[u8; 16], wrapped: &[u8], seal: &str, signer: DeviceId, signature: &[u8], chain: &Chain, from: Signer) -> Result<(), Error> {
     let seal = seal_byte(seal)?;
     let generation = e2e::session_key_generation(wrapped)?;
-    let key = chain.key_id_at(generation).ok_or_else(|| Error(format!("the session names user key generation {generation}, which your device list does not reach — catch this device up with it, then try again")))?;
-    let signing = chain.signer(signer).ok_or_else(|| Error(format!("the session's record is signed by device {signer}, which your device list has never held — refused")))?;
+    let key = chain.key_id_at(generation).ok_or_else(|| Error(format!("the session names user key generation {generation}, which your machine list does not reach. Catch this machine up with it, then try again")))?;
+    let signing = chain.signer(signer).ok_or_else(|| Error(format!("the session's record is signed by machine {signer}, which your machine list has never held. Refused")))?;
     if from == Signer::Listed && !chain.devices().iter().any(|d| d.id() == signer) {
-        return Err(Error(format!("the session's record is signed by device {signer}, which is no longer on your device list — nothing is written under it; start a new session and host that")));
+        return Err(Error(format!("the session's record is signed by machine {signer}, which is no longer on your machine list. Nothing is written under it. Start a new session and run it here")));
     }
-    let signature: [u8; SIGNATURE] = signature.try_into().map_err(|_| Error("the session's record carries no signature gruntas reads — refused".into()))?;
-    signing.verify(&message(session, generation, key.0, seal, wrapped), &signature).map_err(|_| Error("the session's record signature does not verify — refused".into()))
+    let signature: [u8; SIGNATURE] = signature.try_into().map_err(|_| Error("the session's record carries no signature gruntas reads. Refused".into()))?;
+    signing.verify(&message(session, generation, key.0, seal, wrapped), &signature).map_err(|_| Error("the session's record signature does not verify. Refused".into()))
 }
 
 #[cfg(test)]
@@ -148,7 +148,7 @@ mod tests {
         let (chain, _) = chain.batch(&start.newest, vec![Change::Remove(thief.subject())], laptop.id(), &laptop.signing, T + 2).unwrap();
         let (w, s) = record(&thief, &start.newest);
         verify(&SESSION, &w, SEAL_USER, thief.id(), &s, &chain, Signer::EverHeld).unwrap();
-        assert!(verify(&SESSION, &w, SEAL_USER, thief.id(), &s, &chain, Signer::Listed).unwrap_err().0.contains("no longer on your device list"));
+        assert!(verify(&SESSION, &w, SEAL_USER, thief.id(), &s, &chain, Signer::Listed).unwrap_err().0.contains("no longer on your machine list"));
     }
 
     #[test]

@@ -993,14 +993,14 @@ mod cl04 {
         design.set(&w.ws, "design", 1, true);
         let read = teammates::read(Some(list.clone()), &design, &w.ws, &ok);
         let r = teammate::admit(&read.machine(&h, &w.ws, &ok), &Asker { chain: &dana, user: &w.dana.user }, &task, false).unwrap_err();
-        assert_eq!(r, (Refusal::NotInCluster, "desk isn't in a cluster you're in — yours: gruntas cluster".into()));
+        assert_eq!(r, (Refusal::NotInCluster, "desk isn't in a cluster you're in. See yours: gruntas cluster".into()));
         let frozen = Now { frozen: vec!["default".into()], ..desk_now(T + 100) };
         assert_eq!(refused(judge(&frozen, Some(list.clone()), &dana, &w.dana.user, &task, false)).0, Refusal::NotInCluster, "a cluster frozen by the registry's word takes no new task");
         // 2. Signed on the device list the list pins for them.
         assert_eq!(refused(judge(&ok, Some(list.clone()), &eve, &w.dana.user, &task, false)).0, Refusal::DeviceNotListed);
         // 3. Accepting, on mains.
         let off = Now { accepting: false, ..desk_now(T + 100) };
-        assert_eq!(refused(judge(&off, Some(list.clone()), &dana, &w.dana.user, &task, false)), (Refusal::NotAccepting, "desk isn't taking tasks now — Maya can turn it on: gruntas server accept on".into()));
+        assert_eq!(refused(judge(&off, Some(list.clone()), &dana, &w.dana.user, &task, false)), (Refusal::NotAccepting, "desk isn't taking tasks now. Maya can turn it on: gruntas server accept on".into()));
         let battery = Now { on_battery: true, ..desk_now(T + 100) };
         assert_eq!(refused(judge(&battery, Some(list.clone()), &dana, &w.dana.user, &task, false)).0, Refusal::OnBattery);
         // 4. A shareable instance serves the harness and model: a codex
@@ -1008,12 +1008,12 @@ mod cl04 {
         let (codex, _) = run(&w.dana, &w.ws, "codex");
         let none = refused(judge(&ok, Some(list.clone()), &dana, &w.dana.user, &codex, false));
         assert_eq!(none.0, Refusal::NoShareable);
-        assert_eq!(none.1, format!("desk has no account teammates can use for codex {MODEL} — Maya can add one: gruntas cluster join default --account <api-key account>"));
+        assert_eq!(none.1, format!("desk has no account teammates can use for codex {MODEL}. Maya can add one: gruntas cluster join default --account <api-key account>"));
         let subscription_only = Now { instances: vec![instance("claude:personal", "claude")], ..desk_now(T + 100) };
         assert_eq!(refused(judge(&subscription_only, Some(list.clone()), &dana, &w.dana.user, &task, false)).0, Refusal::NoShareable);
         // 5. The teammate slot cap has room: half of 4, rounded up.
         let full = Now { in_use: 2, ..desk_now(T + 100) };
-        assert_eq!(refused(judge(&full, Some(list.clone()), &dana, &w.dana.user, &task, false)), (Refusal::SlotsFull, "desk has no room for teammates (2 of 2 in use) — it frees up when a task ends".into()));
+        assert_eq!(refused(judge(&full, Some(list.clone()), &dana, &w.dana.user, &task, false)), (Refusal::SlotsFull, "desk has no room for teammates (2 of 2 in use). It frees up when a task ends".into()));
         assert_eq!(refused(judge(&ok, Some(list.clone()), &dana, &w.dana.user, &task, true)).0, Refusal::Revoked);
 
         // Over the link, a refusal reaches Dana with its reason, and

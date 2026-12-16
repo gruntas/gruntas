@@ -154,7 +154,7 @@ fn code(e: &Error) -> &'static str {
         (", and a ", "generation_not_next"),
         ("and its key id as they were", "generation_changed"),
         ("older than entry", "pin_older"),
-        ("from the one this device last verified", "pin_forked"),
+        ("from the one this machine last verified", "pin_forked"),
     ];
     table.iter().find(|(needle, _)| m.contains(needle)).map(|(_, c)| *c).unwrap_or_else(|| panic!("no corpus code for the refusal {m:?}"))
 }

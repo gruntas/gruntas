@@ -1,4 +1,4 @@
-# Non-test string literals with an em dash or a backtick, per file: 1333 in all.
+# Non-test string literals with an em dash or a backtick, per file: 1244 in all.
 # Only ever lowered; see tests/string_ratchet.rs.
 3 gruntas-api/src/autoupgrade/mod.rs
 2 gruntas-api/src/autoupgrade/place.rs
@@ -17,27 +17,6 @@
 1 gruntas-client/src/project/catalog.rs
 1 gruntas-client/src/sync/join.rs
 2 gruntas-client/src/sync/store.rs
-2 gruntas-core/src/assistant/designation.rs
-4 gruntas-core/src/assistant/plans.rs
-3 gruntas-core/src/chat.rs
-1 gruntas-core/src/cluster.rs
-5 gruntas-core/src/device_chain.rs
-17 gruntas-core/src/e2e.rs
-1 gruntas-core/src/enrol.rs
-6 gruntas-core/src/host_command.rs
-14 gruntas-core/src/keystore.rs
-2 gruntas-core/src/pairing.rs
-2 gruntas-core/src/pairing_code.rs
-4 gruntas-core/src/people_list.rs
-1 gruntas-core/src/presence.rs
-1 gruntas-core/src/protocol.rs
-3 gruntas-core/src/recovery.rs
-1 gruntas-core/src/remote.rs
-2 gruntas-core/src/revision.rs
-5 gruntas-core/src/session_record.rs
-1 gruntas-core/src/store/intent.rs
-10 gruntas-core/src/teammate.rs
-4 gruntas-core/src/user_key.rs
 2 gruntas-harness/src/assistant/caps.rs
 3 gruntas-harness/src/assistant/chat.rs
 1 gruntas-harness/src/assistant/claude.rs

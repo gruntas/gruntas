@@ -331,19 +331,19 @@ pub struct Admitted {
 pub fn admit(m: &Machine<'_>, who: &Asker<'_>, run: &TeammateRun, revoked: bool) -> Result<Admitted, (Refusal, String)> {
     let person = member(m, who)?;
     if revoked {
-        return Err((Refusal::Revoked, format!("{}'s access to {} ended — it starts no new turn of theirs. An admin of {} can add them again: gruntas workspace invite {}", person.name, m.name, m.workspace, person.name)));
+        return Err((Refusal::Revoked, format!("{}'s access to {} ended, so it starts no new turn of theirs. An admin of {} can add them again: gruntas workspace invite {}", person.name, m.name, m.workspace, person.name)));
     }
     if !m.accepting {
-        return Err((Refusal::NotAccepting, format!("{} isn't taking tasks now — {} can turn it on: gruntas server accept on", m.name, m.owner)));
+        return Err((Refusal::NotAccepting, format!("{} isn't taking tasks now. {} can turn it on: gruntas server accept on", m.name, m.owner)));
     }
     if m.on_battery {
-        return Err((Refusal::OnBattery, format!("{} is on battery — it takes work again on mains power", m.name)));
+        return Err((Refusal::OnBattery, format!("{} is on battery. It takes work again on mains power", m.name)));
     }
     let Some(instance) = m.shareable.iter().find(|i| i.ready && i.kind == run.harness && i.models.contains(&run.model)) else {
-        return Err((Refusal::NoShareable, format!("{} has no account teammates can use for {} {} — {} can add one: gruntas cluster join default --account <api-key account>", m.name, run.harness, run.model, m.owner)));
+        return Err((Refusal::NoShareable, format!("{} has no account teammates can use for {} {}. {} can add one: gruntas cluster join default --account <api-key account>", m.name, run.harness, run.model, m.owner)));
     };
     if m.slots.in_use >= m.slots.total {
-        return Err((Refusal::SlotsFull, format!("{} has no room for teammates ({} of {} in use) — it frees up when a task ends", m.name, m.slots.in_use, m.slots.total)));
+        return Err((Refusal::SlotsFull, format!("{} has no room for teammates ({} of {} in use). It frees up when a task ends", m.name, m.slots.in_use, m.slots.total)));
     }
     Ok(Admitted { root: person.root, name: person.name, instance: instance.name.clone() })
 }
@@ -353,24 +353,24 @@ pub fn admit(m: &Machine<'_>, who: &Asker<'_>, run: &TeammateRun, revoked: bool)
 /// (`reaches`) is held to these too, so a person removed reaches nothing.
 pub fn member(m: &Machine<'_>, who: &Asker<'_>) -> Result<crate::people_list::Person, (Refusal, String)> {
     let Some(list) = m.list else {
-        return Err((Refusal::NoList, format!("{} has no people list for {} — it takes only {}'s work. {} can join: gruntas workspace join", m.name, m.workspace, m.owner, m.owner)));
+        return Err((Refusal::NoList, format!("{} has no people list for {}, so it takes only {}'s work. {} can join: gruntas workspace join", m.name, m.workspace, m.owner, m.owner)));
     };
     if list.stale(m.now) {
-        return Err((Refusal::ListStale, format!("{} hasn't heard from {}'s people list in 7 days. It's taking only {}'s work until it does — an admin of {} starts any of their machines", m.name, m.workspace, m.owner, m.workspace)));
+        return Err((Refusal::ListStale, format!("{} hasn't heard from {}'s people list in 7 days. It's taking only {}'s work until an admin of {} starts any of their machines", m.name, m.workspace, m.owner, m.workspace)));
     }
     // By the registry's user id first, only to find whom the request says
     // it is; the root the list pins for them decides.
     let Some(person) = list.people().iter().find(|p| p.user == who.user).filter(|_| !m.ended.iter().any(|u| u == who.user)) else {
-        return Err((Refusal::NotOnList, format!("you aren't on {}'s people list as {} pins it — an admin of {} can add you: gruntas workspace invite <you>", m.workspace, m.name, m.workspace)));
+        return Err((Refusal::NotOnList, format!("you aren't on {}'s people list as {} pins it. An admin of {} can add you: gruntas workspace invite <you>", m.workspace, m.name, m.workspace)));
     };
     // Never a list older than the one the admin verified when adding them:
     // a registry serving a cut of it would bring back a device removed
     // since (the people list's per-person floor).
     if person.root != who.chain.root() || who.chain.head().seq < person.device_seq {
-        return Err((Refusal::DeviceNotListed, format!("the request was signed on a device list that isn't the one {}'s people list pins for {} — start it from one of your devices, or re-join: gruntas workspace join", m.workspace, person.name)));
+        return Err((Refusal::DeviceNotListed, format!("the request was signed on a machine list that isn't the one {}'s people list pins for {}. Start it from one of your machines, or join again: gruntas workspace join", m.workspace, person.name)));
     }
     if !m.clusters.iter().any(|c| list.in_cluster(&person.root, c)) {
-        return Err((Refusal::NotInCluster, format!("{} isn't in a cluster you're in — yours: gruntas cluster", m.name)));
+        return Err((Refusal::NotInCluster, format!("{} isn't in a cluster you're in. See yours: gruntas cluster", m.name)));
     }
     Ok(person.clone())
 }

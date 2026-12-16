@@ -247,7 +247,7 @@ impl UserKeys {
         }
         let keys = UserKeys::new(UserKey::unwrap(blob, generation, expected, device)?, wraps)?;
         if keys.open(held.generation)? != *held {
-            return Err(Error("the new user key does not lead back to the one this device holds — refused".into()));
+            return Err(Error("the new user key does not lead back to the one this machine holds. Refused".into()));
         }
         Ok(keys)
     }
@@ -274,7 +274,7 @@ impl UserKeys {
 
     fn pinned_to(mut self, ids: Vec<UserKeyId>) -> Result<UserKeys, Error> {
         if ids.get(self.newest.generation as usize - 1) != Some(&self.newest.id()) {
-            return Err(Error(format!("user key generation {} is not the one the device list commits to — refused", self.newest.generation)));
+            return Err(Error(format!("user key generation {} is not the one the machine list commits to. Refused", self.newest.generation)));
         }
         self.pinned = Some(ids);
         Ok(self)
@@ -293,7 +293,7 @@ impl UserKeys {
             if let Some(ids) = &self.pinned
                 && ids.get(below as usize - 1) != Some(&key.id())
             {
-                return Err(Error(format!("user key generation {below} is not the one the device list commits to — refused")));
+                return Err(Error(format!("user key generation {below} is not the one the machine list commits to. Refused")));
             }
         }
         Ok(key)
@@ -338,7 +338,7 @@ fn cipher(key: &[u8; KEY]) -> XChaCha20Poly1305 {
 }
 
 fn newer(v: u8) -> Error {
-    Error(format!("the wrapped user key is format {v}, newer than this gruntas reads — upgrade gruntas"))
+    Error(format!("the wrapped user key is format {v}, newer than this gruntas reads. Upgrade gruntas"))
 }
 
 #[cfg(test)]

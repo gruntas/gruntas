@@ -142,7 +142,7 @@ fn tc01_the_tickets_refusals_in_its_words() {
     let message = |remote: Remote| ChatAct { message: 9, act: Act::Message { session: "0190f3c2-0000-7000-8000-0000000000aa".into(), text: "hi".into() } }.admit(remote, "studio", false);
     // At answer: a reversible decision yes, a session no, in the ticket's words.
     assert_eq!(decision(true, Choice::Option("a".into()), Remote::Answer), Ok(()));
-    assert_eq!(message(Remote::Answer).unwrap_err().to_string(), "studio doesn't take this from your phone. On studio, run `gruntas remote steer`.");
+    assert_eq!(message(Remote::Answer).unwrap_err().to_string(), "studio doesn't take this from your phone. On studio, run gruntas remote steer.");
     // At off: nothing. At steer: both.
     assert!(decision(true, Choice::Option("a".into()), Remote::Off).is_err() && message(Remote::Off).is_err());
     assert!(decision(true, Choice::Option("a".into()), Remote::Steer).is_ok() && message(Remote::Steer).is_ok());

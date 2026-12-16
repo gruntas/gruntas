@@ -90,9 +90,9 @@ impl ApproveRefusal {
 impl std::fmt::Display for ApproveRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ApproveRefusal::Off => f.write_str("the assistant is off, so no plan runs — `gruntas assistant on` turns it on"),
-            ApproveRefusal::NoPlan { plan } => write!(f, "Gruntas proposed no plan {:?} — ask for it again", clean(plan)),
-            ApproveRefusal::Lapsed { plan } => write!(f, "plan {:?} was proposed more than {} minutes ago and is dropped — ask for it again", clean(plan), PLAN_SECONDS / 60),
+            ApproveRefusal::Off => f.write_str("the assistant is off, so no plan runs. Turn it on with gruntas assistant on"),
+            ApproveRefusal::NoPlan { plan } => write!(f, "Gruntas proposed no plan {:?}. Ask for it again", clean(plan)),
+            ApproveRefusal::Lapsed { plan } => write!(f, "plan {:?} was proposed more than {} minutes ago and is dropped. Ask for it again", clean(plan), PLAN_SECONDS / 60),
             ApproveRefusal::Invalid(r) => write!(f, "the plan is refused: {r}"),
         }
     }
@@ -136,7 +136,7 @@ pub fn in_force<'r>(record: &'r AssistantRecord, plan: &str, now: jiff::Timestam
 /// and the ids' first 8 characters, so two machines of one name differ.
 /// One line per field, so nothing a step says passes for another step.
 pub fn show(plan: &Plan, machine: &dyn Fn(&str) -> String) -> String {
-    let mut out = format!("Plan {} — {} step{}:\n", clean(&plan.id), plan.steps.len(), if plan.steps.len() == 1 { "" } else { "s" });
+    let mut out = format!("Plan {} · {} step{}:\n", clean(&plan.id), plan.steps.len(), if plan.steps.len() == 1 { "" } else { "s" });
     for (i, s) in plan.steps.iter().enumerate() {
         let on = format!("{} ({})", clean(&machine(s.machine())), clean(&s.machine().chars().take(8).collect::<String>()));
         let n = i + 1;

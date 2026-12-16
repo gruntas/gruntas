@@ -2371,7 +2371,7 @@ mod tests {
         o.api.put_sync_session(id, &e2e::hex(&planted), Some((&e2e::hex(&sig), &thief.key.id().to_string())), None, None).unwrap();
         assert!(e2e::unwrap_session_key(&planted, &raw, &o.keys).is_ok(), "the planted key opens down the chain");
         let refused = take(&o).err().expect("a removed device's record is not taken up");
-        assert!(refused.contains("no longer on your device list"), "{refused}");
+        assert!(refused.contains("no longer on your machine list"), "{refused}");
         assert_eq!(o.api.show_sync_session(id).unwrap().wrapped_key, e2e::hex(&planted), "nothing was written over it");
     }
 
