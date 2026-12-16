@@ -80,13 +80,16 @@ pub(super) fn seen(ctx: &Ctx, registry: &Registry, own: Vec<Report>) -> Seen {
         use gruntas_harness::daemon;
         let read = || {
             let state = daemon::state::read(&gruntas_api::home::dir(ctx.io.env).ok()?)?;
+            let now = jiff::Timestamp::now().as_millisecond();
+            // Nothing read lately to say: the server is not asked.
+            state.accounts_seen(state.pid?, now)?;
             let pid = daemon::status_within(ctx.io.env, super::VERSION, SERVER_WITHIN)?.pid;
-            let accounts = state.accounts_seen(pid, jiff::Timestamp::now().as_millisecond())?.to_vec();
+            let accounts = state.accounts_seen(pid, now)?.to_vec();
             Some((accounts, super::providers::credentials_path().ok()?))
         };
         if let Some((accounts, credentials)) = read() {
             // macOS closes the Keychain to a shell over ssh.
-            let keychain = cfg!(target_os = "macos") && !ctx.env("SSH_CONNECTION").is_empty();
+            let keychain = cfg!(target_os = "macos") && ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"].iter().any(|k| !ctx.env(k).is_empty());
             return seen_by_server(registry, own, &accounts, &credentials, keychain);
         }
     }
