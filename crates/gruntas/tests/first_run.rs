@@ -3515,15 +3515,18 @@ fn r_onb2_3_a_keyless_daemon_given_keys_later_announces_within_30s() {
     assert!(started.status.success(), "{}", said(&started));
     let pid = server_record(&b, &api, &b.root.join("home"))["daemon"]["pid"].clone();
     listed_first(&b, &api);
+    // Reachable and announced within the 30 s: a loaded machine can answer
+    // before its server has written down the announcement.
+    let announced = |b: &Sandbox| b.server_state().is_some_and(|s| s.announced && s.last_error.is_none());
     let until = Instant::now() + Duration::from_secs(30);
     let mut record = server_record(&b, &api, &b.root.join("home"));
-    while record["reachable"] != true && Instant::now() < until {
+    while (record["reachable"] != true || !announced(&b)) && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(500));
         record = server_record(&b, &api, &b.root.join("home"));
     }
     assert_eq!(record["reachable"], true, "{record}");
     assert_eq!(record["daemon"]["pid"], pid, "no restart");
-    assert!(b.server_state().is_some_and(|s| s.announced && s.last_error.is_none()));
+    assert!(announced(&b), "{:?}", b.server_state());
     with_daemon(&b, &api, &["server", "stop"]).output().unwrap();
 }
 
