@@ -43,9 +43,11 @@ breaking changes may affect it without notice.
   for the task, where every edit was denied on a machine in the default
   mode. With no flag, your settings' `defaultMode` goes with the task, and
   a task an agent delegates takes its session's mode. A task from another
-  machine never runs looser than `acceptEdits`: commands still need an allow
-  rule there. A machine set to `plan` stays in it. The machine that runs the
-  task needs this release.
+  of your machines never runs looser than `acceptEdits`: it edits and
+  publishes files of its own worktree; commands still need an allow rule
+  there. To hold a machine back, set it to `plan` or give it an `Edit` ask
+  rule. A teammate's task always runs in the shared machine's own mode. The
+  machine that runs the task needs this release.
 - **`gruntas -p --daemon` over ssh on a Mac runs when the server has a ready
   account.** macOS closes the Keychain to an ssh shell, so it refused with
   "no account is ready" while the server could run the turn. With a bare

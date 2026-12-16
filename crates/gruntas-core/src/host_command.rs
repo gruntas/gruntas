@@ -1191,8 +1191,11 @@ pub fn stricter(a: PermissionMode, b: PermissionMode) -> PermissionMode {
 /// machine asked for it, and the child works in a fresh worktree made for
 /// it, so a host in `default` lets it edit there when asked (A17): a mode
 /// that asks before every edit, with nobody to ask, could write nothing.
-/// Never past `acceptEdits`, so a command still needs the host's own allow
-/// rule (D13); and a host in `plan` stays in it. Else the stricter.
+/// It never runs looser than `acceptEdits` (D13): it edits and publishes
+/// files of its own worktree; commands still need an allow rule there. Else
+/// the stricter. A host's owner holds edits back with `plan`, which a host
+/// stays in, or an `Edit` ask rule. A teammate's task asks for none: always
+/// the host's own.
 pub fn child_mode(host: PermissionMode, asked: Option<PermissionMode>) -> PermissionMode {
     let host = if host.asks_nothing() { PermissionMode::Default } else { host };
     match asked {

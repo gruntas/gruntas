@@ -2249,7 +2249,7 @@ impl Placer {
                 let chosen = model_there(&all[i], &ask);
                 let not_after_ms = now_ms() + t.answer_wait.as_millis() as i64;
                 let (clone_url, history) = reach(all[i].teammate.is_none(), &clone_url, serving.as_ref());
-                let run = RunTask { origin: origin.clone(), model: chosen.clone(), job: jobref.clone(), budget: spec.budget, requested_by: f.device(), sending_session: spec.sending_session.clone(), permission_mode: spec.permission_mode.or(spec.session_mode), not_after_ms, clone_url, history };
+                let run = RunTask { origin: origin.clone(), model: chosen.clone(), job: jobref.clone(), budget: spec.budget, requested_by: f.device(), sending_session: spec.sending_session.clone(), permission_mode: mode_sent(&all[i], &spec), not_after_ms, clone_url, history };
                 let sent = send(f, &spec, &all[i], &run, t.answer_wait + t.answer_grace);
                 let mut turned = |code: &str, message: String, booked_stays: bool| {
                     if !booked_stays {
@@ -2632,6 +2632,12 @@ fn model_of(f: &dyn Fleet, spec: &TaskSpec) -> Result<ModelRef, String> {
     }
     // An empty instance is a command's mark (`is_exec`): a task never has one.
     f.resolve_model(&spec.model).and_then(|m| if m.instance.is_empty() { Err("the model names no account to run on — pass `<instance>/<model>` or a model id".into()) } else { Ok(m) })
+}
+
+/// The permission mode `to` is sent with the task (D13): what it asks for,
+/// else the mode it was sent from. A teammate's machine is sent none.
+fn mode_sent(to: &Candidate, spec: &TaskSpec) -> Option<PermissionMode> {
+    spec.permission_mode.or(spec.session_mode).filter(|_| to.teammate.is_none())
 }
 
 /// `run` sent to the candidate `to`, and its answer waited for up to `wait`:
@@ -3505,6 +3511,33 @@ mod tests {
             assert_eq!((machine.as_str(), p.owner(&h).as_deref()), ("rig", Some("Maya")));
             assert_eq!(p.notice(&h).as_deref(), notice, "{limit:?} counted {counted}");
             assert_eq!(p.notice(&h), None, "said once");
+        }
+    }
+
+    /// D13: a teammate's machine is sent no mode, whatever the task asked
+    /// for or was sent from; one of the person's own is sent it.
+    #[test]
+    fn a17_a_teammates_machine_is_sent_no_permission_mode() {
+        for (asked, session) in [(Some(PermissionMode::AcceptEdits), None), (None, Some(PermissionMode::AcceptEdits)), (Some(PermissionMode::Unhinged), Some(PermissionMode::BypassPermissions))] {
+            for teammates in [true, false] {
+                let mut rig = machine("rig", false);
+                let mut f = Arc::try_unwrap(fleet(true, &[], &[("rig", vec![started()])])).ok().unwrap();
+                if teammates {
+                    rig.announcement.teammates = Some(gruntas_client::presence::Teammates { owner: "aa".repeat(32), clusters: vec![gruntas_client::presence::ClusterRef { workspace: "acme".into(), cluster: "default".into() }], shareable: vec!["anthropic".into()], slots: Slots { in_use: 0, total: 2 }, spend: Vec::new(), people_list_at: 1_000 });
+                    rig.teammate = Some(Teammate { owner: "Maya".into(), user: "user-maya".into(), root: [0xaa; 32], device_seq: 0, workspace: "acme".into(), workspace_name: "Acme".into(), counted: true });
+                    f.team = Some((Team { workspace: Some("acme".into()), now: 1_000, ..Team::default() }, vec![rig]));
+                } else {
+                    f.others = vec![rig];
+                }
+                let f = Arc::new(f);
+                *f.events.lock().unwrap() = completed_child();
+                let p = placer(&f);
+                let h = p.start(TaskSpec { permission_mode: asked, session_mode: session, ..spec() }, Here::Caller);
+                let Ok(Progress::Running { machine, .. }) = p.placed(&h, Duration::from_secs(5)) else { panic!("not placed") };
+                assert_eq!(machine, "rig");
+                let sent: Vec<_> = f.sent.lock().unwrap().iter().map(|(_, t)| t.permission_mode).collect();
+                assert_eq!(sent, [if teammates { None } else { asked.or(session) }], "asked {asked:?} from {session:?}, a teammate's: {teammates}");
+            }
         }
     }
 
