@@ -16,6 +16,10 @@
 //!   that its service manager stopped (`managerStopped`), and starts it
 //!   again, unless the person turned it off or declined it, or an
 //!   exemption applies; at most `BACKOFF_MAX` times in `BACKOFF_WINDOW_MS`.
+//!   One that is refused is said (`down`): macOS's sandbox (Seatbelt) denies
+//!   `launchctl bootstrap` its `job-creation`, which even a profile that
+//!   allows everything by default does not grant, and a sandbox's command
+//!   may not write `server.json`.
 
 use super::Ctx;
 use gruntas_api::{fail, Error};
@@ -300,7 +304,13 @@ fn stayed(ctx: &Ctx) -> (Outcome, Vec<String>) {
 /// or that its service manager stopped, is started again through its service manager, which is not waited for.
 /// Not for `server`, `host` and `enrol`, which see to the server
 /// themselves, nor `setup`, which starts it.
-pub(super) fn on_use(ctx: &Ctx, words: &[String]) {
+///
+/// A restart refused, as a sandbox refuses it, is said in one line, except
+/// by `doctor`, which reports on the server itself, and where the server
+/// may well be up (`surely_down`). One its service manager refused started
+/// nothing, so it counts towards neither the backoff nor the wait for one
+/// coming up: the next command outside the sandbox starts the server at once.
+pub(super) fn on_use(ctx: &mut Ctx, words: &[String]) {
     if ctx.f.help || matches!(words.first().map(String::as_str), Some("server" | "host" | "enrol" | "setup")) || exempt(ctx) {
         return;
     }
@@ -314,20 +324,54 @@ pub(super) fn on_use(ctx: &Ctx, words: &[String]) {
     if !installed && !super::host::detached_on() {
         return;
     }
-    let mut go = false;
+    let ns = server_state::pid_namespace();
+    let (mut go, mut sure) = (false, false);
     // Decided again under the file's lock: two commands at once restart it once.
-    let _ = server_state::update(&home, now, |s| {
+    let decided = server_state::update(&home, now, |s| {
         if let Some(kept) = due(s, now) {
+            sure = surely_down(s, ns.as_deref());
             s.restarts = kept;
             s.restarts.push(now);
             go = true;
         }
     });
-    if go && installed {
-        restart(ctx);
-    } else if go {
-        let _ = stay(ctx);
+    match decided {
+        // One that may not write the file restarts nothing: the backoff
+        // would not hold.
+        Err(_) => sure = server_state::read(&home).is_some_and(|s| due(&s, now).is_some() && surely_down(&s, ns.as_deref())),
+        Ok(()) if !go => return,
+        Ok(()) if installed => {
+            if restart(ctx) {
+                return;
+            }
+            if sure {
+                note(ctx, |s| s.restarts.retain(|t| *t != now));
+            }
+        }
+        // It may have run and died, so this one counts.
+        Ok(()) => {
+            if stay(ctx).is_ok() {
+                return;
+            }
+        }
     }
+    if sure && words.first().is_none_or(|w| w != "doctor") && !answering(ctx) {
+        ctx.warn(down(super::origin::has_agent_marker(ctx.io.env)));
+    }
+}
+
+/// Whether a server `due` says is down is: its manager's stop it wrote
+/// itself, but a crash is read from its pid, which names no process in
+/// another pid namespace than its own, `ns` being this one's: a command in
+/// Claude Code's or Codex's sandbox on Linux finds it dead, running or not.
+fn surely_down(s: &ServerState, ns: Option<&str>) -> bool {
+    (!s.answering && s.manager_stopped) || s.pid_ns.as_deref() == ns
+}
+
+/// What a refused restart says: the repair that works from where it is
+/// read. An agent's is the MCP tool, which runs outside its sandbox.
+fn down(agent: bool) -> &'static str {
+    if agent { "The server is down. Call the MCP tool gruntas_doctor with fix: true" } else { "The server is down. Run in a terminal: gruntas doctor --fix" }
 }
 
 /// A server started outside a service, with no idle exit, as `gruntas
@@ -367,13 +411,17 @@ fn alive(pid: u32) -> bool {
 }
 
 /// The service started: by name when it is loaded, else registered again.
-fn restart(ctx: &Ctx) {
+/// Whether its manager took it: launchd refuses to register one another
+/// command registered meanwhile, which is loaded all the same.
+fn restart(ctx: &Ctx) -> bool {
     if loaded() {
-        let _ = super::host::ran(&service::start(service::Platform::here(), uid()));
-    } else {
-        let _ = register(ctx);
+        let started = super::host::ran(&service::start(service::Platform::here(), uid()));
+        note_loaded(ctx);
+        return started;
     }
-    note_loaded(ctx);
+    let registered = register(ctx).is_ok();
+    let loaded = note_loaded(ctx);
+    registered || (loaded && service::Platform::here() == service::Platform::Launchd)
 }
 
 #[cfg(test)]
@@ -419,6 +467,27 @@ mod tests {
         for edge in [Edge::Root, Edge::Container, Edge::NoServiceManager] {
             let screen = format!("  {}\n    {}\n", edge.not_started(), edge.command());
             assert_eq!(crate::output::screen::lint(&screen), [], "{screen}");
+        }
+    }
+
+    /// A live server's pid looks dead in a sandbox with pids of its own: only
+    /// its manager's stop, which it wrote itself, is said there.
+    #[test]
+    fn r_onb2_10_a_crash_is_not_said_where_pids_are_others() {
+        let stopped = ServerState { answering: false, manager_stopped: true, ..crashed(vec![]) };
+        let of = |ns: &str, s: ServerState| ServerState { pid_ns: Some(ns.into()), ..s };
+        assert!(surely_down(&of("pid:[1]", crashed(vec![])), Some("pid:[1]")) && !surely_down(&of("pid:[1]", crashed(vec![])), Some("pid:[2]")));
+        // Written by an earlier release, which did not say: not known.
+        assert!(!surely_down(&crashed(vec![]), Some("pid:[1]")) && surely_down(&crashed(vec![]), None), "no namespaces on macOS");
+        assert!(surely_down(&of("pid:[1]", stopped), Some("pid:[2]")));
+    }
+
+    /// A refused restart's line, to a person and to an agent, within D18.
+    #[test]
+    fn r_onb2_10_the_refused_restarts_line_passes_d18() {
+        for agent in [false, true] {
+            let line = crate::output::warning(false, down(agent));
+            assert_eq!(crate::output::screen::lint_kind(&line, crate::output::screen::Kind::OneThing), [], "{line}");
         }
     }
 }

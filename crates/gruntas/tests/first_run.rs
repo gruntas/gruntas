@@ -3651,6 +3651,94 @@ fn r_onb2_6_doctor_fix_repairs_each_failing_server_check() {
     assert_ne!(b.server_state().and_then(|s| s.pid), Some(before), "a new server: {}", said(&out));
 }
 
+/// R-ONB2-10, D3: a restart the service manager refuses, as macOS's sandbox
+/// makes launchd refuse a `bootstrap`, or that a home it may not write
+/// forbids, is said in one line naming the repair: the terminal's to a
+/// person, the MCP tool to an agent. It holds nothing back: the next
+/// command outside the sandbox brings the server back at once.
+#[test]
+fn r_onb2_10_a_refused_restart_is_said_and_the_next_command_restarts() {
+    use std::os::unix::fs::PermissionsExt;
+    const PERSON: &str = "The server is down. Run in a terminal: gruntas doctor --fix";
+    const AGENT: &str = "The server is down. Call the MCP tool gruntas_doctor with fix: true";
+    let (_r, api) = registry(Default::default());
+    let b = set_up("a16-refused", &api);
+    let run = short_run(&b);
+    let mut env = vec![("CLAUDECODE", "1"), ("XDG_RUNTIME_DIR", run.to_str().unwrap())];
+    env.extend(MANAGED);
+    let (_, setup) = setup_off_terminal(&b, &api, &["setup"], &env);
+    assert!(answers_within_30s(&b, &api, &b.root.join("home")), "{setup}\n{}", b.service_log());
+    manager_stops(&b);
+    assert!(ends_within_15s(&b, true), "{:?}", b.server_state());
+
+    // A service manager that refuses everything, ahead of the fake one.
+    let refuses = b.root.join("refuses");
+    std::fs::create_dir_all(&refuses).unwrap();
+    for name in ["launchctl", "systemctl"] {
+        std::fs::write(refuses.join(name), "#!/bin/sh\necho 'Bootstrap failed: 5: Input/output error' >&2\nexit 5\n").unwrap();
+        std::fs::set_permissions(refuses.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = format!("{}:{}:/usr/bin:/bin", refuses.display(), b.root.join("bin").display());
+    let ran = |args: &[&str], env: &[(&str, &str)]| with_daemon(&b, &api, args).envs(MANAGED).envs(env.iter().copied()).stdin(std::process::Stdio::null()).output().unwrap();
+    let err = |o: &std::process::Output| String::from_utf8_lossy(&o.stderr).into_owned();
+    // Each one says it, one right after another, and stdout stays the command's.
+    for (args, agent, line) in [(&[][..], "", PERSON), (&[][..], "1", AGENT), (&["status"][..], "1", AGENT), (&["status"][..], "", PERSON)] {
+        let out = ran(args, &[("PATH", &path), ("CLAUDECODE", agent)]);
+        assert_eq!(err(&out).matches("The server is down").count(), 1, "{args:?} {}", said(&out));
+        assert!(err(&out).contains(line) && !String::from_utf8_lossy(&out.stdout).contains(line), "{args:?} {}", said(&out));
+    }
+    // `doctor` speaks of the server itself.
+    let doctor = ran(&["doctor"], &[("PATH", &path)]);
+    assert!(!err(&doctor).contains("The server is down"), "{}", said(&doctor));
+    assert_eq!(b.server_state().unwrap().restarts, Vec::<i64>::new(), "a refused restart started nothing");
+
+    // A home it may not write, as in Claude Code's sandbox.
+    let home = b.root.join("home/.gruntas");
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let starts = b.service_log().lines().filter(|l| told_to_start(l)).count();
+    let shut = ran(&["status"], &[("CLAUDECODE", "1")]);
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(err(&shut).contains(AGENT), "{}", said(&shut));
+    assert_eq!(b.service_log().lines().filter(|l| told_to_start(l)).count(), starts, "{}", b.service_log());
+
+    // Outside the sandbox, the next command has it back, and says nothing.
+    let begun = Instant::now();
+    let bare = ran(&[], &[]);
+    assert!(answers_within_30s(&b, &api, &b.root.join("home")) && begun.elapsed() <= Duration::from_secs(15), "{}\n{}", said(&bare), b.service_log());
+    assert!(!err(&bare).contains("The server is down"), "{}", said(&bare));
+}
+
+/// R-ONB2-10: what Seatbelt refuses, with the real launchd and a throwaway
+/// label: `bootstrap` needs `job-creation`, which `(allow default)` leaves
+/// out, so a sandboxed `gruntas` cannot load the server's service again.
+/// Ignored, since it loads a job in the login session of whoever runs it:
+/// `cargo nextest run -p gruntas --test first_run --run-ignored only seatbelt`.
+#[test]
+#[ignore = "loads a throwaway job in the real launchd"]
+#[cfg(target_os = "macos")]
+fn r_onb2_10_seatbelt_refuses_a_bootstrap_without_job_creation() {
+    struct Loaded(String);
+    impl Drop for Loaded {
+        fn drop(&mut self) {
+            let _ = Command::new("/bin/launchctl").args(["bootout", &self.0]).output();
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("gruntas-a16-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let label = format!("com.gruntas.test-a16.{}", std::process::id());
+    let plist = dir.join("job.plist");
+    std::fs::write(&plist, format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>Label</key><string>{label}</string><key>ProgramArguments</key><array><string>/bin/sleep</string><string>60</string></array><key>RunAtLoad</key><true/></dict></plist>\n")).unwrap();
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let domain = format!("gui/{}", unsafe { libc::getuid() });
+    let _loaded = Loaded(format!("{domain}/{label}"));
+    let bootstrap = |profile: &str| Command::new("/usr/bin/sandbox-exec").args(["-p", profile, "/bin/launchctl", "bootstrap", &domain]).arg(&plist).output().unwrap();
+    let refused = bootstrap("(version 1)(allow default)");
+    let taken = bootstrap("(version 1)(allow default)(allow job-creation)");
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(refused.status.code(), Some(5), "{}", said(&refused));
+    assert!(taken.status.success(), "{}", said(&taken));
+}
+
 /// R-ONB2-6: a doctor that cannot write gruntas's home, as in Claude Code's
 /// sandbox, repairs nothing and sends the person to a terminal.
 #[test]

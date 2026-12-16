@@ -5,7 +5,7 @@
 //!
 //! Two writers, each of its own fields, under one lock:
 //!
-//! - the daemon: `answering`, `pid`, `version`, `startedMs` and `loaded`
+//! - the daemon: `answering`, `pid`, `pidNs`, `version`, `startedMs` and `loaded`
 //!   once its socket is bound, `answering` false as it ends cleanly
 //!   (`started`, `ended`), and `managerStopped` when that end was the
 //!   service manager's stop (`stopped_by_manager`); a daemon that finds
@@ -84,6 +84,10 @@ pub struct ServerState {
     pub answering: bool,
     /// The daemon that wrote `answering`.
     pub pid: Option<u32>,
+    /// The pid namespace `pid` is a number in (`pid_namespace`), on Linux:
+    /// in another one, as a sandbox's, it says nothing of the daemon.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid_ns: Option<String>,
     /// Its gruntas version.
     pub version: Option<String>,
     /// When it started, in milliseconds since the Unix epoch.
@@ -205,6 +209,7 @@ impl ServerState {
     pub fn started(&mut self, pid: u32, version: &str, service: bool, now_ms: i64) {
         self.answering = true;
         self.pid = Some(pid);
+        self.pid_ns = pid_namespace();
         self.version = Some(version.to_string());
         self.started_ms = Some(now_ms);
         self.manager_stopped = false;
@@ -325,6 +330,11 @@ pub fn path(home: &Path) -> PathBuf {
     home.join(FILE)
 }
 
+/// This process's pid namespace, as Linux names it; none elsewhere.
+pub fn pid_namespace() -> Option<String> {
+    std::fs::read_link("/proc/self/ns/pid").ok().map(|l| l.display().to_string())
+}
+
 /// The file as it is: none when it is absent or cannot be read.
 pub fn read(home: &Path) -> Option<ServerState> {
     std::fs::read(path(home)).ok().and_then(|b| serde_json::from_slice(&b).ok())
@@ -371,6 +381,7 @@ mod tests {
         s.off = Some(Off::Declined);
         s.restarts = vec![3_000];
         s.manager_stopped = true;
+        s.pid_ns = Some("pid:[4026531836]".into());
         s.schema = SCHEMA;
         s.updated_ms = 4_000;
         assert_eq!(
@@ -379,6 +390,7 @@ mod tests {
                 "schema": 1,
                 "answering": true,
                 "pid": 4242,
+                "pidNs": "pid:[4026531836]",
                 "version": "2026.12.27",
                 "startedMs": 1_000,
                 "loaded": true,
